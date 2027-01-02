@@ -152,6 +152,12 @@
     "blocks": [["frontmatter", "---\ntitle: a ` b\n---"], ["paragraph", "CORE-1 and `code`."]]
   },
   {
+    "name": "a code span in front matter",
+    "text": "---\ntitle: a `CORE-1` b\n---\n\nCORE-1.\n",
+    "blocks": [["frontmatter", "---\ntitle: a `CORE-1` b\n---"], ["paragraph", "CORE-1."]],
+    "go": {"why": "looks for code spans in front matter too", "code": ["CORE-1"]}
+  },
+  {
     "name": "an indented line in a directive of an unknown type",
     "text": ":::word\n    CORE-1\n:::\n",
     "refused": true,
@@ -202,8 +208,7 @@
     "name": "an indented line behind a byte order mark",
     "text": "\ufeff    CORE-1\n",
     "blocks": [["code_block", "\ufeff    CORE-1"]],
-    "code": ["CORE-1"],
-    "go": {"why": "keeps the mark as text when it splits a body", "blocks": [["paragraph", "\ufeff    CORE-1"]]}
+    "code": ["CORE-1"]
   },
   {
     "name": "the spellings of a link",
@@ -383,5 +388,74 @@
     "text": "::leaf{#x}\n\na\n",
     "refused": true,
     "blocks": [["text", "::leaf{#x}"], ["text", "a"]]
+  },
+  {
+    "name": "an ask with text after its options",
+    "text": ":::ask{#q1}\nWhich?\n\n- REST: a\n- gRPC: b\n\nmore CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::ask{#q1}\nWhich?"], ["text", "- REST: a\n- gRPC: b"], ["text", "more CORE-1\n:::"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "ask"],
+    "go": {"why": "takes what follows the options of a question", "refused": false, "blocks": [["ask", ":::ask{#q1}\nWhich?\n\n- REST: a\n- gRPC: b\n\nmore CORE-1\n:::"]]}
+  },
+  {
+    "name": "an ask with a second list",
+    "text": ":::ask{#q1}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::ask{#q1}\nWhich?"], ["text", "- REST: a"], ["text", "* gRPC: b\n:::"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "ask"],
+    "go": {"why": "takes what follows the options of a question", "refused": false, "blocks": [["ask", ":::ask{#q1}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::"]]}
+  },
+  {
+    "name": "an ask with a second list in a callout",
+    "text": "::::callout{#k1}\n:::ask{#q1}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::\n::::\n",
+    "refused": true,
+    "blocks": [["text", "::::callout{#k1}\n:::ask{#q1}\nWhich?"], ["text", "- REST: a"], ["text", "* gRPC: b\n:::\n::::"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "callout"],
+    "go": {"why": "takes what follows the options of a question", "refused": false, "blocks": [["callout", "::::callout{#k1}\n:::ask{#q1}\nWhich?\n\n- REST: a\n\n* gRPC: b\n:::\n::::"]]}
+  },
+  {
+    "name": "a requirement that holds a list",
+    "text": ":::requirement{#k1}\nWords.\n\n- CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::requirement{#k1}\nWords."], ["text", "- CORE-1\n:::"]]
+  },
+  {
+    "name": "a plan_task that holds a list",
+    "text": ":::plan_task{#k1}\nWords.\n\n- CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::plan_task{#k1}\nWords."], ["text", "- CORE-1\n:::"]]
+  },
+  {
+    "name": "a check that holds a list",
+    "text": ":::check{#k1}\nWords.\n\n- CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::check{#k1}\nWords."], ["text", "- CORE-1\n:::"]]
+  },
+  {
+    "name": "a component that holds a list",
+    "text": ":::component{#k1}\nWords.\n\n- CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::component{#k1}\nWords."], ["text", "- CORE-1\n:::"]]
+  },
+  {
+    "name": "a conclusion that holds a list",
+    "text": ":::conclusion{#k1}\nWords.\n\n- CORE-1\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::conclusion{#k1}\nWords."], ["text", "- CORE-1\n:::"]]
+  },
+  {
+    "name": "a reading that holds a list in a decision",
+    "text": "::::decision{#k1}\nWords.\n\n:::reading{#k2}\nMore.\n\n- CORE-1\n:::\n::::\n",
+    "refused": true,
+    "blocks": [["text", "::::decision{#k1}\nWords."], ["text", ":::reading{#k2}\nMore."], ["text", "- CORE-1\n:::\n::::"]]
+  },
+  {
+    "name": "a reading outside a decision",
+    "text": ":::reading{#k1}\nWords.\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::reading{#k1}\nWords.\n:::"]]
   }
 ]
