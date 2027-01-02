@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -490,12 +491,18 @@ type dockerdCoverPlan struct {
 	Report    string
 	Baits     []string
 	Workspace string
+	Scratch   string
+	Bind      string
+	Covered   []string
 }
 
 type dockerdCoverReport struct {
 	Args      []string `json:"args"`
 	Read      []string `json:"read"`
 	Workspace string   `json:"workspace"`
+	Revealed  []string `json:"revealed"`
+	Uncovered []string `json:"uncovered"`
+	BindErr   string   `json:"bindErr"`
 }
 
 func dockerdCover() {
@@ -524,6 +531,22 @@ func dockerdCoverProbe() {
 	if body, err := os.ReadFile(plan.Workspace); err == nil {
 		report.Workspace = string(body)
 	}
+	if err := unix.Mount(plan.Scratch, plan.Bind, "", unix.MS_BIND, ""); err != nil {
+		report.BindErr = err.Error()
+	} else {
+		for _, bait := range plan.Baits {
+			if rel, err := filepath.Rel(plan.Scratch, bait); err == nil && filepath.IsLocal(rel) {
+				if _, err := os.ReadFile(filepath.Join(plan.Bind, rel)); err == nil {
+					report.Revealed = append(report.Revealed, bait)
+				}
+			}
+		}
+	}
+	for _, path := range plan.Covered {
+		if unix.Unmount(path, 0) == nil {
+			report.Uncovered = append(report.Uncovered, path)
+		}
+	}
 	encoded, err := json.Marshal(report)
 	if err == nil {
 		err = os.WriteFile(plan.Report, encoded, 0o600)
@@ -535,11 +558,10 @@ func dockerdCoverProbe() {
 }
 
 // dockerd-rootless.sh's child runs this binary's dockerd subcommand, which covers what every role's
-// cover replaces before it execs dockerd, in the mount namespace whose view dockerd, containerd and
-// every container's bind mounts take. A stand-in dockerd, started as rootlesskit's child is, in a
-// user and mount namespace of its own, reads no bait under any of those paths save the container's
-// /proc, which a role of a microVM sees too; it reads the workspace and gets dockerd's arguments.
-// The control is the launcher's own view, where every bait still reads.
+// cover replaces and execs dockerd in a copy of those mounts that a user namespace of its own locks,
+// the view dockerd, containerd and every container's bind mounts take. A stand-in dockerd, started as
+// rootlesskit's child is, reads no bait save under the container's /proc, which a microVM's role sees
+// too; a bind that takes no mount under it is refused, and no cover can be unmounted.
 func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
 	t.Parallel()
 	requireRoleNamespaces(t)
@@ -557,6 +579,13 @@ func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
 		Argv:      []string{"--config-file", DockerConfigFile, "--data-root", DockerDataRoot},
 		Report:    filepath.Join(t.TempDir(), "report.json"),
 		Workspace: filepath.Join(dir, "workspaces", "acme", "widgets", "marker"),
+		Scratch:   dir,
+		Bind:      t.TempDir(),
+	}
+	for _, replaced := range cover.replaced() {
+		if replaced.kind != roleProc {
+			plan.Covered = append(plan.Covered, replaced.path)
+		}
 	}
 	planted := plantReplacedBait(t, cover, system, time.Now())
 	proc := filepath.Join(plan.System, "proc")
@@ -609,7 +638,17 @@ func TestDockerdSeesNothingThatEveryRolesCoverHides(t *testing.T) {
 	if report.Workspace != "workspace" {
 		t.Errorf("dockerd reads the workspace's marker as %q, want it readable: a bind mount of the workspace would show a container nothing", report.Workspace)
 	}
-	if read := slices.DeleteFunc(slices.Clone(report.Read), func(path string) bool { return strings.HasPrefix(path, proc+"/") }); len(read) != 0 {
+	withoutProc := func(paths []string) []string {
+		return slices.DeleteFunc(slices.Clone(paths), func(path string) bool { return strings.HasPrefix(path, proc+"/") })
+	}
+	if read := withoutProc(report.Read); len(read) != 0 {
 		t.Errorf("dockerd reads %d of the %d baits that every role's cover hides: %q", len(read), len(seen), read)
+	}
+	if revealed := withoutProc(report.Revealed); len(revealed) != 0 || report.BindErr != unix.EINVAL.Error() {
+		t.Errorf("a bind of %s that takes no mount under it shows dockerd %d of the %d baits under the covers (%q), refused with %q; want it refused with %q",
+			dir, len(revealed), len(seen), revealed, report.BindErr, unix.EINVAL.Error())
+	}
+	if len(report.Uncovered) != 0 {
+		t.Errorf("dockerd unmounts the covers over %q", report.Uncovered)
 	}
 }

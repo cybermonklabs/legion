@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -1163,7 +1164,49 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 	return nil
 }
 
-func containDockerd(cover RoleCover) error { return containCovered(cover, procContainer, false) }
+func containDockerd(cover RoleCover) error {
+	if err := containCovered(cover, procContainer, false); err != nil {
+		return err
+	}
+	return enterLockedMounts()
+}
+
+func enterLockedMounts() error {
+	cat, err := exec.LookPath("cat")
+	if err != nil {
+		return fmt.Errorf("lock the covers: no cat on PATH (%s) to hold a copy of the mounts", os.Getenv("PATH"))
+	}
+	read, write, err := os.Pipe()
+	if err != nil {
+		return fmt.Errorf("lock the covers: %w", err)
+	}
+	defer func() { _ = write.Close() }()
+	holder := exec.Command(cat)
+	holder.Stdin = read
+	holder.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS}
+	err = holder.Start()
+	_ = read.Close()
+	if err != nil {
+		return fmt.Errorf("lock the covers: copy the mounts into a user namespace of their own: %w", err)
+	}
+	defer func() {
+		_ = holder.Process.Kill()
+		_ = holder.Wait()
+	}()
+	mounts, err := unix.Open("/proc/"+strconv.Itoa(holder.Process.Pid)+"/ns/mnt", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("lock the covers: open the copy of the mounts: %w", err)
+	}
+	defer func() { _ = unix.Close(mounts) }()
+	runtime.LockOSThread()
+	if err := unix.Unshare(unix.CLONE_FS); err != nil {
+		return fmt.Errorf("lock the covers: give this thread a root and directory of its own: %w", err)
+	}
+	if err := unix.Setns(mounts, unix.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("lock the covers: enter the copy of the mounts: %w", err)
+	}
+	return nil
+}
 
 func containWorkspaceRead(cover RoleCover, dir string, microVM bool) (home string, release func(), err error) {
 	reviews, _ := workspace.ReviewRootOf(dir)
