@@ -49,9 +49,11 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
   const open =
     owner !== undefined &&
     (current?.open ?? (wide && !shutWhenWide && page?.dock !== undefined && page.dock !== null));
+  const docks = owner !== undefined && wide && (current?.open ?? !shutWhenWide);
   return useMemo(
     () => ({
       closedByReader: () => visit.following === following && visit.closed,
+      docks,
       open,
       openedByCall: current?.open === true,
       page,
@@ -64,6 +66,6 @@ export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
       },
       setPage,
     }),
-    [arrival, current, following, open, page, setShutWhenWide, visit, wide]
+    [arrival, current, docks, following, open, page, setShutWhenWide, visit, wide]
   );
 }
