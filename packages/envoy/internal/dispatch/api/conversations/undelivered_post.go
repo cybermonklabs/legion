@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 )
@@ -39,16 +40,16 @@ const undeliveredSendersQuery = `
 	) senders (sender, caused_by)
 	where sender ->> 'kind' <> 'system' or caused_by is not null`
 
-// undeliveredTriesQuery reads the first try of the attempts that end, and whether the intent of another attempt of
-// the post says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
+// undeliveredTriesQuery reads the first try of the attempts that end, and whether another attempt of the post
+// says, or leaves open (rolesend.EarlierCause), that a try of it may have arrived.
 var undeliveredTriesQuery = `
-	select min(first_tried_at) filter (where attempt = any($4::int[])),
-	       coalesce(bool_and(attempt_count = 0 and last_error is null) filter (where attempt = any($4::int[])), false),
-	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("last_error") + `
-	           or state = 'pending' and first_tried_at is not null and last_error is null)
-	           filter (where attempt <> all($4::int[])), false)
-	from delivery_intents
-	where post_kind = any($1) and post_id = $2 and target = $3`
+	select min(d.send_first_tried_at) filter (where d.attempt = any($3::int[])),
+	       coalesce(bool_and(d.send_tries = 0 and d.send_last_error is null) filter (where d.attempt = any($3::int[])), false),
+	       coalesce(bool_or(` + saysPossiblyDeliveredSQL("d.send_last_error") + `
+	           or ` + attempts.WaitsSQL("d") + ` and d.send_first_tried_at is not null and d.send_last_error is null)
+	           filter (where d.attempt <> all($3::int[])), false)
+	from comment_deliveries d
+	where d.comment_id = $1 and d.target = $2 and d.send_key is not null`
 
 func saysPossiblyDeliveredSQL(text string) string {
 	return `coalesce(` + text + ` like '%` + rolesend.PossiblyDeliveredWords + `%', false)`
@@ -74,7 +75,7 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 
 	var firstTried *time.Time
 	var neverTried bool
-	if err := tx.QueryRow(ctx, undeliveredTriesQuery, model.IntentPostKinds, end.Post.ID, target, end.Attempts).
+	if err := tx.QueryRow(ctx, undeliveredTriesQuery, end.Post.ID, target, end.Attempts).
 		Scan(&firstTried, &neverTried, &leftByIntent); err != nil {
 		return sent, false, err
 	}

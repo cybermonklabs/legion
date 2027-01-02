@@ -16,9 +16,8 @@ import (
 //
 // It is protocol 1: the two texts differ in SQL alone, and one schema runs both: main's text reads
 // the destinations of event_delivery, the read reads event_recipients_session, and the seed writes the rows of
-// event_recipients beside its deliveries (cmd/dispatch-seed's writeDeliveries), as the catch-up
-// pass writes those of the events a build before it published. The test reads whichever database
-// DISPATCH_BENCH_DATABASE_URL names. There is one pair for each of the three sessions benchtime
+// event_recipients beside its deliveries (cmd/dispatch-seed's writeDeliveries). The test reads
+// whichever database DISPATCH_BENCH_DATABASE_URL names. There is one pair for each of the three sessions benchtime
 // binds by the rule the seed's report prints them by (answerswindow.Read): the session with old
 // deliveries, and the sessions with the most and the fewest deliveries in the window. Each side is
 // bound as its List binds the read: the session, the start of the seed's answers window, read

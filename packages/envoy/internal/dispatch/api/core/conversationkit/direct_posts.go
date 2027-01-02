@@ -128,7 +128,7 @@ func (s *Server) QueueDirectPost(
 	if err != nil {
 		return model.Comment{}, nil, err
 	}
-	if err := QueueMentionIntents(ledger, comment, mentions, post.Attempt, intents); err != nil {
+	if err := QueueMentionIntents(ledger, comment, mentions, intents); err != nil {
 		return model.Comment{}, nil, err
 	}
 	return comment, event, nil
