@@ -199,7 +199,7 @@ func TestOnlyASliceThatWasBehindGoesBackToItsOwnCopy(t *testing.T) {
 			r.storedAs(r.name(0), native.CopyHeader{
 				MailboxID: r.mailboxID, LogSeq: 70, LogID: earlier, ListSeq: 1, MessageID: messageID, Kind: native.SessionMailCopyKindTooLarge, LogTime: old.UnixNano(), Change: 1,
 			})
-		}, 59},
+		}, 60},
 		{"a copy of a new message, and then one of a session that alone was behind", func() {
 			r.namedAs(r.name(0), 80, now)
 			r.namedAs(r.name(1), 45, old)

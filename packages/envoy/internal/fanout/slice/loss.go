@@ -499,8 +499,9 @@ func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
 // behindAt is the last log number that the slice had passed at the end of the mailboxes' whole part, where it was behind
 // by more than the margin then, and else the highest number. The copies that it lost were of later messages, and the
 // time of the loss does not tell it. The message of its highest copy is not passed, since another session can have lost
-// a copy of it. A lower copy can be of a session that was behind alone, and of two that count alike the one stored last
-// counts. A copy under a log that the present one does not name counts as of the log's first message.
+// a copy of it, but a copy of a message above the log's whole part shows that the slice had passed that part. A lower
+// copy can be of a session that was behind alone, and of two that count alike the one stored last counts. A copy under a
+// log that the present one does not name counts as of the log's first message.
 func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 	var own []*nats.RawStreamMsg
 	if err := l.newestEntries(ctx, min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last), func(raw *nats.RawStreamMsg) bool {
@@ -524,14 +525,14 @@ func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
 		}
 		log, _ := look.ParseIdentity(header.LogID)
 		through, _ := stores.Log.Bound(log)
-		if seq := min(header.LogSeq, through); !found || seq > highest {
+		if seq := min(max(header.LogSeq, 1)-1, through); !found || seq > highest {
 			found, highest, late = true, seq, raw.Time.Sub(time.Unix(0, header.LogTime))
 		}
 	}
 	if late <= l.cfg.LossMargin {
 		return math.MaxUint64, nil
 	}
-	return max(highest, 1) - 1, nil
+	return highest, nil
 }
 
 // newestEntries gives take the entries of the mailboxes up to last, the newest first by the hundred, until it has
