@@ -695,7 +695,7 @@ func TestASearchIndexCompactionThatKeepsFailingWaitsFiveSecondsDoubledUpToAMinut
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor)
+		search.RunSearchIndexCompactionOnForTest(ctx, fake, compactor, true)
 	}()
 	jittered := false
 	for i, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {

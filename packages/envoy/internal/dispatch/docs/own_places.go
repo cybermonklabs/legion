@@ -51,7 +51,7 @@ type placeDecision struct {
 }
 
 func placeRowOf(mark anchoredMark, block *string) pmdoc.PlaceRow {
-	row := pmdoc.PlaceRow{Mark: mark.markRef(), Quote: mark.anchor.Quote}
+	row := pmdoc.PlaceRow{Mark: mark.markRef(), Quote: mark.anchor.Quote, TornParts: mark.anchor.TornParts}
 	if block != nil {
 		row.BlockID = *block
 	}
@@ -143,6 +143,21 @@ func decidePlaces(tree *pmdoc.Node, marks []anchoredMark) (placeDecision, error)
 		decision.outside = decision.outside || finder.MarkedOutside(mark, ranges)
 	}
 	return decision, nil
+}
+
+func (p *settledPlaces) takeMarksWithoutPlace(live *pmdoc.Node, marks []anchoredMark) (map[anchorRowKey]bool, error) {
+	placing := make([]anchoredMark, len(marks))
+	for index, mark := range marks {
+		mark.anchor.BlockID = p.blockToFindBy(mark)
+		placing[index] = mark
+	}
+	decision, err := decidePlaces(live, placing)
+	if err != nil {
+		return nil, err
+	}
+	kept, _ := pmdoc.KeepMarksWithin(live, decision.kept)
+	*live = *kept
+	return decision.doubtful, nil
 }
 
 func insertsText(attrs pmdoc.MarkAttrs) bool {

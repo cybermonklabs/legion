@@ -18,8 +18,6 @@ func AgentFrameTimingClosingForTest(v *AgentFrameTiming) int { return v.Closing 
 
 var AgentFrameTimingRelayForTest = AgentFrameTiming.relay
 
-type BroadcastRecoveryForTest = BroadcastRecovery
-
 func CommentListCacheEvictedForTest(v *CommentListCache) int { return v.evicted }
 
 type CommentListCacheForTest = CommentListCache
@@ -35,8 +33,6 @@ func CommentListCacheItemsForTest(v *CommentListCache) map[CommentListKey]*list.
 func CommentListCacheMuForTest(v *CommentListCache) *sync.Mutex { return &v.mu }
 
 func CommentListCacheOrderForTest(v *CommentListCache) *list.List { return v.Order }
-
-var CommentListCachePutForTest = (*CommentListCache).put
 
 var CommentListContinuedByForTest = (*CommentList).ContinuedBy
 
@@ -129,8 +125,6 @@ const LiveSocketWriteWaitForTest = liveSocketWriteWait
 type LiveStreamFrameForTest = LiveStreamFrame
 
 type LiveSubscriptionStreamForTest = LiveSubscriptionStream
-
-const MaxDeliveryWindowForTest = maxDeliveryWindow
 
 const MaxEventPageForTest = MaxEventPage
 

@@ -7,11 +7,9 @@ body: |-
   In Codex with inbound messages off, `envoy_unsubscribe` no longer names the role of an earlier thread
   in `kept`.
   The fallback server carries out one subscribe or unsubscribe after the other, an unsubscribe there no
-  longer gives up the session's role and names it in `kept`, and it leaves a topic at the listener that
-  the session still follows in the other spelling of its issue.
-  In Claude Code and Codex too, a topic that the session follows in both spellings of its issue stays at
-  the listener until both are ended. Before, an unsubscribe of one spelling or a heartbeat ended both
-  there.
+  longer gives up the session's role and names it in `kept`.
+  A topic that the session follows in both spellings of its issue ends in both when the agent
+  unsubscribes from one. Before, the session went on following the other, which the listener had ended.
 time: 2026-12-31T20:00:00Z
 custom:
   Issue: INFRA-8612

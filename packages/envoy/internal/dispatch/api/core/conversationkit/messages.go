@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const maxMessageReplyPreview16 = 160
@@ -82,6 +83,7 @@ func (s *Server) CreateStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
+	recovery *core.RecoveryHandle[core.MessageRecovery],
 ) (model.Message, *displaymodel.WriteAdvice, error) {
 	var status string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
@@ -102,23 +104,28 @@ func (s *Server) CreateStoredMessage(
 		if err := plan.Queue(b); err != nil {
 			return err
 		}
-		return core.QueueRequestKeyRecovery(ctx, b, core.MessageRecovery{
+		if recovery == nil {
+			return nil
+		}
+		return recovery.Queue(ctx, b, core.MessageRecovery{
 			MessageID: plan.Message.ID, Delivery: plan.delivery, LiveView: input.LiveView,
 		})
 	}); err != nil {
 		return model.Message{}, nil, err
 	}
 	message := plan.Message
-	if err := s.Hooks.BeforeMessageCommit(ctx, tx, message, plan.intents); err != nil {
+	err = s.Hooks.BeforeMessageCommit(ctx, tx, message, plan.intents)
+	if err == nil && input.BeforeCommit != nil {
+		err = input.BeforeCommit(ctx, tx, message)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil {
 		return model.Message{}, nil, err
 	}
-	if input.BeforeCommit != nil {
-		if err := input.BeforeCommit(ctx, tx, message); err != nil {
-			return model.Message{}, nil, err
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.Message{}, nil, err
+	if input.Committed != nil {
+		input.Committed()
 	}
 	s.Publish(ctx, plan.Event)
 	if plan.Event.Payload.(model.MessageEventPayload).BodyTruncated {
@@ -259,6 +266,7 @@ func (s *Server) PrepareStoredMessage(
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
 	if input.MentionPeople != nil {
+		*input.MentionPeople = nil
 		mentionTargets, err = core.VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
 			return nil, err
@@ -388,10 +396,6 @@ func validMessageUrgency(value string) bool {
 	return slices.Contains(pmdoc.AskUrgencyChoices, value)
 }
 
-func ValidDelivery(value string) bool {
-	return value == "btw" || value == "aside" || value == "steer"
-}
-
 func validateMessageDelivery(target *string, delivery *string) (*string, string, error) {
 	if target == nil && delivery == nil {
 		return nil, "", nil
@@ -399,7 +403,7 @@ func validateMessageDelivery(target *string, delivery *string) (*string, string,
 	if target == nil || strings.TrimSpace(*target) == "" {
 		return nil, "", core.Errorf(apicode.MessageInput, "delivery requires target")
 	}
-	if delivery == nil || !ValidDelivery(*delivery) {
+	if delivery == nil || !listenerwire.IsDeliveryMode(*delivery) {
 		return nil, "", core.InputErrorf("delivery", apicode.MessageInput, "delivery must be one of btw, aside, steer")
 	}
 	parsed, err := model.ParseRoute(*target)

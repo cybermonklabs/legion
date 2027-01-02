@@ -12,6 +12,7 @@ import {
   free,
   held,
   holdOf,
+  LOST,
   newBench,
   runTo,
   THIRD_SESSION,
@@ -20,7 +21,6 @@ import {
 } from "../../test/native/role-cases";
 import type { Fault } from "../../test/native/role-service";
 
-const LOST = "reviewer lost to ";
 const LONG = told(30 * MINUTE);
 const SILENT: Fault = { answer: "lost" };
 const SLOW: Fault = { answer: { lateBy: 5_500 } };

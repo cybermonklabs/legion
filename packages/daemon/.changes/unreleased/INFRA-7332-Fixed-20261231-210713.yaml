@@ -7,7 +7,8 @@ body: |-
   repeated `task launch: Dispatch has not confirmed it; its claim waits for the next paced read of the
   issue`. The daemon now has Dispatch close each number that it never got, and then asks for the next
   one. A task that already stopped in this way starts again once this daemon runs. A launch that
-  Dispatch does have keeps its report and is retired as before.
+  Dispatch does have is retired as before, unless Dispatch holds its report: then the launch stays as
+  it is, and the daemon reads the issue again.
 time: 2026-12-31T21:07:13Z
 custom:
   Issue: INFRA-7332

@@ -1,0 +1,17 @@
+# nats-catchup-older-receipt-lands-last: the place of a receipt is written without the condition that the record is still the one that was read.
+# package: ./internal/catchup/
+# must fail: TestAReceiptMovesThePlaceOnceAndForward/the_older_one_lands_last
+--- a/packages/envoy/internal/catchup/stores/records.go
++++ b/packages/envoy/internal/catchup/stores/records.go
+@@ -94,9 +94,9 @@
+ 			return RecordWrite{}, err
+ 		}
+ 	}
+-	return s.changeRecord(ctx, publishTimeout, at, value, false, priorUnanswered, func(ctx context.Context, revision uint64) (uint64, error) {
++	return s.changeRecord(ctx, publishTimeout, at, value, false, priorUnanswered, func(ctx context.Context, _ uint64) (uint64, error) {
+ 		return s.publish(ctx, recordsStream, func(conn *nats.Conn) (uint64, error) {
+-			return kvpublish.Update(ctx, conn, recordsSubject+at.Key, value, revision)
++			return kvpublish.Put(ctx, conn, recordsSubject+at.Key, value)
+ 		})
+ 	})
+ }

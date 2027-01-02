@@ -21,6 +21,7 @@ type Code struct {
 	otherName   string
 	otherStatus int
 	meaning     string
+	ordinal     int
 }
 
 type codeKind uint8
@@ -188,7 +189,16 @@ var sortedCodes = sync.OnceValue(func() []Code {
 // All is the codes the API can answer, sorted by String.
 func All() []Code { return slices.Clone(sortedCodes()) }
 
+var ordinals int
+
+func numbered(c Code) Code {
+	ordinals++
+	c.ordinal = ordinals
+	return c
+}
+
 func declare(c Code) Code {
+	c = numbered(c)
 	all = append(all, c)
 	return c
 }
@@ -203,6 +213,10 @@ func sameInBoth(name string, status int, meaning string) Code {
 
 func renamed(v1Name string, status int, name, meaning string) Code {
 	return declare(Code{name: name, status: status, v1Name: v1Name, v1Status: status, meaning: meaning})
+}
+
+func restatused(name string, v1Status, status int, meaning string) Code {
+	return declare(Code{name: name, status: status, v1Name: name, v1Status: v1Status, meaning: meaning})
 }
 
 func v2Only(name string, status int, meaning string) Code {

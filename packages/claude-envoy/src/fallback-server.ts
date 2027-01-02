@@ -452,6 +452,7 @@ export async function executeFallbackTool(
           const answer = await client.subscribe({
             sessionID: identity.id,
             topics: [...followed],
+            exactTopics: true,
             directory: identity.directory,
             port: 0,
             title: "envoy-fallback",

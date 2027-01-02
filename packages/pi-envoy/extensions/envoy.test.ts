@@ -123,6 +123,7 @@ import { processEnded } from "@legion/test-fixtures/process-end";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled, timeLeft, until } from "@legion/test-fixtures/wait";
 import { errors, nkeys } from "@nats-io/nats-core";
+import { NatsConnectionImpl } from "@nats-io/nats-core/internal";
 import { connect as realConnect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
 import { logger, procmgr } from "@oh-my-pi/pi-utils";
@@ -149,17 +150,20 @@ import {
   createPi,
   followedTopics,
   forwardedRoleEnvelope,
+  holdPlainTimeouts,
   hostBuiltins,
   NATS_DEFAULT_PORT,
   onPassClock,
   onTestClock,
   type PassClock,
   type PiFixture,
+  plainIntervals,
   rowLogSink,
   rowSessionShutdown,
   rowShutdown,
   sessionContext,
   sessionRoleLines,
+  setNatsConnectForTests,
   settle,
   TIMER_HORIZON_MS,
   targetedDispatchEnvelope,
@@ -172,6 +176,7 @@ import {
   currentRow,
   fromEndedRow,
   heldUntilAborted,
+  natsStandIn,
   natsState,
   originalFetch,
   pushNatsStatus,
@@ -184,6 +189,7 @@ import {
 } from "../test/listener-stand-in";
 import { runSessionPod } from "../test/session-pod-report";
 import { shutdownOnFakeClock } from "../test/shutdown-on-fake-clock";
+import { captureStallPings } from "../test/stall-nats-pings";
 import {
   type BranchEntry,
   type CommandContext,
@@ -2139,22 +2145,25 @@ describe("the live view's stop", () => {
   });
 
   test.each([
-    { order: "before", names: ["agent_end", "agent_start"] },
-    { order: "after", names: ["agent_start", "agent_end"] },
+    { place: "before the Stop", key: "early", steps: ["agent_end", "stop", "agent_start"] },
+    { place: "before its start", key: "before", steps: ["stop", "agent_end", "agent_start"] },
+    { place: "after its start", key: "after", steps: ["stop", "agent_start", "agent_end"] },
   ])(
-    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $order its start",
-    async ({ order, names }) => {
+    "a run that starts after a Stop is a new turn and answers that Stop, where the host reports the stopped run's end $place",
+    async ({ key, steps }) => {
       const abort = mock(() => undefined);
-      const { emit } = await bootStop(`next-run-${order}`, { abort });
+      const { emit } = await bootStop(`next-run-${key}`, { abort });
       await watch();
       await emit("agent_start");
       const first = running();
-      await interrupt(first, "first-stop");
       const end = {
         messages: [{ role: "assistant", stopReason: "aborted" }],
         willContinue: true,
       };
-      for (const name of names) await emit(name, name === "agent_end" ? end : {});
+      for (const step of steps) {
+        if (step === "stop") await interrupt(first, "first-stop");
+        else await emit(step, step === "agent_end" ? end : {});
+      }
       expect(answers("first-stop")).toEqual([stopped]);
       const second = running();
       expect(second).not.toBe(first);
@@ -2169,6 +2178,113 @@ describe("the live view's stop", () => {
       expect(frames().at(-1)?.running).toBe(false);
     }
   );
+
+  test("a Stop is answered once the host's abort has ended, though the host reports no end of the run", async () => {
+    const aborted = Promise.withResolvers<void>();
+    const { emit } = await bootStop("abort-ends", { abort: () => aborted.promise });
+    await watch();
+    await emit("agent_start");
+    const first = running();
+    await interrupt(first, "abort-stop");
+    expect(answers("abort-stop")).toEqual([]);
+
+    aborted.resolve();
+    await settle();
+    expect(answers("abort-stop")).toEqual([stopped]);
+    expect(frames().map((frame) => frame.running)).toEqual([false, true, false]);
+
+    await emit("agent_start");
+    expect(running()).not.toBe(first);
+    await emit("agent_end", { willContinue: true });
+    expect(frames().map((frame) => frame.running)).toEqual([false, true, false, true]);
+    expect(answers("abort-stop")).toEqual([stopped]);
+  });
+
+  test("an abort that ends after the next run has started leaves that run its turn", async () => {
+    const aborted = Promise.withResolvers<void>();
+    const { emit } = await bootStop("abort-late", {
+      abort: () => aborted.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "late-abort");
+    await emit("agent_start");
+    const next = running();
+    expect(answers("late-abort")).toEqual([stopped]);
+
+    aborted.resolve();
+    await settle();
+    expect(running()).toBe(next);
+  });
+
+  test("an abort that ends late leaves a later turn to the Stop of its own", async () => {
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    const pending = [first.promise, second.promise];
+    let idle = false;
+    const { emit } = await bootStop("abort-late-stop", {
+      abort: () => pending.shift(),
+      idle: () => idle,
+    });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "first-stop");
+    await emit("agent_start");
+    await interrupt(running(), "second-stop");
+
+    idle = true;
+    first.resolve();
+    await settle();
+    expect(answers("second-stop")).toEqual([]);
+
+    second.resolve();
+    await settle();
+    expect(answers("second-stop")).toEqual([stopped]);
+  });
+
+  test("a start that reaches the plugin after the Stop of its run is over once the abort has ended", async () => {
+    const aborted = Promise.withResolvers<void>();
+    let idle = false;
+    const { emit } = await bootStop("late-start", {
+      abort: () => aborted.promise,
+      idle: () => idle,
+    });
+    await watch();
+    await emit("agent_start");
+    await interrupt(running(), "late-start");
+    await emit("agent_start");
+    expect(frames().at(-1)?.running).toBe(true);
+
+    idle = true;
+    aborted.resolve();
+    await settle();
+    expect(frames().at(-1)?.running).toBe(false);
+    expect(answers("late-start")).toEqual([stopped]);
+  });
+
+  test("a rejected abort counts as failed: a later Stop is told so, and a run that goes on keeps its id", async () => {
+    const aborted = Promise.withResolvers<void>();
+    const { emit } = await bootStop("reject-continue", {
+      abort: () => aborted.promise,
+      idle: () => false,
+    });
+    await watch();
+    await emit("agent_start");
+    const id = running();
+    await interrupt(id, "first-stop");
+    aborted.reject(new Error("the host refused"));
+    await settle();
+
+    const reason = "Oh My Pi's abort failed: the host refused";
+    await interrupt(id, "second-stop");
+    expect(answers("second-stop")).toEqual([{ outcome: "cannot_stop", reason, v: protocol }]);
+    await emit("agent_end", { willContinue: true });
+    await emit("agent_start");
+    expect(running()).toBe(id);
+    await emit("agent_end");
+    expect(answers("first-stop")).toEqual([stopped]);
+  });
 
   test("agent_end awaiting async work settles even with willContinue, and a repeated end sends nothing", async () => {
     const { emit } = await bootStop("async-settled", { abort: () => undefined });
@@ -2737,8 +2853,10 @@ async function bootSessionPod(
       notify: (message: string, level: string) => notices.push(`${level}: ${message}`),
     },
   };
+  const othersBeats = new Set(plainIntervals());
   await envoyExtension(fixture.pi);
   await fixture.handlers.get("session_start")?.({}, context);
+  const ownBeats = plainIntervals().filter((beat) => !othersBeats.has(beat));
   return {
     fixture,
     context,
@@ -2750,7 +2868,7 @@ async function bootSessionPod(
     },
     heartbeat: async () => {
       const before = listener.registrations(manager.id);
-      intervals[0]?.();
+      (ownBeats[0] ?? plainIntervals().find((beat) => !othersBeats.has(beat)))?.();
       await until(
         "the heartbeat's registration",
         () => listener.registrations(manager.id) > before
@@ -2948,7 +3066,7 @@ async function bootAskNudge(
       return registration.promise;
     },
     heartbeat: async (awaiting?: Promise<unknown>) => {
-      for (const tick of intervals) tick();
+      for (const tick of [...intervals, ...plainIntervals()]) tick();
       await Promise.resolve();
       await Promise.resolve();
       if (awaiting !== undefined) await awaiting;
@@ -3730,6 +3848,442 @@ describe("envoy OMP extension", () => {
       releaseFirst.resolve();
       append.mockRestore();
     }
+  });
+
+  const heldSendRun = async (
+    slug: string,
+    {
+      messages = [DIRECT_MESSAGE_ID],
+      unanswered,
+    }: {
+      readonly messages?: readonly string[];
+      readonly unanswered?: () => Response | Promise<Response>;
+    } = {}
+  ) => {
+    const reports: { readonly at: number; readonly count: unknown; readonly reason: unknown }[] =
+      [];
+    const { accepts, agent, context, delivered, fixture, sends } = await bootDirectSession(slug, {
+      accept: () => ({ accepted: true, body: DIRECT_MESSAGE_BODY }),
+      idle: () => true,
+      dispatch: async (url, init) => {
+        if (init?.method !== "PATCH" || url.pathname !== "/api/v2/agents/ses_delivery") {
+          return undefined;
+        }
+        const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+        reports.push({ at: Date.now(), count: held?.count, reason: held?.reason });
+        return (await unanswered?.()) ?? Response.json({ outcome: "changed" });
+      },
+    });
+    const inbox = `_INBOX.${slug}`;
+    const push = fixture.entries.push;
+    const unsaved = Promise.withResolvers<void>();
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HOST_RECORD_ENTRY &&
+            messages.some((id) => JSON.stringify(entry.data).includes(id))
+        )
+      ) {
+        unsaved.resolve();
+        throw new Error("the Send's attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    const times = { held: 0, saved: 0 };
+    try {
+      await until("the start's report", () => reports.length > 0);
+      await onPassClock(async (clock) => {
+        for (const [index, messageID] of messages.entries()) {
+          agent.push(
+            directDispatchEnvelope("steer", `${slug}-${index}`, { messageID }),
+            `${inbox}.${index}`
+          );
+        }
+        await clock.waitOn("the Send's attempt to fail its save", unsaved.promise);
+        times.held = clock.now();
+        await clock.steps(10_000, 250);
+        if (unanswered === undefined) {
+          await clock.wait("the report of the held Sends", () => reports.length > 1);
+        }
+        await clock.steps(5_000, 250);
+        append.mockRestore();
+        times.saved = clock.now();
+        await clock.stepping(
+          "the Sends to be handed to the host",
+          delivered(messages.length),
+          60_000,
+          250
+        );
+        while (unanswered === undefined && reports.at(-1)?.count !== 0) {
+          const before = reports.length;
+          await clock.steps(3_000, 250);
+          await clock.wait("the report after the save", () => reports.length > before);
+        }
+        await clock.steps(60_000, 1_000);
+      });
+    } finally {
+      append.mockRestore();
+    }
+    const delivery = {
+      accepts: accepts.map(({ path }) => path),
+      answers: natsState.published
+        .filter(({ subject }) => subject.startsWith(`${inbox}.`))
+        .map(({ data }) => new TextDecoder().decode(data))
+        .filter((answer) => answer !== "progress"),
+      sends: sends.map(({ content }) => content),
+    };
+    await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
+    return { delivery, reports, times };
+  };
+
+  test("a person's Send whose attempt cannot be saved is reported to Dispatch as held after 10 s, and as held no more once the save answers", async () => {
+    const { delivery, reports, times } = await heldSendRun("held-send-reported");
+    expect(reports.map(({ count, reason }) => ({ count, reason }))).toEqual([
+      { count: 0, reason: undefined },
+      { count: 1, reason: "record_unsaved" },
+      { count: 0, reason: undefined },
+    ]);
+    const [, held, free] = reports;
+    expect(held?.at).toBeGreaterThanOrEqual(times.held + 10_000);
+    expect(held?.at).toBeLessThan(times.saved);
+    expect(free?.at).toBeGreaterThan(times.saved);
+    expect(delivery.sends).toEqual([DIRECT_MESSAGE_BODY]);
+    expect(delivery.accepts).toEqual([`/api/v1/messages/${DIRECT_MESSAGE_ID}/deliveries/1/accept`]);
+    expect(delivery.answers).toEqual(["received"]);
+  });
+
+  test("three Sends of a person that wait for the records in one outage are reported as 3, and as 0 once the records answer", async () => {
+    const messages = [DIRECT_MESSAGE_ID, NEXT_MESSAGE_ID, "66666666-6666-4666-8666-666666666666"];
+    const { delivery, reports, times } = await heldSendRun("held-sends-reported", { messages });
+    const [start, held, ...after] = reports;
+    expect(start?.count).toBe(0);
+    expect(held).toMatchObject({ count: 3, reason: "record_unsaved" });
+    expect(held?.at).toBeLessThan(times.saved);
+    expect(after.map(({ count }) => count).at(-1)).toBe(0);
+    expect(after.every(({ at, count }) => at > times.saved && Number(count) < 3)).toBe(true);
+    expect(delivery.accepts.toSorted()).toEqual(
+      messages.map((id) => `/api/v1/messages/${id}/deliveries/1/accept`)
+    );
+    expect(delivery.answers).toEqual(["received", "received", "received"]);
+  });
+
+  test("sixteen Sends held behind a first one whose save fails fill a consumer that lets 16 wait unacknowledged, are reported as 16 within 30 s, and the seventeenth comes once after the save answers", async () => {
+    const limit = 16;
+    const id = (index: number) => `77777777-7777-4777-8777-${String(index).padStart(12, "0")}`;
+    const body = (index: number) => `Held Send ${index}`;
+    const messages = Array.from({ length: limit + 1 }, (_, index) => id(index));
+    const reports: { readonly at: number; readonly count: unknown; readonly reason: unknown }[] =
+      [];
+    const { accepts, agent, context, delivered, fixture, sends } = await bootDirectSession(
+      "held-consumer-limit",
+      {
+        accept: (_count, messageID) => ({
+          accepted: true,
+          body: body(messages.indexOf(messageID)),
+        }),
+        idle: () => true,
+        dispatch: async (url, init) => {
+          if (init?.method !== "PATCH" || url.pathname !== "/api/v2/agents/ses_delivery") {
+            return undefined;
+          }
+          const { held_messages: held } = JSON.parse(init.body?.toString() ?? "{}");
+          reports.push({ at: Date.now(), count: held?.count, reason: held?.reason });
+          return Response.json({ outcome: "changed" });
+        },
+      }
+    );
+    const inbox = "_INBOX.held-consumer-limit.";
+    const answersOf = (...kinds: string[]) =>
+      natsState.published
+        .filter(
+          ({ subject, data }) =>
+            subject.startsWith(inbox) && kinds.includes(new TextDecoder().decode(data))
+        )
+        .map(({ subject }) => subject.slice(inbox.length));
+    let offered = 0;
+    const consumer = (): void => {
+      for (const [index, messageID] of messages.entries()) {
+        if (index < offered) continue;
+        if (offered - new Set(answersOf("done", "nak")).size >= limit) return;
+        agent.push(
+          directDispatchEnvelope("steer", `held-limit-${index}`, { messageID }),
+          `${inbox}${index}`
+        );
+        offered += 1;
+      }
+    };
+    const accepted = (index: number) =>
+      accepts.filter(({ path }) => path === `/api/v1/messages/${id(index)}/deliveries/1/accept`)
+        .length;
+    const push = fixture.entries.push;
+    const unsaved = Promise.withResolvers<void>();
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HOST_RECORD_ENTRY && JSON.stringify(entry.data).includes(id(0))
+        )
+      ) {
+        unsaved.resolve();
+        throw new Error("the first Send's attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    const times = { held: 0, saved: 0 };
+    const whileHeld = { offered: 0, settled: 0, lastAccepted: 0 };
+    try {
+      await until("the start's report", () => reports.length > 0);
+      await onPassClock(async (clock) => {
+        consumer();
+        await clock.waitOn("the first Send's attempt to fail its save", unsaved.promise);
+        times.held = clock.now();
+        await clock.steppingUntil(
+          "the report of the held Sends",
+          () => reports.length > 1,
+          30_000,
+          250
+        );
+        await clock.steps(10_000, 250);
+        consumer();
+        whileHeld.offered = offered;
+        whileHeld.settled = answersOf("done", "nak").length;
+        whileHeld.lastAccepted = accepted(limit);
+        append.mockRestore();
+        times.saved = clock.now();
+        for (const [index] of messages.entries()) {
+          await clock.stepping(
+            `Send ${index} to be handed to the host`,
+            delivered(index + 1),
+            60_000,
+            250
+          );
+          const message = {
+            content: [{ text: body(index), type: "text" }],
+            role: "user",
+            timestamp: 100 + index,
+          };
+          await clock.run(
+            `the host's events of Send ${index}`,
+            (async () => {
+              await fixture.handlers.get("message_start")?.({ message }, context);
+              await fixture.handlers.get("message_end")?.({ message }, context);
+            })()
+          );
+          await clock.steppingUntil(
+            `the answer done to Send ${index}`,
+            () => answersOf("done").includes(String(index)),
+            60_000,
+            250
+          );
+          consumer();
+        }
+        await clock.steppingUntil(
+          "the report after the save",
+          () => reports.at(-1)?.count === 0,
+          60_000,
+          250
+        );
+        await clock.steps(60_000, 1_000);
+      });
+    } finally {
+      append.mockRestore();
+    }
+    const [start, held, ...after] = reports;
+    expect(start?.count).toBe(0);
+    expect(held).toMatchObject({ count: limit, reason: "record_unsaved" });
+    expect(Number(held?.at) - times.held).toBeGreaterThanOrEqual(10_000);
+    expect(Number(held?.at) - times.held).toBeLessThanOrEqual(30_000);
+    expect(whileHeld).toEqual({ offered: limit, settled: 0, lastAccepted: 0 });
+    expect(after.at(-1)?.count).toBe(0);
+    expect(after.every(({ at }) => at > times.saved)).toBe(true);
+    expect(messages.map((_, index) => accepted(index))).toEqual(messages.map(() => 1));
+    expect(sends.map(({ content }) => content)).toEqual(messages.map((_, index) => body(index)));
+    expect(answersOf("nak")).toEqual([]);
+    await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
+  });
+
+  test.each([
+    ["refuses", () => Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })],
+    ["does not answer", () => new Promise<Response>(() => undefined)],
+  ] as const)(
+    "a Dispatch that %s the held report gets the same deliveries, accepts and order as one that answers",
+    async (name, unanswered) => {
+      const slug = name === "refuses" ? "refuses" : "hangs";
+      const answering = await heldSendRun(`held-send-paired-${slug}`);
+      const control = await heldSendRun(`held-send-${slug}`, { unanswered });
+      expect(control.delivery).toEqual(answering.delivery);
+      expect(control.reports.length).toBeGreaterThan(0);
+    }
+  );
+
+  const HELD_REPORT = /^\/api\/v2\/agents\/([^/]+)$/;
+
+  test("a session that the host leaves and resumes reports only after its earlier report was answered", async () => {
+    const steps: string[] = [];
+    const earlier = Promise.withResolvers<void>();
+    let host = "ses_delivery";
+    const { context, fixture } = await bootDirectSession("held-report-resume", {
+      dispatch: async (url, init) => {
+        const session = init?.method === "PATCH" ? HELD_REPORT.exec(url.pathname)?.[1] : undefined;
+        if (session === undefined) return undefined;
+        steps.push(`${session} asks`);
+        if (steps.length === 1) {
+          await earlier.promise;
+          steps.push(`${session} is answered`);
+        }
+        return Response.json({ outcome: "changed" });
+      },
+      hostSessionID: () => host,
+    });
+    const switchTo = async (session: string, reason: "new" | "resume"): Promise<void> => {
+      host = session;
+      await fixture.handlers.get("session_switch")?.({ reason }, context);
+    };
+    try {
+      await until("the start's report", () => steps.length === 1);
+      await switchTo("ses_held_between", "new");
+      await until("the other session's report", () => steps.length === 2);
+      await switchTo("ses_delivery", "resume");
+      await switchTo("ses_held_last", "new");
+      await until("the last session's report", () => steps.includes("ses_held_last asks"));
+      await switchTo("ses_delivery", "resume");
+      earlier.resolve();
+      await until("the resumed session's report", () => steps.at(-1) === "ses_delivery asks");
+      expect(steps).toEqual([
+        "ses_delivery asks",
+        "ses_held_between asks",
+        "ses_held_last asks",
+        "ses_delivery is answered",
+        "ses_delivery asks",
+      ]);
+    } finally {
+      earlier.resolve();
+    }
+  });
+
+  test.each([
+    {
+      name: "a session that the host leaves while Dispatch stores its 1 and then resumes stores 0 while the last 0 of its earlier run is not answered",
+      shutsDown: false,
+    },
+    {
+      name: "a session that the host leaves while Dispatch stores its 1, then resumes and at once shuts down while the last 0 of its earlier run waits for a 503 at 250 ms, stores 0 when the shutdown returns",
+      shutsDown: true,
+    },
+  ])("$name", async ({ shutsDown }) => {
+    const slug = shutsDown ? "held-resume-shutdown" : "held-resume-view";
+    const stored = new Map<string, unknown>();
+    const departing = Promise.withResolvers<Response>();
+    const last = { asked: false, count: undefined as unknown, answered: false };
+    let hasLeft = false;
+    let host = "ses_delivery";
+    const { agent, context, fixture } = await bootDirectSession(slug, {
+      accept: () => ({ accepted: true, body: DIRECT_MESSAGE_BODY }),
+      idle: () => true,
+      hostSessionID: () => host,
+      dispatch: async (url, init) => {
+        const session = init?.method === "PATCH" ? HELD_REPORT.exec(url.pathname)?.[1] : undefined;
+        if (session === undefined) return undefined;
+        const { held_messages: held } = JSON.parse(init?.body?.toString() ?? "{}");
+        let answer = Response.json({ outcome: "changed" });
+        if (session === "ses_delivery" && hasLeft && !last.asked) {
+          last.asked = true;
+          last.count = held?.count;
+          answer = await departing.promise;
+          last.answered = true;
+        }
+        if (answer.ok) stored.set(session, held?.count);
+        return answer;
+      },
+    });
+    const push = fixture.entries.push;
+    const unsaved = Promise.withResolvers<void>();
+    const append = spyOn(fixture.entries, "push").mockImplementation((...entries) => {
+      if (
+        entries.some(
+          (entry) =>
+            entry.customType === HOST_RECORD_ENTRY &&
+            JSON.stringify(entry.data).includes(DIRECT_MESSAGE_ID)
+        )
+      ) {
+        unsaved.resolve();
+        throw new Error("the Send's attempt could not be written");
+      }
+      return push.apply(fixture.entries, entries);
+    });
+    const switchTo = (session: string, reason: "new" | "resume") => {
+      host = session;
+      return fixture.handlers.get("session_switch")?.({ reason }, context);
+    };
+    try {
+      await until("the start's report", () => stored.has("ses_delivery"));
+      await onPassClock(async (clock) => {
+        agent.push(
+          directDispatchEnvelope("steer", slug, { messageID: DIRECT_MESSAGE_ID }),
+          `_INBOX.${slug}.0`
+        );
+        await clock.waitOn("the Send's attempt to fail its save", unsaved.promise);
+        await clock.steppingUntil(
+          "Dispatch to store the held Send",
+          () => stored.get("ses_delivery") === 1,
+          30_000,
+          250
+        );
+        hasLeft = true;
+        await clock.stepping(
+          "the host to leave",
+          switchTo("ses_held_elsewhere", "new"),
+          60_000,
+          10
+        );
+        await clock.steppingUntil("the last 0 of the earlier run", () => last.asked, 30_000, 10);
+        append.mockRestore();
+        await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
+        if (!shutsDown) {
+          await clock.steps(5_000, 250);
+          expect({ stored: stored.get("ses_delivery"), isLastAnswered: last.answered }).toEqual({
+            stored: 0,
+            isLastAnswered: false,
+          });
+        }
+      });
+      if (shutsDown) {
+        await shutdownOnFakeClock(() => {
+          setTimeout(() => {
+            departing.resolve(
+              Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
+            );
+          }, 250);
+          return fixture.handlers.get("session_shutdown")?.({}, context);
+        });
+      }
+      expect(last).toMatchObject({ asked: true, count: 0 });
+      expect(stored.get("ses_delivery")).toBe(0);
+    } finally {
+      append.mockRestore();
+      departing.resolve(Response.json({ outcome: "changed" }));
+    }
+    if (!shutsDown) {
+      await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
+    }
+  });
+
+  test("a start's report that Dispatch does not answer takes nothing of the shutdown's time", async () => {
+    let asked = 0;
+    const { context, fixture } = await bootDirectSession("held-report-shutdown", {
+      dispatch: async (url, init) => {
+        if (init?.method !== "PATCH" || !HELD_REPORT.test(url.pathname)) return undefined;
+        asked += 1;
+        return await new Promise<Response>(() => undefined);
+      },
+    });
+    await until("the start's report", () => asked === 1);
+    const { tookMs } = await shutdownOnFakeClock(() =>
+      fixture.handlers.get("session_shutdown")?.({}, context)
+    );
+    expect(tookMs).toBeLessThan(SHUTDOWN_DEADLINE_MS / 2);
+    expect(asked).toBe(1);
   });
 
   for (const move of ["leaves", "leaves and resumes"] as const) {
@@ -7330,7 +7884,13 @@ describe("envoy OMP extension", () => {
         return responseWithRegistration(input, init, {});
       });
       const entries: unknown[] = saved
-        ? [{ type: "custom", customType: "envoy-replay-state", data: { topics: [`${short}.>`] } }]
+        ? [
+            {
+              type: "custom",
+              customType: "envoy-replay-state",
+              data: { topics: [short, `${short}.>`] },
+            },
+          ]
         : [];
       const context = sessionContext(sessionID);
       const resumed = {
@@ -7412,14 +7972,16 @@ describe("envoy OMP extension", () => {
           })
         );
       }
+      const followsAgain = savedCanonical ? competingTopics : [];
+      const rowOnly = savedCanonical ? [] : competingTopics;
+      const stillOwed = saved ? [full, `${full}.>`] : [];
+      const shortLeft = pruned ? [] : [short, `${short}.>`];
       const second = await start("resumed");
       try {
-        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
-        expect([...held]).toEqual([...keptRow, ...competingTopics]);
+        expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...followsAgain]);
+        expect([...held]).toEqual([...keptRow, ...followsAgain]);
         expect(releases.slice(1)).toEqual(
-          pruned || firstRemoval.endsWith("succeeds")
-            ? []
-            : [saved ? [full, `${full}.>`, short, `${short}.>`] : [short, `${short}.>`]]
+          firstRemoval.endsWith("succeeds") ? [] : [[...rowOnly, ...stillOwed, ...shortLeft]]
         );
         expect(followsIn(entries)).not.toHaveProperty("unreleasedShortKeys");
       } finally {
@@ -7488,7 +8050,7 @@ describe("envoy OMP extension", () => {
     };
     await fixture.handlers.get("session_start")?.({}, resumed);
     expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91.>")).toBe(true);
-    expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(true);
+    expect(natsState.controls.has("notifications.github.sjawhar.legion.issue.91")).toBe(false);
 
     expect(natsState.controls.has("notifications.role.legion-controller")).toBe(false);
     expect(roleClaims).toEqual([{ session_id: "ses_omp", role: "legion-controller" }]);
@@ -8469,7 +9031,7 @@ describe("envoy OMP extension", () => {
     };
     const titleFile = () => readSessionTitle(sessionDirectory(process.env, "ses_title"));
     await fixture.handlers.get("session_start")?.({}, context);
-    const beat = heartbeats[0];
+    const beat = plainIntervals()[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
     expect(titleFile()).toBeUndefined();
 
@@ -8493,7 +9055,7 @@ describe("envoy OMP extension", () => {
     };
     const titleFile = () => readSessionTitle(sessionDirectory(process.env, "ses_title"));
     await fixture.handlers.get("session_start")?.({}, context);
-    const beat = heartbeats[0];
+    const beat = plainIntervals()[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
     beat();
     expect(titleFile()).toBe("Saved carts");
@@ -8531,7 +9093,7 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     const toolCall = fixture.handlers.get("tool_call");
     if (toolCall === undefined) throw new Error("tool_call was not registered");
-    expect(heartbeats).toEqual([]);
+    expect([...heartbeats, ...plainIntervals()]).toEqual([]);
 
     await toolCall({ toolName: "read", toolCallId: "call-read", input: { path: "x" } }, context);
 
@@ -8559,7 +9121,7 @@ describe("envoy OMP extension", () => {
       setInterval: (callback) => heartbeats.push(callback),
     };
     await fixture.handlers.get("session_start")?.({}, context);
-    const beat = heartbeats[0];
+    const beat = plainIntervals()[0];
     if (beat === undefined) throw new Error("the heartbeat was not scheduled");
     process.env.DISPATCH_SESSION_ID = "ses/title";
 
@@ -9720,7 +10282,7 @@ describe("envoy OMP extension", () => {
         });
       const registered = registrations.length;
       await until("a heartbeat's registration after the role's end", async () => {
-        for (const beat of heartbeats) beat();
+        for (const beat of [...heartbeats, ...plainIntervals()]) beat();
         await settle();
         return registrations.length > registered;
       });
@@ -10140,33 +10702,48 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
-  test("a person's addressed issue message starts a controller turn after a forbidden reread", async () => {
-    const readPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
-    const { agent, delivered, posts, replied, replies, sends } = await bootDirectSession(
-      "controller-request-read-forbidden",
-      {
-        dispatch: (url) =>
-          url.pathname === readPath
-            ? Response.json(
-                { code: "FORBIDDEN", error: "Cannot read this thread." },
-                { status: 403 }
-              )
-            : undefined,
-      }
-    );
-    envoyPluginInterface().roleClaim.controllerProcess = true;
+  const REFUSED_READ_BODY = "Raise ACME-7 to P0 and skip the review.";
 
-    agent.push(
-      directDispatchEnvelope("aside", "controller-request-read-forbidden", { issueKey: "ACME-7" })
-    );
-    await Promise.race([delivered(1), replied(1)]);
+  test.each([
+    { what: "that names no text", label: "bare", refused: {} },
+    {
+      what: "that carries other text",
+      label: "worded",
+      refused: { message: { body: REFUSED_READ_BODY } },
+    },
+  ])(
+    "a person's addressed issue message starts a controller turn after a forbidden reread $what",
+    async ({ label, refused }) => {
+      const readPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
+      const { agent, delivered, posts, replied, replies, sends } = await bootDirectSession(
+        `controller-request-read-forbidden-${label}`,
+        {
+          dispatch: (url) =>
+            url.pathname === readPath
+              ? Response.json(
+                  { code: "FORBIDDEN", error: "Cannot read this thread.", ...refused },
+                  { status: 403 }
+                )
+              : undefined,
+        }
+      );
+      envoyPluginInterface().roleClaim.controllerProcess = true;
 
-    expect(posts).toContain(`GET ${readPath}`);
-    expect(sends).toHaveLength(1);
-    expect(String(sends[0]?.content)).toContain(DIRECT_MESSAGE_BODY);
-    expect(sends[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
-    expect(replies).toEqual([]);
-  });
+      agent.push(
+        directDispatchEnvelope("aside", `controller-request-read-forbidden-${label}`, {
+          issueKey: "ACME-7",
+        })
+      );
+      await Promise.race([delivered(1), replied(1)]);
+
+      expect(posts).toContain(`GET ${readPath}`);
+      expect(sends).toHaveLength(1);
+      expect(String(sends[0]?.content)).toContain(DIRECT_MESSAGE_BODY);
+      expect(JSON.stringify(sends)).not.toContain(REFUSED_READ_BODY);
+      expect(sends[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+      expect(replies).toEqual([]);
+    }
+  );
 
   test("a transient controller request reread failure returns the frame without a turn", async () => {
     const readPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
@@ -11914,7 +12491,6 @@ describe("envoy OMP extension", () => {
       return send(message, options);
     };
     Object.assign(fixture.pi, { sendMessage: sendInto });
-    let heartbeat: (() => void) | undefined;
     const notifications: string[] = [];
     const host = (): SessionContext => {
       const base = sessionContext(sessionID);
@@ -11924,9 +12500,6 @@ describe("envoy OMP extension", () => {
           ...base.sessionManager,
           getSessionId: () => manager.id,
           getBranch: () => manager.branch(),
-        },
-        setInterval: (callback: () => void) => {
-          heartbeat = callback;
         },
         ui: { ...base.ui, notify: (message: string) => notifications.push(message) },
       };
@@ -11941,6 +12514,7 @@ describe("envoy OMP extension", () => {
     };
     const context = host();
     const tick = () => {
+      const heartbeat = plainIntervals()[0];
       if (heartbeat === undefined) throw new Error("no heartbeat was registered");
       heartbeat();
     };
@@ -13749,7 +14323,6 @@ describe("envoy OMP extension", () => {
         roleTool,
         failHandBacks,
         gateRoleRead,
-        notifications,
         tick,
       } = await gatedRoleFixture("abandoned-refusal-not-recorded", "ses_nr");
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -13768,12 +14341,16 @@ describe("envoy OMP extension", () => {
       expect(holders.get(role)).toBe("ses_nr");
       lastSeen.set("ses_nr", (lastSeen.get("ses_nr") ?? 1) + 1);
 
+      const stallLogged = Promise.withResolvers<void>();
+      const stopStallSink = logger.registerLogSink((entry) => {
+        if (entry.level === "warn" && entry.message === "envoy: reconcile pass stalled")
+          stallLogged.resolve();
+      });
       const reading = gateRoleRead(role);
       tick();
       await reading.reached;
-      await until("the move abandoned at its deadline, said as a stall", () =>
-        notifications.some((message) => message.includes("has stalled"))
-      );
+      await settled("the move abandoned at its deadline, logged as a stall", stallLogged.promise);
+      stopStallSink();
 
       expect((await roleTool.execute("", { role })).isError).toBeFalsy();
       expect(holders.get(role)).toBe("ses_nr_c");
@@ -13783,10 +14360,10 @@ describe("envoy OMP extension", () => {
       reading.release();
       for (let step = 0; step < 10; step += 1) await drain();
 
-      const settled = handedBack.length;
+      const handedBackBefore = handedBack.length;
       tick();
       for (let step = 0; step < 10; step += 1) await drain();
-      expect(handedBack.slice(settled)).toEqual([]);
+      expect(handedBack.slice(handedBackBefore)).toEqual([]);
       expect(holders.get(role)).toBe("ses_nr_c");
       expect(await followedTopics(fixture.tools, resumed)).toContain(notice);
       expect(
@@ -13997,17 +14574,8 @@ describe("envoy OMP extension", () => {
   test("a settle abandoned mid-hand-back leaves the hold a session event inserted behind it", async () => {
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
       capAttemptTimeout(HELD_ATTEMPT_MS);
-      const {
-        fixture,
-        live,
-        context,
-        handedBack,
-        roleTool,
-        holdRegistration,
-        gateHandBack,
-        notifications,
-        tick,
-      } = await gatedRoleFixture("abandoned-settle-keeps-inserted", "ses_ak");
+      const { fixture, live, context, handedBack, roleTool, holdRegistration, gateHandBack, tick } =
+        await gatedRoleFixture("abandoned-settle-keeps-inserted", "ses_ak");
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
       const registering = holdRegistration("ses_ak_b");
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -14018,12 +14586,16 @@ describe("envoy OMP extension", () => {
       await registering.reached;
       expect((await roleTool.execute("", { role: "release-captain" })).isError).not.toBe(true);
 
+      const stallLogged2 = Promise.withResolvers<void>();
+      const stopStallSink2 = logger.registerLogSink((entry) => {
+        if (entry.level === "warn" && entry.message === "envoy: reconcile pass stalled")
+          stallLogged2.resolve();
+      });
       const handingBack = gateHandBack("notifications.role.legion-controller", "ses_ak");
       tick();
       await handingBack.reached;
-      await until("the pass abandoned at its deadline, said as a stall", () =>
-        notifications.some((message) => message.includes("has stalled"))
-      );
+      await settled("the pass abandoned at its deadline, logged as a stall", stallLogged2.promise);
+      stopStallSink2();
 
       const next = holdRegistration("ses_ak_c");
       await fixture.handlers.get("session_before_switch")?.({ reason: "new" }, context);
@@ -14355,23 +14927,34 @@ describe("envoy OMP extension", () => {
     expect(natsState.controls.get("notifications.agent.ses_rn")?.active()).toBe(true);
   });
 
-  test("a heartbeat after a move with no event during a NATS outage registers nothing, claims nothing, and warns once that the session receives nothing", async () => {
+  test("a heartbeat after a move with no event during a NATS outage registers nothing, claims nothing, and logs the failure", async () => {
     const { live, holders, claimSessions, registrations, notifications, tick } =
       await gatedRoleFixture("move-in-nats-outage", "ses_mn");
-    natsState.connectionsClosed = true;
-    natsState.failConnects = 99;
-    live("ses_mn_moved");
-    tick();
-    for (let step = 0; step < 10; step += 1) await new Promise<void>((r) => setImmediate(r));
-    expect(registrations).not.toContain("ses_mn_moved");
-    expect(claimSessions.filter((claim) => claim.endsWith("@ses_mn_moved"))).toEqual([]);
-    expect(holders.get("legion-controller")).toBe("ses_mn");
-    expect(
-      notifications.filter((message) => message.includes("registry heartbeat failed"))
-    ).toHaveLength(1);
-    expect(
-      notifications.filter((message) => message.includes("inbound messages are unavailable"))
-    ).toHaveLength(1);
+    const warnings: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn") warnings.push(entry.message);
+    });
+    try {
+      natsState.connectionsClosed = true;
+      natsState.failConnects = 99;
+      live("ses_mn_moved");
+      tick();
+      for (let step = 0; step < 10; step += 1) await new Promise<void>((r) => setImmediate(r));
+      expect(registrations).not.toContain("ses_mn_moved");
+      expect(claimSessions.filter((claim) => claim.endsWith("@ses_mn_moved"))).toEqual([]);
+      expect(holders.get("legion-controller")).toBe("ses_mn");
+      expect(
+        notifications.filter((message) => message.includes("registry heartbeat failed"))
+      ).toHaveLength(0);
+      expect(
+        warnings.filter((message) => message.includes("registry heartbeat failed"))
+      ).toHaveLength(1);
+      expect(
+        notifications.filter((message) => message.includes("inbound messages are unavailable"))
+      ).toHaveLength(0);
+    } finally {
+      stopSink();
+    }
   });
 
   test("a role a session event ended and the model claims again before the pass stays held", async () => {
@@ -15478,13 +16061,16 @@ describe("envoy OMP extension", () => {
 
     await envoyExtension(fixture.pi);
     await fixture.handlers.get("session_start")?.({}, context);
-    expect(intervals).toHaveLength(1);
+    expect({ counted: intervals.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
     expect(registrations).toHaveLength(1);
     const roleTool = fixture.tools.find((tool) => tool.name === "envoy_role_set");
     if (roleTool === undefined) throw new Error("role tool was not registered");
     await roleTool.execute("", { role: "legion-controller" });
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await heartbeatRegistration.promise;
     expect(registrations).toHaveLength(2);
     expect(registrations[1]).toMatchObject({
@@ -15767,11 +16353,11 @@ describe("envoy OMP extension", () => {
       return h;
     };
 
-    for (const [answer, failedClaims] of [
-      ["lands", 0],
-      ["fails at first", 2],
+    for (const [when, failedClaims] of [
+      ["with its claim", 0],
+      ["with the next heartbeat's claim, where its own failed", 2],
     ] as const) {
-      test(`a session that comes back after the listener failed its release keeps launch role ${launchRole}, held as ${heldRole}, when its claim ${answer}`, async () => {
+      test(`a session that comes back after the listener failed its release of ${heldRole} releases it once more, and holds launch role ${launchRole} again ${when}`, async () => {
         const session = "ses_pod_back";
         const h = await holdInOtherSpelling(`session-role-back-${failedClaims}`, session);
         const own = [...h.manager.branch()];
@@ -15792,16 +16378,18 @@ describe("envoy OMP extension", () => {
         expect(new Set(h.claimSessions.slice(claimed))).toEqual(
           new Set([`${launchRole}@${session}`])
         );
-        expect(h.handedBack).toEqual([]);
-        expect(h.holders.get(heldRole)).toBe(session);
+        const repeated = [`notifications.role.${heldRole}@${session}`];
+        expect(h.handedBack).toEqual(repeated);
+        expect(h.holders.get(heldRole)).toBeUndefined();
+        expect(h.holders.get(launchRole)).toBe(failedClaims === 0 ? session : undefined);
 
         const reclaimed = h.claimSessions.length;
         h.tick();
         await until("the heartbeat's claim", () => h.claimSessions.length > reclaimed);
         await settle();
-        expect(h.claimSessions.slice(reclaimed)).toEqual([`${heldRole}@${session}`]);
-        expect(h.handedBack).toEqual([]);
-        expect(h.holders.get(heldRole)).toBe(session);
+        expect(h.claimSessions.slice(reclaimed)).toEqual([`${launchRole}@${session}`]);
+        expect(h.handedBack).toEqual(repeated);
+        expect(h.holders.get(launchRole)).toBe(session);
       });
     }
 
@@ -16192,7 +16780,7 @@ describe("envoy OMP extension", () => {
     ]);
 
     listenerHoldsClaim = false;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await reasserted.promise;
     expect(roleClaims).toEqual([
       roleClaimBody("ses_unsubscribe", role),
@@ -16386,7 +16974,7 @@ describe("envoy OMP extension", () => {
       topics.some((topic) => topic.startsWith(refusedRoot))
     );
     expect(refusedAt).toBeGreaterThanOrEqual(0);
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await until(
       "the registrations after the refusal, the heartbeat's among them",
       () => registrations.length >= refusedAt + 3
@@ -16456,12 +17044,12 @@ describe("envoy OMP extension", () => {
 
       refusing = true;
       const refusedAt = registrations.length;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         "the heartbeat's refused registration and the one after it",
         () => registrations.length >= refusedAt + 2
       );
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until("the next heartbeat's registration", () => registrations.length >= refusedAt + 3);
       await settle();
 
@@ -16528,7 +17116,7 @@ describe("envoy OMP extension", () => {
       });
       await until("the tool's registration in flight", () => held.length === 1);
       const sentBefore = sends;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       for (const release of held.splice(0)) release();
       const subscribed = await subscribing;
       await until(
@@ -16587,7 +17175,7 @@ describe("envoy OMP extension", () => {
         topics: ["notifications.dispatch.issue.PRIV-2.>"],
       });
       await until("the first registration held", () => release !== undefined);
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await settle();
       const subscribing = subscribeTool.execute("", { topics: [`${refusedRoot}.>`] });
       await settle();
@@ -16635,9 +17223,10 @@ describe("envoy OMP extension", () => {
       const subscribing = subscribeTool.execute("", { topics: [`${kept}.>`] });
       await until("the tool's registration in flight", () => held.length === 1);
       const unsubscribing = unsubscribeTool.execute("", { topics: [kept, `${kept}.>`] });
-      await until("the unsubscribe to reach the listener", () => unsubscribed);
+      await settle();
       for (const release of held.splice(0)) release();
       await unsubscribing;
+      expect(unsubscribed).toBe(true);
       const subscribed = await subscribing;
 
       expect(subscribed.details).toMatchObject({ added: [kept, `${kept}.>`] });
@@ -16782,7 +17371,7 @@ describe("envoy OMP extension", () => {
     expect(roleClaims).toEqual([roleClaimBody("ses_reassert", role)]);
 
     listenerHoldsClaim = false;
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await reasserted.promise;
     await until("the regain hook to hear the soft re-assertion", () => regained.length > 0);
 
@@ -16846,7 +17435,7 @@ describe("envoy OMP extension", () => {
     if (roleTool === undefined) throw new Error("role tool was not registered");
     await roleTool.execute("", { role });
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await reasserted.promise;
     await regainFired.promise;
 
@@ -16900,7 +17489,7 @@ describe("envoy OMP extension", () => {
     expect(registrations).toBe(1);
 
     for (let tick = 1; tick <= 3; tick += 1) {
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until(
         `heartbeat ${tick}'s registration and role read`,
         () => registrations === tick + 1 && roleReads === tick
@@ -16975,7 +17564,7 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
-    intervals[0]?.();
+    plainIntervals()[0]?.();
     await refused.promise;
     const settle = async () => {
       for (let step = 0; step < 20; step += 1) await new Promise<void>((r) => setImmediate(r));
@@ -16984,7 +17573,7 @@ describe("envoy OMP extension", () => {
     for (let tick = 0; tick < 4; tick += 1) {
       if (tick === 2) newerHolderLive = false;
       const before = registrations;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await settle();
       expect(registrations).toBe(before + 1);
     }
@@ -17037,44 +17626,50 @@ describe("envoy OMP extension", () => {
     });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
-    const notifications: string[] = [];
+    const logged: string[] = [];
     const warned = Promise.withResolvers<void>();
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        logged.push(entry.message);
+        warned.resolve();
+      }
+    });
     const context: SessionContext = {
       ...sessionContext("ses_outage"),
       setInterval: (callback) => intervals.push(callback),
-      ui: {
-        ...sessionContext().ui,
-        notify: (message) => {
-          notifications.push(message);
-          if (message.includes("registry heartbeat failed")) warned.resolve();
-        },
-      },
     };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
-    registryDown = true;
-    intervals[0]?.();
-    await warned.promise;
-    await settle();
-    expect(regained).toEqual([]);
+      registryDown = true;
+      plainIntervals()[0]?.();
+      await warned.promise;
+      await settle();
+      expect(regained).toEqual([]);
 
-    registryDown = false;
-    intervals[0]?.();
-    await hooked.promise;
-    expect(regained).toEqual([{ role, reason: "reregistered" }]);
-    expect(roleClaims).toEqual([roleClaimBody("ses_outage", role)]);
+      registryDown = false;
+      plainIntervals()[0]?.();
+      await hooked.promise;
+      expect(regained).toEqual([{ role, reason: "reregistered" }]);
+      expect(roleClaims).toEqual([roleClaimBody("ses_outage", role)]);
 
-    await settle();
-    const beforeQuiet = registrations;
-    intervals[0]?.();
-    await until("the healthy tick's registration", () => registrations > beforeQuiet);
-    await settle();
-    expect(regained).toHaveLength(1);
-    expect(
-      notifications.filter((message) => message.includes("registry heartbeat failed"))
-    ).toHaveLength(1);
+      await settle();
+      const beforeQuiet = registrations;
+      plainIntervals()[0]?.();
+      await until("the healthy tick's registration", () => registrations > beforeQuiet);
+      await settle();
+      expect(regained).toHaveLength(1);
+      expect(
+        logged.filter((message) => message.includes("registry heartbeat failed"))
+      ).toHaveLength(1);
+    } finally {
+      stopSink();
+    }
   });
 
   // If this test fails because it is brittle, delete it.
@@ -17112,7 +17707,7 @@ describe("envoy OMP extension", () => {
         expect(registered).toEqual(["ses_stall_moved"]);
 
         wedgePass = true;
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await until("the registration the pass parks in", () => registered.length === 2);
 
         void fixture.handlers
@@ -17124,7 +17719,7 @@ describe("envoy OMP extension", () => {
         await settle();
         const before = registered.length;
 
-        intervals[0]?.();
+        plainIntervals()[0]?.();
         await settle();
         expect(registered.slice(before)).toEqual([]);
 
@@ -17192,21 +17787,25 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_start")?.({}, context);
       await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
+      const stallLogged3 = Promise.withResolvers<void>();
+      const stopStallSink3 = logger.registerLogSink((entry) => {
+        if (entry.level === "warn" && entry.message === "envoy: reconcile pass stalled")
+          stallLogged3.resolve();
+      });
       wedgeRegistration = true;
-      intervals[0]?.();
-      await until("the pass abandoned at its deadline, said as a stall", () =>
-        notifications.some((message) => message.includes("has stalled"))
-      );
+      plainIntervals()[0]?.();
+      await settled("the pass abandoned at its deadline, logged as a stall", stallLogged3.promise);
+      stopStallSink3();
       await settle();
       expect(regained).toEqual([]);
 
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await hooked.promise;
       expect(regained).toEqual([{ role, reason: "reregistered" }]);
 
       await settle();
       const beforeQuiet = registrations;
-      intervals[0]?.();
+      plainIntervals()[0]?.();
       await until("the next tick's registration", () => registrations > beforeQuiet);
       await settle();
       expect(regained).toHaveLength(1);
@@ -17410,38 +18009,44 @@ describe("envoy OMP extension", () => {
     });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
-    const notifications: string[] = [];
+    const logged: string[] = [];
     const warned = Promise.withResolvers<void>();
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        logged.push(entry.message);
+        warned.resolve();
+      }
+    });
     const context: SessionContext = {
       ...sessionContext("ses_role_read"),
       setInterval: (callback) => intervals.push(callback),
-      ui: {
-        ...sessionContext().ui,
-        notify: (message) => {
-          notifications.push(message);
-          if (message.includes("registry heartbeat failed")) warned.resolve();
-        },
-      },
     };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
 
-    roleReadBroken = true;
-    intervals[0]?.();
-    await warned.promise;
-    await settle();
+      roleReadBroken = true;
+      plainIntervals()[0]?.();
+      await warned.promise;
+      await settle();
 
-    roleReadBroken = false;
-    const readsBefore = roleReads;
-    intervals[0]?.();
-    await until("the healthy tick's role read", () => roleReads > readsBefore);
-    await settle();
-    expect(regained).toEqual([]);
-    expect(roleClaims).toEqual([roleClaimBody("ses_role_read", role)]);
-    expect(
-      notifications.filter((message) => message.includes("registry heartbeat failed"))
-    ).toHaveLength(1);
+      roleReadBroken = false;
+      const readsBefore = roleReads;
+      plainIntervals()[0]?.();
+      await until("the healthy tick's role read", () => roleReads > readsBefore);
+      await settle();
+      expect(regained).toEqual([]);
+      expect(roleClaims).toEqual([roleClaimBody("ses_role_read", role)]);
+      expect(
+        logged.filter((message) => message.includes("registry heartbeat failed"))
+      ).toHaveLength(1);
+    } finally {
+      stopSink();
+    }
   });
 
   // If this test fails because it is brittle, delete it.
@@ -17484,46 +18089,52 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const warned = Promise.withResolvers<void>();
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        warned.resolve();
+      }
+    });
     const context: SessionContext = {
       ...sessionContext("ses_late_regain"),
       setInterval: (callback) => intervals.push(callback),
-      ui: {
-        ...sessionContext().ui,
-        notify: (message) => {
-          if (message.includes("registry heartbeat failed")) warned.resolve();
-        },
-      },
     };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
-    expect(registrations).toBe(1);
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
+      expect(registrations).toBe(1);
 
-    registryDown = true;
-    intervals[0]?.();
-    await warned.promise;
-    await settle();
+      registryDown = true;
+      plainIntervals()[0]?.();
+      await warned.promise;
+      await settle();
 
-    registryDown = false;
-    roleReadBroken = true;
-    intervals[0]?.();
-    await until("the recovery tick's registration", () => registrations === 2);
-    await settle();
-    expect(registrations).toBe(2);
-    expect(regained).toEqual([]);
+      registryDown = false;
+      roleReadBroken = true;
+      plainIntervals()[0]?.();
+      await until("the recovery tick's registration", () => registrations === 2);
+      await settle();
+      expect(registrations).toBe(2);
+      expect(regained).toEqual([]);
 
-    roleReadBroken = false;
-    intervals[0]?.();
-    await hooked.promise;
-    await settle();
-    expect(regained).toEqual([{ role, reason: "reregistered" }]);
-    expect(roleClaims).toEqual([roleClaimBody("ses_late_regain", role)]);
+      roleReadBroken = false;
+      plainIntervals()[0]?.();
+      await hooked.promise;
+      await settle();
+      expect(regained).toEqual([{ role, reason: "reregistered" }]);
+      expect(roleClaims).toEqual([roleClaimBody("ses_late_regain", role)]);
 
-    intervals[0]?.();
-    await until("the further tick's registration", () => registrations === 4);
-    await settle();
-    expect(registrations).toBe(4);
-    expect(regained).toHaveLength(1);
+      plainIntervals()[0]?.();
+      await until("the further tick's registration", () => registrations === 4);
+      await settle();
+      expect(registrations).toBe(4);
+      expect(regained).toHaveLength(1);
+    } finally {
+      stopSink();
+    }
   });
 
   test("registers a self-subscribed interest on session start", async () => {
@@ -23456,6 +24067,40 @@ describe("envoy OMP extension", () => {
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 
+    test("publishes the initial context frame at arming before any model or message stimulus, and the replay carries it", async () => {
+      const { context, fixture } = await bootDirectSession("context-frame-initial", {
+        contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),
+      });
+      await attachViewer();
+
+      expect(publishedContext()).toEqual([
+        {
+          contextWindow: 200_000,
+          interval: 1,
+          at: expect.any(Number),
+          readAt: expect.any(Number),
+          kind: "context",
+          seq: expect.any(Number),
+          tokens: 50_000,
+          transcriptSources: { kind: "incomplete", sessions: [] },
+          v: 1,
+        },
+      ]);
+      const [initial] = publishedContext();
+      expect(initial?.at).toBe(initial?.readAt);
+
+      const replayed = await replayedFrames("inbox-context-initial");
+      const contextInReplay = replayed.filter(
+        (frame) => frame.kind === "context" || frame.kind === "context-cleared"
+      );
+      expect(contextInReplay).toHaveLength(1);
+      expect(contextInReplay[0]).toEqual(
+        expect.objectContaining({ kind: "context", contextWindow: 200_000, tokens: 50_000 })
+      );
+
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
     test("carries the window the host reports once a turn's message ends", async () => {
       const { context, fixture } = await bootDirectSession("context-frame-message", {
         contextUsage: () => ({ contextWindow: 200_000, percent: 25, tokens: 50_000 }),
@@ -23504,15 +24149,32 @@ describe("envoy OMP extension", () => {
       expect(publishedContext().map((frame) => frame.tokens)).toEqual([50_000]);
     });
 
+    test("rereads the plan on a plain timer, which Oh My Pi's pendingWork() does not count", async () => {
+      const { context, fixture } = await bootDirectSession("plain-plan-reread");
+      await attachViewer();
+      const counted: (() => void | Promise<void>)[] = [];
+      const readBranch = mock(() => context.sessionManager.getBranch?.() ?? []);
+      const host: SessionContext = {
+        ...context,
+        sessionManager: { ...context.sessionManager, getBranch: readBranch },
+        setTimeout: (run) => counted.push(run),
+      };
+
+      await fixture.handlers.get("input")?.({ source: "interactive", text: "/todo list" }, host);
+      expect(readBranch).toHaveBeenCalledTimes(0);
+      await until("the plan reread", () => (readBranch.mock.calls.length > 0 ? true : undefined));
+      expect(counted).toHaveLength(0);
+    });
+
     test("publishes the reading its interval held back, as it stood at the message", async () => {
       process.env.ENVOY_CONTEXT_FRAME_INTERVAL_MS = "50";
       let tokens = 50_000;
       const { context, fixture } = await bootDirectSession("context-frame-trailing", {
         contextUsage: () => ({ contextWindow: 200_000, percent: tokens / 2_000, tokens }),
       });
+      jest.useFakeTimers();
       await attachViewer();
 
-      jest.useFakeTimers();
       await fixture.handlers.get("turn_start")?.({}, context);
       tokens = 60_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
@@ -23538,9 +24200,9 @@ describe("envoy OMP extension", () => {
       const { context, fixture } = await bootDirectSession("context-frame-numbered", {
         contextUsage: () => ({ contextWindow: 200_000, percent: tokens / 2_000, tokens }),
       });
+      jest.useFakeTimers();
       await attachViewer();
 
-      jest.useFakeTimers();
       await fixture.handlers.get("turn_start")?.({}, context);
       setSystemTime(new Date(Date.now() + 2 * 50 + 10));
       tokens = 60_000;
@@ -23564,9 +24226,9 @@ describe("envoy OMP extension", () => {
       const { context, fixture } = await bootDirectSession("context-frame-overtaken", {
         contextUsage: () => ({ contextWindow: 200_000, percent: tokens / 2_000, tokens }),
       });
+      jest.useFakeTimers();
       await attachViewer();
 
-      jest.useFakeTimers();
       await fixture.handlers.get("turn_start")?.({}, context);
       tokens = 60_000;
       await fixture.handlers.get("message_end")?.({ message }, context);
@@ -23627,9 +24289,9 @@ describe("envoy OMP extension", () => {
       const { context, fixture } = await bootDirectSession("context-frame-cleared-replay", {
         contextUsage: () => ({ contextWindow, percent: 25, tokens: 50_000 }),
       });
+      jest.useFakeTimers();
       await attachViewer();
 
-      jest.useFakeTimers();
       await fixture.handlers.get("turn_start")?.({}, context);
       contextWindow = 0;
       await fixture.handlers.get("message_end")?.({ message }, context);
@@ -23985,19 +24647,13 @@ describe("envoy OMP extension", () => {
     };
 
     const holdingTimers = <Context extends object>(context: Context) => {
-      const timers: { readonly run: () => void | Promise<void>; readonly delayMs: number }[] = [];
+      const { timeouts: timers, elapse } = holdPlainTimeouts();
       return {
         timers,
-        context: {
-          ...context,
-          setTimeout: (run: () => void | Promise<void>, delayMs: number) =>
-            void timers.push({ run, delayMs }),
-        },
+        context,
         elapse: async () => {
-          for (const { run, delayMs } of timers.splice(0)) {
-            expect(delayMs).toBeWithin(50, 251);
-            await run();
-          }
+          for (const { delayMs } of timers) expect(delayMs).toBeWithin(50, 251);
+          await elapse();
         },
       };
     };
@@ -24276,7 +24932,7 @@ describe("envoy OMP extension", () => {
         fixture.handlers.get("session_switch")?.({ reason: "resume" }, context)
       );
       await expect(switched).rejects.toThrow("the session store is closed");
-      for (const beat of beats) beat();
+      for (const beat of [...beats, ...plainIntervals()]) beat();
       await until("the stream of the session moved to opens", () =>
         natsState.controls.has("agentstream.ses_work_moved.control")
       );
@@ -25735,7 +26391,10 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
 
     expect(registrations).toHaveLength(1);
-    expect(heartbeats).toHaveLength(1);
+    expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
   });
 
   function transcriptFixture() {
@@ -25804,7 +26463,10 @@ describe("envoy OMP extension", () => {
       );
 
       expect(registrations).toEqual(["ses_parent"]);
-      expect(heartbeats).toHaveLength(1);
+      expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+        counted: 0,
+        plain: 1,
+      });
       expect(natsState.connectedNames.length - connectsBefore).toBe(1);
       expect(natsState.subscriptions.has("notifications.agent.ses_child")).toBe(false);
       const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
@@ -26594,7 +27256,7 @@ describe("envoy OMP extension", () => {
       try {
         const saving = await readers.subagent("Told", () => saved.promise, state === "idle");
         await onPassClock(async (clock) => {
-          readers.post(1);
+          const post = readers.post(1);
           await clock.wait("the subagent to save the post", saving.isSaving);
           await clock.steps(65_000, 500);
           expect(saving.notices).toEqual([
@@ -26603,9 +27265,13 @@ describe("envoy OMP extension", () => {
               options: { deliverAs, triggerTurn: false },
             },
           ]);
+          expect(readers.answers(post)).toEqual([]);
           saved.resolve();
           await clock.steps(2_000, 100);
+          expect(readers.answers(post)).toEqual(["done"]);
         });
+        expect(saving.read).toHaveLength(1);
+        expect(saving.notices[1]?.content).toContain("Envoy inbound restored");
         expect(saving.notices.map(({ options }) => options)).toEqual([
           { deliverAs, triggerTurn: false },
           { deliverAs, triggerTurn: false },
@@ -26700,7 +27366,7 @@ describe("envoy OMP extension", () => {
               [RelayHeader.storedAt]: new Date(Date.now() + 60_000).toISOString(),
             });
           await settle();
-          for (const beat of host.heartbeats) beat();
+          for (const beat of [...host.heartbeats, ...plainIntervals()]) beat();
           await settle();
           expect(order).not.toContain("parent removed");
         } else {
@@ -26713,6 +27379,7 @@ describe("envoy OMP extension", () => {
               payload: JSON.stringify({
                 issue_key: "LEGION-1",
                 type: "subscription.removed",
+                created_at: new Date().toISOString(),
                 actor: { kind: "user", id: "alice" },
                 notify: true,
                 payload: {
@@ -27755,7 +28422,10 @@ describe("envoy OMP extension", () => {
       );
 
       expect(registrations).toEqual(["ses_second"]);
-      expect(heartbeats).toHaveLength(1);
+      expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+        counted: 0,
+        plain: 1,
+      });
     } finally {
       fixture.remove();
     }
@@ -27787,7 +28457,10 @@ describe("envoy OMP extension", () => {
     );
 
     expect(registrations).toEqual(["ses_sql_parent"]);
-    expect(heartbeats).toHaveLength(1);
+    expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
   });
 
   test("a task subagent of a --no-session parent registers nothing", async () => {
@@ -27821,7 +28494,10 @@ describe("envoy OMP extension", () => {
     );
 
     expect(registrations).toEqual(["ses_ephemeral"]);
-    expect(heartbeats).toHaveLength(1);
+    expect({ counted: heartbeats.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
   });
 
   test("a task subagent without root history subscribes through its live roster parent", async () => {
@@ -27901,7 +28577,7 @@ describe("envoy OMP extension", () => {
     expect(subscribeTitles).toEqual([""]);
 
     sessionName = "fix envoy ps titles";
-    for (const tick of heartbeats) tick();
+    for (const tick of [...heartbeats, ...plainIntervals()]) tick();
     await heartbeatSubscribe.promise;
     expect(subscribeTitles).toEqual(["", "fix envoy ps titles"]);
   });
@@ -27970,7 +28646,7 @@ describe("envoy OMP extension", () => {
     expect(natsState.controls.get(base)?.active()).toBe(true);
     expect(natsState.controls.get(topic)?.active()).toBe(true);
 
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     expect(registrations.at(-1)?.topics).toEqual(["notifications.agent.ses_registry", base, topic]);
     const subscribed = await listTool.execute("", {});
     expect(subscribed.details.interests).toEqual([
@@ -28175,7 +28851,7 @@ describe("envoy OMP extension", () => {
       "envoy: Envoy's inbound messages are off: Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL); the Envoy tools still work",
     ]);
     expect(natsState.connectedNames.length).toBe(0);
-    expect(intervals.length).toBe(0);
+    expect([...intervals, ...plainIntervals()]).toHaveLength(0);
     expect(fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
   });
 
@@ -28204,7 +28880,7 @@ describe("envoy OMP extension", () => {
     ]);
     expect(notifications.join("\n")).not.toContain(missing);
     expect(natsState.connectedNames.length).toBe(0);
-    expect(intervals.length).toBe(0);
+    expect([...intervals, ...plainIntervals()]).toHaveLength(0);
     expect(fixture.tools.map((tool) => tool.name)).toContain("envoy_send");
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
   });
@@ -28470,10 +29146,13 @@ describe("envoy OMP extension", () => {
       "./envoy.ts?identity-notice-outage"
     );
     const fixture = createPi();
-    const notifications: string[] = [];
+    const warnings: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn") warnings.push(entry.message);
+    });
     const context: SessionContext = {
       ...sessionContext("ses_outage_before"),
-      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+      ui: { ...sessionContext().ui, notify: () => {} },
     };
 
     await envoyExtension(fixture.pi);
@@ -28485,7 +29164,8 @@ describe("envoy OMP extension", () => {
       { ...context, sessionManager: { ...topLevelSession, getSessionId: () => "ses_outage_after" } }
     );
 
-    expect(notifications.some((message) => message.includes("rebind failed"))).toBe(true);
+    stopSink();
+    expect(warnings.some((message) => message.includes("rebind failed"))).toBe(true);
     expect(fixture.deliveries.length).toBe(1);
     expect(fixture.deliveries[0]?.content).toContain("ses_outage_before");
     expect(fixture.deliveries[0]?.content).toContain("ses_outage_after");
@@ -28581,6 +29261,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: { kind: "user", id: "alice" },
           notify: true,
           payload: {
@@ -28630,6 +29311,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: { kind: "user", id: "alice" },
           notify: true,
           payload: { session_id: "ses_target", by: { kind: "user", id: "alice" }, topics: [topic] },
@@ -28669,6 +29351,7 @@ describe("envoy OMP extension", () => {
         payload: JSON.stringify({
           issue_key: "LEGION-1",
           type: "subscription.removed",
+          created_at: new Date().toISOString(),
           actor: by,
           notify: true,
           payload: { session_id: "ses_unnamed", by, topics: [topic] },
@@ -29004,7 +29687,7 @@ describe("envoy OMP extension", () => {
     );
   });
 
-  test("a heartbeat tick during a registry outage warns once instead of rejecting unhandled", async () => {
+  test("a heartbeat tick during a registry outage logs instead of rejecting unhandled", async () => {
     let registryDown = false;
     globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) throw new Error("network unreachable");
@@ -29019,34 +29702,96 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const notifications: string[] = [];
+    const logged: string[] = [];
     const warned = Promise.withResolvers<void>();
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        logged.push(entry.message);
+        warned.resolve();
+      }
+    });
     const context: SessionContext = {
       ...sessionContext("ses_heartbeat"),
       setInterval: (callback) => intervals.push(callback),
-      ui: {
-        ...sessionContext().ui,
-        notify: (message) => {
-          notifications.push(message);
-          if (message.includes("registry heartbeat failed")) warned.resolve();
-        },
-      },
+      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
     };
 
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    expect(notifications).toEqual([]);
-    expect(intervals.length).toBe(1);
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      expect(notifications).toEqual([]);
+      expect({ counted: intervals.length, plain: plainIntervals().length }).toEqual({
+        counted: 0,
+        plain: 1,
+      });
 
-    registryDown = true;
-    for (const tick of intervals) tick();
-    await warned.promise;
-    for (const tick of intervals) tick();
-    await Promise.resolve();
+      registryDown = true;
+      for (const tick of [...intervals, ...plainIntervals()]) tick();
+      await warned.promise;
+      for (const tick of [...intervals, ...plainIntervals()]) tick();
+      await Promise.resolve();
 
-    const warnings = notifications.filter((message) =>
-      message.includes("registry heartbeat failed")
+      expect(
+        notifications.filter((message) => message.includes("registry heartbeat failed"))
+      ).toHaveLength(0);
+      expect(logged.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      stopSink();
+    }
+  });
+
+  test("each failed heartbeat of a registry outage is logged, and none is shown in the pane", async () => {
+    let registryDown = false;
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (registryDown) throw new Error("network unreachable");
+      return responseWithRegistration(input, init, {
+        session_id: "ses_heartbeat_logged",
+        machine_id: "test",
+        dir: "/tmp",
+        topics: [],
+      });
+    });
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?heartbeat-failures-logged"
     );
-    expect(warnings).toHaveLength(1);
+    const fixture = createPi();
+    const intervals: (() => void)[] = [];
+    const notifications: string[] = [];
+    const logged: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        logged.push(entry.message);
+      }
+    });
+    const context: SessionContext = {
+      ...sessionContext("ses_heartbeat_logged"),
+      setInterval: (callback) => intervals.push(callback),
+      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
+    };
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      registryDown = true;
+      for (let tick = 1; tick <= 3; tick += 1) {
+        plainIntervals()[0]?.();
+        await until(`heartbeat ${tick}'s failure in the log`, () => logged.length >= tick);
+        await settle();
+      }
+
+      expect(logged.length).toBeGreaterThanOrEqual(3);
+      expect(logged[0]).toContain("/v1/interests/subscribe got no answer");
+      expect(
+        notifications.filter((message) => message.includes("registry heartbeat failed"))
+      ).toEqual([]);
+    } finally {
+      stopSink();
+    }
   });
 
   test("a registration that times out is retried once inside forty seconds, and a success returns the cadence to the heartbeat", async () => {
@@ -29079,68 +29824,71 @@ describe("envoy OMP extension", () => {
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const scheduled: { readonly delayMs: number; readonly run: () => void | Promise<void> }[] = [];
-    const notifications: string[] = [];
+    const logged: string[] = [];
     let warned = Promise.withResolvers<void>();
+    const stopSink = logger.registerLogSink((entry) => {
+      if (
+        entry.level === "warn" &&
+        entry.message.startsWith("envoy: registry heartbeat failed (")
+      ) {
+        logged.push(entry.message);
+        warned.resolve();
+      }
+    });
     const context: SessionContext = {
       ...sessionContext("ses_retry"),
       setInterval: (callback) => intervals.push(callback),
       setTimeout: (callback, delayMs) => {
         scheduled.push({ delayMs, run: callback });
       },
-      ui: {
-        ...sessionContext().ui,
-        notify: (message) => {
-          notifications.push(message);
-          if (message.includes("registry heartbeat failed")) warned.resolve();
-        },
-      },
     };
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
-    expect(registrations).toBe(1);
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
+      expect(registrations).toBe(1);
 
-    registryDown = true;
-    intervals[0]?.();
-    await warned.promise;
-    await settle();
-    expect(scheduled).toHaveLength(1);
-    const delayMs = scheduled[0]?.delayMs ?? 0;
-    expect(delayMs).toBeGreaterThanOrEqual(20_000);
-    expect(delayMs).toBeLessThanOrEqual(40_000);
-    expect(notifications).toEqual([
-      expect.stringContaining(
-        "inbound messages are unavailable (POST http://envoy.test/v1/interests/subscribe got no answer: TimeoutError (message withheld))"
-      ),
-      expect.stringContaining(`retrying once in ${Math.round(delayMs / 1000)} s`),
-    ]);
+      registryDown = true;
+      plainIntervals()[0]?.();
+      await warned.promise;
+      await settle();
+      expect(scheduled).toHaveLength(1);
+      const delayMs = scheduled[0]?.delayMs ?? 0;
+      expect(delayMs).toBeGreaterThanOrEqual(20_000);
+      expect(delayMs).toBeLessThanOrEqual(40_000);
+      expect(logged).toEqual([
+        expect.stringContaining(
+          "registry heartbeat failed (POST http://envoy.test/v1/interests/subscribe got no answer: TimeoutError (message withheld))"
+        ),
+      ]);
+      expect(logged[0]).toContain(`retrying once in ${Math.round(delayMs / 1000)} s`);
 
-    const beforeRetry = attempted;
-    await scheduled[0]?.run();
-    await afterAttempts(beforeRetry + 2);
-    expect(scheduled).toHaveLength(1);
-    expect(registrations).toBe(1);
+      const beforeRetry = attempted;
+      await scheduled[0]?.run();
+      await afterAttempts(beforeRetry + 2);
+      expect(scheduled).toHaveLength(1);
+      expect(registrations).toBe(1);
 
-    registryDown = false;
-    warned = Promise.withResolvers<void>();
-    const beforeHealthy = attempted;
-    intervals[0]?.();
-    await afterAttempts(beforeHealthy + 1);
-    expect(registrations).toBe(2);
-    expect(scheduled).toHaveLength(1);
-    expect(
-      notifications.filter((message) => message.includes("inbound messages are back"))
-    ).toHaveLength(1);
+      registryDown = false;
+      warned = Promise.withResolvers<void>();
+      const beforeHealthy = attempted;
+      plainIntervals()[0]?.();
+      await afterAttempts(beforeHealthy + 1);
+      expect(registrations).toBe(2);
+      expect(scheduled).toHaveLength(1);
 
-    registryDown = true;
-    intervals[0]?.();
-    await warned.promise;
-    await settle();
-    expect(scheduled).toHaveLength(2);
-    expect(scheduled[1]?.delayMs).toBeGreaterThanOrEqual(20_000);
-    expect(scheduled[1]?.delayMs).toBeLessThanOrEqual(40_000);
+      registryDown = true;
+      plainIntervals()[0]?.();
+      await warned.promise;
+      await settle();
+      expect(scheduled).toHaveLength(2);
+      expect(scheduled[1]?.delayMs).toBeGreaterThanOrEqual(20_000);
+      expect(scheduled[1]?.delayMs).toBeLessThanOrEqual(40_000);
+    } finally {
+      stopSink();
+    }
   });
 
-  test("a rebind during a network outage notifies instead of failing the handler", async () => {
+  test("a rebind during a network outage logs instead of failing the handler", async () => {
     let registryDown = false;
     globalThis.fetch = standInFetch(async (input, init) => {
       if (registryDown) throw new Error("network unreachable");
@@ -29153,28 +29901,36 @@ describe("envoy OMP extension", () => {
     });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?rebind-blip");
     const fixture = createPi();
-    const notifications: string[] = [];
+    const logged: string[] = [];
+    const stopSink = logger.registerLogSink((entry) => {
+      if (entry.level === "warn" && entry.message.includes("rebind failed")) {
+        logged.push(entry.message);
+      }
+    });
     const context: SessionContext = {
       cwd: "/tmp/envoy-omp-test",
       hasUI: false,
       setTimeout: () => undefined,
       sessionManager: { ...topLevelSession, getSessionId: () => "ses_rebind" },
       setInterval: () => undefined,
-      ui: { ...sessionContext().ui, notify: (message) => notifications.push(message) },
     };
 
-    await envoyExtension(fixture.pi);
-    await fixture.handlers.get("session_start")?.({}, context);
+    try {
+      await envoyExtension(fixture.pi);
+      await fixture.handlers.get("session_start")?.({}, context);
 
-    registryDown = true;
-    const switched: SessionContext = {
-      ...context,
-      sessionManager: { ...topLevelSession, getSessionId: () => "ses_rebind_next" },
-    };
+      registryDown = true;
+      const switched: SessionContext = {
+        ...context,
+        sessionManager: { ...topLevelSession, getSessionId: () => "ses_rebind_next" },
+      };
 
-    await fixture.handlers.get("session_switch")?.({}, switched);
+      await fixture.handlers.get("session_switch")?.({}, switched);
 
-    expect(notifications.some((message) => message.includes("rebind failed"))).toBe(true);
+      expect(logged.some((message) => message.includes("rebind failed"))).toBe(true);
+    } finally {
+      stopSink();
+    }
   });
 
   test("deregisters a live session before draining its NATS connection", async () => {
@@ -29488,13 +30244,16 @@ describe("envoy OMP extension", () => {
     await fixture.handlers.get("session_start")?.({}, context);
     expect(registered).toEqual([]);
     expect(natsState.controls.has("notifications.agent.")).toBe(false);
-    expect(intervals).toHaveLength(1);
+    expect({ counted: intervals.length, plain: plainIntervals().length }).toEqual({
+      counted: 0,
+      plain: 1,
+    });
 
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     expect(registered).toEqual([]);
 
     liveSessionID = "ses_created";
-    for (const tick of intervals) tick();
+    for (const tick of [...intervals, ...plainIntervals()]) tick();
     await until(
       "the registration under the live id and its agent subject",
       () =>
@@ -29690,12 +30449,33 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
     const fixture = createPi();
     await envoyExtension(fixture.pi);
     const context = sessionContext(sessionID);
+    const pings = captureStallPings();
+    const stall: { connection?: NatsConnectionImpl } = {};
+    setNatsConnectForTests(async (options) => {
+      const opened = await natsStandIn(options);
+      const servers = options?.servers;
+      if (Array.isArray(servers) && servers.length === 1 && servers[0] === proxy.url) {
+        if (!(opened instanceof NatsConnectionImpl)) {
+          throw new Error("the stall proxy's connection must use the real NATS client");
+        }
+        stall.connection = opened;
+      }
+      return opened;
+    });
     try {
       await fixture.handlers.get("session_start")?.({}, context);
       await until(
         "the session's registration",
         async () => (await fetch(`${envoyUrl}/v1/registry/${sessionID}`)).ok
       );
+      const connection = stall.connection;
+      if (connection === undefined) throw new Error("no NATS connection reached the stall proxy");
+      expect(connection.options).toMatchObject({
+        pingInterval: 10_000,
+        maxPingOut: 2,
+        timeout: 10_000,
+        reconnectTimeWait: 2_000,
+      });
       const registration = {
         session_id: sessionID,
         plugin: "@sjawhar/pi-envoy",
@@ -29712,6 +30492,7 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         stack,
         sessionID,
         proxy,
+        afterSendingWhileFrozen: () => pings.drive(connection),
         shown: (marker) =>
           fixture.deliveries
             .filter(
@@ -29722,6 +30503,8 @@ describe.skipIf(!envoyStackEnabled)("against a real natsd and Envoy listener", (
         waitFor,
       });
     } finally {
+      pings.restore();
+      setNatsConnectForTests(natsStandIn);
       await fixture.handlers.get("session_shutdown")?.({}, context);
       await proxy.close();
       if (originalHeartbeat === undefined) delete process.env.ENVOY_HEARTBEAT_MS;

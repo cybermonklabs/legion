@@ -36,7 +36,7 @@ Only agents/runtime, the external listener and GitHub's external API have substi
 The reader case uses `githubtest.GitRepository` and real Git.
 The reader case uses public admission and seeds no issue, claim or progress rows.
 
-The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join` and `upgrade`.
+The available cases are `readers`, `child-wait-defaults`, `needs`, `unplanned-takeover`, `handover`, `subset`, `outside-verified-close`, `outside-backlog`, `launch-identity`, `review-pass-first`, `review-pass-merge-only`, `review-pass-ci-ok`, `review-pass-ci-ok-after-merge`, `nested-join`, `pod-plan-to-close` and `upgrade`.
 The outside-work driver exercises child waits, qualified dependencies, takeovers, handovers and limited grants.
 It uses project-scoped credentials from the real test broker and distinct PostgreSQL databases for Dispatch and both project daemons.
 The controlled worker runs as a separate process and confirms the actual delivery through the daemon’s worker stream and task route before reporting to Dispatch as its own session.
@@ -61,6 +61,9 @@ It checks that Dispatch stores the event's repository ID, pull request ID and he
 `review-pass-ci-ok` and `review-pass-ci-ok-after-merge` require the same authored pass to stand only after `ci-ok` succeeds, including when the pull request has already merged.
 `nested-join` binds a parent task to a child issue whose two independent tasks start at once under the child's own team, and whose third task joins both on a protected pull request.
 The parent's waiting task must stay unready through the protected merge, then start after the child's verified close in a worktree placed at the protected head that holds the joined head and both inputs.
+`pod-plan-to-close` runs one issue from its owner plan to the daemon's close on a pod runtime that keeps the sandbox runtime's launcher-slot rules.
+A planner, an implementer, a reviewer, the generated merger and the generated production tester each report at once, and no claim may start while its earlier process runs.
+Each pod refuses each start it lacks the slot of once, and that start runs in the next pod within 10 seconds, while the orphan sweep keeps its production interval of one minute.
 `upgrade` runs alone or after `readers`.
 A requested unknown, unavailable, duplicate, skipped, unmatched or incomplete case fails.
 All available cases except `upgrade` use `TestComposedWorkflowsLive` subtests.

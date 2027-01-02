@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-const pgDiskFillRows = 1000
+const pgDiskFillRows = 10000
 
 func (r *pgDiskRig) fill(t *testing.T, name string, steps int) {
 	t.Helper()

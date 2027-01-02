@@ -818,11 +818,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		}
 		repaired := false
 		service.afterLiveCommit = onFirst(artifactID, func() {
-			report := service.backfillBlockIDs(context.Background(), artifactID)
-			if report.Err != nil || report.Stamped == 0 {
-				t.Errorf("the backfill repaired nothing: %+v", report)
-				return
-			}
+			commitTheStampAlone(t, service, artifactID, nil)
 			repaired = true
 		})
 		defer func() { service.afterLiveCommit = nil }()
@@ -833,7 +829,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		if !repaired {
-			t.Fatal("the backfill never repaired the repeated block id")
+			t.Fatal("no settlement repaired the repeated block id")
 		}
 		waitForLandedAppends(t, service, artifactID)
 		sh.check(t)

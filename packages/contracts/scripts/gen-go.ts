@@ -80,11 +80,11 @@ import {
   GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_BOUNDARIES,
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
-  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -174,9 +174,15 @@ import {
   DISPATCH_TIMING_ID_HEADER,
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
+  DISPATCH_WEB_BROWSER_HEADER,
   DISPATCH_WEB_CAPABILITIES_HEADER,
+  DISPATCH_WEB_READ_HEADER,
+  DISPATCH_WEB_READS,
+  DISPATCH_WEB_TAB_HEADER,
   MINUTES_ATTRIBUTE_MAX,
   PUSH_DEVICE_LABEL_MAX_RUNES,
+  SOCKET_WEB_BROWSER_PARAM,
+  SOCKET_WEB_TAB_PARAM,
   WEB_CAPABILITIES_PARAM,
   WEB_CAPABILITY_DOCUMENT_DELETE,
   WEB_CAPABILITY_SEND_AT_COMMIT,
@@ -204,6 +210,7 @@ import {
   SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS,
   SEARCH_QUERY_HINT,
   SEARCH_QUERY_MAX,
+  SEARCH_RANKED_WORDS_MAX,
   SEARCH_TOTAL_CAP,
   STEP_AGENT_TEXT_PATTERN,
   STEP_AGENT_TEXT_RULE_WORDS,
@@ -237,6 +244,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_ANSWER_WITHDRAWN,
   GOING_ERROR_NO_MODEL_CONFIGURED,
+  GOING_ERROR_SEARCH_FAILED,
   GOING_ERROR_SERVER_BUSY,
   GOING_ERROR_SERVER_RESTARTED,
   GOING_EVENT_CHANGED,
@@ -291,6 +299,7 @@ import {
   NO_PROJECT,
   PRIVATE_PREFIX,
   roleSubject,
+  SHORT_TOPIC_NAMESPACES,
   SUBJECT_MAX_BYTES,
   SUBJECT_SEGMENT_REPLACED,
   uncapturedTopicWarning,
@@ -322,13 +331,20 @@ import { renderEnvoyNativeRoleServiceGo } from "./gen-go-envoy-native-role-servi
 import { renderEnvoyNativeRolesGo } from "./gen-go-envoy-native-roles";
 import { renderEnvoyNativeSessionListGo } from "./gen-go-envoy-native-session-list";
 import { renderEnvoyNativeSessionMailGo } from "./gen-go-envoy-native-session-mail";
+import { renderEnvoyNativeSessionReadGo } from "./gen-go-envoy-native-session-read";
 import { renderEnvoyNativeSubjectsGo } from "./gen-go-envoy-native-subjects";
 import { renderEnvoyNativeTokenGo } from "./gen-go-envoy-native-token";
 import { renderLauncherGo, renderLauncherTypescript } from "./gen-go-launcher";
 import { renderLegionProjectTokenGo } from "./gen-go-legion-project-token";
 import { renderLegionWakeReportGo } from "./gen-go-legion-wake-report";
 import { renderDispatchTools } from "./gen-go-tools";
-import { blockComment, goConcat, goNamedValues, splitAtSentinels } from "./gen-go-words";
+import {
+  blockComment,
+  goASCIIString,
+  goConcat,
+  goNamedValues,
+  splitAtSentinels,
+} from "./gen-go-words";
 
 type ScalarKind = "string" | "integer" | "boolean";
 
@@ -529,6 +545,10 @@ func validateWireNonEmpty(fields map[string]json.RawMessage, field, path string)
 const AgentTopicPrefix = ${JSON.stringify(AGENT_TOPIC_PREFIX)}
 const RoleTopicPrefix = "notifications.role."
 
+// ShortTopicNamespaces are the first words of a topic that an agent may name without "notifications.".
+// Generated from SHORT_TOPIC_NAMESPACES in packages/contracts.
+var ShortTopicNamespaces = []string{${SHORT_TOPIC_NAMESPACES.map((name) => JSON.stringify(name)).join(", ")}}
+
 // DispatchIssueTopicPrefix begins every issue's event, in either form. Generated from
 // DISPATCH_ISSUE_TOPIC_PREFIX in packages/contracts.
 const DispatchIssueTopicPrefix = ${JSON.stringify(DISPATCH_ISSUE_TOPIC_PREFIX)}
@@ -700,12 +720,18 @@ const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 // offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
+// SearchRankedWordsMax is the most different words that the keyword half of a search of the present
+// ranks by. Generated from SEARCH_RANKED_WORDS_MAX in packages/contracts so the server's limit and the
+// one that the \`dispatch search\` command's help names are one number.
+const SearchRankedWordsMax = ${SEARCH_RANKED_WORDS_MAX}
+
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
 // the items that match the query under every narrowing of the search and the reader's visibility,
 // those that hold a word the query ranks by and meet the conditions it writes, or, where it ranks by
 // no word (the -ferry), those that meet its conditions; a query with neither counts none. Past it
 // total_capped is true, and total is the cap and the reachable hits that count leaves out, so it
-// may exceed the cap. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
+// may exceed the cap. A count that runs out of the search's time also sets total_capped, and total is
+// then the reachable hits. Generated from SEARCH_TOTAL_CAP in packages/contracts so the server's count
 // and the \`dispatch search\` command's account of it cannot drift apart.
 const SearchTotalCap = ${SEARCH_TOTAL_CAP}
 
@@ -788,18 +814,21 @@ const GoingEventEnd = ${JSON.stringify(GOING_EVENT_END)}
 const GoingEventError = ${JSON.stringify(GOING_EVENT_ERROR)}
 
 // The codes an error frame carries: the run's window ended while a model call waited on its reply,
-// the deployment has no text model configured, the model service refused or failed, a post the
-// run was given was deleted after it, and the run ended with no model call waiting on its reply,
-// Dispatch too busy to finish its answer: its window ended so, or the quota's pacer, or a 429 the
-// model service answered that agentloop did not or could not wait out, left the call no time.
+// the deployment has no text model configured, the model service refused or failed, the run's own
+// search or a read of the items it found failed, a post the run was given was deleted after it, and
+// the run ended with no model call waiting on its reply, Dispatch too busy to finish its answer: its
+// window ended so, or the quota's pacer, or a 429 the model service answered that agentloop did not
+// or could not wait out, left the call no time.
 // Generated from GOING_ERROR_ANSWER_DID_NOT_ARRIVE, GOING_ERROR_NO_MODEL_CONFIGURED,
-// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
+// GOING_ERROR_ANSWER_FAILED, GOING_ERROR_ANSWER_WITHDRAWN, GOING_ERROR_SEARCH_FAILED,
+// GOING_ERROR_SERVER_BUSY and GOING_ERROR_SERVER_RESTARTED in
 // packages/contracts so the code the server writes and the wording the page keys on it cannot
 // drift apart.
 const GoingErrorAnswerDidNotArrive = ${JSON.stringify(GOING_ERROR_ANSWER_DID_NOT_ARRIVE)}
 const GoingErrorNoModelConfigured = ${JSON.stringify(GOING_ERROR_NO_MODEL_CONFIGURED)}
 const GoingErrorAnswerFailed = ${JSON.stringify(GOING_ERROR_ANSWER_FAILED)}
 const GoingErrorAnswerWithdrawn = ${JSON.stringify(GOING_ERROR_ANSWER_WITHDRAWN)}
+const GoingErrorSearchFailed = ${JSON.stringify(GOING_ERROR_SEARCH_FAILED)}
 const GoingErrorServerBusy = ${JSON.stringify(GOING_ERROR_SERVER_BUSY)}
 const GoingErrorServerRestarted = ${JSON.stringify(GOING_ERROR_SERVER_RESTARTED)}
 
@@ -931,7 +960,7 @@ const IssueTitleMax = ${ISSUE_TITLE_MAX}
 // ResultCarryReasonMax is the maximum number of Unicode characters in the reason for carrying a pass.
 const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 
-// PriorityIDMax is the longest priority id, in characters, that POST /api/v1/priorities writes:
+// PriorityIDMax is the longest priority id, in characters, that POST /api/v2/priorities writes:
 // the bound of an id the caller names and the length the id it derives from a title is cut to.
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
@@ -1275,6 +1304,21 @@ const LiveSocketBuildRetiredClose = ${LIVE_SOCKET_BUILD_RETIRED_CLOSE}
 const DashboardEntryChunkPattern = ${JSON.stringify(DASHBOARD_ENTRY_CHUNK_PATTERN.source)}
 const DispatchWebBuildHeader = ${JSON.stringify(DISPATCH_WEB_BUILD_HEADER)}
 const LiveSocketWebBuildParam = ${JSON.stringify(LIVE_SOCKET_WEB_BUILD_PARAM)}
+
+// DispatchWebBrowserHeader, DispatchWebTabHeader and DispatchWebReadHeader are the request headers
+// a dashboard page names its browser, its tab and the purpose of the request in, and
+// SocketWebBrowserParam and SocketWebTabParam the query parameters its live and document sockets
+// name the browser and the tab in. DispatchWebReads are the purposes. The access log writes them
+// and nothing grants by them. Generated from DISPATCH_WEB_BROWSER_HEADER, DISPATCH_WEB_TAB_HEADER,
+// DISPATCH_WEB_READ_HEADER, SOCKET_WEB_BROWSER_PARAM, SOCKET_WEB_TAB_PARAM and DISPATCH_WEB_READS in
+// packages/contracts.
+const DispatchWebBrowserHeader = ${JSON.stringify(DISPATCH_WEB_BROWSER_HEADER)}
+const DispatchWebTabHeader = ${JSON.stringify(DISPATCH_WEB_TAB_HEADER)}
+const DispatchWebReadHeader = ${JSON.stringify(DISPATCH_WEB_READ_HEADER)}
+const SocketWebBrowserParam = ${JSON.stringify(SOCKET_WEB_BROWSER_PARAM)}
+const SocketWebTabParam = ${JSON.stringify(SOCKET_WEB_TAB_PARAM)}
+
+var DispatchWebReads = []string{${DISPATCH_WEB_READS.map((read) => JSON.stringify(read)).join(", ")}}
 
 // DispatchWebCapabilitiesHeader is the request header a page names what its code can do in on
 // every request, and WebCapabilitiesParam the query parameter its document socket names it in:
@@ -1660,10 +1704,9 @@ func LegionWorkerSubject(token string) string {
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
-// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
-// the merge bot reads it on its durable of the notification stream; "*" in both places names the
-// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
-// the runner's publish and the bot's filter name one family.
+// notifications.legion.<token>.mergebot.run.<event>. The family is the runner's to publish, and
+// this build reads it nowhere; "*" in both places names the whole family, as a grant writes it.
+// Generated from mergeBotRunSubject in packages/contracts, so a publish and a filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return ${mergeBotRunSubjectText}
 }
@@ -1704,16 +1747,22 @@ func SlackSubject(team string, channel string, kind string) string {
 	return "notifications.slack." + team + "." + channel + "." + kind
 }
 
-// SanitizeSubjectSegment makes a value one NATS subject segment: a dot, which a subject splits on,
-// and whitespace and the wildcards * and >, which a published subject may not hold, each become an
-// underscore. A slash is kept. Generated from SUBJECT_SEGMENT_REPLACED in packages/contracts, which
-// \`sanitizeSubjectSegment\` reads too, so what the listener publishes and what a consumer expects
-// cannot drift apart.
+// SanitizeSubjectSegment makes a value one NATS subject segment: each character that
+// native.ValidSubjectToken refuses, a dot, the wildcards * and >, white space and control
+// characters, becomes an underscore, and so does each run of bytes that are not UTF-8. A slash is
+// kept, and an empty value stays empty. Generated from SUBJECT_SEGMENT_REPLACED in
+// packages/contracts, which \`sanitizeSubjectSegment\` reads too, so what the listener publishes and
+// what a consumer expects cannot drift apart.
 func SanitizeSubjectSegment(value string) string {
-	return subjectSegmentSanitizer.Replace(value)
+	return strings.Map(func(r rune) rune {
+		if strings.ContainsRune(subjectSegmentReplaced, r) {
+			return '_'
+		}
+		return r
+	}, strings.ToValidUTF8(value, "_"))
 }
 
-var subjectSegmentSanitizer = strings.NewReplacer(${SUBJECT_SEGMENT_REPLACED.flatMap((char) => [JSON.stringify(char), '"_"']).join(", ")})
+const subjectSegmentReplaced = ${goASCIIString(SUBJECT_SEGMENT_REPLACED.join(""))}
 
 func SlackThreadSubject(team, channel, threadTs, kind string) string {
 	return "notifications.slack." + team + "." + channel + ".thread." + SanitizeSubjectSegment(threadTs) + "." + kind
@@ -2091,12 +2140,14 @@ const IdempotencyReplayedHeader = ${JSON.stringify(IDEMPOTENCY_REPLAYED_HEADER)}
 const IdempotencyKeyMax = ${IDEMPOTENCY_KEY_MAX}
 
 // The codes of the keyed layer's own answers: a key used for another request (422), a key whose
-// first request still runs (409), and a key whose request committed and whose answer was lost
-// (409). Generated from IDEMPOTENCY_KEY_REUSED, IDEMPOTENCY_KEY_IN_FLIGHT and
-// IDEMPOTENCY_KEY_COMMITTED in packages/contracts.
+// first request still runs (409), a key whose request committed and whose answer was lost (409),
+// and a first answer that Dispatch gives no copy of. Generated from IDEMPOTENCY_KEY_REUSED,
+// IDEMPOTENCY_KEY_IN_FLIGHT, IDEMPOTENCY_KEY_COMMITTED and IDEMPOTENCY_ANSWER_NOT_KEPT in
+// packages/contracts.
 const IdempotencyKeyReused = ${JSON.stringify(IDEMPOTENCY_KEY_REUSED)}
 const IdempotencyKeyInFlight = ${JSON.stringify(IDEMPOTENCY_KEY_IN_FLIGHT)}
 const IdempotencyKeyCommitted = ${JSON.stringify(IDEMPOTENCY_KEY_COMMITTED)}
+const IdempotencyAnswerNotKept = ${JSON.stringify(IDEMPOTENCY_ANSWER_NOT_KEPT)}
 
 // StaleEpochCode is the code of the 409 a daemon write answers when its epoch is below its project's
 // fence. The keyed layer stores no answer for one refused at its commit, so where no part of the
@@ -2656,6 +2707,11 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_mail_generated.go"),
     rendered: renderEnvoyNativeSessionMailGo(),
+    language: "go",
+  },
+  {
+    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/session_read_generated.go"),
+    rendered: renderEnvoyNativeSessionReadGo(),
     language: "go",
   },
   {

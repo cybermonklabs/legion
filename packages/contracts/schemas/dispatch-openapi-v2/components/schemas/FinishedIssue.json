@@ -42,7 +42,7 @@
     "plan": {
       "anyOf": [
         {
-          "$ref": "#/components/schemas/PlanRecord"
+          "$ref": "#/components/schemas/PlanRecordWithTrees"
         },
         {
           "type": "null"
@@ -51,7 +51,7 @@
     },
     "plans": {
       "items": {
-        "$ref": "#/components/schemas/PlanRecord"
+        "$ref": "#/components/schemas/PlanRecordWithTrees"
       },
       "type": [
         "array",
@@ -92,12 +92,12 @@
     "title",
     "closed_at",
     "plan",
+    "duration_seconds",
+    "failed_steps",
     "plans",
     "ratings",
     "started_at",
     "ended_at",
-    "duration_seconds",
-    "failed_steps",
     "attempts",
     "failures",
     "experiment",

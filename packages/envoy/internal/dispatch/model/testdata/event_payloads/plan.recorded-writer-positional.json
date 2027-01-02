@@ -11,10 +11,7 @@
       {
         "id": "build",
         "block_id": "b-build",
-        "steps": [
-          "implementer",
-          "reviewer:independent"
-        ],
+        "steps": ["implementer", "reviewer:independent"],
         "needs": [],
         "attesters": [
           {
@@ -31,12 +28,8 @@
       {
         "id": "test",
         "block_id": "b-test",
-        "steps": [
-          "tester"
-        ],
-        "needs": [
-          "build"
-        ],
+        "steps": ["tester"],
+        "needs": ["build"],
         "attesters": [],
         "guidance": {
           "skills": "",
@@ -46,9 +39,7 @@
       },
       {
         "id": "docs",
-        "steps": [
-          "implementer"
-        ],
+        "steps": ["implementer"],
         "needs": null,
         "attesters": null,
         "guidance": {
@@ -58,13 +49,6 @@
         "role_prompt": null
       }
     ],
-    "changed": [
-      "issue",
-      "generation",
-      "source",
-      "artifact_id",
-      "version",
-      "tasks"
-    ]
+    "changed": ["issue", "generation", "source", "artifact_id", "version", "tasks"]
   }
 }

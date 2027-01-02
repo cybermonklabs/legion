@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// stoppedArchitectRig runs a child's own architect beside a live tester of the child with an open task.
 func stoppedArchitectRig(t *testing.T) (*childArchitectRig, *supervise.Machine) {
 	t.Helper()
 	rig := newTaskNativeChildArchitectRig(t)
@@ -18,7 +17,7 @@ func stoppedArchitectRig(t *testing.T) (*childArchitectRig, *supervise.Machine) 
 	rig.drain()
 	machine := rig.boot(doorChild, claim.RoleArchitect, "ses-child-architect")
 	rig.drain()
-	tester := supervise.Claim{Token: mustClaimToken(t, doorChild, claim.RoleTester), Project: "legion", Tree: doorRoot, TreeEpoch: 1, Issue: doorChild,
+	tester := supervise.Claim{Token: mustClaimToken(t, doorChild, claim.RoleTester), Project: "legion", Tree: doorRoot, Issue: doorChild,
 		Role: claim.RoleTester, State: supervise.StateIdle, Generation: 1, Session: "ses-child-tester", SessionFile: "/sessions/child-tester.jsonl"}
 	if _, err := rig.st.PutClaim(rig.ctx, tester); err != nil {
 		t.Fatalf("seed the child's tester: %v", err)

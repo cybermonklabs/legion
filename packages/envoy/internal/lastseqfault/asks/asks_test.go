@@ -21,7 +21,7 @@ import (
 type seenLine struct {
 	Row            string `json:"row"`
 	Writer         string `json:"writer"`
-	Owner          string `json:"owner"`
+	Issue          string `json:"issue"`
 	Shape          string `json:"shape"`
 	Fault          string `json:"fault"`
 	Placement      string `json:"placement"`
@@ -64,7 +64,7 @@ func seenProblem(d Declaration, fsys fs.FS) error {
 		if err := json.Unmarshal(lines.Bytes(), &line); err != nil {
 			return fmt.Errorf("%s holds a line that is no report line: %w", d.SeenIn, err)
 		}
-		if line.Row != d.Row || line.Writer != d.Writer || line.Owner != d.Owner || line.Shape != d.Shape || line.Fault != d.Fault || line.Placement != d.Placement || line.Variant != "envoy" {
+		if line.Row != d.Row || line.Writer != d.Writer || line.Issue != d.Issue || line.Shape != d.Shape || line.Fault != d.Fault || line.Placement != d.Placement || line.Variant != "envoy" {
 			continue
 		}
 		if line.Head == "" {
@@ -98,13 +98,13 @@ func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 			continue
 		}
 		if err := seenProblem(d, os.DirFS("testdata/seen")); err != nil {
-			t.Errorf("row %s's %s %s %s declaration of %s varies: %v", d.Row, d.Shape, d.Fault, d.Placement, d.Owner, err)
+			t.Errorf("row %s's %s %s %s declaration of %s varies: %v", d.Row, d.Shape, d.Fault, d.Placement, d.Issue, err)
 		}
 	}
 
-	d := Declaration{Row: "C1", Owner: "EXAMPLE-1", Writer: WriterFanOut, Shape: "before-landing", Fault: "transient", Placement: "", Varies: []string{"two_holders"}, SeenIn: "c1.jsonl", Ask: "dispatch://EXAMPLE-1/ask/a"}
+	d := Declaration{Row: "C1", Issue: "EXAMPLE-1", Writer: WriterFanOut, Shape: "before-landing", Fault: "transient", Placement: "", Varies: []string{"two_holders"}, SeenIn: "c1.jsonl", Ask: "dispatch://EXAMPLE-1/ask/a"}
 	line := func(head string, twoHolders bool, edit func(*seenLine)) string {
-		l := seenLine{Row: d.Row, Writer: d.Writer, Owner: d.Owner, Shape: d.Shape, Fault: d.Fault, Placement: d.Placement, Variant: "envoy", Head: head, TwoHolders: twoHolders}
+		l := seenLine{Row: d.Row, Writer: d.Writer, Issue: d.Issue, Shape: d.Shape, Fault: d.Fault, Placement: d.Placement, Variant: "envoy", Head: head, TwoHolders: twoHolders}
 		if edit != nil {
 			edit(&l)
 		}

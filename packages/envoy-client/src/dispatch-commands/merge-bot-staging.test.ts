@@ -71,6 +71,7 @@ const report: MergeBotStagingsV2 = {
           comment: "dispatch://ACME-7/comment/comment-seven",
         },
       ],
+      tester: "github",
     },
   ],
 };

@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsversion"
 )
 
@@ -36,12 +37,8 @@ import (
 // and a credential with a keeper, which only Dial takes.
 type ConnectOption interface{ apply(*connectOpts) }
 
-// DialOption is a ConnectOption that Dial honours: WithProcessCredential, WithCredential,
-// WithConnectInBackground, WithSilentCutDetection, WithSilentCutPingInterval, WithPromptReconnect,
-// WithWriteDeadline, WithInboxPrefix, WithLogger, WithReconnectErrClock, WithClock, WithDialClock,
-// WithReconnectWait, WithRedialWait, WithRefusedSubscriptions, WithConnectionChanges, and First and
-// After of a StartTries. Dial's name and environment are its parameters, so WithName and
-// WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
+// DialOption is a ConnectOption that Dial honours too. Dial's name and environment are its parameters, so
+// WithName and WithEnvironment are not DialOptions, and neither are the options of a client's JetStream
 // (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
@@ -421,7 +418,7 @@ type Client struct {
 	sessionReaderHandle         *SessionConsumers
 	sessionReaderOnce           sync.Once
 	sessionConsumers            atomic.Pointer[SessionConsumers]
-	deleteFinished              atomic.Pointer[func(sessionID string)]
+	deleteFinished              atomic.Pointer[func(sessionID string, owed uint64)]
 	closeSettleBound            time.Duration
 	keptSearch                  chan struct{}
 	mu                          sync.Mutex
@@ -433,6 +430,8 @@ type Client struct {
 
 	heard                      heardErrors
 	deniedPublishes            map[string][]publishViolation
+	readDenials                []publishViolation
+	notificationInboxes        map[notificationInboxKey]context.CancelCauseFunc
 	bucketGrantMu              sync.Mutex
 	bucketRefusalLogged        map[bucketRequestKey]struct{}
 	hasBucketRefusalLog        atomic.Bool
@@ -515,7 +514,7 @@ type Client struct {
 	storedReads             storedReadGate
 	finishedTakeovers       finishedTakeovers
 	subjectGuard            JetStreamAPI
-	acknowledgedSends       atomic.Pointer[func(time.Duration)]
+	acknowledgedSends       atomic.Pointer[func(AcknowledgedSend)]
 	batchVersionMu          sync.Mutex
 	batchVersionLife        <-chan struct{}
 	batchVersion            string
@@ -1106,6 +1105,8 @@ func (c *Client) ConnectedConn() *nats.Conn {
 type connectionReport struct {
 	up         bool
 	maxPayload int64
+	renewals   uint64
+	renewalCut time.Time
 }
 
 func (c *Client) noteConnection(nc *nats.Conn, connected bool) {
@@ -1134,6 +1135,13 @@ func (c *Client) noteConnectionFlag(nc *nats.Conn, connected bool) {
 		c.connReports = make(map[*nats.Conn]connectionReport)
 	}
 	report := c.connReports[nc]
+	renewals := natscred.Renewals(nc).Began
+	switch {
+	case connected:
+		report.renewals, report.renewalCut = renewals, time.Time{}
+	case report.up && renewals != report.renewals:
+		report.renewalCut = c.ownClock().Now()
+	}
 	report.up = connected
 	c.connReports[nc] = report
 	if c.installedConn != nc {
@@ -1511,7 +1519,6 @@ func (c *Client) ReleaseFailed(subject string) { c.releaseFailed(jetStreamSubscr
 func (c *Client) ReleaseFailedCore(subject string) { c.releaseFailed(coreSubscription, subject) }
 
 func (c *Client) releaseFailed(transport subscriptionTransport, subject string) {
-	c.beforeFailedReleaseForTest()
 	c.subscriptionsMu.Lock()
 	subscription := c.slotLocked(transport, subject)
 	c.awaitBindLocked(subscription)
@@ -1865,12 +1872,12 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 	if c.observer != nil {
 		c.observer.refused(nc, refusal.subject, err.Error())
 	}
-	for _, hook := range c.markRefused(nc, refusal) {
+	for _, hook := range c.markRefused(nc, refusal, err) {
 		hook()
 	}
 }
 
-func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (hooks []func()) {
+func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText, err error) (hooks []func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if nc != c.Conn {
@@ -1878,6 +1885,9 @@ func (c *Client) markRefused(nc *nats.Conn, refusal subscriptionRefusalText) (ho
 	}
 	for _, held := range c.queueSubscriptions {
 		held.refused(refusal)
+	}
+	if cancel := c.notificationInboxes[notificationInboxKey{conn: nc, inbox: refusal.subject}]; cancel != nil && refusal.queue == "" {
+		cancel(err)
 	}
 	c.subscriptionsMu.Lock()
 	defer c.subscriptionsMu.Unlock()
@@ -2374,11 +2384,12 @@ func streamFull(err error) error {
 
 var ErrDuplicateInProcess = errors.New("a publish under the same message id is still in process")
 
-const jsStreamDuplicateMessageConflict = 10158
+// StreamDuplicateInProcess is the server's code for ErrDuplicateInProcess.
+const StreamDuplicateInProcess = 10158
 
 func duplicateInProcess(err error) error {
 	var apiErr *nats.APIError
-	if errors.As(err, &apiErr) && apiErr.ErrorCode == jsStreamDuplicateMessageConflict {
+	if errors.As(err, &apiErr) && apiErr.ErrorCode == StreamDuplicateInProcess {
 		return fmt.Errorf("%w: %w", ErrDuplicateInProcess, err)
 	}
 	return err
@@ -2438,10 +2449,13 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
+// StoredAck is a stream's acknowledgement of a publish. Bytes is what the message adds to a file
+// stream's size, its subject and headers included; PublishStoredAck and its kin set it.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
+	Bytes           int
 	copiedFileBytes int
 }
 
@@ -2515,7 +2529,27 @@ func (c *Client) publishStoredEnvelopeAs(ctx context.Context, subject string, it
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg, room)
+	ack, err := c.sendStoredWithin(ctx, msg, room)
+	if err == nil {
+		ack.Bytes = storedBytes(msg)
+	}
+	return ack, err
+}
+
+func storedBytes(msg *nats.Msg) int { return 34 + len(msg.Subject) + MessageBytes(msg) }
+
+// StoredEnvelopeBytes is what item, stored on subject under msgID, adds to a file stream's size: the
+// Bytes of its StoredAck, for a caller that counts it before it is published.
+func (c *Client) StoredEnvelopeBytes(subject string, item contracts.Envelope, msgID string) (int, error) {
+	header, err := c.envelopeHeader(subject, item, msgID, nil, nil)
+	if err != nil {
+		return 0, err
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	return storedBytes(&nats.Msg{Subject: subject, Data: data, Header: header}), nil
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2551,7 +2585,7 @@ func (c *Client) publishJetStreamAs(ctx context.Context, subject string, item co
 	}
 	ack, err := c.sendStoredWithin(ctx, msg, 0)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
-		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+		ack.copiedFileBytes = storedBytes(msg)
 	}
 	return ack, err
 }
@@ -2979,7 +3013,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 	defer stopHearing()
 	for {
 		response, err := f.replies.NextMsgWithContext(replyCtx)
-		if err != nil {
+		if err != nil && !errors.Is(err, nats.ErrNoResponders) {
 			if refused := refusalThatEnded(replyCtx); refused != nil {
 				return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, refused)
 			}

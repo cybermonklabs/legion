@@ -82,10 +82,10 @@ func (r *answerRig) listen(t *testing.T, settings answerSettings) {
 
 func newToldRig(t *testing.T, settings answerSettings) *answerRig {
 	t.Helper()
-	return toldRigOn(t, newAnswerRig(t, settings), settings)
+	return newAnswerRig(t, settings).told(t, settings)
 }
 
-func toldRigOn(t *testing.T, rig *answerRig, settings answerSettings) *answerRig {
+func (rig *answerRig) told(t *testing.T, settings answerSettings) *answerRig {
 	t.Helper()
 	lost := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)
@@ -272,7 +272,7 @@ func (r *answerRig) stored(t *testing.T) []string {
 // notice names the oldest of them.
 func (r *answerRig) requireLaterLossTold(t *testing.T, unread ...uint64) {
 	t.Helper()
-	r.relays.setOwned(false)
+	r.relays.clearOwned(nil)
 	lost := r.store(t, r.inbox())
 	r.pass(t, walkedAge+time.Hour)
 	r.ageOut(t, lost)
@@ -289,7 +289,7 @@ func (r *answerRig) startListener(t *testing.T, settings answerSettings) *answer
 	client := relayRigClient(t, r.url, bus.WithKeepInterval(backgroundReadsHeld))
 	next := answerRigOn(t, newRelayRigUnownedOn(t, client, r.url, relayPauseFirst, relayPauseMax), settings, unwalkedExpiryRigOn)
 	next.sessionID, next.resume, next.wire, next.standIn, next.role = r.sessionID, r.resume, r.wire, r.standIn, r.role
-	next.relays.setOwned(true)
+	next.relays.setOwned(endlessTerm())
 	return next
 }
 
@@ -386,6 +386,9 @@ func TestALossIsToldWhereTheListenerRestartsAfterTheWriteOfTheFirstAnswerFailed(
 			rig.standIn.reply(frame, bus.RelayReplyDone)
 			rig.awaitFailed(t, 1)
 			rig.stopListener(t)
+			if tries := rig.failed.Load(); tries != 2 {
+				t.Errorf("the answer's write was tried %d times by the end of the stop, want the first try and the stop's one", tries)
+			}
 			next := rig.startListener(t, settings)
 			again := rig.standIn.collect(t, 1, answerSoon)[0]
 			if again.seq != frame.seq {
@@ -708,7 +711,7 @@ func TestAReceiptIsTriedAgainWhereItsFirstAnswerIsRecorded(t *testing.T) {
 			rig := newAnswerRig(t, answerSettings{})
 			var calls atomic.Int32
 			rig.relays.cfg.publishDeadLetter = countingPublish(&calls, 1)(rig.relays.cfg.publishDeadLetter)
-			toldRigOn(t, rig, answerSettings{})
+			rig.told(t, answerSettings{})
 			frame := row.path.handOver(t, rig)
 			rig.standIn.reply(frame, bus.RelayReplyDone)
 			row.delay(t, rig)
@@ -825,6 +828,63 @@ func TestARelayThatStartsAgainDuringTheWriteOfAnAnswerShowsTheMessageNoMore(t *t
 	}
 }
 
+// A completion counts when the session answers, also where the relay holds the acknowledgement until
+// the session's record takes the answer. The relay's record keeps the message as unacknowledged for
+// as long, and the repeat that the listener then answers itself counts nothing. Controls: a relay that
+// notes the held acknowledgement as sent, and one that does not note it once it goes out with the
+// repeat, each fail on that record.
+func TestAHeldAcknowledgementCountsOneCompletionAndIsNotedWhenItGoesOut(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		settings answerSettings
+		again    func(*testing.T, *answerRig)
+	}{
+		{"the server sends the message again", answerSettings{repeatWait: answerRepeatWait}, func(*testing.T, *answerRig) {}},
+		{"the relay starts again", answerSettings{}, func(t *testing.T, rig *answerRig) {
+			rig.send(t, rig.registration(t, expiryReturn{epoch: "epoch-2", confirms: true}))
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relay := expiryRelay(t)
+			met := countOutcomes(relay)
+			rig := answerRigOn(t, relay, row.settings, expiryRigOn)
+			rig.join(t, expirySession)
+			rig.told(t, row.settings)
+			frame := answerPaths[0].handOver(t, rig)
+			counts := outcomeCounts{}
+			for _, outcome := range []string{outcomeSent, outcomeReceived, outcomeDone, outcomeRedelivered, outcomeNak} {
+				counts[outcomeSeries(outcome)] = seriesValue(t, met, outcomeSeries(outcome))
+			}
+			key := relayIdentityKey{streamID: rig.streamID(t), seq: frame.seq}
+			unacknowledged := func() bool {
+				rig.relays.framesMu.Lock()
+				defer rig.relays.framesMu.Unlock()
+				for record := range rig.relays.records {
+					if identity := record.identities[key]; identity != nil && record.sessionID == rig.sessionID {
+						return !identity.phase.acknowledged()
+					}
+				}
+				return false
+			}
+			rig.failWrites(1)
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			rig.awaitFailed(t, 1)
+			rig.requireHeld(t, 1, frame.seq)
+			counts[outcomeSeries(outcomeDone)]++
+			requireCounts(t, met, counts)
+			if !unacknowledged() {
+				t.Fatalf("the relay's record says that the message at %d was acknowledged while its acknowledgement is held", frame.seq)
+			}
+			row.again(t, rig)
+			rig.awaitAnsweredByTheListener(t, frame.seq)
+			testwait.Eventually(t, fmt.Sprintf("the relay's record to note the acknowledgement of the message at %d", frame.seq), func() bool { return !unacknowledged() })
+			requireCounts(t, met, counts)
+		})
+	}
+}
+
 func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {
 	t.Parallel()
 	settings := answerSettings{}
@@ -843,14 +903,239 @@ func TestAListenerThatStopsTriesTheHeldWriteOnceMore(t *testing.T) {
 	next.requireLaterLossTold(t, unread.seq)
 }
 
+// A stop that overtakes the write of a session's answer still settles that answer, on each path: the
+// write fails late in the stop, past the time for the relays' hand-overs, the stop tries it once
+// more, and the message is acknowledged. So the next listener does not send it again. Control: a
+// probe's answer that the stop leaves unsettled is tried once and comes again.
+func TestAStopTriesTheWriteItOvertookOnceMoreOnEachPath(t *testing.T) {
+	t.Parallel()
+	for _, path := range answerPaths {
+		t.Run(path.name, func(t *testing.T) {
+			t.Parallel()
+			settings := answerSettings{}
+			rig := newToldRig(t, settings)
+			frame := path.handOver(t, rig)
+			var tries atomic.Int32
+			rig.probe.set(func() {
+				rig.probe.beforeSend = func(_, key string) error {
+					if key != rig.sessionID || tries.Add(1) > 1 {
+						return nil
+					}
+					<-rig.relays.ctx.Done()
+					rig.fake.Advance(2 * bus.SessionPullDrainWait)
+					return errAnswerNotStored
+				}
+			})
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			testwait.Eventually(t, "the answer's write to begin", func() bool { return tries.Load() == 1 })
+			rig.stopListener(t)
+			if got := tries.Load(); got != 2 {
+				t.Errorf("the answer's write was tried %d times by the end of the stop, want the one it overtook and one more", got)
+			}
+			if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+				t.Errorf("%s after the listener's stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
+			}
+			path.ended(t, rig)
+			next := rig.startListener(t, settings)
+			unread := next.noneThroughMarker(t, rig.standIn, rig.sessionID)
+			next.requireConsumerKept(t)
+			next.requireLaterLossTold(t, unread.seq)
+		})
+	}
+}
+
+// A role message that a probe sent again owes its receipt before its acknowledgement, at a stop too,
+// and the write of its answer has failed once. The stop comes while the receipt goes out, or before
+// the settlement has claimed it, when the relay ends and its record forgets the message. A receipt
+// that cannot be stored leaves the message, and the write, to the next listener. Controls: a receipt
+// that the stop cuts off comes again, one claimed after the relay's end is never sent, and a message
+// acknowledged without its receipt does not come again.
+func TestAStopSettlesAProbesRoleReceiptBeforeItsAcknowledgement(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                     string
+		waits, stored, handsBack bool
+	}{
+		{"the stop comes while the receipt goes out", false, true, false},
+		{"the stop comes before the receipt is claimed", true, true, false},
+		{"the receipt cannot be stored", false, false, false},
+		{"the receipt outlasts the wait before the lease release", false, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			settings := answerSettings{}
+			rig := newToldRig(t, settings)
+			rig.relays.nakDelay = 20 * time.Millisecond
+			released := make(chan struct{})
+			path := answerPaths[3]
+			frame := path.handOver(t, rig)
+			rig.failWrites(1)
+			publish := rig.relays.cfg.publishDeadLetter
+			sending := make(chan struct{})
+			begun := sync.OnceFunc(func() { close(sending) })
+			rig.relays.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
+				begun()
+				<-rig.relays.ctx.Done()
+				rig.fake.Advance(2 * bus.SessionPullDrainWait)
+				if !rig.relays.runs.wait(testwait.Context(t)) {
+					t.Error("the relay's run waits for the receipt past the time for its hand-over")
+				}
+				if row.handsBack {
+					select {
+					case <-released:
+					case <-ctx.Done():
+					}
+				}
+				if ctx.Err() != nil {
+					return ctx.Err()
+				}
+				if !row.stored {
+					return errAnswerNotStored
+				}
+				return publish(ctx, subject, item, msgID)
+			}
+			locks := &rig.deps.consumers.locks
+			unlock := func() {}
+			if row.waits {
+				unlock = locks.lock(rig.sessionID)
+			}
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			if row.waits {
+				awaitLockUsers(t, locks, rig.sessionID, 2)
+			} else {
+				testwait.Receive(t, "the receipt's publish to begin", sending)
+			}
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				ctx := testwait.Context(t)
+				if row.handsBack {
+					rig.relays.waitCleanStopWrites(ctx, handBackRelayWritesWait)
+				}
+				close(released)
+				rig.relays.stop(ctx)
+			}()
+			testwait.Receive(t, "the stop to begin", rig.relays.ctx.Done())
+			if !rig.relays.runs.wait(testwait.Context(t)) {
+				t.Fatal("UNKNOWN: the relay's run did not end")
+			}
+			unlock()
+			testwait.Receive(t, "the listener's relays to stop", stopped)
+			if row.stored {
+				if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {
+					t.Errorf("%s after the listener's stop the answered message at %d is still not acknowledged", answerSoon, frame.seq)
+				}
+				path.ended(t, rig)
+				next := rig.startListener(t, settings)
+				unread := next.noneThroughMarker(t, rig.standIn, rig.sessionID)
+				next.requireConsumerKept(t)
+				next.requireLaterLossTold(t, unread.seq)
+				return
+			}
+			if got := rig.acknowledged(t); len(got) != 0 {
+				t.Errorf("the listener acknowledged %v without the receipt that it owes", got)
+			}
+			if !rig.marked(t) {
+				t.Error("the stop wrote the answer whose receipt it could not store")
+			}
+			next := rig.startListener(t, settings)
+			again := rig.standIn.collect(t, 1, answerSoon)[0]
+			if again.seq != frame.seq {
+				t.Fatalf("the next listener sent the host the message at %d, want the one at %d again", again.seq, frame.seq)
+			}
+			rig.standIn.reply(again, bus.RelayReplyDone)
+			next.awaitAnsweredByTheListener(t, frame.seq)
+			path.ended(t, next)
+			next.requireConsumerKept(t)
+			next.requireLaterLossTold(t)
+		})
+	}
+}
+
+// The stop tries a held answer's write at once, beside whatever else is still out, such as another
+// message's role receipt. Control: a stop that waits for that first tries it only afterwards.
+func TestAStopTriesAHeldWriteAtOnceBesideOtherWork(t *testing.T) {
+	t.Parallel()
+	rig := newToldRig(t, answerSettings{})
+	frame := answerPaths[0].handOver(t, rig)
+	rig.failWrites(1)
+	rig.standIn.reply(frame, bus.RelayReplyDone)
+	rig.requireHeld(t, 1, frame.seq)
+	rig.relays.lines.Add()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		rig.relays.stop(testwait.Context(t))
+	}()
+	testwait.Eventually(t, "the held message to be acknowledged while other work is still out", func() bool { return rig.consumer(t).NumAckPending == 0 })
+	select {
+	case <-stopped:
+		t.Error("UNKNOWN: the stop ended while other work was out")
+	default:
+	}
+	rig.relays.lines.Done()
+	testwait.Receive(t, "the listener's relays to stop", stopped)
+}
+
+// The one more try belongs to the stop. An answer whose write fails only after the stop's time has
+// run out is held and not tried again. Control: a permission that outlives the stop tries it again.
+func TestAListenerWhoseStopHasEndedTriesNoHeldWriteAgain(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		after func(lateHandBack, fail func())
+	}{
+		{"the write fails", func(_, fail func()) { fail() }},
+		{"a late hand-back, then the write fails", func(lateHandBack, fail func()) { lateHandBack(); fail() }},
+		{"the write fails, then a late hand-back", func(lateHandBack, fail func()) { fail(); lateHandBack() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newToldRig(t, answerSettings{})
+			frame := answerPaths[0].handOver(t, rig)
+			fails := make(chan struct{})
+			var tries atomic.Int32
+			rig.probe.set(func() {
+				rig.probe.beforeSend = func(_, key string) error {
+					if key != rig.sessionID {
+						return nil
+					}
+					if tries.Add(1) == 1 {
+						<-fails
+					}
+					return errAnswerNotStored
+				}
+			})
+			rig.standIn.reply(frame, bus.RelayReplyDone)
+			testwait.Eventually(t, "the answer's write to begin", func() bool { return tries.Load() == 1 })
+			stop, end := context.WithTimeout(context.Background(), time.Second)
+			defer end()
+			testwait.Returns(t, "the listener's relays to stop with the write under way", func() { rig.relays.stop(stop) })
+			if stop.Err() == nil {
+				t.Fatal("UNKNOWN: the stop ended before its time with the answer's write under way")
+			}
+			row.after(func() { rig.relays.waitCleanStopWrites(stop, handBackRelayWritesWait) }, func() {
+				close(fails)
+				rig.requireHeld(t, 1, frame.seq)
+			})
+			if !rig.relays.lines.wait(testwait.Context(t)) {
+				t.Fatal("UNKNOWN: the acknowledgements under way did not end")
+			}
+			if got := tries.Load(); got != 1 {
+				t.Errorf("the answer's write was tried %d times, want the one that failed after the stop had ended", got)
+			}
+		})
+	}
+}
+
 func TestAMessageThatACrashedListenerNeverHandedOverComesOnce(t *testing.T) {
 	t.Parallel()
 	rig := newToldRig(t, answerSettings{})
-	rig.relays.setOwned(false)
+	rig.relays.clearOwned(nil)
 	rig.stopListener(t)
 	seq := rig.store(t, rig.inbox())
 	ctx := testwait.Context(t)
-	crashed, err := rig.consumers.Pull(ctx, rig.sessionID, fixedConsumerName(t, rig.sessionID))
+	crashed, err := rig.consumers.Pull(ctx, rig.sessionID, fixedConsumerName(t, rig.sessionID), nil)
 	if err != nil {
 		t.Fatalf("pull the consumer of %s as the listener that crashes: %v", rig.sessionID, err)
 	}
@@ -1210,9 +1495,7 @@ func TestACleanStopRetriesAnAnswerWhoseFirstWriteFailsDuringTheStop(t *testing.T
 		t.Fatalf("the standby took the lease by %s, want a clean release", status.How)
 	}
 	publishDurable(t, standby.client, "after the hung answer")
-	if message := awaitReceived(t, received, 5*time.Second, "the standby while the first answer write is blocked"); message.data != "after the hung answer" {
-		t.Fatalf("the standby received %q", message.data)
-	}
+	awaitReceivedPastHandBacks(t, received, "after the hung answer", 5*time.Second, "the standby while the first answer write is blocked")
 	finish()
 	rig.stopListener(t)
 	if !testwait.Holds(answerSoon, testwait.Poll, func() bool { return rig.consumer(t).NumAckPending == 0 }) {

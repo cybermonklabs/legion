@@ -9,7 +9,7 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import type { CredentialCapabilities } from "@legion/contracts";
+import { type CredentialCapabilities, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -23,6 +23,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
@@ -37,7 +38,8 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { KeymapProvider } from "../shell/KeymapProvider";
+import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { NewTokenDialog } from "./AgentTokenDialogs";
 import { TokenList } from "./AgentTokenList";
@@ -107,13 +109,33 @@ function renderSection(listed: AgentToken[] = []): () => void {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
-      <AgentTokensSection />
+      <KeymapProvider>
+        <AgentTokensSection />
+      </KeymapProvider>
     </QueryClientProvider>
   );
   return () => {
     cleanup();
     queryClient.clear();
     listAgentTokens.mockRestore();
+  };
+}
+
+function installFonts(): { arrive: (need: number) => void; restore: () => void } {
+  const fonts = new EventTarget();
+  const own = Object.getOwnPropertyDescriptor(document, "fonts");
+  Object.defineProperty(document, "fonts", { configurable: true, value: fonts });
+  return {
+    arrive: (need) => {
+      widths.need = need;
+      act(() => {
+        fonts.dispatchEvent(new Event("loadingdone"));
+      });
+    },
+    restore: () => {
+      if (own === undefined) Reflect.deleteProperty(document, "fonts");
+      else Object.defineProperty(document, "fonts", own);
+    },
   };
 }
 
@@ -141,11 +163,11 @@ function scopeLabels(name: string, { hidden = false } = {}): (string | null)[] {
 test("a revoke sent again after a lost answer and refused by a 404 draws its token as it was", async () => {
   const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
   const answers = [
-    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
     new ApiError(404, { code: "TOKEN_NOT_FOUND", error: "no such token" }),
   ];
   const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
-    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
     throw answers.shift();
   });
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
@@ -179,11 +201,11 @@ test("a revoke whose answer was lost and whose repeat is answered KEY_COMMITTED 
     .mockResolvedValueOnce([token])
     .mockResolvedValue([madeSince, ended]);
   const answers = [
-    new NetworkError("/api/v2/me/agent-tokens/token-1", new TypeError("Failed to fetch")),
+    new NetworkError("/api/v2/tokens/token-1", new TypeError("Failed to fetch")),
     new ApiError(409, { code: "KEY_COMMITTED", error: "already made" }),
   ];
   const revoke = spyOn(api, "revokeAgentToken").mockImplementation(async (id, bounds) => {
-    bounds.sent?.({ method: "DELETE", path: `/api/v2/me/agent-tokens/${id}` });
+    bounds.sent?.({ method: "DELETE", path: `/api/v2/tokens/${id}` });
     throw answers.shift();
   });
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
@@ -485,8 +507,9 @@ test("a new token's value takes the focus once the New token dialog closes, as a
 });
 
 function drawnList(): "table" | "cards" | null {
-  if (screen.queryByRole("table", { name: "Agent tokens" }) !== null) return "table";
-  return screen.queryByRole("list", { name: "Agent tokens" }) === null ? null : "cards";
+  const named = { hidden: true, name: "Agent tokens" };
+  if (screen.queryByRole("table", named) !== null) return "table";
+  return screen.queryByRole("list", named) === null ? null : "cards";
 }
 
 test("at one column the list whose table fits draws the table, and the list whose table is wider draws the cards", async () => {
@@ -532,6 +555,95 @@ test("a new token whose table the column cannot hold turns the list to cards, an
     sizes.restore();
   }
 });
+
+test("a font that arrives after the list is drawn has the table's need read again, and the list turns to the form that fits", async () => {
+  const fonts = installFonts();
+  const restore = renderSection([token]);
+  try {
+    await screen.findByRole("table", { name: "Agent tokens" });
+    fonts.arrive(1073);
+    expect(drawnList(), "the table needs 1,073 px in the font that arrived").toBe("cards");
+    fonts.arrive(1072);
+    expect(drawnList(), "the table needs 1,072 px in the next font").toBe("table");
+    expect(document.querySelector("[data-token-table-need]")).toBeNull();
+  } finally {
+    restore();
+    fonts.restore();
+  }
+});
+
+const FORM_NEEDS = { cards: 1073, table: 1072 } as const;
+
+for (const [from, control, to] of [
+  ["table", "Edit architect", "cards"],
+  ["cards", "Edit architect", "table"],
+  ["cards", "architect", "table"],
+] as const) {
+  test(`Escape in the dialog that "${control}" opened from the ${from}, once the list behind it is the ${to}, puts the focus on that token's Edit`, async () => {
+    const user = userEvent.setup();
+    const fonts = installFonts();
+    widths.need = FORM_NEEDS[from];
+    const restore = renderSection([tokenNamed("first"), token, tokenNamed("last")]);
+    try {
+      await user.click(await screen.findByRole("button", { name: control }));
+      await screen.findByRole("dialog", { name: "Edit architect" });
+      expect(drawnList()).toBe(from);
+      fonts.arrive(FORM_NEEDS[to]);
+      expect(drawnList()).toBe(to);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Edit architect" }));
+    } finally {
+      restore();
+      fonts.restore();
+    }
+  });
+}
+
+test("Escape in a token's dialog puts the focus back on its name where the card that opened it still stands", async () => {
+  const user = userEvent.setup();
+  widths.need = FORM_NEEDS.cards;
+  const restore = renderSection([tokenNamed("first"), token]);
+  try {
+    const name = await screen.findByRole("button", { name: "architect" });
+    await user.click(name);
+    await screen.findByRole("dialog", { name: "Edit architect" });
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(name);
+  } finally {
+    restore();
+  }
+});
+
+for (const list of ["table", "cards"] as const) {
+  for (const [state, read, closes] of [
+    ["ended", [{ ...token, revoked_at: "2026-12-01T00:00:00Z" }], "on Escape"],
+    ["gone from the list", [], "by itself"],
+  ] as const) {
+    test(`a token's dialog that closes ${closes} once the token is ${state} behind it leaves the focus on New token, as ${list}`, async () => {
+      const user = userEvent.setup();
+      widths.need = FORM_NEEDS[list];
+      const others = [tokenNamed("first"), tokenNamed("last")];
+      const restore = renderSection([...others, token]);
+      try {
+        await openEdit(user, "architect");
+        spyOn(api, "listAgentTokens").mockResolvedValue([...others, ...read]);
+        act(() => {
+          window.dispatchEvent(new Event("visibilitychange"));
+        });
+        await waitFor(() =>
+          expect(screen.queryByRole("button", { hidden: true, name: "Edit architect" })).toBeNull()
+        );
+        if (closes === "on Escape") await user.keyboard("{Escape}");
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+        expect(document.activeElement).toBe(screen.getByRole("button", { name: "New token" }));
+      } finally {
+        restore();
+      }
+    });
+  }
+}
 
 test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
   const long = "n".repeat(40).concat(" and the rest of a long name");
@@ -1929,11 +2041,46 @@ test("a press on a project in New token's list, drawn outside the dialog, picks 
   }
 });
 
-test("a mint project refusal leaves the dialog open without offering to retry the same input", async () => {
+test.each([
+  { said: "This project is no longer visible.", unseen: undefined },
+  {
+    said: "Dispatch has not confirmed the new agent token: it may have been made. This project is no longer visible.",
+    unseen: "elsewhere",
+  },
+] as const)(
+  "a mint project refusal leaves the dialog open without offering to retry the same input, and says: $said",
+  async ({ said, unseen }) => {
+    const user = userEvent.setup();
+    const refusal = new ApiError(400, {
+      code: "TOKEN_PROJECTS_INPUT",
+      error: "This project is no longer visible.",
+    });
+    const create = spyOn(api, "createAgentToken").mockRejectedValue(
+      unseen === undefined ? refusal : leftOpenBy(refusal, unseen)
+    );
+    const restore = renderSection();
+    try {
+      await openNewToken(user);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Create token" })).not.toHaveAttribute(
+          "aria-disabled"
+        )
+      );
+      await pressNewToken(user, "reviewer");
+      const error = await screen.findByRole("alert");
+      expect(error.textContent).toBe(said);
+      expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    } finally {
+      restore();
+      create.mockRestore();
+    }
+  }
+);
+
+test("a mint in doubt that Dispatch then refused keeps the doubt and the refusal once the form shows something else", async () => {
   const user = userEvent.setup();
-  const create = spyOn(api, "createAgentToken").mockRejectedValue(
-    new ApiError(400, { code: "TOKEN_PROJECTS_INPUT", error: "This project is no longer visible." })
-  );
+  const refusal = leftOpenBy(refusedBeforeKey(), "under-key");
+  const create = spyOn(api, "createAgentToken").mockRejectedValue(refusal);
   const restore = renderSection();
   try {
     await openNewToken(user);
@@ -1943,9 +2090,21 @@ test("a mint project refusal leaves the dialog open without offering to retry th
       )
     );
     await pressNewToken(user, "reviewer");
-    const error = await screen.findByRole("alert");
-    expect(error).toHaveTextContent("This project is no longer visible.");
-    expect(within(error).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    const said = () => screen.getByRole("alert").querySelector("p")?.textContent;
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", { method: "POST", stopped: refusal })
+    );
+    expect(within(alert).getByRole("button", { name: "Retry" })).toBeVisible();
+
+    await writeLabel(user, " two");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(said()).toBe(
+      stoppedWriteNote("the new agent token", "made", {
+        anew: "Create token sends what the form shows now.",
+        stopped: refusal,
+      })
+    );
   } finally {
     restore();
     create.mockRestore();
@@ -3241,6 +3400,14 @@ test.each([
       }
       expect(page.asked).toHaveLength(0);
 
+      answerMe(() => Response.json({ code: "FORBIDDEN", error: "no" }, { status: 403 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      await waitFor(() => expect(within(refusal).queryByRole("button")).toBeNull());
+      expect(refusal.querySelector("p")).toHaveTextContent(message);
+      answerMe(() => Response.json({ code: "INTERNAL", error: "not now" }, { status: 500 }));
+      await act(() => page.queryClient.refetchQueries({ queryKey: ["me"] }));
+      await within(refusal).findByRole("button", { name: "Retry" });
+
       answerMe(() => Response.json(meAnswer(["person", "approve"])));
       act(() => within(refusal).getByRole("button", { name: "Retry" }).focus());
       await page.user.keyboard("{Enter}");
@@ -3433,9 +3600,9 @@ test("a revoke pressed on a list read before an administrator's revoke shows the
   }
 });
 
-async function revokeWithFirstAnswerLost(
+async function revokeAnswered(
   listed: () => AgentToken[],
-  repeat: (key: string) => Response
+  answer: (key: string, request: number) => Response
 ) {
   jest.useFakeTimers();
   const keys: string[] = [];
@@ -3444,10 +3611,10 @@ async function revokeWithFirstAnswerLost(
       const items = listed();
       return Response.json({ items, limit: 200, offset: 0, total: items.length });
     }),
-    http.delete(`/api/v2/me/agent-tokens/${token.id}`, ({ request }) => {
+    http.delete(`/api/v2/tokens/${token.id}`, ({ request }) => {
       const key = request.headers.get("Idempotency-Key") ?? "";
       keys.push(key);
-      return keys.length === 1 ? Response.error() : repeat(key);
+      return answer(key, keys.length);
     })
   );
   const originalConfirm = window.confirm;
@@ -3462,7 +3629,7 @@ async function revokeWithFirstAnswerLost(
   await userOnFakeClock().click(
     await screen.findByRole("button", { name: `Revoke ${token.name}` })
   );
-  await tick(2_000);
+  await tick(12_000);
   return {
     keys,
     restore: () => {
@@ -3474,29 +3641,34 @@ async function revokeWithFirstAnswerLost(
   };
 }
 
-test("a revoke whose first answer is lost and whose repeat finds no such token is refused, and the token stays live", async () => {
-  const missing = `you hold no agent token ${token.id}`;
-  const page = await revokeWithFirstAnswerLost(
+test("a revoke whose first answer is lost and whose repeat finds no such token is not confirmed, and the token stays listed", async () => {
+  const missing = `you can revoke no agent token ${token.id} here`;
+  const page = await revokeAnswered(
     () => [token],
-    (key) =>
-      Response.json(
-        {
-          code: "AGENT_TOKEN_NOT_FOUND",
-          detail: missing,
-          error: missing,
-          status: 404,
-          title: "Not Found",
-          type: "about:blank",
-        },
-        {
-          headers: { "Content-Type": "application/problem+json", "Idempotency-Key": key },
-          status: 404,
-        }
-      )
+    (_key, request) =>
+      request === 1
+        ? Response.error()
+        : Response.json(
+            {
+              code: "AGENT_TOKEN_NOT_FOUND",
+              detail: missing,
+              error: missing,
+              status: 404,
+              title: "Not Found",
+              type: "about:blank",
+            },
+            {
+              headers: { "Content-Type": "application/problem+json" },
+              status: 404,
+            }
+          )
   );
   try {
     expect(
-      await screen.findByText(`Not saved: Agent token ${token.id} revoked — ${missing}`)
+      await screen.findByText(
+        `Not confirmed: Agent token ${token.id} revoked — it may have been saved. Dispatch's last answer: "${missing}".`,
+        { exact: false }
+      )
     ).toBeVisible();
     expect(page.keys).toEqual([expect.stringMatching(/./), page.keys[0] ?? ""]);
     expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();
@@ -3508,9 +3680,10 @@ test("a revoke whose first answer is lost and whose repeat finds no such token i
 
 test("a revoke whose first answer is lost ends the token once its repeat gets the answer kept under its key", async () => {
   let revoked = false;
-  const page = await revokeWithFirstAnswerLost(
+  const page = await revokeAnswered(
     () => [{ ...token, revoked_at: revoked ? "2026-09-13T00:00:00Z" : null }],
-    (key) => {
+    (key, request) => {
+      if (request === 1) return Response.error();
       revoked = true;
       return new Response(null, {
         headers: { "Idempotency-Key": key, "Idempotency-Replayed": "?1" },
@@ -3527,6 +3700,39 @@ test("a revoke whose first answer is lost ends the token once its repeat gets th
     page.restore();
   }
 });
+test("a revoke that reaches a server of the release before is sent four times, then says that a release is in progress, and the token stays live", async () => {
+  const noRoute = `no route for DELETE /api/v2/tokens/${token.id}`;
+  const page = await revokeAnswered(
+    () => [token],
+    () =>
+      Response.json(
+        {
+          code: "NO_ROUTE",
+          detail: noRoute,
+          error: noRoute,
+          hint: "GET /api/v2 lists every route",
+          status: 404,
+          title: "Not Found",
+          type: "about:blank",
+        },
+        { headers: { "Content-Type": "application/problem+json" }, status: 404 }
+      )
+  );
+  try {
+    expect(
+      await screen.findByText(
+        `Not saved: Agent token ${token.id} revoked — ${NO_ROUTE_ROLLING_RELEASE_MESSAGE}`
+      )
+    ).toBeVisible();
+    expect(page.keys).toEqual(Array(4).fill(expect.stringMatching(/./)));
+    expect(new Set(page.keys).size).toBe(1);
+    expect(screen.getByRole("button", { name: `Revoke ${token.name}` })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Ended tokens (1)" })).toBeNull();
+  } finally {
+    page.restore();
+  }
+});
+
 test("a list read asked before a scope change answered does not put back the scopes it replaced", async () => {
   const user = userEvent.setup();
   const personOnly: AgentToken = { ...token, scopes: ["person"] };

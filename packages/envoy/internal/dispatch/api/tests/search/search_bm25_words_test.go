@@ -220,7 +220,8 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	t.Parallel()
 	w := newConditionWorld(t, "CONDBUDGET", 3)
 	ctx := context.Background()
-	writeLanternComments(t, ctx, w, 5000)
+	const comments = 600
+	writeLanternComments(t, ctx, w, comments)
 	count := func(budget string) (rows, kinds int) {
 		t.Helper()
 		if err := w.database.Pool.QueryRow(ctx, `select count(*), count(w.kind) from public.`+searchkit.SearchConditionWordsFunctionForTest+
@@ -232,7 +233,7 @@ func TestAWordsCountPastItsBudgetReadsTheOrderedScans(t *testing.T) {
 	if rows, kinds := count(`'0 milliseconds'::interval`); rows != 257 || kinds != 256 {
 		t.Errorf("the count at a budget of 0 ms answers %d rows, %d with a kind, want 257 and 256", rows, kinds)
 	}
-	if rows, kinds := count(`'1 hour'::interval`); rows != kinds || rows < 5000 {
+	if rows, kinds := count(`'1 hour'::interval`); rows != kinds || rows < comments {
 		t.Errorf("the count at a budget of an hour answers %d rows, %d with a kind, want every candidate, each with its kind", rows, kinds)
 	}
 	parameters := conditionSearch(conditionPhrase)

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -146,7 +147,7 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	if private != nil {
 		relays.private, relays.privateWithheld = private, newPrivateWithheldCounter(metrics.New())
 	}
-	relays.setOwned(true)
+	relays.setOwned(endlessTerm())
 	reapClock := &stateClock{}
 	reaper, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(admin.Conn), session.WithSessionReplicas(1),
 		session.WithSessionRequestWait(untilGiveUp(t)), session.WithSessionClock(reapClock.Now))
@@ -155,18 +156,6 @@ func startGrantedListenerWithRoutes(t *testing.T, adminURL string, cfg config.Se
 	}
 	waitForSessions(t, reaper)
 	return &grantedListener{deps: deps, mux: mux, relays: relays, reaper: reaper, reapClock: reapClock}
-}
-
-func (l *grantedListener) awaitRelayPassEnd(t *testing.T) {
-	t.Helper()
-	for _, pass := range []string{"begin a pass", "end that pass, with its list, and begin the next"} {
-		l.relays.enqueue("ses_beside_no_session", relayResume, 0, relayConsumerFloor{})
-		testwait.Until(t, "the relays to "+pass, func() (int, bool) {
-			l.relays.eventsMu.Lock()
-			defer l.relays.eventsMu.Unlock()
-			return len(l.relays.events), len(l.relays.events) == 0
-		})
-	}
 }
 
 func (l *grantedListener) register(t *testing.T, sessionID, machine string) {
@@ -202,7 +191,7 @@ func (l *grantedListener) reap(t *testing.T, sessionID string, before func()) {
 	_, gone := l.reaper.Windows()
 	l.reapClock.advance(gone + time.Millisecond)
 	reaping := &listenerDeps{client: l.deps.client, registry: l.deps.registry, sessions: l.reaper, consumers: l.deps.consumers, delivery: l.deps.delivery}
-	if reaped := l.reaper.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, id string) { l.deps.consumers.deleteConsumer(call, reaping, id, nil) }}); reaped != 1 {
+	if reaped := l.reaper.ReapSessions(ctx, session.SessionReaper{DeleteConsumer: func(call context.Context, id string) { l.deps.consumers.deleteConsumer(call, reaping, id, nil, nil) }}); reaped != 1 {
 		t.Errorf("the reap of %s deleted %d records, want its own", sessionID, reaped)
 	}
 	if _, err := l.reaper.RefreshFromLeader(ctx, sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
@@ -331,14 +320,14 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					}
 				}},
 				{name: "a registration", ask: func(name string) {
-					_, refusal, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
+					_, refused, unlock := l.deps.consumers.consumerFor(ctx, l.deps, listenerwire.SubscribeRequest{
 						SessionID: prefix + "registered", SelfSubscribed: true,
 						Delivery: &listenerwire.SubscribeDelivery{Consumer: true, Epoch: "e"},
-					}, nil, false, nil)
+					}, store.InterestPlan{}, nil, sessionAsked{})
 					unlock()
-					if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
-						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refusal, refusedNoGrant)
-					} else if refusal.filtered {
+					if refused == nil || refused.status != http.StatusServiceUnavailable || refused.Reason != refusal.NoGrant {
+						t.Errorf("%s was answered %+v; want 503 %s, as under a refusal", name, refused, refusal.NoGrant)
+					} else if refused.filtered {
 						t.Errorf("%s left a filter for the registration's settle to judge; want none, as under a refusal", name)
 					}
 				}},
@@ -348,9 +337,9 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 					l.reap(t, reaped, func() { withConsumer(reaped) })
 				}},
 				{name: "the relays' list of the session consumers on regaining the durable binding", lists: true, ask: func(string) {
-					l.relays.setOwned(false)
-					l.relays.setOwned(true)
-					l.awaitRelayPassEnd(t)
+					l.relays.clearOwned(nil)
+					l.relays.setOwned(endlessTerm())
+					awaitRelayPassEnd(t, l.relays)
 				}},
 				{name: "an unsubscribe's filter write for a session its consumer delivers", ask: func(name string) {
 					calls++
@@ -419,7 +408,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			own.relays.receiptWait = math.MaxInt64
-			own.relays.setOwned(true)
+			own.relays.setOwned(endlessTerm())
 			claimed := prefix + "claimed"
 			role := beside.kind + "-claim-" + strconv.FormatBool(noGrant)
 			agent := contracts.LegacyAgentSubject(claimed)
@@ -603,7 +592,7 @@ func TestTheListenerBesideDispatchMakesNoCallItsGrantRefuses(t *testing.T) {
 			own := relayRigOver(t, newSessionConsumerRigOn(t, relayRigClient(t, adminURL), adminURL), adminURL, relayPauseFirst, relayPauseMax, nil)
 			known := openKnownSessionsOn(t, own.harness.client.Conn, time.Now)
 			own.deps.known, own.deps.delivery.known, own.relays.cfg.known = known, known, known
-			own.relays.setOwned(true)
+			own.relays.setOwned(endlessTerm())
 			stopped := fmt.Sprintf("ses_walked_%d", i)
 			startSessionStandIn(t, adminURL, stopped, answerDone)
 			own.subscribe(t, consumerRegistration(stopped, "epoch-1"))

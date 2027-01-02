@@ -298,7 +298,7 @@ func TestAFastBatchWhoseConnectionIsCutAnswersUnavailable(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url)
-	client := batchClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond))
+	client := batchClient(t, proxy.URL(), bus.WithReconnectWait(10*time.Millisecond), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	items := batchItems(20)
 	held := proxy.Withhold(items[19].Topic, items[19].Payload)
 	defer held.Release()

@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/core/issue_create_scope.go
-@@ -16,3 +16,3 @@
+@@ -17,3 +17,3 @@
 -func refusesIssueCreator(s *Server, _ *http.Request, actor model.Actor, _ bool) bool {
 -	return s.Deps.IssueCreateScope && !actor.Credential.Holds(model.ScopePerson) && !actor.Credential.Holds(model.ScopeIssueCreate)
 +func refusesIssueCreator(s *Server, r *http.Request, actor model.Actor, _ bool) bool {
@@ -8,7 +8,7 @@
  }
 --- a/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
 +++ b/packages/envoy/internal/dispatch/api/issues/issuekit/issue_create.go
-@@ -118,7 +118,7 @@
+@@ -119,7 +119,7 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)

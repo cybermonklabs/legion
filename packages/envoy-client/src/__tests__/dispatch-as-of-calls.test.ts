@@ -533,7 +533,7 @@ const TABLE: readonly TableRow[] = [
     kind: "no history",
     calledAtThePresentBy: ["inbox: the person's Inbox"],
   },
-  { routes: ["GET /api/v1/search/coverage", "GET /api/v1/me/inbox"], kind: "no history" },
+  { routes: ["GET /api/v1/me/inbox"], kind: "no history" },
 ];
 
 interface Row {
@@ -750,14 +750,14 @@ function answerFor(
   query: URLSearchParams,
   atACut: boolean
 ): Response {
-  const id = params.id ?? "";
+  const id = params["id"] ?? "";
   switch (route) {
     case "GET /api/v1/whoami":
       return Response.json(WHOAMI_NO_CUT);
     case "GET /api/v1/issues/resolve":
       return answer(query.get("ref") === EXTERNAL ? { key: ISSUE } : undefined);
     case "GET /api/v1/issues/{key}":
-      return answer(params.key === ISSUE ? issueRead() : undefined);
+      return answer(params["key"] === ISSUE ? issueRead() : undefined);
     case "GET /api/v1/issues/{key}/events": {
       const after = Number(query.get("after") ?? 0);
       const limit = Number(query.get("limit") ?? 200);
@@ -789,7 +789,7 @@ function answerFor(
       return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
     }
     case "GET /api/v1/issues/{key}/artifacts/{slug}":
-      return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params.slug));
+      return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]));
     case "GET /api/v1/projects/{key}/artifacts":
       return Response.json(PROJECT_ARTIFACTS);
     case "GET /api/v2/projects/{key}/artifacts": {
@@ -817,12 +817,12 @@ function answerFor(
     }
     case "GET /api/v1/projects/{key}/artifacts/{slug}":
       return answer(
-        PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params.slug) ??
-          PROJECT_ARTIFACTS.find((candidate) => candidate.name === params.slug)
+        PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]) ??
+          PROJECT_ARTIFACTS.find((candidate) => candidate.name === params["slug"])
       );
     case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
       return answer(
-        params.session_id === AGENT_SESSION && params.slug === AGENT_UPLOAD.slug
+        params["session_id"] === AGENT_SESSION && params["slug"] === AGENT_UPLOAD.slug
           ? AGENT_UPLOAD
           : undefined
       );
@@ -838,7 +838,7 @@ function answerFor(
       return answered;
     }
     case "GET /api/v1/artifacts/{id}/versions/{number}": {
-      if (params.number !== "1") return NOT_FOUND();
+      if (params["number"] !== "1") return NOT_FOUND();
       const document = DOCUMENTS.get(id);
       if (document !== undefined) {
         return Response.json({ ...versionBody(), markdown: document.markdown });
@@ -865,7 +865,7 @@ function answerFor(
     case "GET /api/v1/search/results":
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v1/agents/{session_id}/answers":
-      return Response.json({ session_id: params.session_id, since: AT, total: 0, items: [] });
+      return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });
     case "GET /api/v1/asks/open":
       return Response.json(OPEN_ASKS);
     case "GET /api/v2/me/inbox":

@@ -23,6 +23,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `event-jobs` | `cmd/event-jobs` | the Envoy image and the proof collector's image |
 | `envoy-audit-reader` | `cmd/audit-reader` ([its guide](cmd/audit-reader/README.md)) | the Envoy image |
 | `envoy-catchup` | `cmd/catchup` | the Envoy image |
+| `envoy-merge-bot-fault-proxy` | `cmd/merge-bot-fault-proxy` (the fault proxy of the merge bot's rehearsal; its package comment has its flags, switches and log) | the Envoy image |
 | `envoy-merge-window` | `cmd/merge-window` | the merge window's image |
 | `envoy-infra` and `pulumi-resource-envoy-infra` | `infra/cmd/envoy-infra` and `infra/cmd/pulumi-resource-envoy-infra` | the archives of each `envoy-infra-v` release, from `.github/workflows/release-envoy-infra.yaml` |
 
@@ -78,6 +79,16 @@ A direct `-tags natslive` run of the listener's tests sets `TESTNATS_SERVER_2_15
 For a direct `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/bus/legacycap` run, set `TESTNATS_SERVER_2_10_29` to its absolute path.
 A direct run of a test that starts a container through testcontainers-go, such as `go test $(scripts/nats-server-stamp.sh) -tags natslive ./internal/cipher/natscallout`, sets `TESTCONTAINERS_RYUK_DISABLED=true`, as every Bazel target that starts such a container does: without it the test fails before it reaches Docker (`internal/testbridge`, `RequireReaperOff`).
 GitHub's `ci` job runs the affected `small` Bazel tests, on a pull request and on each of the merge bot's staging pushes, and the deployment runs the full suite, with the tests that need Docker.
+
+The listener's mode-dependent answer-order tests run full walks in the parts of `listener_order_norace_test`.
+Their race parts run the reduced scopes; `-short` is a developer cut, not the plain CI workload.
+Each worker reuses metric registrations only after the preceding order's work drains, reads real counter deltas, and keeps fresh relay state and absolute gauges for every order.
+Four larger full walks are split by disjoint layout or scope groups into additional top-level plain tests, and `orderSplits` deals the orders of each of the six largest walks to two tests.
+Each of the two lists every order in the same sequence and plays its own blocks of them; the digests of the list that they log are equal.
+The plain parts and `consumernames_found_none_walk_test` run with `GOGC=400`: a walk makes garbage at a high rate, and fewer collections shorten it.
+
+The last parts of `listener_order_norace_test` and `consumernames_found_none_walk_test` walk every short order of the calls that reach the restart count.
+[The walks of the restart count](docs/restart-walks.md) says how they work and lists what they leave out.
 
 `bazel build //packages/envoy:smoke_image //packages/envoy:smoke_image_notices` builds the listener image and checks its notices without Docker.
 `bazel test //packages/envoy/internal/smoke:smoke_test` runs the packaged listener and infrastructure tool against a declared JetStream service on loopback without Docker.

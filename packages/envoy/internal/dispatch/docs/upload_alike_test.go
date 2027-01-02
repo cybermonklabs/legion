@@ -3,6 +3,7 @@ package docs
 import (
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,18 @@ func TestAnUploadFollowsACommentsBlockByItsWordsWhereNoneStandsInItsPlace(t *tes
 		{name: "changed and moved, and a second paragraph as alike", quote: "Q", live: intro + jumps,
 			upload: leaps + "The red fox Q hops over it.\n\n" + intro + nobody},
 		{name: "shortened, and an unchanged paragraph shares as many of its words", quote: "One two three", occurrence: new(0),
-			live: counted + third + intro + "One two three four five six seven red.\n\n", upload: shortened + thirdEdited + intro + "One two three four five six seven red.\n\n"},
+			live: counted + third + intro + "One two three four five six seven red.\n\n", upload: shortened + thirdEdited + intro + "One two three four five six seven red.\n\n", where: "One two three four five six seven."},
+		{name: "changed beside a changed one, and a paragraph like it stays above", quote: "Call the bank", occurrence: new(1),
+			live: "Call the bank again\n\nCall the bank\n\nBuy red apples\n\n", upload: "Call the bank again\n\nCall the bank today\n\nBuy green apples\n\n", where: "Call the bank today"},
+		{name: "changed beside a changed one and a new one, and a paragraph like it stays above", quote: "Call the bank", occurrence: new(1),
+			live: "Call the bank again\n\nCall the bank\n\nBuy red apples\n\n", upload: "Call the bank again\n\nCall the bank today\n\nBuy green apples\n\nWalk home\n\n"},
+		{name: "changed and swapped with a changed one, and a paragraph like it stays above", quote: "Call the bank", occurrence: new(1),
+			live: "Call the bank again\n\nCall the bank\n\nBuy red apples\n\n", upload: "Call the bank again\n\nBuy green apples\n\nCall the bank today\n\n"},
+		{name: "changed beside a changed one under another unchanged one, and a paragraph like it stays above", quote: "Call the bank", occurrence: new(1),
+			live:   "Call the bank again\n\nFeed the cat\n\nCall the bank\n\nBuy red apples\n\nWalk home\n\nWater all plants\n\n",
+			upload: "Call the bank again\n\nWater all plants\n\nCall the bank today\n\nBuy green apples\n\nWalk home\n\n"},
+		{name: "changed in its quote beside a changed one, and a paragraph like it stays above", quote: "Call the bank", occurrence: new(1),
+			live: "Call the bank now again\n\nCall the bank now\n\nBuy red apples\n\n", upload: "Call the bank now again\n\nCall a bank now\n\nBuy green apples\n\n"},
 		{name: "shortened, and a long unchanged paragraph holds all of its words", quote: "One two three",
 			live: counted + third + intro + long, upload: shortened + thirdEdited + intro + long, where: "One two three four five six seven."},
 		{name: "deleted, and a new paragraph as alike to an unchanged one", quote: "Q", occurrence: new(0),
@@ -190,6 +202,220 @@ func TestAnUploadWithoutTheLiveWordsOfACommentFindsItsStoredQuote(t *testing.T) 
 	}
 }
 
+func TestAnUploadThatChangesAWordTypedAgainKeepsAnAnchorOnItsOtherWord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, upload, marked string }{
+			{"the word typed again changes", "the azure sky", "the azure[ sky]"},
+			{"the marked word changes", "the blue sea", "the blue sea"},
+			{"another word changes", "that blue sky", "that [blue sky]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				document := newPlacesDocument(t, kind, true)
+				document.settles("own:the [blue sky]|tail:tail")
+				document.settles("own:the blue[ sky]|tail:tail")
+				document.uploads(row.upload + "|tail")
+				want := row.marked
+				if kind.mark == MarkSuggestion && want == "the azure[ sky]" {
+					want = row.upload
+				}
+				if got := document.reads(); got.marked != want+"|tail" || got.orphaned != !strings.Contains(want, "[") {
+					t.Errorf("after the upload the text reads %q, orphaned %t; want %q", got.marked, got.orphaned, want+"|tail")
+				}
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesNoSuggestionOnAPartOfALongerWord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range append(slices.Clone(placesOpen), placesInsertion) {
+		for _, row := range []struct{ name, live, upload, marked, suggested string }{
+			{"letters behind the word", "you [can] go", "you cannot go", "you [can]not go", ""},
+			{"letters before the word", "it is [able] to", "it is unable to", "it is un[able] to", ""},
+			{"letters behind the last of two words", "a [blue sky] now", "a blue skyline now", "a [blue sky]line now", ""},
+			{"a sign behind the word", "you [can] go", "you can, go", "you [can], go", "you [can], go"},
+			{"signs around the word", "you [can] go", "you (can) go", "you ([can]) go", "you ([can]) go"},
+			{"a mark inside a word", "the b[lo]w now", "the b[lo]wn now", "the b[lo]wn now", "the b[lo]wn now"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := row.marked
+				if kind.mark == MarkSuggestion {
+					want = row.suggested
+				}
+				requireUploadMarks(t, kind, row.live, row.live, row.upload, want)
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesNoSuggestionOnAPartOfItsWords(t *testing.T) {
+	t.Parallel()
+	const pasted, apart = "a [blue] red[ sky]", "[blue]|separator:separator|own:[sky]"
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, settled, live, upload, marked, suggested string }{
+			{"letters behind its last word", "a [blue sky]", pasted, "a blue red skyline", "a [blue] red[ sky]line", ""},
+			{"letters behind its first word", "a [blue sky]", pasted, "a bluest red sky", "a [blue]st red[ sky]", ""},
+			{"another word", "a [blue sky]", pasted, "that blue red sky", "that [blue] red[ sky]", "that [blue] red[ sky]"},
+			{"letters behind its word in the last paragraph", "[blue sky]", apart, "blue|separator|skyline", "[blue]|separator|[sky]line", ""},
+			{"letters behind its word in the first paragraph", "[blue sky]", apart, "bluest|separator|sky", "[blue]st|separator|[sky]", ""},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := row.marked
+				if kind.mark == MarkSuggestion {
+					want = row.suggested
+				}
+				requireUploadMarks(t, kind, row.settled, row.live, row.upload, want)
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesNoTornSuggestionOnItsOtherWord(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ upload, marked string }{
+			{"bluest|separator|sky", "[blue]st|separator|[sky]"},
+			{"blue|separator|skyline", "[blue]|separator|[sky]line"},
+			{"blue|separator|that sky", "[blue]|separator|that [sky]"},
+		} {
+			t.Run(kind.name+"/"+row.upload, func(t *testing.T) {
+				t.Parallel()
+				document := newPlacesDocument(t, kind, true)
+				document.settles("own:[blue sky]|tail:tail")
+				document.settles("red:[blue]|separator:separator|own:[sky]|tail:tail")
+				document.uploads(row.upload + "|tail")
+				want, orphaned := row.marked, kind.mark == MarkSuggestion && !strings.Contains(row.upload, "that")
+				if orphaned {
+					want = row.upload
+				}
+				if got := document.reads(); got.marked != want+"|tail" || got.orphaned != orphaned {
+					t.Errorf("after the upload the text reads %q, orphaned %t; want %q, %t", got.marked, got.orphaned, want+"|tail", orphaned)
+				}
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesNoSuggestionOnItsOldWordsBesideTheAddedOnes(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, live, upload, marked, suggested string }{
+			{"the added word moved before them", "a [blue sky now]", "now a blue sky", "now a [blue sky]", ""},
+			{"the added word gone", "a [blue sky now]", "that blue sky", "that [blue sky]", "that [blue sky]"},
+			{"the added word stood there before", "now a [blue sky now]", "now that blue sky", "now that [blue sky]", "now that [blue sky]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				want := row.marked
+				if kind.mark == MarkSuggestion {
+					want = row.suggested
+				}
+				requireUploadMarks(t, kind, strings.Replace(row.live, "sky now]", "sky]", 1), row.live, row.upload, want)
+			})
+		}
+	}
+}
+
+func TestAnUploadLeavesPastedWordsOfOneBlockUnmarked(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, first string }{
+			{"an upload of the same words", "the [green] big [sky]"},
+			{"an upload that changes another word of the block", "that [green] big [sky]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				requireUploadMarks(t, kind, "the [green sky]|own:[green big sky today]", "the [green] big [sky]|own:[green big sky today]",
+					row.first+"|green big sky today", row.first+"|[green big sky today]")
+			})
+		}
+	}
+}
+
+func TestAnUploadThatRepeatsTheWordsOfOneBlockKeepsTheMarkWhereTheyStood(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, live, upload, want string }{
+			{"behind them", "[yes]", "yes, but yes to all", "[yes], but yes to all"},
+			{"before them", "[yes]", "a yes and yes", "a yes and [yes]"},
+			{"at both ends", "[yes]", "yes and yes", "yes and yes"},
+			{"at both ends, where they stood at the start alone", "[yes] to all", "yes to some, yes to all, and yes", "yes to some, yes to all, and yes"},
+			{"at the start, where they stood at the start alone", "[yes] to all", "yes to some, and yes to all", "[yes] to some, and yes to all"},
+			{"at the end, where they stood at the start alone", "[yes] to all", "a yes to all, and yes", "a yes to all, and yes"},
+			{"in the middle alone", "[yes]", "a yes or yes now", "a yes or yes now"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				live := "[no]|separator:separator|own:" + row.live
+				requireUploadMarks(t, kind, live, live, "no|separator|"+row.upload, "[no]|separator|"+row.want)
+			})
+		}
+	}
+}
+
+func TestAnUploadOfTheOlderTextOfOneBlockKeepsTheMarkOnItsStoredWords(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		for _, row := range []struct{ name, live, upload, want string }{
+			{"typed in the last block", "[azure sky]|separator:separator|own:the [green NEW sea]", "azure sky|separator|that green sea", "[azure sky]|separator|that [green sea]"},
+			{"typed in the first block", "[azure NEW sky]|separator:separator|own:the [green sea]", "an azure sky|separator|the green sea", "an [azure sky]|separator|the [green sea]"},
+		} {
+			t.Run(kind.name+"/"+row.name, func(t *testing.T) {
+				t.Parallel()
+				requireUploadMarks(t, kind, "[azure sky]|separator:separator|own:the [green sea]", row.live, row.upload, row.want)
+			})
+		}
+	}
+}
+
+func TestAnAnchorInPiecesWhoseBlockReadsThemIsAnOrphanAtTheFirstSettlement(t *testing.T) {
+	t.Parallel()
+	for _, kind := range placesOpen {
+		t.Run(kind.name, func(t *testing.T) {
+			t.Parallel()
+			document := newPlacesDocument(t, kind, true)
+			document.settles("own:a [redfox] and red fox|tail:tail")
+			document.peerWrites("own:a and red fox|red:[red]|separator:[fox]|tail:tail")
+			for settlement := 1; settlement <= 2; settlement++ {
+				settleCurrentGeneration(t, document.service, document.artifactID)
+				if got := document.reads(); got.marked != "a and red fox|red|fox|tail" || !got.orphaned || got.quote != "redfox" {
+					t.Errorf("settlement %d leaves %q, orphaned %t, with the quote %q; want no mark, an orphan and %q", settlement, got.marked, got.orphaned, got.quote, "redfox")
+				}
+			}
+		})
+	}
+}
+
+func requireUploadMarks(t *testing.T, kind placesKind, settled, live, upload, want string) {
+	t.Helper()
+	laidOut := func(layout string) string {
+		if strings.Contains(layout, "|own:") {
+			return "red:" + layout + "|tail:tail"
+		}
+		return "own:" + layout + "|tail:tail"
+	}
+	document := newPlacesDocument(t, kind, !strings.Contains(settled, "|own:"))
+	if kind.name == placesInsertion.name {
+		document.mark.Attrs = testInsertMarkAttrs(placesMarkID, "user:alice")
+	}
+	document.settles(laidOut(settled))
+	if live != settled {
+		document.peerWrites(laidOut(live))
+	}
+	document.uploads(strings.NewReplacer("[", "", "]", "").Replace(upload) + "|tail")
+	orphaned := want == ""
+	if orphaned {
+		want = upload
+	}
+	if got := document.reads(); got.marked != want+"|tail" || got.orphaned != orphaned {
+		t.Errorf("after the upload the text reads %q, orphaned %t; want %q, %t", got.marked, got.orphaned, want+"|tail", orphaned)
+	}
+}
+
 func withoutLinks(tree *pmdoc.Node) *pmdoc.Node {
 	for _, block := range tree.Children {
 		block.Children = []*pmdoc.Node{{Type: "text", Text: blockTextOf(block)}}
@@ -223,11 +449,11 @@ func TestTheSearchForAnAlikeBlockEndsAtItsBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rows, chosen := make([]anchoredMark, 80), map[pmdoc.MarkRef]uploadPlace{}
+	rows, chosen := make([]anchoredMark, 80), map[pmdoc.PlaceRow]uploadPlace{}
 	for index := range rows {
 		id := uploadCommentID(index)
 		rows[index] = anchoredMark{id: id, markType: string(MarkComment), anchor: model.Anchor{MarkID: id, Quote: "blue phrase"}}
-		chosen[rows[index].markRef()] = uploadPlace{parts: []uploadPart{{PlacePart: pmdoc.PlacePart{Range: at, Quote: "blue phrase"}, kind: placePart}}}
+		chosen[placeRowOf(rows[index], nil)] = uploadPlace{parts: []uploadPart{{PlacePart: pmdoc.PlacePart{Range: at, Quote: "blue phrase"}, kind: placePart}}}
 	}
 	places, _, orphans, err := placing.decide(rows, chosen)
 	if err != nil {
@@ -249,10 +475,10 @@ func TestAnOldBlockWithItsOwnUploadedBlockRefusesFromThreeQuartersOfTheWords(t *
 		return "Start.\n\n" + own + "\n\nBeside it.\n\nKept.\n\n" + rival + "\n\nEnd.\n"
 	}
 	next := func(rival string) string {
-		return "Start.\n\n" + uploadedOwn + "\n\nAnother text.\n\nKept.\n\n" + rival + "End.\n"
+		return "Start.\n\n" + uploadedOwn + "\n\nAnother text.\n\nA new one.\n\nKept.\n\n" + rival + "End.\n"
 	}
 	want := func(place, rival string) string {
-		return "Start. | " + place + " | Another text. | Kept. | " + rival + "End."
+		return "Start. | " + place + " | Another text. | A new one. | Kept. | " + rival + "End."
 	}
 	for _, row := range []struct{ name, live, uploaded, want string }{
 		{"8 of 12 words shared, changed in its own place", live(eight), next(eightNow + "\n\n"), want(drawnOwn, eightNow+" | ")},

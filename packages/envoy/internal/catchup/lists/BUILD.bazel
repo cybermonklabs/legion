@@ -5,8 +5,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "lists",
     srcs = [
+        "chain.go",
         "compare.go",
+        "examine.go",
+        "finished.go",
         "groups.go",
+        "handover.go",
         "id.go",
         "last.go",
         "lists.go",
@@ -29,6 +33,7 @@ go_library(
         "//packages/envoy/internal/catchup/stores",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/topology",
+        "@org_golang_x_sync//errgroup",
         "@org_golang_x_sync//singleflight",
     ],
 )
@@ -37,9 +42,11 @@ go_test(
     name = "lists_test",
     size = "small",
     srcs = [
+        "examine_live_test.go",
+        "finished_live_test.go",
         "groups_test.go",
+        "handover_live_test.go",
         "missing_test.go",
-        "names_test.go",
         "record_live_test.go",
         "renew_live_test.go",
         "rig_test.go",
@@ -48,7 +55,9 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":lists"],
+    shards = 1,  # keep
     deps = [
+        "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup/jsonobject",
@@ -73,6 +82,6 @@ go_tagged_test(
     of = "lists_test",
     args = ["-test.parallel=8"],
     deadline = 60,
-    shards = 2,
+    shards = 3,
     tag = "natslive",
 )

@@ -38,7 +38,7 @@ test("a person's reference is no link", () => {
 
 test("a pinned block of a spec opens its version under the slug it is given", () => {
   const spec = { block: { id: "p1", pin: "3" }, key: "CORE-1", kind: "spec" as const };
-  expect(referenceHref(spec, "core-1-md")).toBe("/issues/CORE-1/artifacts/core-1-md?v=3");
+  expect(referenceHref(spec, "core-1-md")).toBe("/issues/CORE-1/artifacts/core-1-md?v=3#b-p1");
   expect(referenceHref(spec)).toBe("/issues/CORE-1/spec#b-p1");
 });
 

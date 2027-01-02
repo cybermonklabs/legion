@@ -88,11 +88,11 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 		hold, wait func(context.Context, pgx.Tx) error
 	}{
 		{name: "Exec", hold: takeOf(LockIssueRank("WAIT")), wait: takeOf(LockIssueRank("WAIT"))},
-		{name: "Scan", hold: takeOf(LockSpecTerms("WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
-			return LockSpecTerms("WAIT-1").Scan(ctx, tx, nil)
+		{name: "Scan", hold: takeOf(TakeOf(&SpecTerms, Exclusive, Transaction, "WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
+			return TakeOf(&SpecTerms, Exclusive, Transaction, "WAIT-1").Scan(ctx, tx, nil)
 		}},
-		{name: "Query of one kind", hold: takeOf(OwnerWrite("issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
-			rows, err := OwnerLocks(Exclusive, []string{"issue:WAIT-1"}).Query(ctx, tx)
+		{name: "Query of one kind", hold: takeOf(ownerWrite(&OwnerIssue, "issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
+			rows, err := ownerLock(&OwnerIssue, Exclusive, "issue:WAIT-1").Query(ctx, tx)
 			if err != nil {
 				return err
 			}
@@ -100,11 +100,11 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 			}
 			return rows.Err()
 		}},
-		{name: "a batch of two kinds and the read they guard", hold: takeOf(OwnerWrite("project:WAIT")), wait: func(ctx context.Context, tx pgx.Tx) error {
+		{name: "a batch of two kinds and the read they guard", hold: takeOf(ownerWrite(&OwnerProject, "project:WAIT")), wait: func(ctx context.Context, tx pgx.Tx) error {
 			batch := &pgx.Batch{}
 			var locks Batch
-			issue := locks.Queue(batch, OwnerLocks(Exclusive, []string{"issue:WAIT-1"}))
-			project := locks.Queue(batch, OwnerLocks(Exclusive, []string{"project:WAIT"}))
+			issue := locks.Queue(batch, ownerLock(&OwnerIssue, Exclusive, "issue:WAIT-1"))
+			project := locks.Queue(batch, ownerLock(&OwnerProject, Exclusive, "project:WAIT"))
 			batch.Queue(`select setting::bigint from pg_settings where name = 'statement_timeout'`)
 			results := locks.Send(ctx, tx, batch)
 			defer func() { _ = results.Close() }()
@@ -128,8 +128,8 @@ func TestEveryTakeThatWaitsWaitsPastTheRolesDefault(t *testing.T) {
 			}
 			return results.Close()
 		}},
-		{name: "a tracked query with its own callback", hold: takeOf(OwnerWrite("issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
-			owner := OwnerWrite("issue:WAIT-1")
+		{name: "a tracked query with its own callback", hold: takeOf(ownerWrite(&OwnerIssue, "issue:WAIT-1")), wait: func(ctx context.Context, tx pgx.Tx) error {
+			owner := ownerWrite(&OwnerIssue, "issue:WAIT-1")
 			sql, args := owner.SQL()
 			batch := &pgx.Batch{}
 			called := false

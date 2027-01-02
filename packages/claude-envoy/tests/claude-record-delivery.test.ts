@@ -123,7 +123,10 @@ test("a message may be a repeat only where an ended process handed it over and n
   })
   await f.runtime.handOver(card("open card"))
   await f.runtime.handOver(card("shown card"))
-  await f.row("shown", await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"))
+  await f.row(
+    "shown",
+    await f.runtime.card(card("shown card"), "envoy:\n  id: shown\n  from: github"),
+  )
   const effect = await f.runtime.row(card("shown card"), () => undefined)
   const shown = { kind: "conversation", shown: true, effect } as const
   await f.runtime.complete(card("shown card"), shown)

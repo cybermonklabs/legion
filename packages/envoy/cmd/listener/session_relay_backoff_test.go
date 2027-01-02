@@ -40,7 +40,7 @@ func TestARelayWhoseRestartWaitsInLineStillBacksOffAQuickSecondLoss(t *testing.T
 	rig := startUnownedRelayRig(t, consumerRig, url, nil)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	first, firstSeq := rig.storeEvent(t, agent)
 	requireFrames(t, standIn.receive(t, 1), first)
 	awaitAcked(t, rig.consumers, sessionID, firstSeq)

@@ -67,7 +67,7 @@ function standing(host: SessionRecord): Rig {
   return rig;
 }
 
-describe("FO3, third run: each changed names rights that no answer before has named", () => {
+describe("FO37 and FO3, third run: each changed names rights that no answer before has named", () => {
   test.each([
     ["on one connection", false],
     ["with a new connection for each token", true],

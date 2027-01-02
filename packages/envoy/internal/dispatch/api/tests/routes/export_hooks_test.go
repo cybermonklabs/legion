@@ -14,10 +14,10 @@ func V2RouteTour(t *testing.T, hooked []core.Route) {
 	v2RouteTour(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
-// V2RouteTourRefusalsAreListedOnTheirOperations is
-// TestV2RouteTourRefusalsAreListedOnTheirOperations's walk.
-func V2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, hooked []core.Route) {
-	v2RouteTourRefusalsAreListedOnTheirOperations(t, api.ComposedRoutesForTest(hooked, nil))
+// V2RouteTourRefusalsAreListedOnTheirOperations is the walk of one of
+// TestV2RouteTourRefusalsAreListedOnTheirOperations1 to 3.
+func V2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, hooked []core.Route, group int) {
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, api.ComposedRoutesForTest(hooked, nil), group)
 }
 
 // V2Refusals is TestV2Refusals' walk.

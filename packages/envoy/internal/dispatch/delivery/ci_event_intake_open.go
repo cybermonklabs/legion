@@ -1,14 +1,32 @@
 package delivery
 
 import (
+	"maps"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 )
 
 type ciOpenMessages struct {
-	mu         sync.Mutex
-	inFlight   map[uint64]time.Time
-	handedBack map[uint64]time.Time
+	mu          sync.Mutex
+	inFlight    map[uint64]time.Time
+	handedBack  map[uint64]time.Time
+	firstSeq    uint64
+	ackPending  int
+	checkedAt   time.Time
+	undelivered bool
+	holdsAll    bool
+}
+
+func (o *ciOpenMessages) checked(reading ciStreamReading, consumer bus.CIConsumerState) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	maps.DeleteFunc(o.handedBack, func(seq uint64, _ time.Time) bool { return seq < reading.firstSeq })
+	o.firstSeq, o.ackPending = reading.firstSeq, consumer.NumAckPending
+	o.checkedAt, o.undelivered = reading.now, consumer.NumPending > 0
 }
 
 func (o *ciOpenMessages) fetched(published map[uint64]time.Time) {
@@ -21,6 +39,15 @@ func (o *ciOpenMessages) fetched(published map[uint64]time.Time) {
 		o.inFlight[seq] = at
 		delete(o.handedBack, seq)
 	}
+	held := 0
+	for _, open := range []map[uint64]time.Time{o.inFlight, o.handedBack} {
+		for seq := range open {
+			if seq >= o.firstSeq {
+				held++
+			}
+		}
+	}
+	o.holdsAll = held == o.ackPending
 }
 
 func (o *ciOpenMessages) settled(seq uint64, to settledTo) {
@@ -58,10 +85,42 @@ func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
 	return o.handedBack[seq]
 }
 
-func (o *ciOpenMessages) forgetLostHandbacks() {
+func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Result, newest time.Time) (acknowledged []time.Time, open time.Time) {
+	done := make(map[uint64]bool, len(results))
+	for i, result := range results {
+		if result.Outcome != cievents.HandBackLater {
+			done[raws[i].StreamSeq] = true
+			acknowledged = append(acknowledged, raws[i].PublishedAt)
+		}
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	clear(o.handedBack)
+	open = o.checkedAt
+	if o.undelivered {
+		open = newest
+	}
+	if !o.holdsAll {
+		return nil, open
+	}
+	for _, held := range []map[uint64]time.Time{o.inFlight, o.handedBack} {
+		for seq, at := range held {
+			if !done[seq] && at.Before(open) {
+				open = at
+			}
+		}
+	}
+	return acknowledged, open
+}
+
+func (o *ciOpenMessages) lostBefore(first uint64, fetched []bus.CIMessage) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for seq := range o.handedBack {
+		if seq < first && !slices.ContainsFunc(fetched, func(msg bus.CIMessage) bool { return msg.StreamSeq == seq }) {
+			return true
+		}
+	}
+	return false
 }
 
 func (o *ciOpenMessages) clear() {
@@ -69,4 +128,5 @@ func (o *ciOpenMessages) clear() {
 	defer o.mu.Unlock()
 	clear(o.inFlight)
 	clear(o.handedBack)
+	o.firstSeq, o.ackPending, o.holdsAll = 0, 0, false
 }

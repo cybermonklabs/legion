@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  When the current generation has no report, task import can select the one
+  proven result of the newest earlier generation with delivery evidence.
+  If that generation's evidence does not establish a unique result, import
+  leaves the result unset.
+time: 2026-12-29T11:43:26Z
+custom:
+    Issue: INFRA-3570

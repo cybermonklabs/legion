@@ -40,7 +40,7 @@ func tbTargets() []mpTarget {
 	subjects := bus.StreamSubjects()
 	var targets []mpTarget
 	for _, subject := range subjects {
-		if bus.StreamFilterLaneOf(subject) != "" || !strings.HasPrefix(subject, bus.NotificationTopicPrefix) {
+		if !bus.StreamCaptures(subject) || !strings.HasPrefix(subject, bus.NotificationTopicPrefix) {
 			continue
 		}
 		prefix := strings.TrimSuffix(subject, ">")
@@ -988,8 +988,7 @@ func tbReleasedLinkDrop(t *testing.T, old, plain string) {
 	oldNames := connections.connectionNames()
 	mainName, sessionName := "", ""
 	for _, name := range oldNames {
-		if name == "envoy" || strings.HasPrefix(name, "envoy legion@") || name == mpReceiveConnection(oldA.instance) ||
-			strings.HasPrefix(name, mpReceiveConnection(oldA.instance)+" legion@") {
+		if name == "envoy" || strings.HasPrefix(name, "envoy legion@") || strings.HasPrefix(name, "envoy-listener "+oldA.instance) {
 			mainName = name
 		}
 		if name == mpSessionConsumerConnection || strings.HasPrefix(name, mpSessionConsumerConnection+" legion@") {

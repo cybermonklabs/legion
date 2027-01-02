@@ -30,18 +30,24 @@ func DirectConversationOn(t *testing.T, login string, options TestServerOptions)
 	testcleanup.Add(t, listener.Close)
 	options.EnvoyURL = listener.URL
 	handler, database, _ := NewTestServer(t, options)
+	root := SettledDirectMessage(t, handler, database, login)
+	reply := func(body string) *httptest.ResponseRecorder {
+		return apitest.ReplyTo(t, handler, root.ID, body)
+	}
+	return handler, database, root, reply, &sent
+}
+
+func SettledDirectMessage(t *testing.T, handler http.Handler, database *store.Store, login string) model.Message {
+	t.Helper()
 	created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{
 		"body": "Where is the dashboard?", "delivery": "aside",
 	}, login)
 	if created.Code != http.StatusCreated {
 		t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
 	}
-	root := apitest.DecodeBody[model.Message](t, created)
-	AwaitIntentsSettled(t, database, root.ID)
-	reply := func(body string) *httptest.ResponseRecorder {
-		return apitest.ReplyTo(t, handler, root.ID, body)
-	}
-	return handler, database, root, reply, &sent
+	message := apitest.DecodeBody[model.Message](t, created)
+	AwaitIntentsSettled(t, database, message.ID)
+	return message
 }
 
 func UnreadReplies(t *testing.T, handler http.Handler, login, sessionID string) inbox.UserAgentStateForTest {

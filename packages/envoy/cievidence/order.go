@@ -132,3 +132,38 @@ func byNumber[N int | int64](held, incoming N) Order {
 		return Equal
 	}
 }
+
+// AttemptSetOrder describes how the check-run IDs in an incoming attempt set differ from held IDs.
+type AttemptSetOrder string
+
+const (
+	AttemptSetNewer AttemptSetOrder = "newer"
+	AttemptSetEqual AttemptSetOrder = "equal"
+	AttemptSetOlder AttemptSetOrder = "older"
+	AttemptSetMixed AttemptSetOrder = "mixed"
+)
+
+// CompareAttemptIDs compares the names an incoming settlement reports with the held IDs.
+func CompareAttemptIDs[Run any](held map[string]int64, incoming []Run, identify func(Run) (string, int64)) AttemptSetOrder {
+	var higher, lower bool
+	for _, run := range incoming {
+		name, id := identify(run)
+		heldID, found := held[name]
+		switch {
+		case !found || id > heldID:
+			higher = true
+		case id < heldID:
+			lower = true
+		}
+	}
+	switch {
+	case higher && lower:
+		return AttemptSetMixed
+	case higher:
+		return AttemptSetNewer
+	case lower:
+		return AttemptSetOlder
+	default:
+		return AttemptSetEqual
+	}
+}

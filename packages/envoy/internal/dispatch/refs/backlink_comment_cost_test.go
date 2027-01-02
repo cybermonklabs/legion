@@ -32,7 +32,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
     select c.id,'noise'||n,c.id::text||'#noise'||n,'issue','NOISE-'||n,'mentions' from comments c cross join generate_series(1,10000) n where c.issue_key='ICOST-2'`},
 	})
 	const (
-		controlLinks = 300
+		controlLinks = 1500
 		totalLinks   = 3000
 		insertLinks  = `insert into comment_block_refs (comment_id,block_id,from_node,to_kind,to_id,kind)
 			select c.id,'b'||n,c.id::text||'#b'||n,'issue','ICOST-1','mentions'
@@ -80,7 +80,7 @@ func TestIssueCountReadsCommentBlockVisibilityAsASet(t *testing.T) {
 		t.Errorf("the old visibility control touched %.0f shared buffers, within the 2000 bound", controlBlocks)
 	}
 
-	// The per-source control exceeds the buffer bound on 300 links. Only
+	// The per-source control exceeds the buffer bound on half of the links. Only
 	// the production query and the source-key control need the full fixture.
 	if _, err := database.Pool.Exec(ctx, insertLinks, controlLinks+1, totalLinks); err != nil {
 		t.Fatal(err)

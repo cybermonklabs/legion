@@ -3,7 +3,6 @@ package chips
 import (
 	"encoding/json"
 	"os"
-	"reflect"
 	"testing"
 )
 
@@ -51,29 +50,5 @@ func TestRenderAnswerRendersEachAnswerOfTheFixtureAsTheBarDrawsIt(t *testing.T) 
 				t.Errorf("RenderAnswer(%q)\n= %q\nwant %q", answer.Markdown, got, answer.Rendered)
 			}
 		})
-	}
-}
-
-func TestDropCodeBlocksTakesOutTheBlocksItIsToldTo(t *testing.T) {
-	type block struct{ info, body string }
-	var given []block
-	drawOnly := func(info, body string) bool {
-		given = append(given, block{info, body})
-		return info == "draw"
-	}
-	const answer = "DEMO's issues, grouped by status:\n\n```draw\n{\"kind\":\"chart\"}\n```\n\nThe query:\n\n  ~~~~ sql\nselect 1;\n~~~~\n"
-	if got, want := DropCodeBlocks(answer, drawOnly), "DEMO's issues, grouped by status:\n\n\nThe query:\n\n  ~~~~ sql\nselect 1;\n~~~~\n"; got != want {
-		t.Errorf("DropCodeBlocks(%q)\n= %q\nwant %q", answer, got, want)
-	}
-	if want := []block{{"draw", "{\"kind\":\"chart\"}\n"}, {"sql", "select 1;\n"}}; !reflect.DeepEqual(given, want) {
-		t.Errorf("drop was given the blocks %q, want %q", given, want)
-	}
-	const unclosed = "Here it is:\n```draw\n{\"kind\":\"metric\"}"
-	if got, want := DropCodeBlocks(unclosed, drawOnly), "Here it is:\n"; got != want {
-		t.Errorf("DropCodeBlocks(%q) = %q, want %q", unclosed, got, want)
-	}
-	const kept = "Run it:\n\n```sh\nmake test\n```\nand `draw` it."
-	if got := DropCodeBlocks(kept, drawOnly); got != kept {
-		t.Errorf("DropCodeBlocks(%q) = %q, want it as it came", kept, got)
 	}
 }

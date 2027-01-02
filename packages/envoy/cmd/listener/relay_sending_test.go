@@ -63,7 +63,8 @@ func TestTheSocketNamesTheSendingThatItWithholds(t *testing.T) {
 
 func shownAgainAfterAPause(t *testing.T) (rig *expiryRig, met *metrics.Registry, standIn *sessionStandIn, first, second relayedFrame) {
 	t.Helper()
-	rig = newExpiryRig(t)
+	rig = expiryRigOn(t, edgeExpiryRelay(t))
+	rig.join(t, expirySession)
 	met = countOutcomes(rig.relayRig)
 	mail := rig.store(t, rig.inbox())
 	rig.pass(t, walkedAge)

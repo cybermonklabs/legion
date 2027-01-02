@@ -8,7 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type unsentReportsRuntime struct {
@@ -41,9 +40,8 @@ func TestPodUpdateWaitsForTheReportsThatOnlyTheDiskHolds(t *testing.T) {
 			rig := newPodUpdateRig(t, readyWorker(role))
 			rig.drifts(podUpdateDrift)
 			rig.tick()
-			rig.awaitAsked(role, podUpdateRound)
-			rig.signal(role, "")
-			rig.awaitClaim(role, "the round was answered", func(c supervise.Claim) bool { return c.UpdateSignalledAt != nil })
+			rig.awaitRound(role, podUpdateRound)
+			rig.settleAll()
 			return rig
 		}, (*podUpdateRig).replacements},
 		"by issue": {podlessBreakingRound, (*podUpdateRig).issueReplacements},
@@ -88,10 +86,10 @@ func TestPodUpdateWaitsForTheReportsThatOnlyTheDiskHolds(t *testing.T) {
 				rig.clockAt(podUpdateBound.Add(time.Minute))
 				rig.sweepsSettled(1)
 				if calls := round.replaced(rig); len(calls) != 0 {
-					t.Fatalf("past the bound the pod was replaced %d times, and its disk held reports without an answer", len(calls))
+					t.Fatalf("an hour later the pod was replaced %d times, and its disk held reports without an answer", len(calls))
 				}
-				if notices := rig.stallNotices(); len(notices) != 1 || !strings.Contains(notices[0], tc.says) {
-					t.Errorf("past the bound the architect heard %q, want one notice that says %q", notices, tc.says)
+				if notices := rig.stallNotices(); len(notices) != 0 {
+					t.Errorf("the architect heard %q, want nothing: the wait ends by itself with the answer", notices)
 				}
 				pods.held = runtime.UnsentReports{}
 				rig.sweepsSettled(1)

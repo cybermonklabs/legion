@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	apiMoveAccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -66,7 +66,7 @@ func (page *feedPage) step(t *testing.T) {
 	}
 	page.frames = append(page.frames, arrived.Data)
 	switch frame := testserver.DecodeSocketFrame(t, arrived.Data).(type) {
-	case apiMoveAccess.LiveEventsStart:
+	case apiaccess.LiveEventsStart:
 		if !frame.ReplayComplete {
 			page.rereads++
 		}
@@ -84,9 +84,9 @@ func (page *feedPage) step(t *testing.T) {
 		}
 		page.events = append(page.events, event)
 		page.cursor = event.ID
-	case apiMoveAccess.LiveEnded:
-		if frame.Reason != apiMoveAccess.LiveEndedBehindForTest {
-			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, apiMoveAccess.LiveEndedBehindForTest)
+	case apiaccess.LiveEnded:
+		if frame.Reason != apiaccess.LiveEndedBehindForTest {
+			t.Fatalf("the subscription ended as %q, want %q", frame.Reason, apiaccess.LiveEndedBehindForTest)
 		}
 		page.ends++
 		page.subscribe(t, &page.cursor)
@@ -169,12 +169,12 @@ func (rig *lostProjectRig) broker() *events.Broker { return api.ServerDepsForTes
 
 func (rig *lostProjectRig) passAccessRefresh(t *testing.T) {
 	t.Helper()
-	due := rig.fake.Now().Add(apiMoveAccess.SocketAccessRefreshIntervalForTest)
+	due := rig.fake.Now().Add(apiaccess.SocketAccessRefreshIntervalForTest)
 	rig.fake.AwaitArmedAt(t, "the check of open sockets' access", due)
 	readers := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	rig.fake.Set(due)
 	testwait.Receive(t, "the end of the readers from before the check", readers)
-	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(apiMoveAccess.SocketAccessRefreshIntervalForTest))
+	rig.fake.AwaitArmedAt(t, "the check after this one", due.Add(apiaccess.SocketAccessRefreshIntervalForTest))
 }
 
 func (rig *lostProjectRig) write(t *testing.T, what string, change func(tx pgx.Tx, broker *events.Broker, by model.Actor) error) {

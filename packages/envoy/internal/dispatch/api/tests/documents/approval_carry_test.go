@@ -375,6 +375,48 @@ func settledWithoutVersion(t *testing.T, database *store.Store, documents *docs.
 	apitest.WaitUntil(t, "the document's settlement to commit (its pending-settlement row gone)", func() bool { return !owed() })
 }
 
+func TestAnUploadOfTheShapedPointersOfAnAnsweredAskAloneSupersedesTheApproval(t *testing.T) {
+	t.Parallel()
+	handler := testserver.ApprovalCarryHandler(t)
+	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{
+		"key": "TEST", "name": "TEST project",
+	}, "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
+	}
+	const words = "Which store holds the corpus?"
+	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TEST", "title": "The agent's upload of the pointers", "force": true, "actor": apitest.SessionActor(),
+		"spec": "# Plan\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n\n" +
+			":::requirement{#r2}\nA reader names the database a reading came from.\n:::\n\n" +
+			":::ask{#a1 urgency=\"med\" multiple=\"false\"}\n" + words + "\n\n- Postgres: The one we run\n- Files: A directory\n:::\n",
+	})
+	apitest.RequireAgentWrite(t, "the agent's issue", created, http.StatusCreated)
+	issue := apitest.DecodeBody[model.Issue](t, created)
+	asks := apitest.ReadingAsksOpened(t, handler, issue.Key, map[string]string{"a1": words})
+	testserver.AgentEdit(t, handler, issue.PrimaryArtifactID, 2, map[string]string{
+		"op": "insert", "after": "end", "markdown": "## Notes\n\nThe corpus stays in one place.",
+	})
+	apitest.AnswerDecisionBlock(t, handler, asks["a1"], "alice", []string{"Postgres"}, "Postgres, the database we back up.", nil)
+	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, 3)
+	approval := apitest.ReviewDocument(t, handler, issue.PrimaryArtifactID, "alice", "approved", "")
+
+	markdown := testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID)
+	const opener = `:::ask{#a1 urgency="med" multiple="false"`
+	if !strings.Contains(markdown, opener) {
+		t.Fatalf("the approved spec reads\n%s\nwant its ask opening %q", markdown, opener)
+	}
+	pointers := ` shaped="dispatch://` + issue.Key + `/spec#b-r1 dispatch://` + issue.Key + `/spec#b-r2"`
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		"actor": apitest.SessionActor(), "name": "spec.md",
+		"content":      strings.Replace(markdown, opener, opener+pointers, 1),
+		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
+	})
+	advice := testserver.AdviceFromResponse(t, written.Code, written.Body.String())
+	apitest.WaitForArtifactVersion(t, handler, issue.PrimaryArtifactID, approval.Version+1)
+	testserver.RequireSupersededByTheWrite(t, handler, apitest.ReadingFixture{IssueKey: issue.Key, ArtifactID: issue.PrimaryArtifactID, Approval: approval}, advice,
+		"an agent's upload of the shaped pointers alone")
+}
+
 func TestAParagraphEditBeforeTheAnswerDoesNotCarry(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)

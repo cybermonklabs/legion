@@ -20,6 +20,7 @@ const (
 	sightVisibleIssueFollower    = "session-that-follows-a-visible-issue"
 	sightVisibleQuestionFollower = "session-that-follows-a-visible-question"
 	sightVisibleDocumentFollower = "session-that-follows-a-visible-document"
+	sightNobodysFollower         = "session-of-nobody-0001"
 )
 
 type sightRoleHolders struct {
@@ -37,7 +38,9 @@ func (h sightRoleHolders) Holder(_ context.Context, session string) (roleresolut
 	return roleresolution.SessionEntry{SessionID: session, UpdatedAt: time.Now().UnixMilli(), Capabilities: []string{"aside", "btw", "steer"}}, nil
 }
 
-func (h sightRoleHolders) LastSeen(string) int64 { return time.Now().UnixMilli() }
+func (h sightRoleHolders) LastSeenEntry(context.Context, string) roleresolution.SessionEntry {
+	return roleresolution.SessionEntry{UpdatedAt: time.Now().UnixMilli()}
+}
 
 func nameSightRecipients(tour *testserver.RouteTour, f *testserver.SightFixture) {
 	holders := sightRoleHolders{f: f}

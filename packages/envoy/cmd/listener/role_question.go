@@ -118,14 +118,8 @@ func whoHolds(ctx context.Context, d *listenerDeps, question native.RolePassRead
 		if refused, err := hold.refuses(question.Project); err != nil || refused {
 			return notAllowed, err
 		}
-		if held.State != roles.Unclaimed {
-			hidden, err := hold.hidesHolder(d.sessions, d.known, held.Holder, held.Entry)
-			if err != nil {
-				return native.RoleLeaseRead{}, err
-			}
-			if hidden {
-				held.State = roles.Unclaimed
-			}
+		if held, err = hold.shownHolder(d.sessions, d.known, held); err != nil {
+			return native.RoleLeaseRead{}, err
 		}
 	}
 	if held.State == roles.Unclaimed {

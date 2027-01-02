@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { ownWords, quoteBlocks, quoteEdit } from "./quote-reply";
+import { quoteBlocks, quoteEdit } from "./quote-reply";
 
 test("a one-block selection is one quote line, a blank line after it, and the cursor under that", () => {
   const text = "> go with B per the train\n\n";
@@ -27,6 +27,12 @@ test("each block of a selection is its own quoted block, a bare `>` between two"
 test("every line of a block is quoted: a code block's empty line is a bare `>`, a nested quote two marks", () => {
   expect(quoteBlocks(["```ts\nconst a = 1;\n\nconst b = 2;\n```", "> said before", "- one"])).toBe(
     "> ```ts\n> const a = 1;\n>\n> const b = 2;\n> ```\n>\n> > said before\n>\n> - one"
+  );
+});
+
+test("a line that a carriage return begins is quoted too, so an address in it stays inside the quote", () => {
+  expect(quoteBlocks(["![a\rdispatch://agent/one\r\nend](https://pictures.test/a.png)"])).toBe(
+    "> ![a\n> dispatch://agent/one\n> end](https://pictures.test/a.png)"
   );
 });
 
@@ -64,12 +70,4 @@ test("a selection of no words quotes nothing", () => {
   expect(quoteBlocks([])).toBe("");
   expect(quoteBlocks(["  ", ""])).toBe("");
   expect(quoteEdit("Ship it.", [" "])).toBeNull();
-});
-
-test("the reader's own words are the lines that are not a quote's", () => {
-  const box = "Flip. One thing I can't read here:\n\n> go with B per the train?\n>\n> Keep\n\n";
-  expect(ownWords(box).trim()).toBe("Flip. One thing I can't read here:");
-  expect(ownWords("> Should it ship?\n\n").trim()).toBe("");
-  expect(ownWords("   > quoted\n    > typed").trim()).toBe("> typed");
-  expect(ownWords("5 > 3, so yes").trim()).toBe("5 > 3, so yes");
 });

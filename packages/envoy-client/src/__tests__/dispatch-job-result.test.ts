@@ -127,7 +127,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
 
   const dispatchUrl = `http://127.0.0.1:${dispatch.port}`;
   const jobEnvironment = (): Record<string, string | undefined> => ({
-    PATH: process.env.PATH,
+    PATH: process.env["PATH"],
     HOME: stateDir,
     DISPATCH_STATE_DIR: stateDir,
     DISPATCH_URL: dispatchUrl,
@@ -1287,6 +1287,39 @@ describe("dispatch result --project, as a CI job writes it", () => {
     });
   });
 
+  test("an ended route's 410, which names no key back, is a refusal at the first attempt and an outcome unknown after a 502", async () => {
+    const error =
+      "Dispatch no longer serves POST /api/v1/projects/ACME/results, and no route takes its place. This request stored nothing.";
+    const ended = (): Response =>
+      Response.json({ code: "API_ROUTE_ENDED", error, hint: "GET /api/v2" }, { status: 410 });
+    const bound = shortBound(10_000, 8_500);
+    const atFirst = await askedOnFakeClock(bound, ended);
+    const afterA502 = await askedOnFakeClock(bound, (asks) =>
+      asks === 1
+        ? new Response("<html><body>502 Bad Gateway</body></html>", {
+            status: 502,
+            headers: { "Content-Type": "text/html" },
+          })
+        : ended()
+    );
+    expect(
+      [atFirst, afterA502].map(({ ran, askedAt }) => ({
+        code: ran.code,
+        stdout: ran.stdout,
+        stderr: ran.stderr,
+        asks: askedAt.length,
+      }))
+    ).toEqual([
+      { code: 1, stdout: `API_ROUTE_ENDED: ${error}; GET /api/v2\n`, stderr: "", asks: 1 },
+      {
+        code: 1,
+        stdout: `${JSON.stringify({ write_outcome_unknown: "API_ROUTE_ENDED" })}\n`,
+        stderr: "",
+        asks: 2,
+      },
+    ]);
+  });
+
   const airlocked = "https://dispatch.ci-results.test";
   const proxyUrl = (proxy: StubProxy): string =>
     proxy.url.replace("http://", `http://agent-secrets:${PLACEHOLDER}@`);
@@ -1645,7 +1678,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
     const listing = async (answer: () => Response, extra: readonly string[] = []) => {
       dispatchAnswer = answer;
       const session = {
-        PATH: process.env.PATH,
+        PATH: process.env["PATH"],
         HOME: stateDir,
         DISPATCH_STATE_DIR: stateDir,
         DISPATCH_URL: dispatchUrl,
@@ -1684,7 +1717,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           dispatchAnswer = () =>
             refused(
               "CHECK_NOT_THIS_JOBS",
-              `check ${sent().check} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
+              `check ${sent()["check"]} names the job "lint", and this token's job is "go-checks" (check run 7001, "go-checks"): a job writes results only for the checks that name it`
             );
           return runJob(withValue("--check", value), jobEnvironment());
         },
@@ -1696,7 +1729,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
           dispatchAnswer = () =>
             refused(
               "COMMIT_NOT_THE_RUNS",
-              `the result is for commit ${sent().commit}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
+              `the result is for commit ${sent()["commit"]}, and this token's run tested commit ${SPEC_COMMIT}: a job writes results only for the commit that it tested`
             );
           return runJob(withValue("--commit", value), jobEnvironment());
         },

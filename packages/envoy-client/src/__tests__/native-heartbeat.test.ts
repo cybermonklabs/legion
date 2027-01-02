@@ -187,7 +187,7 @@ describe("the session's heartbeat", () => {
     }
   });
 
-  test("P13: a wait that the service names counts where it is the longer one, up to 30 seconds", () => {
+  test("HB18 and P13: a wait that the service names counts where it is the longer one, up to 30 seconds", () => {
     for (const [named, again] of [
       [300, 1],
       [20 * SECOND, 20],
@@ -208,6 +208,34 @@ describe("the session's heartbeat", () => {
     rig.answering({ result: "unavailable", retry_after_ms: 30 * SECOND }).on({ kind: "up" });
     expect(rig.since()).toEqual(["80 beat"]);
     expect(rig.wait(59 * SECOND).since()).toEqual(["110 beat regular"]);
+  });
+
+  test("rule 11: a named wait of less than a second holds back the regular one for a second", () => {
+    const rig = new Rig(() => 0.5).answering(STANDS).on({ kind: "up" }).wait(89_500);
+    rig.answering({ result: "unavailable", retry_after_ms: 10 });
+    rig.on({ kind: "beat-by", at: rig.now }).answering(STANDS);
+    expect(rig.wait(2 * SECOND).since()).toEqual([
+      "0 beat regular",
+      "89.5 beat",
+      "90.5 beat regular",
+    ]);
+  });
+
+  test("rule 14: a wait that the answer to an older one names holds the repeat of the newer one", () => {
+    const rig = new Rig().on({ kind: "up" });
+    const older = rig.state.beats;
+    rig.wait(SECOND);
+    expect(rig.state.beats).toBeGreaterThan(older);
+    rig.on({
+      kind: "answer",
+      beat: older,
+      answer: { result: "unavailable", retry_after_ms: 20_000 },
+    });
+    rig.since();
+    rig.wait(19_999);
+    expect(rig.since()).toEqual([]);
+    rig.wait(1);
+    expect(rig.since()).toEqual(["21 beat"]);
   });
 
   test("a wait that the service names outlives a new connection, on which one goes at once", () => {
@@ -255,10 +283,16 @@ describe("the session's heartbeat", () => {
     ]);
   });
 
-  test("an answer to an earlier one confirms nothing", () => {
-    const rig = new Rig().on({ kind: "up" }).wait(SECOND);
-    rig.on({ kind: "answer", beat: 1, answer: STANDS });
-    expect(rig.state.since).toBe(0);
+  test("rule 14: before the host has heard the silence, an answer to the heartbeat before the last moves it to two minutes after the last", () => {
+    const rig = new Rig().on({ kind: "up" }).wait(116 * SECOND);
+    rig.on({ kind: "beat-by", at: rig.now }).wait(SECOND);
+    rig.on({ kind: "beat-by", at: rig.now }).wait(SECOND).since();
+    const words = () => rig.since().filter((what) => !what.includes("beat"));
+    rig.on({ kind: "answer", beat: rig.state.beats - 1, answer: STANDS });
+    expect(rig.wait(119 * SECOND - 1).reads()).toEqual([]);
+    expect(words()).toEqual([]);
+    expect(rig.wait(1).reads()).toEqual([237]);
+    expect(words()).toEqual(["presence-silent"]);
   });
 
   for (const [what, first] of [
@@ -300,6 +334,26 @@ describe("the session's heartbeat", () => {
     expect(answeredAfter(10 * SECOND - 1)).toEqual(["presence-answers"]);
     expect(answeredAfter(10 * SECOND)).toEqual([]);
     expect(answeredAfter(14 * SECOND)).toEqual([]);
+  });
+
+  test("rule 14: a refusal that comes after the next one has gone out counts against each one before it too", () => {
+    const refusal = { result: "refused", code: "bad_request" } as const;
+    const rig = new Rig().answering(refusal).on({ kind: "up" }).answering(undefined);
+    const sends = () => rig.on({ kind: "down" }).on({ kind: "up" }).state.beats;
+    rig.wait(80 * SECOND).reads();
+    const [old, refused, next] = [sends(), sends(), sends()];
+    rig.on({ kind: "answer", beat: refused, answer: refusal });
+    rig.on({ kind: "answer", beat: old, answer: STANDS }).since();
+    expect(rig.on({ kind: "answer", beat: next, answer: refusal }).since()).toEqual([]);
+    expect(rig.wait(20 * SECOND).reads()).toEqual([90]);
+  });
+
+  test("without the rights no read is asked for, though no heartbeat stands, and new rights bring one", () => {
+    const rig = new Rig().answering({ result: "refused", code: "bad_request" }).on({ kind: "up" });
+    expect(rig.reads()).toEqual([0]);
+    rig.on({ kind: "no-rights" });
+    expect(rig.wait(10 * MINUTE).reads()).toEqual([]);
+    expect(rig.on({ kind: "up" }).reads()).toEqual([600]);
   });
 
   test("E1: after the end only the end goes, again until it is confirmed", () => {

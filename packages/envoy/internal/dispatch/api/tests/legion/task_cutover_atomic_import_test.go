@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -60,6 +61,81 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	apitest.ActivateQualifiedNeedFixture(t, rig.Database)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
+}
+
+func TestTaskCutoverReplaysAnImportWithARetiredPlanRole(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID := uuid.NewString(), uuid.NewString()
+	reported, active, teamID, receiptID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	reporter := rig.Worker(t, "session-import-reported")
+	worker := rig.Worker(t, "session-import-active")
+	plan := map[string]any{
+		"id": planID, "source": "default", "generation": 2, "production_check_role": "tester",
+		"tasks": []map[string]any{
+			{"id": "verified", "role": "tester", "merges": false},
+			{"id": "work", "role": "implementer"},
+		},
+	}
+	body := map[string]any{
+		"import_id": importID, "plan": plan,
+		"attempts": []map[string]any{
+			{"id": reported, "task": "verified", "team_run": teamID, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": reporter.Token,
+					"binding_id": uuid.NewString(),
+					"placement":  map[string]any{"workspace": "issue", "place_key": "default/verified"}}},
+				"report": map[string]any{"id": receiptID, "issue": rig.Issue.Key, "run": reported, "launch": 1,
+					"summary": "Checked the published result", "session": reporter.Token, "status": "applied"}},
+			{"id": active, "task": "work", "team_run": teamID, "current": true,
+				"launches": []map[string]any{{"number": 1, "session": worker.Token,
+					"binding_id": uuid.NewString(),
+					"placement":  map[string]any{"workspace": "issue", "place_key": "default/work"}}}},
+		},
+	}
+	importPlan := func() *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body)
+	}
+	checkRetainedWork := func() {
+		t.Helper()
+		response := rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil)
+		snapshot := apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read imported work", response, http.StatusOK))
+		if len(snapshot.Attempts) != 2 {
+			t.Fatalf("import left %d attempts, want the original two: %+v", len(snapshot.Attempts), snapshot.Attempts)
+		}
+		reportedAttempt := apitest.TaskAttemptIn(t, snapshot, reported)
+		if reportedAttempt.Report == nil || reportedAttempt.Report.ID != receiptID {
+			t.Fatalf("import lost the saved report: %+v", reportedAttempt)
+		}
+		activeAttempt := apitest.TaskAttemptIn(t, snapshot, active)
+		if !activeAttempt.Current || activeAttempt.Report != nil ||
+			len(activeAttempt.Launches) != 1 || activeAttempt.Launches[0].Retired || activeAttempt.Launches[0].Session != worker.Token {
+			t.Fatalf("import changed the active attempt or launch: %+v", activeAttempt)
+		}
+		var automatic bool
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select exists (select 1 from workflow_task_slots
+				where issue_key = $1 and task_key like 'generated/production/%')
+		`, rig.Issue.Key).Scan(&automatic); err != nil || automatic {
+			t.Fatalf("import created an automatic tester: %t, %v", automatic, err)
+		}
+	}
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 1)
+	var savedRole *string
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select contents #>> '{plan,production_check_role}' from workflow_task_imports where issue_key = $1
+	`, rig.Issue.Key).Scan(&savedRole); err != nil || savedRole != nil {
+		t.Fatalf("a new import did not discard the retired plan role: %v, %v", savedRole, err)
+	}
+	checkRetainedWork()
+	apitest.SeedExec(t, rig.Database, "retain the retired field in a pre-upgrade import receipt", `
+		update workflow_task_imports set contents = jsonb_set(contents, '{plan,production_check_role}', '"tester"')
+		where issue_key = $1
+	`, rig.Issue.Key)
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 0)
+	delete(plan, "production_check_role")
+	apitest.CheckImportReceipt(t, importPlan(), importID, planID, 0)
+	checkRetainedWork()
+	plan["generation"] = 3
+	apitest.WantStatus(t, "a different generation must still be refused", importPlan(), http.StatusConflict)
 }
 
 func TestTaskCutoverStartsFromBaseAfterACarriedTaskWithoutACommit(t *testing.T) {
@@ -586,6 +662,7 @@ func TestTaskCutoverKeepsTheEarlierStepRecordsReadable(t *testing.T) {
 }
 
 func TestTaskCutoverImportedPlanTextPreservesAttemptsAndCancelledSlots(t *testing.T) {
+	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
 	issue := rig.Issue.Key
 	const oldText, newText = "Build the parser.", "Build the parser and explain the grammar."
@@ -914,11 +991,13 @@ func TestTaskCutoverContinuesOriginalTesterOnce(t *testing.T) {
 }
 
 func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
+	t.Parallel()
 	for mode, tester := range map[string]testserver.EarlierTester{
 		"live": testserver.TesterRunning, "earlier pass": testserver.TesterPassed,
 		"native winner": testserver.TesterRunning, "empty plan": testserver.TesterWithEmptyPlan,
 	} {
 		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
 			issue := rig.Issue.Key
 			actor := rig.Worker(t, "session-0123456789abcdef")
@@ -959,5 +1038,158 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// An import whose task sends an empty list of dependency inputs says what one that leaves the list out
+// says, so each is a retry of the other: it answers the saved receipt and writes nothing. A list that
+// holds an input is another import, which is refused 409 RUN_REPORT_CONFLICT and writes nothing.
+func TestTaskCutoverImportTakesAnEmptyInputListAsAnOmittedOne(t *testing.T) {
+	t.Parallel()
+	empty := map[string]any{"dependency_inputs": []any{}}
+	for _, tc := range []struct {
+		name         string
+		first, other map[string]any
+	}{
+		{name: "the empty list first", first: empty},
+		{name: "the omitted list first", other: empty},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			importID, planID, attemptID, teamID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			send := func(inputs map[string]any) *httptest.ResponseRecorder {
+				t.Helper()
+				task := apitest.WithFields(map[string]any{"id": "work", "role": "implementer", "merges": false}, inputs)
+				return rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+					"import_id": importID,
+					"plan":      map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{task}},
+					"attempts":  []map[string]any{{"id": attemptID, "task": "work", "team_run": teamID, "current": true}},
+				})
+			}
+			apitest.CheckImportReceipt(t, send(tc.first), importID, planID, 1)
+			imported := rig.Snapshot(t)
+			apitest.CheckImportReceipt(t, send(tc.first), importID, planID, 0)
+			apitest.CheckImportReceipt(t, send(tc.other), importID, planID, 0)
+			apitest.RequireRefused(t, send(map[string]any{"dependency_inputs": []any{
+				map[string]any{"issue": rig.Issue.Key, "task_key": "default/earlier", "attempt": uuid.NewString()},
+			}}), http.StatusConflict, "RUN_REPORT_CONFLICT")
+			if after := rig.Snapshot(t); !reflect.DeepEqual(after, imported) {
+				t.Fatalf("the retries and the refused import changed the workflow:\nbefore %+v\nafter  %+v", imported, after)
+			}
+		})
+	}
+}
+
+// An import whose task holds dependency inputs other than the ones Dispatch computes for it is
+// stored, with the attempt that holds the task, but that attempt cannot launch: the workflow reads
+// it as not ready to launch, and its first launch is refused 409 RUN_REPORT_CONFLICT with no launch
+// written. Control: the same import with the inputs Dispatch computes launches.
+func TestTaskCutoverImportedAttemptWithOtherDependencyInputsDoesNotLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "an input at another revision", stale: true},
+		{name: "control: the inputs Dispatch computes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tour, waiting, computed := computedQualifiedNeed(t)
+			inputs := slices.Clone(computed)
+			if tc.stale {
+				inputs[0].Revision = strings.Repeat("a", 40)
+			}
+			issue := tour.Issue(t)
+			consumer := testserver.TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
+			importID, planID, team, attempt := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+			body := map[string]any{
+				"import_id": importID,
+				"plan": map[string]any{
+					"id": planID, "source": "default", "generation": 2,
+					"tasks": []map[string]any{{"id": "waiting", "role": "implementer", "merges": false,
+						"needs": *waiting.Needs, "qualified_needs": waiting.QualifiedNeeds, "dependency_inputs": inputs}},
+				},
+				"attempts": []map[string]any{{"id": attempt, "task": "waiting", "team_run": team, "current": true}},
+			}
+			apitest.CheckImportReceipt(t, consumer.Call(t, http.MethodPut, "/workflow/import", consumer.Daemon, body), importID, planID, 1)
+			stored := apitest.TaskAttemptIn(t, *testserver.ReadDependencyWorkflow(t, consumer).TaskWorkflow, attempt)
+			if !reflect.DeepEqual(stored.Definition.DependencyInputs, inputs) {
+				t.Fatalf("premise: the imported attempt holds inputs %+v, want the %+v the import sent", stored.Definition.DependencyInputs, inputs)
+			}
+			consumer.RequireLaunchReady(t, attempt, !tc.stale)
+			worker := consumer.Worker(t, "session-imported-waiting")
+			launch := consumer.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, consumer.Daemon, map[string]any{
+				"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(), "readiness_revision": consumer.LaunchRevision(t, attempt),
+			})
+			if !tc.stale {
+				apitest.WantStatus(t, "launch the imported attempt that holds the computed inputs", launch, http.StatusOK)
+				return
+			}
+			apitest.RequireRefused(t, launch, http.StatusConflict, "RUN_REPORT_CONFLICT")
+			var launches int
+			if err := tour.Database.Pool.QueryRow(t.Context(), `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2::uuid`,
+				issue.Key, attempt).Scan(&launches); err != nil || launches != 0 {
+				t.Fatalf("the refused launch left %d launches of %s (%v), want none", launches, attempt, err)
+			}
+		})
+	}
+}
+
+func computedQualifiedNeed(t *testing.T) (*testserver.RouteTour, workflowstore.PlanTask, []report.TaskDependencyResult) {
+	t.Helper()
+	apitest.UseQualifiedPlanWriter(t)
+	tour := testserver.NewRouteTour(t)
+	apitest.ActivateQualifiedNeedFixture(t, tour.Database)
+	producer := testserver.NewDependencyPlanIssue(t, tour, "work")
+	team := uuid.NewString()
+	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the prerequisite", producer.Call(t, http.MethodPost,
+		"/tasks/"+testserver.SelectedDependencyTaskPath(t, producer, "work")+"/take", producer.Daemon,
+		apitest.TakeTaskBody(team, uuid.NewString(), producer.Revision(t, "work"))), http.StatusOK))
+	worker := producer.Worker(t, "session-imported-prerequisite")
+	binding := producer.Confirm(t, grant.Attempt, team, worker)
+	apitest.WantStatus(t, "accept the prerequisite's result", producer.Submit(t, grant.Attempt, binding, worker,
+		report.Facts{Summary: "Completed prerequisite", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
+
+	twin := testserver.NewDependencyPlanIssue(t, tour, "waiting")
+	apitest.WantStatus(t, "select the qualified prerequisite on the twin", tour.Serve(twin.Selection(t, uuid.NewString(), 2,
+		apitest.GraphTask("waiting", producer.Need("work")))), http.StatusOK)
+	computed := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, twin.TaskWorkflowRig).TaskWorkflow, "waiting")
+	if !computed.Ready || len(computed.DependencyInputs) != 1 {
+		t.Fatalf("premise: Dispatch computes %+v for the twin's task, want one ready input", computed)
+	}
+	selected, err := workflowstore.NewestPlan(t.Context(), tour.Database.Pool, twin.Issue.Key)
+	if err != nil || selected == nil {
+		t.Fatalf("read the twin's selected plan: %+v, %v", selected, err)
+	}
+	for _, task := range selected.Tasks {
+		if task.ID == "waiting" && task.Needs != nil && len(task.QualifiedNeeds) == 1 {
+			return tour, task, computed.DependencyInputs
+		}
+	}
+	t.Fatalf("premise: the twin's selected plan %+v has no task waiting with one resolved qualified need", selected.Tasks)
+	return nil, workflowstore.PlanTask{}, nil
+}
+
+// TestAnImportOfAttemptsThatFollowEachOtherEnds imports two unreported attempts of one task, each
+// naming the other as its previous attempt. The import takes them, as it checks only that an
+// attempt and its previous attempt share the task, and the import and the read after it end: each
+// walk over a task's earlier attempts stops at an attempt it has already passed. The read keeps
+// each previous attempt as the import named it.
+func TestAnImportOfAttemptsThatFollowEachOtherEnds(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID, team, first, second := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1,
+			"tasks": []map[string]any{{"id": "check", "role": "tester", "merges": false}}},
+		"attempts": []map[string]any{
+			{"id": first, "task": "check", "team_run": team, "current": true, "previous_attempt": second},
+			{"id": second, "task": "check", "team_run": team, "previous_attempt": first},
+		},
+	}), importID, planID, 1)
+	w := testserver.TaskSettlementFixture{TaskWorkflowRig: rig}.Workflow(t)
+	if a, b := apitest.TaskAttemptIn(t, w, first), apitest.TaskAttemptIn(t, w, second); a.Previous != second || b.Previous != first {
+		t.Fatalf("the read names %q before %s and %q before %s, want each attempt before the other", a.Previous, first, b.Previous, second)
 	}
 }

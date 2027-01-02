@@ -107,7 +107,7 @@ func TestAPrivateProjectsMessageToAPublicRoleIsDroppedOnce(t *testing.T) {
 	g.claim(t, infra, roleGiveBackPublicRole)
 	g.requireRoleHolder(t, roleGiveBackPublicRole, roleGiveBackHolder)
 
-	data := dispatchComment(t, "PRIV", "for INFRA's tester", contracts.RoleSubject("INFRA", roleGiveBackPublicRole), "")
+	data := deliberateFrame(t, dispatchComment(t, "PRIV", "for INFRA's tester", contracts.RoleSubject("INFRA", roleGiveBackPublicRole), ""))
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &item); err != nil {
 		t.Fatalf("UNKNOWN: decode the Dispatch comment of PRIV: %v", err)
@@ -162,7 +162,7 @@ func TestAPrivateProjectsMessageToAPrivateRoleTheSessionReceivesIsDroppedOnce(t 
 	g.awaitScope(t, "the claim with a token of INFRA and PRIV", "INFRA", "PRIV")
 	g.step("%s holds %s (PRIV private, received by the session; OTHER private, not named by its token)", g.session, g.key)
 
-	data := dispatchComment(t, "OTHER", "for PRIV's tester", contracts.RoleSubject("PRIV", roleGiveBackRole), "")
+	data := deliberateFrame(t, dispatchComment(t, "OTHER", "for PRIV's tester", contracts.RoleSubject("PRIV", roleGiveBackRole), ""))
 	var item contracts.Envelope
 	if err := json.Unmarshal(data, &item); err != nil {
 		t.Fatalf("UNKNOWN: decode the Dispatch comment of OTHER: %v", err)
@@ -281,7 +281,7 @@ func TestOneReadingWithholdsARoleMessageAndGivesItBack(t *testing.T) {
 					}
 					return now()
 				}
-				relays := &sessionRelays{cfg: g.rig.relays.cfg, sessions: sessions, private: private, logger: g.rig.relays.logger}
+				relays := &sessionRelays{cfg: g.rig.relays.cfg, sessions: sessions, private: private, logger: g.rig.relays.logger, term: endlessTerm()}
 				verdict, taken := relays.judgeCheckedFrame(testwait.Context(t), g.session, "", message, checkedStoredFrame(t, message.Subject, message.Data), framePasses(), nil, nil)
 				if taken.handled || verdict.action != frameGiveBack {
 					t.Errorf("the relay took the message over: %t, action %d, reason %q; want it given back", taken.handled, verdict.action, verdict.reason)

@@ -58,18 +58,6 @@ func ConfiguredTaskApprovalDocuments(ctx context.Context, q store.Queryer, issue
 	return gates, rows.Err()
 }
 
-// TaskApprovalDocumentLive reports whether artifact is a document of issue that is neither
-// retired nor deleted: only such a document's approval counts for the issue's tasks.
-func TaskApprovalDocumentLive(ctx context.Context, q store.Queryer, issue, artifact string) (bool, error) {
-	var live bool
-	err := q.QueryRow(ctx, `select exists (select 1 from artifacts a where a.issue_key = $1
-		and a.id::text = $2 and a.kind = 'doc'
-		and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
-		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null))`,
-		issue, artifact).Scan(&live)
-	return live, err
-}
-
 // TaskDesignReady answers design readiness for a pull request of issue from Dispatch's own
 // records. taskForm is false, and ready means nothing, unless issue's newest plan is in task form.
 // For such an issue, ready means that work whose start rests on the design approval has started
@@ -95,7 +83,7 @@ func TaskDesignReady(ctx context.Context, q store.Queryer, issue string) (taskFo
 		if artifact == "" {
 			return true, false, nil
 		}
-		live, err := TaskApprovalDocumentLive(ctx, q, issue, artifact)
+		live, err := docs.IssueDocumentLive(ctx, q, issue, artifact)
 		if err != nil || !live {
 			return true, false, err
 		}

@@ -3,9 +3,7 @@
 package apitest
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -17,14 +15,6 @@ import (
 func SetBoardRank(t *testing.T, db *store.Store, issue, rank string) {
 	t.Helper()
 	SeedExec(t, db, "the board rank of "+issue, `update issues set rank = $2 where key = $1`, issue, rank)
-}
-
-func AssertRankRouteRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	var refusal struct{ Code string }
-	if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil || response.Code != status || refusal.Code != code {
-		t.Fatalf("refusal: %d %s, want %d %s", response.Code, response.Body.String(), status, code)
-	}
 }
 
 type rankOrderPublication struct {

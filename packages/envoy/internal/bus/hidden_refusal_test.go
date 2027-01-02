@@ -435,10 +435,16 @@ type publishAnswer struct {
 	Err error
 }
 
+const storedPublishID = "hidden-refusal"
+
+func (p *storedPublisher) item() contracts.Envelope {
+	return contracts.Envelope{EventID: "evt_hidden_refusal", Topic: p.subject}
+}
+
 func (p *storedPublisher) publish(t *testing.T) <-chan publishAnswer {
 	ctx, answered := testwait.Context(t), make(chan publishAnswer, 1)
 	go func() {
-		ack, err := p.client.PublishStoredAck(ctx, p.subject, contracts.Envelope{EventID: "evt_hidden_refusal", Topic: p.subject}, "hidden-refusal")
+		ack, err := p.client.PublishStoredAck(ctx, p.subject, p.item(), storedPublishID)
 		answered <- publishAnswer{Ack: ack, Err: err}
 	}()
 	return answered
@@ -531,7 +537,11 @@ func TestAnOlderRefusalHandledAfterTheSendNeverAnswersAStoredPublish(t *testing.
 				"an older refusal of the subject that counts ends the publish once the client has handled it")
 			handleReconnect()
 			p.hold.Drop()
-			want := StoredAck{Sequence: 1, Duplicate: true, Resent: true}
+			size, err := p.client.StoredEnvelopeBytes(p.subject, p.item(), storedPublishID)
+			if err != nil {
+				t.Fatalf("measure the published message: %v", err)
+			}
+			want := StoredAck{Sequence: 1, Duplicate: true, Resent: true, Bytes: size}
 			if got := testwait.Receive(t, "the stored publish's answer after the drop took its acknowledgement", answered); got.Err != nil || got.Ack != want {
 				t.Fatalf("the publish that the stream stored = %+v, %v, want %+v and no error", got.Ack, got.Err, want)
 			}

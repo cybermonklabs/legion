@@ -19,6 +19,25 @@ var ErrUnreadableSubject = errors.New("the stream's leader lists a message on th
 
 type UnreadableSubjectError struct {
 	Stream, Subject string
+	unreported      func()
+}
+
+// Report writes the ERROR line of the read that ended on e and counts it, where the read did not because
+// its caller asked for that (WithUnreadableUnreported). It does so once for each such read.
+func (e *UnreadableSubjectError) Report() {
+	if report := e.unreported; report != nil {
+		e.unreported = nil
+		report()
+	}
+}
+
+type unreportedKey struct{}
+
+// WithUnreadableUnreported makes a stored-message read under ctx that ends on ErrUnreadableSubject write
+// and count nothing, for a caller that finds out first what lies there and then reports it: with the
+// error's own Report, or with CountUnreadKept and a line of its own.
+func WithUnreadableUnreported(ctx context.Context) context.Context {
+	return context.WithValue(ctx, unreportedKey{}, true)
 }
 
 func (e *UnreadableSubjectError) Error() string {
@@ -233,7 +252,7 @@ func (r *subjectReads) listed(ctx context.Context) (bool, error) {
 			return false, fmt.Errorf("bus: read stream %s's index of %s: %w", r.stream, r.subject, err)
 		}
 		if r.api.Indexed != nil {
-			r.api.Indexed(StreamInfo{ID: info.Config.Metadata[StreamIDMetadataKey], Config: info.Config, State: info.State})
+			r.api.Indexed(info.StreamInfo())
 		}
 		return len(info.State.Subjects) > 0, nil
 	}

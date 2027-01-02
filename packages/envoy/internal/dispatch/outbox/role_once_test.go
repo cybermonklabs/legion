@@ -220,9 +220,10 @@ func (p *oncePrograms) answerLostAndHolderGone(t *testing.T) {
 	}
 }
 
-// answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's
-// before the second send. The mention's delivery then does not name the session, which gets the comment
-// once more for another reason.
+// answerLostAndRoleGivenUp: a session has read a mention whose answer was lost, and its role is another's, or
+// nobody's, before the second send. The mention's delivery then does not name the session, which gets the comment
+// once more for another reason. It sees that copy only where the mention is then kept: a copy under the key of a
+// mention that can still come could take the mention from the session that it comes to.
 func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 	d := p.openDatabase(t)
 	dispatch := startDispatch(t, d, true)
@@ -262,12 +263,15 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 				t.Fatalf("the mention's delivery reads %+v, want it to name the reader no more", delivery)
 			}
 			p.logHeld(t, issue.other, reader)
-			if again := contentsOf(t, p.shown(t, reader)); len(again) != 0 {
-				t.Errorf("the reader was shown %q again", again)
+			again := p.shown(t, reader)
+			if row.free {
+				requireShownOnce(t, again, comment)
+				return
 			}
-			if !row.free {
-				requireShownOnce(t, p.shown(t, next), comment)
+			if names := contentsOf(t, again); len(names) != 0 {
+				t.Errorf("the reader was shown %q again", names)
 			}
+			requireShownOnce(t, p.shown(t, next), comment)
 		})
 	}
 
@@ -285,8 +289,8 @@ func (p *oncePrograms) answerLostAndRoleGivenUp(t *testing.T) {
 		requireShownOnce(t, p.shown(t, reader), comment)
 		copies := p.shown(t, holder)
 		requireShownOnce(t, copies, comment)
-		if key := "envoy.role.forward.publish." + comment + ":role:" + issue.role + ":steer"; copies[0].DedupeKey != key {
-			t.Errorf("the copy for the issue's role goes under %q, want the mention's key %q", copies[0].DedupeKey, key)
+		if strings.Contains(copies[0].DedupeKey, comment) {
+			t.Errorf("the copy for the issue's role goes under the mention's key %q, so its session could not take the mention later", copies[0].DedupeKey)
 		}
 	})
 }
@@ -449,8 +453,6 @@ func (p *oncePrograms) keptAgain(t *testing.T) {
 	}
 }
 
-// The replacement text of a suggestion stands whole in its comment's event, unlike the comment's body, and each
-// & of it takes seven bytes in a message, as < and > do.
 func (p *oncePrograms) tooLarge(t *testing.T) {
 	d := p.openDatabase(t)
 	dispatch := startDispatch(t, d, true)
@@ -477,9 +479,10 @@ func (p *oncePrograms) tooLarge(t *testing.T) {
 	p.logHeld(t, issue.role, session)
 	items := p.shown(t, session)
 	requireShownOnce(t, items, comment)
+	leftOut := `"left_out":"suggestion; read the comment whole with GET /api/v1/comments/` + comment + `"`
 	for _, item := range items {
-		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, `"payload_omitted":true`) || strings.Contains(item.Payload, `\u0026\u0026`)) {
-			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out", item.Payload)
+		if commentIDIn(t, item) == comment && (!strings.Contains(item.Payload, leftOut) || strings.Contains(item.Payload, `\u0026\u0026`)) {
+			t.Errorf("the session was shown %.2000s, want the suggestion with its replacement left out and %s", item.Payload, leftOut)
 		}
 	}
 }

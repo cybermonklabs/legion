@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The list of issues in `/api/v2` (`GET /api/v2/issues`, `GET /api/v2/projects/{key}/issues`) answers what the work on an issue took.
+
+  - `include=plan_facts` adds `plan_facts` to each row: the issue's plans with their tasks, the start and the end of its runs, its attempts, failures and fixes, and each rating with its reason, as `GET /api/v2/projects/{key}/plans` answers them. An issue that is not done has what its runs hold so far. It reads the present alone: beside `as_of` it is `400 AS_OF_NOT_SERVED`.
+  - `sort=-closed_at` lists the newest close first, and `sort=closed_at` the oldest. An open issue comes last in both. Beside `as_of` both read the closes of that time.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-10522

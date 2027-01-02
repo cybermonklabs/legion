@@ -3,8 +3,8 @@
 # must fail: TestANewRecordsIdentityNotesAGapEvenWhenEveryAnswersNoList
 --- a/packages/envoy/internal/catchup/mailrules/reconcile.go
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
-@@ -213,3 +213,3 @@
--	} else if !f.RecordsCurrent {
+@@ -281,3 +281,3 @@
+-	} else if restored {
 +	} else if false {
  		gap = gap.join(unknownListGap(f.Now))
  	}
