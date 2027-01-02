@@ -314,7 +314,7 @@ func TestTheCountOfTextsIsTheServersScope(t *testing.T) {
 		reply as (insert into comments (issue_key, author, body, reply_to) select 'ED-1', '{}', 'A reply.', id from root returning id)
 		insert into comments (issue_key, author, body, ask_id) select 'ED-1', '{}', 'On the ask.', id from ask`)
 	c.exec(t, `insert into messages (issue_key, author, body) values ('ED-1', '{}', 'A message.'), ('ED-2', '{}', 'Another.')`)
-	rows, err := c.database.Pool.Query(ctx, `select d.id::text, (select count(*) from (`+editScopeTexts+`) q) from artifacts d`)
+	rows, err := c.database.Pool.Query(ctx, `select d.id::text, count(q.id) from artifacts d left join (`+editScopeTexts("artifacts")+`) q on q.id = d.id group by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +337,30 @@ func TestTheCountOfTextsIsTheServersScope(t *testing.T) {
 	}
 	if plan := c.document(t, "ED-1", "plan.md"); counted[plan] != 5 || most < 5 {
 		t.Errorf("the plan has %d texts, want its comment, the reply, its own comment, its ask and the comment on that", counted[plan])
+	}
+}
+
+func TestTheCountOfTextsFindsAsksAndCommentsByTheirIndexes(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	conn, err := pgx.Connect(context.Background(), c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	if _, err := conn.Exec(context.Background(), `set enable_seqscan = off`); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := conn.Query(context.Background(), `explain (costs off) `+editScopeTexts("artifacts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plan := strings.Join(lines, "\n"); strings.Contains(plan, "Seq Scan on asks") || strings.Contains(plan, "Seq Scan on comments") || !strings.Contains(plan, "asks_issue_key") {
+		t.Errorf("the count reads a whole table for its documents' texts:\n%s", plan)
 	}
 }
 

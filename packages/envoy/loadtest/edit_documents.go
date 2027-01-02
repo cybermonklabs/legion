@@ -91,28 +91,32 @@ func editClassOf(texts int64) int {
 	return len(editClasses) - 1
 }
 
-var editScopeTexts = func() string {
+func editScopeTexts(documents string) string {
 	askScope, askJoin := refs.AskScopeColumn("k", "ks"), refs.AskScopeJoin("k", "ks")
 	ownScope := `coalesce(` + store.CastableUUID(`c.anchor->>'artifact_id'`) + `, c.artifact_id, ` + askScope + `)`
 	ownJoin := `left join asks k on k.id = c.ask_id ` + askJoin
 	joins := ownJoin + ` ` + refs.AskScopeJoin("c", "cs")
 	scoped := `(` + ownScope + ` = d.id or (` + ownScope + ` is null and c.reply_to is null and cs.id = d.id))`
-	return `with recursive spec as (
-		select issue_key from artifacts where id = d.id and is_primary
-	), scoped_asks as (
-		select k.id, k.created_at from asks k ` + askJoin + `
-		where (coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid) = d.id or k.artifact_id = d.id or k.issue_key in (select issue_key from spec))
-			and ` + askScope + ` = d.id
-	), scoped_comments(id, created_at) as (
-		select c.id, c.created_at from comments c ` + joins + ` where (c.anchor->>'artifact_id')::uuid = d.id and ` + scoped + `
-		union select c.id, c.created_at from comments c ` + joins + ` where c.artifact_id = d.id and ` + scoped + `
-		union select c.id, c.created_at from scoped_asks ka join comments c on c.ask_id = ka.id ` + joins + ` where ` + scoped + `
-		union select c.id, c.created_at from spec join comments c on c.issue_key = spec.issue_key ` + joins + ` where ` + scoped + `
-		union select c.id, c.created_at from scoped_comments p join comments c on c.reply_to = p.id ` + ownJoin + ` where ` + ownScope + ` is null
+	return `with recursive documents as materialized (
+		select a.id, case when a.is_primary then a.issue_key end as spec from ` + documents + ` e join artifacts a on a.id = e.id
+	), scoped_asks(id, ask, created_at) as materialized (
+		select distinct d.id, k.id, k.created_at from documents d cross join lateral (
+			select * from asks where coalesce(block_artifact_id, (anchor->>'artifact_id')::uuid) = d.id
+			union all select * from asks where artifact_id = d.id
+			union all select * from asks where issue_key = d.spec
+		) k ` + askJoin + ` where ` + askScope + ` = d.id
+	), scoped_comments(id, comment, created_at) as (
+		select d.id, c.id, c.created_at from documents d cross join lateral (
+			select * from comments where (anchor->>'artifact_id')::uuid = d.id
+			union all select * from comments where artifact_id = d.id
+			union all select * from comments where issue_key = d.spec
+		) c ` + joins + ` where ` + scoped + `
+		union select d.id, c.id, c.created_at from scoped_asks d cross join lateral (select * from comments where ask_id = d.ask offset 0) c ` + joins + ` where ` + scoped + `
+		union select p.id, c.id, c.created_at from scoped_comments p cross join lateral (select * from comments where reply_to = p.comment offset 0) c ` + ownJoin + ` where ` + ownScope + ` is null
 	)
-	select created_at from scoped_asks union all select created_at from scoped_comments
-	union all select m.created_at from messages m where m.issue_key in (select issue_key from spec)`
-}()
+	select id, created_at from scoped_asks union all select id, created_at from scoped_comments
+	union all select d.id, m.created_at from documents d join messages m on m.issue_key = d.spec`
+}
 
 func editDocumentsSQL(form versions.Form, from, to, dayFrom, dayTo string) string {
 	rounded := func(length string) string {
@@ -129,12 +133,12 @@ func editDocumentsSQL(form versions.Form, from, to, dayFrom, dayTo string) strin
 		sum(e.versions) as day, sum(e.first) as day_first
 	from edited e join public.artifacts a on a.id = e.id left join public.issues i on i.key = a.issue_key
 	group by 1, 2, 3, 4, 5, 6, 7 having a.is_primary or bool_or(e.in_hour)
+), texts as materialized (
+	select q.id, count(*) filter (where q.created_at < b.hour_end) as hour, count(*) filter (where q.created_at < b.day_end) as day
+	from bounds b cross join (` + editScopeTexts("wanted") + `) q group by 1
 ), sized as materialized (
-	select d.*, d.kind = 'doc' and not d.session_file as written, s.texts, s.texts_day, l.length, l.length_day
-	from bounds b cross join wanted d cross join lateral (
-		select count(*) filter (where q.created_at < b.hour_end) as texts, count(*) filter (where q.created_at < b.day_end) as texts_day
-		from (` + editScopeTexts + `) q
-	) s cross join lateral (
+	select d.*, d.kind = 'doc' and not d.session_file as written, coalesce(s.hour, 0) as texts, coalesce(s.day, 0) as texts_day, l.length, l.length_day
+	from bounds b cross join wanted d left join texts s on s.id = d.id cross join lateral (
 		select coalesce(max(w.length) filter (where w.number = newest.hour), 0) as length, coalesce(max(w.length) filter (where w.number = newest.day), 0) as length_day
 		from (
 			select max(v.number) filter (where v.created_at < b.hour_end) as hour, max(v.number) as day from public.artifact_versions v
