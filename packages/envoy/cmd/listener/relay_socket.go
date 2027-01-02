@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/sessionpath"
@@ -29,6 +30,8 @@ import (
 const (
 	relaySocketPattern             = "/v1/sessions/{session}/relay"
 	relaySubprotocol               = "envoy-relay.v1"
+	relayLiveViewHeader            = "Envoy-Relay-Live-View"
+	relayLiveViewInfoWait          = time.Second
 	relaySocketCheckDefault        = 20 * time.Second
 	relaySocketReadLimit           = 1 << 20
 	relaySocketMaxPerSession       = 4
@@ -110,6 +113,7 @@ type relaySockets struct {
 	now                       func() time.Time
 	writeControl              func(conn *websocket.Conn, messageType int, data []byte, deadline time.Time) error
 	newExpiryTimer            func(time.Duration) clock.Timer
+	liveViewLogCauses         sync.Map
 
 	mu      sync.Mutex
 	open    map[string]map[*relaySocket]struct{}
@@ -212,7 +216,12 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { s.records.testHooks().socketLeft(socket.pairing) }()
 	defer s.release(socket)
-	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, nil)
+	var headers http.Header
+	socket.liveViewSubject = s.grantedLiveViewSubject(r.Context(), session)
+	if socket.liveViewSubject != "" {
+		headers = http.Header{relayLiveViewHeader: {"true"}}
+	}
+	conn, err := s.upgrader.Upgrade(s.records.testHooks().socketUpgrade(w), r, headers)
 	if err != nil {
 		return
 	}
@@ -225,6 +234,53 @@ func (s *relaySockets) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	socket.read()
+}
+
+func (s *relaySockets) grantedLiveViewSubject(ctx context.Context, session string) string {
+	ctx, cancel := context.WithTimeout(ctx, relayLiveViewInfoWait)
+	defer cancel()
+	reply, err := s.client.RequestCore(ctx, natsgrant.LoginSubject, s.client.Connection().NewInbox(), nil)
+	if err != nil {
+		switch {
+		case errors.Is(err, bus.ErrPublishDenied), errors.Is(err, nats.ErrPermissionViolation):
+			s.logLiveViewDisabled(slog.LevelInfo, "login_info_refused")
+		case errors.Is(err, nats.ErrNoResponders):
+			s.logLiveViewDisabled(slog.LevelWarn, "login_info_no_responders")
+		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, nats.ErrTimeout), errors.Is(ctx.Err(), context.DeadlineExceeded):
+			s.logLiveViewDisabled(slog.LevelWarn, "login_info_timeout")
+		case !errors.Is(ctx.Err(), context.Canceled):
+			s.logLiveViewDisabled(slog.LevelWarn, "login_info_request_failed")
+		}
+		return ""
+	}
+	var login struct {
+		Data *struct {
+			Permissions struct {
+				Publish struct {
+					Allow []string `json:"allow"`
+					Deny  []string `json:"deny"`
+				} `json:"publish"`
+			} `json:"permissions"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(reply.Data, &login); err != nil || login.Data == nil {
+		s.logLiveViewDisabled(slog.LevelWarn, "login_info_unreadable")
+		return ""
+	}
+	subject := contracts.AgentStreamFramesSubject(session)
+	matches := func(pattern string) bool { return bus.SubjectContains(pattern, subject) }
+	publish := login.Data.Permissions.Publish
+	if !slices.ContainsFunc(publish.Allow, matches) || slices.ContainsFunc(publish.Deny, matches) {
+		s.logLiveViewDisabled(slog.LevelInfo, "publish_not_granted")
+		return ""
+	}
+	return subject
+}
+
+func (s *relaySockets) logLiveViewDisabled(level slog.Level, cause string) {
+	if _, logged := s.liveViewLogCauses.LoadOrStore(cause, struct{}{}); !logged {
+		s.logger.LogEvent(level, "relay live view disabled", slog.String("cause", cause))
+	}
 }
 
 func (s *relaySockets) attach(socket *relaySocket, conn *websocket.Conn) bool {
@@ -261,17 +317,18 @@ func (s *relaySockets) stop() {
 }
 
 type relaySocket struct {
-	sockets      *relaySockets
-	conn         *websocket.Conn
-	session      string
-	pairing      uint64
-	admitted     ciphertoken.Caller
-	caller       *relayCaller
-	expires      time.Time
-	check        *http.Request
-	repositories *edgeRepositories
-	entryAtOpen  []string
-	observation  *relaySocketObservation
+	sockets         *relaySockets
+	conn            *websocket.Conn
+	session         string
+	pairing         uint64
+	admitted        ciphertoken.Caller
+	caller          *relayCaller
+	expires         time.Time
+	check           *http.Request
+	repositories    *edgeRepositories
+	entryAtOpen     []string
+	observation     *relaySocketObservation
+	liveViewSubject string
 
 	writeMu sync.Mutex
 	ended   atomic.Bool
@@ -457,19 +514,24 @@ func (socket *relaySocket) unsubscribe(frame relayClientFrame) {
 }
 
 func (socket *relaySocket) publish(frame relayClientFrame) {
-	_, first := relayFirstHandling(frame.Data)
-	if (first && !relayProofOf(frame.Subject, socket.session)) ||
-		(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
-		socket.refuse(nil, relayErrPublishNotGranted)
-		return
+	what := "a receipt"
+	if socket.liveViewSubject != "" && frame.Subject == socket.liveViewSubject {
+		what = "a live-view frame"
+	} else {
+		_, first := relayFirstHandling(frame.Data)
+		if (first && !relayProofOf(frame.Subject, socket.session)) ||
+			(!first && (!socket.forwarded(frame.Subject) || !relayReceiptBody(frame.Data))) {
+			socket.refuse(nil, relayErrPublishNotGranted)
+			return
+		}
 	}
 	conn := socket.sockets.client.Connection()
 	if err := conn.Publish(frame.Subject, frame.Data); err != nil {
-		socket.endNATS("publish a receipt", err)
+		socket.endNATS("publish "+what, err)
 		return
 	}
 	if err := conn.FlushTimeout(socket.sockets.flushWait); err != nil {
-		socket.endNATS("flush a receipt", err)
+		socket.endNATS("flush "+what, err)
 	}
 }
 

@@ -58,9 +58,10 @@ func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kin
 		if err != nil {
 			return
 		}
-		grant = issued(inventory, Decision{Grant: scoped, Owner: owner, Families: familiesOf(kind)})
-		if guard(account, Decision{Grant: grant}) == nil {
-			admitted = append(admitted, grant)
+		decision := Decision{Grant: scoped, Owner: owner, Families: familiesOf(kind)}
+		decision.Grant = issued(inventory, decision)
+		if guard(account, decision) == nil {
+			admitted = append(admitted, decision.Grant)
 		}
 	}
 	if kind == config.NATSOperator {
@@ -76,8 +77,9 @@ func admittedGrantsOf(t testing.TB, inventory *natsgrant.ProtectedConsumers, kin
 // admittedGrant is one grant this service admits: the kind's, under one hold phase for the
 // operator, or a session's token, on legacy and on native.
 type admittedGrant struct {
-	name  string
-	grant natsgrant.Permissions
+	name     string
+	grant    natsgrant.Permissions
+	families natsgrant.FamilyGrant
 }
 
 const admittedOnNative = "session ses_a on native"
@@ -88,7 +90,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	for _, kind := range config.NATSServiceKinds() {
 		for _, phase := range operatorPhases {
 			for _, grant := range admittedServiceGrants(t, kind, []natsgrant.OperatorPhase{phase}) {
-				admitted = append(admitted, admittedGrant{fmt.Sprintf("%s (%s)", kind, phase), grant})
+				admitted = append(admitted, admittedGrant{name: fmt.Sprintf("%s (%s)", kind, phase), grant: grant, families: familiesOf(kind)})
 			}
 			if kind != config.NATSOperator {
 				break
@@ -98,7 +100,7 @@ func everyAdmittedGrant(t *testing.T) []admittedGrant {
 	session := newSession(t, "ses_a", time.Hour)
 	onNative, err := Decide(t.Context(), Deps{Introspect: introspector(session), Paths: onPath(sessionpath.Native), NativeGrant: natsgrant.NativeSession, Lists: listAnswer("a-list", nil, nil)}, nil, session.request(t, "nonce"))
 	require.NoError(t, err)
-	return append(admitted, admittedGrant{"session ses_a", sessionAnswer(t, session)}, admittedGrant{admittedOnNative, onNative.Grant})
+	return append(admitted, admittedGrant{name: "session ses_a", grant: sessionAnswer(t, session)}, admittedGrant{name: admittedOnNative, grant: onNative.Grant})
 }
 
 // matchesAny reports whether a literal subject matches an entry of entries by nats-server's own
@@ -116,7 +118,7 @@ func TestNoSignedUserMayAnswerWhereItIsAsked(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
 	for _, admitted := range everyAdmittedGrant(t) {
-		decision := Decision{Grant: admitted.grant, Expires: now.Add(time.Hour)}
+		decision := Decision{Grant: admitted.grant, Families: admitted.families, Expires: now.Add(time.Hour)}
 		user, refused := admit(config.GlobalNATSAccount, fixtureInventory(t), natslevel.Newest(), Request{UserNkey: "UUSER", ServerID: "NSERVER", Received: now}, decision, nil, now, nil)
 		if refused != nil {
 			account := natslayout.SystemAccount
@@ -250,7 +252,7 @@ func storeOperatorGrants(t *testing.T) []admittedGrant {
 		for _, store := range layout.StoreAccounts() {
 			grant, err := scopeGrant(entry, storeOperatorGrant(layout, store))
 			require.NoError(t, err)
-			grants = append(grants, admittedGrant{fmt.Sprintf("%s at %s (held)", natslayout.OperatorUser(store.Name), step), grant})
+			grants = append(grants, admittedGrant{name: fmt.Sprintf("%s at %s (held)", natslayout.OperatorUser(store.Name), step), grant: grant})
 		}
 	}
 	require.NotEmpty(t, grants, "no declared step has a store account")

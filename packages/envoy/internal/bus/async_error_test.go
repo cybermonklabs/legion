@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -79,6 +80,31 @@ func TestARefusedSessionConsumerListIsNoError(t *testing.T) {
 		`ERROR nats: permissions violation: Permissions Violation for Subscription to "$JS.API.CONSUMER.LIST.` + Stream + `"`,
 	}
 	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("async errors logged at INFO or above:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestARefusedLoginInfoPublishIsNoError(t *testing.T) {
+	t.Parallel()
+	logs := captureLogs()
+	lines := newCallbackLines(logs.logger, "login-info-refusal-test")
+	report := options(lines, "login-info-refusal-test", nil, connectCallbacks{}, nil).AsyncErrorCB
+	for _, text := range []string{
+		`Publish to "$SYS.REQ.USER.INFO"`,
+		`Publish to "$SYS.REQ.USER.INFO.other"`,
+		`Subscription to "$SYS.REQ.USER.INFO"`,
+	} {
+		report(nil, nil, fmt.Errorf("%w: Permissions Violation for %s", nats.ErrPermissionViolation, text))
+	}
+	var got []string
+	for _, record := range recordsHandedBefore(t, lines, logs, "login-info-refusal-test") {
+		got = append(got, fmt.Sprint(record["level"], " ", record["error"]))
+	}
+	want := []string{
+		`ERROR nats: permissions violation: Permissions Violation for Publish to "$SYS.REQ.USER.INFO.other"`,
+		`ERROR nats: permissions violation: Permissions Violation for Subscription to "$SYS.REQ.USER.INFO"`,
+	}
+	if !slices.Equal(got, want) {
 		t.Fatalf("async errors logged at INFO or above:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

@@ -1134,6 +1134,15 @@ func TestTheAuthServiceAnswersTheEdgeItsGrant(t *testing.T) {
 			require.NotEqual(t, natsgrant.Listener("edge-a", natslayout.StoreAccountWords()), decision.Grant)
 			require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, decision.Grant.PublishDeny)
 			require.Nil(t, guard(config.GlobalNATSAccount, decision))
+			otherPublish, selfSubscribe, otherCaller := decision, decision, decision
+			otherPublish.Grant.Publish = append(slices.Clone(decision.Grant.Publish), "$SYS.REQ.USER.AUTH")
+			selfSubscribe.Grant.Subscribe = append(slices.Clone(decision.Grant.Subscribe), "$SYS.REQ.USER.INFO")
+			otherCaller.Families = natsgrant.FamilyGrantListener
+			for _, refused := range []Decision{otherPublish, selfSubscribe, otherCaller} {
+				answer := guard(config.GlobalNATSAccount, refused)
+				require.NotNil(t, answer)
+				require.Equal(t, labelSystemSubject, answer.Label)
+			}
 		})
 	}
 }
@@ -1154,7 +1163,7 @@ func TestADottedEdgeMachineIDIsGrantedItsSpelledPrefix(t *testing.T) {
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable)
 	require.Contains(t, grant.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS."+durable+".>")
 	require.Equal(t, []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, grant.PublishDeny)
-	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant}))
+	require.Nil(t, guard(config.GlobalNATSAccount, Decision{Grant: grant, Families: natsgrant.FamilyGrantEdge}))
 }
 
 func TestAnEdgeEntryWhoseProjectsEdgeRefusesGetsNoGrant(t *testing.T) {

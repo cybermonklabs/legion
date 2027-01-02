@@ -23,6 +23,9 @@ import (
 	"github.com/sjawhar/envoy/natsurl"
 )
 
+// LoginSubject asks the server what its requesting connection may do and when the login ends.
+const LoginSubject = "$SYS.REQ.USER.INFO"
+
 type reconnectErrThrottle struct {
 	mu   sync.Mutex
 	now  func() time.Time
@@ -479,7 +482,7 @@ func options(lines *callbackLines, name string, urls []string, callbacks connect
 		logError := true
 		if errors.Is(err, nats.ErrPermissionViolation) {
 			if subject, ok := RefusedPublishSubject(err); ok {
-				if subject == sessionConsumerListSubject || pullIntakeGrantCheck(subject) {
+				if subject == LoginSubject || subject == sessionConsumerListSubject || pullIntakeGrantCheck(subject) {
 					level = slog.LevelDebug
 				} else if presenceCall(subject) {
 					level = slog.LevelWarn

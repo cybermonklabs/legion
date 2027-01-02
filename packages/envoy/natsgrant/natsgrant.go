@@ -240,6 +240,11 @@ func EdgeRelayReplyPrefix(machineID string) string {
 //   - the refused-message end lane (bus.RefusedMessageEndSubjectPrefix), with exactly one
 //     session token after the prefix.
 //
+// The publish list also grants contracts.AgentStreamFramesSubject("*") and LoginSubject.
+// The edge can publish any session's live view, as it can any session's agent subject.
+// The relay socket publishes live-view frames only for its own session.
+// The relay uses LoginSubject to ask whether its login can publish those frames.
+//
 // So a direct publish of the edge's reaches no Dispatch, GitHub, Slack, team or Legion event, no
 // other project's role lane and no role lane in the form that names no project, nothing on the
 // kept role lane (bus.KeptTopicPrefix, its copies and drain cursors, which only a listener that
@@ -313,8 +318,8 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Neither is a reply inbox, which no session's grant reaches at the edge: an edge session answers
 // its frames over its relay socket. It subscribes no role lane, so it takes no share of any
 // project's role messages: a shared listener resolves a role's holder and forwards the message to
-// the holder's agent subject, which the holder's session consumer delivers. Its lists name no agent
-// stream subject. nats-server 2.15.4 refuses it a subscription
+// the holder's agent subject, which the holder's session consumer delivers. Its subscribe list
+// names no agent stream subject. nats-server 2.15.4 refuses it a subscription
 // to notifications.envoy.deliver.> under the allow entry notifications.envoy.deliver.*: it checks
 // a subscription against the allow list as a filter (client.go:3474-3480, Sublist.MatchFilter at
 // sublist.go:565-596), and that entry covers a filter of one token past the prefix, not ">"
@@ -414,6 +419,8 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 		bus.SessionResumeSubjectPrefix+">",
 		bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">",
 		bus.RefusedMessageEndSubjectPrefix+"*",
+		contracts.AgentStreamFramesSubject("*"),
+		LoginSubject,
 	)
 	for _, project := range projects {
 		publish = append(publish, bus.ExceptionTopicPrefix+contracts.RoleTopicPrefix+project+".>")
@@ -1540,9 +1547,9 @@ func HoldProbe() Permissions {
 const systemAccountPrefix = "$SYS"
 
 // NamesSystemSubject is the first entry of p that reaches a subject of the system account, and false
-// where p has none. It passes over LoginSubject in exactly the four grants that hold it, RoleStorage,
-// RoleService, CatchupAnswer and Fanout, with the allows of their builders in the same order and at
-// least their denies, and in no other grant.
+// where p has none. Five grants may publish LoginSubject. This function exempts RoleStorage,
+// RoleService, CatchupAnswer and Fanout when the allows match their builders in the same order and
+// the denies include their builders' denies. The NATS auth callout exempts the Edge publish by family.
 func NamesSystemSubject(p Permissions) (string, bool) {
 	for _, entries := range [...][]string{p.Publish, p.Subscribe} {
 		for _, entry := range entries {
