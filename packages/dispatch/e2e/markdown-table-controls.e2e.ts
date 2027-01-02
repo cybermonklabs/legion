@@ -684,9 +684,13 @@ test("a long Markdown table sorts and filters all rows before paging", async ({
       .poll(async () => (await editorDocument(editor)).markdown)
       .not.toContain("Checkpoint");
     const cut = await page.evaluate(() => navigator.clipboard.readText());
+    const typedOver = `Checkpoint ${checkpoints[pageSize]}`;
     expect(new Set(cut.match(/Checkpoint \d+/g))).toEqual(
-      new Set(checkpoints.map((number) => `Checkpoint ${number}`))
+      new Set(
+        checkpoints.map((number) => `Checkpoint ${number}`).filter((name) => name !== typedOver)
+      )
     );
+    expect(cut).toContain("typed");
   });
 });
 
