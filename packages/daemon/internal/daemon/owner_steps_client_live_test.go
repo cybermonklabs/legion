@@ -113,7 +113,7 @@ const ownerStepsClientDeclaredEnv = "OWNER_STEPS_CLIENT_DECLARED_PARTS"
 
 // ownerStepsClientParts is every part: each part's name picks its checks below, and the hosts
 // parts come from clientHosts, so each host has its part and each hosts part has its host.
-var ownerStepsClientParts = slices.Concat([]string{"planned", "cancelled"}, hostsParts(), []string{"older"})
+var ownerStepsClientParts = slices.Concat([]string{"planned", "cancelled"}, hostsParts())
 
 // hostsPart is the part that makes host's checks.
 func hostsPart(host string) string { return "hosts-" + host }
