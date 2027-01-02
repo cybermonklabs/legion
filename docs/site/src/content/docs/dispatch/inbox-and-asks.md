@@ -749,7 +749,8 @@ a later version does to an approval.
 
 On an Inbox card the asking agent's name opens its live view, **More** (⋯) in the card's head copies the session's ID, and its title and tmux target where it has them, and **Reaches N** stands in the card's foot.
 On a card in a document the agent's name opens a panel that holds all three.
-**Reaches N** lists every agent session that receives this ask's answer and replies, in two groups:
+**Reaches N** lists every agent session that you may see and that receives this ask's answer and
+replies, in two groups:
 
 - **Followers.** The session that opened the ask, every session that replied to it, and any session
   someone added. Each follower receives the answer, edits, resolution, and every reply directly.
@@ -769,7 +770,9 @@ Each row shows the session as Dispatch shows every agent: its name, which opens 
 its [running mark](/legion/dispatch/agents/#how-dispatch-shows-an-agent). A session that reads
 `unresponsive` — past its registration window, inside the gone horizon — still receives: the answer
 is stored for it and arrives when it answers again, so do not unfollow it as ended. The list
-updates as sessions follow and leave.
+updates as sessions follow and leave. It leaves out a session that you may not see, such as an agent
+that works in a private project that is hidden from you; the answer and replies still reach that
+session.
 
 ## Opening the Inbox as a drawer
 

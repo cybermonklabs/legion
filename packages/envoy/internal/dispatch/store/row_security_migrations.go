@@ -78,6 +78,7 @@ func contentSQLTables() []string {
 			names = append(names, name)
 		}
 	}
+	names = slices.AppendSeq(names, maps.Keys(droppedAfterLeaving))
 	return slices.DeleteFunc(names, func(name string) bool {
 		return len(RowSecurityClasses[name].CustomKeyColumns) != 0
 	})

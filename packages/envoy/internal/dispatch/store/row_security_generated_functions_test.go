@@ -212,7 +212,6 @@ new.parties := k.key_parties;`
 			}},
 			{"from public.comments p where (p.id = t.comment_id)", projectOnly, []string{
 				"comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions",
-				"comment_thread_follows",
 			}},
 			{"from public.events p where (p.id = t.event_id)", "(p.subject_project)::text, (p.owner)::text, (p.parties)::text[]", []string{"project_access_changes"}},
 		} {
@@ -280,10 +279,13 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 	}
 }
 
+func stampsADroppedTable(statement string) bool {
+	return strings.Contains(statement, "answer_agreements_row_security_stamp") || strings.Contains(statement, "comment_thread_follows_row_security_stamp")
+}
+
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
-	var texts []string
-	for _, render := range []func() (string, error){
+	renders := []func() (string, error){
 		RowSecurityContentSQL,
 		RowSecurityDocumentRevisionsSQL,
 		RowSecurityErrorAuthorMarkSQL,
@@ -315,7 +317,12 @@ func generatedStatements(t *testing.T) []string {
 		},
 		RowSecurityMilestoneEventsSQL,
 		RowSecurityCommentActTablesSQL,
-	} {
+	}
+	for _, migration := range leavingMigrations() {
+		renders = append(renders, func() (string, error) { return RowSecurityLeavingSQL(migration) })
+	}
+	var texts []string
+	for _, render := range renders {
 		text, err := render()
 		if err != nil {
 			t.Fatal(err)
@@ -331,9 +338,7 @@ func generatedStatements(t *testing.T) []string {
 			}
 		}
 	}
-	statements = slices.DeleteFunc(statements, func(statement string) bool {
-		return strings.Contains(statement, "answer_agreements_row_security_stamp")
-	})
+	statements = slices.DeleteFunc(statements, stampsADroppedTable)
 	for _, function := range onePlanFunctions {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}

@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -61,7 +62,7 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 
 		if rows := apitest.CountRows(t, database, `
 			select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_followers where session_id = $1)
-				+ (select count(*) from comment_thread_follows where session_id = $1)
+				+ (select count(*) from graph_tuples where kind = 'followed_by' and to_id = $1)
 		`, past); rows != 0 {
 			t.Errorf("the refused %s requests left %d rows, want none", version, rows)
 		}
@@ -70,6 +71,33 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 		if left := follower(http.MethodDelete, version, "asks/"+ask, past); left.Code != http.StatusNoContent {
 			t.Errorf("a %s unfollow of a stored session of 1025 bytes: status=%d body=%.400s, want 204", version, left.Code, left.Body.String())
 		}
+	}
+
+	var long string
+	for part := 0; len(long) < 3000; part++ {
+		long += fmt.Sprintf("%x", sha256.Sum256([]byte{byte(part)}))
+	}
+	events := apitest.CountRows(t, database, `select count(*) from events`)
+	for _, version := range []string{"v1", "v2"} {
+		for followed, want := range map[string]int{"asks/" + ask: http.StatusNotFound, "comments/" + thread: http.StatusNoContent} {
+			if answer := follower(http.MethodDelete, version, followed, long); answer.Code != want {
+				t.Errorf("a %s leave of %s by a session of %d bytes that does not follow: status=%d body=%.400s, want %d", version, followed, len(long), answer.Code, answer.Body.String(), want)
+			}
+		}
+	}
+	if after := apitest.CountRows(t, database, `select count(*) from events`); after != events {
+		t.Errorf("four leaves that changed nothing stored %d events, want none", after-events)
+	}
+
+	apitest.SeedExec(t, database, "a spec whose stored author is past the bound", `update artifacts set created_by = jsonb_build_object('kind', 'session', 'id', $2::text) where id = $1`, issue.PrimaryArtifactID, past)
+	reached := func() bool {
+		return strings.Contains(apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+thread+"/followers", nil, "alice").Body.String(), `"`+past+`"`)
+	}
+	if !reached() {
+		t.Error("the thread does not reach the stored author of the spec, want it among the followers")
+	}
+	if left := follower(http.MethodDelete, "v1", "comments/"+thread, past); left.Code != http.StatusNoContent || reached() {
+		t.Errorf("a leave by the spec's author of 1025 bytes: status=%d, still reached %t; want 204 and no longer reached", left.Code, reached())
 	}
 
 	person := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token

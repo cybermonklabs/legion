@@ -2796,6 +2796,53 @@ the table takes and narrows nothing, so the earlier release serves beside this o
 rolls: that release writes no value, since its create's row holds the column's default, null, and
 reads the two values it knows, which the check still takes.
 
+### A follow without its link
+
+Dispatch keeps who follows a comment's thread, and who left it, as links.
+The table `comment_thread_follows` held the same before, and `RELEASE_WITHOUT_THE_TABLE` neither reads nor writes it.
+No command of Dispatch leaves a row there without its link: only a row that something else wrote, such as a restore of that table alone, can be so.
+
+The upgrade gives such a row its link from the event of its command.
+Where it finds no such event, or that event has a link of another time already, the migration `20270102035540_comment_thread_follows_last_links` stops and changes nothing.
+`RELEASE_WITHOUT_THE_TABLE` goes on, and who gets a reply stays as it is.
+Keep that release running, and take these steps:
+
+1. List the rows without their link:
+
+   ```sql
+   SELECT stored.comment_id, stored.session_id, stored.since, stored.follows,
+          EXISTS (
+            WITH RECURSIVE thread AS (
+              SELECT stored.comment_id AS id
+              UNION
+              SELECT reply.id FROM thread JOIN comments reply ON reply.reply_to = thread.id)
+            SELECT FROM thread JOIN comments written USING (id)
+             WHERE written.author->>'kind' = 'session' AND written.author->>'id' = stored.session_id
+               AND written.created_at > stored.since) AS wrote_since
+     FROM comment_thread_follows stored
+    WHERE NOT EXISTS (SELECT FROM graph_tuples link
+            WHERE link.from_kind = 'comment' AND link.from_id = stored.comment_id::text AND link.kind = 'followed_by'
+              AND link.to_kind = 'session' AND link.to_id = stored.session_id
+              AND (link.at > stored.since OR link.at = stored.since AND link.asserted = stored.follows));
+   ```
+
+   `follows` is true for a follow and false for a leave.
+   `wrote_since` is true where the session wrote in the thread after that.
+
+2. Leave out each row that is wrong, and each leave with `wrote_since` true: a session that writes in a thread follows it again, so that leave has ended.
+   Give the command of every other row again: `PUT /api/v2/comments/<comment_id>/followers/<session_id>` for a follow, and `DELETE` on the same path for a leave.
+   A command that changes nothing stores nothing.
+
+3. Delete the rows that the list of step 1 still shows, one statement for each:
+
+   ```sql
+   DELETE FROM comment_thread_follows WHERE comment_id = '<comment_id>' AND session_id = '<session_id>';
+   ```
+
+   This changes nothing of who gets a reply.
+
+4. Start the new version again.
+
 ### Moving the search fills to `worker`
 
 `legion-envoy-v66.0.0` and each later release run both search fills in processes whose roles include `worker`; an earlier one runs them in `api`.
