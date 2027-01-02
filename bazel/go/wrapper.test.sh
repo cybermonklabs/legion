@@ -304,3 +304,13 @@ skips=("$work/select-inner" -test.paniconexit0 -test.skip '^(TestThird)$')
 select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${skips[@]}" -test.skip '^(TestOther)$'
 select_runs '' 3 "${skips[@]}" -test.run '^(TestThird)$'
 select_runs $'ran=TestOther\nskip=' 1 "$work/select-inner" -test.paniconexit0 -test.run '^TestOther$'
+select_filter='^TestMine$' select_runs $'ran=TestMine\nskip=' 3 "${both[@]}"
+select_filter='^(TestMine|TestOther)$' select_runs $'ran=TestMine\nskip=^(TestOther)$' 3 "${own[@]}"
+select_filter='^TestOther$' select_runs '' 3 "${own[@]}"
+grep -qxF "wrapper.sh: //fixture:go_test: the target's own selection holds none of the tests that --test_filter ^TestOther\$ selects, so no test ran" "$work/select.err"
+select_filter='-^TestOther$' select_runs $'ran=TestMine\nskip=^(TestThird|TestOther)$' 3 "${skips[@]}"
+if select_filter='^TestNothing$' select_wrapper 3 "${own[@]}" >"$work/select.out" 2>"$work/select.err"; then
+  echo 'a --test_filter that selects no test of the binary passed' >&2
+  exit 1
+fi
+grep -qxF 'wrapper.sh: //fixture:go_test: no tests matched filter ^TestNothing$' "$work/select.err"
