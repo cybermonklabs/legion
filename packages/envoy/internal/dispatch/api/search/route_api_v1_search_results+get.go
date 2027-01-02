@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern: "/api/v1/search/results",
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightFiltered,
-	Description: searchDescription(searchDeclaresTen) +
+	Description: searchDescription(searchDeclaresEveryMember) +
 		" In v1 this route declares all eleven search parameters. Clients send number_project, status, author, " +
 		"updated_since, and keywords_only here. A build before those parameters returns 404 NOT_FOUND for " +
 		"this path. On the older search path it may ignore the parameter and return unfiltered rows. The " +
