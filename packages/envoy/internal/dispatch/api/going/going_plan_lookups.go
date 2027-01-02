@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -56,6 +58,13 @@ func (s *Server) GoingPlanReader(ctx context.Context, q core.Queryer, person mod
 	b.Lookups = goingplan.Lookups{Person: goingplan.Holder{Kind: person.Kind, ID: person.ID},
 		Read: b.read, Catalogue: &s.GoingAPI, Get: b.Get, Was: b.callWas,
 		ListOf: question.ListOf, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
+	if rows := s.Deps.PlanListedRows; rows > 0 {
+		b.Lookups.ListOf = func(list goingapi.Operation, path string, values url.Values) goingapi.PagedList[map[string]any] {
+			paged := question.ListOf(list, path, values)
+			paged.Pages = max(rows/paged.Limit, 1)
+			return paged
+		}
+	}
 	return b, nil
 }
 
