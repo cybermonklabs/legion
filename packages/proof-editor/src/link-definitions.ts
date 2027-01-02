@@ -31,7 +31,9 @@ const definitionSourceFromMarkdown: Extension = {
 
 const AUTOLINK_TRANSFORMS = gfmAutolinkLiteralFromMarkdown().transforms ?? [];
 
-const BLANK = /^[\t\n\v\f\r ]*$/;
+const BLANK = /^[\t\n\r ]*$/;
+
+const ENDS_IN_HARD_BREAK = /[^\t ] {2,}$/;
 
 const HOLDS_NO_TEXT = new Set(["footnoteReference", "html", "image", "link"]);
 
@@ -95,17 +97,34 @@ function withoutEdges(line: string): string {
 
 function asParagraph(definition: MdastNode): MdastNode {
   const lines = (definition.data?.definitionSource ?? "").split("\n");
-  const paragraph = {
-    type: "paragraph",
-    children: [{ type: "text", value: decodeString(lines.map(withoutEdges).join("\n")) }],
-    position: definition.position,
-  };
+  const children: MdastNode[] = [];
+  let text = "";
+  for (const [index, line] of lines.entries()) {
+    text += decodeString(withoutEdges(line));
+    const last = index === lines.length - 1;
+    if (!last && !ENDS_IN_HARD_BREAK.test(line)) {
+      text += "\n";
+      continue;
+    }
+    children.push({ type: "text", value: text });
+    if (!last) children.push({ type: "break" });
+    text = "";
+  }
+  const paragraph = { type: "paragraph", children, position: definition.position };
   const root = { type: "root", children: [paragraph] };
   for (const transform of AUTOLINK_TRANSFORMS) {
     transform(root as Parameters<typeof transform>[0]);
   }
   keepAddressesWhole(root, "");
   return paragraph;
+}
+
+function holdsOnlyBreaks(node: MdastNode): boolean {
+  return node.type === "break" || node.children?.every(holdsOnlyBreaks) === true;
+}
+
+function writtenBlocks(blocks: readonly MdastNode[]): MdastNode[] {
+  return blocks.filter((block) => block.type !== "paragraph" || !holdsOnlyBreaks(block));
 }
 
 function standsApart(block: MdastNode, previous: MdastNode): boolean {
@@ -117,9 +136,9 @@ function standsApart(block: MdastNode, previous: MdastNode): boolean {
 }
 
 function holdsBlocksApart(blocks: readonly MdastNode[]): boolean {
-  return blocks.some(
-    (block, index) =>
-      (index > 0 && standsApart(block, blocks[index - 1])) ||
+  return writtenBlocks(blocks).some(
+    (block, index, written) =>
+      (index > 0 && standsApart(block, written[index - 1])) ||
       (SPACED_WITH_ITS_ITEM.has(block.type) && holdsBlocksApart(block.children ?? []))
   );
 }
@@ -129,33 +148,36 @@ function settleDefinitions(
   used: ReadonlySet<MdastNode>,
   inFootnote = false,
   followed = false
-): void {
+): boolean {
   const { children } = node;
-  if (children === undefined) return;
+  if (children === undefined) return false;
+  let held = false;
   const settled = children.flatMap((child) => {
     if (child.type !== "definition") return [child];
+    held = true;
     return used.has(child) ? [] : [asParagraph(child)];
   });
   node.children = settled;
   for (const [index, child] of settled.entries()) {
     const next = settled[index + 1];
-    settleDefinitions(
+    const childHeld = settleDefinitions(
       child,
       used,
       inFootnote || node.type === "footnoteDefinition",
       node.type === "list" ? followed || next !== undefined : SPACES_A_LIST.has(next?.type)
     );
+    held ||= childHeld;
   }
-  if (node.type !== "listItem") return;
+  if (node.type !== "listItem" || !held) return held;
   if (holdsBlocksApart(settled)) node.spread = true;
   else if (
-    settled.length < children.length &&
-    settled.length < 2 &&
+    writtenBlocks(settled).length < Math.min(children.length, 2) &&
     !settled.some((child) => SPACED_WITH_ITS_ITEM.has(child.type)) &&
     !(inFootnote && followed)
   ) {
     node.spread = false;
   }
+  return held;
 }
 
 export function remarkLinkDefinitions(this: Processor) {

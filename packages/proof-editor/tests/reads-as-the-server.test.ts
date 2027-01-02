@@ -39,10 +39,31 @@ const STORED: Readonly<Record<string, readonly (readonly [markdown: string, stor
     ["[x]: a\u00a0b\n\n# h", 'paragraph["[x]: a\u00a0b"] heading["h"]'],
     ["[x]: /u 'a\f\n\t b\u00a0'", "paragraph[\"[x]: /u 'a\\f b\u00a0'\"]"],
   ],
+  "two spaces at the end of a definition's line are a hard break, as in any paragraph": [
+    ["[x]:  \nu", 'paragraph["[x]:" hardbreak[] "u"]'],
+    ["[x]: u  \n't'", 'paragraph["[x]: u" hardbreak[] "\'t\'"]'],
+    ["[x]: u 'a  \nb'", 'paragraph["[x]: u \'a" hardbreak[] "b\'"]'],
+    ["[x]: u 'a   \r\nb'", 'paragraph["[x]: u \'a" hardbreak[] "b\'"]'],
+    ["[x]: u 'a&nbsp;  \n  b'", 'paragraph["[x]: u \'a\u00a0" hardbreak[] "b\'"]'],
+    ["> [x]: u 'a  \n> b'", 'blockquote[paragraph["[x]: u \'a" hardbreak[] "b\'"]]'],
+    ["- [x]: u 'a  \n  b'", 'bullet_list[list_item[paragraph["[x]: u \'a" hardbreak[] "b\'"]]]'],
+    [
+      "[x]:  \n  https://a.test  \n  'www.b.test'",
+      'paragraph["[x]:" hardbreak[] "https://a.test"(https://a.test) hardbreak[] "\'" "www.b.test"(http://www.b.test) "\'"]',
+    ],
+    ["[x]: u 'a \nb'", "paragraph[\"[x]: u 'a b'\"]"],
+    ["[x]: u 'a \t\nb'", "paragraph[\"[x]: u 'a b'\"]"],
+    ["[x]: u 'a\t  \nb'", "paragraph[\"[x]: u 'a b'\"]"],
+    ["[x]: u 'a\\\nb'", "paragraph[\"[x]: u 'a\\\\ b'\"]"],
+    ["[x]: u 'a  \\\nb'", "paragraph[\"[x]: u 'a  \\\\ b'\"]"],
+    ["[x]: u  ", 'paragraph["[x]: u"]'],
+  ],
   "a definition that a link or a picture uses leaves no text": [
     ["[a][r]\n\n[r]: /u 't'", 'paragraph["a"(/u "t")]'],
     ["[*a*][r]\n\n[r]: /u", 'paragraph["a"(/u)]'],
     ["[&#32;][r]\n\n[r]: /u", 'paragraph[" "(/u)]'],
+    ["[\f][r]\n\n[r]: /u", 'paragraph["\\f"(/u)]'],
+    ["> [\v][r]\n>\n> [r]: /u", 'blockquote[paragraph["\\u000b"(/u)]]'],
     ["![a][r]\n\n[r]: /u", "paragraph[image(/u)]"],
     ["[![a][p]][r]\n\n[r]: /u\n[p]: /i.png", "paragraph[image(/i.png /u)]"],
     ["> [r]: /u\n\n[a][r]", 'blockquote[paragraph[]] paragraph["a"(/u)]'],
@@ -79,6 +100,14 @@ const STORED: Readonly<Record<string, readonly (readonly [markdown: string, stor
       'bullet_list[list_item[paragraph[] bullet_list[list_item[paragraph["a " "r"(/u)]]]]]',
     ],
     [
+      "- [\\\n  ][x]\n\n  [x]: /u",
+      'bullet_list[list_item[paragraph[hardbreak[]] paragraph["[x]: /u"]]]',
+    ],
+    [
+      "- [x]: /u\n\n  [\\\n  ][x]",
+      'bullet_list[list_item[paragraph["[x]: /u"] paragraph[hardbreak[]]]]',
+    ],
+    [
       "- a [r]\n\n  [r]: /u\n\n  b",
       'bullet_list[spaced list_item[paragraph["a " "r"(/u)] paragraph["b"]]]',
     ],
@@ -104,6 +133,10 @@ const STORED: Readonly<Record<string, readonly (readonly [markdown: string, stor
     [
       "- > [x]: u\n  > b",
       'bullet_list[list_item[paragraph[] blockquote[paragraph["[x]: u"] paragraph["b"]]]]',
+    ],
+    [
+      '- :::callout{#c1 kind="note" title="N"}\n  [x]: u\n  b\n  :::',
+      'bullet_list[spaced list_item[paragraph[] callout[paragraph["[x]: u"] paragraph["b"]]]]',
     ],
     [
       "- a\n  > - [r]: /u\n- b [r]",
@@ -164,3 +197,14 @@ for (const [rule, texts] of Object.entries(STORED)) {
     );
   });
 }
+
+test("a definition elsewhere in the document leaves the spacing of an item as it is", async () => {
+  const { parseMarkdown } = await createHeadlessProof({
+    blockSchema: serverBlockSchema,
+    readOnly: true,
+  });
+  const item = "- a\n  <!-- c -->\n  b\n\n";
+  const inline = drawn(parseMarkdown(`${item}[z](/u)`));
+  expect(inline).toContain("bullet_list[list_item[");
+  expect(drawn(parseMarkdown(`${item}[z][r]\n\n[r]: /u`))).toBe(inline);
+});
