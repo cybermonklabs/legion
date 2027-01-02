@@ -8,6 +8,7 @@ fill=${ZZ_FILL:-0.95} roles=${ZZ_ROLES:-2027} leases=${ZZ_LEASES:-25000}
 harness_procs=${ZZ_PROCS:-16}
 public_url=https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-linux-amd64.tar.gz
 public_sha=f18e89a0646174fef4eae3ba9f6e8bec96f277657f089f1c2e6b51d3f37b9d85
+source_sha=c713341c8a3a9a5c00bb4f652bc0495bc752bd15336585ee51f1df781c949b96
 say() { echo "== $(date -u +%H:%M:%S) $*"; }
 
 build() {
@@ -40,6 +41,15 @@ fetch() {
 		curl -fsSL --retry 5 -o "$dir/server.tar.gz" "$public_url"
 		echo "$public_sha  $dir/server.tar.gz" | sha256sum -c -
 		tar -xzf "$dir/server.tar.gz" -C "$dir" --strip-components=1
+	elif [[ $name == slow ]]; then
+		curl -fsSL --retry 5 -o "$dir/source.tar.gz" https://github.com/nats-io/nats-server/archive/refs/tags/v2.15.4.tar.gz
+		echo "$source_sha  $dir/source.tar.gz" | sha256sum -c -
+		mkdir -p "$dir/source" && tar -xzf "$dir/source.tar.gz" -C "$dir/source" --strip-components=1
+		cp "$root/packages/envoy/internal/zzpages/zz_slow.go.txt" "$dir/source/server/zz_slow.go"
+		sed -i 's/^\tn, err := io.ReadFull(f, buf\[:sz\])$/\tzzSlow(sz)\n&/' "$dir/source/server/filestore.go"
+		[[ $(grep -c '^	zzSlow(sz)$' "$dir/source/server/filestore.go") == 1 ]]
+		grep -n -B 2 -A 2 'zzSlow(sz)' "$dir/source/server/filestore.go"
+		(cd "$dir/source" && GOWORK=off GOFLAGS='-buildvcs=false -mod=mod' CGO_ENABLED=0 go build -trimpath -ldflags '-s -w' -o "$dir/nats-server" .)
 	else
 		local token object
 		token=$(curl -fsS -H 'Metadata-Flavor: Google' http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token | sed 's/.*"access_token":"\([^"]*\)".*/\1/')

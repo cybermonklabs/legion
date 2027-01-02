@@ -1,0 +1,33 @@
+package server
+
+import (
+	"os"
+	"strconv"
+	"sync"
+	"time"
+)
+
+var zzDisk struct {
+	sync.Mutex
+	free time.Time
+}
+
+var zzRate = func() float64 {
+	rate, _ := strconv.ParseFloat(os.Getenv("ZZ_READ_MBPS"), 64)
+	return rate * 1e6
+}()
+
+func zzSlow(size int) {
+	if zzRate <= 0 {
+		return
+	}
+	zzDisk.Lock()
+	now := time.Now()
+	if zzDisk.free.Before(now) {
+		zzDisk.free = now
+	}
+	zzDisk.free = zzDisk.free.Add(time.Duration(float64(size) / zzRate * float64(time.Second)))
+	wait := zzDisk.free.Sub(now)
+	zzDisk.Unlock()
+	time.Sleep(wait)
+}
