@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  An agent's edit of a large document takes less time and memory where some of its blocks read back
+  otherwise than they were written, such as a web address whose link was taken off.
+time: 2027-01-02T01:35:00Z
+custom:
+  Issue: INFRA-7430
