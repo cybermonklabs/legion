@@ -339,7 +339,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 			continue
 		}
 		forward := eventRoleForward(deps, event, held.role, roleResolution{resolution: resolution, err: resolveErr, at: time.Now()})
-		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.number
+		forward.settledKeys, forward.keepAttempt = event.item.MentionDedupeKeys, held.attempt+1
 		switch {
 		case forward.skip != "" && resolution.State == roleresolution.Unclaimed:
 			cannot = append(cannot, cannotKeep{held: held, tell: endedInOwnWords("no session holds this role, and its name is too long for a new claim")})
