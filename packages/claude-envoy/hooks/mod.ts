@@ -63,7 +63,7 @@ import {
   type ModStepPart,
   type ModStopReason,
   RECOVERY_MARKER_PREFIX,
-} from "./mod-protocol"
+} from "./mod-protocol.gen"
 import {
   isRecoveryMarker,
   type ModSessionEndReason,
