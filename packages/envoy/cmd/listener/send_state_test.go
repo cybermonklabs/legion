@@ -652,8 +652,8 @@ func requireNoWake(t *testing.T, reporter *wakeReporter, wakes *natsgo.Subscript
 	t.Helper()
 	forbidWake(t, wakes, kind, name)
 	awaitNoWakeInFlight(t, reporter)
-	marker, eventID := "ses_wake_marker_"+id.New(), id.New()
-	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, eventID, "legion.wake."+eventID)
+	marker := "ses_wake_marker_" + id.New()
+	item, ok := wakeReportEnvelope(logging.NewWithWriter("test", io.Discard), wakeReport{Kind: wakeKindAgent, Session: marker, At: contracts.NowMillis()}, freshWakeID())
 	if !ok {
 		t.Fatalf("build the marker wake report naming %s", marker)
 	}
