@@ -472,11 +472,6 @@ func composedOutsideBacklogRow(t *testing.T, name string, sourceOnly, delayed bo
 	}
 	afterReport := readWorkflow("after-late-report")
 	afterResult := attemptOf(afterReport, taken.Attempt)
-	if composedProductionControl("accept-late-report") {
-		promoted := *late
-		promoted.Status = report.Accepted
-		afterResult.Report = &promoted
-	}
 	if beforeResult.Current != afterResult.Current || !reflect.DeepEqual(beforeResult.Report, afterResult.Report) ||
 		beforeResult.Decision != afterResult.Decision || beforeResult.PassStands != afterResult.PassStands || beforeResult.Delivered != afterResult.Delivered {
 		t.Fatalf("accept-late-report: the late report changed the current result: before %+v, after %+v", beforeResult, afterResult)

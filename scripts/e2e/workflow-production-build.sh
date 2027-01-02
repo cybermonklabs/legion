@@ -23,12 +23,13 @@ bun run --cwd packages/dispatch build:web:test
 go -C packages/daemon test -c -buildvcs=true -tags e2e -o "$kit/driver" ./internal/daemon
 go -C packages/daemon build -buildvcs=true -o "$kit/legion" ./cmd/legion
 go -C packages/envoy build -buildvcs=true -tags testhooks -o "$kit/dispatch" ./cmd/dispatch
-mapfile -t nats_stamp < <(bash packages/envoy/scripts/nats-server-stamp.sh)
-go -C packages/envoy build -buildvcs=true "${nats_stamp[@]}" -o "$kit/listener" ./cmd/listener
-go -C packages/envoy build -buildvcs=true "${nats_stamp[@]}" -o "$kit/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+nats_stamp_text=$(bash packages/envoy/scripts/nats-server-stamp.sh)
+mapfile -t nats_stamp <<< "$nats_stamp_text"
+go -C packages/envoy build "${nats_stamp[@]}" -buildvcs=true -o "$kit/listener" ./cmd/listener
+go -C packages/envoy build "${nats_stamp[@]}" -buildvcs=true -o "$kit/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 [[ ${WORKFLOW_PRODUCTION_BUILD_MODE:-all} == all ]] || exit 0
 
-for control in live-manager management-fence parent-approval access-bypass; do
+for control in accept-late-report live-manager management-fence parent-approval access-bypass; do
   mkdir -- "$kit/${control//-/_}"
   patch=$root/scripts/e2e/controls/composed-workflows/$control.patch
   (

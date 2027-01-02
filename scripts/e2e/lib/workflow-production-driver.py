@@ -18,7 +18,7 @@ SPEC.loader.exec_module(contract)
 ROOT = Path(__file__).resolve().parents[3]
 TEST = "^TestWorkflowProductionDriver$"
 PERSON_REF = "b01a9ff47b6877230941cdb637ae7666e564a7d2"
-PATCHED = frozenset(("live_manager", "management_fence", "parent_approval", "access_bypass"))
+PATCHED = frozenset(("accept_late_report", "live_manager", "management_fence", "parent_approval", "access_bypass"))
 CONTROLS = {
     "launch_identity": ("launch_identity", "launch-identity: the stored launch does not have the recorded pull request identity"),
     "omit_current_take": ("subset", "omit-current-take: subset-grant has no observation of a committed Take"),
