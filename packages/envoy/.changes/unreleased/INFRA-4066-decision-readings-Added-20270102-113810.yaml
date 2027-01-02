@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  On the issue page's Decisions, each reading of an agent's decision stands under the decision's card,
+  whole, as the agent's words, with its author and, where the read gives it, its time, in the order the
+  read lists them. An answered question draws none of its readings. A decision with no reading draws as
+  before and sends no more requests.
+time: 2027-01-02T11:38:10Z
+custom:
+  Issue: INFRA-4066

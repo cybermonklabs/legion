@@ -13,6 +13,7 @@ import type {
 import { commentThreads, type Thread } from "../margin/useMarginItems";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { DecisionChangeThread } from "./DecisionChangeThread";
+import { DecisionReadings } from "./DecisionReadings";
 import { changeDocumentIds, decisionChanges, inReviewList } from "./decision-review";
 import { DECISIONS_WORDS } from "./page-words";
 import { coverageStatements } from "./statement-rules";
@@ -62,12 +63,13 @@ function DecisionBeside({ children, entry }: DecisionBesideProps): ReactNode {
   const read = useContext(BesideReads);
   const change = entry.replaced ? undefined : read?.changed.get(entry.ref);
   const thread = read?.threads.find((one) => one.key === change?.id);
-  if (read === undefined || thread === undefined) return children;
+  const card = <DecisionReadings entry={entry}>{children}</DecisionReadings>;
+  if (read === undefined || thread === undefined) return card;
   const slug = read.artifacts?.find((one) => one.id === thread.anchor?.artifact_id)?.slug;
   return (
     <div className="@container/view">
       <div className={BESIDE_DECISION}>
-        {children}
+        {card}
         <div className="min-w-0" data-decision-change-thread={thread.key}>
           <DecisionChangeThread
             artifactSlug={slug}
