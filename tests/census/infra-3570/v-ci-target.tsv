@@ -1,9 +1,9 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test	TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch	-	treatment	-	-
+cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:dispatch_cli_test	TestTheTesterAndReviewerRecordTheResultOfTheirCheckoutThroughDispatch	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestTheReviewerFallbackRequiresATaskWithoutATester	-	treatment	-	-
-cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestASettledCIRunSupersedesTheFallbackPastListenerEviction	-	treatment	-	-
+cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:listener_results_test	TestASettledCIRunSupersedesTheFallbackPastListenerEviction	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestAgentResultForAnAbsentJobIsBoundToItsRepository	-	treatment	-	-
-cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test	TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole	-	treatment	-	-
+cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestAnAbsentJobUsesTheRecordedStepTypeForACustomRole	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestBranchOnlyEditPreservesFallbackAndItsCISupersession	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestDispatchTakesAResultOnlyAfterTheListenerSettlesAnAbsentJob	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestEventCIRecordsAnAbsentJobOnlyAfterItsHeadSettles	-	treatment	-	-
@@ -12,8 +12,8 @@ cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//package
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestLegionCIRunAloneDoesNotPassACheck	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestLegionCIRunLeavesTheAgentResultInCharge	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestListenerSettlementSupersedesAnOpenHeadWithoutAResultsRead	-	treatment	-	-
-cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test	TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository	-	treatment	-	-
-cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test	TestReadOnlyResultsReportAFailureWithoutStoringSupersession	-	treatment	-	-
+cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestOrdinaryResultRetryDoesNotKeepTheAbandonedCICommitRepository	-	treatment	-	-
+cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestReadOnlyResultsReportAFailureWithoutStoringSupersession	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestResultAgainstACheckWithUnconfirmedCIIsRefused	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestSkippedCIStillReadsSkippedBeforeAnyFallbackIsRecorded	-	treatment	-	-
 cec501b1ed86cd25e35522550d5e43a03a8b5e047ce8300f84debe8a555644ac	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestTheReviewersAbsentJobPassDoesNotTakeTheUnstartedTestersPlace	-	treatment	-	-

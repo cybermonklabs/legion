@@ -4,8 +4,8 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	none	dev box, kind, e2e or a person runs it: release-pin.test.sh	-	-	treatment	-	-
 262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	none	dev box, kind, e2e or a person runs it: check-release-credentials.test.sh	-	-	treatment	-	-
 262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	none	dev box, kind, e2e or a person runs it: check-release-credentials.sh over the real workflows	-	-	treatment	-	-
-262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestOneJobsResultIsPublishedWhileAnotherJobRuns	-	treatment	-	-
-262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	TestARecordedCIFailureStandsAfterAnotherJobPasses	-	treatment	-	-
+262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	bazel	//packages/envoy/internal/dispatch/api/tests/checks:published_states_test	TestOneJobsResultIsPublishedWhileAnotherJobRuns	-	treatment	-	-
+262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	bazel	//packages/envoy/internal/dispatch/api/tests/checks:ci_failures_test	TestARecordedCIFailureStandsAfterAnotherJobPasses	-	treatment	-	-
 262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	none	dev box, kind, e2e or a person runs it: ci_build_and_test_test.PackageResultsTest.test_bazel_success_must_account_for_every_selected_package_test	-	-	treatment	-	-
 262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	none	dev box, kind, e2e or a person runs it: ci_build_and_test_test.PackageResultsTest.test_package_checks_require_one_passing_attempt_per_shard	-	-	treatment	-	-
 262234bd071d7d1d8787b82b9e5703c9cc310947c7ec7305dad0ff762e9fc2d0	none	dev box, kind, e2e or a person runs it: ci_build_and_test_test.PackagePartsStepTest.test_ci_checks_each_event_file_against_its_worker_even_when_all_workers_succeeded	-	-	treatment	-	-

@@ -2,8 +2,8 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/workflow:workflow_test_shard_9	TestAFactAsksOnlyItsOwnIssuesAgentsForTheirCalls	-	treatment	-	-
 5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/workflow:workflow_test_shard_8	TestStepRecordDistinguishesUnavailableModelCallsFromMeasuredZero	-	treatment	-	-
 5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/workflow:workflow_test_shard_6	TestALateCountKeepsItsOtherLaunchUntilItsFinalArrives	-	treatment	-	-
-5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/record:record_test	TestARowOfTheIdleReleaseOrItsBackstopIsRefused	-	treatment	-	-
-5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/supervise:supervise_test	TestABacklogsEndCutsTheRunningTurnOff	-	treatment	-	-
+5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/record:record_test_shard_1	TestARowOfTheIdleReleaseOrItsBackstopIsRefused	-	treatment	-	-
+5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/supervise:supervise_test_shard_1	TestABacklogsEndCutsTheRunningTurnOff	-	treatment	-	-
 5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/daemon:daemon_test_shard_38	TestNativeStopCutLaunchStartsNoRoleAgain	-	treatment	-	-
 5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/daemon:daemon_test_shard_38	TestFailedTaskLaunchNotifiesItsArchitect	-	treatment	-	-
 5929fbd58318b313a5e580ebf2dd81b19a5230f08aa04669c34edd8840938d89	bazel	//packages/daemon/internal/daemon:daemon_test_shard_38	TestTaskLaunchDoesNotSpawnUntilDispatchConfirms	-	treatment	-	-

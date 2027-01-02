@@ -1,5 +1,5 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
-432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTaskPlanEarlierRunWorkNeedsDisposition	-	treatment	-	-
+432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestTaskPlanEarlierRunWorkNeedsDisposition	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestTaskPlanTransferPreservesTheOriginalAttempt	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestCancelledTaskOpenPullNoticeGoesOnceToTheCurrentArchitect	-	treatment	-	-
@@ -7,6 +7,6 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesACheckWithNoStandingPass	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseDeliversDocumentOnlyWorkByItsChecks	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/daemon/internal/daemon:daemon_test_shard_104	TestSettledTaskSnapshotRequestsItsVerifiedClose	-	treatment	-	-
-432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestRemovingAChildViewKeepsItsAgreedCheckRequired	-	treatment	-	-
+432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/asks:child_views_test	TestRemovingAChildViewKeepsItsAgreedCheckRequired	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/daemon/internal/daemon:daemon_task_lifecycle_test	TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking	-	treatment	-	-
 432be3dae0d5a2a1ade7ea8b7e1d2fc624ef5f544dc5c80422612204c71bdf23	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestRunningTaskCancellationRetainsVerifiedArchiveBeforeReport	wrong-tag	control_case	5	-

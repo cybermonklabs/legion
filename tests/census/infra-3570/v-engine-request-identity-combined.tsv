@@ -1,7 +1,7 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDaemonPlanRelayRequiresTheCurrentArchitectSession	-	treatment	-	-
 38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding	-	treatment	-	-
-38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
+38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
 38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged	-	treatment	-	-
 38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestARacingReplacedArchitectDecidesNothingAndTheCurrentDecisionCommitsOnce	-	treatment	-	-
 38c78f78a7d47f3e744db197a78c926d589c8ec9438537a07603fece4f8463f4	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect	-	treatment	-	-
