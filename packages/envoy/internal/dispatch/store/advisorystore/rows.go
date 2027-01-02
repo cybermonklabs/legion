@@ -162,6 +162,7 @@ var Rows = []*Row{
 // SQLFunctions names every live migration function that directly takes an advisory lock.
 var SQLFunctions = map[string][]*Row{
 	"agent_sessions_first_use":                 {&SessionFirstUse},
+	"artifact_version_unfold":                  {&DocumentRoom},
 	"begin_qualified_need_activation":          {&DeploymentIssueDependencies},
 	"cancel_qualified_need_activation":         {&DeploymentIssueDependencies},
 	"delivery_change_log":                      {&DeliveryChangeLog},

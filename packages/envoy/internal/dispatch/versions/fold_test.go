@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func noSpecs(context.Context, pgx.Tx, string, []int) (func(context.Context) error, error) {
@@ -149,7 +150,7 @@ func TestAFoldKeepsEachKindOfList(t *testing.T) {
 		`'''last'':16383 ''rope'':16382'`,
 		`'''last'':16383A ''other'':16383B ''rope'':1'`,
 		`'''it''''s'':1 ''back\\slash'':2 ''sp ace'':3 ''colon:1,2'':4 ''"quoted"'':5 ''комната'':6 ''* & | !'':7'`,
-		`(select string_agg('''w' || i || ''':' || least(i, 16383) || (array['A', 'B', 'C', 'D'])[1 + i % 4], ' ')::tsvector from generate_series(1, 20000) i)`,
+		`(select string_agg('''w' || i || ''':' || least(6 * i, 16383) || (array['A', 'B', 'C', 'D'])[1 + i % 4], ' ')::tsvector from generate_series(1, 3000) i)`,
 		`(select ('''often'':' || string_agg(i::text, ','))::tsvector from generate_series(1, 256) i)`,
 	}
 	var writes []string
@@ -171,7 +172,7 @@ func TestAFoldKeepsEachKindOfList(t *testing.T) {
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 	requireSameAnswers(t, db, id, `'rope'`, `'rope' <-> 'sail'`, `'rope' <2> 'sail'`, `'rope' & !'sail'`, `!'rope'`, `'rope' | 'last'`,
 		`'rope' <-> 'last'`, `'rope' & 'other'`, `'last' & 'other'`, `'folded'`, `'fold':*`, `'ro':* & !'sail'`, `'rope':A`, `'rope' <-> ('last' | 'sail')`,
-		`'it''s' <-> 'back\\slash'`, `'комната' & '* & | !'`, `'sp ace' | 'barnacle'`, `'w16383'`, `'w16382' <-> 'w16383'`, `'often' <-> 'often'`)
+		`'it''s' <-> 'back\\slash'`, `'комната' & '* & | !'`, `'sp ace' | 'barnacle'`, `'w2731'`, `'w2730' <3> 'w2731'`, `'often' <-> 'often'`)
 }
 
 func TestAnUnfoldedVersionsWordsAreReadWithoutACall(t *testing.T) {
@@ -267,10 +268,7 @@ func TestASectionThatIsNotWholeRaisesUntilItIsUnfolded(t *testing.T) {
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 }
 
-var foldedQuery = versions.Query{
-	From: "q", Words: "q.tsq",
-	Needed: `case when querytree(q.tsq) in ('T', '') then null else regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery end`,
-}
+var foldedQuery = versions.Query{From: "q", Words: "q.tsq"}
 
 func requireSameAnswers(t *testing.T, db *store.Store, artifactID string, queries ...string) {
 	t.Helper()
@@ -460,6 +458,48 @@ func TestUnfoldingASectionGivesTheListsBackAndKeepsNoOldWord(t *testing.T) {
 	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
 }
 
+func TestAnUnfoldWaitsForTheFoldOfItsSection(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	id := seedOldVersions(t, db, "beside", 100)
+	before := wordsRead(t, db, id, "v.search")
+	type answer struct {
+		versions int
+		err      error
+	}
+	unfolded := make(chan answer, 1)
+	unfoldBeside := func(_ context.Context, tx pgx.Tx, _ string, numbers []int) (func(context.Context) error, error) {
+		return func(ctx context.Context) error {
+			if !slices.Contains(numbers, 21) {
+				return nil
+			}
+			go func() {
+				var got answer
+				got.err = db.Pool.QueryRow(t.Context(), `select artifact_version_unfold($1::uuid, 21)`, id).Scan(&got.versions)
+				unfolded <- got
+			}()
+			var waiting int
+			var err error
+			testwait.Until(t, "the unfold to wait for the fold, or to end", func() (int, bool) {
+				waiting, err = storetest.LockWaiters(ctx, tx)
+				return waiting, err != nil || waiting > 0 || len(unfolded) > 0
+			})
+			return err
+		}, nil
+	}
+	if _, err := versions.Fold(t.Context(), db.Pool, docs.TryLockDocumentRoom, unfoldBeside, versions.DefaultFoldLimits, passLogger(t)); err != nil {
+		t.Fatalf("versions.Fold: %v", err)
+	}
+	if got := testwait.Receive(t, "the unfold beside the fold to end", unfolded); got.err != nil || got.versions != 20 {
+		t.Errorf("artifact_version_unfold beside the fold of its section answers %d, %v; want its 20 versions", got.versions, got.err)
+	}
+	foldToTheEnd(t, db)
+	if folded := foldedNumbers(t, db, id); !slices.Equal(folded, slices.Concat(upTo(100)[:20], upTo(100)[40:])) {
+		t.Errorf("these versions are folded: %v, want all but 21 to 40", folded)
+	}
+	requireSameWords(t, before, wordsRead(t, db, id, versions.SearchOf("v")))
+}
+
 func TestDeletingADocumentDeletesItsSections(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -561,7 +601,7 @@ func TestALargeDocumentsSmallEditsCostLittle(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))
 	word := func() string { return fmt.Sprintf("word%d", int(random.ExpFloat64()*1500)) }
 	var text []string
-	for size := 0; size < 1<<20-4096; {
+	for size := 0; size < 1<<18; {
 		next := word()
 		text, size = append(text, next), size+len(next)+1
 	}

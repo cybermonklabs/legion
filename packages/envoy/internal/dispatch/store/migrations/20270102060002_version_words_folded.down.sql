@@ -1,10 +1,13 @@
 -- Puts the functions of the release before back. A folded version's words stand only in its section, which those do not read,
 -- so this refuses while one is folded. artifact_version_unfold gives the lists back, a section at a time.
+--
+-- The test reads the whole of artifact_versions, once, when a person runs this file. The sections and the pieces alone would
+-- not show a version that lost both, and the release before would leave that version out of each search without a word.
 do $$
 begin
   if exists (select from public.artifact_versions v where pg_column_size(v.search) < 100 and v.search @@ '''folded '':*'::tsquery) then
     raise 'a version keeps its search words in a section, which the release before does not read'
-      using hint = 'Stop the fold (DISPATCH_VERSION_FOLD=off). Then run, until it gives no row: select artifact_version_unfold(artifact_id, section) from (select distinct artifact_id, section from artifact_version_sections limit 10) held';
+      using hint = 'Stop the fold (DISPATCH_VERSION_FOLD=off). Then run, until it gives no row: select artifact_version_unfold(artifact_id, section) from ((select distinct artifact_id, section from artifact_version_sections limit 10) union (select distinct artifact_id, section from (select v.artifact_id, (v.number - 1) / 20 * 20 + 1 as section from artifact_version_forms f join artifact_versions v on v.id = f.version_id where f.word_pieces is not null limit 200) lost)) held. If this refuses after that, run once: select artifact_version_unfold(artifact_id, section) from (select distinct v.artifact_id, (v.number - 1) / 20 * 20 + 1 as section from artifact_versions v where pg_column_size(v.search) < 100 and v.search @@ ''''''folded '''':*''::tsquery) held';
   end if;
 end
 $$;

@@ -1779,6 +1779,7 @@ func TestTwoBuildsFindTheSameVersionsBeforeAndAfterOneFoldsThem(t *testing.T) {
 			if err := json.Unmarshal(answer.body, &read); err != nil || answer.status != http.StatusOK {
 				t.Fatalf("the %s answers GET %s with %s, %v", builds.buildName(process), target, answer, err)
 			}
+			found[words] = []string{}
 			for _, result := range read.Results {
 				found[words] = append(found[words], result.Kind+" "+result.ID)
 			}

@@ -17,7 +17,8 @@ func IsFolded(alias string) string {
 	return "(pg_column_size(" + search + ") < 100 and " + search + " @@ '''" + foldedMarker + "'':*'::tsquery)"
 }
 
-// SearchReadSizeOf bounds the bytes that SearchOf reads for a version: of a folded one, those of its whole section.
+// SearchReadSizeOf adds up the bytes that SearchOf reads for a version: of a folded one, those of the words and the places of
+// its whole section, without those of spans and starts.
 func SearchReadSizeOf(alias string) string {
 	return "(case when " + IsFolded(alias) + " then (select sum(pg_column_size(s.words) + pg_column_size(s.places)) from public.artifact_version_sections s where " +
 		sectionRowsOf(alias) + ") else " + SearchSizeOf(alias) + " end)"
@@ -28,10 +29,14 @@ func sectionRowsOf(alias string) string {
 	return "s.artifact_id = " + p + "artifact_id and s.section = (" + p + "number - 1) / " + size + " * " + size + " + 1"
 }
 
-// Query is a search for words, as SearchForQuery reads it. From names the relation that holds its one row, Words is the
-// tsquery, and Needed is the same query without its negated words and with each phrase as its words alone, or null where it
-// needs no word.
-type Query struct{ From, Words, Needed string }
+// Query is a search for words, as SearchForQuery reads it. From names the relation that holds its one row, and Words is the
+// tsquery.
+type Query struct{ From, Words string }
+
+// needed is the query without its negated words and with each phrase as its words alone, or null where it needs no word.
+func (q Query) needed() string {
+	return "case when querytree(" + q.Words + ") in ('T', '') then null else regexp_replace(querytree(" + q.Words + "), '<[0-9]*-?>', '&', 'g')::tsquery end"
+}
 
 // SearchForQuery is SearchOf for a version that is only matched against one query, or ranked by it. Of a folded version it
 // gives the query's words alone, and null where the version cannot match, and so it reads few rows of a section. For a query
@@ -52,7 +57,7 @@ func readForQuery(alias string, query Query, folded string) string {
 	p := colPrefix(alias)
 	return strings.NewReplacer(
 		"{folded}", IsFolded(alias), "{search}", p+"search", "{whole}", SearchOf(alias), "{id}", p+"id", "{rows}", sectionRowsOf(alias),
-		"{offset}", "("+p+"number - s.section)", "{from}", query.From, "{query}", query.Words, "{needed}", query.Needed,
+		"{offset}", "("+p+"number - s.section)", "{from}", query.From, "{query}", query.Words, "{needed}", query.needed(),
 	).Replace("case when {folded} then case when " + needsTheWhole + " then {whole} " + folded + " end else {search} end")
 }
 

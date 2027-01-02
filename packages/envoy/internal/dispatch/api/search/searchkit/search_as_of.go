@@ -452,10 +452,7 @@ func searchAsOfDocumentLegs(cut string) string {
 		func(author string) string { return searchRowFilters("i.status", author, "v.created_at", searchSince) })
 }
 
-var searchAsOfWordsRead = versions.Query{
-	From: "q", Words: "q.tsq",
-	Needed: "case when querytree(q.tsq) in ('T', '') then null else " + searchAsOfQueryWords + " end",
-}
+var searchAsOfWordsRead = versions.Query{From: "q", Words: "q.tsq"}
 
 const searchAsOfDocumentWords = `(case when $2 = '' or querytree(q.tsq) = 'T' then q.tsq else ` + searchAsOfQueryWords + ` end)`
 

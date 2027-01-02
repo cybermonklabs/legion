@@ -97,11 +97,16 @@ func neverFoldedFrom(document string) string {
 	return "(select kept.number from public.artifact_versions kept where kept.artifact_id = " + document + " and kept.search is not null order by kept.number desc limit 1)"
 }
 
+func lastFoldableVersion(document string) string {
+	size := strconv.Itoa(sectionVersions)
+	return "(" + neverFoldedFrom(document) + " - 1) / " + size + " * " + size
+}
+
 var foldableDocuments = `
 	select c.artifact_id, coalesce(f.folded_to, 0) as folded_to, bound.ends, f.looked_at
 	  from public.artifact_version_counts c
 	  join public.artifacts a on a.id = c.artifact_id and a.session_id is null
-	  cross join lateral (select (` + neverFoldedFrom("c.artifact_id") + ` - 1) / ` + strconv.Itoa(sectionVersions) + ` * ` + strconv.Itoa(sectionVersions) + ` as ends) bound
+	  cross join lateral (select ` + lastFoldableVersion("c.artifact_id") + ` as ends) bound
 	  left join public.artifact_version_folds f on f.artifact_id = c.artifact_id
 	 where c.version_count > ` + strconv.Itoa(foldedFrom) + ` and bound.ends > coalesce(f.folded_to, 0)`
 
@@ -147,8 +152,8 @@ type foldOutcome struct {
 func foldDocument(ctx context.Context, db DB, tryRoom RoomTry, holdSpecs HoldSpecs, artifactID string, budget *foldBudget, logger *slog.Logger) (foldOutcome, error) {
 	var outcome foldOutcome
 	var foldedTo, ends int
-	if err := db.QueryRow(ctx, `select f.folded_to, coalesce((`+neverFoldedFrom("f.artifact_id")+` - 1) / $2 * $2, 0) from public.artifact_version_folds f where f.artifact_id = $1::uuid`,
-		artifactID, sectionVersions).Scan(&foldedTo, &ends); err != nil {
+	if err := db.QueryRow(ctx, `select f.folded_to, coalesce(`+lastFoldableVersion("f.artifact_id")+`, 0) from public.artifact_version_folds f where f.artifact_id = $1::uuid`,
+		artifactID).Scan(&foldedTo, &ends); err != nil {
 		return outcome, fmt.Errorf("read how far document %s is folded: %w", artifactID, err)
 	}
 	for first := foldedTo + 1; first < ends && !budget.spent(); first += sectionVersions {

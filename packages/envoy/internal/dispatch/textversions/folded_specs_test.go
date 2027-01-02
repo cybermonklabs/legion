@@ -75,7 +75,6 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 	fill()
 	sweep("before the fold")
 	writeIssueWithOldSpecs(t, database, broker, 2)
-	fill()
 
 	holder, err := database.Pool.Begin(t.Context())
 	if err != nil {
@@ -85,7 +84,7 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report := foldSpecs(t, database); report.Skipped != 2 || report.Versions != 0 || report.Failed != 0 {
-		t.Errorf("while the fill holds its cursor the fold did %+v, want both documents given back", report)
+		t.Errorf("while the fill holds its cursor the fold did %+v, want both documents given back, also the one that no row names yet", report)
 	}
 	var bytes int
 	if err := database.Pool.QueryRow(t.Context(), `select pg_relation_size('artifact_version_sections')`).Scan(&bytes); err != nil || bytes != 0 {
@@ -94,6 +93,7 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 	if err := holder.Rollback(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	fill()
 	if report := foldSpecs(t, database); report.Versions != 200 || report.Left != 0 {
 		t.Fatalf("the fold did %+v, want the 100 old specs of each issue folded", report)
 	}
@@ -110,10 +110,7 @@ func TestAnIssueVersionWithAFoldedSpecAnswersEachQueryAsBefore(t *testing.T) {
 		}
 	}
 	requireWhole()
-	query := versions.Query{
-		From: "q", Words: "q.tsq",
-		Needed: `case when querytree(q.tsq) in ('T', '') then null else regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery end`,
-	}
+	query := versions.Query{From: "q", Words: "q.tsq"}
 	for what, words := range map[string]string{
 		"a word of the title":                      "stow",
 		"a word of the spec":                       "mast",
