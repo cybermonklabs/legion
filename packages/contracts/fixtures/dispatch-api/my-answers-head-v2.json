@@ -96,6 +96,7 @@
       "edited_at": null,
       "event_id": 2,
       "kind": "answer",
+      "labels": [],
       "owner": {
         "issue": {
           "key": "DONE-1",
