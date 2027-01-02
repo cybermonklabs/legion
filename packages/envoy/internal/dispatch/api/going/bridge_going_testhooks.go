@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What the tests of going alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 var AgentFrameCodesForTest = agentFrameCodes
 
 var AgentListenerCallForTest = (*AgentListener).call
@@ -62,9 +59,6 @@ var AutoReviewStoredEffectsForTest = autoReviewStoredEffects
 const AutoReviewYesForTest = autoReviewYes
 
 const ChangeEarlierTurnsForTest = goingEarlierTurns
-
-// What the tests of going alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
 
 type CreateGoingRequestInputForTest = createGoingRequestInput
 
@@ -245,6 +239,18 @@ var GoingRowWordsForTest = goingRowWords
 var GoingRunIsTheCallersForTest = GoingRunIsTheCallers
 
 const GoingRunLeaseForTest = goingRunLease
+
+const GoingRunWindowForTest = goingRunWindow
+
+var GoingRunLiveForTest = goingRunLive
+
+var GoingRunRenewalForTest = goingRunRenewal
+
+var GoingOverdueRunsForTest = goingOverdueRuns
+
+var GoingRequestReadForTest = goingRequestRead
+
+var GoingLeaseEndForTest = goingLeaseEnd
 
 var RenewGoingRunForTest = renewGoingRun
 
