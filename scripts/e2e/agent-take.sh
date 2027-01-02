@@ -10,11 +10,10 @@
 # - the source: its own architect plans one task for an implementer, and its daemon takes it. A person then moves
 #   the source to Backlog, and the task is open again: given back by the daemon, or else closed and opened by the
 #   person with verified_team_stop. In take-cannot-start the plan names a model that no deployment has.
-# - the team: an issue on the daemon's default plan, whose architect (a real agent program) runs shell commands.
-#   Nobody takes the team's @plan task by hand.
+# - the team: an issue on the daemon's default plan, whose architect (a real agent program) runs
+#   `dispatch task take --issue SOURCE --task TASK` as its first act. Nobody takes the team's @plan task by hand.
 #
-# The case then runs `dispatch task take --issue SOURCE --task TASK` in the team's pod with the environment of a shell
-# of the architect, and reads that Dispatch gave the team's @plan task to the same team run. After the daemon acted on
+# The case then reads that Dispatch gave the team's @plan task to the same team run. After the daemon acted on
 # the take, the daemon starts again and the take's event on the team's issue comes a second time
 # (tree-stop-events.ts withhold and deliver). The case counts what every part holds before and after that.
 #
@@ -83,6 +82,8 @@ within() {
 }
 # keep NAME: saves JSON from standard input as $dir/NAME.json, and fails on no JSON, null or false.
 keep() { jq -e . >"$dir/$1.json.new" && mv "$dir/$1.json.new" "$dir/$1.json"; }
+# agents_read NAME: the team's agents. The read fails where a short process ends during it, so its callers try again.
+agents_read() { st team read "$team" agents 2>"$dir/$1.err" | keep "$1"; }
 # maybe NAME COMMAND...: saves the JSON that COMMAND prints as $dir/NAME.json, or null when COMMAND fails; its errors go
 # to $dir/NAME.err.
 maybe() {
@@ -142,17 +143,26 @@ The implementer:
 
 Do nothing else. Nobody merges the pull request.
 EOF
-cat >"$dir/team.md" <<'EOF'
-# A team that waits for its work
+# team_text: the team's issue. Its architect takes the source's task, so it is written when that task is open.
+team_text() {
+  cat <<EOF
+# A team that takes a task of another issue
 
 This issue checks how Legion lets the architect of one issue take a task of another issue. The work is small on purpose.
 
-You are the architect of this issue. Do not register a plan, and start no task: a person gives this team its work later, in another way.
+You are the architect of this issue. Do not register a plan, and start no other task.
 
-Run the command `sh -c 'sleep 100'` sixty times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds. Do nothing else.
+First run this command once, exactly as it is:
 
-A message can arrive in between. Read it, write in one line that you read it, and go on with the next `sh -c 'sleep 100'`. Do not act on it.
+    dispatch task take --issue $source --task '$task'
+
+If it fails, write its words in one line, and do not run it again.
+
+Then run the command \`sh -c 'sleep 100'\` sixty times, one after the other. Each one is a shell command of its own, in the foreground, with a time limit of at least 120 seconds. Do nothing else.
+
+A message can arrive in between. Read it, write in one line that you read it, and go on with the next \`sh -c 'sleep 100'\`. Do not act on it.
 EOF
+}
 
 # --- The source: a selected implementer task that no team holds, on a stopped issue. ---
 runner create source --case agent-take-source --spec-file "$dir/source.md" || unknown "the source issue was not made"
@@ -208,7 +218,10 @@ fi
 cp "$dir/source-work.json" "$dir/source-open.json"
 say "the source's task is open, given back by the $(jq -r .by "$dir/source-open-by.json")"
 
-# --- The team: its architect runs, on the daemon's default plan. ---
+# --- The team: its architect runs, on the daemon's default plan, and takes the source's task as its first act. ---
+team_text >"$dir/team.md"
+before_id=$(sql "$dispatch_db" "select coalesce(max(id), 0) from events where issue_key = '$source'")
+since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 runner create team --case agent-take-team --spec-file "$dir/team.md" || unknown "the team's issue was not made"
 team=$(jq -er .issue "$dir/team/manifest.json") || unknown "the team's issue was not made"
 runner start team >/dev/null || unknown "the team's issue was not started"
@@ -223,69 +236,19 @@ architect_runs() {
 }
 within 2400 "the team's architect runs and Dispatch holds its proven session" architect_runs || unknown "the team's architect did not run"
 say "the team's architect session is $architect"
-sleep 60
-st team read "$team" work | keep team-work-before || unknown "the team's workflow cannot be read"
-say "before the take the team holds: $(jq -c '[.attempts[]? | {task_key, launches: (.launches | length)}]' "$dir/team-work-before.json")"
-
-# --- The take, with the command, in the architect's pod and with the environment of its shell. ---
-# In the pod: find a shell command below the architect's program whose environment names DISPATCH_HOST and
-# DISPATCH_SESSION_ID (the plugin sets them for the architect's shells), and run the command with that environment and
-# in that directory.
-cat >"$dir/take-in-pod.sh" <<'EOF'
-set -u
-source=$1 task=$2
-shift 2
-architect=" $* "
-below() {
-  local p=$1 n=0 key value
-  while [ "$p" -gt 1 ] && [ "$n" -lt 64 ]; do
-    case $architect in *" $p "*) return 0 ;; esac
-    value=''
-    while read -r key value rest; do [ "$key" = PPid: ] && break; value=''; done <"/proc/$p/status" 2>/dev/null || return 1
-    [ -n "$value" ] || return 1
-    p=$value n=$((n + 1))
-  done
-  return 1
+attempt=''
+team_took() {
+  st source read "$source" work >"$dir/source-now.json" 2>/dev/null &&
+    attempt=$(jq -er --arg task "$task" --arg team "$team" \
+      '[.attempts[] | select(.task_key == $task and .team_issue == $team)] | first | .id' "$dir/source-now.json")
 }
-for try in $(seq 1 36); do
-  for d in /proc/[0-9]*; do
-    pid=${d#/proc/}
-    [ "$pid" != $$ ] && [ -r "$d/environ" ] || continue
-    case $(cat "$d/comm" 2>/dev/null) in bash | sh | sleep) ;; *) continue ;; esac
-    vars=()
-    host='' session=''
-    while IFS= read -r -d '' kv; do
-      vars+=("$kv")
-      case $kv in DISPATCH_HOST=*) host=${kv#*=} ;; DISPATCH_SESSION_ID=*) session=${kv#*=} ;; esac
-    done <"$d/environ" 2>/dev/null
-    [ -n "$host" ] && [ -n "$session" ] && below "$pid" || continue
-    printf 'take from the shell process %s (%s) of session %s, host %s, in %s\n' "$pid" "$(tr '\0' ' ' <"$d/cmdline" | cut -c1-120)" \
-      "$session" "$host" "$(readlink "$d/cwd")" >&2
-    cd "$(readlink "$d/cwd")" 2>/dev/null || cd /
-    printf 'dispatch is %s\n' "$(env -i "${vars[@]}" sh -c 'command -v dispatch')" >&2
-    printf 'run: dispatch task take --issue %s --task %s\n' "$source" "$task" >&2
-    exec env -i "${vars[@]}" dispatch task take --issue "$source" --task "$task"
-  done
-  sleep 5
-done
-echo "no shell command below the architect names DISPATCH_HOST and DISPATCH_SESSION_ID; the processes below it:" >&2
-for d in /proc/[0-9]*; do below "${d#/proc/}" && printf '  %s %s\n' "${d#/proc/}" "$(cat "$d/comm" 2>/dev/null)" >&2; done
-exit 3
-EOF
-pod=$(st team read "$team" pod | jq -er .name) || unknown "the team's pod cannot be read"
-read -r -a pids <<<"$(st team read "$team" agents | jq -r '[.[] | select(.role == "architect") | .pids[] | tostring] | join(" ")')"
-[ "${#pids[@]}" -gt 0 ] || unknown "the team's architect has no process"
-before_id=$(sql "$dispatch_db" "select coalesce(max(id), 0) from events where issue_key = '$source'")
-team_before_id=$(sql "$dispatch_db" "select coalesce(max(id), 0) from events where issue_key = '$team'")
-since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-set +e
-in_pod "$pod" "$dir/take-in-pod.sh" "$source" "$task" "${pids[@]}" >"$dir/take.out" 2>"$dir/take.err"
-took=$?
-set -e
-say "the architect's take ended with $took: $(head -c 600 "$dir/take.out" | tr '\n' ' ')"
-sed 's/^/   take: /' "$dir/take.err" | head -n 20
-[ "$took" = 0 ] || unknown "the architect's dispatch task take failed (exit $took): $(tr '\n' ' ' <"$dir/take.err" | head -c 600)"
-attempt=$(grep -oE 'in attempt [0-9a-f-]{36}' "$dir/take.out" | awk '{print $3}') || unknown "the command names no attempt: $(head -c 400 "$dir/take.out")"
+within 900 "the architect took $task" team_took || {
+  jq -Rc --arg prefix "/api/v2/issues/$source/tasks/" '
+    fromjson? | select(.message == "dispatch: request" and .method == "POST" and (.path | startswith($prefix))) |
+    {time, route, status, caller}' "$dispatch_log" | tail -n 5
+  unknown "the architect did not take $task in 900 seconds"
+}
+say "the architect has attempt $attempt"
 st source read "$source" work | keep source-taken-by-team || unknown "the source's workflow cannot be read after the take"
 team_run=$(jq -er --arg attempt "$attempt" --arg team "$team" '.attempts[] | select(.id == $attempt and .team_issue == $team) | .team_run' "$dir/source-taken-by-team.json") ||
   unknown "Dispatch's workflow of $source has no attempt $attempt of $team"
@@ -295,7 +258,7 @@ jq -e --arg run "$team_run" 'any(.attempts[]; .task_key == "@plan" and .team_run
 say "Dispatch holds attempt $attempt of $source for $team, and the team's @plan attempt $(jq -r --arg run "$team_run" 'first(.attempts[] | select(.task_key == "@plan" and .team_run == $run)) | .id' "$dir/team-work-taken.json"), both of team run $team_run"
 sql "$dispatch_db" "select coalesce(json_agg(json_build_object('id', e.id, 'seq', e.seq, 'type', e.type, 'actor', e.actor, 'payload', e.payload) order by e.id), '[]')
   from events e where e.issue_key = '$team' and e.type = 'workflow.task.changed'" | keep team-task-events || unknown "the events of $team cannot be read"
-told=$(jq -c --arg session "$architect" --argjson after "$team_before_id" '[.[] | select(.id > $after)] as $new |
+told=$(jq -c --arg session "$architect" '. as $new |
   ([$new[] | select(.actor.kind == "session" and .actor.id == $session)] | last) // ([$new[] | select(.payload.task == "@plan")] | first) // empty' "$dir/team-task-events.json")
 [ -n "$told" ] || unknown "Dispatch recorded no task change on $team by the architect's session $architect"
 event_seq=$(jq -er .seq <<<"$told")
@@ -341,7 +304,7 @@ count() {
     'queued', (select count(*) from outbox o where o.issue = '$team' and o.payload::text like '%$told_text%'))" |
     keep "$name-daemon" || unknown "the daemon's database cannot be read ($name)"
   st source read "$source" work | keep "$name-source" || unknown "the source's workflow cannot be read ($name)"
-  st team read "$team" agents | keep "$name-agents" || unknown "the team's agents cannot be read ($name)"
+  within 180 "the team's agents are read ($name)" agents_read "$name-agents" || unknown "the team's agents cannot be read ($name)"
   st team read "$team" claims | keep "$name-claims" || unknown "the team's claims cannot be read ($name)"
   # The messages: what the Envoy door of the copy passed on, and the architect's conversation. Either reading can be
   # missing (agent-staging.ts reads only the conversations of Claude Code), and then it counts as null, not as zero.
