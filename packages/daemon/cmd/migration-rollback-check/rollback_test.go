@@ -4841,7 +4841,9 @@ func TestTheReplayRunsTheCandidatesWaysBackBeforeThePreviousReleasesChain(t *tes
 
 // newerFixture gives a stand-in database (wayBackChainFixture) to testrollback.Newer, as a test of the
 // ways-back runner gives its database before the runner reads it, and logs each block Newer ran and the
-// versions the database records after it. FIXTURE_PROJECTS holds the project keys.
+// versions the database records after it. FIXTURE_PROJECTS holds the project keys. After Newer it
+// refuses, as the runner does, a database that records a version outside FIXTURE_KNOWN, the previous
+// release's versions.
 const newerFixture = `package testrollback
 
 import (
@@ -4849,6 +4851,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -4866,6 +4869,11 @@ func TestNewer(t *testing.T) {
 		projects = strings.Split(keys, ",")
 	}
 	Newer(t, projects, d.exec)
+	for _, version := range slices.Sorted(maps.Keys(d.recorded)) {
+		if !slices.Contains(strings.Fields(os.Getenv("FIXTURE_KNOWN")), strconv.Itoa(version)) {
+			t.Fatalf("the runner refuses a database that records %d, which this release lacks", version)
+		}
+	}
 }
 `
 
@@ -4879,6 +4887,13 @@ func TestNewer(t *testing.T) {
 // after Newer the database records the previous release's migrations alone. Newer asks the database, so
 // a database the candidate never migrated, and the untouched run, run no way back. A candidate way back
 // that fails fails the test.
+//
+// After the ways back, a database can still record the candidate migration for one of two causes
+// alone: the migration carries no way back (migrations.ErrNoWayBack), or its way back keeps its
+// schema_version row. No operator can take such a database back to the previous release, and its
+// runner refuses it, so Newer skips the test with a reason that names the migration and the cause.
+// A way back that says it deletes its row and keeps it is neither cause: Newer does not skip, and the
+// runner's refusal fails the test.
 func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *testing.T) {
 	t.Parallel()
 	base, previous := t.TempDir(), t.TempDir()
@@ -4905,10 +4920,18 @@ func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *
 	const fixtureWayBack = "delete from schema_version where version = 20270101215503;"
 	const migratedDatabase = "20261224031636 20261224031758 20270101215503"
 	const previousVersions = "[20261224031636,20261224031758]"
+	const previousKnown = "20261224031636 20261224031758"
+	const stillRecorded = "[20261224031636,20261224031758,20270101215503]"
+	const noWayBack = "This migration carries no way back."
+	const falseDelete = "delete from schema_version where version = 20270101215503 and false;"
+	skip := func(cause string) string {
+		return "rollback replay: not covered: after the candidate's ways back the database still records " + candidate + " (" + cause +
+			"); the previous release's ways-back runner refuses such a database, and no operator can take it back to that release"
+	}
 	for _, tc := range []struct {
-		name, wayBack, recorded, projects, wantRecorded, wantFailure string
-		migrated                                                     bool
-		wantRan                                                      []string
+		name, wayBack, recorded, projects, wantRecorded, wantFailure, wantSkip string
+		migrated                                                               bool
+		wantRan                                                                []string
 	}{
 		{name: "a clone of the candidate-migrated template", wayBack: fixtureWayBack, migrated: true, recorded: migratedDatabase,
 			wantRan: []string{"probe 20270101215503", fixtureWayBack}, wantRecorded: previousVersions},
@@ -4919,8 +4942,20 @@ func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *
 		{name: "the untouched run", wayBack: fixtureWayBack, recorded: "20261224031636 20261224031758",
 			wantRan: []string{}, wantRecorded: previousVersions},
 		{name: "a candidate way back that fails", wayBack: "fail the candidate's way back;", migrated: true, recorded: migratedDatabase,
-			wantRan: []string{"probe 20270101215503", "fail the candidate's way back;"}, wantRecorded: "[20261224031636,20261224031758,20270101215503]",
+			wantRan: []string{"probe 20270101215503", "fail the candidate's way back;"}, wantRecorded: stillRecorded,
 			wantFailure: "rollback replay: run the candidate's way back of " + candidate + " before the previous release's: ERROR: the candidate's way back"},
+		{name: "a candidate migration with no way back", wayBack: noWayBack, migrated: true, recorded: migratedDatabase,
+			wantRan: []string{"probe 20270101215503"}, wantRecorded: stillRecorded, wantSkip: skip("the migration carries no way back")},
+		{name: "a candidate way back that keeps its row", wayBack: "project <PROJECT>;", migrated: true, recorded: migratedDatabase,
+			projects: "TEST", wantRan: []string{"probe 20270101215503", "project TEST;", "probe 20270101215503"}, wantRecorded: stillRecorded,
+			wantSkip: skip("its way back keeps its schema_version row")},
+		{name: "a database that a migration with no way back never migrated", wayBack: noWayBack, migrated: true, recorded: previousKnown,
+			wantRan: []string{"probe 20270101215503"}, wantRecorded: previousVersions},
+		{name: "the untouched run of a migration with no way back", wayBack: noWayBack, recorded: previousKnown,
+			wantRan: []string{}, wantRecorded: previousVersions},
+		{name: "a way back that says it deletes its row and keeps it", wayBack: falseDelete, migrated: true, recorded: migratedDatabase,
+			wantRan: []string{"probe 20270101215503", falseDelete}, wantRecorded: stillRecorded,
+			wantFailure: "the runner refuses a database that records 20270101215503, which this release lacks"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -4933,7 +4968,7 @@ func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *
 			if err := writeReplayWaysBack(migrationsDir, filepath.Join(tree, "internal/store/migrations")); err != nil {
 				t.Fatal(err)
 			}
-			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_PROJECTS=" + tc.projects}
+			variables := []string{"GOWORK=off", "CGO_ENABLED=0", "FIXTURE_RECORDED=" + tc.recorded, "FIXTURE_PROJECTS=" + tc.projects, "FIXTURE_KNOWN=" + previousKnown}
 			if tc.migrated {
 				variables = append(variables, "LEGION_ROLLBACK_MIGRATIONS="+migrationsDir)
 			}
@@ -4955,11 +4990,16 @@ func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *
 			if string(recorded[1]) != tc.wantRecorded {
 				t.Errorf("after Newer the database records %s, want %s\n%s", recorded[1], tc.wantRecorded, output)
 			}
+			skipped := strings.Contains(string(output), "--- SKIP: TestNewer ")
 			switch {
 			case tc.wantFailure == "" && runErr != nil:
 				t.Errorf("Newer failed: %v\n%s", runErr, output)
 			case tc.wantFailure != "" && (runErr == nil || !strings.Contains(string(output), tc.wantFailure)):
 				t.Errorf("Newer = %v, want it to fail with %q:\n%s", runErr, tc.wantFailure, output)
+			case tc.wantSkip == "" && skipped:
+				t.Errorf("Newer skipped the test, want no skip:\n%s", output)
+			case tc.wantSkip != "" && (!skipped || !strings.Contains(string(output), ": "+tc.wantSkip+"\n")):
+				t.Errorf("Newer did not skip the test with %q:\n%s", tc.wantSkip, output)
 			}
 		})
 	}
@@ -4968,21 +5008,25 @@ func TestTheReplayTakesTheDatabaseOfARunnerTestBackWithTheCandidatesWaysBack(t *
 // TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks writes the way back of
 // each candidate migration that the previous release lacks, newest first, and says whether it keeps
 // its migration's schema_version row: a way back that deletes only another migration's row keeps its
-// own. It leaves out a migration that release has, and one that carries no way back. A candidate
-// migration whose header holds no way back and does not say so stops the replay.
+// own. It leaves out a migration that release has, and one that carries no way back. Beside them it
+// writes each candidate migration that a database still records after the candidate's ways back, with
+// its cause: one whose way back keeps its row, and one that carries no way back. A migration whose way
+// back deletes its row is not there. A candidate migration whose header holds no way back and does not
+// say so stops the replay.
 func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLacks(t *testing.T) {
 	t.Parallel()
 	const kept = "20261224031758_task_preparation_removed.up.sql"
 	const firstReading = "20270101045242_outbox_first_reading.up.sql"
 	const sandbox = "20270101050546_task_launch_sandbox_worktree.up.sql"
 	const another = "20270101050600_a_way_back_that_deletes_another_row.up.sql"
+	const noWayBack = "20270101045300_a_migration_with_no_way_back.up.sql"
 	previous, candidate := t.TempDir(), t.TempDir()
 	writeTree(t, previous, map[string]string{kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
 	writeTree(t, candidate, map[string]string{
 		kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n",
 		firstReading: "-- An outbox column.\n--\n-- begin;\n-- alter table outbox drop column if exists first_reading;\n" +
 			"-- delete from schema_version where version = 20270101045242;\n-- commit;\nalter table outbox add column first_reading bigint;\n",
-		"20270101045300_a_migration_with_no_way_back.up.sql": "-- The migration carries no way back.\nselect 1;\n",
+		noWayBack: "-- The migration carries no way back.\nselect 1;\n",
 		sandbox: "-- begin;\n-- alter table task_agent_launches drop column sandbox_worktree;\n-- commit;\n" +
 			"alter table task_agent_launches add column sandbox_worktree text not null default '';\n",
 		another: "-- begin;\n-- delete from schema_version where version = 20270101050546;\n-- commit;\nselect 1;\n",
@@ -5011,6 +5055,26 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the candidate's ways back = %+v, want %+v", got, want)
 	}
+	data, err = os.ReadFile(filepath.Join(candidate, ".rollback-still-recorded.json"))
+	if err != nil {
+		t.Fatalf("read the candidate migrations that a database still records after their ways back: %v", err)
+	}
+	type stillRecorded struct {
+		Version     int
+		Name, Cause string
+	}
+	var still []stillRecorded
+	if err := json.Unmarshal(data, &still); err != nil {
+		t.Fatal(err)
+	}
+	const keepsItsRow = "its way back keeps its schema_version row"
+	if want := []stillRecorded{
+		{20270101050600, another, keepsItsRow},
+		{20270101050546, sandbox, keepsItsRow},
+		{20270101045300, noWayBack, "the migration carries no way back"},
+	}; !reflect.DeepEqual(still, want) {
+		t.Errorf("the candidate migrations that a database still records after their ways back = %+v, want %+v", still, want)
+	}
 	broken := t.TempDir()
 	writeTree(t, broken, map[string]string{firstReading: "-- An outbox column.\nalter table outbox add column first_reading bigint;\n"})
 	if err := writeReplayWaysBack(broken, previous); err == nil || !strings.Contains(err.Error(), "read the candidate's way back of "+firstReading) {
@@ -5021,9 +5085,10 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 // TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack changes testrollback.Run as this tree
 // has it, so that it runs the candidate's ways back before it reads the previous release's chain, and
 // testrollback.Newer, where the tests of the ways-back runner take their database back before the
-// runner reads it. A release before the runner has no Newer, and its Run still takes the candidate's
-// ways back. It refuses a Run or a Newer it does not recognize, since the replay would then run the
-// previous release's chain, or its runner, on a database that records the candidate's migrations.
+// runner reads it, and where a test skips when the database still records a candidate migration after
+// them (rollbackReplayNewer). A release before the runner has no Newer, and its Run still takes the
+// candidate's ways back. It refuses a Run or a Newer it does not recognize, since the replay would then
+// run the previous release's chain, or its runner, on a database that records the candidate's migrations.
 func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T) {
 	t.Parallel()
 	chain := previousWayBackChain(t)
@@ -5041,11 +5106,11 @@ func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T)
 	if strings.Count(run, "rollbackReplayWaysBack(") != 1 || hook < 0 || previous < 0 || hook > previous {
 		t.Errorf("injectReplayWaysBack gave no one call of rollbackReplayWaysBack in Run before it reads the previous chain:\n%s", got)
 	}
-	if newer, found := body(got, "Newer"); !found || strings.Count(newer, "rollbackReplayWaysBack(") != 1 {
-		t.Errorf("injectReplayWaysBack gave no one call of rollbackReplayWaysBack in Newer, where the runner's tests take their database back:\n%s", got)
+	if newer, found := body(got, "Newer"); !found || strings.Count(newer, "rollbackReplayNewer(") != 1 {
+		t.Errorf("injectReplayWaysBack gave no one call of rollbackReplayNewer in Newer, where the runner's tests take their database back:\n%s", got)
 	}
-	if calls := strings.Count(got, "rollbackReplayWaysBack("); calls != 2 {
-		t.Errorf("injectReplayWaysBack gave %d calls of rollbackReplayWaysBack, want one in Run and one in Newer:\n%s", calls, got)
+	if calls, newer := strings.Count(got, "rollbackReplayWaysBack("), strings.Count(got, "rollbackReplayNewer("); calls != 1 || newer != 1 {
+		t.Errorf("injectReplayWaysBack gave %d calls of rollbackReplayWaysBack and %d of rollbackReplayNewer, want one in Run and one in Newer:\n%s", calls, newer, got)
 	}
 
 	newer, found := body(chain, "Newer")
@@ -5053,8 +5118,8 @@ func TestTheOverlayStartsThePreviousChainWithTheCandidatesWaysBack(t *testing.T)
 		t.Fatalf("this tree's testrollback has no Newer:\n%s", chain)
 	}
 	older := strings.Replace(chain, "\nfunc Newer("+newer+"\n}\n", "\n", 1)
-	if got, err := injectReplayWaysBack(older); err != nil || strings.Count(got, "rollbackReplayWaysBack(") != 1 {
-		t.Errorf("injectReplayWaysBack of a chain with no Newer = %v, want one call of rollbackReplayWaysBack, in Run:\n%s", err, got)
+	if got, err := injectReplayWaysBack(older); err != nil || strings.Count(got, "rollbackReplayWaysBack(") != 1 || strings.Contains(got, "rollbackReplayNewer(") {
+		t.Errorf("injectReplayWaysBack of a chain with no Newer = %v, want one call of rollbackReplayWaysBack, in Run, and none of rollbackReplayNewer:\n%s", err, got)
 	}
 	if _, err := injectReplayWaysBack(strings.Replace(chain, "\tt.Helper()\n", "", 1)); err == nil ||
 		err.Error() != "the previous daemon's way-back chain has no recognized testrollback.Run" {
