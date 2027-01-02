@@ -20,10 +20,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -169,6 +169,7 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		}
 	}
 	received := ""
+	release := func() {}
 	switch {
 	case busy:
 		r.runStep("implementer", answerPass, next)
@@ -190,22 +191,28 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 		prompt := c.take()
 		received = prompt.DeliveryID
 		fmt.Printf("OLD %s the old worker confirmed the second message as %s by starting its turn, then its process ended: %.160q\n", name, prompt.DeliveryID, prompt.Message)
-		lose()
+		release = r.holdResumes(0)
+		r.rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
+		c.exited.Store(true)
+		c.closeConn()
 		stands("a launch with no process after a confirmed message", func(_ int, launching bool) bool { return launching })
 		time.Sleep(2 * time.Second)
 	case row.handed:
 		r.runStep("implementer", answerPass, next)
 		prompt := c.receive()
 		received = prompt.DeliveryID
-		if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+		if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
 			var delivered bool
-			err := r.st.Pool().QueryRow(ctx, `select delivered_at is not null from pending_task_deliveries where claim_token = $1`, string(c.token)).Scan(&delivered)
+			err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from pending_task_deliveries where claim_token = $1 and delivered_at is not null)`, string(c.token)).Scan(&delivered)
 			return err == nil && delivered
 		}) {
-			t.Fatalf("the old daemon never recorded the hand-over of %s to %s", prompt.DeliveryID, c.token)
+			t.Fatalf("the old daemon did not record in 10s that it gave %s to %s", prompt.DeliveryID, c.token)
 		}
 		fmt.Printf("OLD %s the old worker was handed the second message as %s, never started it, and its process ended: %.160q\n", name, prompt.DeliveryID, prompt.Message)
-		lose()
+		release = r.holdResumes(0)
+		r.rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
+		c.exited.Store(true)
+		c.closeConn()
 		stands("a launch with no process and one delivered, unconfirmed message", func(waiting int, launching bool) bool { return waiting == 1 && launching })
 	case kept:
 		r.runStep("implementer", answerPass, next)
@@ -247,6 +254,23 @@ func leaveForTheUpgrade(t *testing.T, row leaveRow) {
 	var paused upgradeFacts
 	if row.pause {
 		paused = pauseForTheMove(t, r.ownerStepsRig, name, texts)
+	}
+	if row.handed || row.taken {
+		if !testwait.Holds(60*time.Second, 50*time.Millisecond, func() bool { return r.d.claim(c.token).State == string(supervise.StateSuspended) }) {
+			t.Fatalf("the pause did not end the launch in flight of %s in 60s: state %s", c.token, r.d.claim(c.token).State)
+		}
+		fmt.Printf("OLD %s the pause ended the launch in flight: %s is %s at generation %d\n", name, c.token, r.d.claim(c.token).State, r.d.claim(c.token).Generation)
+		calls := len(r.rt.Calls())
+		release()
+		time.Sleep(5 * time.Second)
+		for _, call := range r.rt.Calls()[calls:] {
+			fmt.Printf("OLD %s runtime call after the launch was let go: %s of %s generation %d\n", name, call.Method, call.Spec.Claim, call.Spec.Generation)
+		}
+		if held := r.d.claim(c.token); held.State != string(supervise.StateSuspended) || held.Locator != nil {
+			t.Fatalf("the launch that was let go changed %s: state %s, process %t", c.token, held.State, held.Locator != nil)
+		}
+		time.Sleep(3 * time.Second)
+		wantInfra9239State(t, r.st.Pool(), name, string(c.token), string(role), row.taken)
 	}
 	var live []*stepClaimant
 	for _, token := range slices.Sorted(maps.Keys(r.claims)) {
@@ -439,4 +463,50 @@ func pauseForTheMove(t *testing.T, r *ownerStepsRig, name string, texts func(str
 		fmt.Printf("OLD %s AFTER THE PAUSE claim %s\n", name, line)
 	}
 	return left
+}
+
+func wantInfra9239State(t *testing.T, pool interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+}, name, token, role string, confirmed bool) {
+	t.Helper()
+	var got struct {
+		state, session, cause, roleType, ended          string
+		process, delivered, prompted, confirmedAt, owed bool
+		deaths, given, served, generation, pendings     int
+		starts                                          int
+		pauseOnStart, textOnStart                       bool
+	}
+	if err := pool.QueryRow(context.Background(), `select c.state, coalesce(c.session, ''), c.locator is not null, coalesce(to_jsonb(c)->>'pending_cause', ''), coalesce(c.session_run->>'roleType', ''),
+		coalesce(nullif(nullif(nullif(to_jsonb(c)->>'ended_work', 'null'), '{}'), ''), ''), coalesce((to_jsonb(c)->>'deaths')::int, -1),
+		coalesce((to_jsonb(c)->>'given_entry')::int, -1), coalesce((to_jsonb(c)->>'served_entry')::int, -1), c.generation,
+		(select count(*) from pending_task_deliveries d where d.claim_token = c.token),
+		coalesce((select bool_or(d.delivered_at is not null) from pending_task_deliveries d where d.claim_token = c.token), false),
+		coalesce((select bool_or(d.prompted) from pending_task_deliveries d where d.claim_token = c.token), false),
+		coalesce((select bool_or(d.confirmed_at is not null) from pending_task_deliveries d where d.claim_token = c.token), false),
+		(select count(*) from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.payload->>'role' = $2),
+		coalesce((select bool_and(o.payload->>'pause' is not null) from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.payload->>'role' = $2), false),
+		coalesce((select bool_or(coalesce(o.payload->>'task', '') <> '') from outbox o where o.kind = 'supervise' and o.payload->>'op' = 'start' and o.payload->>'role' = $2), false),
+		coalesce((select bool_or(s.launch_owed) from project_pause_stops s where s.claim = c.token), false)
+		from claims c where c.token = $1`, token, role).Scan(&got.state, &got.session, &got.process, &got.cause, &got.roleType, &got.ended, &got.deaths,
+		&got.given, &got.served, &got.generation, &got.pendings, &got.delivered, &got.prompted, &got.confirmedAt, &got.starts, &got.pauseOnStart, &got.textOnStart, &got.owed); err != nil {
+		t.Fatalf("read the INFRA-9239 fields of %s: %v", token, err)
+	}
+	state, wantDelivered, wantEnded := "1", true, false
+	if confirmed {
+		state, wantDelivered, wantEnded = "3", false, true
+	}
+	fmt.Printf("OLD %s INFRA-9239 STATE %s FIELDS claim %s session %q process %t; pending rows %d delivered %t prompted %t confirmed %t; pending_cause %q deaths %d ended_work %q given %d served %d generation %d; outbox starts %d with pause %t with text %t; launch_owed %t; session_run roleType %q\n",
+		name, state, got.state, got.session, got.process, got.pendings, got.delivered, got.prompted, got.confirmedAt, got.cause, got.deaths, got.ended, got.given, got.served, got.generation,
+		got.starts, got.pauseOnStart, got.textOnStart, got.owed, got.roleType)
+	switch {
+	case got.state != string(supervise.StateSuspended) || got.session == "" || got.process:
+		t.Fatalf("INFRA-9239 state %s wants the claim suspended with a session and no process", state)
+	case got.pendings != 1 || got.confirmedAt || got.delivered != wantDelivered || !got.prompted:
+		t.Fatalf("INFRA-9239 state %s wants one pending row, unconfirmed, delivered %t, prompted", state, wantDelivered)
+	case got.cause != "died" || got.deaths != 1 || (got.ended != "") != wantEnded || got.given != 2 || got.served != 1 || got.generation != 2:
+		t.Fatalf("INFRA-9239 state %s wants pending_cause died, deaths 1, ended_work set %t, given 2, served 1, generation 2", state, wantEnded)
+	case got.starts != 1 || !got.pauseOnStart || got.textOnStart || !got.owed || got.roleType != "":
+		t.Fatalf("INFRA-9239 state %s wants one outbox start with the pause id and no text, launch_owed, and no roleType", state)
+	}
+	fmt.Printf("OLD %s INFRA-9239 STATE %s MATCHED\n", name, state)
 }
