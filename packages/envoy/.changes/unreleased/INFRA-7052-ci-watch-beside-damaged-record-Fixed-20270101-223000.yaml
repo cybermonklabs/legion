@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch notices new CI results again while the CI store holds a damaged record. Its watch of that store
+  waited for the end of a read that never ends beside a record which NATS lists and cannot return, so in a quiet
+  store the watch did not start, and no new result marked its issues. The watch now starts without that record
+  after 8 seconds, and one warning names the bucket and the key. New results then mark their issues.
+  The list of keys that a large bucket gives in pages has its time limit for each page, no longer for all
+  pages together.
+time: 2027-01-01T22:30:00Z
+custom:
+  Issue: INFRA-7052

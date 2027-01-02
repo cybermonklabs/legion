@@ -722,6 +722,88 @@ func TestAStartedMessageStaysStarted(t *testing.T) {
 	}
 }
 
+func TestAMessageThatWasTakenBackNeverStartsAgain(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	proven := r.begin("message-1")
+	r.must(r.Shown(proven, "message-1"))
+	r.end(proven, launcherwire.EndReasonCompleted)
+	r.at = start.Add(messageLife)
+	failed := r.begin("message-2")
+	if _, err := r.Steer("message-3", "", 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.fail(failed, r.at.Add(time.Minute))
+	r.must(r.Take("message-1", "message-2"))
+	r.reopen()
+	if taking := r.Taking(); !slices.Equal(taking, []string{"message-1", "message-2"}) {
+		t.Errorf("after a new start the launcher was taking back %q, want message-1 and message-2", taking)
+	}
+	r.must(r.Take())
+	if taking := r.Taking(); len(taking) != 0 {
+		t.Errorf("after the program refused, the launcher takes back %q", taking)
+	}
+	r.must(r.Take("message-1"))
+	r.must(r.Read(proven, "job-3"))
+	r.must(r.Hold(Held{ID: "job-1", State: HeldEnded}, Held{ID: "job-2", State: HeldRuns}, Held{ID: "job-3", State: HeldUntold}))
+	unsaid := Held{ID: "job-4", Name: "The end of a job.", State: HeldWorkspace}
+	r.must(r.TakeBack([]string{"message-1", "message-2", "message-3", "message-4"}, unsaid))
+	if held := r.Held(); len(held) != 3 || held[0].ID != "job-2" || held[1].ID != "job-3" || held[2] != unsaid {
+		t.Errorf("the journal holds the jobs %+v, want the one that runs, the one whose message stays and the one that was not said", held)
+	}
+	if taking := r.Taking(); len(taking) != 0 {
+		t.Errorf("after they were taken back, the launcher still takes back %q", taking)
+	}
+	r.at = r.at.Add(messageLife)
+	r.must(r.Save())
+	for message, turn := range map[string]string{"message-1": proven, "message-2": failed, "message-3": failed, "message-4": "message-4"} {
+		r.wantMessage("after it was taken back", message, Message{State: MessageStarted, Turn: turn, Proof: launcherwire.ProofTurn, TakenBack: true})
+		if _, err := r.BeginTurn(KindWork, message, "", 0, false, true); !errors.Is(err, ErrStarted) {
+			t.Errorf("BeginTurn for %s = %v, want ErrStarted", message, err)
+		}
+	}
+	if debt, owed := r.Owed(); owed {
+		t.Errorf("the launcher still owes %+v for a turn that is not in the conversation", debt)
+	}
+	if retry, due := r.Retry(); due {
+		t.Errorf("the failed tries are %+v, want none", retry)
+	}
+}
+
+func TestTheJournalKeepsWhatAMessageToldUntilItIsTakenBack(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.SetConversation(Conversation{ID: "conversation-1"}))
+	note, job := Held{ID: "workspace:1", Name: "A new workspace.", State: HeldWorkspace}, Held{ID: "job-1", Name: "sleep 9", State: HeldCut}
+	r.must(r.Hold(note, job, Held{ID: "job-2", State: HeldStopped}))
+	lost := Told{Message: "job-1:lost", Prompt: "message-1", Jobs: []Held{job}}
+	r.must(r.Tell(Told{Message: note.ID, Jobs: []Held{note}}))
+	r.must(r.Tell(lost))
+	r.must(r.Tell(lost))
+	r.reopen()
+	if held := r.Held(); len(held) != 1 || held[0].ID != "job-2" {
+		t.Errorf("the journal holds %+v, want only the job that no message told of", held)
+	}
+	r.must(r.TakeBack([]string{note.ID}))
+	if got, want := r.Told(), []Told{lost}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the messages that are left told of %+v, want %+v", got, want)
+	}
+	r.must(r.TakeBack([]string{lost.Prompt}))
+	if told := r.Told(); len(told) != 0 {
+		t.Errorf("after the prompt was taken back the journal still has %+v, which went in with it", told)
+	}
+	for i := range mostTold {
+		r.must(r.Tell(Told{Message: fmt.Sprint("note-", i), Jobs: []Held{note}}))
+	}
+	if told := r.Told(); len(told) != mostTold || told[0].Message != "note-0" {
+		t.Errorf("the journal keeps %d messages from %+v on, want the last %d", len(told), told[0], mostTold)
+	}
+	r.must(r.SetConversation(Conversation{ID: "conversation-2"}))
+	if told := r.Told(); len(told) != 0 {
+		t.Errorf("in another conversation the journal still has %+v", told)
+	}
+}
+
 func TestAMessageThatIsShownAfterTheStopIsStarted(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)

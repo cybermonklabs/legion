@@ -23,6 +23,7 @@ import { type ReactNode, useRef, useState } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 
 import { disarm } from "../../__tests__/armed-press";
+import { agentRow } from "../../__tests__/comment-fixture";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
@@ -41,9 +42,9 @@ import { answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { focusPageMain } from "../../lib/roving";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { focusPageMain } from "../shell/roving";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
@@ -187,7 +188,9 @@ function mockDispatch(agentState: UserAgentStates = {}): Mock<typeof api.putAgen
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "sami" }),
     listAgents,
     listAgentStates,
-    spyOn(api, "listAgentMessages").mockImplementation(async (session) => threads[session] ?? []),
+    spyOn(api, "listAgentComments").mockImplementation(async (session) =>
+      (threads[session] ?? []).map(agentRow)
+    ),
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState),
     putAgentState
   );
@@ -350,7 +353,7 @@ test("a live address opens that session's view, in front of everything else", as
 test("a mounted workspace hands Stop focus to Delivery mode when a timed-out turn ends", async () => {
   mockDispatch();
   const answer = Promise.withResolvers<AgentInterruptResponse>();
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockReturnValue(
     answer.promise
   );
   const user = userEvent.setup();
@@ -398,7 +401,7 @@ test("a mounted workspace hands Stop focus to Delivery mode when a timed-out tur
 test("a mounted Stop landing leaves focus where the reader moved after its timeout", async () => {
   mockDispatch();
   const answer = Promise.withResolvers<AgentInterruptResponse>();
-  answerRoute<typeof api.interruptAgent>("POST", "/api/v1/agents/*/interrupts").mockReturnValue(
+  answerRoute<typeof api.interruptAgent>("POST", "/api/v2/agents/*/interrupts").mockReturnValue(
     answer.promise
   );
   const user = userEvent.setup();

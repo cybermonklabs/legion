@@ -6,7 +6,6 @@ import { Link } from "react-router-dom";
 import {
   documentPagesDisagree,
   documentsIn,
-  projectDocumentHolding,
   projectDocumentsQuery,
 } from "../../api/project-documents";
 import { refreshQueries } from "../../api/query-refresh";
@@ -35,7 +34,6 @@ import {
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
-import { CreateDocument } from "../artifacts/CreateDocument";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -147,11 +145,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
 
   return (
     <section aria-label="Project documents" className="space-y-4" ref={section}>
-      <CreateDocument
-        check={(title) => projectDocumentHolding(project, title)}
-        owner={{ project }}
-      />
-      <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
+      <section className="space-y-3">
         <Field label="Summary (optional)">
           <Input
             onChange={(event) => upload.setSummary(event.target.value)}

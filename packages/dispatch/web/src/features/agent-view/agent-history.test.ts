@@ -379,7 +379,7 @@ test("a gap no-answer can resubscribe on retry without borrowing its cursor for 
   expect(failure.history.top).toBe(split.history.top);
   const retry = failure.history.gaps[0];
   if (retry?.kind !== "gap") throw new Error("expected a retryable gap");
-  expect(retry.error).toBe(true);
+  expect(retry.error).toBe("failed");
   const expired = rejectHistoryPage(failure.history, { cursor: retry, kind: "gap" }, true, 2);
   expect(expired.resubscribe).toBe(true);
   const replayed = acceptHistoryReplay(

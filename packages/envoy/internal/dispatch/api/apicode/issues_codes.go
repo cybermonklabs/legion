@@ -150,7 +150,7 @@ var (
 )
 
 var (
-	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid.")
+	RouteInvalid = both("ROUTE_INVALID", http.StatusBadRequest, "The issue's route is invalid, or it is an agent or a role that what its limited writer says does not reach.")
 )
 
 var (

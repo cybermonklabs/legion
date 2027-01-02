@@ -101,21 +101,16 @@ func entryPoint(stack []string) string {
 }
 
 var closureName = regexp.MustCompile(`\.func\d+|\.gowrap\d+|-range\d+`)
-var isAPIFrame = hasPrefix(apiFramePrefixes()...)
 
-// apiSubpackages are the packages under api that hold its subjects and their shared core: a frame in
-// one of them is an API frame, and a frame in a test-support package beside them is not.
-var apiSubpackages = []string{"core", "github", "platform", "access", "search", "graph", "inbox",
-	"issues", "conversations", "documents", "legion", "checks", "delivery", "going", "usecases", "asks",
-	"core/documentkit", "core/conversationkit", "core/legionkit", "core/checkkit", "core/requestkit",
-	"search/searchkit", "graph/graphkit", "issues/issuekit"}
-
-func apiFramePrefixes() []string {
-	prefixes := []string{apiPkg}
-	for _, pkg := range apiSubpackages {
-		prefixes = append(prefixes, dispatchPkg+"api/"+pkg+".")
-	}
-	return prefixes
+// isAPIFrame says whether a frame is in the API package or in a package below it. Test support is
+// none of them (a part of its path ends in "test", as in apitest and coretest), nor is apicode,
+// which holds the codes of refusals.
+func isAPIFrame(f string) bool {
+	pkg, _, _ := strings.Cut(strings.TrimPrefix(f, dispatchPkg), ".")
+	parts := strings.Split(pkg, "/")
+	return strings.HasPrefix(f, dispatchPkg) && parts[0] == "api" && !slices.ContainsFunc(parts, func(part string) bool {
+		return strings.HasSuffix(part, "test") || part == "apicode"
+	})
 }
 
 func handlerOf(stack []string) string {

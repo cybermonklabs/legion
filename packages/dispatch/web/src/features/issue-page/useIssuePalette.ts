@@ -1,5 +1,5 @@
+import { useKeymap } from "../../hooks/keymap";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useKeymap } from "../shell/keymap";
 
 export function useIssuePalette({
   isClosed,

@@ -12,7 +12,6 @@ import { Link } from "../forms/Link";
 import { Person } from "../forms/Person";
 import { PersonAvatar } from "../forms/PersonAvatar";
 import { PriorityBars, Urgency } from "../forms/Priority";
-import { Sign } from "../forms/Sign";
 import { Status } from "../forms/Status";
 import { Time } from "../forms/Time";
 import type {
@@ -30,6 +29,7 @@ import { Icon } from "../ui/Icon";
 import { Listbox, ListboxHead, ListboxNote, ListboxOption, ListboxSearch } from "../ui/Listbox";
 import { Popover, PopoverPopup, PopoverTrigger } from "../ui/Popover";
 import { pressOnce } from "../ui/press-once";
+import { Sign } from "../ui/Sign";
 import { useTooltipsOn } from "../ui/TooltipsOff";
 import { useListbox } from "../ui/use-listbox";
 import { type KindParts, useFittedTitle, watchCompactKind } from "./card-head-fit";

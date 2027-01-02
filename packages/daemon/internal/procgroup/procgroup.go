@@ -165,6 +165,12 @@ const (
 	exhaustedSuffix = "refused on attempt %d of %d, each from a fresh child"
 )
 
+// StartFresh builds a command and starts it with start. On Linux, when the start fails with EPERM and
+// the command's SysProcAttr is exactly {Setpgid: true}, it builds and starts a fresh command, up to 3
+// attempts in all, and passes retrying each refusal that leads to another attempt. A successful
+// start or a failure outside that retry rule returns that attempt's command, done callback and
+// error immediately. Other platforms make one attempt. If all three attempts meet the retry rule,
+// the returned error wraps the last refusal.
 func StartFresh(build func() *exec.Cmd, start Starter, retrying func(error)) (*exec.Cmd, func(), error) {
 	for try := 1; ; try++ {
 		cmd := build()

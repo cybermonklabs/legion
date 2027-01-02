@@ -241,15 +241,35 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 }
 
 // Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
-// so it leaves the program's home as it is. Its error carries what the command wrote.
+// so it leaves the program's home as it is. Its error carries what the command wrote
+// beside Output, with the words that role-init itself writes to the error output.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
-	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: said, Stderr: said,
-	}); err != nil {
-		return fmt.Errorf("%w: %s", err, said.text())
+	var output io.Writer = said
+	if cmd.Output != nil {
+		output = cmd.Output
 	}
-	return nil
+	err := h.m.Run(ctx, roleCommand{
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: output, Stderr: said,
+	})
+	if err == nil {
+		return nil
+	}
+	exit, ended := commandEnded(err)
+	err = fmt.Errorf("%w: %s", err, said.text())
+	if ended {
+		return &agentrun.ExitError{Code: shellCode(exit), Err: err}
+	}
+	return err
+}
+
+func shellCode(exit shimwire.LauncherExit) int {
+	for signal := syscall.Signal(1); exit.Signal != "" && signal <= lastSignal; signal++ {
+		if signal.String() == exit.Signal {
+			return 128 + int(signal)
+		}
+	}
+	return exit.Code
 }
 
 func roleCommandStartDir(cmd agentrun.Command) string {
@@ -303,13 +323,15 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 	}
 }
 
-// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
-// its settings lies in dir, the private directory of the generation, which the next start clears.
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The files of
+// its settings lie in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(
 		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
-	if route.File != "" {
-		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
+	for _, file := range []*string{&route.File, &route.QuietFile} {
+		if *file != "" {
+			*file = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(*file))
+		}
 	}
 	return route, env, err
 }
@@ -328,7 +350,7 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
+			Argv: []string{self, paneHostArgument, shimwire.OpWarmCodegraphPodRun, dir},
 			Env:  env, Generation: h.generation, Directory: dir,
 		})
 	}
@@ -352,7 +374,10 @@ type lastLines struct {
 	said []byte
 }
 
-const lastLinesKept = 4 * 1024
+const (
+	lastLinesKept = 4 * 1024
+	lastSignal    = 64
+)
 
 func (l *lastLines) Write(p []byte) (int, error) {
 	l.mu.Lock()
@@ -738,6 +763,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,
+			SeesFiles:   m.inPane(),
 		})
 	default:
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)
@@ -770,12 +796,48 @@ func launcherPath(what, path, roleDir, dir string) (string, error) {
 	return filepath.Join(dir, rest), nil
 }
 
+const (
+	imageFiles    = "/opt/legion/"
+	extensionFlag = "--extension"
+)
+
+// withoutMissingPlugins leaves out each extension, plugin directory and tool server whose file under image is not
+// there, so the image alone decides which plugins an agent has. It gives the paths that it left out.
+func withoutMissingPlugins(command shimwire.LauncherStart, image string) (shimwire.LauncherStart, []string) {
+	var missing []string
+	lacks := func(path string) bool {
+		if !strings.HasPrefix(path, image) {
+			return false
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		missing = append(missing, path)
+		return true
+	}
+	argv := make([]string, 0, len(command.Argv))
+	for i := 0; i < len(command.Argv); i++ {
+		if command.Argv[i] == extensionFlag && i+1 < len(command.Argv) && lacks(command.Argv[i+1]) {
+			i++
+			continue
+		}
+		argv = append(argv, command.Argv[i])
+	}
+	order := *command.Agent
+	order.PluginDirs = slices.DeleteFunc(slices.Clone(order.PluginDirs), lacks)
+	order.ToolServers = slices.DeleteFunc(slices.Clone(order.ToolServers), func(server shimwire.LauncherToolServer) bool {
+		return slices.ContainsFunc(server.Args, lacks)
+	})
+	command.Argv, command.Agent = argv, &order
+	return command, missing
+}
+
 func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
 	for i, each := range argv {
-		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != "--extension") {
+		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != extensionFlag) {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
 	}
