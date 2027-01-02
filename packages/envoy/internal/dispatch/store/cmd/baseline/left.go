@@ -45,7 +45,7 @@ func lineForTheReviewer(ctx context.Context, databaseURL, list, from, revoke str
 	} else if slices.Contains(held, revoke) {
 		return "", nil
 	}
-	return fmt.Sprintf("the list %s holds a REVOKE of %s, so the new baseline does not repeat it. %s. The REVOKE is: %s. A migration must take the same right from each of them again. This line is for the reviewer of a cut. If you make a cut, find that migration, and write this line and the name of the migration into %s before you commit, because the commit takes that text",
+	return fmt.Sprintf("the list %s holds a REVOKE of %s, so the new baseline does not repeat it. %s. The REVOKE is: %s. A migration must take the same right again from each object that is left. This line is for the reviewer of a cut. If you make a cut, find that migration, and write this line and the name of the migration into %s before you commit, because the commit takes that text",
 		list, from, what, strings.Join(strings.Fields(revoke), " "), readsFile), nil
 }
 

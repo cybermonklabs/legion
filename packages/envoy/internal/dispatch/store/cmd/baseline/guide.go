@@ -364,7 +364,7 @@ func mergeSteps(conflict bool, again string) string {
 const commitTheCut = `{{if .baselineCommitted}}Commit the pins of the baselines, and each other file that you changed for this cut:
      git add {{.directory}}{{.also}}
      git commit -m "chore(dispatch): the pins and the command of {{.name}}" -- {{.directory}}{{.also}}
-{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut with the words "for the reviewer of the cut", if it printed one. The commit is public, ` + notPrivate + `:
+{{- else}}Commit the new files, and each other file that you changed for this cut. The message takes the text that you wrote about the reads. If its file is absent, write it first: how you found each deployed database, when you read it, and each line of the cut with the words "for the reviewer of a cut", if it printed one. The commit is public, ` + notPrivate + `:
      git add {{.migrations}}/{{.name}} {{.directory}}{{.also}}
      reads=$(cat {{.reads}}) &&
        git commit -m "feat(dispatch): an empty database starts from a baseline of {{.files}} migrations" -m "$reads" -- {{.migrations}}/{{.name}} {{.directory}}{{.also}}
@@ -606,7 +606,7 @@ Do these steps from the root of the checkout. Run the lines of one step in one s
          gcloud storage cat "$(grep -ao 'gs://[^ ,]*/artifacts.tar.gz' "$log" | tail -1)" |
            tar -xzO --wildcards '*/test.log' | grep -ao 'cold migration: .* blocks on an empty database'
      - the count of blocks after the cut: {{.blocks}}
-     - each line of the cut with the words "for the reviewer of the cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names if the function is gone, or if the file takes the same right from its new form
+     - each line of the cut with the words "for the reviewer of a cut", if it printed one. The same commit gives them. The reviewer reads in the file that the line names if the function is gone, or if the file takes the same right from its new form
 {{- if or .statements .calibratedOn}}
      - your decision on each file that step 2 names, and its reason
 {{- end}}

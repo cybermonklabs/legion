@@ -315,7 +315,7 @@ func TestTheStatementThatACutPrintsForAValueOfItsOwnRunLetsTheNextCutPass(t *tes
 	const older, newer = "20261202000001_moments.up.sql", "20261202000002_moments.up.sql"
 	_, printed, _ := strings.Cut(inNewDatabase, "<file>:\n")
 	printed, _, _ = strings.Cut(printed, "\n")
-	_, printedForASequence, _ := strings.Cut(ofASequence, "in place of the last one:\n")
+	_, printedForASequence, _ := strings.Cut(ofASequence, "<file>:\n")
 	values := crafted{older: "create table moments (id integer primary key, due timestamptz, launch timestamptz, day date, note jsonb, here timestamp, there timestamp);\n" +
 		"insert into moments values (1, clock_timestamp() + interval '1 hour', '2027-01-31', current_date, to_jsonb(timestamptz '2027-01-31 09:00:00+00'), now() at time zone 'UTC', timestamptz '2027-01-31 09:00:00+00');\n" +
 		"create sequence numbers;\nselect setval('numbers', to_char(now(), 'YYYYMMDD')::bigint);\n"}
