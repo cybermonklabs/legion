@@ -1660,12 +1660,16 @@ export class AgentStreamPublisher {
     this.#resend(subject);
   }
 
-  hostJobs(subject: string, read: () => readonly AgentStreamHostJob[], restore = false): void {
+  hostJobs(
+    subject: string,
+    read: () => readonly AgentStreamHostJob[],
+    restore = false,
+    at = this.#deps.now()
+  ): void {
     const waited = new Set(
       [...this.#waiting.values()].flatMap(({ work }) => waitedWork(this.#work, work))
     );
     if (!restore && waited.size === 0) return;
-    const at = this.#deps.now();
     const jobs = read();
     if (restore) {
       this.#work.listed = { at, jobs: new Map(jobs.map(({ id, startedAt }) => [id, startedAt])) };

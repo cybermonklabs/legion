@@ -310,8 +310,9 @@ export function describedResult(
     outcome ??= read();
     return outcome;
   };
-  const described = resultOnce(tools, stored, once);
   const call = tools === undefined ? undefined : noteWork(tools, stored, once);
+  if (call !== undefined) tools?.results.delete(storedKey(stored));
+  const described = resultOnce(tools, stored, once);
   return call === undefined || tools?.work === undefined
     ? described
     : { ...described, ...workStatus(tools.work, call.work, call.time) };
