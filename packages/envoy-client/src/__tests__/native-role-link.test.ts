@@ -65,6 +65,7 @@ function rig() {
   const context = tokenAnswerContextId(rights, SESSION);
   const warnings: string[] = [];
   const written: (readonly string[])[] = [];
+  const pushes: unknown[] = [];
   const link = new MailLink({
     connection,
     rights,
@@ -74,10 +75,10 @@ function rig() {
     written: (capabilities) => written.push(capabilities),
     up: () => {},
     down: () => {},
-    push: () => {},
+    push: (...push) => pushes.push(push),
     warn: (text) => warnings.push(text),
   });
-  return { clock, hub, connection, rights, context, warnings, written, link };
+  return { clock, hub, connection, rights, context, warnings, written, pushes, link };
 }
 
 test("rule 6: every role verb states the present authority on its session and context subject", async () => {
@@ -123,6 +124,34 @@ test("rule 1: unreadable answers are ignored and the next valid reply is accepte
   await r.clock.runUntil(10);
   expect(answers).toEqual([]);
   expect(r.warnings).toHaveLength(1);
+  r.connection.publish(reply, encodeRoleClaimAnswer({ result: "held", holder_epoch: 7n }));
+  await r.clock.runUntil(20);
+  expect(answers).toEqual([{ result: "held", holder_epoch: 7n }]);
+  await r.link.close();
+});
+
+test.each([
+  '{"stream":"ENVOY_NOTIFICATIONS","seq":5}',
+  '{"stream":"ENVOY_NOTIFICATIONS","seq":5,"duplicate":true}',
+  '{"error":{"code":503,"err_code":10077,"description":"maximum messages exceeded"},"stream":"ENVOY_NOTIFICATIONS","seq":0}',
+])("the log's answer to somebody else's message is no push and no answer: %s", async (receipt) => {
+  const r = rig();
+  const answers: unknown[] = [];
+  const request = REQUESTS[0];
+  if (request === undefined) throw new Error("no claim");
+  r.link.send(request, (answer) => answers.push(answer));
+  const reply = r.hub.published[0]?.reply;
+  if (reply === undefined) throw new Error("no reply address");
+  for (const address of [
+    sessionLiveSubject(SESSION, r.context),
+    `${reply.slice(0, reply.lastIndexOf("."))}.guessed`,
+    `${sessionServiceReplyPrefix(SESSION, r.context)}.guessed`,
+    reply,
+  ])
+    r.connection.publish(address, receipt);
+  await r.clock.runUntil(10);
+  expect([r.pushes, answers]).toEqual([[], []]);
+  expect(r.warnings).toHaveLength(2);
   r.connection.publish(reply, encodeRoleClaimAnswer({ result: "held", holder_epoch: 7n }));
   await r.clock.runUntil(20);
   expect(answers).toEqual([{ result: "held", holder_epoch: 7n }]);
