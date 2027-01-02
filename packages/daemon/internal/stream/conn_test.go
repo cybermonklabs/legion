@@ -2086,8 +2086,8 @@ func TestAModelTotalsReadAnswersTheShimsTotals(t *testing.T) {
 	if err := awaitResult(t, result); err != nil {
 		t.Fatalf("ModelTotals: %v", err)
 	}
-	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: someTotals()}); !reflect.DeepEqual(*got, want) {
-		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
+	if got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) || got.ObservedAt.IsZero() || !got.StableSince.IsZero() {
+		t.Fatalf("first ModelTotals = %#v, want the launch's totals with a reply time and no earlier proof", *got)
 	}
 
 	result, _ = readModelTotals(context.Background(), conn)
@@ -2097,6 +2097,131 @@ func TestAModelTotalsReadAnswersTheShimsTotals(t *testing.T) {
 	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &unnumbered})
 	if err := awaitResult(t, result); !errors.Is(err, shimwire.ErrMalformedFrame) {
 		t.Fatalf("ModelTotals answered by totals of read 0 = %v, want ErrMalformedFrame", err)
+	}
+}
+
+func TestAModelTotalsBoundaryRequiresAnUninterruptedAnswerStream(t *testing.T) {
+	beforeConnect := time.Now()
+	h := startListener(t, harnessOptions{})
+	p := h.connectCounting()
+	conn := h.conn()
+	first, _ := readModelTotals(t.Context(), conn)
+	probe := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	initial := someTotals()
+	p.send(shimwire.ModelTotalsResult{ID: probe.ID, OK: true, Totals: &initial})
+	if err := awaitResult(t, first); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		before     time.Time
+		interleave bool
+		want       bool
+	}{
+		{name: "another response while the totals request waits", interleave: true},
+		{name: "a connection opened after the fact", before: beforeConnect},
+		{name: "all answers preceded the fact", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			at := tc.before
+			if at.IsZero() {
+				at = time.Now()
+			}
+			result, got := readModelTotals(t.Context(), conn)
+			request := p.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+			if tc.interleave {
+				p.send(shimwire.Raw{Type: "message_end", JSON: json.RawMessage(`{"type":"message_end","message":{"role":"assistant","provider":"fixture","model":"independent"}}`)})
+				if answered, ok := h.next().(Answered); !ok || answered.Model != "independent" {
+					t.Fatalf("the ordered model response was %+v, want independent", answered)
+				}
+			}
+			later := time.Now()
+			totals := someTotals()
+			p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+			if err := awaitResult(t, result); err != nil || got.Covers(at) != tc.want ||
+				got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) {
+				t.Fatalf("ModelTotals = %+v, %v, want the launch's totals with coverage at the fact time %t", got, err, tc.want)
+			}
+			if !got.Covers(later) {
+				t.Fatal("the same reply did not cover a fact after the last model answer")
+			}
+			if got.Covers(time.Now()) {
+				t.Fatal("the reply covered a fact that arrived after the sample")
+			}
+		})
+	}
+}
+
+func TestAReconnectedWorkerNegotiatesBeforeItsFirstModelTotalsRead(t *testing.T) {
+	h := startListener(t, harnessOptions{negotiateModelTotalsOnConnect: true})
+	first := h.connectCounting()
+	first.negotiate()
+	if err := h.conn().Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("first connection closed with %#v", got)
+	}
+
+	reconnected := h.connectCounting()
+	reconnected.negotiate()
+	conn := h.conn()
+	if err := conn.Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	at := time.Now()
+	result, got := readModelTotals(t.Context(), conn)
+	request := reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals := someTotals()
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || !got.Covers(at) ||
+		got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) {
+		t.Fatalf("first ModelTotals after reconnect = %+v, %v, want totals for the fact on generation %d", got, err, testGeneration)
+	}
+}
+
+func TestAEarlyModelTotalsOnReconnectDoesNotInventCoverage(t *testing.T) {
+	h := startListener(t, harnessOptions{negotiateModelTotalsOnConnect: true})
+	first := h.connectCounting()
+	first.negotiate()
+	if err := h.conn().Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("first connection closed with %#v", got)
+	}
+
+	reconnected := h.connectCounting()
+	negotiate := reconnected.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
+	conn := h.conn()
+	beforeReply := time.Now()
+	result, got := readModelTotals(t.Context(), conn)
+	request := reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals := someTotals()
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || got.Generation != testGeneration ||
+		!reflect.DeepEqual(got.Totals, totals) || got.ObservedAt.Before(beforeReply) ||
+		!got.StableSince.IsZero() || got.Covers(beforeReply) {
+		t.Fatalf("read while reconnect negotiation was held = %+v, %v, want exact launch totals without earlier coverage", got, err)
+	}
+	reconnected.send(shimwire.Response{ID: negotiate.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+	if err := conn.Negotiate(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	afterNegotiation := time.Now()
+	result, got = readModelTotals(t.Context(), conn)
+	request = reconnected.expect(shimwire.TypeModelTotals).(shimwire.ModelTotals)
+	totals.Read++
+	reconnected.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
+	if err := awaitResult(t, result); err != nil || got.Generation != testGeneration ||
+		!reflect.DeepEqual(got.Totals, totals) || !got.Covers(afterNegotiation) || got.Covers(beforeReply) {
+		t.Fatalf("read after reconnect negotiation = %+v, %v, want exact launch totals covering only the later fact", got, err)
 	}
 }
 
@@ -2121,15 +2246,20 @@ func TestAFinalTotalsFrameIsAnEventOfItsLaunch(t *testing.T) {
 	unnumbered := someTotals()
 	unnumbered.Read = 0
 	p.send(shimwire.ModelTotalsFinal{Totals: unnumbered})
+	sentAt := time.Now()
 	p.send(shimwire.ModelTotalsFinal{Totals: someTotals()})
 	p.conn.Close()
-	for _, want := range []Event{
-		FinalTotals{Claim: testClaim, Generation: testGeneration, Totals: someTotals()},
-		Closed{Claim: testClaim},
-	} {
-		if got := h.next(); !reflect.DeepEqual(got, want) {
-			t.Fatalf("event = %#v, want %#v", got, want)
-		}
+	final := nextAs[FinalTotals](t, h)
+	if final.Claim != testClaim || final.Generation != testGeneration || !reflect.DeepEqual(final.Totals, someTotals()) {
+		t.Fatalf("final for %s launch %d = %+v, want %s launch %d with %+v", final.Claim, final.Generation,
+			final.Totals, testClaim, testGeneration, someTotals())
+	}
+	if final.ObservedAt.Before(sentAt) || !final.StableSince.IsZero() {
+		t.Fatalf("final received at %v, stable since %v, want receipt after %v and no earlier evidence on this stream",
+			final.ObservedAt, final.StableSince, sentAt)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("event following the final = %#v, want closed", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
 		t.Fatalf("further events = %#v, want none", rest)
@@ -2357,13 +2487,14 @@ func TestAModelTotalsReadIsNotEndedByTheRPCTimeout(t *testing.T) {
 	if err := awaitResult(t, state); !errors.Is(err, runtime.ErrNoAnswer) {
 		t.Fatalf("GetState with no answer = %v, want runtime.ErrNoAnswer", err)
 	}
+	afterTimeout := time.Now()
 	totals := someTotals()
 	p.send(shimwire.ModelTotalsResult{ID: request.ID, OK: true, Totals: &totals})
 	if err := awaitReturn(t, result, "the read did not return once the shim answered"); err != nil {
 		t.Fatalf("ModelTotals answered after the RPC timeout ran out = %v, want the shim's totals", err)
 	}
-	if want := (runtime.LaunchTotals{Generation: testGeneration, Totals: totals}); !reflect.DeepEqual(*got, want) {
-		t.Fatalf("ModelTotals = %#v, want %#v", *got, want)
+	if got.Generation != testGeneration || !reflect.DeepEqual(got.Totals, totals) || !got.Covers(afterTimeout) {
+		t.Fatalf("ModelTotals = %#v, want generation %d and totals %#v covering %v after the RPC timeout", *got, testGeneration, totals, afterTimeout)
 	}
 }
 

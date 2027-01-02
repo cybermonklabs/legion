@@ -1,10 +1,12 @@
 import { useEffect, useRef } from "react";
 
+import { focusableIn } from "../../components/focus-place";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
 import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
-import { ANSWERING } from "./TreeAnswer";
+import { ROW_ATTRIBUTE } from "./row-name";
+import { IN_ANSWER } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
 
@@ -27,6 +29,7 @@ export interface TreeKeys {
   readonly option: (key: string) => boolean;
   readonly maySettle: boolean;
   readonly mayWrite: boolean;
+  readonly openUnder: (id: string) => void;
   readonly select: (id: string) => void;
   readonly selected: string | null;
   readonly show: (id: string) => void;
@@ -48,7 +51,26 @@ function onOwnControl(): boolean {
 }
 
 function inAnswer(): boolean {
-  return document.activeElement?.closest(`[${ANSWERING}]`) != null;
+  return document.activeElement?.closest(IN_ANSWER) != null;
+}
+
+const ROW = `[${ROW_ATTRIBUTE}]`;
+
+const BODY_LINKS = '[data-tree-words] a[href], [data-tree-words] [role="link"]';
+
+function rowHolding(list: HTMLElement | null): HTMLElement | null {
+  const row = document.activeElement?.closest<HTMLElement>(ROW) ?? null;
+  return row !== null && list?.contains(row) === true ? row : null;
+}
+
+function leaveTree(list: HTMLElement, row: HTMLElement): void {
+  for (const stop of focusableIn(document.body)) {
+    if (list.contains(stop)) continue;
+    if (!(list.compareDocumentPosition(stop) & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+    stop.focus();
+    if (document.activeElement === stop) return;
+  }
+  row.blur();
 }
 
 export function treeBindings(keys: () => TreeKeys): KeyBinding[] {
@@ -234,6 +256,41 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
     },
     {
       effect: "moves nothing",
+      id: "tree-fold-toggle",
+      keys: "o",
+      label: "Fold the row, or unfold it",
+      run: () => {
+        const row = current();
+        if (row !== undefined && row.children.length > 0) keys().toggleFold(row.id);
+      },
+    },
+    {
+      effect: "moves nothing",
+      id: "tree-unfold-all",
+      keys: "z",
+      label: "Unfold every row you folded",
+      run: () => {
+        const { folded, toggleFold } = keys();
+        for (const id of folded) toggleFold(id, true);
+      },
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-next-link",
+      keys: "f",
+      label: "Next link in the row's words",
+      palette: false,
+      run: () => {
+        const row = rowHolding(keys().list);
+        const links = [...(row?.querySelectorAll<HTMLElement>(BODY_LINKS) ?? [])];
+        if (links.length === 0) return;
+        const active = document.activeElement;
+        const at = active instanceof HTMLElement ? links.indexOf(active) : -1;
+        links[(at + 1) % links.length]?.focus();
+      },
+    },
+    {
+      effect: "moves nothing",
       id: "tree-accept",
       keys: "a",
       label: "Accept the proposal",
@@ -249,7 +306,8 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Edit the proposal's words",
       run: () => {
         const row = current();
-        if (row !== undefined && keys().mayWrite) keys().startEdit(row);
+        if (row === undefined) keys().enter();
+        else if (keys().mayWrite) keys().startEdit(row);
       },
     },
     {
@@ -266,10 +324,16 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       effect: "moves nothing",
       id: "tree-reject",
       keys: "r",
-      label: "Reject the proposal",
+      label: "Reject the proposal; on any other row, write a new row under it",
       run: () => {
-        const row = waiting();
-        if (row !== undefined) keys().acts.reject(row);
+        const row = current();
+        if (row === undefined) return;
+        if (!isProposalKind(row.kind) || row.state !== "proposed") {
+          keys().openUnder(row.id);
+          return;
+        }
+        const proposal = waiting();
+        if (proposal !== undefined) keys().acts.reject(proposal);
       },
     },
     {
@@ -297,6 +361,21 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       keys: LETTERS,
       label: "A letter the tree does not use stays in the tree",
       run: () => {},
+    },
+    {
+      effect: "moves the reader",
+      id: "tree-leave",
+      keys: "Escape",
+      label: "Back to the row from a link or control in it; from the row, out of the tree",
+      palette: false,
+      run: () => {
+        const { list } = keys();
+        const row = rowHolding(list);
+        if (row === null || list === null) return;
+        if (document.activeElement === row) leaveTree(list, row);
+        else row.focus();
+      },
+      when: () => keys().editing === false && rowHolding(keys().list) !== null,
     },
     {
       effect: "moves nothing",
@@ -338,11 +417,11 @@ export function useTreeKeys(keys: TreeKeys): void {
       leaveScope?.();
       leaveScope = null;
     };
-    list.addEventListener("focusin", enter);
+    list.addEventListener("focusin", enter, true);
     list.addEventListener("focusout", leave);
     if (list.contains(document.activeElement)) enter();
     return () => {
-      list.removeEventListener("focusin", enter);
+      list.removeEventListener("focusin", enter, true);
       list.removeEventListener("focusout", leave);
       leaveScope?.();
     };

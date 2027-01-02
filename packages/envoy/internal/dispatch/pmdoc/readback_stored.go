@@ -21,7 +21,21 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
+// ReadWhole reads markdown, the text that doc was rendered as, and answers what it makes. The answer
+// says nothing where the text does not read back as doc.
+func ReadWhole(doc *Node, markdown string) TextReading {
+	read, err := readKept(doc, markdown, nil)
+	if err != nil || readDifference(asWritten(doc), read.Tree, skip{}) != "" {
+		return TextReading{}
+	}
+	return read.reading
+}
+
 func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
+	return misreadAsWritten(doc, nil, markdown, kept)
+}
+
+func misreadAsWritten(doc, written *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
 	read, err := readKept(doc, markdown, kept)
 	if err != nil {
 		if errors.Is(err, ErrSchema) {
@@ -29,7 +43,9 @@ func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading s
 		}
 		return storedReading{}, nil, err
 	}
-	written := asWritten(doc)
+	if written == nil {
+		written = asWritten(doc)
+	}
 	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
 	if reading.difference != "" {
 		reading.found = misreads(written, read.Tree, skip{})
@@ -45,6 +61,7 @@ type StoredVerdict struct {
 	Refusal error
 	Block   string
 	Excused []StoredMisread
+	Reading TextReading
 }
 
 func RefuseMisreadStored(before *Node, previous string, after *Node, markdown string, kept *WrittenReadBack) (StoredVerdict, error) {
@@ -55,7 +72,7 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	case refused != nil:
 		return refusedStoredVerdict(before, previous, after, refused)
 	case reading.difference == "":
-		return StoredVerdict{}, nil
+		return StoredVerdict{Reading: reading.read.reading}, nil
 	}
 	known, err := storedMisreadsOf(before, previous)
 	if err != nil {
@@ -108,6 +125,7 @@ func refusedStoredVerdict(before *Node, previous string, after *Node, refused er
 		return StoredVerdict{}, err
 	}
 	verdict.Excused = append(parts, verdict.Excused...)
+	verdict.Reading = TextReading{}
 	return verdict, nil
 }
 
@@ -293,7 +311,7 @@ func storedMisreadsOf(before *Node, previous string) (*storedMisreads, error) {
 }
 
 func (m *storedMisreads) keptSpread(found misread, before, after *Node) bool {
-	if !found.spreadAlone || !m.spreads[found.id] {
+	if !found.spread || !m.spreads[found.id] {
 		return false
 	}
 	if m.before == nil {

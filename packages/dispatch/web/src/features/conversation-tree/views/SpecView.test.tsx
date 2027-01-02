@@ -3,8 +3,10 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { rowIdOf } from "../assemble";
-import { READER, treeNode } from "../tree-fixtures";
+import { answerRowId } from "../assemble";
+import type { ConversationNode } from "../conversation-wire";
+import { rowIdOf } from "../row-id";
+import { answered, READER, treeNode } from "../tree-fixtures";
 import {
   drawView,
   LONG_REQUIREMENT,
@@ -53,7 +55,7 @@ test("a requirement's words are drawn whole, every paragraph and the last senten
   }
 });
 
-test("beside a requirement stand the person's words that caused it, with a link that opens their place", async () => {
+test("beside a requirement stand the person's words that caused it under the question they answer, each with a link that opens its own place", async () => {
   const view = drawView("spec");
   try {
     const source = view.part("data-view-source", VIEW_ROWS.answer1);
@@ -61,17 +63,16 @@ test("beside a requirement stand the person's words that caused it, with a link 
     expect(words(source)).toContain(
       "I want to see the words that asked for each requirement without opening a second page."
     );
-    const group = view.part("data-view-group", VIEW_ROWS.answer1);
-    expect(view.ids("data-view-requirement", group)).toEqual([VIEW_ROWS.r1, VIEW_ROWS.r2]);
     expect(words(view.part("data-view-source", VIEW_ROWS.post))).toContain(
       "A check that nobody can make fail is worth nothing to me."
     );
-    const link = source.querySelector<HTMLAnchorElement>(
-      `a[data-view-open="${VIEW_ROWS.answer1}"]`
-    );
-    if (link === null) throw new Error("the source has no link to its place");
-    await userEvent.setup().click(link);
-    expect(view.opened).toEqual([VIEW_ROWS.answer1]);
+    const user = userEvent.setup();
+    for (const id of [VIEW_ROWS.q1, VIEW_ROWS.answer1]) {
+      const link = source.querySelector<HTMLAnchorElement>(`a[data-view-open="${id}"]`);
+      if (link === null) throw new Error(`the source has no link to ${id}`);
+      await user.click(link);
+    }
+    expect(view.opened).toEqual([VIEW_ROWS.q1, VIEW_ROWS.answer1]);
   } finally {
     view.unmount();
   }
@@ -154,20 +155,96 @@ test("two requirements caused by one answer share its words, drawn once", () => 
   }
 });
 
-test("a group reads requirement first: its requirements, then the one source that caused them after the last", () => {
+test("each group reads requirement first: its requirements, then the one source that caused them after the last", () => {
   const view = drawView("spec");
   try {
-    const group = view.part("data-view-group", VIEW_ROWS.answer1);
-    const parts = [...group.querySelectorAll("[data-view-requirement], [data-view-source]")].map(
+    const parts = [
+      ...view.container.querySelectorAll("[data-view-requirement], [data-view-source]"),
+    ].map(
       (each) =>
         each.getAttribute("data-view-requirement") ??
         `source ${each.getAttribute("data-view-source")}`
     );
-    expect(parts).toEqual([VIEW_ROWS.r1, VIEW_ROWS.r2, `source ${VIEW_ROWS.answer1}`]);
+    expect(parts).toEqual([
+      VIEW_ROWS.r1,
+      VIEW_ROWS.r2,
+      `source ${VIEW_ROWS.answer1}`,
+      VIEW_ROWS.r3,
+      `source ${VIEW_ROWS.answer2}`,
+      VIEW_ROWS.r4,
+      `source ${VIEW_ROWS.post}`,
+    ]);
   } finally {
     view.unmount();
   }
 });
+
+const question = answered(treeNode({ id: "a-first", kind: "ask", text: "Where does it go?" }), {
+  text: "To the log.",
+});
+const madeAt = "2026-12-20T12:00:00Z";
+const between = treeNode(
+  { id: "a-between", kind: "ask", made_at: madeAt, text: "And after a failure?" },
+  question
+);
+const requirement = (id: string, parent: ConversationNode = question): ConversationNode =>
+  treeNode({ id, kind: "requirement", made_at: madeAt, text: `Rule ${id}.` }, parent);
+const read = requirement("read");
+const other = requirement("other");
+const first = requirement("first");
+const under = requirement("under", between);
+
+test.each<[string, ConversationNode[], ConversationNode[], string[]]>([
+  [
+    "another one of its group moves above the question before them",
+    [between, under, read, other],
+    [other, between, under, read],
+    ["other", "under", "read"],
+  ],
+  [
+    "one is written above the question before its group",
+    [between, under, read, other],
+    [first, between, under, read, other],
+    ["first", "under", "read", "other"],
+  ],
+  [
+    "the only one above the question before its group is rejected",
+    [first, between, under, read, other],
+    [{ ...first, state: "gone" }, between, under, read, other],
+    ["under", "read", "other"],
+  ],
+  [
+    "the first one of its group is rejected",
+    [other, read],
+    [{ ...other, state: "gone" }, read],
+    ["read"],
+  ],
+])(
+  "a requirement of the Spec and the words that caused it are not drawn new when %s",
+  (_what, before, after, order) => {
+    const view = drawView("spec", { nodes: [question, ...before] });
+    try {
+      const answer = answerRowId(rowIdOf("ask", question.id));
+      const drawn = new Map(
+        [...view.container.querySelectorAll("[data-view-requirement]")].map((each) => [
+          each.getAttribute("data-view-requirement"),
+          each,
+        ])
+      );
+      const words = view.part("data-view-source", answer);
+      view.redraw([question, ...after]);
+      const ids = order.map((id) => rowIdOf("requirement", id));
+      expect(view.ids("data-view-requirement")).toEqual(ids);
+      const drawnNew = ids.filter(
+        (id) => drawn.has(id) && drawn.get(id) !== view.part("data-view-requirement", id)
+      );
+      expect(drawnNew).toEqual([]);
+      expect(view.part("data-view-source", answer)).toBe(words);
+    } finally {
+      view.unmount();
+    }
+  }
+);
 
 test("a further answer that informed a requirement is one line under it: the chosen words, as a link that opens its place", async () => {
   const view = drawView("spec");

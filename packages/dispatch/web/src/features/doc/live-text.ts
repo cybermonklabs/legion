@@ -1,11 +1,12 @@
+import type { ArtifactText } from "@legion/contracts";
 import { hashKey, type QueryClient, queryOptions, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-
 import { api } from "../../api/client";
 import { newVersionTargets } from "../../api/event-refresh";
-import { readOut } from "../../api/query-client";
+import { readOut, signedInLogin } from "../../api/query-client";
 import { type RefreshTarget, refreshQueries } from "../../api/query-refresh";
-import type { Artifact, ArtifactText, AuthenticatedUser } from "../../api/types";
+import { sameRead } from "../../api/read-purpose";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { useReadAgainOnFocus } from "../../hooks/useReadAgainOnFocus";
 
 export const liveTextQueryOptions = (artifactId: string) =>
@@ -14,20 +15,32 @@ export const liveTextQueryOptions = (artifactId: string) =>
     queryFn: () => api.getArtifactText(artifactId),
   });
 
-/** Reads the text with a request that starts after this call, never with the answer of an earlier one. */
+export function versionRead(artifactId: string, version: number | undefined, enabled: boolean) {
+  return queryOptions({
+    enabled: enabled && version !== undefined,
+    queryFn: () => {
+      if (version === undefined) {
+        throw new Error("A version read needs the version to read.");
+      }
+      return api.getArtifactVersion(artifactId, version);
+    },
+    queryKey: ["artifact", artifactId, "version", version],
+  });
+}
+
 export async function readLiveTextAnew(
   queryClient: QueryClient,
   artifactId: string
 ): Promise<ArtifactText> {
+  const same = sameRead();
   const options = liveTextQueryOptions(artifactId);
   await readOut(queryClient, options.queryKey)?.catch(() => undefined);
-  return queryClient.fetchQuery({ ...options, staleTime: 0 });
+  return same(() => queryClient.fetchQuery({ ...options, staleTime: 0 }));
 }
 
-/** Refreshes what a new version of the document refreshes, except its text. */
-export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artifact): void {
+export function refreshReadsBesideText(queryClient: QueryClient, artifact: ShownArtifact): void {
   const text = hashKey(liveTextQueryOptions(artifact.id).queryKey);
-  const viewer = queryClient.getQueryData<AuthenticatedUser>(["whoami"])?.login;
+  const viewer = signedInLogin(queryClient);
   refreshQueries(
     queryClient,
     newVersionTargets(artifact, viewer).map(
@@ -40,17 +53,13 @@ export function refreshReadsBesideText(queryClient: QueryClient, artifact: Artif
   );
 }
 
-/**
- * Keeps a place that shows the document able to come back from a failed read of its text: a window
- * focus reads the text again, and once the place has text, the document's other reads follow it.
- */
 export function useTextAgainOnFocus({
   artifact,
   artifactId,
   failed,
   watches,
 }: {
-  readonly artifact: Artifact | undefined;
+  readonly artifact: ShownArtifact | undefined;
   readonly artifactId: string;
   readonly failed: boolean;
   readonly watches: boolean;

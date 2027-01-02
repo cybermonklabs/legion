@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 )
 
@@ -46,7 +47,7 @@ func (s *Server) createSearchOpenedHit(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusCreated, hit)
+	routing.WriteJSON(w, http.StatusCreated, hit)
 }
 
 func (s *Server) storeSearchOpenedHit(ctx context.Context, caller model.Actor, search string, input searchOpenedHitInput) (searchOpenedHit, error) {
@@ -81,7 +82,7 @@ func (s *Server) requireOpenedHitAtRank(ctx context.Context, caller model.Actor,
 	if err != nil {
 		return err
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the read of search record %s: %w", search, err)
 	}

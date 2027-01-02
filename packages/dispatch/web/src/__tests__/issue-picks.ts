@@ -1,10 +1,9 @@
 import { expect } from "bun:test";
+import type { Issue, IssueDetails, IssueSummary } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 import { waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-
 import { DispatchQueryClient } from "../api/query-client";
-import type { Issue, IssueDetails } from "../api/types";
 import { panelOf } from "./list-picks";
 
 export const issue: Issue = {
@@ -56,6 +55,15 @@ export const details: IssueDetails = {
   open_asks: [],
   progress: { tasks: null, children: null },
   referenced_by_count: null,
+};
+
+export const issueSummary: IssueSummary = {
+  ...issue,
+  open_asks: 0,
+  progress: details.progress,
+  route_holder: details.route_holder,
+  route_status: details.route_status,
+  route_status_reason: details.route_status_reason,
 };
 
 export function signedInHolding(

@@ -24,9 +24,8 @@ import (
 	gws "github.com/gorilla/websocket"
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/cipheroauth"
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -39,6 +38,8 @@ import (
 const revokeBound = 10 * time.Second
 
 const revokeOpenBound = 3 * time.Second
+
+const revokeAdmin = "token.admin@d.example"
 
 const revokeWriterEvery = 200 * time.Millisecond
 
@@ -200,38 +201,24 @@ type revokeRow struct {
 	hold    time.Duration
 }
 
-func revokeAtTheBroker(t *testing.T, rig *ciphertest.Rig, token string) time.Time {
+func revokeAtTheBroker(t *testing.T, rig *brokerRig, token string) time.Time {
 	t.Helper()
-	form := url.Values{"token": {token}, "token_type_hint": {"access_token"}, "client_id": {cipheroauth.ExchangeClientID}}
-	request, err := http.NewRequest(http.MethodPost, rig.URL+"/v1/oauth/revoke", strings.NewReader(form.Encode()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	request.Header.Set("Authorization", "Bearer "+rig.UIToken)
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("revoke the token at the broker: %v", err)
-	}
-	answered := time.Now()
-	defer response.Body.Close()
-	body, _ := io.ReadAll(response.Body)
-	if response.StatusCode != http.StatusOK {
-		t.Fatalf("revoke the token at the broker: %d %s, want 200", response.StatusCode, body)
-	}
-	if read := rig.Introspect(t, token); read.Active {
+	rig.RevokeToken(token)
+	revoked := time.Now()
+	if read := rig.introspect(t, token); read.Active {
 		t.Fatalf("the broker still reads the revoked token as live: %+v", read)
 	}
-	return answered
+	return revoked
 }
 
 func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	rig := ciphertest.NewRig(t)
+	rig := newBrokerRig(t)
 	pair := newPair(t)
-	accountToken := writeFile(t, "dispatch-account-token", rig.UIToken)
+	accountToken := writeFile(t, "dispatch-account-token", brokerAccountToken)
 	env := map[string]string{
+		"DISPATCH_ADMINS":                           revokeAdmin,
 		"DISPATCH_DEV_SIGNIN":                       "1",
 		"DISPATCH_DEV_SIGNIN_SHARED_KEY":            "credential-revoke-harness",
 		"DISPATCH_IDENTITY":                         "cookie",
@@ -240,6 +227,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		"DISPATCH_SERVER_URL":                       revokeOrigin,
 		"DISPATCH_AGENT_SECRETS_URL":                rig.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": accountToken,
+		"DISPATCH_TEST_BROKER_TOKEN_GIVE_UP":        clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 	}
 	if check := os.Getenv("DISPATCH_REVOKE_TEST_CHECK"); check != "" {
 		t.Logf("DISPATCH_REVOKE_TEST_CHECK=%s: both processes check their sockets every %s (DISPATCH_TEST_CREDENTIAL_CHECK), so the rows' sockets outlive 10 seconds", check, check)
@@ -375,7 +363,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row := &revokeRow{name: "a personal token's revoke", bound: revokeBound, sockets: map[string]*revokeSocket{}}
 		row.sockets["live socket"] = openLiveOn(t, b, bearer)
 		row.began = time.Now()
-		revokeCall(t, a, http.MethodDelete, "/api/v1/me/agent-tokens/"+minted.ID, "", person, http.StatusNoContent)
+		revokeCall(t, a, http.MethodDelete, "/api/v2/tokens/"+minted.ID, "", person, http.StatusNoContent)
 		row.revoked = time.Now()
 		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 		await(t, row)
@@ -407,6 +395,95 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			t.Errorf("B refused the expired token with %q, want TOKEN_EXPIRED", row.code)
 		}
 	})
+	mintOn := func(t *testing.T, person http.Header, scopes ...string) (string, http.Header) {
+		t.Helper()
+		var minted expiringToken
+		if err := json.Unmarshal(revokeCall(t, a, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, map[string]any{"name": "a token", "scopes": scopes}), person, http.StatusCreated), &minted); err != nil || minted.ID == "" || minted.Token == "" {
+			t.Fatalf("mint the token: %v", err)
+		}
+		return minted.ID, http.Header{"Authorization": {"Bearer " + minted.Token}}
+	}
+	admin := signInOn(t, a, revokeAdmin)
+	for n, how := range []struct {
+		name    string
+		browser bool
+		scopes  []string
+	}{
+		{"browser, writing", true, []string{model.ScopePerson}},
+		{"browser, read-only", true, []string{model.ScopeRead, model.ScopePerson}},
+		{"token, writing", false, []string{model.ScopePerson}},
+		{"token, read-only", false, []string{model.ScopeRead, model.ScopePerson}},
+	} {
+		t.Run("an administrator's revoke through A: "+how.name, func(t *testing.T) {
+			t.Parallel()
+			owner := signInOn(t, a, fmt.Sprintf("admin.revoked.%d@d.example", n))
+			id, bearer := mintOn(t, owner, how.scopes...)
+			revoker := admin
+			if !how.browser {
+				_, revoker = mintOn(t, admin, model.ScopePerson, model.ScopeApprove)
+			}
+			row := &revokeRow{name: "admin's " + how.name, bound: revokeBound, sockets: map[string]*revokeSocket{}}
+			row.sockets["document socket"] = openDocumentOn(t, b, specBy(t, a, owner), bearer)
+			if !slices.Contains(how.scopes, model.ScopeRead) {
+				row.sockets["live socket"] = openLiveOn(t, b, bearer)
+			}
+			revokeCall(t, b, http.MethodGet, "/api/v1/whoami", "", bearer, http.StatusOK)
+			row.began = time.Now()
+			answer, err := revokeSend(a, http.MethodDelete, "/api/v2/tokens/"+id, "", revoker)
+			row.revoked = time.Now()
+			if err != nil {
+				t.Fatalf("the administrator's revoke on A: %v", err)
+			}
+			if answer.status != http.StatusNoContent {
+				still, err := revokeSend(b, http.MethodGet, "/api/v1/whoami", "", bearer)
+				t.Fatalf("the administrator's revoke on A: %s, want 204; the token's next request on B: %s (%v)", answer, still, err)
+			}
+			row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
+			await(t, row)
+			check(t, row, true)
+			if row.code != "TOKEN_REVOKED" {
+				t.Errorf("B refused the revoked token with %q, want TOKEN_REVOKED", row.code)
+			}
+			var listed struct {
+				Items []struct {
+					ID        string     `json:"id"`
+					RevokedAt *time.Time `json:"revoked_at"`
+					RevokedBy *string    `json:"revoked_by"`
+				} `json:"items"`
+			}
+			list := revokeCall(t, b, http.MethodGet, "/api/v2/me/agent-tokens", "", owner, http.StatusOK)
+			if err := json.Unmarshal(list, &listed); err != nil || len(listed.Items) != 1 || listed.Items[0].ID != id ||
+				listed.Items[0].RevokedAt == nil || listed.Items[0].RevokedBy == nil || *listed.Items[0].RevokedBy != revokeAdmin {
+				t.Errorf("the owner's list on B: %s (%v), want token %s alone, with the time of its revoke by %s", list, err, id, revokeAdmin)
+			}
+		})
+	}
+	t.Run("a person who is no administrator revokes nobody's token through A", func(t *testing.T) {
+		t.Parallel()
+		const missing = "00000000-0000-0000-0000-000000000000"
+		owner, other := signInOn(t, a, "still.live@d.example"), signInOn(t, a, "no.admin@d.example")
+		_, otherToken := mintOn(t, other, model.ScopePerson, model.ScopeApprove)
+		for how, revoker := range map[string]http.Header{"browser": other, "token": otherToken} {
+			for _, scopes := range [][]string{{model.ScopePerson}, {model.ScopeRead, model.ScopePerson}} {
+				id, bearer := mintOn(t, owner, scopes...)
+				held, err := revokeSend(a, http.MethodDelete, "/api/v2/tokens/"+id, "", revoker)
+				if err != nil {
+					t.Fatalf("the revoke of a token that holds %v, from their %s: %v", scopes, how, err)
+				}
+				absent, err := revokeSend(a, http.MethodDelete, "/api/v2/tokens/"+missing, "", revoker)
+				if err != nil {
+					t.Fatalf("the revoke of a missing token, from their %s: %v", how, err)
+				}
+				if held.status != http.StatusNotFound || held.code() != "AGENT_TOKEN_NOT_FOUND" || absent.status != held.status ||
+					string(held.body) != strings.ReplaceAll(string(absent.body), missing, id) {
+					t.Errorf("the revoke of a token that holds %v, from their %s: %s; of a missing one: %s; want one 404 AGENT_TOKEN_NOT_FOUND", scopes, how, held, absent)
+				}
+				for _, process := range []*dispatchProcess{a, b} {
+					revokeCall(t, process, http.MethodGet, "/api/v1/whoami", "", bearer, http.StatusOK)
+				}
+			}
+		}
+	})
 	brokerRow := func(t *testing.T, name, what string, open func(token string, key *ecdsa.PrivateKey) *revokeSocket) {
 		t.Helper()
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -416,7 +493,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		token := brokerToken(t, rig, key)
 		row := &revokeRow{name: name, sockets: map[string]*revokeSocket{what: open(token, key)}}
 
-		hold, err := ciphertoken.ValidFor(rig.Introspect(t, token))
+		hold, err := ciphertoken.ValidFor(rig.introspect(t, token))
 		if err != nil {
 			t.Fatalf("the broker's introspection of the token states no validity: %v", err)
 		}
@@ -460,11 +537,15 @@ func logRevokeTable(t *testing.T, rows []*revokeRow) {
 			sockets = append(sockets, what)
 		}
 		slices.Sort(sockets)
+		if len(sockets) == 0 {
+			fmt.Fprintf(&table, "%-28s %-16s %-10s %-12s %-12s %-8s %s\n", row.name, "-", "-", "-",
+				row.refused.Sub(row.revoked).Round(time.Millisecond), row.bound, hold)
+		}
 		for _, what := range sockets {
 			socket := row.sockets[what]
 			fmt.Fprintf(&table, "%-28s %-16s %-10d %-12s %-12s %-8s %s\n", row.name, what, socket.frames,
 				socket.at.Sub(row.revoked).Round(time.Millisecond), row.refused.Sub(row.revoked).Round(time.Millisecond), row.bound, hold)
 		}
 	}
-	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to the personal token's revoke, EndJudged's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
+	t.Logf("c-c-revoke, the time from each revocation to its socket's close on B and to B's first refused request, each row timed from its revocation's answer (A's to the sign-out and to each personal token's revoke, EndJudged's for the Membership row, the broker's to a broker token's revoke), or from the token's expiry for that row:\n%s", table.String())
 }

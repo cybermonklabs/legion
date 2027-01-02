@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +41,7 @@ const (
 )
 
 type agentRoutesFixture struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	stream  *agentstream.Memory
 	message string
 	files   map[string]string
@@ -78,13 +80,13 @@ func newAgentRoutesFixture(t *testing.T) *agentRoutesFixture {
 			privateAgent: {Pod: "private-pod", Owner: apitest.SightControl}, publicAgent: {Pod: "public-pod"},
 		}},
 	})
-	fixture.SightFixture = testserver.SightFixtureOn(t, rig, func(sight *testserver.SightFixture) { fixture.plant(t, sight) })
+	fixture.SightFixture = routedrives.SightFixtureOn(t, rig, func(sight *routedrives.SightFixture) { fixture.plant(t, sight) })
 	apitest.SeedExec(t, rig.Database, "tie the agents to their people", `insert into session_owners (session_id, login) values ($1, $2), ($3, $4)`,
 		privateAgent, apitest.SightControl, publicAgent, apitest.SightOutsider)
 	return fixture
 }
 
-func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture) {
+func (f *agentRoutesFixture) plant(t *testing.T, sight *routedrives.SightFixture) {
 	t.Helper()
 	rig := sight.Rig
 	apitest.SeedExec(t, rig.Database, "place the agents", `insert into session_projects (session_id, project_key) values ($1, $2), ($3, $4)`,
@@ -97,7 +99,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	for agent, word := range map[string]string{privateAgent: plantedWord, publicAgent: openWord} {
 		uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/agents/"+agent+"/artifacts",
 			map[string]string{"name": word + ".txt"}, word+".txt", "text/plain", []byte(word+" text"), "alice")
-		f.files[agent] = apitest.DecodeBody[core.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
+		f.files[agent] = apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, apitest.WantStatus(t, "upload a file to "+agent, uploaded, http.StatusCreated)).Artifact.ID
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": word + " message", "delivery": "btw"}, "alice")
 		direct := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "send "+agent+" a message", sent, http.StatusCreated)).ID
 		if agent == privateAgent {
@@ -125,6 +127,7 @@ func (f *agentRoutesFixture) plant(t *testing.T, sight *testserver.SightFixture)
 	f.plantOnIssue(t, sight, privateAgent, sight.Seen.Issue, plantedWord+" public issue")
 	file := f.files[publicAgent]
 	f.plantPosts(t, sight, publicAgent, nil, &file, openWord+" file")
+	(&testserver.AnswersFixture{Database: rig.Database}).CatchUpAnswers(t)
 }
 
 func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, login string) *httptest.ResponseRecorder {
@@ -134,16 +137,21 @@ func (f *agentRoutesFixture) replyToBlock(t *testing.T, handler http.Handler, lo
 	}, login, keyFor("block-reply", login))
 }
 
-func (f *agentRoutesFixture) deliver(t *testing.T, sight *testserver.SightFixture, agent, message, reply string) {
+func (f *agentRoutesFixture) deliver(t *testing.T, sight *routedrives.SightFixture, agent, message, reply string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, "a taken attempt of a message", `
 		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 2, 'btw', $2, 'sent')`, message, agent)
 	apitest.SeedExec(t, sight.Rig.Database, "the agent's reply", `
-		insert into messages (issue_key, author, body, target, in_reply_to)
-		select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1`, message, agent, reply)
+		with reply as (
+			insert into messages (issue_key, author, body, target, in_reply_to)
+			select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), $3::text, target, id from messages where id = $1 returning *
+		)
+		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key, parties)
+		select 'message', reply.id::text, 'message', 'project', 'live', reply.created_at, reply.author, 0, asked.project_key, asked.parties
+		from reply join graph_nodes asked on asked.kind = 'message' and asked.id = reply.in_reply_to::text`, message, agent, reply)
 }
 
-func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightFixture, agent, issue, words string) {
+func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *routedrives.SightFixture, agent, issue, words string) {
 	t.Helper()
 	f.plantPosts(t, sight, agent, &issue, nil, words)
 	message := apitest.CreateIssueMessage(t, sight.Rig.Handler, issue, map[string]any{
@@ -152,7 +160,7 @@ func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *testserver.SightF
 	f.deliver(t, sight, agent, message.ID, words+" reply")
 }
 
-func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFixture, agent string, issue, artifact *string, words string) {
+func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *routedrives.SightFixture, agent string, issue, artifact *string, words string) {
 	t.Helper()
 	apitest.SeedExec(t, sight.Rig.Database, words+" posts delivered to "+agent, `
 		with answered as (
@@ -166,17 +174,20 @@ func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *testserver.SightFix
 		), said as (
 			insert into comments (issue_key, artifact_id, author, body)
 			values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $4::text || ' comment') returning *
+		), written as (
+			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
+			select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
+				'{"kind":"user","id":"alice"}', payload, true
+			from (
+				select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
+				union all
+				select 1001, 'ask.resolved', to_jsonb(declined) from declined
+				union all
+				select 1002, 'comment.created', to_jsonb(said) from said
+			) written
+			returning id
 		)
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, published_at, published_destinations)
-		select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
-			'{"kind":"user","id":"alice"}', payload, true, now(), array[$5::text]
-		from (
-			select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
-			union all
-			select 1001, 'ask.resolved', to_jsonb(declined) from declined
-			union all
-			select 1002, 'comment.created', to_jsonb(said) from said
-		) written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {
@@ -193,7 +204,7 @@ func keyFor(parts ...string) string {
 	return strings.NewReplacer("/", ".", "@", ".").Replace(strings.Join(parts, "-"))
 }
 
-var perRequestValues = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z|"cursor":"[^"]*"`)
+var perRequestValues = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\d{4}-\d\d-\d\dT[0-9:.]+Z`)
 
 func requireAnswersAsUnknown(t *testing.T, what string, private, unknown *httptest.ResponseRecorder) {
 	t.Helper()
@@ -368,6 +379,36 @@ func TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows(t *testing.T) {
 		}
 	})
 
+	t.Run("a token with the person scope reads the answers while no session's owner can be read", func(t *testing.T) {
+		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "answers-without-owners", []string{model.ScopePerson}).Token
+		apitest.SeedExec(t, f.Rig.Database, "take the read of the owners away",
+			`alter function public.dispatch_session_of_another(text, text) rename to dispatch_session_of_another_away`)
+		defer apitest.SeedExec(t, f.Rig.Database, "give the read of the owners back",
+			`alter function public.dispatch_session_of_another_away(text, text) rename to dispatch_session_of_another`)
+		for _, path := range []string{"/api/v1/agents/%s/answers", "/api/v1/agents/%s/answers?after=" + f.cursor, "/api/v2/agents/%s/answers"} {
+			get := func(agent string) *httptest.ResponseRecorder {
+				t.Helper()
+				return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodGet, fmt.Sprintf(path, agent), token, nil)
+			}
+			unknown := apitest.WantStatus(t, "an agent nobody knows on "+path, get(unknownAgent), http.StatusInternalServerError)
+			requireAnswersAsUnknown(t, "the token on "+path, get(privateAgent), unknown)
+		}
+	})
+
+	t.Run("an agent's report that names another agent in its body", func(t *testing.T) {
+		token := apitest.MintPersonalToken(t, f.Rig.Handler, apitest.SightOutsider, "report-for-another", []string{}).Token
+		report := func(named string) *httptest.ResponseRecorder {
+			t.Helper()
+			return apitest.BearerTokenRequest(t, f.Rig.Handler, http.MethodPut, "/api/v2/agents/"+publicAgent+"/unsubscribe-requests/dispatch-1/report", token,
+				map[string]any{"actor": apitest.NamedSession(named)})
+		}
+		unknown := report(unknownAgent)
+		if unknown.Code != http.StatusForbidden || !strings.Contains(unknown.Body.String(), "SESSION_SCOPE") {
+			t.Errorf("a report for an agent nobody knows answers %d %s, want 403 SESSION_SCOPE", unknown.Code, unknown.Body)
+		}
+		requireAnswersAsUnknown(t, "a report for the private agent", report(privateAgent), unknown)
+	})
+
 	t.Run("while every project is public", func(t *testing.T) {
 		f.HiddenNoLonger(t)
 		for _, read := range reads {
@@ -403,8 +444,8 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 				return apitest.WantStatus(t, "send "+agent+" a message", f.post(t, fmt.Sprintf(messages, agent), login,
 					keyFor(version, login, agent), map[string]any{"body": "A question from " + login, "delivery": "btw"}), http.StatusCreated)
 			}
-			if member := send(privateAgent, apitest.SightControl).Body.String(); !strings.Contains(member, plantedWord+" title") || !strings.Contains(member, attempt) {
-				t.Errorf("a member's send answers %s, want the settled attempt with the agent's title", member)
+			if member := send(privateAgent, apitest.SightControl).Body.String(); !strings.Contains(member, attempt) {
+				t.Errorf("a member's send answers %s, want the settled attempt with its reason", member)
 			}
 			private, unknown := send(privateAgent, apitest.SightOutsider), send(unknownAgent, apitest.SightOutsider)
 			requireAnswersAsUnknown(t, "the first send", private, unknown)
@@ -417,8 +458,8 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			if err := f.Rig.Database.Pool.QueryRow(t.Context(), `select coalesce(error, '') from message_deliveries where message_id = $1 and attempt = 1`, toPrivate.ID).Scan(&settled); err != nil {
 				t.Fatalf("read the settled attempt: %v", err)
 			}
-			if !strings.Contains(settled, plantedWord+" title") {
-				t.Fatalf("the settled attempt's error is %q, want one that names the agent's title", settled)
+			if !strings.Contains(settled, attempt) {
+				t.Fatalf("the settled attempt's error is %q, want the reason that the outsider may not read", settled)
 			}
 			private, unknown = send(privateAgent, apitest.SightOutsider), send(unknownAgent, apitest.SightOutsider)
 			if !apitest.Replayed(private) || !apitest.Replayed(unknown) {
@@ -427,6 +468,17 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			requireAnswersAsUnknown(t, "the repeated send", private, unknown)
 			requireAnswersAsUnknown(t, "the sent message",
 				f.get(t, version+"/messages/"+toPrivate.ID, apitest.SightOutsider), f.get(t, version+"/messages/"+toUnknown.ID, apitest.SightOutsider))
+			testserver.SafeHorizon(t, f.Rig.Served)
+			for _, list := range []string{"/messages", "/artifacts", "/answers", "/answers?after=" + f.cursor} {
+				if version == "/api/v2" && strings.Contains(list, "after=") {
+					continue
+				}
+				read := func(agent string) *httptest.ResponseRecorder {
+					t.Helper()
+					return apitest.WantStatus(t, "the outsider's list"+list, f.get(t, version+"/agents/"+agent+list, apitest.SightOutsider), http.StatusOK)
+				}
+				requireAnswersAsUnknown(t, "the outsider's list"+list+" after their own message", read(privateAgent), read(unknownAgent))
+			}
 
 			reply := func(agent, login, parent string) *httptest.ResponseRecorder {
 				return f.post(t, fmt.Sprintf(messages, agent), login, uuid.NewString(), map[string]any{"body": "A reply", "delivery": "btw", "in_reply_to": parent})
@@ -465,7 +517,7 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		})
 	}
 
-	t.Run("a repeated send to an agent that turned private since", func(t *testing.T) {
+	t.Run("a repeated send and a repeated stop of an agent that turned private since", func(t *testing.T) {
 		type sent struct {
 			Deliveries []model.MessageDelivery `json:"deliveries"`
 			Recipients model.WriteRecipients   `json:"write_recipients"`
@@ -475,15 +527,44 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			return apitest.WantStatus(t, "send the public agent a message on "+version, f.post(t, version+"/agents/"+publicAgent+"/messages", apitest.SightOutsider,
 				keyFor(version, "before-and-after"), map[string]any{"body": "Sent while the agent was public", "delivery": "btw"}), http.StatusCreated)
 		}
+		f.stream.SetInterrupt(publicAgent, agentstream.Frame(`{"v":1,"outcome":"cannot_stop","reason":"`+openWord+` reason"}`))
+		stop := func(version, login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.post(t, version+"/agents/"+publicAgent+"/interrupts", login, keyFor(version, login, "stop-before-and-after"), map[string]any{"turn_id": "turn-of-the-public-agent"})
+		}
+		padded := func(login string) *httptest.ResponseRecorder {
+			t.Helper()
+			return f.post(t, "/api/v2/agents/%20"+publicAgent+"/interrupts", login, keyFor(login, "stop-under-a-padded-id"), map[string]any{"turn_id": "turn-of-the-public-agent"})
+		}
+		requireKept := func(what string, again *httptest.ResponseRecorder) {
+			t.Helper()
+			if again.Code != http.StatusOK || !apitest.Replayed(again) || !strings.Contains(again.Body.String(), openWord+" reason") {
+				t.Errorf("%s answers %d %v %s, want the kept answer", what, again.Code, again.Header(), again.Body)
+			}
+		}
+		apitest.WantStatus(t, "the outsider stops the public agent under a padded id", padded(apitest.SightOutsider), http.StatusOK)
+		requireKept("the same stop repeated while the outsider sees the agent", padded(apitest.SightOutsider))
 		versions := []string{"/api/v1", "/api/v2"}
 		for _, version := range versions {
+			for _, login := range []string{apitest.SightControl, apitest.SightOutsider} {
+				if first := apitest.WantStatus(t, login+" stops the public agent on "+version, stop(version, login), http.StatusOK); !strings.Contains(first.Body.String(), openWord+" reason") {
+					t.Fatalf("%s: the first stop by %s answers %s, want the agent's reason", version, login, first.Body)
+				}
+			}
 			if first := apitest.DecodeBody[sent](t, send(version)); len(first.Recipients.Items) == 0 {
 				t.Fatalf("%s: the first answer names the recipients %+v, want the agent", version, first.Recipients)
 			}
 		}
 		apitest.SeedExec(t, f.Rig.Database, "place the public agent in the private project",
 			`insert into session_projects (session_id, project_key) values ($1, $2)`, publicAgent, apitest.SightHidden)
+		if again := padded(apitest.SightOutsider); !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
+			t.Errorf("the outsider's stop repeated under a padded id answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", again.Code, again.Body)
+		}
 		for _, version := range versions {
+			requireKept(version+": a member's repeated stop", stop(version, apitest.SightControl))
+			if again := stop(version, apitest.SightOutsider); again.Code != http.StatusOK || !strings.Contains(again.Body.String(), "ANSWER_NOT_KEPT") || strings.Contains(again.Body.String(), openWord) {
+				t.Errorf("%s: the outsider's repeated stop answers %d %s, want ANSWER_NOT_KEPT without the agent's reason", version, again.Code, again.Body)
+			}
 			answer := send(version)
 			repeated := apitest.DecodeBody[sent](t, answer)
 			if !apitest.Replayed(answer) || repeated.Recipients.Known || len(repeated.Recipients.Items) != 0 {
@@ -494,6 +575,50 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 			}
 		}
 	})
+}
+
+func TestARefusedMentionOfAPrivateProjectsAgentDoesNotTellItsTitle(t *testing.T) {
+	t.Parallel()
+	f := newAgentRoutesFixture(t)
+	on := "/issues/" + f.Seen.Issue
+	comment := apitest.DecodeMentionedComment(t, apitest.WantStatus(t, "a member's comment that mentions the private agent",
+		f.post(t, "/api/v1"+on+"/comments", apitest.SightControl, uuid.NewString(), map[string]any{
+			"body": "Is it done?", "mentions": []map[string]any{{"target": "session:" + privateAgent}}, "delivery": "btw",
+		}), http.StatusCreated))
+	if settled := testserver.SettledCommentDeliveries(t, f.Rig.Database, comment.ID); len(settled) != 1 || settled[0].State != model.DeliveryStateFailed {
+		t.Fatalf("the mention settled as %+v, want one failed attempt", settled)
+	}
+	message := apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "a member's message at the public issue to the private agent",
+		f.post(t, "/api/v1"+on+"/messages", apitest.SightControl, uuid.NewString(), map[string]any{
+			"body": "Is it done?", "target": "session:" + privateAgent, "delivery": "btw",
+		}), http.StatusCreated)).ID
+	if settled := testserver.SettledMessageDelivery(t, f.Rig.Database, message, 1); settled.State != model.DeliveryStateFailed {
+		t.Fatalf("the message settled as %+v, want a failed attempt", settled)
+	}
+	titled := "session " + privateAgent + " (" + plantedWord + " title)"
+	unreadable := titled + " sent a delivery mode that cannot be read unambiguously"
+	for _, reason := range []struct{ name, stored, shown string }{
+		{"as Dispatch writes it", "", titled + " does not advertise btw"},
+		{"as an earlier listener wrote it of a mode that it could not read", unreadable, unreadable},
+	} {
+		t.Run(reason.name, func(t *testing.T) {
+			if reason.stored != "" {
+				apitest.SeedExec(t, f.Rig.Database, "store the mention's reason", `update comment_deliveries set error = $2, resolve_error = $2 where comment_id = $1`, comment.ID, reason.stored)
+				apitest.SeedExec(t, f.Rig.Database, "store the message's reason", `update message_deliveries set error = $2 where message_id = $1`, message, reason.stored)
+			}
+			for _, path := range []string{
+				"/api/v1" + on + "/comments", "/api/v2" + on + "/comments", "/api/v2/comments/" + comment.ID,
+				"/api/v1" + on + "/messages", "/api/v2" + on + "/message-threads", "/api/v1/messages/" + message, "/api/v2/messages/" + message,
+			} {
+				for login, shown := range map[string]string{apitest.SightOutsider: contracts.HiddenDeliveryCause, apitest.SightControl: reason.shown} {
+					answer := apitest.WantStatus(t, login+"'s read of "+path, f.get(t, path, login), http.StatusOK).Body.String()
+					if !strings.Contains(answer, `"error":"`+shown+`"`) || strings.Contains(answer, plantedWord+" title") != (login == apitest.SightControl) {
+						t.Errorf("%s tells %s %s, want the error %q, and the title of the private agent for the member alone", path, login, answer, shown)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestAVersionAnswerLeavesOutAnAuthorOfAProjectTheWriterDoesNotSee(t *testing.T) {

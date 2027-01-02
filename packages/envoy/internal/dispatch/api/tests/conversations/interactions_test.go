@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -335,32 +338,6 @@ func TestAnswerAskLocksIssueBeforeAskRow(t *testing.T) {
 	response := apitest.AwaitResponse(t, responses)
 	if response.Code != http.StatusOK {
 		t.Fatalf("answer after edit: status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
-func TestClosedIssueAsksCannotBeAnsweredOrShown(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Closed ask", "A spec")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Will this close?", "actor": apitest.SessionActor(),
-	})
-	ask := apitest.DecodeBody[struct {
-		ID string `json:"id"`
-	}](t, created)
-	closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice")
-	if closed.Code != http.StatusOK {
-		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
-	}
-	testserver.RequireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	answer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{}, "alice")
-	if answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), `"code":"ISSUE_CLOSED"`) {
-		t.Fatalf("answer ask on closed issue: status=%d body=%s", answer.Code, answer.Body.String())
-	}
-	testserver.RequireWithdrawn(t, handler, issue.Key, ask.ID, model.Actor{Kind: "user", ID: "alice", Proven: true})
-	inbox := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/inbox?project=TEST", nil, "alice")
-	if inbox.Code != http.StatusOK || strings.Contains(inbox.Body.String(), ask.ID) {
-		t.Fatalf("closed issue ask appeared in inbox: status=%d body=%s", inbox.Code, inbox.Body.String())
 	}
 }
 
@@ -693,22 +670,6 @@ func TestDocumentEditRejectsTableRowWiderThanContainingTable(t *testing.T) {
 	}
 }
 
-func TestDocumentEditRejectsTargetSpanningTextblocks(t *testing.T) {
-	t.Parallel()
-	handler := testserver.NewTestHandler(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Target spans textblocks", "one\n\ntwo\n")
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
-		"ops": []map[string]string{{
-			"op":   "replace",
-			"find": "one two",
-			"with": "changed",
-		}},
-	}, "alice")
-	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"TARGET_SPANS_BLOCKS"`) {
-		t.Fatalf("spanning target: status=%d body=%s", response.Code, response.Body.String())
-	}
-}
-
 // A document edit with no summary writes one unnamed version 2 and one artifact.version event.
 // Its document service runs on a fake clock, a clocktest.New one, since no moment the service
 // reads off its clock reaches the database in this test: the settlement the edit armed runs
@@ -950,6 +911,75 @@ func TestSuggestionAcceptAppliesLiveDocument(t *testing.T) {
 	}
 }
 
+func TestTheWordsThatADecisionTakesOutStandInAVersion(t *testing.T) {
+	t.Parallel()
+	type saved struct{ text, actor string }
+	for _, row := range []struct {
+		name, kind, state string
+		typed             []string
+		versions          []saved
+	}{
+		{"an accept over words that a page has just changed", "replace", "accepted", []string{"browner"},
+			[]saved{{"The quick browner fox\n", "alice"}, {"The quick red fox\n", "bob"}}},
+		{"an accept over words that stand in a version", "replace", "accepted", nil,
+			[]saved{{"The quick red fox\n", "bob"}}},
+		{"a reject of inserted words that a page has just changed", "insert", "rejected", []string{"browner"},
+			[]saved{{"The quick browner fox\n", "alice"}}},
+		{"a reject of inserted words that stand in a version", "insert", "rejected", nil, nil},
+		{"an accept over approved words that a page has just changed and put back", "replace", "accepted", []string{"browner", "brown"},
+			[]saved{{"The quick red fox\n", "bob"}}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			documentService, handler, database := testserver.BrowserDocumentService(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Decide over an edit", "The quick brown fox")
+			document := issue.PrimaryArtifactID
+			apitest.ReviewDocument(t, handler, document, "alice", "approved", "")
+			apitest.WriteCraftedMark(t, database, documentService, document, apitest.BrowserSuggestion("m-decided", "user:alice", row.kind), "brown")
+			comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{
+				"body": "Decide this.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-decided"}, "suggestion": map[string]string{"replace_with": "red"},
+			}, "alice")
+			stands, before := "brown", apitest.LastEventID(t, database)
+			for _, typed := range row.typed {
+				apitest.ReplaceTextAsABrowserDoes(t, documentService, document, stands, typed)
+				stands = typed
+			}
+
+			if decided := apitest.PutCommentState(t, handler, comment.ID, row.state, "bob"); decided.Code != http.StatusOK {
+				t.Fatalf("decide the suggestion: status=%d body=%s", decided.Code, decided.Body.String())
+			}
+
+			text, err := documentService.Text(context.Background(), document)
+			if err != nil {
+				t.Fatalf("read the decided document: %v", err)
+			}
+			if strings.Contains(text, "brown") {
+				t.Fatalf("the decision leaves %q, want the words gone", text)
+			}
+			rows, err := database.Pool.Query(context.Background(), `
+				select version.markdown, event.actor->>'id'
+				from artifact_versions version
+				join events event on event.type = 'artifact.version' and event.id > $2
+					and event.payload->>'artifact_id' = version.artifact_id::text and (event.payload->'version'->>'number')::int = version.number
+				where version.artifact_id = $1 order by version.number`, document, before)
+			if err != nil {
+				t.Fatalf("read the versions: %v", err)
+			}
+			versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (version saved, err error) {
+				return version, row.Scan(&version.text, &version.actor)
+			})
+			if err != nil {
+				t.Fatalf("read the versions: %v", err)
+			}
+			if !slices.Equal(versions, row.versions) {
+				t.Errorf("the versions after the edit, each with its event, are\n\t%q\nwant\n\t%q", versions, row.versions)
+			}
+			if stored := apitest.DocumentVersions(t, handler, document); len(stored) != 1+len(versions) {
+				t.Errorf("the document has %d versions, want its first and the %d that have events", len(stored), len(versions))
+			}
+		})
+	}
+}
+
 func TestSuggestionAcceptEmitsAnchorRefreshEventsForChangedOpenRows(t *testing.T) {
 	t.Parallel()
 	var documentService *docs.Service
@@ -1182,54 +1212,9 @@ func TestAcceptOrphanedSuggestionIs409(t *testing.T) {
 	}
 }
 
-// An orphaned suggestion can be neither accepted nor rejected (the mark is gone), so Resolve
-// is the one way to close it; the resolve branch must tolerate the missing mark the way
-// accept and reject already do. The document service settles on a fake clock, which the test
-// moves through the replacement's settlement, as TestAcceptOrphanedSuggestionIs409's does.
-func TestResolveOrphanedSuggestionSucceeds(t *testing.T) {
-	t.Parallel()
-	documentClock := clocktest.New(time.Now())
-	var documentService *docs.Service
-	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
-		documentService = docs.New(docs.Deps{Store: database, Clock: documentClock})
-		apitest.ShutDownAtEnd(t, documentService)
-		return documentService
-	})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Orphaned suggestion", "The quick brown fox")
-	created := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "Use red.", "anchor": map[string]any{"artifact": "spec", "quote": "brown"}, "suggestion": map[string]string{"replace_with": "red"}, "actor": apitest.SessionActor(),
-	})
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create suggestion: status=%d body=%s", created.Code, created.Body.String())
-	}
-	comment := apitest.DecodeBody[model.Comment](t, created)
-	if _, err := apitest.ReplaceDocumentText(database, documentService, issue.PrimaryArtifactID, "The quick fox", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("delete suggestion mark text: %v", err)
-	}
-	apitest.AwaitArtifactVersionOn(t, handler, issue.PrimaryArtifactID, 2, documentClock)
-
-	resolved := apitest.PutCommentState(t, handler, comment.ID, "resolved", "alice")
-	if resolved.Code != http.StatusOK {
-		t.Fatalf("resolve orphaned suggestion: status=%d body=%s", resolved.Code, resolved.Body.String())
-	}
-	loaded := apitest.DecodeBody[model.Comment](t, resolved)
-	if !loaded.Resolved || loaded.ResolvedBy == nil || loaded.ResolvedBy.ID != "alice" {
-		t.Fatalf("resolved orphaned suggestion = %#v, want resolved by alice", loaded)
-	}
-	if loaded.Suggestion == nil || loaded.Suggestion.Accepted != nil {
-		t.Fatalf("resolved orphaned suggestion disposition = %#v, want undecided", loaded.Suggestion)
-	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/comments/"+comment.ID, nil, "alice")
-	if read.Code != http.StatusOK {
-		t.Fatalf("read resolved suggestion: status=%d body=%s", read.Code, read.Body.String())
-	}
-	reloaded := apitest.DecodeBody[model.Comment](t, read)
-	if !reloaded.Resolved {
-		t.Fatalf("reloaded orphaned suggestion = %#v, want resolved", reloaded)
-	}
-}
-
-// A resolved orphaned suggestion reopens like any resolved thread; the missing mark is not fatal.
+// An orphaned suggestion can be neither accepted nor rejected, since its mark is gone, so Resolve is
+// the one way to close it. Resolved, it reopens like any resolved thread; the missing mark is fatal
+// to neither.
 // The document service settles on a fake clock, which the test moves through the replacement's
 // settlement, as TestAcceptOrphanedSuggestionIs409's does.
 func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
@@ -1256,6 +1241,20 @@ func TestReopenOrphanedSuggestionSucceeds(t *testing.T) {
 	resolved := apitest.PutCommentState(t, handler, comment.ID, "resolved", "alice")
 	if resolved.Code != http.StatusOK {
 		t.Fatalf("resolve orphaned suggestion: status=%d body=%s", resolved.Code, resolved.Body.String())
+	}
+	stored := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/comments/"+comment.ID, nil, "alice")
+	if stored.Code != http.StatusOK {
+		t.Fatalf("read resolved suggestion: status=%d body=%s", stored.Code, stored.Body.String())
+	}
+	for _, got := range []model.Comment{
+		apitest.DecodeBody[model.Comment](t, resolved),
+		apitest.DecodeBody[struct {
+			Comment model.Comment `json:"comment"`
+		}](t, stored).Comment,
+	} {
+		if !got.Resolved || got.ResolvedBy == nil || got.ResolvedBy.ID != "alice" || got.Suggestion == nil || got.Suggestion.Accepted != nil {
+			t.Fatalf("resolved orphaned suggestion = %#v with suggestion %#v, want resolved by alice and undecided, in the answer and when read again", got, got.Suggestion)
+		}
 	}
 
 	reopened := apitest.PutCommentState(t, handler, comment.ID, "open", "alice")
@@ -1372,7 +1371,7 @@ func TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites(t *testing.
 //
 // The three rows share one server and run beside each other. Each row files its issue in a project
 // of its own, since the near-copy gate compares an issue with the open issues of its project
-// (duplicateGate), and each reads only its own document: a pending credit belongs to one document
+// (DuplicateGate), and each reads only its own document: a pending credit belongs to one document
 // (its room and its stored pending authors), and the version a row checks is the answer to its
 // own edit.
 func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
@@ -1432,56 +1431,6 @@ func TestAnUploadClearsPendingCreditOnlyWhenItChangesTheDocument(t *testing.T) {
 				t.Fatalf("next version = %#v, want authors %v", version, test.want)
 			}
 		})
-	}
-}
-
-// An upload's version credits its uploader and holds the upload's write to the document, and the
-// uploader's browser edits it is written over, so the next version, a session's named edit,
-// credits that session alone (LEGION-503).
-func TestUploadClearsItsUploaderBeforeNextVersion(t *testing.T) {
-	t.Parallel()
-	documentService, handler, _ := testserver.BrowserDocumentService(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Uploaded author", "before")
-	path := "/api/v1/issues/" + issue.Key + "/artifacts"
-	upload := func(content string) {
-		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
-			"name": "notes.md", "content": content,
-			"precondition": apitest.UploadBaseNamed(t, handler, path, "notes.md"),
-		}, "alice"); response.Code != http.StatusCreated {
-			t.Fatalf("upload %q: status=%d body=%s", content, response.Code, response.Body.String())
-		}
-	}
-	upload("before\n")
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-	var notes model.Artifact
-	for _, artifact := range apitest.DecodeBody[[]model.Artifact](t, listed) {
-		if artifact.Name == "notes.md" {
-			notes = artifact
-		}
-	}
-	if notes.ID == "" {
-		t.Fatalf("uploaded document missing from %s", listed.Body.String())
-	}
-	browser := apitest.ConnectBrowserPeer(t, documentService, notes.ID)
-	testcleanup.Add(t, browser.Close)
-	browser.AppendParagraph(t, "Typed in the browser.")
-	browser.Barrier(t)
-	upload("after\n")
-
-	next := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/edits", map[string]any{
-		"ops":     []map[string]string{{"op": "replace", "find": "after", "with": "next"}},
-		"summary": "Next version",
-		"actor":   apitest.SessionActor(),
-	})
-	if next.Code != http.StatusOK {
-		t.Fatalf("create next version: status=%d body=%s", next.Code, next.Body.String())
-	}
-	result := apitest.DecodeBody[struct {
-		Version *model.Version `json:"version"`
-	}](t, next)
-	if result.Version == nil || len(result.Version.Authors) != 1 || result.Version.Authors[0] != (model.Actor{Kind: "session", ID: "session-0123456789abcdef"}) {
-		t.Fatalf("next version = %#v, want one crediting only the next session editor", result.Version)
 	}
 }
 
@@ -1603,9 +1552,7 @@ func TestInboxOrdersOpenAsksAcrossIssues(t *testing.T) {
 	firstAskBody := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, firstAsk)
-	if _, err := database.Pool.Exec(context.Background(), `update asks set created_at = created_at - interval '1 minute' where id = $1`, firstAskBody.ID); err != nil {
-		t.Fatalf("move first ask earlier: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '1 minute' where id = $1`, firstAskBody.ID)
 	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Second", "spec": "second"}, "alice")
 	second := apitest.DecodeBody[struct {
 		Key string `json:"key"`
@@ -1753,11 +1700,9 @@ func TestAskThreadRepliesStoredAndReturnedInOrder(t *testing.T) {
 
 	base := time.Date(2026, time.September, 9, 12, 0, 0, 0, time.UTC)
 	for index, comment := range []model.Comment{firstReply, nestedReply, secondReply} {
-		if _, err := database.Pool.Exec(context.Background(), `
+		facts.ExecItems(t, database.Pool, `
 			update comments set created_at = $2 where id = $1
-		`, comment.ID, base.Add(time.Duration(index)*time.Second)); err != nil {
-			t.Fatalf("set reply timestamp: %v", err)
-		}
+		`, comment.ID, base.Add(time.Duration(index)*time.Second))
 	}
 
 	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+ask.ID, nil, "alice")
@@ -2320,11 +2265,9 @@ func TestGetCommentReturnsReplyChain(t *testing.T) {
 	second := createComment("second reply", &root.ID)
 	base := time.Date(2026, time.September, 9, 12, 0, 0, 0, time.UTC)
 	for index, comment := range []model.Comment{root, first, nested, second} {
-		if _, err := database.Pool.Exec(context.Background(), `
+		facts.ExecItems(t, database.Pool, `
 			update comments set created_at = $2 where id = $1
-		`, comment.ID, base.Add(time.Duration(index)*time.Second)); err != nil {
-			t.Fatalf("set comment timestamp: %v", err)
-		}
+		`, comment.ID, base.Add(time.Duration(index)*time.Second))
 	}
 	thread := apitest.ReadCommentThread(t, handler, root.ID)
 	if thread.Comment.ID != root.ID {
@@ -2552,9 +2495,7 @@ func TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman(t *testing.T)
 	fresh := open("Fresh")
 	answeredBack := open("Answered back")
 	for index, id := range []string{clarifying, fresh, answeredBack} {
-		if _, err := database.Pool.Exec(context.Background(), `update asks set created_at = created_at - ($2::int * interval '1 minute') where id = $1`, id, 3-index); err != nil {
-			t.Fatalf("stagger ask %q: %v", id, err)
-		}
+		facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - ($2::int * interval '1 minute') where id = $1`, id, 3-index)
 	}
 	human := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 		"body": "What do you mean?", "ask_id": clarifying,

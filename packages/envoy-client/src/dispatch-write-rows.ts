@@ -166,20 +166,24 @@ const uploadedDocument = /* @__PURE__ */ lazySchema("uploadedDocument", () => ({
 
 const actor = InboundActorSchema;
 
-const STORE_NOTHING = new WeakSet<z.ZodType>();
+export type WriteRow = Pick<z.ZodType, "safeParse">;
+
+const STORE_NOTHING = new WeakSet<WriteRow>();
 
 function storesNothing<Row extends z.ZodType>(row: Row): Row {
   STORE_NOTHING.add(row);
   return row;
 }
 
-export function rowStores(row: z.ZodType): boolean {
+export function rowStores(row: WriteRow): boolean {
   return !STORE_NOTHING.has(row);
 }
 
 const emptied = /* @__PURE__ */ lazySchema("emptied", () =>
   z.union([z.undefined(), writeObject({ value: z.looseObject({}).nullable() })])
 );
+
+export const UNREAD_ANSWER: WriteRow = { safeParse: (data) => ({ success: true, data }) };
 
 const advance = /* @__PURE__ */ lazySchema("advance", () =>
   z.looseObject(issueFields.advances.unwrap().unwrap().element.unwrap().shape)
@@ -236,6 +240,66 @@ const checkResultRecorded = /* @__PURE__ */ lazySchema("checkResultRecorded", ()
 const checkResultDryRun = storesNothing(
   /* @__PURE__ */ lazySchema("checkResultDryRun", () => z.looseObject({ line: z.string() }))
 );
+const claimedIssue = /* @__PURE__ */ lazySchema("claimedIssue", () =>
+  writeObject({
+    status: issueFields.status,
+    claim: z.looseObject({ at: z.string() }).nullable(),
+    legion_managed_status: z.boolean().optional(),
+  })
+);
+
+const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
+  writeObject({
+    id: z.string(),
+    name: z.string(),
+    order: z.number().refine(Number.isInteger),
+    tasks: z.array(z.string()),
+    missing_tasks: z.array(z.string()),
+    done_at: z.string().nullable(),
+    due_date: z.string().nullable(),
+    due_date_by: InboundActorSchema.nullable(),
+    due_date_set_at: z.string().nullable(),
+    updated_at: z.string(),
+    updated_by: InboundActorSchema,
+    issues: z.array(z.string()).optional(),
+    issue_details: z
+      .array(
+        z.looseObject({
+          key: issueFields.key,
+          title: issueFields.title,
+          status: issueFields.status,
+          closed_at: z.string().nullable(),
+          due_date: z.string().nullable(),
+        })
+      )
+      .optional(),
+    omitted_issues: z.number().int().nonnegative().optional(),
+    ask_details: z
+      .array(
+        z.looseObject({
+          id: z.string(),
+          title: z.string(),
+          state: z.string(),
+          recipient: z.string().nullable(),
+          issue_key: z.string(),
+        })
+      )
+      .optional(),
+    waits_for: z
+      .looseObject({
+        milestones: z.array(z.string()),
+        issues: z.array(z.string()),
+        omitted_issues: z.number().int().nonnegative(),
+        asks: z.array(z.string()).optional(),
+        omitted_asks: z.number().int().nonnegative().optional(),
+      })
+      .optional(),
+    expected_at: z.string().nullable().optional(),
+    expected_first_at: z.string().nullable().optional(),
+    expected_set_at: z.string().nullable().optional(),
+    expected_set_by: InboundActorSchema.nullable().optional(),
+  })
+);
 
 export const WRITE_ROWS = {
   issue: /* @__PURE__ */ lazySchema("WRITE_ROWS.issue", () =>
@@ -266,13 +330,16 @@ export const WRITE_ROWS = {
   updateIssueComponents: /* @__PURE__ */ lazySchema("WRITE_ROWS.updateIssueComponents", () =>
     updatedIssue.extend({ components })
   ),
-  claimIssue: /* @__PURE__ */ lazySchema("WRITE_ROWS.claimIssue", () =>
-    writeObject({
-      status: issueFields.status,
-      claim: z.looseObject({ at: z.string() }).nullable(),
-      legion_managed_status: z.boolean().optional(),
+  claimIssue: claimedIssue,
+  releaseIssueClaim: claimedIssue,
+  putMilestone: /* @__PURE__ */ lazySchema("WRITE_ROWS.putMilestone", () =>
+    milestone.extend({
+      created: z.boolean(),
+      dropped_tasks: z.array(z.string()).optional(),
+      dropped_issues: z.array(z.string()).optional(),
     })
   ),
+  removeMilestone: milestone,
   changeIssueStatus: /* @__PURE__ */ lazySchema("WRITE_ROWS.changeIssueStatus", () =>
     writeObject({
       changed: z
@@ -336,6 +403,12 @@ export const WRITE_ROWS = {
       version: z.number().int(),
       coverage: z.array(z.string()).nullish(),
       coverage_unread: z.boolean().optional(),
+      index_owed: z
+        .looseObject({
+          documents: z.array(z.looseObject({ issue: z.string(), slug: z.string() })),
+          more: z.number().int().optional(),
+        })
+        .optional(),
       ask: z
         .looseObject({
           ...ask,
@@ -387,9 +460,6 @@ export const WRITE_ROWS = {
       }),
     })
   ),
-  reportUnsubscribeRequest: /* @__PURE__ */ lazySchema("WRITE_ROWS.reportUnsubscribeRequest", () =>
-    z.unknown()
-  ),
   followAsk: /* @__PURE__ */ lazySchema("WRITE_ROWS.followAsk", () =>
     writeObject({ session_id: z.string(), since: z.string() })
   ),
@@ -417,6 +487,9 @@ export const WRITE_ROWS = {
     writeObject({ id: messageFields.id, advice })
   ),
   editMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.editMessage", () =>
+    writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
+  ),
+  deleteMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.deleteMessage", () =>
     writeObject({ id: messageFields.id, issue_key: messageFields.issue_key })
   ),
   agentMessage: /* @__PURE__ */ lazySchema("WRITE_ROWS.agentMessage", () =>
@@ -512,35 +585,6 @@ export const WRITE_ROWS = {
       name: artifactFields.name,
     })
   ),
-  invokeLens: /* @__PURE__ */ lazySchema("WRITE_ROWS.invokeLens", () =>
-    z.looseObject({
-      address: z.string(),
-      kind: z.string(),
-      on: z.string(),
-      visibility: z.string(),
-      author: z.looseObject({ kind: z.string(), id: z.string() }).nullable(),
-      triggered_by: z.string().nullable(),
-      verdict: z.string().nullable(),
-      findings: z
-        .array(z.looseObject({ address: z.string(), text: z.string(), visibility: z.string() }))
-        .nullable(),
-    })
-  ),
-  addLensFinding: /* @__PURE__ */ lazySchema("WRITE_ROWS.addLensFinding", () =>
-    z.looseObject({
-      address: z.string(),
-      lens: z.string(),
-      visibility: z.string(),
-    })
-  ),
-  writeRisk: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeRisk", () =>
-    z.looseObject({
-      address: z.string(),
-      lens: z.string(),
-      visibility: z.string(),
-      prevented_by: z.array(z.string()).nullable(),
-    })
-  ),
   conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>
     writeObject({
       nodes: z.array(
@@ -548,65 +592,16 @@ export const WRITE_ROWS = {
       ),
     })
   ),
-  writeConstraint: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeConstraint", () =>
+  recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>
     z.looseObject({
-      address: z.string(),
-      visibility: z.string(),
-      standard: z.string().nullable(),
-      reference: z.string().nullable(),
-      measurement: z.string().nullable(),
-      value: z.string().nullable(),
-      taken_where: z.string().nullable(),
-    })
-  ),
-  writePointer: /* @__PURE__ */ lazySchema("WRITE_ROWS.writePointer", () =>
-    z.looseObject({
-      action: z.string(),
-      kind: z.string(),
-      node: z.looseObject({ address: z.string() }),
-      to: z.looseObject({ address: z.string() }),
-      from: z.looseObject({ address: z.string() }).nullable(),
-    })
-  ),
-  writeNodeState: /* @__PURE__ */ lazySchema("WRITE_ROWS.writeNodeState", () =>
-    z.looseObject({
-      previous: z.string(),
-      node: z.looseObject({
-        address: z.string(),
-        kind: z.string(),
-        state: z.string(),
-        visibility: z.string(),
+      reminder: z.looseObject({
+        id: z.string(),
+        due_at: z.string(),
+        recorded_at: z.string(),
+        message: z.string(),
       }),
-    })
-  ),
-  settleNode: /* @__PURE__ */ lazySchema("WRITE_ROWS.settleNode", () =>
-    z.looseObject({
-      previous: z.string(),
-      node: z.looseObject({
-        address: z.string(),
-        kind: z.string(),
-        state: z.string(),
-        visibility: z.string(),
-      }),
-    })
-  ),
-  convertPremortem: /* @__PURE__ */ lazySchema("WRITE_ROWS.convertPremortem", () =>
-    z.looseObject({
-      summary: z.string(),
-      dry_run: z.boolean(),
-      already_converted: z.boolean(),
-      document: z.looseObject({ address: z.string() }),
-      lens: z.looseObject({ address: z.string().nullable() }),
-      risks: z
-        .array(
-          z.looseObject({
-            number: z.number().int(),
-            address: z.string().nullable(),
-            heading: z.string(),
-            prevented_by: z.array(z.string()).nullable(),
-          })
-        )
-        .nullable(),
+      next_due_at: z.string(),
+      now: z.string(),
     })
   ),
 } satisfies Record<string, z.ZodType>;

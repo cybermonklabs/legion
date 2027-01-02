@@ -353,7 +353,11 @@ func requireStoredAndTold(t *testing.T, publisher *mockPublisher, told bool) {
 		topics = append(topics, item.Topic)
 	}
 	stored := len(topics) >= 2 && strings.HasPrefix(topics[0], "envoy.ci.copies.") && strings.HasPrefix(topics[1], "envoy.ci.receipts.")
-	if !stored || told != (len(topics) > 2) {
+	agentsTold := stored && slices.ContainsFunc(topics[2:], func(topic string) bool {
+		tokens := strings.Split(topic, ".")
+		return len(tokens) < 5 || tokens[4] != contracts.GithubPullRequestWorkflowKind
+	})
+	if !stored || (!told && len(topics) > 2) || (told && !agentsTold) {
 		t.Errorf("the delivery published on %q, want its CI copy and receipt first, and agents told %t", topics, told)
 	}
 }

@@ -32,7 +32,7 @@ function times(rig: Rig, verb: "list" | "mail" | "receipt" | "refuse", until: nu
 const gaps = (at: readonly number[]) => at.map((now, n) => now - (at[n - 1] ?? 0));
 
 for (const random of [0, 0.999]) {
-  test(`HB4: each call without an answer pauses 5, 10, 20 and then 30 seconds${random > 0 ? ", and a quarter longer at most" : ""}`, () => {
+  test(`HB4: each call without an answer pauses 5, 10, 20 and then 30 seconds, a list 10, 20 and then 30${random > 0 ? ", and a quarter longer at most" : ""}`, () => {
     for (const verb of ["list", "mail", "receipt", "refuse"] as const) {
       const rig = idle();
       saveAll(rig);
@@ -49,17 +49,13 @@ for (const random of [0, 0.999]) {
           .run()
           .word("m1", verb === "receipt" ? "handled" : "never");
       const pauses = gaps(times(rig, verb, 3 * MINUTE));
-      const [first, second, third, ...rest] = pauses;
-      for (const [pause, named] of [
-        [first, 5_000],
-        [second, 10_000],
-        [third, 20_000],
-        ...rest.map((pause) => [pause, 30_000] as const),
-      ] as const) {
+      const growing = [5_000, 10_000, 20_000].slice(verb === "list" ? 1 : 0);
+      for (const [n, pause] of pauses.entries()) {
+        const named = growing[n] ?? 30_000;
         expect(pause).toBeGreaterThanOrEqual(named * (random > 0 ? 1.24 : 1));
         expect(pause).toBeLessThanOrEqual(named * (random > 0 ? 1.25 : 1) + 250);
       }
-      expect(rest.length).toBeGreaterThanOrEqual(3);
+      expect(pauses.length).toBeGreaterThanOrEqual(growing.length + 3);
     }
   });
 }
@@ -77,8 +73,8 @@ test("HB4: half an hour without an answer, one break in it, an hour of answers, 
   expect(rig.calls("mail")).toHaveLength(2);
   expect(rig.calls("receipt")).toHaveLength(before.receipt);
   expect(times(rig, "list", 30 * MINUTE).slice(0, 2)).toEqual([
-    15 * MINUTE + 5_000,
-    15 * MINUTE + 15_000,
+    15 * MINUTE + 10_000,
+    15 * MINUTE + 30_000,
   ]);
   expect(rig.calls("receipt")).toHaveLength(before.receipt);
   rig.answer("list", { ...STORED, list: { ...list, topics: ["T"] } });
@@ -122,7 +118,8 @@ test("HB3: after ten minutes without the service the receipt and the follow go o
   expect(rig.calls("receipt")).toHaveLength(calls.receipt);
   expect(rig.state.follows.changes.size).toBe(0);
   const told = rig.acts.flatMap((act) => (act.kind === "tell" ? [act.notice.kind] : []));
-  expect(told.filter((kind) => kind === "mail-silent")).toHaveLength(1);
+  expect(told.filter((kind) => kind === "receipts-silent")).toHaveLength(1);
+  expect(told).not.toContain("mail-silent");
   expect(told.filter((kind) => kind === "changes-silent")).toHaveLength(1);
 });
 
@@ -165,7 +162,7 @@ for (const verb of ["list", "mail", "receipt"] as const) {
         const live = { mailbox_id: "m1", copy: copy(2) };
         rig.event({ kind: "live", own: true, live }).run().word("m2", "handled");
       }
-      rig.advance(rig.now + 5_000);
+      rig.advance(rig.now + (verb === "list" ? 10_000 : 5_000));
       const newer = rig.last(verb);
       expect(newer.call).toBeGreaterThan(older.call);
       const refusal = code === "unavailable" ? { code, retry_after_ms: MINUTE } : { code };
@@ -205,7 +202,7 @@ for (const isWhole of [false, true])
     }
     const { request } = rig.last("list");
     expect(request).toMatchObject({ request: { whole: isWhole } });
-    for (const pause of [5_000, 10_000, 20_000]) {
+    for (const pause of [10_000, 20_000, 30_000]) {
       const [count, now] = [rig.calls("list").length, rig.now];
       rig
         .event({

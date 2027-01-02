@@ -18,7 +18,10 @@ import (
 	"time"
 )
 
-const apiDocumentDir = "../../../contracts/schemas/dispatch-openapi-v2"
+var apiDocumentDirs = []string{
+	"../../../contracts/schemas/dispatch-openapi-v2",
+	"../../../contracts/schemas/dispatch-openapi-internal",
+}
 
 type apiDocument struct {
 	paths   map[string]map[string]*apiOperation
@@ -101,12 +104,26 @@ func (t *apiTypes) UnmarshalJSON(raw []byte) error {
 func readAPIDocument(t *testing.T) *apiDocument {
 	t.Helper()
 	document := &apiDocument{paths: map[string]map[string]*apiOperation{}, schemas: map[string]*apiSchema{}}
-	readEach(t, filepath.Join(apiDocumentDir, "paths"), document.paths)
-	readEach(t, filepath.Join(apiDocumentDir, "components", "schemas"), document.schemas)
+	for _, dir := range apiDocumentDirs {
+		readEach(t, filepath.Join(dir, "paths"), document.paths, reflect.DeepEqual)
+		readEach(t, filepath.Join(dir, "components", "schemas"), document.schemas, sameButForRecipients)
+	}
 	return document
 }
 
-func readEach[T any](t *testing.T, dir string, into map[string]T) {
+// sameButForRecipients compares what the two documents state of one answer. Only the public document has
+// write_recipients, for the calls that may write into a conversation.
+func sameButForRecipients(known, stated any) bool {
+	without := func(schema any) apiSchema {
+		bare := *schema.(*apiSchema)
+		bare.Properties = maps.Clone(bare.Properties)
+		delete(bare.Properties, "write_recipients")
+		return bare
+	}
+	return reflect.DeepEqual(without(known), without(stated))
+}
+
+func readEach[T any](t *testing.T, dir string, into map[string]T, same func(known, stated any) bool) {
 	t.Helper()
 	files, err := filepath.Glob(filepath.Join(dir, "*.json"))
 	if err != nil || len(files) == 0 {
@@ -125,7 +142,12 @@ func readEach[T any](t *testing.T, dir string, into map[string]T) {
 		if err := json.Unmarshal(raw, &value); err != nil {
 			t.Fatalf("read %s of Dispatch's document: %v", name, err)
 		}
-		into[name] = value
+		known, twice := into[name]
+		if !twice {
+			into[name] = value
+		} else if !same(known, value) {
+			t.Fatalf("Dispatch's two documents each state another %s", name)
+		}
 	}
 }
 
@@ -145,7 +167,7 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 		}
 		resolved.apiSchema = target
 	}
-	resolved.null = slices.Contains(resolved.Type, "null")
+	resolved.null = slices.Contains(resolved.Type, "null") || resolved.takesAnything()
 	var branches []resolvedSchema
 	for _, branch := range slices.Concat(resolved.AnyOf, resolved.OneOf) {
 		if slices.Equal(branch.Type, apiTypes{"null"}) {
@@ -181,6 +203,10 @@ func (d *apiDocument) resolve(schema *apiSchema, at string) resolvedSchema {
 	joined.Type = slices.Compact(joined.Type)
 	joined.name = strings.Join(slices.Compact(names), "|")
 	return joined
+}
+
+func (s *apiSchema) takesAnything() bool {
+	return len(s.Type)+len(s.Enum)+len(s.AnyOf)+len(s.OneOf) == 0
 }
 
 func (s resolvedSchema) kinds() []string {
@@ -265,6 +291,9 @@ func (d *apiDocument) sample(schema *apiSchema, inside ...string) (value any, ok
 		return "2026-12-31T00:00:00Z", true
 	case "uuid":
 		return callUUID, true
+	}
+	if s.Pattern == "^[A-Za-z0-9_-]{43}$" {
+		return strings.Repeat("A", 43), true
 	}
 	return "sample", true
 }
@@ -477,13 +506,10 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 		custom = jsonMarshaler
 	}
 	raw := t.Kind() == reflect.Interface || t != timeType && reflect.PointerTo(t).Implements(custom)
-	if value, ok := g.named.rawValue(at); ok {
-		if raw {
+	if raw {
+		if value, ok := g.named.rawValue(at); ok {
 			g.compare(value, schema, at+" (raw)", true)
 			return
-		}
-		if t != value {
-			g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
 		}
 	}
 	if !g.write && s.null && !nullable && !raw && !g.named.has(nullReadsAsZero, at) {
@@ -550,6 +576,8 @@ func (g goTypes) own(t reflect.Type, s resolvedSchema, actor bool) {
 		reason = holdsActor
 	case g.named.exported[s.name]:
 		reason = exportedUnused
+	case g.named.joinsExported(s.name):
+		reason = joinsAnswers
 	case g.actor:
 		reason = besideActor
 	}

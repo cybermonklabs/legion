@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/me", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:        core.SightOwnForAPI,
+		Method: http.MethodGet, Pattern: "/me", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightOwn, OnRequestPool: true,
 		Read:         s.DeclaredRead(AsOfCallerRow),
 		DeploysScope: true,
 		Description: "Who the server takes the caller for. " +
@@ -31,6 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and for an exchange entry's token naming its account and no project, public for a job's " +
 			"token that names no one project, person for a person's own token and for a machine's token that names " +
 			"no person, and none for a read entry's token; a token narrowed to reading answers the word it narrows. " +
+			"project_lost is true for a token that was held to one project and lost it, and left out for every other credential. " +
 			"scopes is the " +
 			"OAuth scopes the credential holds, [] for none: person acts as the person on the routes the dashboard " +
 			"reaches, approve settles what a person settles, and p0 makes work P0: it sets an issue's own priority 0, " +
@@ -51,11 +53,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every write of the credential with a 403 until a person signs in on its machine, which " +
 			"is a broker-issued token of a machine nobody has signed in on, and false for every other credential, " +
 			"including a job's token, an exchange entry's token naming its account and every read-only credential. " +
-			"admin is true only when the caller's own browser sign-in is authorized to manage members.",
+			"admin is true only when the caller's own browser sign-in is authorized to manage members. " +
+			"origins is the origins this Dispatch answers at and reads dashboard links of, the canonical one first, " +
+			"absent where the server is configured with no other.",
 		Handler:  (&Server{Server: s}).GetMeV2,
-		Resource: "me", Kind: core.KindSingletonForAPI,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: MeV2{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: core.RefusalProblem,
+		Resource: "me", Kind: routing.KindSingleton,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: MeV2{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

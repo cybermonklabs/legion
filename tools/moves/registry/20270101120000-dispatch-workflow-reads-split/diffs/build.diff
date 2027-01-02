@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel b/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel
+index 62fe66b885ba381892d0f1d5b814659e2b8fd4ed..8871bda8bfe8d00a1c9a7014027b99d6a1bae065 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/workflowstore/BUILD.bazel
+@@ -6,6 +6,7 @@ go_library(
+     srcs = [
+         "acceptance.go",
+         "attestations.go",
++        "issue_plans.go",
+         "listed_native_step_keys.go",
+         "listed_native_steps.go",
+         "people.go",
+@@ -13,6 +14,7 @@ go_library(
+         "people_notices.go",
+         "people_waits.go",
+         "plans.go",
++        "project_plans.go",
+         "pull_request_acceptance.go",
+         "qualified_need_edges.go",
+         "read.go",

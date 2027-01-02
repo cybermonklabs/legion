@@ -6,9 +6,12 @@ import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { api, type WriteRequest } from "../../api/client";
 import "../writes/kinds";
 import { conflictWords } from "../writes/conflicts";
-import { plainWrite, type Write, Writes, writeDraft } from "../writes/write-store";
+import { plainWrite, writeDraft } from "../writes/write-kind";
+import type { Write } from "../writes/write-rows";
+import { Writes } from "../writes/write-store";
 import { nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
+import { IDS } from "./tree-fixtures";
 import type { Line } from "./tree-lines";
 
 function signedIn(): QueryClient {
@@ -17,7 +20,7 @@ function signedIn(): QueryClient {
   return client;
 }
 
-const NODE = "dispatch://requirement/r1";
+const NODE = `dispatch://requirement/${IDS.r1}`;
 
 const WRITES: readonly {
   readonly what: string;
@@ -44,6 +47,14 @@ const WRITES: readonly {
       { node: NODE, op: "text", revision: "4", text: "Old words." },
     ]),
     what: "the words of a requirement",
+  },
+  {
+    again: false,
+    label: "Save the words",
+    request: nodeOperationsRequest("ACME-1", [
+      { node: `dispatch://check/${IDS.c1}`, op: "text", revision: "4", text: "Old words." },
+    ]),
+    what: "the words of a check",
   },
   {
     again: false,
@@ -105,9 +116,10 @@ for (const { again, label, request, what } of WRITES) {
 
 const ROWS: Readonly<Record<string, { readonly row: string; readonly kind: Line["kind"] }>> = {
   "the undo of the words of a post": { kind: "post", row: "comment/c1" },
+  "the words of a check": { kind: "check", row: `check/${IDS.c1}` },
   "the words of a post": { kind: "post", row: "comment/c1" },
   "the words of a question": { kind: "question", row: "ask/a1" },
-  "the words of a requirement": { kind: "requirement", row: "requirement/r1" },
+  "the words of a requirement": { kind: "requirement", row: `requirement/${IDS.r1}` },
 };
 
 function wordsOf({ body }: WriteRequest): string {

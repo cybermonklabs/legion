@@ -8,7 +8,7 @@ import {
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { maxBlockNesting } from "./block-nesting";
-import { withKeptIds } from "./editor/schema/block-ids";
+import { withKeptIds } from "./editor/schema/kept-block-ids";
 
 export interface OutlineNode {
   node: Node;

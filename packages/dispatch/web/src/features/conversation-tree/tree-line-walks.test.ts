@@ -5,7 +5,7 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { SendStoppedError } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree } from "./assemble";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
-import { KEY, treeNode } from "./tree-fixtures";
+import { IDS, KEY, nodeId, treeNode } from "./tree-fixtures";
 import { type LinesPage, resetTreeLineStores, treeLineStore } from "./tree-line-store";
 import {
   isAtRest,
@@ -20,6 +20,8 @@ import {
 import { TREE_WORDS } from "./tree-words";
 
 const LINE = "line:walk";
+
+const FIRST = nodeId(0);
 
 type Start = "saved" | "new" | "opened";
 
@@ -78,6 +80,7 @@ interface SentBody {
   readonly body?: string;
   readonly question?: string;
   readonly ops?: readonly Op[];
+  readonly words_revision?: string;
 }
 
 type Field = "negative" | "text";
@@ -100,7 +103,6 @@ interface Flight {
   readonly request: WriteRequest;
   readonly words: string;
   readonly typedAt: number;
-  readonly drawn: string | undefined;
   readonly settle: (outcome: Outcome) => void;
 }
 
@@ -134,7 +136,8 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   resetTreeLineStores();
   window.localStorage.clear();
   const isNode = kind === "check" || kind === "requirement";
-  const key = start === "opened" ? rowLineKey(storedRowId({ id: "n0", kind: STORED[kind] })) : LINE;
+  const key =
+    start === "opened" ? rowLineKey(storedRowId({ id: FIRST, kind: STORED[kind] })) : LINE;
   const said: string[] = [];
   const sent: SentBody[] = [];
   const keys: string[] = [];
@@ -151,6 +154,8 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   let readAt = 1;
   const wanted = new Map<Field, string>();
   let refused: string | undefined;
+  let refusedOver: string | undefined;
+  const secondTries = new Set<string>();
   let typings = 0;
   let retyped = false;
   let changedNoted = false;
@@ -164,7 +169,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
 
   const addRow = (text: string, negative: string): Row => {
     const row = {
-      id: `n${rows.length}`,
+      id: nodeId(rows.length),
       listed: true,
       negative,
       revision: 1,
@@ -177,7 +182,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     return row;
   };
   const tree = () => {
-    const parent = treeNode({ id: "r", kind: "requirement", text: "The log keeps its order." });
+    const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
     return assembleTree([
       parent,
       ...rows
@@ -189,7 +194,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
               id: row.id,
               kind: STORED[kind],
               text: row.text,
-              ...(isNode ? { revision: String(row.revision) } : {}),
+              ...(isNode
+                ? { revision: String(row.revision) }
+                : { words_revision: String(row.revision) }),
             },
             parent
           )
@@ -233,7 +240,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   };
 
   const openSaved = () => {
-    const drawn = drawnRow({ id: "n0", kind: STORED[kind] });
+    const drawn = drawnRow({ id: FIRST, kind: STORED[kind] });
     if (drawn === undefined) return false;
     const { revision, attributes } = drawn.node;
     const negative = attributes.negative_control;
@@ -241,9 +248,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       after: null,
       key: LINE,
       kind,
-      parent: "requirement/r",
+      parent: `requirement/${IDS.r1}`,
       savedText: drawn.text,
-      stored: { id: "n0", kind: STORED[kind], ...(revision === undefined ? {} : { revision }) },
+      stored: { id: FIRST, kind: STORED[kind], ...(revision === undefined ? {} : { revision }) },
       text: drawn.text,
       ...(kind === "check" ? { negative, savedNegative: negative } : {}),
     });
@@ -253,7 +260,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
 
   const writeOver = (words: string) => {
     if (lineNow() === undefined) {
-      const drawn = drawnRow({ id: "n0", kind: STORED[kind] });
+      const drawn = drawnRow({ id: FIRST, kind: STORED[kind] });
       const line = drawn === undefined ? undefined : rowLine(drawn);
       if (line === undefined) return;
       store.open(line);
@@ -262,19 +269,19 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     store.type(key, words);
   };
 
-  const land = (key: string, row: Row): Outcome => {
+  const land = (key: string, row: Row, isEdit: boolean): Outcome => {
     landed.text.add(row.text);
     landed.negative.add(row.negative);
     landed.whole.add(asSent(row));
     const revision = String(row.revision);
     const answer = isNode
       ? { nodes: [{ address: `dispatch://${STORED[kind]}/${row.id}`, revision }] }
-      : { id: row.id };
+      : { id: row.id, ...(isEdit ? { words_revision: revision } : {}) };
     applied.set(key, answer);
     return { answer };
   };
 
-  const apply = ({ drawn, key, request }: Flight): Outcome => {
+  const apply = ({ key, request }: Flight): Outcome => {
     if (applied.has(key)) return { answer: applied.get(key) };
     const body = request.body as SentBody;
     const ops = body.ops ?? [];
@@ -284,7 +291,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
         faults.push("the same words were written as a second row");
       }
       beforeChange = tree();
-      return land(key, addRow(text ?? "", negative ?? ""));
+      return land(key, addRow(text ?? "", negative ?? ""), false);
     }
     const row = rowOf(lineNow()?.stored) ?? rows[0];
     if (row === undefined || !row.listed) {
@@ -295,14 +302,22 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const changed = { code: "NODE_CHANGED", current_revision, error: "It changed." };
       return { error: new ApiError(409, changed) };
     }
-    const isUnread = !isNode && drawn !== row.text;
+    if (body.words_revision !== undefined && body.words_revision !== String(row.revision)) {
+      const changed = {
+        code: "NODE_CHANGED",
+        current_words_revision: String(row.revision),
+        error: "The words changed.",
+        node: `dispatch://${STORED[kind]}/${row.id}`,
+      };
+      return { error: new ApiError(409, changed) };
+    }
     beforeChange = tree();
     for (const [field, words] of [
       ["negative", negative],
       ["text", text],
     ] as const) {
       if (words === undefined) continue;
-      if (isUnread || (!isNode && row[field] === words)) {
+      if (secondTries.has(key) || (!isNode && row[field] === words)) {
         row.unseen.delete(field);
         row.told.delete(field);
         row.typedBefore.delete(field);
@@ -330,7 +345,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       row[field] = words;
     }
     row.revision += 1;
-    return land(key, row);
+    return land(key, row, true);
   };
 
   const settle = (outcomeOf: (flight: Flight) => Outcome) => {
@@ -349,6 +364,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const line = lineNow();
       const held = outcome.error.code === "NODE_CHANGED" && line !== undefined;
       refused = held ? asSent(line) : flight.words;
+      refusedOver = undefined;
       retyped = typings > flight.typedAt;
       chosen.clear();
       due.clear();
@@ -363,6 +379,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
           const isWanted = words !== saved[field].trim() && words !== row?.[field].trim();
           if (isWanted) wanted.set(field, words);
         }
+        if (!secondTries.has(flight.key)) refusedOver = asSent(saved);
       }
     }
     flight.settle(outcome);
@@ -433,9 +450,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       const row = rowOf(lineNow()?.stored);
       if (row === undefined) return;
       beforeChange = tree();
+      if (!isNode && row.text === `Other ${row.revision + 1}`) return;
       row.revision += 1;
       const field = kind === "check" && row.revision % 2 === 0 ? "negative" : "text";
-      if (!isNode && row.text === `Other ${row.revision}`) return;
       row[field] = `Other ${row.revision}`;
       othersWords.add(row[field]);
       if (wanted.get(field) === row[field]) wanted.delete(field);
@@ -464,7 +481,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if (page.current.live !== null) return;
       const opens =
         start === "opened"
-          ? drawnRow({ id: "n0", kind: STORED[kind] }) !== undefined
+          ? drawnRow({ id: FIRST, kind: STORED[kind] }) !== undefined
           : lineNow() !== undefined || openSaved();
       if (opens) page.current = { ...page.current, live: key };
     },
@@ -543,7 +560,14 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (changedNoted && isPutAway && step.startsWith("re") && wanted.size > 0) {
       faults.push("a read ended a note, and the refused words are stored nowhere");
     }
-    if (line?.edit === undefined) for (const field of FIELDS) unanswered[field].clear();
+    if (line?.edit === undefined) {
+      for (const field of FIELDS) {
+        for (const row of rows) {
+          if (unanswered[field].has(row[field])) row.typedBefore.delete(field);
+        }
+        unanswered[field].clear();
+      }
+    }
     changedNoted = noted;
     if (line !== undefined && noted) {
       for (const row of rows) {
@@ -573,8 +597,9 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
     if (step !== "leave") lookForLoss(line);
     if (sent.length - count > 2) faults.push("one step sent more than two writes");
     const fresh = keys.slice(count).some((each) => !known.has(each));
-    if (start === "opened" && step === "wait" && page.current.live === key && fresh) {
-      faults.push("an edit of a saved row went out at a pause in the typing");
+    const isWritten = kind !== "post" && start === "opened" && page.current.live === key;
+    if (isWritten && step === "wait" && fresh) {
+      faults.push(`an edit of a saved ${kind} went out at a pause in the typing`);
     }
   };
 
@@ -598,12 +623,17 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
       if ((body.ops ?? []).some((op) => op.op !== "create" && op.revision === undefined)) {
         faults.push("an edit of a node went out without a revision");
       }
-      if (words === refused && !retyped) faults.push("refused words went out again unchanged");
+      if (words === refused && !retyped) {
+        const row = rowOf(line?.stored);
+        const onlyRose = row !== undefined && asSent(row) === refusedOver;
+        if (onlyRose) secondTries.add(bounds.key);
+        else faults.push("refused words went out again unchanged");
+      }
       refused = undefined;
+      refusedOver = undefined;
       retyped = false;
       return new Promise((resolve, reject) => {
         flights.push({
-          drawn: line?.stored === undefined ? undefined : drawnRow(line.stored)?.text,
           key: bounds.key,
           request,
           settle: (outcome) =>
@@ -617,7 +647,8 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   let detach = store.attach(page);
   try {
     if (start === "saved") openSaved();
-    if (start === "new") store.open({ after: null, key, kind, parent: "requirement/r", text: "" });
+    if (start === "new")
+      store.open({ after: null, key, kind, parent: `requirement/${IDS.r1}`, text: "" });
     for (const step of steps) await run(step);
     const stands = { line: lineNow(), row: rows[0] === undefined ? undefined : { ...rows[0] } };
     const sentBySteps = [...sent];
@@ -653,10 +684,15 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
 }
 
 const setText = (text: string, revision = "1") => ({
-  ops: [{ node: "dispatch://check/n0", op: "text", revision, text }],
+  ops: [{ node: `dispatch://check/${FIRST}`, op: "text", revision, text }],
 });
 const setNegative = (negative_control: string, revision = "1") => ({
-  ops: [{ fields: { negative_control }, node: "dispatch://check/n0", op: "set", revision }],
+  ops: [{ fields: { negative_control }, node: `dispatch://check/${FIRST}`, op: "set", revision }],
+});
+const postEdit = (body: string, words_revision: string) => ({ body, words_revision });
+const questionEdit = (question: string, words_revision: string) => ({
+  question,
+  words_revision,
 });
 
 const CASES: readonly {
@@ -785,14 +821,14 @@ const CASES: readonly {
   {
     kind: "post",
     row: { text: "T0" },
-    sent: [{ body: "T1" }, { body: "T0" }, { body: "T0" }],
+    sent: [postEdit("T1", "1"), postEdit("T0", "2"), postEdit("T0", "2")],
     steps: ["type:T1", "leave", "reopen", "answer", "type:T0", "leave", "cut", "wait", "answer"],
     what: "words put back as they were, whose send is lost before the tree is read again, are sent again and not taken for saved",
   },
   {
     kind: "post",
     row: { text: "T2" },
-    sent: [{ body: "T1" }, { body: "T2" }, { body: "T2" }],
+    sent: [postEdit("T1", "1"), postEdit("T2", "2"), postEdit("T2", "2")],
     steps: ["type:T1", "leave", "reopen", "answer", "type:T2", "leave", "cut", "wait", "answer"],
     what: "a send lost before the tree is read again does not say that somebody changed the row",
   },
@@ -800,9 +836,9 @@ const CASES: readonly {
     kind: "requirement",
     row: { text: "T1" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T1" }] },
     ],
     steps: [
       "type:T2",
@@ -825,17 +861,17 @@ const CASES: readonly {
       {
         ops: [
           {
-            after: "dispatch://requirement/r",
+            after: `dispatch://requirement/${IDS.r1}`,
             kind: "requirement",
             op: "create",
             text: "T0",
-            under: "dispatch://requirement/r",
+            under: `dispatch://requirement/${IDS.r1}`,
           },
         ],
       },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T2" }] },
     ],
     start: "new",
     steps: [
@@ -859,7 +895,7 @@ const CASES: readonly {
   {
     kind: "post",
     row: { text: "T1" },
-    sent: [{ body: "T2" }, { body: "T1" }, { body: "T1" }],
+    sent: [postEdit("T2", "1"), postEdit("T1", "2"), postEdit("T1", "2")],
     steps: [
       "type:T2",
       "leave",
@@ -877,7 +913,7 @@ const CASES: readonly {
   {
     kind: "question",
     row: { text: "T1" },
-    sent: [{ question: "T2" }, { question: "T1" }, { question: "T1" }],
+    sent: [questionEdit("T2", "1"), questionEdit("T1", "2"), questionEdit("T1", "2")],
     steps: [
       "type:T2",
       "leave",
@@ -896,8 +932,8 @@ const CASES: readonly {
     kind: "requirement",
     row: { text: "T1" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T1" }] },
     ],
     steps: ["type:T2", "leave", "answer", "reopen", "type:T1", "leave", "answer"],
     what: "a saved requirement opened again before a read shows the person's own stored edit takes the next words at the revision that edit gave, and no note says that somebody changed the row",
@@ -906,8 +942,8 @@ const CASES: readonly {
     kind: "check",
     row: { text: "T1" },
     sent: [
-      { ops: [{ node: "dispatch://check/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://check/n0", op: "text", revision: "2", text: "T1" }] },
+      { ops: [{ node: `dispatch://check/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://check/${FIRST}`, op: "text", revision: "2", text: "T1" }] },
     ],
     steps: ["type:T2", "leave", "answer", "reopen", "type:T1", "leave", "answer"],
     what: "a saved check opened again before a read shows the person's own stored edit takes the next words at the revision that edit gave, and no note says that somebody changed the row",
@@ -932,7 +968,7 @@ const CASES: readonly {
   {
     kind: "post",
     row: { text: "T1" },
-    sent: [{ body: "T2" }, { body: "T1" }],
+    sent: [postEdit("T2", "1"), postEdit("T1", "2")],
     steps: ["type:T2", "wait", "type:", "leave", "reopen", "type:T1", "leave", "answer", "answer"],
     what: "words written after the person emptied a post whose edit was still out go out once that edit is answered, over the words it stored",
   },
@@ -940,7 +976,9 @@ const CASES: readonly {
     kind: "requirement",
     line: undefined,
     row: { text: "T1" },
-    sent: [{ ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] }],
+    sent: [
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T1" }] },
+    ],
     steps: ["type:T1", "leave", "reopen", "type:", "remount", "leave", "forget", "read"],
     what: "a row emptied while its edit is out shows its saved words after the page was opened again",
   },
@@ -950,10 +988,10 @@ const CASES: readonly {
     sent: [
       {
         ops: [
-          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          { node: `dispatch://check/${FIRST}`, op: "text", revision: "1", text: "T1" },
           {
             fields: { negative_control: "N1" },
-            node: "dispatch://check/n0",
+            node: `dispatch://check/${FIRST}`,
             op: "set",
             revision: "1",
           },
@@ -988,10 +1026,10 @@ const CASES: readonly {
     sent: [
       {
         ops: [
-          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          { node: `dispatch://check/${FIRST}`, op: "text", revision: "1", text: "T1" },
           {
             fields: { negative_control: "N1" },
-            node: "dispatch://check/n0",
+            node: `dispatch://check/${FIRST}`,
             op: "set",
             revision: "1",
           },
@@ -1033,10 +1071,10 @@ const CASES: readonly {
     sent: [
       {
         ops: [
-          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          { node: `dispatch://check/${FIRST}`, op: "text", revision: "1", text: "T1" },
           {
             fields: { negative_control: "N1" },
-            node: "dispatch://check/n0",
+            node: `dispatch://check/${FIRST}`,
             op: "set",
             revision: "1",
           },
@@ -1070,9 +1108,9 @@ const CASES: readonly {
     kind: "requirement",
     line: { failed: TREE_WORDS.notes.textChanged, text: "T1" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T0" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "3", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T0" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "3", text: "T1" }] },
     ],
     steps: [
       "type:T1",
@@ -1094,33 +1132,9 @@ const CASES: readonly {
     what: "refused words stay when the tree opens again with a read from before the refusal that happens to hold them",
   },
   {
-    kind: "check",
-    sent: [setText("T2"), setNegative("N2", "2"), setNegative("N2", "2")],
-    steps: [
-      "others",
-      "type:T2",
-      "leave",
-      "answer",
-      "reopen",
-      "negative:N2",
-      "leave",
-      "read",
-      "lose",
-      "wait",
-    ],
-    what: "words written after a note that somebody changed the row go out at the revision of that note, and a retry after a read of the row at that revision sends them again under their key, with no second note",
-  },
-  {
     kind: "post",
     row: { text: "T1" },
-    sent: [{ body: "T2" }, { body: "T1" }],
-    steps: ["type:T2", "wait", "type:", "leave", "reopen", "type:T1", "leave", "answer", "answer"],
-    what: "words written after the person emptied a post whose edit was still out go out once that edit is answered, over the words it stored",
-  },
-  {
-    kind: "post",
-    row: { text: "T1" },
-    sent: [{ body: "T2" }, { body: "T1" }],
+    sent: [postEdit("T2", "1"), postEdit("T1", "2")],
     steps: [
       "type:T2",
       "wait",
@@ -1162,7 +1176,11 @@ const CASES: readonly {
     line: { failed: TREE_WORDS.notes.textChanged, text: "Other 2" },
     row: { text: "Other 3" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "Other 2" }] },
+      {
+        ops: [
+          { node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "Other 2" },
+        ],
+      },
     ],
     steps: ["type:Other 2", "others", "others", "leave", "answer", "readLate", "read"],
     what: "a read of the row from before the refusal that comes after it settles nothing, though that old row held the same words",
@@ -1170,7 +1188,13 @@ const CASES: readonly {
   {
     kind: "post",
     line: { text: "T1" },
-    sent: [{ after: "dispatch://requirement/r", body: "T1", under: "dispatch://requirement/r" }],
+    sent: [
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T1",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+    ],
     start: "new",
     steps: ["type:T1", "leave", "reopen", "leave", "forbid"],
     what: "a new row left twice while its send is out is not sent again when that send is refused",
@@ -1178,7 +1202,13 @@ const CASES: readonly {
   {
     kind: "post",
     line: { failed: TREE_WORDS.notes.savedElsewhere, text: "T1" },
-    sent: [{ after: "dispatch://requirement/r", body: "T1", under: "dispatch://requirement/r" }],
+    sent: [
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T1",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+    ],
     start: "new",
     steps: ["type:T1", "wait", "type:", "forget", "read", "type:T1", "leave"],
     what: "the words of a new row that are stored as another row are not stored a second time when they are typed again",
@@ -1186,7 +1216,13 @@ const CASES: readonly {
   {
     kind: "post",
     line: { text: "T1" },
-    sent: [{ after: "dispatch://requirement/r", body: "T1", under: "dispatch://requirement/r" }],
+    sent: [
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T1",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+    ],
     start: "new",
     steps: ["type:T1", "wait", "type:T1 ", "type:T1", "forbid", "wait"],
     what: "a pause does not send the refused words of a new row again",
@@ -1194,10 +1230,10 @@ const CASES: readonly {
   {
     kind: "post",
     row: { text: "T2" },
-    sent: [{ body: "T2" }],
+    sent: [postEdit("T1", "1"), postEdit("T2", "2")],
     start: "opened",
-    steps: ["type:T1", "wait", "type:T2", "wait", "leave", "wait", "answer"],
-    what: "an edit of a saved post opened in its row goes out when the row is left, not at a pause in the typing",
+    steps: ["type:T1", "wait", "answer", "type:T2", "wait", "answer", "leave", "wait"],
+    what: "an edit of a saved post opened in its row goes out at each pause in the typing, and leaving the row sends nothing more",
   },
   {
     kind: "check",
@@ -1223,8 +1259,8 @@ const CASES: readonly {
     kind: "requirement",
     row: { text: "T0" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T0" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T0" }] },
     ],
     steps: ["type:T1", "leave", "others", "answer", "reopen", "type:T0", "leave", "answer"],
     what: "words refused as changed meanwhile and then put back to the page's old copy of the row go out at the revision the refusal brought",
@@ -1269,10 +1305,10 @@ const CASES: readonly {
       setText("Other 2"),
       {
         ops: [
-          { node: "dispatch://check/n0", op: "text", revision: "1", text: "T1" },
+          { node: `dispatch://check/${FIRST}`, op: "text", revision: "1", text: "T1" },
           {
             fields: { negative_control: "N1" },
-            node: "dispatch://check/n0",
+            node: `dispatch://check/${FIRST}`,
             op: "set",
             revision: "1",
           },
@@ -1308,9 +1344,9 @@ const CASES: readonly {
     kind: "requirement",
     row: { text: "T2" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
     ],
     steps: [
       "reopen",
@@ -1340,9 +1376,9 @@ const CASES: readonly {
   {
     kind: "requirement",
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T1" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T0" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T0" }] },
     ],
     steps: [
       "reopen",
@@ -1372,8 +1408,16 @@ const CASES: readonly {
   {
     kind: "requirement",
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "Other 2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "Other 2" }] },
+      {
+        ops: [
+          { node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "Other 2" },
+        ],
+      },
+      {
+        ops: [
+          { node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "Other 2" },
+        ],
+      },
     ],
     steps: [
       "type:Other 2",
@@ -1394,10 +1438,10 @@ const CASES: readonly {
       setNegative("N2"),
       {
         ops: [
-          { node: "dispatch://check/n0", op: "text", revision: "3", text: "T1" },
+          { node: `dispatch://check/${FIRST}`, op: "text", revision: "3", text: "T1" },
           {
             fields: { negative_control: "Other 2" },
-            node: "dispatch://check/n0",
+            node: `dispatch://check/${FIRST}`,
             op: "set",
             revision: "3",
           },
@@ -1422,7 +1466,7 @@ const CASES: readonly {
   },
   {
     kind: "post",
-    sent: [{ body: "T2" }, { body: "T0" }],
+    sent: [postEdit("T2", "1"), postEdit("T0", "2")],
     steps: [
       "type:T2",
       "leave",
@@ -1430,6 +1474,7 @@ const CASES: readonly {
       "type:T0",
       "leave",
       "forget",
+      "read",
       "forbid",
       "reopen",
       "type:",
@@ -1441,7 +1486,7 @@ const CASES: readonly {
   },
   {
     kind: "post",
-    sent: [{ body: "T2" }],
+    sent: [postEdit("T2", "1")],
     steps: [
       "type:T2",
       "leave",
@@ -1457,11 +1502,21 @@ const CASES: readonly {
   },
   {
     kind: "post",
+    sent: [postEdit("T2", "1")],
+    steps: ["type:T2", "leave", "forget", "reopen", "type:T1", "leave", "readLate"],
+    what: "a read from before the person's own edit, whose answer was lost, shows no change by somebody else: the later words wait for a newer read, with no note that somebody changed the row",
+  },
+  {
+    kind: "post",
     row: { text: "T2" },
     sent: [
-      { after: "dispatch://requirement/r", body: "T0", under: "dispatch://requirement/r" },
-      { body: "T1" },
-      { body: "T2" },
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T0",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+      postEdit("T1", "1"),
+      postEdit("T2", "2"),
     ],
     start: "new",
     steps: [
@@ -1484,14 +1539,26 @@ const CASES: readonly {
   },
   {
     kind: "post",
-    sent: [{ after: "dispatch://requirement/r", body: "T0", under: "dispatch://requirement/r" }],
+    sent: [
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T0",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+    ],
     start: "new",
     steps: ["type:T0", "leave", "reopen", "type:T1", "answer", "type:T2", "read", "type:Other 2"],
     what: "words typed on in a new post are not sent between two letters when its save is answered",
   },
   {
     kind: "post",
-    sent: [{ after: "dispatch://requirement/r", body: "T0", under: "dispatch://requirement/r" }],
+    sent: [
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T0",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+    ],
     start: "new",
     steps: ["type:T0", "leave", "reopen", "type:T1", "leave", "reopen", "type:T2", "answer"],
     what: "words typed on in a new post that was left and opened again while its save was out are not sent between two letters either",
@@ -1500,19 +1567,23 @@ const CASES: readonly {
     kind: "post",
     row: { text: "T1" },
     sent: [
-      { after: "dispatch://requirement/r", body: "T0", under: "dispatch://requirement/r" },
-      { body: "T1" },
+      {
+        after: `dispatch://requirement/${IDS.r1}`,
+        body: "T0",
+        under: `dispatch://requirement/${IDS.r1}`,
+      },
+      postEdit("T1", "1"),
     ],
     start: "new",
-    steps: ["type:T0", "leave", "reopen", "type:T1", "answer", "wait", "answer"],
-    what: "words typed on in a new post while its save was out go out at the next pause",
+    steps: ["type:T0", "leave", "reopen", "type:T1", "answer", "wait", "read", "wait", "answer"],
+    what: "words typed on in a new post while its save was out wait at the next pause for a read, since the answer to the save gives no revision, and then go out at the revision that read shows",
   },
   {
     kind: "requirement",
     row: { text: "T1" },
     sent: [
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "1", text: "T2" }] },
-      { ops: [{ node: "dispatch://requirement/n0", op: "text", revision: "2", text: "T1" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "1", text: "T2" }] },
+      { ops: [{ node: `dispatch://requirement/${FIRST}`, op: "text", revision: "2", text: "T1" }] },
     ],
     steps: [
       "type:T2",

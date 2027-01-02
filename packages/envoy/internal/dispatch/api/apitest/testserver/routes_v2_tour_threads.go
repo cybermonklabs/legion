@@ -29,8 +29,8 @@ func threadsTourSteps() []TourStep {
 			return TourRequest{Path: map[string]string{param: object(t, tour)}, Query: query, Body: body, As: as}
 		}
 	}
-	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
-	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.Issue(t)) }
+	comment := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.CommentIssue(t)) }
+	mentioned := func(t *testing.T, tour *RouteTour) string { return tour.MentionedComment(t, tour.CommentIssue(t)) }
 	targeted := func(t *testing.T, tour *RouteTour) string { return tour.TargetedMessage(t, tour.Issue(t)) }
 	issueKey := func(t *testing.T, tour *RouteTour) string { return tour.Issue(t).Key }
 	threadFollower := func(session func() string) func(*testing.T, *RouteTour) TourRequest {
@@ -63,17 +63,17 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Status: http.StatusOK,
-			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.EditedComment(t, tour.Issue(t)) }, nil, nil, alice),
+			Setup:   on("id", func(t *testing.T, tour *RouteTour) string { return tour.EditedComment(t, tour.CommentIssue(t)) }, nil, nil, alice),
 			Missing: commentMissing,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/comments/{id}/corrections", Name: "a deleted comment's, from an after", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				id := tour.EditedComment(t, tour.Issue(t))
+				id := tour.EditedComment(t, tour.CommentIssue(t))
 				if deleted := apitest.DispatchRequest(t, tour.Handler, http.MethodDelete, "/api/v1/comments/"+id, nil, "alice"); deleted.Code != http.StatusOK {
 					t.Fatalf("delete comment: %d %s", deleted.Code, deleted.Body.String())
 				}
-				after := time.Now().Add(-time.Hour).UTC().Format(time.RFC3339Nano) + ",1"
+				after := apitest.DriveClock(-time.Hour, time.RFC3339Nano) + ",1"
 				return TourRequest{Path: map[string]string{"id": id}, Query: url.Values{"after": {after}, "limit": {"1"}}, As: alice}
 			},
 			Missing: commentMissing,
@@ -93,7 +93,12 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/comments/{id}/followers/{session_id}", Status: http.StatusNoContent,
-			Setup:   threadFollower(func() string { return apitest.TourSession }),
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				request := threadFollower(func() string { return apitest.TourSession })(t, tour)
+				apitest.WantStatus(t, "follow the thread that the step leaves", apitest.DispatchRequest(t, tour.Handler, http.MethodPut,
+					"/api/v2/comments/"+request.Path["id"]+"/followers/"+request.Path["session_id"], nil, "alice"), http.StatusOK)
+				return request
+			},
 			Missing: commentMissing,
 		},
 		{
@@ -120,7 +125,7 @@ func threadsTourSteps() []TourStep {
 			Missing: commentMissing,
 		},
 		commentState("resolved", comment, map[string]any{"state": "resolved"}),
-		commentState("open", func(t *testing.T, tour *RouteTour) string { return tour.ResolvedComment(t, tour.Issue(t)) },
+		commentState("open", func(t *testing.T, tour *RouteTour) string { return tour.ResolvedComment(t, tour.CommentIssue(t)) },
 			map[string]any{"state": "open"}),
 		commentState("accepted", func(t *testing.T, tour *RouteTour) string { return tour.Suggestion(t, tour.Issue(t), true) },
 			map[string]any{"state": "accepted"}),
@@ -190,7 +195,7 @@ func threadsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodGet, Pattern: "/messages/{id}", Name: "a direct conversation read as its session, with the blocks",
-			Status: http.StatusOK,
+			Status: http.StatusOK, Unowned: true,
 			Setup: on("id", func(t *testing.T, tour *RouteTour) string { return tour.DirectMessage(t) },
 				url.Values{"session": {apitest.TourRecipient}, "include": {"blocks"}}, nil, recipient),
 			Missing: messageMissing,
@@ -200,7 +205,7 @@ func threadsTourSteps() []TourStep {
 			Setup: on("id", targeted, nil, map[string]any{"delivery": "btw"}, alice), Missing: messageMissing,
 		},
 		{
-			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK,
+			Method: http.MethodPut, Pattern: "/messages/{id}/deliveries/{attempt}/state", Status: http.StatusOK, Unowned: true,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"id": tour.DirectMessage(t), "attempt": "1"},
@@ -288,6 +293,19 @@ func threadsTourSteps() []TourStep {
 				return TourRequest{
 					Path: map[string]string{"session_id": apitest.InterruptTestSession},
 					Body: map[string]any{"turn_id": "turn-already-ended"}, As: alice,
+				}
+			},
+		},
+		{
+			Method: http.MethodPost, Pattern: "/agents/{session_id}/interrupts", Name: "a stop that withdraws a message", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				message := SendWithdrawalMessage(t, tour.Handler, "", apitest.TourRecipient)
+				apitest.SeedExec(t, tour.Database, "the session the message reached", `update message_deliveries set session_id = $2 where message_id = $1::uuid`,
+					message.ID, apitest.OtherInterruptTestSession)
+				apitest.SetStopped(t, tour.AgentStream, apitest.OtherInterruptTestSession, message.ID)
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.OtherInterruptTestSession},
+					Body: map[string]any{"turn_id": "turn-the-tour-stops"}, As: alice,
 				}
 			},
 		},
@@ -402,6 +420,7 @@ func (tour *RouteTour) MentionedComment(t *testing.T, issue apitest.TourIssue) s
 func (tour *RouteTour) answeredMessage(t *testing.T, issue apitest.TourIssue) string {
 	t.Helper()
 	id := tour.TargetedMessage(t, issue)
+	SettledMessageDelivery(t, tour.Database, id, 1)
 	if replied := apitest.SessionRequest(t, tour.Handler, http.MethodPost, "/api/v1/messages/"+id+"/reply", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": apitest.TourRecipient}, "attempt": 1, "body": "Green.",
 	}); replied.Code != http.StatusCreated {
@@ -424,7 +443,7 @@ func (tour *RouteTour) DirectMessage(t *testing.T) string {
 
 func (tour *RouteTour) broadcast(t *testing.T) string {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/broadcasts", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/broadcasts", map[string]any{
 		"body": "The tour is passing through.", "delivery": "btw", "session_ids": []string{apitest.TourRecipient},
 	}, "alice")
 	if created.Code != http.StatusCreated {

@@ -131,7 +131,7 @@ func TestFanoutMarkerHeaderVectors(t *testing.T) {
 	var vectors fanoutMarkerVectors
 	readVectors(t, "frames", &vectors)
 	atLeast(t, "fan-out markers", len(vectors.FanoutMarkers), 8)
-	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 37)
+	atLeast(t, "fan-out marker refusals", len(vectors.FanoutMarkerRefusals), 39)
 	atLeast(t, "fan-out marker frame refusals", len(vectors.FanoutMarkerFrameRefusals), 3)
 
 	kinds := map[string]bool{}
@@ -336,7 +336,7 @@ func TestTheLargestContextUnknownMarkerFitsTheMailboxLimit(t *testing.T) {
 	if got := pairsOf(headers); !slices.Equal(got[len(got)-3:], want) {
 		t.Fatalf("the marker ends with %q, want %q", got[len(got)-3:], want)
 	}
-	const sourceLimit int64 = native.NotificationsSourceLimitMinBytes
+	const sourceLimit int64 = 65_536
 	limit, err := native.MailboxMaxMsgSize(sourceLimit, 1)
 	if err != nil {
 		t.Fatal(err)

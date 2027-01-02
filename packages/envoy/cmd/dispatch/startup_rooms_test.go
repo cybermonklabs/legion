@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
@@ -30,6 +31,7 @@ func TestOnlyAStartWithoutNATSReadsAnOwnerAsGone(t *testing.T) {
 				env:         bootEnvironment(nil),
 				boot:        bootConfig{NATSDisabled: start.natsDisabled},
 				envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{localNATS}}},
+				natsLog:     envoybustest.Logger(t),
 			}
 			transport := state.connectRooms(auth.SingleSigningKey(multiprocessSigningKey))
 			t.Cleanup(state.closeRooms)
@@ -47,7 +49,7 @@ func TestTheRoomsCloseInThePrivateProjectsWindow(t *testing.T) {
 	release, ended := make(chan struct{}), make(chan struct{})
 	defer close(release)
 	stuck := func(client string) func() {
-		return func() { closeNATSOnExit(fake, client, func() { <-release }) }
+		return func() { closeNATSOnExit(fake, natsExitClient{client, func() { <-release }}) }
 	}
 	go func() {
 		defer close(ended)

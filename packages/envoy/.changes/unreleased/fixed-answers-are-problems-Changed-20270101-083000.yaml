@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  Under `/api/v2`, its test hooks' paths among them, and `/api/internal`, the `500 INTERNAL` after a
+  handler's panic and the `503 REQUEST_TIMEOUT` of a read past its bound are RFC 9457 problems
+  under `application/problem+json`, as the OpenAPI document says. They were `{code, error}` under
+  `application/json`. A client that reads `code` and `error` needs no change. Every other path,
+  `/api/v1` among them, keeps its bytes.
+
+  On every path, the access-log line of such an answer names the code that was sent, `INTERNAL` or
+  `REQUEST_TIMEOUT`, as `code`. It named none, or the code of a refusal that the handler had written
+  and the client did not get.
+time: 2027-01-01T08:30:00Z
+custom:
+    Issue: fixed-answers-are-problems

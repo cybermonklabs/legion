@@ -4,12 +4,12 @@
 # must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
 --- a/packages/envoy/natsgrant/native_session.go
 +++ b/packages/envoy/natsgrant/native_session.go
-@@ -21,7 +21,7 @@
+@@ -26,7 +26,7 @@
  		return Permissions{}, err
  	}
  	view := viewers(sessionID)
--	grant.Publish = append(append(grant.Publish, heartbeat), view.Publish...)
-+	grant.Publish = append(append(grant.Publish, heartbeat, native.CatchupPrefix+"*.session."+sessionID+"."+contextID), view.Publish...)
- 	grant.Subscribe = append(append(grant.Subscribe, answers+".>"), view.Subscribe...)
+-	grant.Publish = slices.Concat(grant.Publish, reads.Publish, view.Publish)
++	grant.Publish = slices.Concat(grant.Publish, reads.Publish, []string{native.CatchupPrefix + "*.session." + sessionID + "." + contextID}, view.Publish)
+ 	grant.Subscribe = slices.Concat(grant.Subscribe, reads.Subscribe, view.Subscribe)
  	return built(grant), nil
  }

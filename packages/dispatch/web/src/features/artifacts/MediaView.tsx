@@ -1,12 +1,11 @@
+import type { Artifact, Version } from "@legion/contracts";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
-
 import { api } from "../../api/client";
-import type { Artifact, Version } from "../../api/types";
 import { FileLine } from "./FileLine";
 import { nameExtension, storedType } from "./file-kind";
 import { loading, unplayable } from "./file-words";
-import { type FileBytes, readFailedLine } from "./useFileBytes";
+import { readFailedLine } from "./useFileBytes";
 
 const MEDIA_TYPE: Readonly<Record<string, string>> = {
   aac: "audio/aac",
@@ -38,13 +37,7 @@ export function MediaView({
 }): ReactNode {
   const bytes = useQuery({
     gcTime: 0,
-    queryFn: async (): Promise<FileBytes> => {
-      const content = await api.getArtifactVersion(artifact.id, version.number, {
-        cache: "no-store",
-      });
-      if (!("blob" in content)) throw new Error("the version answered a document's text");
-      return content;
-    },
+    queryFn: () => api.getArtifactVersionBytes(artifact.id, version.number, { cache: "no-store" }),
     queryKey: ["artifact", artifact.id, "version", version.number, "media"],
     structuralSharing: (previous, next) => previous ?? next,
   });

@@ -4,12 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/artifacts/{id}/references", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodGet, Pattern: "/artifacts/{id}/references", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Read:  s.DeclaredRead("GET /api/v1/artifacts/{id}/references"),
 		Description: "The mentions of a document, by kind and id. direction=in (the default) lists the items that cite " +
 			"it, one row per citing item, " +
@@ -19,11 +21,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the document that holds it. limit 1 to 200 (default 50) and offset. " +
 			"GET /api/v2/references reads the edge kinds of one node, a page by position. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listArtifactReferencesV2,
-		Resource: "references", Kind: core.KindCollectionForAPI,
-		Query:       artifactReferencesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[artifactReferenceV2]{}},
-		IDs:         core.V2DocumentIDs(),
-		Refusals:    core.ListRefusals(core.DocumentMissingRefusal),
-		RefusalForm: core.RefusalProblem,
+		Resource: "references", Kind: routing.KindCollection,
+		Query:    artifactReferencesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[artifactReferenceV2]{}},
+		IDs:      documentkit.V2DocumentIDs(),
+		Refusals: core.ListRefusals(core.DocumentMissingRefusal),
 	}
 })

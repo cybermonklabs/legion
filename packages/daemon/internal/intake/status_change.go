@@ -215,6 +215,27 @@ func TodoPeriodOpenedUpTo(events []json.RawMessage, upTo int64) (int64, error) {
 	return 0, nil
 }
 
+// StoppedBetween reports whether the event log parks the issue or takes its legion label after after and before before.
+func StoppedBetween(events []json.RawMessage, after, before int64) (bool, error) {
+	for i, raw := range events {
+		var event dispatchEvent
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return false, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if event.Type != "issue.updated" || event.Seq <= after || event.Seq >= before {
+			continue
+		}
+		change, _, err := decodeTaskIssueLifecycle(event)
+		if err != nil {
+			return false, &dispatch.EventLogError{Event: i + 1, Err: err}
+		}
+		if change.Parked || change.RemovedLabel {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // StopNoticeBetween reports whether the event log holds a stop notice (issue.stopped) after after and
 // up to upTo.
 func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error) {
@@ -228,6 +249,22 @@ func StopNoticeBetween(events []json.RawMessage, after, upTo int64) (bool, error
 		}
 	}
 	return false, nil
+}
+
+// StatusReachedBetween is the sequence of the first issue event after after and up to upTo that shows
+// the issue at status, or 0 where none does. It reads each event's sequence before it decodes the
+// event: it decodes no event at or before after, and it ends at the first event past upTo, so a
+// malformed event past upTo fails no scan.
+func StatusReachedBetween(events []json.RawMessage, after, upTo int64, status string) (int64, error) {
+	for event, err := range walkIssueEventsWhere(events, &eventBounds{after: after, upTo: upTo}) {
+		if err != nil {
+			return 0, err
+		}
+		if event.Status == status {
+			return event.Seq, nil
+		}
+	}
+	return 0, nil
 }
 
 func (a DispatchArtifact) NeedsEventLog() bool {

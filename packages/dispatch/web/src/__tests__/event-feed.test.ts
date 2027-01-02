@@ -1,5 +1,7 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "@legion/contracts";
 import {
+  CancelledError,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -7,8 +9,10 @@ import {
 } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
+import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
+import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
+import { doneIssuesKey, issueCountQuery } from "../api/done-issues";
 import { subscribeReload } from "../api/event-compatibility";
 import {
   markAskThreadsSeededByAnInFlightInbox,
@@ -25,6 +29,7 @@ import {
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
+  issueMilestonesQuery,
   issueQuery,
   issueResultsQuery,
   issueStepsQuery,
@@ -40,21 +45,19 @@ import {
   projectsQuery,
   userStateQuery,
 } from "../api/queries";
-import { refreshQueries } from "../api/query-refresh";
-import type { Ask, AskRead, DispatchEvent, EventType, InboxRow } from "../api/types";
-import { hasPendingAskThreadInvalidation } from "../features/inbox/ask-thread-freshness";
+import { ownQuery, refreshQueries } from "../api/query-refresh";
 import { issueAsk } from "../features/inbox/inbox-fixture";
 import { useAskAnswerForm } from "../features/inbox/useAskAnswerForm";
 import { knownSessionQuery } from "../features/refs/known-sessions";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import {
-  askQuery,
   blockQuery,
-  commentQuery,
   documentSummaryQuery,
   issueSummaryQuery,
-  messageQuery,
-} from "../features/refs/reference-target";
+} from "../features/refs/reference-queries";
+import { askQuery, commentQuery, messageQuery } from "../features/refs/reference-target";
+import { replyRow } from "../features/threads/replies-fixture";
+import { asInboxAnswers } from "./network";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -421,7 +424,9 @@ test("an ask handed to the viewer can enter an Inbox that did not list it", asyn
         viewer
       )
     );
-    await waitFor(() => expect(observer.getCurrentResult().data).toEqual([entered]));
+    await waitFor(() =>
+      expect(observer.getCurrentResult().data).toEqual(asInboxAnswers([entered]))
+    );
     expect(read).toHaveBeenCalledTimes(1);
   } finally {
     stop();
@@ -1976,6 +1981,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -1992,6 +1998,7 @@ test("a recorded result refreshes the results of the check's issue and of the re
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2011,6 +2018,7 @@ test("a recorded deploy refreshes the receiving issue's verification results", (
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issues", "board", "CORE"],
   ]);
@@ -2022,7 +2030,9 @@ test("closing a pull request does not refresh verification results", () => {
     { exact: true, queryKey: ["issue", "CORE-1"] },
     { exact: true, queryKey: ["issue", "CORE-1", "full"] },
     { queryKey: ["events", "CORE-1"] },
-    { queryKey: ["issues", "project", "CORE"] },
+    { matchesKey: expect.any(Function), queryKey: ["issues", "project", "CORE"] },
+    { queryKey: ["issues", "query"], when: expect.any(Function) },
+    { exact: true, queryKey: ["issue", "CORE-1", "timeline"] },
     { queryKey: ["issues", "board", "CORE"], when: expect.any(Function) },
   ]);
 });
@@ -2040,6 +2050,7 @@ test("a retracted result refreshes the results of the check's issue and of the r
     ["issue", "CORE-1", "full"],
     ["events", "CORE-1"],
     ["issues", "project", "CORE"],
+    ["issues", "query"],
     ["issue", "CORE-1", "results"],
     ["issue", "CORE-9", "results"],
     ["issues", "board", "CORE"],
@@ -2054,6 +2065,7 @@ test("a result without a visible recording issue refreshes only the check's resu
       ["issue", "CORE-1", "full"],
       ["events", "CORE-1"],
       ["issues", "project", "CORE"],
+      ["issues", "query"],
       ["issue", "CORE-1", "results"],
       ["issues", "board", "CORE"],
     ]);
@@ -2214,15 +2226,30 @@ test("a priority.updated of a deleted priority refreshes a listing's first page 
   }).toEqual({ holds: true, spares: false });
 });
 
-test("a project access change refreshes only that project's access panel", () => {
+test("a direct access change refreshes that project's access panel and clears open Done and Steps reads", () => {
   const queryClient = new QueryClient();
   const changed = ["project-access", "PROJ"];
   const unchanged = ["project-access", "OTHER"];
   queryClient.setQueryData(changed, { owner: "previous@example.com" });
   queryClient.setQueryData(unchanged, { owner: "other@example.com" });
+  const done = [...doneIssuesKey("PROJ"), "page", {}, 50, 0];
+  const otherDone = issueCountQuery("OTHER", ["done"]).queryKey;
+  queryClient.setQueryData(done, { items: [] });
+  queryClient.setQueryData(otherDone, { total: 4 });
+  const otherSteps = ["issue", "OTHER-1", "steps"];
+  queryClient.setQueryData(otherSteps, { issue: "OTHER-1", tasks: [] });
   refreshQueries(queryClient, eventRefreshTargets(eventsByType["project.access_changed"], "alice"));
   expect(queryClient.getQueryState(changed)?.isInvalidated).toBe(true);
   expect(queryClient.getQueryState(unchanged)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(done)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherDone)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherSteps)?.isInvalidated).toBe(true);
+  for (const key of [done, otherDone, otherSteps]) {
+    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
+  }
+  expect(queryClient.getQueryData<{ owner: string }>(changed)).toEqual({
+    owner: "previous@example.com",
+  });
 });
 
 test("a project.controller_changed refreshes no reads and needs no artifact", () => {
@@ -2240,9 +2267,61 @@ test.each(["merge_bot.group_recorded", "merge_window.stack_lending_changed"] as 
   }
 );
 
-test("an access_group.changed refreshes none of this page's reads and needs no owner", () => {
-  expect(refreshedReads(eventsByType["access_group.changed"])).toEqual([]);
+test("an access group change clears the reads of Done across projects", () => {
+  const queryClient = new QueryClient();
+  const done = [...doneIssuesKey("PROJ"), "page", {}, 50, 0];
+  const otherDone = issueCountQuery("OTHER", ["done"]).queryKey;
+  const access = ["project-access", "PROJ"];
+  queryClient.setQueryData(done, { items: [] });
+  queryClient.setQueryData(otherDone, { total: 4 });
+  queryClient.setQueryData(access, { owner: "alice" });
+  const issue = ["issue", "OTHER-1"];
+  const steps = [...issue, "steps"];
+  queryClient.setQueryData(issue, { key: "OTHER-1" });
+  queryClient.setQueryData(steps, { issue: "OTHER-1", tasks: [] });
+  refreshQueries(queryClient, eventRefreshTargets(eventsByType["access_group.changed"], "alice"));
+  expect(queryClient.getQueryState(done)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(otherDone)?.isInvalidated).toBe(true);
+  expect(queryClient.getQueryState(access)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(issue)?.isInvalidated).toBe(false);
+  expect(queryClient.getQueryState(steps)?.isInvalidated).toBe(true);
+  for (const key of [done, otherDone, steps]) {
+    expect(queryClient.getQueryData(key), JSON.stringify(key)).toBeUndefined();
+  }
+  expect(queryClient.getQueryData<{ key: string }>(issue)).toEqual({ key: "OTHER-1" });
 });
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "%s cancels an in-flight Steps answer, keeps it off the cache and notifies its owner",
+  async (type) => {
+    const queryClient = new QueryClient();
+    const queryKey = issueStepsQuery("OTHER-1").queryKey;
+    const answer = Promise.withResolvers<{ tasks: [] }>();
+    let notifications = 0;
+    const owner = ownQuery(queryClient, queryKey, () => {
+      notifications += 1;
+    });
+    const pending = queryClient.fetchQuery({ queryKey, queryFn: () => answer.promise });
+
+    try {
+      expect(queryClient.getQueryState(queryKey)?.fetchStatus).toBe("fetching");
+      refreshQueries(queryClient, eventRefreshTargets(eventsByType[type], "alice"));
+      expect(notifications).toBe(1);
+      answer.resolve({ tasks: [] });
+      const outcome = await pending.then(
+        () => "the answer landed",
+        (error: unknown) => error
+      );
+      expect(outcome).toBeInstanceOf(CancelledError);
+      expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    } finally {
+      owner.stop();
+      answer.resolve({ tasks: [] });
+      await pending.catch(() => undefined);
+      queryClient.clear();
+    }
+  }
+);
 
 test("a github_repository.invalidated refreshes no reads and needs no artifact", () => {
   expect(eventRefreshTargets(eventsByType["github_repository.invalidated"], "alice")).toEqual([]);
@@ -2276,10 +2355,38 @@ function reloadsOnLive(incoming: DispatchEvent): string[] {
   }
 }
 
-test("references.published refreshes nothing and requests no reload", () => {
+test("references.published refreshes each read that its document's index can change, and requests no reload", () => {
   const incoming = eventsByType["references.published"];
-  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
   expect(reloadsOnLive(incoming)).toEqual([]);
+
+  const behindOn = (id: string) => ({
+    index_owed: { documents: [{ artifact_id: id, issue: "CORE-9", slug: "plan-md" }] },
+  });
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(["artifacts", "HOLDS-1"], [{ id: "artifact-3" }]);
+  queryClient.setQueryData(["artifacts", "OTHER-1"], [{ id: "artifact-4" }]);
+  const reads: [QueryKey, unknown][] = [
+    [["issue", "HOLDS-1", "coverage"], {}],
+    [["issue", "HOLDS-1", "references", "out"], {}],
+    [["issue", "HOLDS-1", "results", "standing", true], {}],
+    [["decisions", "HOLDS-1"], {}],
+    [["issue", "BEHIND-1", "coverage"], behindOn("artifact-3")],
+    [["issue", "BEHIND-2", "coverage"], { index_owed: { documents: [], more: 2 } }],
+    [["reference-targets", ["owed"]], { targets: [{ index_owed: true, ref: "owed" }] }],
+    [
+      ["priorities", "owed"],
+      { items: [{ description_references: [{ index_owed: true, ref: "owed" }] }] },
+    ],
+    [["reference-targets", ["whole"]], { targets: [{ ref: "whole" }] }],
+    [["priorities", "whole"], { items: [{ description_references: [{ ref: "whole" }] }] }],
+    [["issue", "HOLDS-1", "steps"], {}],
+    [["issue", "OTHER-1", "coverage"], behindOn("artifact-4")],
+    [["decisions", "OTHER-1"], {}],
+  ];
+  for (const [queryKey, answer] of reads) queryClient.setQueryData(queryKey, answer);
+  refreshQueries(queryClient, eventRefreshTargets(incoming, "alice"));
+  const refreshed = reads.filter(([key]) => queryClient.getQueryState(key)?.isInvalidated === true);
+  expect(refreshed.map(([key]) => key)).toEqual(reads.slice(0, 8).map(([key]) => key));
 });
 
 test("a controller feed copy refreshes no reads and requests no reload", () => {
@@ -2294,12 +2401,264 @@ test("a live accepted run report refreshes its issue without a reload", () => {
   expect(refreshedReads(incoming)).not.toContain("unrelatedDetail");
 });
 
+test("an event reads the count of a tab again only when it can move an issue between the tabs", () => {
+  const readsAgain = (incoming: DispatchEvent) => {
+    const client = new QueryClient();
+    const keys = [
+      issueCountQuery("CORE", ["done"]).queryKey,
+      projectIssuesQuery("CORE", []).queryKey,
+      [...doneIssuesKey("CORE"), "page", {}, 50, 0],
+    ];
+    for (const key of keys) client.setQueryData(key, {});
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    return keys.map((key) => client.getQueryState(key)?.isInvalidated);
+  };
+  const updated = (changed?: string[]) => event("issue.updated", issue({ ancestors: [], changed }));
+  for (const moving of [
+    event("issue.created", issue({ ancestors: [] })),
+    event("issue.closed", issue({ ancestors: [] })),
+    updated(["status"]),
+    updated(),
+  ]) {
+    expect(readsAgain(moving), moving.type).toEqual([true, true, true]);
+  }
+  for (const staying of [updated(["title"]), eventsByType["comment.created"]]) {
+    expect(readsAgain(staying), staying.type).toEqual([false, true, true]);
+  }
+});
+
 test.each(["step.recorded", "plan.recorded"] as const)(
-  "a %s refreshes nothing and requests no reload",
+  "a %s refreshes its issue's timeline and Done for the issue's project without a reload",
   (type) => {
     const incoming = eventsByType[type];
     expect(reloadsOnLive(incoming)).toEqual([]);
-    expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+    const client = new QueryClient();
+    const read = (...rest: unknown[]) => [...doneIssuesKey("CORE"), ...rest];
+    const withFacts = [read("page", {}, 50, 0), read("facts", "CORE-1")];
+    const withoutFacts = [read("every", {}), [...doneIssuesKey("OTHER"), "page", {}, 50, 0]];
+    const timelines = [
+      ["issue", "CORE-1", "timeline"],
+      ["issue", "CORE-1", "timeline", "more"],
+    ];
+    for (const key of [...withFacts, ...withoutFacts, ...timelines]) client.setQueryData(key, {});
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    const again = (key: readonly unknown[]) => client.getQueryState(key)?.isInvalidated;
+    expect(withFacts.map(again)).toEqual([true, true]);
+    expect(withoutFacts.map(again)).toEqual([false, false]);
+    expect(timelines.map(again), "the issue's timeline alone reads again").toEqual([true, false]);
+  }
+);
+
+const TIMELINE_KEY = { exact: true, queryKey: ["issue", "CORE-1", "timeline"] };
+
+test.each([
+  ["a pull request that opens", () => eventsByType["issue.pull_request_attribution_changed"]],
+  ["a pull request that merges or closes", () => eventsByType["pull_request.finalized"]],
+  ["a pull request Dispatch closes", () => eventsByType["issue.pull_request_closed"]],
+  ["a new document", () => eventsByType["artifact.created"]],
+  ["a document version", () => eventsByType["artifact.version"]],
+  ["a renamed document", () => eventsByType["artifact.renamed"]],
+  ["a removed document", () => eventsByType["artifact.removed"]],
+  ["a restored document", () => eventsByType["artifact.restored"]],
+  ["a retired document", () => eventsByType["document.retired"]],
+  ["a task that moves", () => eventsByType["workflow.task.changed"]],
+  ["the issue closing", () => eventsByType["issue.closed"]],
+  ["the issue opening again", () => event("issue.updated", { changed: ["status"], key: "CORE-1" })],
+  ["a new due date", () => event("issue.updated", { changed: ["due_date"], key: "CORE-1" })],
+  ["a new title", () => event("issue.updated", { changed: ["title"], key: "CORE-1" })],
+] as const)("%s refreshes the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).toContainEqual(TIMELINE_KEY);
+});
+
+test.each([
+  ["a change of labels", () => event("issue.updated", { changed: ["labels"], key: "CORE-1" })],
+  ["a comment", () => eventsByType["comment.created"]],
+] as const)("%s does not refresh the issue's timeline", (_fact, incoming) => {
+  expect(eventRefreshTargets(incoming(), "alice")).not.toContainEqual(TIMELINE_KEY);
+});
+
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s refreshes its issue's timeline and each timeline that lists its issue as a child",
+  (type) => {
+    const targets = eventRefreshTargets(eventsByType[type], "alice");
+    expect(targets).toContainEqual(TIMELINE_KEY);
+    const listing = targets.filter(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing).toHaveLength(1);
+    const lists = (keys: readonly string[] | undefined) =>
+      listing[0]?.when?.(
+        keys === undefined ? undefined : { child_issues: keys.map((key) => ({ key })) },
+        undefined as never
+      );
+    expect([
+      listing[0]?.matchesKey?.(["issue", "ROOT-1", "steps"]),
+      lists(["CORE-2", "CORE-1"]),
+      lists(["CORE-9"]),
+      lists(undefined),
+    ]).toEqual([false, true, false, false]);
+  }
+);
+
+test.each(["child.added", "child.removed", "child.status"] as const)(
+  "a %s reads again a timeline that lists the child it names but not the child's parent, as past the cap on listed descendants",
+  (type) => {
+    const listing = eventRefreshTargets(eventsByType[type], "alice").find(
+      (target) =>
+        target.when !== undefined && target.matchesKey?.(["issue", "ROOT-1", "timeline"]) === true
+    );
+    expect(listing?.when?.({ child_issues: [{ key: "CORE-2" }] }, undefined as never)).toBe(true);
+  }
+);
+
+test("an issue status event refreshes its schedule and leaves reminder history alone", () => {
+  const client = new QueryClient();
+  const schedule = issueCheckInQuery("CORE-1").queryKey;
+  const reminders = threadRemindersQuery("CORE-1", "comment-1").queryKey;
+  const otherSchedule = issueCheckInQuery("CORE-2").queryKey;
+  client.setQueryData(schedule, { check_in: null });
+  client.setQueryData(reminders, { reminders: [] });
+  client.setQueryData(otherSchedule, { check_in: null });
+
+  const changed = event(
+    "issue.updated",
+    issue({ ancestors: [], changed: ["status"], status: "in_progress" })
+  );
+  refreshQueries(client, eventRefreshTargets(changed, "alice"));
+
+  expect(client.getQueryState(schedule)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(reminders)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(otherSchedule)?.isInvalidated).toBe(false);
+  client.clear();
+});
+
+test("a milestone record refreshes only its issue reads, its milestones among them, and requests no reload", () => {
+  const incoming = eventsByType["milestone.recorded"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "milestones"] },
+  ]);
+});
+
+test.each(["issue.updated", "issue.closed"] as const)(
+  "%s of an issue in a milestone, or one a milestone waits for, reads that milestone list again and leaves other lists alone",
+  (type) => {
+    const client = new QueryClient();
+    const holds = issueMilestonesQuery("ROOT-1").queryKey;
+    const waits = issueMilestonesQuery("ROOT-2").queryKey;
+    const other = issueMilestonesQuery("ROOT-3").queryKey;
+    const none = { issues: [], milestones: [], omitted_issues: 0 };
+    client.setQueryData(holds, [{ id: "m1", issues: ["CORE-1"], waits_for: none }] as never);
+    client.setQueryData(waits, [
+      { id: "m2", issues: [], waits_for: { ...none, issues: ["CORE-1"] } },
+    ] as never);
+    client.setQueryData(other, [{ id: "m3", issues: ["CORE-9"], waits_for: none }] as never);
+    const changed = event(type, issue({ ancestors: [], changed: ["status"], status: "done" }));
+    expect(changed.issue_key).toBe("CORE-1");
+    refreshQueries(client, eventRefreshTargets(changed, "alice"));
+    expect([holds, waits, other].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    client.clear();
+  }
+);
+
+test.each(["ask.answered", "ask.resolved", "ask.opened", "ask.edited", "ask.asked_of"] as const)(
+  "%s of a question a milestone waits for reads that milestone list again, on another issue too, and leaves other lists alone",
+  (type) => {
+    const client = new QueryClient();
+    const waits = issueMilestonesQuery("ROOT-2").queryKey;
+    const other = issueMilestonesQuery("ROOT-3").queryKey;
+    const none = { asks: [], issues: [], milestones: [], omitted_asks: 0, omitted_issues: 0 };
+    client.setQueryData(waits, [
+      { id: "m2", issues: [], waits_for: { ...none, asks: ["ask-1"] } },
+    ] as never);
+    client.setQueryData(other, [
+      { id: "m3", issues: [], waits_for: { ...none, asks: ["ask-9"] } },
+    ] as never);
+    const incoming = eventsByType[type];
+    expect(incoming.payload).toMatchObject({ id: "ask-1" });
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect([waits, other].map((key) => client.getQueryState(key)?.isInvalidated)).toEqual([
+      true,
+      false,
+    ]);
+    client.clear();
+  }
+);
+
+test("a plan record reads the issue's milestones again, and a run record does not", () => {
+  const plan = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { issue: "CORE-1" },
+      type: "plan.recorded",
+    } as never,
+    "alice"
+  );
+  const run = eventRefreshTargets(
+    {
+      ...eventsByType["milestone.recorded"],
+      payload: { changed: ["ended_at"], id: "run-1", issue: "CORE-1" },
+      type: "step.recorded",
+    } as never,
+    "alice"
+  );
+  const milestones = { exact: true, queryKey: ["issue", "CORE-1", "milestones"] };
+  expect(plan).toContainEqual(milestones);
+  expect(run).not.toContainEqual(milestones);
+});
+
+test.each(["check_in.changed", "check_in.reminded"] as const)(
+  "%s refreshes the check-in while the thread is open",
+  (type) => {
+    const incoming = eventsByType[type];
+    const client = new QueryClient();
+    const checkIn = ["check-ins", "issue", "CORE-1"];
+    const reminders = [...checkIn, "reminders"];
+    const otherCheckIn = ["check-ins", "issue", "OTHER-2"];
+    const rows = inboxThreadsQuery().queryKey;
+    client.setQueryData(checkIn, { check_in: null, reminders: [] });
+    client.setQueryData(reminders, { reminders: [] });
+    client.setQueryData(otherCheckIn, { check_in: null, reminders: [] });
+    client.setQueryData(rows, {
+      as_of: new Date().toISOString(),
+      limit: 200,
+      offset: 0,
+      total: 1,
+      rows: [replyRow("comment-1")],
+    });
+
+    expect(reloadsOnLive(incoming)).toEqual([]);
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(rows)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(reminders)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(otherCheckIn)?.isInvalidated).toBe(false);
+    client.clear();
+  }
+);
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "%s discards the cached check-in, its reminders and the Check-ins list",
+  (type) => {
+    const client = new QueryClient();
+    const reads = [
+      issueCheckInQuery("OTHER-1").queryKey,
+      threadRemindersQuery("OTHER-1", "comment-1").queryKey,
+      checkInThreadsKey,
+    ];
+    for (const key of reads) client.setQueryData(key, { cached: true });
+
+    refreshQueries(client, eventRefreshTargets(eventsByType[type], "alice"));
+
+    expect(reads.map((key) => client.getQueryData(key))).toEqual([undefined, undefined, undefined]);
+    client.clear();
   }
 );
 
@@ -2357,6 +2716,31 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     "check.state_changed",
     { check: "k1", checks: ["k1", "k2"], issue: "CORE-1", state: "no" },
     { actor: { id: "dispatch-check-states", kind: "system" }, notify: false }
+  ),
+  "check_in.changed": event(
+    "check_in.changed",
+    {
+      change: "created",
+      check_in_id: "check-in-1",
+      session_id: "s1",
+      state: "active",
+      thread_id: "comment-1",
+    },
+    { notify: false }
+  ),
+  "check_in.reminded": event(
+    "check_in.reminded",
+    {
+      check_in_id: "check-in-1",
+      due_at: "2026-12-30T12:00:00Z",
+      inserted_at: "2026-12-30T12:00:00.000000Z",
+      issue: "CORE-1",
+      recorded_at: "2026-12-30T12:00:01Z",
+      session_id: "s1",
+      text: "What merged since the last check-in?",
+      thread_id: "comment-1",
+    },
+    { actor: { id: "s1", kind: "session" }, issue_key: null, notify: false, project: "", seq: 0 }
   ),
   "node.changed": event(
     "node.changed",
@@ -2468,6 +2852,14 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     unmet_blockers: ["CORE-2"],
   }),
   "issue.released": event("issue.released", { key: "CORE-1" }),
+  "issue.role_failed": event("issue.role_failed", {
+    at: "2026-12-01T10:00:00Z",
+    cause: "died",
+    key: "CORE-1",
+    kind: "process_lost",
+    launch: 3,
+    role: "implementer",
+  }),
   "issue.role_holders_changed": event("issue.role_holders_changed", {
     holders: [],
     key: "CORE-1",
@@ -2485,6 +2877,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "milestone.recorded": event(
+    "milestone.recorded",
+    { issue: "CORE-1", id: "first-eval", removed: false },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "controller.feed": event(
     "controller.feed",
     {
@@ -2633,6 +3030,23 @@ const eventsByType: Record<EventType, DispatchEvent> = {
   }),
 };
 
+test.each([
+  ["a closed issue", eventsByType["issue.closed"]],
+  ["an accepted report", eventsByType["workflow.report.accepted"]],
+  ["a changed status", event("issue.updated", issue({ changed: ["status"] }))],
+  ["a changed title", event("issue.updated", issue({ changed: ["title"] }))],
+  ["a changed priority", event("issue.updated", issue({ changed: ["priority"] }))],
+] as const)("%s refreshes the Done list of its own project alone", (_name, incoming) => {
+  const client = new QueryClient();
+  const done = [...doneIssuesKey("CORE"), "page", {}, 50, 0];
+  const unrelated = [...doneIssuesKey("OTHER"), "page", {}, 50, 0];
+  client.setQueryData(done, { items: [], total: 0 });
+  client.setQueryData(unrelated, { items: [], total: 0 });
+  refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+  expect(client.getQueryState(done)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(unrelated)?.isInvalidated).toBe(false);
+});
+
 const WHOLE_REFRESH: Partial<Record<EventType, readonly ReadName[]>> = {
   "check.state_changed": ["detail", "labelledProjectList", "log", "projectList", "results"],
   "issue.eligibility_changed": ["detail", "labelledProjectList", "log", "projectList"],
@@ -2713,7 +3127,7 @@ test.each(["subscription.remove_requested", "subscription.removed"] as const)(
     const refreshed = (owner: Partial<DispatchEvent>) => {
       const client = new QueryClient();
       const lists = ["CORE-1", "CORE-2", "artifact-1", "artifact-2"];
-      for (const list of lists) client.setQueryData(["subscribers", list], []);
+      for (const list of lists) client.setQueryData(["subscribers", list], { rows: [] });
       refreshQueries(
         client,
         eventRefreshTargets(event(type, { session_id: "s1" }, owner), "alice")

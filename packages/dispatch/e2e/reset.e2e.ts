@@ -68,6 +68,9 @@ const scenarioRows = [
   `insert into check_state_pull_scope_owed (issue_key, generation) values ('${pairsIssue}', pg_current_xact_id())`,
   "insert into delivery_rank_order_wakes (project_key, advanced) values ('RSET', true)",
   `insert into project_repository_ids (project, repo, repository_id) values ('RSET', '${scenarioRepo}', 1)`,
+  `insert into pull_request_heads (repo, number, head_sha, state)
+    values ('${scenarioRepo}', 7, repeat('a', 40), 'open')`,
+  `insert into pull_request_commit_read_heads (repo, number) values ('${scenarioRepo}', 7)`,
   `insert into repository_default_branch_read_retries (repo, retry_at) values ('${scenarioRepo}', now() + interval '1 hour')`,
   `insert into repository_default_branches (repo, default_branch, read_at) values ('${scenarioRepo}', 'main', now())`,
   `insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
@@ -78,6 +81,8 @@ const scenarioTables = [
   "check_state_pull_scope_owed",
   "delivery_rank_order_wakes",
   "project_repository_ids",
+  "pull_request_commit_read_heads",
+  "pull_request_heads",
   "repository_default_branch_read_retries",
   "repository_default_branches",
   "workflow_task_readiness_base_tips",
@@ -135,6 +140,8 @@ function consumerLocksHeld(applicationName: string): string {
 const probe = "meaning_vectors_reset_row";
 const builderName = "dispatch-e2e-reset-row-builder";
 
+const endStaleSweep = "update meaning_vectors_stale_sweep set done = true, done_at = now()";
+
 const probeStatements = [
   `create table ${probe} partition of meaning_vectors for values in ('reset-row')`,
   "create table reset_row_parent (k text) partition by list (k)",
@@ -175,6 +182,55 @@ async function builtIndex(name: string): Promise<string> {
     `select coalesce((select indisvalid::text from pg_index where indexrelid = to_regclass(${sqlLiteral(name)})), 'none')`
   );
 }
+
+test("a reset waits for a server that removes a table, then empties the rest", async () => {
+  const removalName = "dispatch-e2e-reset-row-removal";
+  const removal = spawnPsql(removalName);
+  let removalErrors = "";
+  removal.stderr.on("data", (chunk: Buffer) => {
+    removalErrors += chunk.toString();
+  });
+  try {
+    await sql(
+      "create table public.search_coverage_issues (key text)",
+      "insert into people (email) values ('carol')"
+    );
+    removal.stdin.write(`\\set ON_ERROR_STOP on
+      begin;
+      lock table public.search_upkeep_switched in exclusive mode;
+      drop table public.search_coverage_issues;\n`);
+    await expect
+      .poll(
+        () =>
+          sql(`select count(*) from pg_locks l join pg_stat_activity a on a.pid = l.pid
+            where l.relation = 'public.search_coverage_issues'::regclass and l.mode = 'AccessExclusiveLock'
+              and l.granted and l.database = ${thisDatabase} and a.application_name = ${sqlLiteral(removalName)}`),
+        { message: "the removal's psql dropped the table and has not committed" }
+      )
+      .toBe("1");
+    removal.stdin.write(`do $$ begin
+        while not exists (select from pg_locks where not granted and pg_backend_pid() = any (pg_blocking_pids(pid))) loop
+          perform pg_sleep(0.01);
+        end loop;
+      end $$;
+      commit;\n`);
+
+    await resetDatabase();
+
+    expect(removalErrors, "what the removal's psql wrote to its standard error").toBe("");
+    expect(
+      await sql("select to_regclass('public.search_coverage_issues') is null"),
+      "the removal committed while the reset waited"
+    ).toBe("t");
+    expect(
+      await sql("select string_agg(email, ',' order by email) from people"),
+      "the reset emptied the tables that are left"
+    ).toBe("alice,bob");
+  } finally {
+    removal.kill("SIGKILL");
+    await sql("drop table if exists public.search_coverage_issues");
+  }
+});
 
 test("a reset ends the backend of a reset its row gave up on, then empties the database", async () => {
   const holderName = "dispatch-e2e-reset-row-holder";
@@ -219,9 +275,41 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       `1/2 at 1, stamped 1 ${taskProgressRule}`
     );
     let switchRecord: string | undefined;
+    let activatedBeforeReset = "";
     if ((await sql("select to_regclass('public.search_upkeep_switched') is not null")) === "t") {
       await sql("insert into search_upkeep_switched default values on conflict do nothing");
       switchRecord = await sql("select xmin from search_upkeep_switched");
+      await expect
+        .poll(() => sql("select activated_at is not null from search_upkeep_state where id"), {
+          message: "the real server activates search upkeep before the reset",
+        })
+        .toBe("t");
+      activatedBeforeReset = await sql(
+        "select activated_at::text from search_upkeep_state where id"
+      );
+      expect(
+        await sql("select not public.search_upkeep_kept_triggers_stand()"),
+        "the permanently switched fixture no longer depends on legacy coverage upkeep"
+      ).toBe("t");
+      expect(
+        await sql(`select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace
+          where n.nspname = 'public' and c.relname in (
+            'search_coverage_counts', 'search_coverage_deltas',
+            'search_coverage_issues', 'embedding_issue_sources')`),
+        "the browser stack starts without the older search upkeep's tables"
+      ).toBe("0");
+      await sql(
+        `insert into embedding_queue (kind, id, text_snapshot, content_hash, next_attempt_at)
+          values ('issue', '${pairsIssue}', 'Text the reset removes with its source',
+            'reset-queued-text', 'infinity')
+          on conflict (kind, id) do update set text_snapshot = excluded.text_snapshot,
+            content_hash = excluded.content_hash, next_attempt_at = excluded.next_attempt_at`
+      );
+      expect(
+        await sql(`select exists(select from embedding_queue where kind = 'issue' and id = '${pairsIssue}')
+          and exists(select from issues where key = '${pairsIssue}')`),
+        "the fixture holds queued text and the source that the reset must empty together"
+      ).toBe("t");
     }
     holder.stdin.write(`select pg_advisory_lock(${key});\n`);
     await expect
@@ -327,6 +415,24 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
         await sql("select xmin from search_upkeep_switched"),
         "the reset kept the row that records the switch to search upkeep, not one the server wrote again"
       ).toBe(switchRecord);
+      expect(
+        await sql("select marking from search_upkeep_state where id"),
+        "the reset keeps source marking enabled after physical removal"
+      ).toBe("t");
+      expect(
+        await sql(
+          `select count(*) from embedding_queue where kind = 'issue' and id = '${pairsIssue}'`
+        ),
+        "the reset removes queued text together with its deleted source"
+      ).toBe("0");
+      await expect
+        .poll(
+          () =>
+            sql(`select marking and activated_at > ${sqlLiteral(activatedBeforeReset)}::timestamptz
+              from search_upkeep_state where id`),
+          { message: "the real server reactivates search upkeep after the reset" }
+        )
+        .toBe("t");
     }
     expect(
       await sql(scenarioTablesHolding),
@@ -355,7 +461,7 @@ test("a reset ends the backend of a reset its row gave up on, then empties the d
       })
       .toBe(`1/2 at 1, stamped 1 ${taskProgressRule}`);
 
-    await sql(...probeStatements, probeRows);
+    await sql(endStaleSweep, ...probeStatements, probeRows);
     expect(
       await tablesTheResetMisses(),
       `the tables the reset misses beside a partition of meaning_vectors, which it empties, and a partitioned table of the row's own, which it leaves`

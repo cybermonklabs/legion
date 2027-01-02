@@ -257,12 +257,34 @@ func (h recordHook) Handle(ctx context.Context, record slog.Record) error {
 	return h.Handler.Handle(ctx, record)
 }
 
+func passRecords(records *logtest.Recorder, level slog.Level, message string) []slog.Record {
+	var matched []slog.Record
+	for _, record := range records.Records() {
+		if record.Level == level && record.Message == message {
+			matched = append(matched, record)
+		}
+	}
+	return matched
+}
+
+func attrsOf(record slog.Record) map[string]slog.Value {
+	attrs := map[string]slog.Value{}
+	record.Attrs(func(attr slog.Attr) bool {
+		attrs[attr.Key] = attr.Value
+		return true
+	})
+	return attrs
+}
+
 //nolint:paralleltest // it reads the throttled-group warning through the default logger (logtest.SetDefault).
 func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	database := storetest.Open(t)
 	seedIssue(t, database, "THWR", "THWR-1", "Title of THWR-1")
 	queueClock := newQueueClock(t, database)
-	deps := Deps{Store: database, Embedder: &fakeEmbedder{err: embedtest.FakeThrottleError{Code: "ThrottlingException"}}, Clock: queueClock}
+	model := &oneTextEmbedder{call: func(string) ([][]float32, error) {
+		return nil, embedtest.FakeThrottleError{Code: "ThrottlingException"}
+	}}
+	deps := Deps{Store: database, Embedder: model, Clock: queueClock}
 	type stored struct {
 		attempts int
 		due      time.Time
@@ -285,7 +307,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	mustExec(t, database.Pool, `create function refuse_retry() returns trigger language plpgsql as $$
 		begin raise exception 'the test refuses every retry write'; end $$`)
 	mustExec(t, database.Pool, `create trigger refuse_retry before update of attempt_count on embedding_queue
-		for each row execute function refuse_retry()`)
+		for each row when (new.attempt_count <> old.attempt_count) execute function refuse_retry()`)
 	_, failed, blocked, throttled, err := testBatch(t, context.Background(), deps)
 	if err != nil || !blocked || !throttled || failed != 1 {
 		t.Fatalf("ProcessBatch with the retry write refused = %d failed, %v, %v, %v; want 1, blocked, throttled", failed, blocked, throttled, err)
@@ -299,6 +321,7 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 
 	mustExec(t, database.Pool, `drop trigger refuse_retry on embedding_queue`)
 	forceEligible(t, database, "issue", "THWR-1")
+	mustExec(t, database.Pool, `update embedding_queue set attempt_count = 3 where kind = 'issue' and id = 'THWR-1'`)
 	if _, _, blocked, throttled, err := testBatch(t, context.Background(), deps); err != nil || blocked || !throttled {
 		t.Fatalf("ProcessBatch with the retry write allowed = %v, %v, %v; want not blocked, throttled", blocked, throttled, err)
 	}
@@ -308,8 +331,8 @@ func TestAThrottledGroupsWarningComesOnceItsRetryIsWritten(t *testing.T) {
 	}
 	line, row := attrsOf(lines[len(lines)-1]), atWarning[len(atWarning)-1]
 	attempt, retryIn := line["attempt"].Int64(), line["retryIn"].Duration()
-	if attempt != 1 || retryIn != retry.Delay(1) {
-		t.Errorf("the WARN names attempt %d, retryIn %v; want 1 and %v", attempt, retryIn, retry.Delay(1))
+	if attempt != 4 || retryIn != retry.Delay(4) {
+		t.Errorf("the WARN names attempt %d, retryIn %v; want the stored attempt 4 and %v", attempt, retryIn, retry.Delay(4))
 	}
 	if row.attempts != int(attempt) {
 		t.Errorf("as the WARN naming attempt %d was written THWR-1 held attempt %d: the line came before its retry was written", attempt, row.attempts)
@@ -435,6 +458,19 @@ func batchBytes(texts []string) int {
 		total += embed.BoundedBytes(text)
 	}
 	return total
+}
+
+func TestTheScanReadsOnlyWhatTheModelGetsOfAText(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	queueTestWindow(t, db, "long#1", strings.Repeat("é", 2*embed.MaxInputRunes))
+	rows, _, err := scanPending(t.Context(), Deps{Store: db, Embedder: newPlaceEmbedder(configuredIdentity)}, nil, scanStart)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("scan = %d rows, %v; want 1", len(rows), err)
+	}
+	if got, want := rows[0].text, strings.Repeat("é", embed.MaxInputRunes); got != want {
+		t.Fatalf("the scan read %d bytes of the text, want its first %d characters, %d bytes", len(got), embed.MaxInputRunes, len(want))
+	}
 }
 
 func TestChunkForBudgetKeepsEachCallWithinTheByteBudget(t *testing.T) {

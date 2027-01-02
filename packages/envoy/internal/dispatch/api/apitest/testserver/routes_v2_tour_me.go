@@ -11,7 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -56,11 +56,11 @@ func meTourSteps() []TourStep {
 		"agent":    func(*testing.T, *RouteTour, string) any { return map[string]any{"pinned": true} },
 		"document": func(*testing.T, *RouteTour, string) any { return map[string]any{"read_version": 1} },
 		"thread": func(*testing.T, *RouteTour, string) any {
-			return map[string]any{"read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+			return map[string]any{"read_through": apitest.DriveClock(0, time.RFC3339Nano)}
 		},
 		"message": func(*testing.T, *RouteTour, string) any { return map[string]any{"dismissed": false} },
 		"ask": func(*testing.T, *RouteTour, string) any {
-			return map[string]any{"snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+			return map[string]any{"snoozed_until": apitest.DriveClock(time.Hour, time.RFC3339)}
 		},
 	}
 	onMark := func(kind string, target func(*testing.T, *RouteTour) string, body func(*testing.T, *RouteTour, string) any) func(*testing.T, *RouteTour) TourRequest {
@@ -75,7 +75,7 @@ func meTourSteps() []TourStep {
 	}
 	thread := func(t *testing.T, tour *RouteTour) string { return tour.Comment(t, tour.Issue(t)) }
 	ask := func(t *testing.T, tour *RouteTour) string { return tour.Ask(t, tour.Issue(t)) }
-	now := func() string { return time.Now().UTC().Format(time.RFC3339Nano) }
+	now := func() string { return apitest.DriveClock(0, time.RFC3339Nano) }
 	steps := []TourStep{
 		{
 			Method: http.MethodGet, Pattern: "/me/invocations/{id}", Status: http.StatusOK,
@@ -107,7 +107,7 @@ func meTourSteps() []TourStep {
 			Method: http.MethodDelete, Pattern: "/me/push-subscriptions/{id}", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				registered := apitest.PushTestRequest(t, tour.Handler, http.MethodPost, apitest.PushSubscriptionsPath, "alice", apitest.TestServerURL, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
-				apitest.RequirePushAnswer(t, registered, http.StatusOK, "")
+				apitest.WantStatus(t, "push response", registered, http.StatusOK)
 				return TourRequest{Path: map[string]string{"id": apitest.PushTestEndpointID}, As: alice}
 			},
 			Missing: []TourMissing{{Param: "id", Value: strings.Repeat("A", 43), Code: apicode.PushSubscriptionNotFound}},
@@ -130,6 +130,10 @@ func meTourSteps() []TourStep {
 			Setup: onToken(nil), Missing: tokenMissing,
 		},
 		{
+			Method: http.MethodDelete, Pattern: "/tokens/{id}", Status: http.StatusNoContent,
+			Setup: onToken(nil), Missing: tokenMissing,
+		},
+		{
 			Method: http.MethodPatch, Pattern: "/me/agent-tokens/{id}", Status: http.StatusOK,
 			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
 		},
@@ -142,14 +146,6 @@ func meTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				apitest.ReviewDocument(t, tour.Handler, tour.Document(t), "alice", "approved", "")
 				return TourRequest{As: alice}
-			},
-		},
-		{
-			Method: http.MethodPost, Pattern: "/me/capability-checks", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				return TourRequest{Body: map[string]any{
-					"command": "dispatch_issue_update", "targets": map[string]string{"issue": tour.Issue(t).Key}, "policy": map[string]any{"title": "Renamed by the tour"},
-				}, As: alice}
 			},
 		},
 		{
@@ -173,7 +169,7 @@ func meTourSteps() []TourStep {
 					{"kind": "issue", "id": tour.Issue(t).Key, "pinned": true},
 					{"kind": "agent", "id": apitest.TourRecipient, "read_through": now()},
 					{"kind": "thread", "id": comment, "dismissed": true, "version": tour.ThreadVersion(t, comment)},
-					{"kind": "ask", "id": ask(t, tour), "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)},
+					{"kind": "ask", "id": ask(t, tour), "snoozed_until": apitest.DriveClock(time.Hour, time.RFC3339)},
 				}}, As: alice}
 			},
 		},
@@ -325,7 +321,7 @@ func credentialTourSteps() []TourStep {
 			Method: http.MethodGet, Pattern: "/machine-logins", Status: http.StatusOK,
 			Setup: func(_ *testing.T, tour *RouteTour) TourRequest {
 				tour.Secrets.Answer(http.MethodGet, "/v1/launcher-credentials", http.StatusOK,
-					wire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
+					cipherwire.LauncherCredentialsResponse{Credentials: apitest.TourMachineLogins("alice")})
 				return TourRequest{As: alice}
 			},
 		},

@@ -1,36 +1,4 @@
-import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
-import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
-import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
-
-import { askProject } from "../features/inbox/list-row";
-import { routeItem } from "../features/refs/block-reference";
-import { knownSessionQuery } from "../features/refs/known-sessions";
-import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
-import { issueProject } from "../lib/issue-key";
-import { isArtifactDeleted } from "./client";
-import { pageReadRefreshTargets } from "./page-read-refresh";
-import {
-  agentMessagesQuery,
-  artifactReviewsQuery,
-  inboxKey,
-  inboxThreadsKey,
-  myAsksKey,
-  myInboxKey,
-  myRepliesKey,
-  projectAccessQuery,
-  projectArchitectureSourcesQuery,
-  projectDefaultAssigneesQuery,
-  projectLabelsQuery,
-  projectsQuery,
-  userAgentStateQuery,
-  userStateQuery,
-} from "./queries";
-import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
 import type {
-  ArchitectureTree,
-  ArchitectureTreeComponent,
-  ArchitectureTreeIssueRef,
   Artifact,
   Ask,
   AskRead,
@@ -49,11 +17,52 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
-} from "./types";
+} from "@legion/contracts";
+import type {
+  ArchitectureTree,
+  ArchitectureTreeComponent,
+  ArchitectureTreeIssueRef,
+  IssueTimeline,
+  MilestoneRead,
+} from "@legion/contracts/dispatch-api-v2";
+import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
+import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { partialMatchKey, type QueryClient } from "@tanstack/react-query";
+import { askProject } from "../features/inbox/list-row";
+import { routeItem } from "../features/refs/block-reference";
+import { edgeCase } from "../features/refs/edge-names";
+import { knownSessionQuery } from "../features/refs/known-sessions";
+import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
+import { issueProject } from "../lib/issue-key";
+import { checkInsKey, checkInThreadsKey, issueCheckInQuery } from "./check-ins";
+import { isArtifactDeleted } from "./client";
+import { doneIssuesKey } from "./done-issues";
+import { issueQueryListKey } from "./issue-query";
+import { pageReadRefreshTargets } from "./page-read-refresh";
+import {
+  agentMessagesQuery,
+  artifactReviewsQuery,
+  inboxKey,
+  inboxThreadsKey,
+  myAsksKey,
+  myInboxKey,
+  myRepliesKey,
+  projectAccessQuery,
+  projectArchitectureSourcesQuery,
+  projectDefaultAssigneesQuery,
+  projectLabelsQuery,
+  projectsQuery,
+  userAgentStateQuery,
+  userStateQuery,
+} from "./queries";
+import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
+import type { ShownArtifact } from "./read-shapes";
 import { isViewer } from "./write-events";
 
 const projectsKey = projectsQuery().queryKey;
 const pinnedKey = ["issues", "pinned"] as const;
+const documentIssueQueries: RefreshTarget = { queryKey: issueQueryListKey };
 
 const ASK_COUNTS: RefreshTarget = { queryKey: myAsksKey };
 
@@ -486,6 +495,12 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
       targets.push(...itemBlockReads("comment", id));
     }
+    if (event.type === "comment.delivery") {
+      targets.push({
+        queryKey: ["comment"],
+        when: (data) => rowsOf(field(data, "replies")).some((reply) => field(reply, "id") === id),
+      });
+    }
   }
   const found =
     event.type === "comment.delivery"
@@ -527,6 +542,38 @@ function documentAddressReads(document: string): RefreshTarget {
       );
     },
   };
+}
+
+const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
+
+/** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
+ *  behind names its documents in `index_owed`, and they can be another issue's. */
+function indexedDocumentTargets(id: string): RefreshTarget[] {
+  const ofDocument: RefreshCheck = (data, { queryKey }, client) => {
+    const owed = field(data, "index_owed");
+    return (
+      field(owed, "more") !== undefined ||
+      rowsOf(field(owed, "documents")).some((document) => field(document, "artifact_id") === id) ||
+      (typeof queryKey[1] === "string" && cachedIssueDocumentIds(queryKey[1], client).includes(id))
+    );
+  };
+  return [
+    {
+      queryKey: ["issue"],
+      when: (data, query, client) =>
+        BLOCK_READS.has(query.queryKey[2]) && ofDocument(data, query, client),
+    },
+    { queryKey: ["decisions"], when: ofDocument },
+    {
+      queryKey: ["reference-targets"],
+      when: (data) => rowsOf<unknown>(field(data, "targets")).some(targetOwesItsIndex),
+    },
+    prioritiesCiting(targetOwesItsIndex),
+  ];
+}
+
+function targetOwesItsIndex(target: unknown): boolean {
+  return field(target, "index_owed") === true;
 }
 
 function readsHoldingDocument(id: string): RefreshTarget[] {
@@ -826,6 +873,12 @@ function changesReferenceGraph(event: DispatchEvent): boolean {
   }
 }
 
+function movesIssueCounts(event: DispatchEvent): boolean {
+  if (event.type !== "issue.updated")
+    return event.type === "issue.created" || event.type === "issue.closed";
+  return issueChanges(event)?.has("status") !== false;
+}
+
 const EVERY_ISSUE_MAP: RefreshTarget = { queryKey: ["issue-map"] };
 
 function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarget[] {
@@ -845,6 +898,17 @@ function issueWriteTargets(
   const closed = event.type === "issue.closed";
   const ancestors = payloadStrings(event, "ancestors");
   const targets: RefreshTarget[] = [];
+  if (
+    created ||
+    closed ||
+    priorityMoved ||
+    moved("parent") ||
+    moved("status") ||
+    moved("labels") ||
+    moved("closed_at")
+  ) {
+    targets.push(documentIssueQueries);
+  }
 
   if (changes === undefined || ancestors === undefined) {
     targets.push({ queryKey: ["issue"] }, EVERY_ISSUE_MAP);
@@ -869,6 +933,9 @@ function issueWriteTargets(
   if (!created && (titleOrStatus || moved("rank"))) {
     targets.push(pinnedRow(key));
   }
+  if (!created && (closed || moved("status") || moved("closed_at"))) {
+    targets.push({ exact: true, queryKey: issueCheckInQuery(key).queryKey });
+  }
   if (
     !created &&
     (closed ||
@@ -877,7 +944,8 @@ function issueWriteTargets(
       moved("closed_at") ||
       priorityMoved ||
       moved("assignee") ||
-      moved("parent"))
+      moved("parent") ||
+      moved("labels"))
   ) {
     targets.push(inboxThreadRowsOf(key));
   }
@@ -891,7 +959,8 @@ function issueWriteTargets(
       moved("status") ||
       priorityMoved ||
       moved("assignee") ||
-      moved("parent")
+      moved("parent") ||
+      moved("labels")
     ) {
       targets.push(inboxRowsOf(key));
     }
@@ -959,7 +1028,7 @@ function issueWriteTargets(
         (edge) =>
           edge.node.kind === "issue" &&
           edge.node.id === key &&
-          (edge.kind === "child_of" || edge.kind === "blocked_by")
+          ["child_of", "blocked_by"].includes(edgeCase(edge.kind, edge.node.kind))
       )
     );
   }
@@ -1022,6 +1091,8 @@ export const QUESTION_MAP_RULES: Record<
   "block.invalid": "none",
   "block.repaired": "none",
   "check.state_changed": "none",
+  "check_in.changed": "none",
+  "check_in.reminded": "none",
   "node.changed": "none",
   "child.added": "none",
   "child.removed": "none",
@@ -1049,6 +1120,7 @@ export const QUESTION_MAP_RULES: Record<
   "issue.pull_request_attribution_changed": "none",
   "issue.pull_request_closed": "none",
   "issue.released": "none",
+  "issue.role_failed": "none",
   "issue.role_holders_changed": "none",
   "issue.stopped": "none",
   "issue.updated": "none",
@@ -1061,6 +1133,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "milestone.recorded": "none",
   "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
@@ -1197,6 +1270,71 @@ function changesSteps(event: DispatchEvent): boolean {
   }
 }
 
+function movesChild(
+  event: DispatchEvent
+): event is Extract<DispatchEvent, { type: "child.added" | "child.removed" | "child.status" }> {
+  return (
+    event.type === "child.added" || event.type === "child.removed" || event.type === "child.status"
+  );
+}
+
+function timelinesListing(keys: readonly string[]): RefreshTarget {
+  return {
+    queryKey: ["issue"],
+    matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "timeline",
+    when: (data) =>
+      (data as IssueTimeline | undefined)?.child_issues.some((child) =>
+        keys.includes(child.key)
+      ) === true,
+  };
+}
+
+function changesTimeline(event: DispatchEvent): boolean {
+  if (movesChild(event)) return true;
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.pull_request_attribution_changed":
+    case "issue.pull_request_closed":
+    case "pull_request.finalized":
+    case "workflow.task.github_readiness.changed":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return (
+        changesSteps(event) || changes?.has("due_date") === true || changes?.has("title") === true
+      );
+    }
+    default:
+      return changesSteps(event);
+  }
+}
+
+function changesListedTimeline(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.created":
+    case "artifact.removed":
+    case "artifact.renamed":
+    case "artifact.restored":
+    case "artifact.version":
+    case "document.retired":
+    case "issue.closed":
+    case "workflow.report.accepted":
+    case "workflow.task.changed":
+      return true;
+    case "issue.updated": {
+      const changes = issueChanges(event);
+      return changes === undefined || changes.has("title") || changes.has("status");
+    }
+    default:
+      return false;
+  }
+}
+
 function documentTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.artifact_id === null || event.artifact_id === undefined) {
     throw new Error("document event is missing its artifact id");
@@ -1289,6 +1427,48 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
   return changed?.length === 1 && changed[0] === "rank_order";
 }
 
+export const lostConnectionReads: readonly RefreshTarget[] = [
+  { queryKey: issueQueryListKey, discardData: true },
+  {
+    queryKey: ["issues", "project"],
+    matchesKey: (key) => key[3] === "done" || key[3] === "count",
+    discardData: true,
+  },
+  { queryKey: ["handoffs"], discardData: true },
+  { queryKey: ["handoff"], discardData: true },
+  {
+    queryKey: ["events"],
+    matchesKey: (key) =>
+      (key.length === 3 && key[2] === "history") ||
+      (key.length === 4 && key[2] === "margin-pinned"),
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) =>
+      key.length === 3 && (key[2] === "steps" || key[2] === "timeline" || key[2] === "milestones"),
+    discardData: true,
+  },
+];
+
+export const accessChangeReads: readonly RefreshTarget[] = [
+  ...lostConnectionReads,
+  { queryKey: checkInsKey, discardData: true },
+  { queryKey: checkInThreadsKey, discardData: true },
+  { queryKey: ["referenced-by"], discardData: true },
+  { queryKey: ["referenced-by-count"], discardData: true },
+  {
+    queryKey: ["references", "to"],
+    matchesKey: (key) => key[3] !== "node",
+    discardData: true,
+  },
+  {
+    queryKey: ["issue"],
+    matchesKey: (key) => key[2] === "references",
+    discardData: true,
+  },
+];
+
 function ownerTargets(event: DispatchEvent, viewer: string | undefined): RefreshTarget[] {
   if (event.type === "project.updated" && rankOrderOnly(event)) {
     return [{ queryKey: projectsKey }];
@@ -1374,10 +1554,37 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return isViewer(payloadString(event, "login"), viewer) ? [{ queryKey: myRepliesKey }] : [];
   }
   if (event.type === "references.published") {
-    return [];
+    const document = payloadString(event, "artifact_id");
+    return document === undefined ? [] : indexedDocumentTargets(document);
+  }
+  if (event.type === "check_in.reminded") {
+    const { issue, thread_id: thread } = event.payload;
+    return [
+      { queryKey: issueCheckInQuery(issue).queryKey },
+      inboxThreadRowsWhere((row) => row.thread_id === thread),
+    ];
   }
   if (event.type === "step.recorded" || event.type === "plan.recorded") {
-    return [];
+    const issue = event.payload.issue;
+    return [
+      {
+        matchesKey: (key) => key[4] !== "every",
+        queryKey: doneIssuesKey(event.project || issueProject(issue)),
+      },
+      { exact: true, queryKey: ["issue", issue, "timeline"] },
+      timelinesListing([issue]),
+      ...(event.type === "plan.recorded"
+        ? [{ exact: true, queryKey: ["issue", issue, "milestones"] }]
+        : []),
+    ];
+  }
+  if (event.type === "milestone.recorded") {
+    const key = event.payload.issue;
+    return [
+      { exact: true, queryKey: ["issue", key] },
+      { exact: true, queryKey: ["issue", key, "full"] },
+      { exact: true, queryKey: ["issue", key, "milestones"] },
+    ];
   }
   if (event.type === "priority.updated") {
     return priorityWriteTargets(event);
@@ -1385,11 +1592,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "project.access_changed") {
     const project = payloadString(event, "project") ?? event.project;
     return project === undefined
-      ? []
-      : [{ exact: true, queryKey: projectAccessQuery(project).queryKey }];
+      ? [...accessChangeReads]
+      : [
+          { exact: true, queryKey: projectAccessQuery(project).queryKey },
+          { queryKey: projectsKey },
+          ...accessChangeReads,
+        ];
   }
   if (event.type === "access_group.changed") {
-    return [];
+    return [{ queryKey: projectsKey }, ...accessChangeReads];
   }
   if (event.type === "github_repository.invalidated") {
     return [];
@@ -1447,7 +1658,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     { exact: true, queryKey: ["issue", key] },
     { exact: true, queryKey: ["issue", key, "full"] },
     { queryKey: ["events", key] },
-    { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
+    {
+      ...(movesIssueCounts(event) ? undefined : { matchesKey: (read) => read[3] !== "count" }),
+      queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project],
+    },
+    {
+      ...documentIssueQueries,
+      when: (data) => rowsOf<Pick<IssueSummary, "key">>(data).some((row) => row.key === key),
+    },
   ];
   const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
@@ -1466,6 +1684,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
+  if (changesTimeline(event)) {
+    targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
+  }
+  if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
+  else if (changesListedTimeline(event)) targets.push(timelinesListing([key]));
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
@@ -1484,7 +1707,8 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     event.type === "issue.released" ||
     event.type === "issue.deployed" ||
     event.type === "issue.stopped" ||
-    event.type === "issue.role_holders_changed"
+    event.type === "issue.role_holders_changed" ||
+    event.type === "issue.role_failed"
   ) {
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
@@ -1515,6 +1739,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       const artifactId = event.payload.artifact_id;
       targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
         queryKey: ["artifact", artifactId],
+      });
+      targets.push({
+        queryKey: ["comment"],
+        when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
       targets.push({ queryKey: ["decisions", key] });
     } else {
@@ -1668,6 +1896,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "handoff.recorded") {
     targets.push({ queryKey: ["handoffs", key] });
+    return targets;
+  }
+  if (event.type === "check_in.changed") {
+    targets.push(
+      { queryKey: issueCheckInQuery(key).queryKey },
+      { queryKey: checkInThreadsKey },
+      inboxThreadRowsOf(key)
+    );
     return targets;
   }
   if (event.type === "thread.follower_added" || event.type === "thread.follower_removed") {
@@ -1921,18 +2157,16 @@ function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
       queryKey: ["reference-targets"],
       when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
     },
-    prioritiesCiting(names),
+    prioritiesCiting((target) => names(field(target, "ref"))),
   ];
 }
 
-function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
+function prioritiesCiting(cites: (target: unknown) => boolean): RefreshTarget {
   return {
     queryKey: ["priorities"],
     when: (data) =>
       rowsOf<unknown>(field(data, "items")).some((row) =>
-        rowsOf<unknown>(field(row, "description_references")).some((member) =>
-          names(field(member, "ref"))
-        )
+        rowsOf<unknown>(field(row, "description_references")).some(cites)
       ),
   };
 }
@@ -1966,8 +2200,10 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
   }
 }
 
-/** What a new version of `document` refreshes, for a page that learns of it without its event. */
-export function newVersionTargets(document: Artifact, signedInLogin?: string): RefreshTarget[] {
+export function newVersionTargets(
+  document: ShownArtifact,
+  signedInLogin?: string
+): RefreshTarget[] {
   const version = {
     authors: [],
     created_at: document.created_at,
@@ -1992,8 +2228,50 @@ export function newVersionTargets(document: Artifact, signedInLogin?: string): R
   );
 }
 
+function milestoneMemberTargets(event: DispatchEvent): RefreshTarget[] {
+  const key = event.issue_key;
+  if ((event.type !== "issue.updated" && event.type !== "issue.closed") || key === null) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          [...(milestone.issues ?? []), ...(milestone.waits_for?.issues ?? [])].includes(key)
+        ),
+    },
+  ];
+}
+
+const MILESTONE_ASK_EVENTS: ReadonlySet<string> = new Set([
+  "ask.answered",
+  "ask.asked_of",
+  "ask.edited",
+  "ask.opened",
+  "ask.resolved",
+]);
+
+function milestoneAskTargets(event: DispatchEvent): RefreshTarget[] {
+  if (!MILESTONE_ASK_EVENTS.has(event.type)) return [];
+  const id = payloadString(event, "id");
+  if (id === undefined) return [];
+  return [
+    {
+      matchesKey: (queryKey) => queryKey.length === 3 && queryKey[2] === "milestones",
+      queryKey: ["issue"],
+      when: (data) =>
+        Array.isArray(data) &&
+        data.some((milestone: Partial<MilestoneRead>) =>
+          (milestone.waits_for?.asks ?? []).includes(id)
+        ),
+    },
+  ];
+}
+
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...milestoneMemberTargets(event), ...milestoneAskTargets(event));
   targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);

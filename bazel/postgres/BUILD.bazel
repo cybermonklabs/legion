@@ -179,6 +179,25 @@ postgres_snapshot(
     client = True,
 )
 
+sh_binary(
+    name = "build_cold_start_templates",
+    srcs = ["build-cold-start-templates.sh"],
+)
+
+_COLD_START_BUILDER_INPUTS = [
+    "//packages/envoy/internal/dispatch/store/storetest/cmd/buildtemplate",
+    ":bin_postgres",
+    "//packages/envoy/cmd/dispatch-seed",
+    "//packages/envoy/internal/dispatch/store/kepttriggers:drop.sql",
+]
+
+postgres_snapshot(
+    name = "dispatch_cold_start_snapshot",
+    builder = ":build_cold_start_templates",
+    builder_args = ["$(location %s)" % file for file in _COLD_START_BUILDER_INPUTS],
+    builder_inputs = _COLD_START_BUILDER_INPUTS,
+)
+
 _DISPATCH_SNAPSHOT_INPUTS = [
     "pg_snapshot.sh",
     "pg_server.sh",
@@ -240,8 +259,15 @@ postgres_server(
 )
 
 postgres_server(
-    name = "server_dispatch_disk",
+    name = "server_dispatch_large",
+    shm_mib = 1024,
     snapshot = ":dispatch_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_cold_start",
+    snapshot = ":dispatch_cold_start_snapshot",
     visibility = ["//visibility:public"],
 )
 
@@ -276,17 +302,6 @@ postgres_server(
 postgres_server(
     name = "server_large",
     shm_mib = 2048,
-    visibility = ["//visibility:public"],
-)
-
-postgres_server(
-    name = "server_pg_stat",
-    args = [
-        "-c",
-        "shared_preload_libraries=pg_stat_statements,pg_textsearch",
-        "-c",
-        "max_connections=200",
-    ],
     snapshot = ":dispatch_snapshot",
     visibility = ["//visibility:public"],
 )

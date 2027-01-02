@@ -27,17 +27,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
 	runTests = func(m *testing.M) int {
 		const processes = 2
-		return storetest.RunProcesses(processes, processes, func(int) int {
-			return cmdtest.Main(m)
-		}, false)
+		if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
+			return 1
+		}
+		return cmdtest.Main(m)
 	}
 }
 
@@ -52,7 +53,7 @@ var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	t.Run("the listener reaches healthy and every session registration is refused by name", func(t *testing.T) {
 		t.Parallel()
 		seed, server, uri := startHostGrantServer(t, listener, core.HostPermissions(liveMachineID))
@@ -117,7 +118,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener", "-ldflags", "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms")
+	listener := buildTestListener(t, "-X main.relayPauseFirstBuild=250ms", "-X main.relayReceiptWaitBuild=500ms")
 	seed, server, uri := startSplitServer(t)
 	process, port := startListener(t, listener, uri, seed)
 	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
@@ -219,7 +220,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 
 func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	seed, server, uri := startSplitGrantServer(t, core.ListenerHostPermissions(liveMachineID))
 	held := cmdtest.HoldPort(t)
 	port := held.Port
@@ -342,6 +343,12 @@ func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name), Flags: flags})
 }
 
+func buildTestListener(t *testing.T, flags ...string) string {
+	t.Helper()
+	flags = append([]string{"-X main.storeRequestWaitBuild=2h0m0s"}, flags...)
+	return buildEnvoyCommand(t, "listener", "-ldflags", strings.Join(flags, " "))
+}
+
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -393,7 +400,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the operator-managed buckets", uri)
+	require.NoError(t, bustest.ProvisionOn(t, conn, 1), "provision %s with the operator-managed buckets", uri)
 }
 
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
@@ -640,7 +647,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		TraceID:        "trace-evt-session-consumer",
 	}
 	require.NoError(t, owner.Publish(item))
-	pull, err := consumers.Pull(ctx, liveSession, start.Name)
+	pull, err := consumers.Pull(ctx, liveSession, start.Name, nil)
 	require.NoError(t, err)
 	msg, err := pull.Next(ctx)
 	require.NoError(t, err)
@@ -662,7 +669,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	unacked.SourceEventID = unacked.EventID
 	unacked.DedupeKey = "permissions-live-test." + unacked.EventID
 	require.NoError(t, owner.Publish(unacked))
-	pull, err = consumers.Pull(ctx, liveSession, restarted.Name)
+	pull, err = consumers.Pull(ctx, liveSession, restarted.Name, nil)
 	require.NoError(t, err)
 	held, err := pull.Next(ctx)
 	require.NoError(t, err)
@@ -672,7 +679,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, requeued.Requeued)
 	require.False(t, requeued.Created)
-	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, bus.PullRequeued(requeued.Requeued+1))
+	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, nil, bus.PullRequeued(requeued.Requeued+1))
 	require.NoError(t, err)
 	t.Cleanup(pull.Stop)
 	held, err = pull.Next(ctx)

@@ -57,7 +57,14 @@ import {
   retractCheckResult,
 } from "./api";
 import { PRESS_SQUARE } from "./design-audits";
-import { countDocumentSockets, cursorLabel, holdFirstRequest } from "./editor";
+import {
+  barAction,
+  composer,
+  countDocumentSockets,
+  cursorLabel,
+  holdFirstRequest,
+  selectEditorText,
+} from "./editor";
 import {
   expectStillOnBody,
   nextFrames,
@@ -166,6 +173,8 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { issueHeader } from "./issue-page-p";
+import { pressChord } from "./keyboard";
 import { onBody } from "./keyboard-issue";
 import { expectIssueReference } from "./reference-surfaces";
 import { rewriteScripts } from "./rewrite-scripts";
@@ -817,7 +826,7 @@ test("with no filter the page is the conversation, each node edited once, folded
 const ONE_LINE_WIDTHS = [320, 390, 760, 761, 768] as const;
 
 function branchMoreIndent(width: number): { readonly inset: number; readonly step: number } {
-  return width <= 760 ? { inset: 22, step: 17 } : { inset: 26, step: 23 };
+  return width <= 760 ? { inset: 40, step: 16 } : { inset: 44, step: 24 };
 }
 
 async function expectPhoneBulletGaps(page: Page, spec: string, where: string): Promise<void> {
@@ -1494,8 +1503,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         await pickPreset(page, PRESET_NAMES.conversation);
       } else {
         await focusThePage(page);
-        await page.keyboard.press("t");
-        await page.keyboard.press("c");
+        await pressChord(page, "t", "c");
       }
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
       await expectIssuePageDrawn(page);
@@ -1530,8 +1538,7 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         `the answered question still waits on Dashboard at ${at}`
       ).toHaveCount(0);
       await focusThePage(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("c");
+      await pressChord(page, "t", "c");
       await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
@@ -1701,6 +1708,66 @@ test("a row that edits a statement is no taller than the window, and the page ar
       )
       .toBeLessThanOrEqual(DESKTOP.height);
   });
+});
+
+// SLOW(>=2s): a spec written, one load of the issue, and its row's editor opened.
+test("the keys of priority and pin stay with a focused checkbox of a question about the spec", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: ["## Requirements", "", ":::requirement{#r-fox}", "The quick brown fox.", ":::", ""].join(
+      "\n"
+    ),
+    title: "A question about the spec",
+  });
+  const alice = await asUser(browser, "alice");
+  try {
+    await withIssuePage(alice, "alice");
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const statement = blockNodeId(await primarySlug(issue.key), "r-fox");
+    await enterNode(page, issue.key, statement, "the statement", { enter: true });
+    await selectEditorText(page, "brown");
+    await barAction(page, "Ask");
+    const multiple = composer(page).getByRole("checkbox", { name: "Allow multiple" });
+    await multiple.focus();
+    await expect(multiple).toBeFocused();
+
+    const writes: string[] = [];
+    page.on("request", (request) => {
+      const { pathname } = new URL(request.url());
+      if (request.method() === "PATCH" && pathname === `/api/v1/issues/${issue.key}`) {
+        writes.push("priority");
+      }
+      if (
+        request.method() === "PUT" &&
+        pathname === `/api/v1/me/issues/${issue.key}/state` &&
+        request.postDataJSON().pinned !== undefined
+      ) {
+        writes.push("pin");
+      }
+    });
+    await page.keyboard.press("1");
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: null });
+    expect(writes, "a key pressed on the checkbox wrote to the issue").toEqual([]);
+
+    await page.evaluate(() => {
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    });
+    await page.keyboard.press("1");
+    await expect.poll(() => getIssue(issue.key)).toMatchObject({ priority: 1 });
+    await page.keyboard.press("Shift+P");
+    await expect.poll(() => writes).toEqual(["priority", "pin"]);
+    await expect(
+      issueHeader(page).locator('[data-issue-action="pin"]'),
+      "Shift+P did not pin the issue"
+    ).toHaveAccessibleName(CONTROL_LABELS.unpin_issue);
+  } finally {
+    await alice.close();
+  }
 });
 
 // SLOW(>=2s): a seeded issue, a document of another project written and renamed and a spec citing
@@ -2468,8 +2535,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
     const blocked = seeded.children.blocked;
     const [firstChild = "", secondChild = ""] = seeded.children.keys;
     const toChildren = async (from: string, at: string) => {
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
+      await pressChord(page, "t", "h");
       await expect
         .poll(() => focusedNodeId(page), {
           message: `t h ${from} does not focus the group's first row at ${at}`,
@@ -2618,8 +2684,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
       await expect(keys).toBeHidden();
       await expect(tabStopRow(page)).toBeFocused();
       const before = await focusedNodeId(page);
-      await page.keyboard.press("t");
-      await page.keyboard.press("h");
+      await pressChord(page, "t", "h");
       await nextFrames(page);
       expect(await focusedNodeId(page), "t h moved the focus on an issue with no children").toBe(
         before
@@ -2656,14 +2721,12 @@ test("a view replaces the outline, and the outline comes back", async ({ browser
     }
 
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "spec")}$`));
     await expect(outlineRows(page), "t s left the outline drawn under the Spec view").toHaveCount(
       0
     );
-    await page.keyboard.press("t");
-    await page.keyboard.press("c");
+    await pressChord(page, "t", "c");
     await expect
       .poll(() => outlineRows(page).count(), { message: "t c did not draw the outline again" })
       .toBeGreaterThan(0);
@@ -3094,8 +3157,14 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
     const links = issuePage(page).locator(
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
+    const firstLine = issueHeader(page).locator("[data-scrolled-title]");
     const linkCount = await links.count();
     for (let index = 0; index < linkCount; index += 1) {
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await expect(
+        firstLine,
+        "the head's first line still shows the title at the top"
+      ).toHaveAttribute("data-scrolled-title", "hidden");
       await links.nth(index).hover();
       await rest();
       expect(
@@ -5438,8 +5507,7 @@ test("a held Conversation chord yields after the reader moves to a parent link t
       await nextFrames(page);
       await holdFrames(page);
       try {
-        await page.keyboard.press("t");
-        await page.keyboard.press("c");
+        await pressChord(page, "t", "c");
         await expect(page).toHaveURL(`/issues/${seeded.key}/conversation`);
         expect(await heldFrameCount(page), "the view chord queued no held frame").toBeGreaterThan(
           0

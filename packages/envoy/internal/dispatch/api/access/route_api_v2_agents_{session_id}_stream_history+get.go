@@ -6,13 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: core.CallerRule{Kind: core.CallerPersonForAPI},
-		Sight: core.SightOpenOnlyForAPI,
-		Read:  core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfNoHistoryForAPI, RefuseReadOnly: true},
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Caller: routing.Caller{Kind: routing.CallerPerson},
+		Sight: routing.SightFiltered, OnRequestPool: true,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory, RefuseReadOnly: true},
 		Description: "Relay one page of earlier conversation frames from the named session, oldest first. " +
 			"Send the opaque before cursor, or before=probe to check for history support without reading turns. " +
 			"A cursor that the session gave for a picture is answered with one piece of the picture's bytes in image, " +
@@ -24,10 +25,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"without that header and on a read of any other cursor, with the header or without it. " +
 			"A Dispatch older than the header ignores it and answers such a probe 409 AGENT_HISTORY_NO_ANSWER, " +
 			"so a client reads both answers as no history support. " +
+			"A session whose turns the caller may not read answers like one that sends no reply, also where the caller's access ended during the wait. " +
 			"Dispatch does not store or cache the page. A relay failure is 503 STREAM_UNAVAILABLE. " +
 			"Like the live socket, this route does not accept read-only credentials.",
 		Handler:  (&Server{Server: s}).getAgentStreamHistory,
-		Resource: "history", Kind: core.KindSingletonForAPI,
+		Resource: "history", Kind: routing.KindSingleton,
 		Query: agentStreamHistoryQuery{},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: agentStreamHistoryResponse{},
@@ -42,6 +44,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.HistoryUnanswered, Code: apicode.AgentHistoryNoAnswer},
 			{Condition: apicode.HistoryUnavailable, Code: apicode.StreamUnavailable},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

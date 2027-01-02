@@ -18,7 +18,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { useWaitingWalk } from "../issue-page/waiting";
 import { CachedNaming } from "../refs/agent-registry";
 import { PublishedReferenceNames } from "../refs/reference-names";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
 import { buildDispatchReference } from "../refs/routes";
 import { Agents } from "./Agents";
 import { PhaseTrack } from "./PhaseTrack";
@@ -135,7 +135,7 @@ export default function DashboardTab({
       <NoTooltips>
         <PublishedReferenceNames published={names.published}>
           <div
-            className={`space-y-6 rounded-xl border p-4 md:p-5 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
+            className={`space-y-6 rounded-lg border p-4 ${pageHairBorder} ${pagePaperBg} ${pageInkText}`}
             ref={walkRoot}
           >
             <PhaseTrack handoffs={handoffs ?? undefined} issueKey={issueKey} legion={legion} />

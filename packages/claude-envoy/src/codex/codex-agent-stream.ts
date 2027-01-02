@@ -14,7 +14,7 @@ import { type CodexChildOptions, followCodexChild } from "./codex-child-rollouts
 import type { CodexRollout, RolloutRead } from "./codex-history"
 import { CODEX_PROVIDER, codexRowDrawing } from "./codex-rows"
 import { CodexSubagentRollouts } from "./codex-subagent-rollouts"
-import { CodexToolFacts, codexToolDescriber } from "./codex-tool-kinds"
+import { CodexToolFacts, codexCommandEnd, codexToolDescriber } from "./codex-tool-kinds"
 import type { CodexTranscriptEvent } from "./codex-transcript"
 import { CodexWork } from "./codex-work"
 
@@ -72,7 +72,12 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   const childRollouts = new CodexSubagentRollouts(warn, (path) =>
     options.transcriptSources(session, path),
   )
-  const childPages = new AgentStreamChildren({ describeTools: childRollouts.describeTools })
+  const hostStarted = now()
+  const processStarted = options.startedAt ?? hostStarted
+  const childPages = new AgentStreamChildren({
+    describeTools: childRollouts.describeTools,
+    jobsGoneBefore: processStarted,
+  })
   const childRecords = new Map<
     string,
     { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
@@ -92,10 +97,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       kept,
     )
   })
-  const hostStarted = now()
-  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? hostStarted })
+  const work = new CodexWork({ publish: hold.publish, startedAt: processStarted })
   let children: ChildFollowers | undefined
   let firstRead: (() => void) | undefined
+  let earlierEnded = false
   const childEvent = (id: string, event: CodexTranscriptEvent): void => {
     if (control.stopped) return
     try {
@@ -107,6 +112,11 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   let rollout: CodexRollout | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
+  const endEarlier = (): void => {
+    earlierEnded = true
+    publisher.turnEnded(framesSubject())
+    publisher.hostJobs(framesSubject(), () => [], true, processStarted)
+  }
   const drawing = codexRowDrawing(
     (row, source, place) => {
       const position = place === undefined ? undefined : { at: place }
@@ -117,6 +127,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     },
     () => publishSettings(),
     (nested) => toolFacts.nested(nested),
+    (callId, resultAt) => {
+      const end = codexCommandEnd(callId, toolFacts.get(callId), resultAt)
+      if (end !== undefined) publisher.workEnded(framesSubject(), [end])
+    },
   )
 
   const publishSettings = (): void => {
@@ -156,6 +170,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     children?.follow([])
     children = undefined
     firstRead = undefined
+    earlierEnded = false
     drawing.forget()
     toolFacts.clear()
     childRecords.clear()
@@ -168,6 +183,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event, read, owner) {
       if (control.stopped || (owner !== undefined && owner !== rollout)) return
+      if (!earlierEnded && "at" in event && event.at >= processStarted) endEarlier()
       try {
         work.event(event)
       } catch (error) {
@@ -176,6 +192,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (firstRead === undefined) children?.follow(work.listed())
       toolFacts.event(event)
       drawing.event(event, read)
+      if (event.kind === "turn-started" || event.kind === "turn-ended") {
+        publisher.turnEnded(framesSubject())
+      }
     },
     attachRollout(next, codexHome) {
       if (control.stopped) return () => undefined
@@ -218,6 +237,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         if (rollout !== next) return
         children?.follow(work.listed())
         firstRead = undefined
+        if (!earlierEnded) endEarlier()
         read()
       }
     },

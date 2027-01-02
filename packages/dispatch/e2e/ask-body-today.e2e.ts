@@ -30,6 +30,7 @@ import {
 } from "./dashboard-seed";
 import { countOf, literal, nextFive, waitingOf } from "./dashboard-support";
 import { documentEditor, setSheet } from "./editor";
+import { versionPath } from "./file-kinds";
 import { openFilterPanel } from "./filters";
 import { focusLabel } from "./focus";
 import { nextFrames } from "./frames";
@@ -50,6 +51,7 @@ import { holdReadMarks, replyRowId } from "./inbox-threads";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { viewportAt } from "./issue-page";
 import { openedRecord, threadsPath } from "./issue-page-threads";
+import { viewPanel } from "./issue-views";
 import { isPhone, PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import { navigateInApp } from "./sends";
 import { standingValue } from "./settled";
@@ -411,7 +413,7 @@ async function expectCardRow(
   for (const part of [head, kind, byline, asker, time, words, column]) {
     await expect(part).toBeVisible();
   }
-  await expect(head.locator("[data-ask-more-menu] [data-copy-ref]")).toHaveCount(1);
+  await expect(head.locator("[data-copy-ref]")).toHaveCount(1);
   await expect(body.locator("[data-ask-card-row], [data-ask-card-asked]")).toHaveCount(0);
   const {
     first,
@@ -1159,15 +1161,15 @@ async function expectDecision(
     await expect(button(card, action)).toHaveCount(waiting ? 1 : 0);
 }
 
-// SLOW(>=2s): index five decisions and their ties, then open the tab and the comments margin.
-test("today's Decisions tab and the margin draw every decision with the one card", async ({
+// SLOW(>=2s): index five decisions and their ties, then open the view and the comments margin.
+test("today's Decisions view and the margin draw every decision with the one card", async ({
   page,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   const data = await seedAskToday();
   await wide(page);
   await page.goto(`/issues/${data.key}/decisions`);
-  const panel = page.locator("#issue-decisions-panel");
+  const panel = viewPanel(page, "Decisions");
   await expect(panel.getByRole("heading", { level: 2 })).toHaveText([
     "Open questions",
     "Waiting for your review",
@@ -1216,6 +1218,12 @@ test("Keep and Change in the margin write as DecisionActions writes", async ({ p
     name: `Decision: ${data.decisions.first.heading}`,
   });
   await expect(first).toHaveCount(2);
+  const [stated] = data.decisionCases[0]?.ties ?? [];
+  if (stated === undefined) throw new Error("the first decision shapes no statement");
+  await expect(
+    first.first().getByRole("link", { name: new RegExp(`^${literal(stated)}`) }),
+    "the words that the margin's cards refer to are not drawn, so its cards still grow"
+  ).toHaveCount(2);
   const keep = button(first.first(), "Keep");
   await expect(keep).toBeVisible();
   await keep.click();
@@ -1267,7 +1275,7 @@ function shapedStatements(data: AskTodaySeed): string[] {
   return ["r1", "r2", "r3", "r4"].map((id) => `dispatch://${data.key}/spec#b-${id}`);
 }
 
-// SLOW(>=2s): cold loads of nine surfaces, plus the tab and margin's staged Change reads.
+// SLOW(>=2s): cold loads of nine surfaces, plus the view and margin's staged Change reads.
 test("surfaces batch statement reads and defer Change reads until sending", async ({ context }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
   test.setTimeout(120_000);
@@ -1291,7 +1299,7 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
       await wide(page);
       const traffic = await watchLoad(page);
       await page.goto(`/issues/${data.key}/${where}`);
-      const scope = where === "spec" ? margin(page) : page.locator("#issue-decisions-panel");
+      const scope = where === "spec" ? margin(page) : viewPanel(page, "Decisions");
       const card = scope.locator(CARD).filter({ hasText: data.decisions.second.heading });
       await expectNothingLater(page, traffic, () => expect(card).toBeVisible());
       expectReads(traffic, data, where);
@@ -1354,8 +1362,8 @@ test("surfaces batch statement reads and defer Change reads until sending", asyn
   }
 });
 
-// SLOW(>=2s): seed the real records, then load today's Decisions tab and its Spec tab, whose
-test("today's Decisions tab and Spec margin draw every statement's first line from the Decisions read alone", async ({
+// SLOW(>=2s): seed the real records, then load today's Decisions view and its Spec view, whose
+test("today's Decisions view and Spec margin draw every statement's first line from the Decisions read alone", async ({
   context,
 }) => {
   test.skip(inventoryMode, "The inventory run reads the legacy layout as well");
@@ -1387,7 +1395,7 @@ test("today's Decisions tab and Spec margin draw every statement's first line fr
       });
       expect(
         referenceTargetReads(traffic),
-        `today's ${where} tab read its statements' lines, which the Decisions read names`
+        `today's ${where} view read its statements' lines, which the Decisions read names`
       ).toEqual([]);
     } finally {
       await page.close();
@@ -1401,16 +1409,18 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const api = "/api/v1";
   const referenceReads = `${api}/reference-reads`;
   const specArtifact = `${api}/artifacts/${data.specArtifactId}`;
-  const picture = `${issue}/artifacts/${data.pictureSlug}/versions/1`;
+  const specDocument = `/api/v2/artifacts/${data.specArtifactId}`;
+  const picture = versionPath({ id: data.pictureId });
+  const pictureRecord = `${issue}/summary`;
   const askRead = (id: string) => `${api}/asks/${id}`;
   const shell = new Set([
     `${api}/agents`,
-    `${api}/agents/states`,
     `${api}/credential-requests`,
     `${api}/issues`,
     `${api}/me/agents/state`,
     `${api}/projects`,
-    `${issue}/subscribers`,
+    "/api/v2/agents/states",
+    `/api/v2/issues/${data.key}/subscribers`,
     "/api/v2/me/inbox",
     "/api/v2/priorities",
   ]);
@@ -1418,6 +1428,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
   const issueRead = `${issue}?artifacts=documents&versions=latest&referenced_by_count=none`;
   const issuePage = new Set([
     issueRead,
+    `/api/v2/issues/${data.key}?include=check_in&exclude=artifacts`,
     `${issue}/asks?state=all&document=${data.specArtifactId}&include_issue_open=1`,
     `${issue}/comments?artifact=${data.specArtifactId}&limit=100&order=activity`,
     `${api}/me/state`,
@@ -1427,7 +1438,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
     picture,
     specArtifact,
     `${specArtifact}/text`,
-    `${specArtifact}/blocks`,
+    `${specDocument}?include=blocks`,
     `${issue}/coverage`,
     `${api}/me/documents/${data.specArtifactId}/read`,
   ]);
@@ -1470,7 +1481,13 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
       const reads = sent.searchParams.getAll("read");
       return reads.length > 0 && reads.every((read) => allowed(read));
     }
-    if (path === `${specArtifact}/text?blocks=true` || path === picture) return true;
+    if (
+      path === `${specDocument}?include=text&include=blocks` ||
+      path === picture ||
+      path === pictureRecord
+    ) {
+      return true;
+    }
     // An owner's unread set, which the issue's own surfaces read, and Done's first read of the
     // threads the reader dismissed (`dismissedThreadsQuery`).
     if (sent.pathname === `${api}/me/replies`) {
@@ -1487,7 +1504,7 @@ function expectReads(traffic: ApiRequests, data: AskTodaySeed, surface: string):
         return path === askRead(data.asks.byOption.id);
       }
       if (surface === "Inbox drawer") {
-        if (path === `${api}/me/asks/by-session`) return true;
+        if (path === "/api/v2/me/asks/by-session") return true;
         if (threadReads.has(path) || path === specArtifact) return true;
         return replyPaneReads.has(path) || askReads.has(path) || path === picture;
       }

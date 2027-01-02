@@ -7,9 +7,10 @@ import {
   TextSelection,
 } from "@legion/proof-editor";
 
-import { artifactVersionPath } from "../../api/client";
+import { isPlainClick } from "../../lib/plain-click";
 import { pictureClassName } from "../refs/DispatchPicture";
-import { isPlainClick, openPictureLightbox } from "../refs/picture-lightbox";
+import { withDrawnAddress } from "../refs/file-address";
+import { openPictureLightbox, type PictureLightbox } from "../refs/PictureViewer";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -40,6 +41,7 @@ function fallbackLink(
 
 function fallbackWords(route: DispatchReferenceRoute, document: Document): HTMLSpanElement {
   const words = document.createElement("span");
+  words.style.userSelect = "text";
   words.textContent = shortForm(route);
   return words;
 }
@@ -56,16 +58,17 @@ export type WatchPicture = (
 ) => () => void;
 
 export function pictureView(
-  node: ProseMirrorNode,
+  stored: ProseMirrorNode,
   document: Document,
   placeCaretAfter: () => void,
   watchPicture: WatchPicture
 ): NodeView {
+  const node = withDrawnAddress(stored);
   const pending = pendingPictureSpec(node.attrs);
   if (pending !== undefined) {
     const dom = DOMSerializer.renderSpec(document, pending).dom as HTMLSpanElement;
     dom.style.backgroundColor = "color-mix(in oklab, currentColor 8%, transparent)";
-    dom.style.borderRadius = "0.25rem";
+    dom.style.borderRadius = "var(--radius-md)";
     dom.style.padding = "0 0.25rem";
     return { dom };
   }
@@ -78,13 +81,13 @@ export function pictureView(
     }
     return { dom: DOMSerializer.renderSpec(document, toDOM(node)).dom };
   }
-  const { named, route } = picture;
+  const { route } = picture;
   const wrapper = document.createElement("span");
   wrapper.dataset.dispatchDocPicture = buildDispatchReference(route);
   const linked = pictureLinkAnchor(node, document);
   linked?.append(wrapper);
   let link: HTMLAnchorElement | undefined;
-  let lightbox: HTMLDialogElement | undefined;
+  let lightbox: PictureLightbox | undefined;
   let shown: string | undefined;
   const showLink = () => {
     shown = undefined;
@@ -107,7 +110,7 @@ export function pictureView(
       img.addEventListener("click", (event) => {
         if (!isPlainClick(event)) return;
         event.preventDefault();
-        lightbox = openPictureLightbox(document, src, picture.caption) ?? lightbox;
+        lightbox = openPictureLightbox(src, picture.caption);
       });
     }
     link = undefined;
@@ -115,19 +118,12 @@ export function pictureView(
     wrapper.replaceChildren(img);
     img.setAttribute("src", src);
   };
-  let stopWatching = () => {};
-  if (named === undefined) {
-    showLink();
-  } else if (named.version !== undefined) {
-    showPicture(artifactVersionPath(named.owner, named.slug, named.version));
-  } else {
-    showLink();
-    stopWatching = watchPicture(route, (src) => {
-      if (src === shown) return;
-      if (src === undefined) showLink();
-      else showPicture(src);
-    });
-  }
+  showLink();
+  const stopWatching = watchPicture(route, (src) => {
+    if (src === shown) return;
+    if (src === undefined) showLink();
+    else showPicture(src);
+  });
   return {
     dom: linked ?? wrapper,
     stopEvent: (event) =>

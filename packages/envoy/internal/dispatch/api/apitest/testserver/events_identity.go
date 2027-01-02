@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -86,7 +87,7 @@ func NewDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 	rig.Sockets = &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	rig.Server = httptest.NewServer(rig.Sockets.Serve(mux.ServeHTTP))
@@ -108,7 +109,7 @@ func NewDocumentSocketRig(t *testing.T, check time.Duration, fake *clocktest.Fak
 	if response := signedIn(http.MethodPost, "/api/v1/projects", map[string]string{"key": "TEST", "name": "Test"}); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := signedIn(http.MethodPost, "/api/v1/issues", map[string]string{"project": "TEST", "title": "Live document", "spec": "The spec."})
+	created := signedIn(http.MethodPost, "/api/v2/issues", map[string]string{"project": "TEST", "title": "Live document", "spec": "The spec."})
 	if created.Code != http.StatusCreated {
 		t.Fatalf("create issue: status=%d body=%s", created.Code, created.Body.String())
 	}

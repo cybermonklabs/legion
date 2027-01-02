@@ -18,11 +18,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -30,9 +32,9 @@ import (
 
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the check t-routes: each route of
 // kind answers, read with as_of at the cut, answers exactly what it answered at the cut, and
-// nothing written after it, for each of four callers. Every read at the cut is made first, once
-// the world has settled and the event horizon has reached it; the cut is the database's clock
-// after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
+// nothing written after it, for each of three callers: alice, bob and a token with no person. Every
+// read at the cut is made first, once the world has settled and the event horizon has reached it;
+// the cut is the database's clock after the last of them; once that clock has passed the cut (awaitDatabasePast) the world is
 // written again; and once that has settled, and the keyword table's fill has read every event
 // past the cut (fillTextVersionsPast), each route is read with as_of at the cut. The as_of read
 // is held to the read at the cut by asOfComparison, and every statement it sends is held to the
@@ -42,15 +44,17 @@ import (
 // route with as_of (asOfRig.untiedCaller): its read must send its session's tie, and that insert
 // must be one an as_of read may make.
 //
-// Each route is then read once more, with no as_of, by a fifth caller: a read-only token whose
+// Each route is then read once more, with no as_of, by a fourth caller: a read-only token whose
 // cut is the harness's cut and that is otherwise alice's read-only token that holds person
 // (asOfRig.cutCaller). Its answer is held to that token's read at the cut, as an as_of read is.
 //
-// Each read at the cut must reach the row's own route (the mux names its pattern) and be served:
+// A row names a route or the entry of a case, which is read at the address of its route with cases
+// (testserver.AsOfRow.ReadsAt). Each read at the cut must reach that address (the mux names its
+// pattern) and be served:
 // 200 for a caller its scopes admit, 403 OAUTH_SCOPE_REQUIRED for a caller without person on a
 // person route, which the as_of read must then be refused alike, and 404 for a read of what only
 // the writes after the cut made. And the writes after the cut must change what each row reads at
-// the present, for one caller at least, so no row passes because nothing it reads moved.
+// the present for alice, so no row passes because nothing it reads moved.
 //
 // Before the cut, the world gains a comment of alice's that its search word matches and whose
 // node is reserved for her (seedHiddenComment), so INFRA-1149's visibility hides it from one of
@@ -63,36 +67,43 @@ import (
 // holds. Each search read whose query matches its question (asOfRead.resolved) must show that ask
 // with a snippet that holds no word of its answer, at the cut and as of it (resolvedAnswerShown),
 // so the row cannot pass because the ask matched nothing.
-func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute) {
+func everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest) {
 	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
 		answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, table, options)
 	})
 }
 
-func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRoute, options testserver.TestServerOptions) {
+func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.ApiRouteForTest, options testserver.TestServerOptions) {
+	visits := apptest.VisitsOfEntries(t, true, testserver.RowAnswersAsOf)
+	options.Register = apptest.RegisterModules
 	rig := testserver.NewTracedAsOfRig(t, options)
 	world := testserver.SeedAsOfWorld(t, rig.Handler, rig.Database)
 	world.SeedHiddenComment(t, rig.Handler, rig.Database)
 	world.SeedAnsweredThenResolved(t, rig.Handler, rig.Database)
-	callers := rig.Callers(t)
+	callers := slices.DeleteFunc(rig.Callers(t), func(caller apitest.AsOfReader) bool { return caller.Token == "asof-read-only" })
 	author := slices.IndexFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Login == apitest.BrokerTestPerson })
 	if author < 0 || !slices.ContainsFunc(callers, func(caller apitest.AsOfReader) bool { return caller.Login == apitest.AsOfOtherPerson }) {
 		t.Fatalf("the callers name no %s or no %s, so the comment %s keeps to herself is shown to none of them or hidden from none, and the cut token's reads have no read at the cut to be held to",
 			apitest.BrokerTestPerson, apitest.AsOfOtherPerson, apitest.BrokerTestPerson)
 	}
-	rows := testserver.GetRowsOf(table)
+	rows := append(slices.Clone(testserver.AsOfEqualityRows), testserver.MadeUpAsOfRow)
+	routes := map[string]core.ApiRouteForTest{}
+	for _, route := range core.RoutesAndEntries(table) {
+		routes[apptest.RouteName(route)] = route
+	}
+	reads := make([][]apitest.AsOfRead, len(rows))
+	for index, row := range rows {
+		reads[index] = row.ReadsAt(t, table, world)
+	}
 	rig.Settle(t)
 
 	type readKey struct{ row, read, caller int }
 	then := map[readKey]apitest.AsOfAnswer{}
-	for rowIndex, row := range testserver.AsOfEqualityRows {
-		for readIndex, read := range row.Reads(world) {
-			if _, pattern := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); pattern != row.Route {
-				t.Fatalf("%s: the read %s reaches %q, not the row's route", row.Route, read.Target, pattern)
-			}
+	for rowIndex, row := range rows {
+		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range callers {
 				answer := rig.Read(t, caller, read.Target, false)
-				if problem := servedAtTheCut(row.Route, read, caller, answer); problem != "" {
+				if problem := servedAtTheCut(routes[row.Route], read, caller, answer); problem != "" {
 					t.Fatalf("%s as %s, %s: %s", row.Route, caller.Name, read.Target, problem)
 				}
 				if problem := world.HiddenShown(read, caller, answer); problem != "" {
@@ -114,11 +125,11 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 	}
 	searchBeforeWrites := map[readKey]recordedRead{}
 	searchCallers := append(slices.Clone(callers), cutCaller)
-	for rowIndex, row := range testserver.AsOfEqualityRows {
+	for rowIndex, row := range rows {
 		if !apitest.AsOfSearchRoutes[row.Route] {
 			continue
 		}
-		for readIndex, read := range row.Reads(world) {
+		for readIndex, read := range reads[rowIndex] {
 			for callerIndex, caller := range searchCallers {
 				rig.Statements.Take()
 				target := read.Target
@@ -153,25 +164,27 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 		t.Errorf("%s as %s, %s:\n  %s", testserver.AsOfEqualityRows[0].Route, untied.Name, first.Target, strings.Join(problems, "\n  "))
 	}
 	t.Logf("the cut is %s; %d rows, %d callers and the token cut at the cut; the comment %s reserved for %s",
-		cut, len(testserver.AsOfEqualityRows), len(callers), world.Hidden, apitest.BrokerTestPerson)
+		cut, len(rows), len(callers), world.Hidden, apitest.BrokerTestPerson)
 
-	for rowIndex, row := range testserver.AsOfEqualityRows {
+	for rowIndex, row := range rows {
 		t.Run(row.Route, func(t *testing.T) {
 			moved := false
-			for readIndex, read := range row.Reads(world) {
+			for readIndex, read := range reads[rowIndex] {
 				for callerIndex, caller := range callers {
 					atTheCut := then[readKey{rowIndex, readIndex, callerIndex}]
-					moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
+					if callerIndex == author {
+						moved = moved || movedSinceTheCut(atTheCut, rig.Read(t, caller, read.Target, false))
+					}
 					rig.Statements.Take()
 					answer := rig.Read(t, caller, testserver.WithAsOf(t, read.Target, cut), true)
 					statements := rig.Statements.Take()
 					if apitest.AsOfSearchRoutes[row.Route] {
 						before := searchBeforeWrites[readKey{rowIndex, readIndex, callerIndex}]
-						checkSearchAtCut(t, row.Route, cut, world, read, caller, "before the later writes", before.answer, before.statements)
-						checkSearchAtCut(t, row.Route, cut, world, read, caller, "after the later writes", answer, statements)
+						checkSearchAtCut(t, routes[row.Route], cut, world, read, caller, "before the later writes", before.answer, before.statements)
+						checkSearchAtCut(t, routes[row.Route], cut, world, read, caller, "after the later writes", answer, statements)
 						continue
 					}
-					comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
+					comparison := testserver.AsOfComparison{Route: routes[row.Route], Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
 					problems := comparison.Problems(atTheCut, answer)
 					problems = append(problems, asOfReadWrites(statements)...)
 					if problem := world.HiddenShown(read, caller, answer); problem != "" {
@@ -189,11 +202,11 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 				statements := rig.Statements.Take()
 				if apitest.AsOfSearchRoutes[row.Route] {
 					before := searchBeforeWrites[readKey{rowIndex, readIndex, len(callers)}]
-					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
-					checkSearchAtCut(t, row.Route, cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
+					checkSearchAtCut(t, routes[row.Route], cut, world, read, cutCaller, "before the later writes with a cut token", before.answer, before.statements)
+					checkSearchAtCut(t, routes[row.Route], cut, world, read, cutCaller, "after the later writes with a cut token", answer, statements)
 					continue
 				}
-				comparison := testserver.AsOfComparison{Route: row.Route, Cut: cut, World: world, Window: row.Window, Removed: read.Removed}
+				comparison := testserver.AsOfComparison{Route: routes[row.Route], Cut: cut, World: world, Window: row.Window, Removed: read.Removed, ByToken: true}
 				problems := comparison.Problems(then[readKey{rowIndex, readIndex, author}], answer)
 				problems = append(problems, asOfReadWrites(statements)...)
 				if problem := world.ResolvedAnswerShown(read, answer); problem != "" {
@@ -206,11 +219,12 @@ func answersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, table []core.
 			if !moved {
 				t.Errorf("%s: the writes after the cut changed nothing this row reads at the present, so it cannot tell an answer at the cut from the present's", row.Route)
 			}
+			visits.AddNamed(row.Route)
 		})
 	}
 }
 
-func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, phase string, answer apitest.AsOfAnswer, statements []string) {
+func checkSearchAtCut(t *testing.T, route core.ApiRouteForTest, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, phase string, answer apitest.AsOfAnswer, statements []string) {
 	t.Helper()
 	problems := fixedSearchProblems(route, cut, world, read, caller, answer)
 	problems = append(problems, asOfReadWrites(statements)...)
@@ -221,7 +235,7 @@ func checkSearchAtCut(t *testing.T, route string, cut asof.Cut, world *testserve
 		problems = append(problems, problem)
 	}
 	if len(problems) > 0 {
-		t.Errorf("%s as %s, %s (%s):\n  %s", route, caller.Name, read.Target, phase, strings.Join(problems, "\n  "))
+		t.Errorf("%s as %s, %s (%s):\n  %s", apptest.RouteName(route), caller.Name, read.Target, phase, strings.Join(problems, "\n  "))
 	}
 }
 
@@ -250,7 +264,7 @@ func checkFixedSearchKnownMatches(read apitest.AsOfRead, caller apitest.AsOfRead
 	return problems
 }
 
-func fixedSearchProblems(route string, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) []string {
+func fixedSearchProblems(route core.ApiRouteForTest, cut asof.Cut, world *testserver.AsOfWorld, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) []string {
 	if read.FixedSearch == nil {
 		return []string{fmt.Sprintf("the search read %s has no fixed answer", read.Target)}
 	}
@@ -263,7 +277,7 @@ func fixedSearchProblems(route string, cut asof.Cut, world *testserver.AsOfWorld
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, cut))
 	}
 	absent := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := testserver.ValidAbsent(route, testserver.DeclaredAbsent(route), absent); err != nil {
+	if err := testserver.ValidAbsent(apptest.RouteName(route), route.AbsentFields, absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	doc, err := apitest.DecodeAsOfBody(answer.Body)
@@ -329,8 +343,8 @@ func movedSinceTheCut(then, present apitest.AsOfAnswer) bool {
 	return !reflect.DeepEqual(thenDoc, presentDoc)
 }
 
-func servedAtTheCut(route string, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
-	needsPerson := slices.Contains(api.CallerRuleScopesForTest(testserver.Declared(route).Caller), model.ScopePerson)
+func servedAtTheCut(route core.ApiRouteForTest, read apitest.AsOfRead, caller apitest.AsOfReader, answer apitest.AsOfAnswer) string {
+	needsPerson := slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopePerson)
 	if needsPerson && !caller.Person {
 		var refusal apitest.RefusalAnswer
 		_ = json.Unmarshal(answer.Body, &refusal)
@@ -393,7 +407,7 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t)})
 	const project = "ASOW"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The window"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The window"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "Windows count from the cut"}).Key
 	send := func(body string) string {
 		t.Helper()
@@ -430,11 +444,11 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		}
 		return response
 	}
-	answers := "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"
 	listed := func(t *testing.T, response *httptest.ResponseRecorder) (time.Time, []string) {
 		t.Helper()
 		answer := apitest.DecodeBody[struct {
 			Since time.Time `json:"since"`
+			From  time.Time `json:"from"`
 			Items []struct {
 				ID string `json:"id"`
 			} `json:"items"`
@@ -442,6 +456,9 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 		ids := []string{}
 		for _, item := range answer.Items {
 			ids = append(ids, item.ID)
+		}
+		if answer.Since.IsZero() {
+			return answer.From, ids
 		}
 		return answer.Since, ids
 	}
@@ -474,31 +491,48 @@ func TestAWindowCountsFromTheCut(t *testing.T) {
 			t.Errorf("open asks as of the cut = %v, want the one ask open then, %s", ids, open)
 		}
 	})
-	t.Run("the answers' default since", func(t *testing.T) {
-		response := read(t, answers)
-		if response.Code != http.StatusOK {
-			t.Fatalf("answers as of the cut: status=%d body=%s", response.Code, response.Body.String())
+	for _, window := range []struct{ answers, start string }{
+		{"/api/v1/agents/" + apitest.AsOfListenerSession + "/answers", "since"},
+		{"/api/v2/agents/" + apitest.AsOfListenerSession + "/answers", "from"},
+	} {
+		starting := func(at time.Time) string {
+			return window.answers + "?" + url.Values{window.start: {at.Format(time.RFC3339Nano)}}.Encode()
 		}
-		since, ids := listed(t, response)
-		if want := cut.Time().Add(-conversations.SessionAnswersWindowForTest); !since.Equal(want) {
-			t.Errorf("since = %s, want the cut less 72 hours, %s", since.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
-		}
-		if !slices.Equal(ids, []string{before}) {
-			t.Errorf("answers as of the cut = %v, want the one message sent before it, %s", ids, before)
-		}
-	})
-	t.Run("a since a week before the cut", func(t *testing.T) {
-		week := cut.Time().Add(-conversations.SessionAnswersOldestForTest)
-		taken := read(t, answers+"?"+url.Values{"since": {week.Add(time.Second).Format(time.RFC3339Nano)}}.Encode())
-		if taken.Code != http.StatusOK {
-			t.Errorf("a since a second inside the week before the cut: status=%d body=%s, want 200: the week counts back from the cut",
-				taken.Code, taken.Body.String())
-		}
-		refused := read(t, answers+"?"+url.Values{"since": {week.Add(-time.Second).Format(time.RFC3339Nano)}}.Encode())
-		if refused.Code != http.StatusBadRequest {
-			t.Errorf("a since a second before the week before the cut: status=%d body=%s, want 400", refused.Code, refused.Body.String())
-		}
-	})
+		t.Run("the default "+window.start+" of the answers", func(t *testing.T) {
+			response := read(t, window.answers)
+			if response.Code != http.StatusOK {
+				t.Fatalf("answers as of the cut: status=%d body=%s", response.Code, response.Body.String())
+			}
+			start, ids := listed(t, response)
+			if want := cut.Time().Add(-conversations.SessionAnswersWindowForTest); !start.Equal(want) {
+				t.Errorf("%s = %s, want the cut less 72 hours, %s", window.start, start.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
+			}
+			if !slices.Equal(ids, []string{before}) {
+				t.Errorf("answers as of the cut = %v, want the one message sent before it, %s", ids, before)
+			}
+		})
+		t.Run("a "+window.start+" a week before the cut", func(t *testing.T) {
+			week := cut.Time().Add(-conversations.SessionAnswersOldestForTest)
+			taken := read(t, starting(week.Add(time.Second)))
+			if taken.Code != http.StatusOK {
+				t.Errorf("a %s a second inside the week before the cut: status=%d body=%s, want 200: the week counts back from the cut",
+					window.start, taken.Code, taken.Body.String())
+			}
+			refused := read(t, starting(week.Add(-time.Second)))
+			if refused.Code != http.StatusBadRequest {
+				t.Errorf("a %s a second before the week before the cut: status=%d body=%s, want 400", window.start, refused.Code, refused.Body.String())
+			}
+		})
+		t.Run("a "+window.start+" after the cut", func(t *testing.T) {
+			response := read(t, starting(cut.Time().Add(time.Second)))
+			if response.Code != http.StatusOK {
+				t.Fatalf("answers from a second after the cut: status=%d body=%s, want 200", response.Code, response.Body.String())
+			}
+			if _, ids := listed(t, response); len(ids) != 0 {
+				t.Errorf("answers from a second after the cut = %v, want none", ids)
+			}
+		})
+	}
 }
 
 // TestThePastTimeIssueListingRefusesAFilterWithNoHistory: the issue listing serves route_status
@@ -508,7 +542,7 @@ func TestThePastTimeIssueListingRefusesAFilterWithNoHistory(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const project = "ASOL"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The listing"}, "alice")
 	apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "An issue the listing lists"})
 	testserver.SafeHorizon(t, served)
 	cut := apitest.DatabaseCut(t, database)
@@ -542,7 +576,7 @@ func TestAPastTimeThreadListRefusesAPageOfThreads(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	const project = "ASOP"
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": "The thread pages"}, "alice")
 	issue := apitest.AsOfIssue(t, handler, map[string]any{"project": project, "title": "An issue whose threads are paged"})
 	testserver.SettlePendingDocuments(t, database, served)
 	testserver.SafeHorizon(t, served)

@@ -32,8 +32,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -56,27 +58,42 @@ import (
 	"github.com/sjawhar/envoy/listenerservertest"
 )
 
-// runTests sets the package's default -parallel (apiTestParallelism), sends the default log to
+// RunTests sets the package's default -parallel (apiTestParallelism), sends the default log to
 // a file (sendDefaultLoggerToFile), and runs the tests through the Dispatch harness's Main, which
-// first makes each filled template that a test this run selects opens (first), and afterwards
-// waits for their databases to drop and drops the templates the binary made for itself (Open's,
-// the server's, stays on the server). Each merge-window harness's origin is a copy of
-// the one built for the binary (mergewindowtest.Main). The contract rows' broker databases are each a
+// first makes each filled template that a test this run selects opens (first), and the issue-list
+// corpora, before the tests (storetest.RunEagerFrom), and afterwards waits for their databases to drop
+// and drops the templates the binary made for itself (Open's, the server's, stays on the server).
+// Each merge-window harness's origin is a copy of the one built for the binary
+// (mergewindowtest.Main). The contract rows' broker databases are each a
 // test's own (brokerstoretest.URL), dropped in that test's cleanup, so no broker harness wraps the
 // run. Before the tests start it sets every route policy's Report to recordRoutePolicyViolation
 // (routePolicyReport). DISPATCH_API_ISSUE_LIST_CORPORA names the issue-list corpora made before the
 // tests (eagerIssueListCorpora), whose seeds then spend the target's time and not a case's. It then
 // fails the binary if any request of a test wrote a refusal code its route does not declare,
 // listing each one (leftRoutePolicyViolations): a handler a server recovers, as an httptest.Server
-// does, still fails the run. It also holds the body of each refusal a route in the problem form
-// answers (a status of 400 or more, or an application/problem+json answer) to the schema the
-// committed /api/v2 document declares for its operation at that status (heldV2Answers,
-// holdV2Answers): a request only keeps its body, and once the tests end each distinct body is
-// checked once, so no case's time pays for the check. It prints how many bodies it held and how
-// long the checks took, and fails the binary on a body that holds to none, naming its operation,
-// its status and its code (takeHeldV2Refusals).
+// does, still fails the run. It also holds the body of each refusal an /api/v2 route
+// answers (a status of 400 or more, or an application/problem+json answer) to the schema that the
+// route's committed document (OpenAPIPathOf: a test hook has the hooks' own) declares for its
+// operation at that status (heldV2Answers, holdV2Answers): a request only keeps its body, and once
+// the tests end each distinct body is checked once, so no case's time pays for the check. It prints
+// how many bodies it held and how long the checks took, and fails the binary on a body that holds to
+// none, naming its operation, its status and its code (takeHeldV2Refusals). It lists a route that
+// its document lacks and holds none of its bodies.
 // listenerservertest.Run removes the listener binaries that listener_dispatch_sends_test.go builds.
 func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
+	return runTests(m, storetest.RunEagerFrom, first...)
+}
+
+// RunTestsBeside is RunTests, except that it also makes the templates beside names beside the
+// package's parallel tests, from the first test that asks for one of them
+// (storetest.RunBesideFrom).
+func RunTestsBeside(m *testing.M, first, beside func() []storetest.Filled) int {
+	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
+		return storetest.RunBesideFrom(run, from, filled, beside())
+	}, first)
+}
+
+func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
 	if !flag.Parsed() {
 		if err := flag.Set("test.parallel", strconv.Itoa(apitest.ApiTestParallelism)); err != nil {
 			panic("set this package's default -parallel: " + err.Error())
@@ -84,11 +101,13 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		flag.Parse()
 	}
 	accesslog.SetOutput(io.Discard)
-	storetest.SetDefaultDecorators(asof.Decorate, apitest.PanicOnARefusalAtACut)
-	if err := apitest.SendDefaultLoggerToFile(); err != nil {
+	storetest.SetDefaultDecorators(apitest.KeepUnnamedBatches, asof.Decorate, apitest.PanicOnARefusalAtACut)
+	stopLogger, err := apitest.SendDefaultLoggerToFile()
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "dispatch api tests: %v\n", err)
 		return 1
 	}
+	defer stopLogger()
 	(*api.RoutePolicyReportForTest) = apitest.RecordRoutePolicyViolation
 	(*api.HeldV2AnswersForTest) = holdV2Answers
 	filled, from, err := apitest.EagerIssueListCorpora()
@@ -97,53 +116,36 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 		return 1
 	}
 	store.ObserveUndeclaredRulesForTest(recordUndeclaredRule)
-	code := listenerservertest.Run(func() int {
+	ran := listenerservertest.Run(func() int {
 		for _, templates := range first {
 			filled = append(filled, templates()...)
 		}
-		return storetest.RunEagerFrom(func() int { return mergewindowtest.Main(m) }, from, filled...)
+		return storeRun(func() int { return mergewindowtest.Main(m) }, from, filled...)
 	})
+	guards := 0
 	if violations := apitest.LeftRoutePolicyViolations(); len(violations) > 0 {
 		fmt.Fprint(os.Stderr, apitest.FormatRoutePolicyViolations(violations))
-		code = max(code, 1)
+		guards = 1
 	}
 	report, failed := takeHeldV2Refusals()
 	fmt.Fprint(os.Stderr, report)
 	if failed {
-		code = max(code, 1)
+		guards = 1
 	}
 	if undeclared := undeclaredContentWrites(); len(undeclared) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: routes not declared WritesContent wrote caller content in this run (TestOnlyDeclaredRoutesWriteContent):\n\t%s\n",
 			strings.Join(undeclared, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
 	if refused := refusedUndeclaredRules(); len(refused) > 0 {
 		fmt.Fprintf(os.Stderr, "FAIL: requests of this run were refused an owner rule that their route does not declare (OwnerRules):\n\t%s\n",
 			strings.Join(refused, "\n\t"))
-		code = max(code, 1)
+		guards = 1
 	}
-	census := takeContentWriteCensus()
-	switch {
-	case census.Requested == 0:
-		fmt.Fprintln(os.Stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
-	case census.Answered == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
-			census.Requested)
-	case census.Seen == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
-			census.Answered, census.Requested)
-		code = max(code, 1)
-	case census.Routed == 0:
-		fmt.Fprintf(os.Stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
-			census.Seen)
-		code = max(code, 1)
-	default:
-		fmt.Fprintf(os.Stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
-			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
-	}
+	guards = max(guards, apitest.ContentWriteVerdict(os.Stderr, takeContentWriteCensus()))
 	unreached, undeclared, reached := unreachedUndeclaredWrites()
 	if undeclared == 0 {
-		fmt.Fprintln(os.Stderr, "UNKNOWN: the route table holds no mutating route left undeclared WritesContent, so no route was looked for among the requests of this run")
+		fmt.Fprintln(os.Stderr, "UNKNOWN: the servers of this run mounted no mutating route left undeclared WritesContent, so no route was looked for among its requests")
 	} else {
 		fmt.Fprintf(os.Stderr, "%d of the %d mutating routes not declared WritesContent (test hooks left out) were reached by no request of this run, which reached %d routes:\n",
 			len(unreached), undeclared, reached)
@@ -151,7 +153,7 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 			fmt.Fprintf(os.Stderr, "\t%s\n", route)
 		}
 	}
-	return code
+	return apitest.GuardedCode(ran, guards, apitest.InSideBySideRun())
 }
 
 func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
@@ -174,18 +176,20 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
 type TestServerOptions struct {
-	// Register is nil for a server of package api's table alone. This package imports no module
-	// list, so a test of the composed routes gives the mount of the composition.
-	Register               RegisterServer
-	TestHooks              bool
-	TestHookProcessID      func() string
-	ServedOrigins          []string
-	FormerOrigins          []string
-	PushPublicKey          string
-	PushEndpointOrigins    []string
-	Store                  *store.Store
-	Telemetry              *telemetry.Reader
-	Settle                 time.Duration
+	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
+	// other routes gives a mount of its own.
+	Register            RegisterServer
+	TestHooks           bool
+	TestHookProcessID   func() string
+	ServedOrigins       []string
+	FormerOrigins       []string
+	PushPublicKey       string
+	PushEndpointOrigins []string
+	Store               *store.Store
+	Telemetry           *telemetry.Reader
+	Settle              time.Duration
+	// RecipientsByLookup is DISPATCH_RECIPIENTS_AT_COMMIT=off.
+	RecipientsByLookup     bool
 	DocumentClock          clock.Clock
 	Identity               identity.Identity
 	IdentityCache          *identity.Cache
@@ -206,12 +210,15 @@ type TestServerOptions struct {
 	LiveSocketPingClock    clock.Clock
 	SocketAccessClock      clock.Clock
 	GoingStreamPollClock   clock.Clock
+	GoingClaimClock        clock.Clock
 	BodyDrainClock         clock.Clock
 	HorizonClock           clock.Clock
+	CheckInClock           checkins.Clock
 	routeRequests          *apitest.RouteRequests
 	LiveKinds              map[string]core.LiveKindForTest
 	DashboardEntry         string
 	RewriteDefine          *core.RewriteDefine
+	AskCompare             *core.AskCompare
 	TestModels             map[string]reviewer.Model
 	BuildCommit            string
 	DashboardAssets        core.DashboardAssets
@@ -222,6 +229,7 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	PrepareOpenAPI         bool
 	apitest.IssuesTestOptions
 	DeploysTestOptions
 	apitest.DocumentsTestOptions
@@ -280,9 +288,8 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 	lifetime, end := context.WithCancel(options.Lifetime)
 	options.Lifetime = lifetime
 	var steps []func()
-	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
 	var once sync.Once
-	return handler, deps, served, func() {
+	stop = func() {
 		once.Do(func() {
 			end()
 			for _, step := range slices.Backward(steps) {
@@ -290,6 +297,15 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 			}
 		})
 	}
+	built := false
+	defer func() {
+		if !built {
+			stop()
+		}
+	}()
+	handler, _, deps, served = buildTestServer(t, options, func(step func()) { steps = append(steps, step) })
+	built = true
+	return handler, deps, served, stop
 }
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
@@ -329,6 +345,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		database = traced
 	}
 	broker := events.NewBroker()
+	if options.RecipientsByLookup {
+		broker.LeaveRecipients()
+	}
 	documentPersistence := apitest.DocsTestPersistence(options.DocsTestOptions, database)
 	brokerTokens := identityTestBrokerTokens(options.IdentityTestOptions, database)
 	origins := text.ServerOrigins(apitest.TestServerURL, options.ServedOrigins, options.FormerOrigins)
@@ -393,6 +412,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		LargeFileStorage:       options.LargeFileStorage,
 		DashboardEntry:         options.DashboardEntry,
 		RewriteDefine:          options.RewriteDefine,
+		AskCompare:             options.AskCompare,
 		BuildCommit:            options.BuildCommit,
 		GraphDepsInput:         graphInput,
 		DashboardAssets:        options.DashboardAssets,
@@ -415,13 +435,19 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
 	deps.SocketAccessClock = options.SocketAccessClock
 	deps.GoingStreamPollClock = options.GoingStreamPollClock
+	deps.GoingClaimClock = options.GoingClaimClock
 	deps.BodyDrainClock = options.BodyDrainClock
 	deps.HorizonClock = options.HorizonClock
+	if options.CheckInClock != nil {
+		deps.CheckInClock = options.CheckInClock
+	}
 	test, isTest := t.(*testing.T)
 	relaying := isTest && options.Relay && options.Notices == nil
 	var notices *apitest.NoticeHub
+	var relayWake <-chan struct{}
 	if relaying {
 		notices = apitest.NewNoticeHub(database)
+		relayWake = notices.Hub.Wake(events.EventsChannel)
 	}
 	deps.Notices = options.Notices
 	deliveryTestDeps(options.DeliveryTestOptions, &deps)
@@ -433,9 +459,11 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	}
 	register := options.Register
 	if register == nil {
-		register = api.RegisterForTest
+		register = app.MountForTest
 	}
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
+	failOnConflict(t, served)
+	noteMountedWrites(served)
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)
@@ -448,6 +476,14 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	issuesTestIssueLoad(options.IssuesTestOptions, served)
 	graphTestQuestionMaps(options.GraphTestOptions, served, logs)
 	searchTestRelatedBound(options.SearchTestOptions, served)
+	// PrepareOpenAPI renders the /api/v2 OpenAPI document through the server's own PrepareOpenAPI
+	// hook before the server answers a request, as the dispatch command does before it serves
+	// (cmd/dispatch/startup_http.go). Without it the first GET /api/v2/openapi renders it.
+	if options.PrepareOpenAPI {
+		if err := api.ServerBackgroundForTest(served).PrepareOpenAPI(); err != nil {
+			t.Fatalf("prepare the /api/v2 OpenAPI document, as the dispatch command does before it serves: %v", err)
+		}
+	}
 	documentClock, _ := options.DocumentClock.(*clocktest.Fake)
 	registerQuietServerUntil(atEnd, database, served, documentService, documentClock, mux, relaying)
 	atEnd(func() { WaitBackgroundOf(t, served) })
@@ -457,7 +493,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
 		}
-		runRelayBesideUntil(served, publisher, atEnd)
+		runRelayOnWake(served, publisher, relayWake, atEnd)
 	}
 	if options.Serve != nil {
 		return options.Serve(served), database, deps, served
@@ -469,28 +505,45 @@ func WaitBackgroundOf(t testing.TB, served *api.ServerForTest) {
 	t.Helper()
 	apitest.ReleaseHeld(t)
 	apitest.FinishTestServerCleanup(t, "wait for the server's background work", func(context.Context) error {
+		api.ServerBackgroundForTest(served).Stop()
 		api.ServerWaitBackgroundForTest(served)
 		return nil
 	})
 }
 
-// registerJoined registers a server on mux with deps for the rest of the test, as Register does on
+// RegisterJoined registers a server on mux with deps for the rest of the test, as app.MountForTest does on
 // the test's context, and waits out its background work at the test's end (waitBackgroundOf).
 func RegisterJoined(t testing.TB, mux api.RouteMux, deps core.Deps) {
 	t.Helper()
-	served := api.RegisterForTest(mux, t.Context(), deps)
+	served := app.MountForTest(mux, t.Context(), deps)
 	testcleanup.Add(t, func() { WaitBackgroundOf(t, served) })
 }
 
 func DirectServer(deps core.Deps) *api.ServerForTest {
+	deps.Requests = cmp.Or(deps.Requests, deps.Store)
 	served := api.NewServerForTest(core.ServerFieldsForTest{Deps: deps, Lifetime: context.Background(), Telemetry: deps.Telemetry})
 	(*api.ServerBrokerTokenCheckForTest(served)) = api.ServerBrokerTokenStillLiveFuncForTest(served)
 	(*api.ServerEmbedBudgetForTest(served)), (*api.ServerWriteSearchBudgetForTest(served)) = apitest.PastTheRun, apitest.PastTheRun
+	api.ServerGithubSnippetsForTest(served).Exit = context.Background()
 	return served
+}
+
+func JoinOf(served *api.ServerForTest) func() {
+	if served.DeliveryHub == nil {
+		served.DeliveryHub = &core.DeliveryHubForTest{}
+	}
+	if relay := api.ServerEventRelayForTest(served); *relay == nil {
+		*relay = &events.EventStreamRelay{}
+	}
+	return func() {
+		api.ServerBackgroundForTest(served).Stop()
+		api.ServerWaitBackgroundForTest(served)
+	}
 }
 
 func AwaitBackgroundWrites(t testing.TB, srv *api.ServerForTest) {
 	t.Helper()
+	AwaitArchitectureImports(t, srv)
 	idle := make(chan struct{})
 	go func() {
 		api.ServerDetachedForTest(srv).Wait()
@@ -598,7 +651,7 @@ func AwaitQuietDatabase(t *testing.T, database *store.Store, settled bool) {
 			clocks = append(clocks, quiet.documentClock)
 		}
 	}
-	ctx := testwait.Context(t)
+	ctx := testwait.GiveUpContext(t)
 	what := "the work the servers on database " + name + " run past their requests to end and no other backend to hold an xid (busy at the last read)"
 	if settled {
 		what = "every document to settle, " + what
@@ -613,7 +666,7 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	t.Helper()
 	servers := QuietServersOn(name)
 	for index, quiet := range servers {
-		served, at := quiet.served, fmt.Sprintf("server %d", index+1)
+		served, at := quiet.Served, fmt.Sprintf("server %d", index+1)
 		if mark := api.ServerBootMarkForTest(served); mark != nil {
 			select {
 			case <-mark:
@@ -631,11 +684,11 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 	joined := map[*docs.Service]bool{}
 	for index, quiet := range servers {
 		at := fmt.Sprintf("server %d", index+1)
-		if quiet.documents == nil || joined[quiet.documents] {
+		if quiet.Documents == nil || joined[quiet.Documents] {
 			continue
 		}
-		joined[quiet.documents] = true
-		if err := quiet.documents.IdleForTest(ctx); err != nil {
+		joined[quiet.Documents] = true
+		if err := quiet.Documents.IdleForTest(ctx); err != nil {
 			return at + ": its document service: " + err.Error()
 		}
 	}
@@ -662,8 +715,8 @@ func quietBusy(t testing.TB, ctx context.Context, database *store.Store, name st
 }
 
 type QuietServer struct {
-	served        *api.ServerForTest
-	documents     *docs.Service
+	Served        *api.ServerForTest
+	Documents     *docs.Service
 	documentClock *clocktest.Fake
 	handler       http.Handler
 	Relaying      atomic.Bool
@@ -675,9 +728,13 @@ var quietServers = struct {
 }{byDatabase: map[string][]*QuietServer{}}
 
 func registerQuietServerUntil(atEnd func(func()), database *store.Store, served *api.ServerForTest, documents *docs.Service, documentClock *clocktest.Fake, handler http.Handler, relaying bool) {
-	name := database.Pool.Config().ConnConfig.Database
-	entry := &QuietServer{served: served, documents: documents, documentClock: documentClock, handler: handler}
+	entry := &QuietServer{Served: served, Documents: documents, documentClock: documentClock, handler: handler}
 	entry.Relaying.Store(relaying)
+	AddQuietServer(atEnd, database, entry)
+}
+
+func AddQuietServer(atEnd func(func()), database *store.Store, entry *QuietServer) {
+	name := database.Pool.Config().ConnConfig.Database
 	quietServers.Lock()
 	quietServers.byDatabase[name] = append(quietServers.byDatabase[name], entry)
 	quietServers.Unlock()
@@ -732,7 +789,7 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	runRelayBesideUntil(beside.served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	RunRelayBesideUntil(t, beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)
@@ -753,9 +810,25 @@ func storeServing(handler http.Handler) (*store.Store, bool) {
 	for _, servers := range quietServers.byDatabase {
 		for _, quiet := range servers {
 			if quiet.handler == handler {
-				return api.ServerDepsForTest(quiet.served).Store, true
+				return api.ServerDepsForTest(quiet.Served).Store, true
 			}
 		}
 	}
 	return nil, false
+}
+
+// AwaitArchitectureImports waits for a source import that is still running.
+func AwaitArchitectureImports(t testing.TB, srv *api.ServerForTest) {
+	t.Helper()
+	importer := api.ServerDepsForTest(srv).Architecture
+	if importer.Idle() {
+		return
+	}
+	testwait.Returns(t, "the architecture importer's imports to end", importer.Wait)
+}
+
+func AnotherProcess(t *testing.T, database *store.Store) http.Handler {
+	t.Helper()
+	handler, _, _ := NewTestServer(t, TestServerOptions{Store: storetest.SecondProcess(t, database), Settle: time.Hour})
+	return handler
 }

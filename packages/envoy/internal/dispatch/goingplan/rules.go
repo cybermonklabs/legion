@@ -7,10 +7,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
@@ -71,15 +72,24 @@ func checkArguments(tool goingtools.Tool, args goingtools.Arguments) error {
 	return nil
 }
 
+var replacedLabels = toolspec.ToolField{
+	Kind: toolspec.ToolFieldArray,
+	Max:  new(float64(contracts.MaxIssueLabels)),
+	Item: &toolspec.ToolField{Kind: toolspec.ToolFieldString, Max: new(float64(contracts.IssueLabelMax))},
+}
+
 func issueUpdateProblem(args goingtools.Arguments) error {
-	for _, name := range []string{"remove_external_link", "reason"} {
+	for _, name := range []string{"remove_external_link", "reason", "ended"} {
 		if _, named := args[name]; named {
 			return refusal("argument %q is a separate CLI operation and cannot be part of this field row", name)
 		}
 	}
-	if _, labels := args["labels"]; labels {
+	if labels, named := args["labels"]; named {
 		if _, add := args["labels_add"]; add {
 			return refusal("labels_add cannot be combined with labels")
+		}
+		if why := valueProblem(replacedLabels, labels); why != "" {
+			return refusal("argument %q %s", "labels", why)
 		}
 	}
 	for _, name := range []string{"before", "after", "title"} {
@@ -159,11 +169,7 @@ func valueProblem(field toolspec.ToolField, value json.RawMessage) string {
 			return "must be a string"
 		}
 		if field.Min != nil || field.Max != nil {
-			units := 0
-			for _, r := range goingtools.ArgumentText(value) {
-				units += utf16.RuneLen(r)
-			}
-			size = float64(units)
+			size = float64(text.Units16(goingtools.ArgumentText(value)))
 		}
 	case toolspec.ToolFieldNumber:
 		if kind != jsontext.KindNumber {

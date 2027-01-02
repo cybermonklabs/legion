@@ -4,12 +4,13 @@ import type {
   NodeOperationsWritten,
   RequirementHasChecksBody,
   NodeOperation as WireOperation,
+  WordsChangedBody,
 } from "@legion/contracts/dispatch-api-v2";
 
 import { ApiError, api } from "../../api/client";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type CreateOperation,
-  conversationTreeKey,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationsAnswer,
@@ -116,7 +117,7 @@ test("node operations go out under the press's idempotency key, as a plain keyed
   ]);
 });
 
-test("a NODE_CHANGED or REQUIREMENT_HAS_CHECKS refusal is read by the contract's body, and a member of the wrong shape is left out", () => {
+test("a NODE_CHANGED refusal of a node or of a post's or question's words, or a REQUIREMENT_HAS_CHECKS refusal, is read by the contract's body, and a member of the wrong shape is left out", () => {
   const changed: NodeChangedBody = {
     code: "NODE_CHANGED",
     current_revision: "52",
@@ -128,10 +129,23 @@ test("a NODE_CHANGED or REQUIREMENT_HAS_CHECKS refusal is read by the contract's
     code: "REQUIREMENT_HAS_CHECKS",
     error: "The requirement has checks.",
   };
+  const words: WordsChangedBody = {
+    code: "NODE_CHANGED",
+    current_words_revision: "7",
+    error: "The words changed.",
+    node: "dispatch://comment/c1",
+  };
   expect(nodeChangedOf(new ApiError(409, changed))).toEqual({
     current_revision: "52",
     node: "dispatch://requirement/r1",
   });
+  expect(nodeChangedOf(new ApiError(409, words))).toEqual({
+    current_revision: "7",
+    node: "dispatch://comment/c1",
+  });
+  expect(
+    nodeChangedOf(new ApiError(409, { ...words, current_words_revision: 7 } as never))
+  ).toEqual({ node: "dispatch://comment/c1" });
   expect(
     nodeChangedOf(new ApiError(409, { ...changed, current_revision: 52, node: null } as never))
   ).toEqual({});

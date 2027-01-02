@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS, JSON_REQUEST_MAX_BYTES, utf8Bytes } from "@legion/contracts";
+import type { PatchPriorityInput, PrioritiesV2, Priority } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -9,15 +10,16 @@ import { answerPriorityPatches, PRIORITY_TITLE_CHANGED } from "../../__tests__/s
 import { ApiError, api } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { PatchPriorityInput, PrioritiesV2, Priority } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
-import { ofKind, type Write, writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { ofKind } from "../writes/write-kind";
+import type { Write } from "../writes/write-rows";
 import type { WriteAnswer } from "./field-arrival";
+import { priorityTextWrite } from "./priority-write-kinds";
 import {
   aheadOf,
   expectedText,
   pressedText,
-  priorityTextWrite,
   settledText,
   type TextChain,
   usePriorityWrites,

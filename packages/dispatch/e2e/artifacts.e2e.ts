@@ -26,12 +26,15 @@ import {
   uploadIssueFile,
   withOpenedAsk,
 } from "./api";
+import { expectFieldRow } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { countDocumentSockets, documentEditor, documentTransport, typeAtEnd } from "./editor";
+import { versionPath } from "./file-kinds";
 import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
-import { answerTo } from "./keyed-writes";
+import { openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -117,7 +120,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
 
   page.on("filechooser", () => {});
   await page.goto(`/issues/${issue.key}`);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(documentEditor(page)).toContainText("The original document.");
   await expect.poll(sockets).toBe(1);
   await openArtifacts(page, testInfo.project.name === "iphone");
@@ -209,7 +212,7 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   const notes = page.getByTestId("artifact-notes-md");
   await expect(notes).toContainText("notes.md");
   await expect(notes.getByRole("button", { name: /make primary/i })).toHaveCount(0);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(documentEditor(page)).toContainText("The original document.");
 
   await createComment(issue.key, {
@@ -265,12 +268,8 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
     await navigateInApp(page, `/issues/${issue.key}`);
     const openMargin = reviewPanelToggle(page);
     await shutReviewPanel(page);
-    const [navigationBox, marginBox] = await Promise.all([
-      openNavigation.boundingBox(),
-      openMargin.boundingBox(),
-    ]);
-    expect(navigationBox?.width).toBeGreaterThanOrEqual(44);
-    expect(navigationBox?.height).toBeGreaterThanOrEqual(44);
+    await expectFieldRow(openNavigation);
+    const marginBox = await openMargin.boundingBox();
     expect(marginBox?.width).toBeGreaterThanOrEqual(44);
     expect(marginBox?.height).toBeGreaterThanOrEqual(44);
     await openMargin.click();
@@ -504,8 +503,15 @@ async function seedRoleFile(
     SELECT artifact_id::text FROM seeded_version`);
 }
 
-function versionPath(id: string, number: number): string {
-  return `/api/v1/artifacts/${id}/versions/${number}`;
+function versionRead(page: Page, id: string, number: number): Promise<Response> {
+  return page.waitForResponse((response) => {
+    const { pathname, searchParams } = new URL(response.url());
+    return (
+      response.request().method() === "GET" &&
+      pathname === `/api/v2/artifacts/${id}` &&
+      searchParams.get("version") === String(number)
+    );
+  });
 }
 
 async function openPlanVersion(
@@ -514,17 +520,27 @@ async function openPlanVersion(
   artifactId: string,
   number: number
 ): Promise<Response> {
-  const served = answerTo(page, "GET", versionPath(artifactId, number));
+  const served = versionRead(page, artifactId, number);
   await page.goto(`/issues/${issueKey}/artifacts/plan-md?v=${number}`);
   return served;
 }
 
-async function servedBytes(page: Page, answer: Response): Promise<Buffer> {
-  const again = await page.request.get(answer.url());
-  expect(again.status(), `a second GET of ${answer.url()}`).toBe(200);
-  expect(again.headers()["content-type"]).toBe(answer.headers()["content-type"]);
-  expect(again.headers()["content-disposition"]).toBe(answer.headers()["content-disposition"]);
-  return again.body();
+async function expectStoredFile(
+  page: Page,
+  answer: Response,
+  id: string,
+  stored: { readonly bytes: Buffer; readonly type: string }
+): Promise<void> {
+  expect(answer.status()).toBe(200);
+  const read: unknown = await answer.json();
+  expect(read).toMatchObject({ id, selected_version: { mime: stored.type, number: 1 } });
+  expect(read, "a file's version holds no document text").not.toHaveProperty("markdown");
+  const file = await page.request.get(versionPath({ id }, 1));
+  expect(file.status(), "a GET of the file's bytes").toBe(200);
+  expect(file.headers()["content-type"]).toBe(stored.type);
+  expect(file.headers()["content-disposition"]).toMatch(/^attachment;/);
+  expect(file.headers()["content-length"]).toBe(String(stored.bytes.length));
+  expect(await file.body()).toEqual(stored.bytes);
 }
 
 function printed(run: CliRun): string {
@@ -582,11 +598,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   const unavailable = page.getByText("Could not load this document version.", { exact: true });
   const firstVersion = page.getByRole("region", { name: "Document version 1" });
   const jsonFile = await openPlanVersion(page, jsonIssue.key, jsonPlan, 1);
-  expect(jsonFile.status()).toBe(200);
-  expect(jsonFile.headers()["content-type"]).toBe("application/json");
-  expect(jsonFile.headers()["content-disposition"]).toMatch(/^attachment;/);
-  expect(await jsonFile.headerValue("content-length")).toBe(String(storedJson.length));
-  expect(await servedBytes(page, jsonFile)).toEqual(storedJson);
+  await expectStoredFile(page, jsonFile, jsonPlan, { bytes: storedJson, type: "application/json" });
   await jsonFile.finished();
   await expect(loading, "a version whose answer came is not left loading").toHaveCount(0);
   await expect(unavailable.or(firstVersion)).toBeVisible();
@@ -595,7 +607,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(unavailable, "a JSON file is not document text").toBeVisible();
 
   const compare = page.getByRole("region", { name: "Compare versions for plan.md" });
-  const markdownRead = answerTo(page, "GET", versionPath(jsonPlan, 2));
+  const markdownRead = versionRead(page, jsonPlan, 2);
   await compare.getByRole("button", { name: "Show comparison" }).click();
   await compare.getByRole("button", { name: "Compare plan.md from" }).click();
   await page.getByRole("option", { name: /^Version 1(?: — |$)/ }).click();
@@ -615,10 +627,7 @@ test("stored file versions are not document text, and empty Markdown remains tex
   await expect(compare.getByTestId("change-view")).toHaveCount(0);
 
   const textFile = await openPlanVersion(page, textIssue.key, textPlan, 1);
-  expect(textFile.headers()["content-type"]).toBe(textType);
-  expect(textFile.headers()["content-disposition"]).toMatch(/^attachment;/);
-  expect(await textFile.headerValue("content-length")).toBe(String(storedText.length));
-  expect(await servedBytes(page, textFile)).toEqual(storedText);
+  await expectStoredFile(page, textFile, textPlan, { bytes: storedText, type: textType });
   await expect(unavailable).toBeVisible();
   await expect(firstVersion).toHaveCount(0);
   await expect(loading).toHaveCount(0);
@@ -704,15 +713,14 @@ test("an approval diff stops loading when a completed version contains no text",
   await openInboxDrawer(page);
   const card = drawer(page).getByTestId(`ask-${requested.ask.id}`);
   await expect(card.getByText(/^Approved at version 1 on /)).toBeVisible();
-  const approvedRead = answerTo(page, "GET", versionPath(verification, 1));
-  const requestedRead = answerTo(page, "GET", versionPath(verification, 2));
+  const approvedRead = versionRead(page, verification, 1);
+  const requestedRead = versionRead(page, verification, 2);
   await card.getByRole("button", { name: "Show diff" }).click();
   const approvedFile = await approvedRead;
-  expect(approvedFile.status()).toBe(200);
-  expect(approvedFile.headers()["content-type"]).toBe("application/json");
-  expect(approvedFile.headers()["content-disposition"]).toMatch(/^attachment;/);
-  expect(await approvedFile.headerValue("content-length")).toBe(String(storedJson.length));
-  expect(await servedBytes(page, approvedFile)).toEqual(storedJson);
+  await expectStoredFile(page, approvedFile, verification, {
+    bytes: storedJson,
+    type: "application/json",
+  });
   const requestedText = await requestedRead;
   expect(requestedText.headers()["content-disposition"]).toBeUndefined();
   expect(await requestedText.json()).toMatchObject({
@@ -779,7 +787,7 @@ test.describe("with touch on, as on a phone", () => {
     await expect(page.getByRole("tab", { exact: true, name: "Artifacts 2" })).toBeVisible();
     const tablist = page.getByRole("tablist", { name: "Issue detail" });
     const tabs = tablist.getByRole("tab");
-    await expect(tablist.getByRole("tab", { exact: true, name: "Plan" })).toBeVisible();
+    await expect(viewTab(page, "Plan")).toBeVisible();
     await expect(tablist.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
     const tabNames = await tabs.allTextContents();
     const wholeInTablist = (tab: Locator) =>
@@ -816,7 +824,6 @@ test.describe("with touch on, as on a phone", () => {
     for (const tab of (await tabs.all()).slice(1)) {
       await page.keyboard.press("ArrowRight");
       await expect(tab).toBeFocused();
-      await expect(tab).toHaveAttribute("aria-selected", "true");
       await wholeInTablist(tab);
       expect((await tab.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44);
     }
@@ -1129,7 +1136,9 @@ test("the Artifacts badge counts the rows the tab lists, and a row's details are
   }
 });
 
-test("from an open document, the Artifacts tab goes back to the list when it is pressed, chosen with Enter or called by its keys", async ({
+// The row is a row of tabs, so a press on the open one changes nothing; the way back to the
+// list is the document's own link, where a project document shows its project's.
+test("from an open document, the All artifacts link leads back to the list by a press or Enter and Back opens the document again, while the open Artifacts tab, pressed, chosen with Enter or called by its keys, changes nothing", async ({
   page,
 }) => {
   await createProject({ key: "OPS", name: "Ops" });
@@ -1139,33 +1148,40 @@ test("from an open document, the Artifacts tab goes back to the list when it is 
     name: "audit.md",
   });
   const list = `/issues/${issue.key}/artifacts`;
+  const opened = `${list}/audit-md`;
   const row = page.getByTestId("artifact-audit-md");
   const artifacts = page.getByRole("tab", { name: /^Artifacts\b/ });
-  const openTheDocument = async () => {
-    await row.getByRole("link").first().click();
-    await expect(page).toHaveURL(`${list}/audit-md`);
+  const allArtifacts = page.getByRole("link", { exact: true, name: "All artifacts" });
+  const theDocumentIsOpen = async () => {
+    await expect(page).toHaveURL(opened);
     await expect(documentEditor(page)).toContainText("The audit's words.");
     await expect(artifacts).toHaveAttribute("aria-selected", "true");
   };
 
   await page.goto(list);
-  await openTheDocument();
-  await artifacts.click();
+  await row.getByRole("link").first().click();
+  await theDocumentIsOpen();
+  await allArtifacts.click();
   await expect(page).toHaveURL(list);
   await expect(row).toBeVisible();
+  await page.goBack();
+  await theDocumentIsOpen();
 
-  await openTheDocument();
-  await artifacts.focus();
+  await allArtifacts.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(list);
   await expect(row).toBeVisible();
+  await page.goBack();
+  await theDocumentIsOpen();
 
-  await openTheDocument();
+  const steps = await page.evaluate(() => history.length);
+  await artifacts.click();
+  await artifacts.focus();
+  await page.keyboard.press("Enter");
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
-  await expect(page).toHaveURL(list);
-  await expect(row).toBeVisible();
+  await pressChord(page, "t", "a");
+  await theDocumentIsOpen();
+  expect(await page.evaluate(() => history.length)).toBe(steps);
 });
 
 test("cold issue read omits undisplayed artifacts and versions, and an image address still draws", async ({
@@ -1177,10 +1193,15 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
     spec: "# Spec\n\nThe visible issue body.\n",
     title: "Small first issue read",
   });
-  for (let version = 1; version <= 4; version++) {
+  const audit = await createIssueArtifact(issue.key, {
+    content: "# Audit\n\nRevision 1.\n",
+    name: "audit.md",
+  });
+  for (let version = 2; version <= 4; version++) {
     await createIssueArtifact(issue.key, {
       content: `# Audit\n\nRevision ${version}.\n`,
       name: "audit.md",
+      precondition: await documentBase(audit.artifact.id),
     });
   }
   const image = await uploadIssueFile(issue.key, {
@@ -1191,7 +1212,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   const detail = `/api/v1/issues/${issue.key}`;
   const traffic = watchApiRequests(page);
   const reads: Promise<{ path: string; bytes: number; status: number }>[] = [];
-  page.on("response", (response) => {
+  const readAnswer = (response: Response) => {
     const { pathname, search } = new URL(response.url());
     if (response.request().method() === "GET" && /^\/(api|auth)\//u.test(pathname)) {
       reads.push(
@@ -1202,7 +1223,8 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
         }))
       );
     }
-  });
+  };
+  page.on("response", readAnswer);
   const issueResponse = page.waitForResponse(
     (response) => new URL(response.url()).pathname === detail
   );
@@ -1213,6 +1235,7 @@ test("cold issue read omits undisplayed artifacts and versions, and an image add
   });
   const answer = await issueResponse;
   const payload = await answer.json();
+  page.off("response", readAnswer);
   const answers = await Promise.all(reads);
   console.log(
     JSON.stringify({
@@ -1319,7 +1342,7 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   });
   const traffic = watchApiRequests(page);
   await page.goto(`/issues/${issue.key}/spec`);
-  const picker = page.getByTestId("issue-tabs").getByLabel("Version", { exact: true });
+  const picker = viewPanel(page, "Spec").getByLabel("Version", { exact: true });
   await expectQueriesSettled(page, traffic, () => expect(picker).toBeVisible());
   expect(pages).toEqual([]);
   const firstRead = page.waitForResponse(
@@ -1349,9 +1372,9 @@ test("the Spec version picker fetches its history only on open and as it scrolls
   expect(pages).toEqual(["0", "50"]);
   await older.click();
   await expect(page).toHaveURL(/\?v=3$/u);
-  await expect(page.getByRole("tabpanel")).toContainText("Revised draft text.");
+  await expect(viewPanel(page, "Spec")).toContainText("Revised draft text.");
   await expect(
-    page.getByTestId("issue-tabs").getByRole("button", {
+    viewPanel(page, "Spec").getByRole("button", {
       name: "Version Version 3 — Draft 3",
     })
   ).toBeVisible();
@@ -1524,7 +1547,7 @@ test("a live document refuses a rebuild", async ({ page }) => {
 
   await page.goto(`/issues/${issue.key}/artifacts/${upload.artifact.slug}`);
   await expect(documentEditor(page)).toContainText("before");
-  const rebuilt = await postAsPage(page, `/api/v1/artifacts/${upload.artifact.id}/rebuild`, {});
+  const rebuilt = await postAsPage(page, `/api/v2/artifacts/${upload.artifact.id}/rebuilds`, {});
   expect(rebuilt.status()).toBe(409);
   await expect(rebuilt.text()).resolves.toContain(`"code":"DOCUMENT_LIVE"`);
   await expect(documentEditor(page)).toContainText("before");

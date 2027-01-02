@@ -11,17 +11,20 @@ import (
 
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 )
 
-const specResultProofText = "Dispatch reads the rest from the token, from GitHub and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, the two names compared without case (403 REPOSITORY_NOT_THE_PROJECTS), GitHub must name the run's check run at that commit (403 CHECK_RUN_NOT_THE_RUNS; 403 CHECK_RUN_NOT_SHOWN when GitHub answers 403 or 404 for it), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `<calling job> / <job>`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven."
+const specResultProofText = "Dispatch reads the rest from the token, from its own record of the run's check run and from .dispatch/spec at the run's commit: commit must be the run's (403 COMMIT_NOT_THE_RUNS), the run's repository must be the project's default repository, the two names compared without case (403 REPOSITORY_NOT_THE_PROJECTS), Dispatch's CI record must hold the run's check run (503 CHECK_RUN_UNREADABLE until it does, and the job writes the result again) at that commit (403 CHECK_RUN_NOT_THE_RUNS), the graph logic must take the files as spec-check does (409 SPEC_FILES_REFUSED naming the first problem), and the files must hold the check (409 CHECK_NOT_IN_FILES) with its job the check run's job, as the workflow file the run's job ran shows it, read at the commit of that file that ran (the token's job_workflow_sha), which for a run of a branch that calls the default branch's file is not the commit the run tested (409 CHECK_NOT_THIS_JOBS saying why not; 409 WORKFLOW_NOT_SHOWN when GitHub answers 403 or 404 for that file): a check run named exactly the check's job is that job's only where the file has one job of that name, with no matrix, and no matrix job whose leg can make the name; a name that is the job's name and a leg in parentheses is a leg of that job only where the file makes the job a matrix job, no job with no matrix has the name and no other matrix job's leg can make it; GitHub names the check run of a job of a called workflow `<calling job> / <job>`, so a name is read whole and after each \" / \", and is the job's only where one reading passes those two rules and no job of the file makes another reading; a job named by an expression leaves every name unproven."
 
-const specResultKeptText = "A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed. Dispatch's own read of a completed CI-results run of the project's default repository writes results too, with no request and no token: each names that read as its recorder (session dispatch:ci-results-read, the principal of the run's workflow, and read, the run's repository, run_id and attempt), and GET lists the results of both writers alike."
+const specResultKeptText = "A result keeps 2000 characters of observed: a longer text is its first 500 characters, a line that says the middle was cut, and its last characters. Answers 201 with the stored row {id, seq, kind, attestation}, an in-toto statement of the run whose recorder is the run's session and principal, and no person. Each result is a new row, and none is changed. Results that Dispatch's former CI-results reader wrote, with no request and no token, each name its read of a run as their recorder (session dispatch:ci-results-read, the principal of the run's workflow, and read, the run's repository, run_id and attempt), and GET lists the results of both writers alike."
 
 type specCheckResultInput struct {
 	Commit   string `json:"commit" required:"true"`
@@ -62,6 +65,9 @@ func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	if s.RefuseResultRole(w, r, body, nil, "project") {
+		return
+	}
 	if undeclared := core.UndeclaredMembers(&input, body); len(undeclared) > 0 {
 		core.WriteError(w, r, apicode.ResultInput, fmt.Sprintf(
 			"the body takes commit, check, verdict and observed alone, and names %s: Dispatch reads who wrote a result from its token, never from its body",
@@ -74,6 +80,9 @@ func (s *Server) RecordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 func (s *Server) recordSpecCheckResultV2(w http.ResponseWriter, r *http.Request) {
 	credential, ok := s.admittedResultsToken(w, r)
 	if !ok {
+		return
+	}
+	if s.RefuseResultRole(w, r, core.V2BodyBytes(r), nil, "project") {
 		return
 	}
 	s.recordSpecCheckResultAs(w, r, credential, core.V2Body[specCheckResultInput](r))
@@ -118,19 +127,26 @@ func (s *Server) recordSpecCheckResultAs(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	reader := specresults.NewRepository(s.Deps.GitHub, run.Repository)
-	checkRun, err := s.SpecReads.CheckRun(ctx, reader, run.CheckRun)
+	name, headSHA, err := cievents.ReadCheckRunIdentity(ctx, s.Deps.Store.Pool, run.Repository, run.CheckRun)
 	if err != nil {
-		s.WriteHandlerError(w, r, s.GithubReadRefusal(r, err, fmt.Sprintf("check run %d of %s", run.CheckRun, run.Repository),
-			"as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven",
-			apicode.CheckRunNotShown, apicode.CheckRunUnreadable))
+		if !errors.Is(err, pgx.ErrNoRows) {
+			args := []any{"error", docs.LoggedFault(err)}
+			if route := accesslog.RouteOf(r.Context()); route != "" {
+				args = append(args, "route", route)
+			}
+			s.Log().Warn("dispatch: cannot read the recorded check run", args...)
+		}
+		core.WriteError(w, r, apicode.CheckRunUnreadable, fmt.Sprintf(
+			"Dispatch does not have a readable record of check run %d of %s. Submit the result again.", run.CheckRun, run.Repository))
 		return
 	}
-	if checkRun.HeadSHA != run.SHA {
-		core.WriteError(w, r, apicode.CheckRunNotTheRuns, specresults.CheckRunCommitRefusal(
-			checkRun.HeadSHA, fmt.Sprintf("check run %d", run.CheckRun), "this token's run", run.SHA))
+	if headSHA != run.SHA {
+		core.WriteError(w, r, apicode.CheckRunNotTheRuns, fmt.Sprintf(
+			"Dispatch recorded commit %s for check run %d, and this token's run tested commit %s: the check run is no job of this run",
+			headSHA, run.CheckRun, run.SHA))
 		return
 	}
+	reader := specresults.NewRepository(s.Deps.GitHub, run.Repository)
 	files, err := s.SpecReads.FilesAt(ctx, reader, run.SHA)
 	if err != nil {
 		s.WriteHandlerError(w, r, s.GithubUnanswered(r, fmt.Sprintf("%s of %s at %s", specresults.Dir, run.Repository, run.SHA), apicode.FilesUnreadable, err))
@@ -146,6 +162,7 @@ func (s *Server) recordSpecCheckResultAs(w http.ResponseWriter, r *http.Request,
 			"the spec files of %s at %s hold no check with the id %q, and a result is for a check that the files hold", run.Repository, run.SHA, input.Check))
 		return
 	}
+	checkRun := githubapp.CheckRun{ID: run.CheckRun, Name: name, HeadSHA: headSHA}
 	job, leg, err := s.SpecReads.JobOfCheckRun(ctx, reader, run, checkRun, input.Check, check)
 	if err != nil {
 		s.WriteHandlerError(w, r, s.JobRefusal(r, err))
@@ -275,7 +292,7 @@ func (s *Server) listSpecCheckRunReadsV2(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}

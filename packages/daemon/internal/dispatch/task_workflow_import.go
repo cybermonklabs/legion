@@ -14,6 +14,14 @@ type TaskWorkflowImportClient interface {
 	ImportTaskWorkflow(context.Context, string, json.RawMessage) (TaskWorkflowImportReceipt, error)
 }
 
+type TaskImportStepReader interface {
+	ReadTaskImportSteps(context.Context, string) ([]report.StepRecord, error)
+}
+
+func (c *HTTPClient) ReadTaskImportSteps(ctx context.Context, issue string) ([]report.StepRecord, error) {
+	return wholeList(ctx, c, workflowIssuePath(issue)+"/steps", func(step report.StepRecord) string { return step.ID })
+}
+
 type TaskWorkflowImport struct {
 	TeamRun                string                `json:"team_run,omitempty"`
 	ID                     string                `json:"import_id"`
@@ -28,8 +36,7 @@ type TaskWorkflowImport struct {
 
 type TaskImportPlan struct {
 	WorkflowPlan
-	ProductionCheckRole *string              `json:"production_check_role,omitempty"`
-	Tasks               []TaskImportPlanTask `json:"tasks"`
+	Tasks []TaskImportPlanTask `json:"tasks"`
 }
 
 type TaskImportPlanTask struct {

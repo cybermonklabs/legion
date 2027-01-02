@@ -88,6 +88,7 @@ go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
+        "//dispatch:__subpackages__",
         "//packages/atefake:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
@@ -159,10 +160,6 @@ baseline_history_repository(
 go_deps = use_extension("@gazelle//:extensions.bzl", "go_deps")
 go_deps.from_file(go_work = "//:go.work")
 
-go_deps.module(
-    path = "go.ate.dev/substrate",
-    version = "v0.0.0-20261222091443-ef10c1dfc027",
-)
 go_deps.archive_override(
     patch_strip = 1,
     patches = ["//patches:substrate-fork-sources.patch"],
@@ -170,11 +167,6 @@ go_deps.archive_override(
     sha256 = "d544a490d05ad8c5c91c60f145c2a5d6e0f818a5cca765377271547f32270d21",
     strip_prefix = "github.com/sjawhar/substrate@v0.0.0-20261222091443-ef10c1dfc027",
     urls = ["https://proxy.golang.org/github.com/sjawhar/substrate/@v/v0.0.0-20261222091443-ef10c1dfc027.zip"],
-)
-go_deps.module(
-    path = "github.com/spiffe/go-spiffe/v2",
-    sum = "h1:eXZMLsu+3MLEPJyGJkolqtVrteZfQdUpOWj6LTiDl/E=",
-    version = "v2.8.1",
 )
 
 go_deps.gazelle_override(
@@ -244,6 +236,8 @@ use_repo(
     "com_github_aws_aws_sdk_go_v2_service_kms",
     "com_github_aws_aws_sdk_go_v2_service_s3",
     "com_github_aws_aws_sdk_go_v2_service_secretsmanager",
+    "com_github_aws_aws_sdk_go_v2_service_sns",
+    "com_github_aws_aws_sdk_go_v2_service_sqs",
     "com_github_aws_aws_sdk_go_v2_service_sso",
     "com_github_aws_aws_sdk_go_v2_service_ssooidc",
     "com_github_aws_aws_sdk_go_v2_service_sts",
@@ -251,9 +245,10 @@ use_repo(
     "com_github_bazelbuild_buildtools",
     "com_github_blang_semver",
     "com_github_coder_acp_go_sdk",
+    "com_github_containerd_errdefs",
     "com_github_coreos_go_oidc_v3",
+    "com_github_danielgtaylor_huma_v2",
     "com_github_distribution_reference",
-    "com_github_docker_docker",
     "com_github_go_jose_go_jose_v4",
     "com_github_go_logr_logr",
     "com_github_go_logr_stdr",
@@ -274,6 +269,8 @@ use_repo(
     "com_github_jackc_pgx_v5",
     "com_github_jackc_puddle_v2",
     "com_github_klauspost_compress",
+    "com_github_moby_moby_api",
+    "com_github_moby_moby_client",
     "com_github_nats_io_jwt_v2",
     "com_github_nats_io_nats_go",
     "com_github_nats_io_nats_server_v2",
@@ -313,6 +310,7 @@ use_repo(
     "com_google_cloud_go_compute_metadata",
     "com_google_cloud_go_iam",
     "com_google_cloud_go_kms",
+    "com_google_cloud_go_pubsub_v2",
     "com_google_cloud_go_secretmanager",
     "com_google_cloud_go_storage",
     "dev_ate_go_substrate",
@@ -391,6 +389,8 @@ bun_install(
 
 include("//bazel:archives.MODULE.bazel")
 
+include("//bazel/moto:moto.MODULE.bazel")
+
 wget_deb = use_repo_rule("//bazel/clickhouse:wget.bzl", "wget_deb")
 
 wget_deb(
@@ -423,13 +423,6 @@ use_repo(
 postgres_snapshot_host = use_repo_rule("//bazel/postgres:snapshot_host.bzl", "postgres_snapshot_host")
 
 postgres_snapshot_host(name = "postgres_snapshot_host")
-
-prepush_strace_source = use_repo_rule("//bazel/tools:prepush_strace.bzl", "prepush_strace_source")
-
-prepush_strace_source(
-    name = "prepush_strace_source",
-    pin = "//bazel/tools:prepush-strace/source.json",
-)
 
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
@@ -515,6 +508,10 @@ deb_package(
     lock = "//bazel/deb:wget.lock.json",
 )
 
+biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
+
+biome_scope(name = "biome_scope")
+
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 
 change_base(
@@ -528,6 +525,29 @@ change_base(
     paths = [
         "packages/dispatch/web/src/",
         "packages/proof-editor/src/",
+    ],
+)
+
+change_base(
+    name = "dispatch_modules_base",
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+    ],
+)
+
+# Every file the readers of packages/dispatch/web/scripts/ratchets/readers/ read at the base. An
+# archive, since packages/dispatch, packages/proof-editor and tools/moves/registry hold BUILD files.
+change_base(
+    name = "dispatch_ratchets_base",
+    archive = True,
+    paths = [
+        ".dependency-cruiser-known-feature-cycles.json",
+        ".dependency-cruiser-known-violations.json",
+        "lint/biome-limits/",
+        "packages/dispatch/",
+        "packages/proof-editor/",
+        "tools/moves/registry/",
     ],
 )
 
@@ -556,6 +576,7 @@ change_base(
     paths = [
         "packages/envoy/checknames/",
         "packages/envoy/cievidence/",
+        "packages/envoy/clock/",
         "packages/envoy/commitid/",
         "packages/envoy/dispatchbody/lineending/",
         "packages/envoy/go.mod",
@@ -656,8 +677,8 @@ dispatch_build_pins(name = "dispatch_build_pins")
 
 dispatch_release_sources = use_extension("//bazel:dispatch_release_sources.bzl", "dispatch_release_sources")
 dispatch_release_sources.release(
-    name = "dispatch_base_release_source",
-    pin = "BASE_COMMIT",
+    name = "dispatch_earlier_page_release_source",
+    pin = "EARLIER_PAGE_COMMIT",
 )
 dispatch_release_sources.release(
     name = "dispatch_previous_release_source",
@@ -668,12 +689,17 @@ dispatch_release_sources.release(
     pin = "ROLLBACK_FLOOR_COMMIT",
 )
 dispatch_release_sources.release(
-    name = "dispatch_issue_create_source",
-    commit = "8d2eb38266121b187acf5710b430b5fb2e18a838",
-)
-dispatch_release_sources.release(
     name = "dispatch_composed_source",
     commit = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
+)
+dispatch_release_sources.release(
+    name = "dispatch_covered_migrations_source",
+    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
+)
+dispatch_release_sources.release(
+    name = "dispatch_owner_source",
+    commit = "7e7470c1d1fd957c2e0db0681af8c98e9bfc1891",
+    include_pi_shared = True,
 )
 dispatch_release_sources.release(
     name = "dispatch_upgrade_older_writer_source",
@@ -685,9 +711,10 @@ dispatch_release_sources.release(
 )
 use_repo(
     dispatch_release_sources,
-    "dispatch_base_release_source",
     "dispatch_composed_source",
-    "dispatch_issue_create_source",
+    "dispatch_covered_migrations_source",
+    "dispatch_earlier_page_release_source",
+    "dispatch_owner_source",
     "dispatch_previous_release_source",
     "dispatch_release_recipes",
     "dispatch_rollback_floor_release_source",

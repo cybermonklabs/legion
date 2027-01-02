@@ -1,5 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, jest, spyOn, test } from "bun:test";
-import type { ArtifactRebuildReport } from "@legion/contracts";
+import type {
+  ArtifactRebuildReport,
+  ArtifactText,
+  ArtifactUploadResponse,
+  Ask,
+  AskRead,
+} from "@legion/contracts";
 import type { RowWriter } from "@legion/proof-editor/pending-rows";
 import {
   discardPendingEdits,
@@ -18,7 +24,6 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { stubFailedCopy } from "../../__tests__/clipboard";
@@ -28,6 +33,7 @@ import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { lateEndings } from "../../__tests__/late-endings";
 import { answerRequests } from "../../__tests__/network";
 import { pauseRead, resumeReads } from "../../__tests__/paused-read";
 import {
@@ -38,11 +44,9 @@ import {
   flushLoadFailure,
   renderProofDocument,
 } from "../../__tests__/proof-document";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type { ArtifactText, ArtifactUploadResponse, Ask, AskRead } from "../../api/types";
 import { DeletedDocument } from "../artifacts/DeletedDocument";
 import { AskCard } from "../inbox/AskCard";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
@@ -53,6 +57,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { MarginReadTogether, PageReadTogether } from "../refs/reference-reads-together";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { pendingNotice } from "./connection";
+import { DISPATCH_BUSY } from "./DispatchBusy";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { type DocumentToolbar, ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
@@ -1363,8 +1368,13 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
   const confirm = spyOn(window, "confirm").mockReturnValue(true);
   const { connections, view } = renderProofDocument();
   try {
-    await user.click(await screen.findByRole("button", { name: "Rebuild this document" }));
+    const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+    const reads = getText.mock.calls.length;
+    await user.click(pressed);
     expect(await screen.findByText(refusal, { exact: false })).toBeVisible();
+    await waitFor(() => expect(getText.mock.calls.length).toBeGreaterThan(reads));
+    await afterFrameAndTasks();
+    expect(screen.getByText(refusal, { exact: false })).toBeVisible();
     expect(screen.getByRole("button", { name: "Rebuild this document" })).toBeEnabled();
     expect(connections).toHaveLength(0);
   } finally {
@@ -1374,6 +1384,42 @@ test("a page shows why the server refused its rebuild, and keeps the button", as
     getText.mockRestore();
   }
 });
+
+test.each([
+  ["made the document load", "DOCUMENT_LOADS"],
+  ["is still being stored or has opened the document", "DOCUMENT_LIVE"],
+])(
+  "a rebuild refused because another person's rebuild %s opens the document",
+  async (_why, code) => {
+    const user = userEvent.setup();
+    const getText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: UNLOADABLE_REFUSAL })
+    );
+    const rebuild = spyOn(api, "rebuildArtifact").mockRejectedValue(
+      new ApiError(409, { code, error: "another person rebuilt it" })
+    );
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const { connections, view } = renderProofDocument();
+    try {
+      const pressed = await screen.findByRole("button", { name: "Rebuild this document" });
+      getText.mockResolvedValue({
+        markdown: "Rebuilt text",
+        token: "sha256:rebuilt",
+        version: 1,
+        unsettled: false,
+      });
+      await user.click(pressed);
+      await waitFor(() => expect(connections).toHaveLength(1));
+      expect(pressed).not.toBeInTheDocument();
+      expect(rebuild).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      confirm.mockRestore();
+      rebuild.mockRestore();
+      getText.mockRestore();
+    }
+  }
+);
 
 test("a rebuild whose answer was lost opens the document and says that it was made", async () => {
   const user = userEvent.setup();
@@ -1765,40 +1811,45 @@ test("Rebuild keeps the focus outside NoTooltips while the rebuild runs", async 
   }
 });
 
-test("a rebuild the reader stopped says it may have been made, not a message's words", async () => {
-  const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
-    new ApiError(409, {
-      code: "DOCUMENT_UNLOADABLE",
-      error: "the document's stored history cannot load; rebuild it from its latest saved version",
-    })
-  );
-  const rebuildArtifact = spyOn(api, "rebuildArtifact").mockRejectedValue(
-    new NetworkError("/api/v1/artifacts/rebuild", new TypeError("Failed to fetch"))
-  );
-  const confirm = spyOn(window, "confirm").mockReturnValue(true);
-  const queryClient = createQueryClient();
-  const { view } = renderProofDocument({ queryClient });
-  try {
-    await screen.findByRole("button", { name: "Rebuild this document" });
-    jest.useFakeTimers();
-    await userOnFakeClock().click(screen.getByRole("button", { name: "Rebuild this document" }));
-    await stopTheLateWrite(queryClient);
-    expect(
-      screen.getByText(
-        stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
-          anew: "Rebuilding again sends a new rebuild.",
-        })
-      )
-    ).not.toBeNull();
-  } finally {
-    realClock();
-    view.unmount();
-    queryClient.clear();
-    confirm.mockRestore();
-    rebuildArtifact.mockRestore();
-    getArtifactText.mockRestore();
+test.each(lateEndings)(
+  "a rebuild %s says it may have been made, not a message's words",
+  async (_ending, { end, stopped }) => {
+    const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
+      new ApiError(409, {
+        code: "DOCUMENT_UNLOADABLE",
+        error:
+          "the document's stored history cannot load; rebuild it from its latest saved version",
+      })
+    );
+    const rebuildArtifact = spyOn(api, "rebuildArtifact").mockRejectedValue(
+      new NetworkError("/api/v2/artifacts/artifact-1/rebuilds", new TypeError("Failed to fetch"))
+    );
+    const confirm = spyOn(window, "confirm").mockReturnValue(true);
+    const queryClient = createQueryClient();
+    const { view } = renderProofDocument({ queryClient });
+    try {
+      await screen.findByRole("button", { name: "Rebuild this document" });
+      jest.useFakeTimers();
+      await userOnFakeClock().click(screen.getByRole("button", { name: "Rebuild this document" }));
+      await end(queryClient, rebuildArtifact);
+      expect(
+        screen.getByText(
+          stoppedWriteNote(`the rebuild of ${artifact.name}`, "made", {
+            anew: "Rebuilding again sends a new rebuild.",
+            stopped,
+          })
+        )
+      ).not.toBeNull();
+    } finally {
+      realClock();
+      view.unmount();
+      queryClient.clear();
+      confirm.mockRestore();
+      rebuildArtifact.mockRestore();
+      getArtifactText.mockRestore();
+    }
   }
-});
+);
 
 test("ProofDocument offers no rebuild for a document service that is unavailable", async () => {
   const getArtifactText = spyOn(api, "getArtifactText").mockRejectedValue(
@@ -1896,6 +1947,33 @@ test("a pane draws neither prompt for a blocked admission and reports it to its 
   } finally {
     history.view.unmount();
     getArtifactText.mockRestore();
+  }
+});
+
+test("a pane tells its host of a busy answer until it draws the document, then says so itself", async () => {
+  const fake = fakeDocumentRuntime({ text: "The live document" });
+  const releaseBuild = fake.holdBuilds();
+  let reports = 0;
+  const { sync, view } = renderProofDocument({
+    fake,
+    onBusy: () => {
+      reports += 1;
+    },
+    surface: "pane",
+  });
+  try {
+    await sync();
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(reports).toBe(1);
+    expect(screen.queryByText(DISPATCH_BUSY)).not.toBeInTheDocument();
+
+    releaseBuild();
+    await waitFor(() => expect(fake.editors[0]?.revealed).toBe(true));
+    act(() => fake.callbacks[0]?.onBusy(true));
+    expect(screen.getByText(DISPATCH_BUSY)).toBeInTheDocument();
+    expect(reports).toBe(1);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -2015,7 +2093,7 @@ for (const opening of [
     client.setQueryData(["references", "questions", "ask", card.id], map);
     client.setQueryData(["references", "questions", "artifact", artifact.id], map);
     client.setQueryData(["whoami"], { kind: "user", login: "alice" });
-    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+    const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
     let replies = ["First reply on the card."];
     const reads = spyOn(api, "getReferenceReads").mockImplementation(
       async (paths) =>
@@ -2272,7 +2350,7 @@ test("ProofDocument connects with the schema it was built with and reads none fr
   const schemaReads: string[] = [];
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = input.toString();
-    if (path.startsWith("/api/v1/schema/blocks")) {
+    if (path.startsWith("/api/v2/schema")) {
       schemaReads.push(path);
       return Response.json({ ...manifest, version: manifest.version + 1 });
     }

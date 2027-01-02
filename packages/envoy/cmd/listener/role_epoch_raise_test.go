@@ -16,8 +16,12 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -70,6 +74,23 @@ func requireRaised(t *testing.T, registry *store.Registry, before map[string]sto
 	}
 }
 
+func TestTheRaiseNamesEachFailedRoleThroughTheListenersLog(t *testing.T) {
+	t.Parallel()
+	const failed = 400
+	raise := store.HolderEpochRaise{}
+	for i := range failed {
+		raise.Failures = append(raise.Failures, fmt.Errorf("raise role raise-failed-%03d's holder epoch: %w", i, context.DeadlineExceeded))
+	}
+	var out, errOut bytes.Buffer
+	code := writeEpochRaise(raise, &out, logging.MaskText(&errOut))
+	requireRaiseAnswer(t, &out, code, raiseLine(0, 0, 0, failed), 1)
+	for i := range failed {
+		if role := fmt.Sprintf("raise-failed-%03d", i); !strings.Contains(errOut.String(), role) {
+			t.Fatalf("standard error names no %s, one of the %d roles whose raise failed, in its %d bytes", role, failed, errOut.Len())
+		}
+	}
+}
+
 func requireRaiseAnswer(t *testing.T, out *bytes.Buffer, code int, want string, wantCode int) {
 	t.Helper()
 	if out.String() != want+"\n" || code != wantCode {
@@ -93,6 +114,33 @@ func requireNothingOnStderr(t *testing.T, stderr *bytes.Buffer) {
 	}
 }
 
+func TestTheRaiseFailsAndNamesAClaimThatTheServerCannotRead(t *testing.T) {
+	t.Parallel()
+	standing := func(grant string) string {
+		value, err := json.Marshal(store.RoleClaim{HolderSessionID: "ses_raise", ClientInstanceID: holdingProcess, ClaimedAt: time.Now().UnixMilli(), GrantID: grant})
+		if err != nil {
+			t.Fatalf("encode the %s claim: %v", grant, err)
+		}
+		return string(value)
+	}
+	damaged := standing("damaged")
+	conn := kvwatchtest.StartDamagedBucket(t, bus.RoleClaimBucket, damaged,
+		[2]string{"raise-before", standing("before")}, [2]string{"raise-damaged", damaged}, [2]string{"raise-after", standing("after")})
+	idle := clocktest.New(time.Now())
+	registry, err := store.OpenRoleClaims(testwait.Context(t), conn, store.WithTimerClock(idle))
+	if err != nil {
+		t.Fatalf("open the raise's role bucket: %v", err)
+	}
+	var out, errOut bytes.Buffer
+	ended := make(chan int, 1)
+	go func() { ended <- raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut) }()
+	testwait.Until(t, "the raise's scan to arm its idle wait after the two healthy claims", func() (int, bool) { return idle.Arms(), idle.Arms() > 2 })
+	idle.Advance(kvwatch.ScanIdleTimeout)
+	if code := testwait.Receive(t, "the raise to end", ended); code == 0 || out.Len() != 0 || !strings.Contains(errOut.String(), `"raise-damaged"`) {
+		t.Fatalf("the raise answered %d, printed %q and wrote %q to standard error; want a failure that names raise-damaged and no count", code, out.String(), errOut.String())
+	}
+}
+
 func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing.T) {
 	t.Parallel()
 
@@ -112,6 +160,32 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		}
 		requireOnlyInfoLogLines(t, stderr)
 		requireRaised(t, registry, before)
+	})
+
+	t.Run("the scan's watch is slow to stop: the raise waits for it", func(t *testing.T) {
+		t.Parallel()
+		url := testnats.URL(t)
+		before := grantRaiseRoles(t, openEpochListenerStore(t, setupPublishTestClient(t)), "raise-slow-stop")
+		proxy := testnats.StartProxy(t, url)
+		client, err := bus.Connect([]string{proxy.URL()})
+		if err != nil {
+			t.Fatalf("connect the raise: %v", err)
+		}
+		defer client.Close()
+		registry, err := store.OpenRoleClaims(testwait.Context(t), client.Conn)
+		if err != nil {
+			t.Fatalf("open the raise's role bucket: %v", err)
+		}
+		stop := proxy.WithholdDelivery("", "consumer_delete_response")
+		var out, errOut bytes.Buffer
+		ended := make(chan int, 1)
+		go func() { ended <- raiseHolderEpochs(testwait.Context(t), registry, &out, &errOut) }()
+		testwait.Receive(t, "the scan's watch to begin to stop", stop.Held())
+		testwait.Quiet(t, "the raise to end while its scan's watch stops, which its caller answers by closing the connection", ended, 500*time.Millisecond,
+			"a raise that does not wait ends once its one claim is written, some milliseconds after the scan")
+		stop.Release()
+		requireRaiseAnswer(t, &out, testwait.Receive(t, "the raise to end", ended), raiseLine(len(before), 0, 0, 0), 0)
+		requireNothingOnStderr(t, &errOut)
 	})
 
 	t.Run("a write changed a claim first: counted, exit 1", func(t *testing.T) {

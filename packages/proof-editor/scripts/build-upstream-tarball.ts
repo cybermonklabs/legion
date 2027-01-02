@@ -344,7 +344,7 @@ if (import.meta.main) {
       console.error(
         `${tarball} does not match the pinned sources:\n  ${lines.join("\n  ")}\n` +
           `Run \`bun scripts/build-upstream-tarball.ts --repack ${first}\` in packages/proof-editor, ` +
-          "then `bun install --force` (docs/upstream.md)."
+          "then `bun install --force`."
       );
       process.exit(1);
     }

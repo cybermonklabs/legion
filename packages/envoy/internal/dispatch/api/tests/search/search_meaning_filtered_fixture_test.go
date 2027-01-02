@@ -24,12 +24,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveSearch "github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -248,7 +250,7 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 	for _, document := range deletedDocuments {
 		apitest.MarkDeleted(t, database, document, 1)
 	}
-	apitest.SeedExec(t, database, "the failing comments written long ago",
+	facts.ExecItems(t, database.Pool,
 		`update comments set created_at = $2, edited_at = null where id = any($1::uuid[])`, failingComments, filteredOld)
 	apitest.SeedExec(t, database, "the failing documents written long ago",
 		`update document_search set created_at = $2 where artifact_id = any($1::uuid[])`, failingDocuments, filteredOld)
@@ -422,34 +424,34 @@ func (row filteredRow) label() string {
 
 type filteredFilter struct {
 	name   string
-	set    func(*core.SearchParameters)
+	set    func(*searchkit.SearchParameters)
 	passes func(filteredRow) bool
 }
 
 var filteredFilters = []filteredFilter{
 	{
 		name:   "status",
-		set:    func(p *core.SearchParameters) { (*core.SearchParametersStatusForTest(p)) = filteredStatus },
+		set:    func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersStatusForTest(p)) = filteredStatus },
 		passes: func(row filteredRow) bool { return row.status == filteredStatus },
 	},
 	{
 		name:   "author",
-		set:    func(p *core.SearchParameters) { (*core.SearchParametersAuthorForTest(p)) = filteredAuthor },
+		set:    func(p *searchkit.SearchParameters) { (*searchkit.SearchParametersAuthorForTest(p)) = filteredAuthor },
 		passes: func(row filteredRow) bool { return row.author == filteredAuthor },
 	},
 	{
 		name: "updated_since",
-		set: func(p *core.SearchParameters) {
+		set: func(p *searchkit.SearchParameters) {
 			since := filteredSince
-			(*core.SearchParametersSinceForTest(p)) = &since
+			(*searchkit.SearchParametersSinceForTest(p)) = &since
 		},
 		passes: func(row filteredRow) bool { return !row.written.Before(filteredSince) },
 	},
 	{
 		name: "a date window",
-		set: func(p *core.SearchParameters) {
+		set: func(p *searchkit.SearchParameters) {
 			since, until := filteredSince, filteredUntil
-			(*core.SearchParametersSinceForTest(p)), (*core.SearchParametersUntilForTest(p)) = &since, &until
+			(*searchkit.SearchParametersSinceForTest(p)), (*searchkit.SearchParametersUntilForTest(p)) = &since, &until
 		},
 		passes: func(row filteredRow) bool {
 			return !row.written.Before(filteredSince) && row.written.Before(filteredUntil)
@@ -461,7 +463,7 @@ var filteredWrittenFilters = filteredFilters[2:]
 
 var filteredUnfiltered = filteredFilter{
 	name:   "no filter",
-	set:    func(*core.SearchParameters) {},
+	set:    func(*searchkit.SearchParameters) {},
 	passes: func(filteredRow) bool { return true },
 }
 
@@ -478,7 +480,7 @@ type filteredWorld struct {
 	depth    int
 	exact    int64
 	passRows int64
-	events   []core.MeaningFilteredEventForTest
+	events   []core.MeaningFilteredEvent
 	searches int
 }
 
@@ -490,21 +492,21 @@ func newFilteredWorld(t *testing.T) *filteredWorld {
 	options := filteredServerOptions(t, database)
 	options.Metrics, options.Clock = w.registry, w.clock
 	w.handler, _, w.deps, w.served = testserver.NewRegisteredTestServer(t, options)
-	bound := apitest.SharedWaitBound(t)
+	const bound = apitest.PastTheRun
 	(*api.ServerSearchBoundForTest(w.served)) = bound
-	w.served.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+	w.served.Hooks.MeaningGraphTuning = func(kind store.MeaningGraphKind) store.MeaningGraphKind {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		kind.L, kind.OneProjectDepth, kind.D = w.depth, w.depth, filteredMergeDepth
 		return kind
 	}
-	w.served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+	w.served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		(*core.MeaningFilteredBudgetAllowanceForTest(&budget)), (*core.MeaningFilteredBudgetPassRowsForTest(&budget)), (*core.MeaningFilteredBudgetExactWindowsForTest(&budget)) = bound, w.passRows, w.exact
 		return budget
 	}
-	w.served.MeaningFilteredSeen = func(event core.MeaningFilteredEventForTest) {
+	w.served.Hooks.MeaningFilteredSeen = func(event core.MeaningFilteredEvent) {
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		w.events = append(w.events, event)
@@ -674,6 +676,7 @@ type filteredSearchOf struct {
 	exact   int64
 	rows    int64
 	reader  *model.Viewer
+	stored  bool
 }
 
 type filteredRan struct {
@@ -685,16 +688,18 @@ type filteredResult struct {
 	filteredRan
 	what   string
 	named  []string
-	record apiMoveSearch.SearchRecordReadForTest
+	record search.SearchRecordReadForTest
+	stored testserver.StoredSearchRecord
 	before map[string]int64
-	passes []core.MeaningFilteredEventForTest
+	passes []core.MeaningFilteredEvent
 }
 
 type filteredRunning struct {
 	what       string
-	parameters core.SearchParameters
+	parameters searchkit.SearchParameters
 	before     map[string]int64
 	answered   chan filteredRan
+	stored     bool
 }
 
 func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult {
@@ -727,7 +732,7 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	w.exact, w.passRows, w.events = of.exact, cmp.Or(of.rows, filteredAmpleRows), nil
 	searches := w.searches
 	w.mu.Unlock()
-	kinds, known := apiMoveSearch.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
+	kinds, known := search.ParseSearchKindsForTest(strings.Split(of.kind, "+"))
 	if !known {
 		t.Fatalf("no search kind %q", of.kind)
 	}
@@ -735,17 +740,17 @@ func (w *filteredWorld) prepare(t *testing.T, of filteredSearchOf) *filteredRunn
 	if of.reader != nil {
 		reader = *of.reader
 	}
-	parameters := core.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
-		Limit: apiMoveSearch.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
+	parameters := searchkit.SearchParameters{Text: fmt.Sprintf("%s fqrun%d", filteredQuery, searches), Project: of.project, Kinds: kinds,
+		Limit: search.SearchMaxLimitForTest, Viewer: reader, Who: model.Actor{Kind: "user", ID: filteredAuthor}, Clock: w.clock}
 	of.filter.set(&parameters)
 	return &filteredRunning{
 		what:       fmt.Sprintf("a %s search of %s with %s, T %d and R %d", of.kind, filteredScope(of.project), of.filter.name, of.exact, cmp.Or(of.rows, filteredAmpleRows)),
-		parameters: parameters, before: searchDegradedCounts(t, w.registry), answered: make(chan filteredRan, 1),
+		parameters: parameters, before: searchDegradedCounts(t, w.registry), answered: make(chan filteredRan, 1), stored: of.stored,
 	}
 }
 
 func (w *filteredWorld) launch(ctx context.Context, running *filteredRunning) {
-	ctx = core.WithHeldViewer(ctx, (*core.SearchParametersViewerForTest(&running.parameters)))
+	ctx = core.WithHeldViewer(ctx, (*searchkit.SearchParametersViewerForTest(&running.parameters)))
 	go func() {
 		answer, err := api.ServerRunSearchForTest(w.served, ctx, directSearchOrigin(), running.parameters)
 		running.answered <- filteredRan{answer, err}
@@ -758,7 +763,7 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 	api.ServerDetachedForTest(w.served).Wait()
 	w.mu.Lock()
 	for _, event := range w.events {
-		if core.MeaningFilteredEventPathForTest(&event) == core.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
+		if core.MeaningFilteredEventPathForTest(&event) == searchkit.MeaningFilteredPassForTest && !core.MeaningFilteredEventStartedForTest(&event) {
 			got.passes = append(got.passes, event)
 		}
 	}
@@ -767,8 +772,10 @@ func (w *filteredWorld) result(t *testing.T, running *filteredRunning, ran filte
 		got.named = append(got.named, w.label(result))
 	}
 	if got.err == nil {
-		stored := oneSearchRecord(t, w.database, "words = $1", (*core.SearchParametersTextForTest(&running.parameters)))
-		got.record = searchRecordThroughAPI(t, w.handler, stored.ID)
+		got.stored = oneSearchRecord(t, w.database, "words = $1", (*searchkit.SearchParametersTextForTest(&running.parameters)))
+		if !running.stored {
+			got.record = searchRecordThroughAPI(t, w.handler, got.stored.ID)
+		}
 	}
 	return got
 }
@@ -803,9 +810,9 @@ func (w *filteredWorld) requireAnswer(t *testing.T, got filteredResult, want []s
 	requireSearchDegradedCountChange(t, w.registry, got.before, reason, cause, rise)
 }
 
-func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome core.MeaningFilteredOutcomeForTest) {
+func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome core.MeaningFilteredOutcome) {
 	t.Helper()
-	var ended []core.MeaningFilteredOutcomeForTest
+	var ended []core.MeaningFilteredOutcome
 	for _, event := range got.passes {
 		if core.MeaningFilteredEventGraphForTest(&event) == kind {
 			ended = append(ended, core.MeaningFilteredEventOutcomeForTest(&event))
@@ -813,11 +820,11 @@ func requireFilteredPass(t *testing.T, got filteredResult, kind string, outcome 
 	}
 	var recorded []string
 	for _, step := range got.record.Steps {
-		if step.Name == core.SearchStepFilteredPassForTest && step.Path == kind {
+		if step.Name == searchkit.SearchStepFilteredPassForTest && step.Path == kind {
 			recorded = append(recorded, step.Outcome)
 		}
 	}
-	if !slices.Equal(ended, []core.MeaningFilteredOutcomeForTest{outcome}) || !slices.Equal(recorded, []string{outcome.String()}) {
+	if !slices.Equal(ended, []core.MeaningFilteredOutcome{outcome}) || !slices.Equal(recorded, []string{outcome.String()}) {
 		t.Errorf("%s's %s pass ended %v and its record holds the steps %v, want one end %s", got.what, kind, ended, recorded, outcome)
 	}
 }

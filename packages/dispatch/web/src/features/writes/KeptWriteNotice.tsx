@@ -1,7 +1,9 @@
+import { Button } from "@legion/design/ui";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
 
+import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
+import { PagePalette } from "../../components/tooltips";
 import { DISCARD_LABEL } from "./write-words";
 
 export function KeptWriteNotice({
@@ -22,14 +24,17 @@ export function KeptWriteNotice({
   readonly retrying?: boolean;
 }): ReactNode {
   const discard = (
-    <RefusableButton
-      className={compact ? "text-sm underline" : undefined}
-      look={compact ? "chip-remove" : "secondary-compact"}
-      onPress={onDiscard}
-      refusal={null}
-    >
-      {DISCARD_LABEL}
-    </RefusableButton>
+    <PagePalette>
+      <Button
+        onClick={(event) => {
+          armHeldClick(event);
+          onDiscard();
+        }}
+        variant={compact ? "link" : "secondary-compact"}
+      >
+        {DISCARD_LABEL}
+      </Button>
+    </PagePalette>
   );
   return (
     <div
@@ -54,7 +59,7 @@ export interface KeptNote {
   readonly alert: boolean;
   readonly discard: () => void;
   readonly note: string;
-  readonly retry: () => void;
+  readonly retry: (() => void) | undefined;
 }
 
 export function KeptNoteNotice({

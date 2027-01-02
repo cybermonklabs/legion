@@ -4,6 +4,186 @@
 -- token claims and runtime labels use (claim.ProjectToken), not the issue row's Dispatch key. The
 -- project controller's claim (0032, tree '') belongs to no tree and binds no lifecycle.
 --
+-- A daemon of this release refuses to boot while its census (`rejectLegacyIssueSandboxes` in
+-- internal/runtime/sandbox/install.go) refuses a Sandbox. The drain below is for a refusal that
+-- names a `legacy issue Sandbox` where the earlier release is `legion-v10.0.0`, and for one that
+-- names this header (`treeVolumeLayout`) for a Sandbox owning a claim template named `tree` or
+-- owning no template where the labels name the project controller. For any other refusal, where
+-- another project's daemon shares the database, or where it holds omp_session_ tables other than
+-- omp_session_files and omp_session_files_parts, stop and ask the Legion owner. A refused Sandbox
+-- is never adopted: a root's volume holds every clone and workspace of its tree, which only this
+-- drain may take apart.
+-- Nothing is written before the refusal, so a refused boot leaves the database as the earlier
+-- release left it, and re-pinning the earlier release's image recovers. Drain the deployment while
+-- it still runs the earlier release, in this order:
+--
+-- 0. Which branch you are on, and where it rejoins. Where the earlier release is `legion-v10.0.0`
+--    and kept its sessions as files on its tree volumes (its own `session_store: pvc`, a value
+--    this release's loader refuses), take the copy branch (a) to (f) below INSTEAD of steps 1, 2
+--    and 3: those steps close each tree, whose cleanup deletes its volume and with it any session
+--    not yet copied, while (a) to (e) keep every tree's volume until its sessions are in the
+--    table. Every other deployment takes steps 1 to 6 as they are numbered, and reads on at
+--    step 1. The copy branch rejoins the numbered steps at (e), which hands to step 4, and its
+--    (f) runs after step 6. An operator on it runs no part of steps 1, 2 and 3, and so waits at
+--    neither for a workflow close or a cleanup that the stopped daemon cannot drive. Step 3 is
+--    the one exception: where `controller: daemon` ran, it runs BEFORE copy (a), since the
+--    earlier release resumes a suspended controller within a minute, so it cannot be held still
+--    for the copy, and (f) accounts for its claim.
+--
+--    The copy is part of this upgrade rather than an option beside it: every rollout of this
+--    release turns on a store that keeps sessions in a database, since the loader accepts no
+--    other, and step 5's dump cannot bring a lost session back, because sessions on a volume are
+--    files, not rows. Do not drain the deployment by lowering the linger instead, for the same
+--    reason. Copy each session into the table while those volumes still exist, after the last
+--    write to any of them and before any agent writes the same session under SQL storage: nothing
+--    checks, at a resume, that a row still matches the file it was copied from, so a session
+--    written after its copy would resume from the older row without a word. The copy path exists
+--    only from the release before issue pods (`legion-v10.0.0`): a deployment running one pod per
+--    issue on a tree volume has none, and its switch is a drain at a pushed boundary with those
+--    sessions lost. Stop and ask the Legion owner for the copy pod's manifest before step (a).
+--
+--    a. Stop every writer, keeping the linger as it is. Tell every agent to push its work, then
+--       suspend every claim with the earlier release's own `legion claims suspend` until each tree
+--       is at a pushed boundary: no pod running and no claim recording a locator
+--       (`legion claims list --json`, every `locator` absent).
+--
+--    b. Save the claims and stop the daemon at once:
+--       `legion claims list --json --operator-token-file <file> > claims.json`, then scale the
+--       daemon to 0 straight away and wait for its pod to go (`kubectl wait --for=delete pod`, as
+--       step 2 of the rollback block below does), so nothing launches, resumes or cleans up a tree
+--       from here on. It stays at 0 through (e) and through steps 4 and 5.
+--
+--    c. Copy every tree, one tree at a time, from a pod of the worker image with that tree's
+--       volume read-only at /legion and nothing else mounted. `claims.json` from (b) goes to the
+--       import's standard input (`--claims -`). The session database's postgres:// URL goes in
+--       first, from a file of mode 0600 on the operator's machine, on the standard input of its own
+--       exec, into /tmp/import/dsn, a file of mode 0600 in a directory of mode 0700
+--       (`umask 077 && mkdir /tmp/import && cat > /tmp/import/dsn`), so no command line holds it.
+--       Under `postgres` that URL is the value of the providers Secret's `session_dsn_secret` key;
+--       under `cloudsql-iam` it is the operator's to supply, since no pod holds one, and the
+--       import takes it the same way under either, as a `--dsn-file` the machine can reach.
+--       The import, whose own usage is
+--       `legion sessions import --dsn-file <file> --claims <file|-> [--tree <KEY>] [--tree-volume <dir>]`
+--       (packages/daemon/cmd/legion/sessions.go), runs in that pod as
+--       `legion sessions import --dsn-file /tmp/import/dsn --claims - --tree <ROOT ISSUE> --tree-volume /legion; rc=$?; rm -rf /tmp/import; exit $rc`,
+--       which removes the URL's directory whatever the import's exit; delete the pod after it.
+--       It prints one line per claim of the tree and a `missing` line for every claim of the whole
+--       list whose recorded session file the table does not hold, and exits 1 on any `failed` or
+--       `refused`, on a `missing` of the claims it was asked to copy, and where `--tree` selects
+--       no claim of the list.
+--
+--    d. Copy every tree again. Each run must print only `copied before` or `recorded no session`
+--       for its tree's claims, except a `failed` line for a claim whose file or retained session
+--       the volume does not hold and you cannot fix (the run exits 1 on it), and its `missing`
+--       lines may name only claims that start fresh at (f): one whose volume was gone before (c),
+--       the cleared controller's or a claim of a tree closed earlier, or that failed claim. A
+--       `refused` for a table row with other content means the table holds another copy of that
+--       session than the volume does (the line gives the size and sha256 of each), and the import
+--       leaves the row as it is: stop there and ask the Legion owner, before (e) deletes the
+--       volume's copy. A `refused` for several files of one retained session id means the volume
+--       holds several `*_<session>.jsonl` files for that id, which the import names.
+--
+--    e. Delete the old Sandboxes and their volumes, the daemon still at 0 from (b). Do this only
+--       once each token in `claims.json` has a `copied before` or `recorded no session` line from
+--       (d), or is one you have decided starts fresh at (f), comparing the tokens by hand. Then go
+--       straight to step 4 and complete steps 4, 5 and 6 — the two checks, the dump and the
+--       rollout — before (f).
+--
+--    f. After the new daemon runs, retry the failed architects. A claim whose recorded session (d)
+--       reported `missing` starts a fresh agent at its next launch: its launcher finds no row of
+--       that session, and the daemon posts the loss on the issue. Retry each failed architect with
+--       `legion claims retry --claim <token> --operator-token-file <file>`. A daemon-launched
+--       controller is retried by its keeper, and a workflow claim a stop left queued starts fresh
+--       when the workflow starts it. Each fresh launch provisions its workspace from the issue's
+--       branch.
+--
+--    For either branch: before the daemon reaps a Sandbox-owned volume it reads the retiring
+--    Sandbox's pod template, and without a database marker in it the daemon refuses while a
+--    matching claim records a session, naming the claim, session and volume. To keep that
+--    session's contents, save the claim's issue with
+--    `legion claims list --issue <ISSUE> --json --operator-token-file <file> > claims.json`,
+--    import it as (c) does, then clear the claim's recorded session with
+--    `legion claims retry --claim <token> --fresh-session --operator-token-file <file>`. Only
+--    clearing that record permits the reap; the imported row stays in the database, and the
+--    claim's next agent starts fresh.
+--
+-- 1. Drain every tree. Move each tree's root issue out of the workflow on Dispatch (`done`,
+--    `backlog`, `icebox` or `triage`) and let its linger expire, which closes the tree. A tree no
+--    workflow issue backs, one an operator spawned, is closed with `legion claims close` on its
+--    root claim; the earlier release refuses that for a workflow issue's tree, which the workflow
+--    closes. Each claim of a closed tree is released and retires, and a retired claim records no
+--    locator.
+--
+-- 2. Let the cleanup finish. On the earlier release, releasing a claim deletes its Sandbox by name,
+--    and the root's Sandbox takes the tree volume with it. Wait until every Sandbox is gone, or
+--    delete one left behind once no claim of it runs.
+--
+-- 3. Clear the controller's claim, if `controller: daemon` ran. Set `controller: operator` and boot
+--    the build that ran it once. It stops the controller its earlier boot launched; the stop
+--    deletes the claim's Sandbox, and with it the controller's volume and session, and retires the
+--    claim. Read the retired claim by token: GET
+--    /legion/v1/operator/claims?token=legion-<project>-controller, with the operator token as its
+--    bearer. That removes the controller Sandbox of either earlier layout, the per-claim one and
+--    the one owning a `tree` template, both of which the census refuses.
+--
+-- Before step 4, stop the earlier release's daemon, and keep it stopped through step 5. The new
+-- release's census refuses before any store write, so that refusal holds nothing still: by this
+-- point the operator has re-pinned the earlier release's image and its daemon runs and writes
+-- freely. On the numbered branch, scale its Deployment to 0 after step 3 and wait for its pod to
+-- go, as (b) does; on the copy branch it is already at 0 from (b) and stays there. Taken while
+-- that daemon runs, a check can pass a second before it writes the Sandbox or claim row that the
+-- next boot refuses, and the dump can hold a tree the cleanup was in the middle of.
+--
+-- 4. Check that nothing is left. `<project>` is legion.yaml's `project` lowercased with every
+--    non-alphanumeric character removed (claim.ProjectToken), the value of every Sandbox's
+--    `legion.dev/project` label and of the `claims.project` column. Both of these must come back
+--    empty:
+--
+--      kubectl -n <namespace> get sandboxes -l 'legion.dev/project=<project>,!legion.dev/probe'
+--
+--      select token, state from claims where project = '<project>' and locator->>'runtime' = 'sandbox';
+--
+--    The query lists every claim that records a Sandbox locator at all, which is stricter than the
+--    boot check: on the earlier release every such locator is a per-claim one.
+--
+-- 5. Dump the database,
+--      PGPASSFILE=<pgpass file> pg_dump -Fc -T omp_session_files -T omp_session_files_parts -f <dump file> '<postgres_url>'
+--    with both placeholders as docs/site/src/content/docs/legion/running-legion.md ("Reaching the
+--    daemon's database by hand") defines them. It is the only way back. The two -T options exclude omp_session_files and
+--    omp_session_files_parts. A rollback restores the dump into a new database, so the session
+--    tables in this one are left as they stand.
+--
+-- 6. Roll this release out in one step: the daemon at this release, with its legion.yaml at this
+--    release's shape (`runtime.kubernetes.issue_volume` where the file set `tree_volume`, one
+--    `resources.issue` entry where it set a `resources.<role>` entry per workflow role, and
+--    `resources.controller` as `{cpu, memory}` (with `cpu_request` and `memory_request` below them
+--    where the requests were lower) where it set that entry's `requests` and `limits`, and a store
+--    that keeps sessions in a database with that store's own key, which for a deployment today is `session_store: postgres` with the
+--    `session_dsn_secret` key the providers Secret holds the database's URL under, and under
+--    `cloudsql-iam` is `session_database`) — keep a copy of the whole file as it was, since the
+--    earlier release refuses this release's shape key by key and a rollback puts that copy back;
+--    `runtime.kubernetes.image` pinned to a worker image built from it, since the image probe
+--    refuses a worker image whose pi-legion declares another daemon API contract; and, for an
+--    operator-launched controller, every operator's `legion` and `pi-legion` at this release's
+--    daemon API contract, the number on the first line of `legion version --contracts`.
+--
+-- Deleting a live tree's Sandboxes loses its work. The tree volume is the root Sandbox's
+-- `volumeClaimTemplates` entry, so deleting the root Sandbox deletes the volume, with every change
+-- in its working copies that was not pushed and, where that release kept its sessions as files on
+-- the volume (its own `session_store: pvc`, a value this release's loader refuses), every session
+-- recorded on it. Where it kept them in the table, a session copied there first by step 0's copy
+-- branch is kept, and its agent resumes it in a workspace provisioned from its issue's pushed
+-- branch. A volume kept anyway is never mounted again: no pod of this release mounts a claim of
+-- either earlier layout. Suspending the tree's claims instead (`legion claims suspend`) keeps
+-- their Sandboxes, Suspended, and the census refuses a suspended per-claim or tree-volume Sandbox
+-- all the same.
+--
+-- The rest of this header is the rollback direction: what a rollback below this migration costs, and the restore it needs.
+--
+-- If you took the drain's file-backed copy branch, this rollback block does not apply: the claims
+-- the dump holds are suspended, not retired, which the block assumes throughout. Do not roll back
+-- by it. Ask the Legion owner first.
+--
 -- Rolling back below this migration restores the dump taken before the upgrade and re-pins the
 -- earlier release; work done under this release since the upgrade is not in the dump. Re-pinning
 -- without the restore does not work. Once the release that carries this file has booted it has
@@ -25,11 +205,6 @@
 -- no ephemeral disk, since that disk belongs to the pod and not to the Sandbox, and the earlier
 -- release never mounts a claim of this release's in any case. This release does the same if it
 -- boots once on the restored database, which holds no issue record and only retired claims.
---
--- The steps, in this order, against the rollback runbook
--- docs/kubernetes/the-ways-back-a-rollback-runs.md: steps 1 and 2 below are its step 1 and its
--- step 2; steps 3 and 4 below run with every daemon stopped, in place of its steps 3 to 6, which a
--- restore replaces; step 5 below is its step 7.
 --
 -- 1. Have every running issue's work pushed, and confirm it, while this release still runs. List
 --    the issue pods (kubectl -n <namespace> get pods -l

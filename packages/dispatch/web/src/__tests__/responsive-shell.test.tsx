@@ -5,7 +5,6 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
-import type { Agent, InboxRow, IssueDetails, UserAgentState, UserAgentStates } from "../api/types";
 import { AuthGate } from "../app";
 import { CONTROL } from "../components/control-names";
 import { armHeldControl, pressArmed, pressOfWrite, pressWriteOut } from "../components/focus-place";
@@ -14,6 +13,7 @@ import { commentThreadPage } from "./comment-fixture";
 import { jump, onFakeClock, onRealTurns } from "./fake-clock";
 import { nextFrame } from "./frames";
 import { tabComesBackTo } from "./held-press";
+import { answerMyInbox, answerRequests } from "./network";
 import { statesOf } from "./registry-states";
 import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
@@ -23,12 +23,24 @@ import "../features/agent-view/AgentConversationPage";
 import "../features/issue-page/IssuePage";
 import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
-import { conversationPage, IDS, treeNode } from "../features/conversation-tree/tree-fixtures";
+import type {
+  Agent,
+  InboxRow,
+  IssueDetails,
+  UserAgentState,
+  UserAgentStates,
+} from "@legion/contracts";
+import {
+  conversationPage,
+  IDS,
+  READ_MARK_ANSWERS,
+  treeNode,
+} from "../features/conversation-tree/tree-fixtures";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
 import { treeRowPath } from "../features/refs/page-routes";
-import { userPreferenceStorageKey } from "../features/shell/userPreference";
 import { FIRST_BACKOFF_MS } from "../features/writes/keyed-write";
+import { userPreferenceStorageKey } from "../hooks/userPreference";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -98,12 +110,12 @@ const issue: IssueDetails = {
 
 const originalApi = {
   getInbox: api.getInbox,
-  getAsksWaitingCount: api.getAsksWaitingCount,
   getCredentialPending: api.getCredentialPending,
   getIssue: api.getIssue,
   getIssueReferences: api.getIssueReferences,
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
+  getMyInbox: api.getMyInbox,
   getMyState: api.getMyState,
   listAgentMessages: api.listAgentMessages,
   listAgentStates: api.listAgentStates,
@@ -184,7 +196,7 @@ function renderShellAt(
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },
   });
   api.getIssue = readIssue;
-  api.getAsksWaitingCount = async () => ({ count: waiting });
+  api.getMyInbox = (query) => answerMyInbox(query, waiting);
   api.listProjects = async () => [
     {
       created_at: "2026-09-10T00:00:00Z",
@@ -200,7 +212,7 @@ function renderShellAt(
   api.listCommentThreads = async () => commentThreadPage([]);
   api.listAgents = async () => listedAgents;
   api.listAgentStates = statesOf(() => listedAgents);
-  api.getIssueSubscribers = async () => [];
+  api.getIssueSubscribers = async () => ({ rows: [] });
   api.listProjectArchitectureSources = async () => [];
 
   const queryClient = new QueryClient({
@@ -221,6 +233,7 @@ afterEach(() => {
   Object.assign(api, originalApi);
   setViewport(innerWidth);
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
+  window.localStorage.removeItem("dispatch.shell.sidebar:alice");
 });
 
 test("tablet uses the drawer and bottom-sheet controls instead of hidden desktop landmarks", async () => {
@@ -258,6 +271,7 @@ test("with the new page stored, a link to a row of the tree draws today's page w
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage([post]);
   }) as never);
+  answerRequests(...READ_MARK_ANSWERS);
   api.getInbox = async () => [];
   try {
     renderShellAt(1280, 0, 0, [], treeRowPath(issue.key, row));
@@ -545,7 +559,7 @@ test("a phone finds the pinned agents in the sidebar sheet", async () => {
 
   await user.click(await screen.findByRole("button", { name: "Open navigation" }));
   const sheet = await screen.findByRole("dialog", { name: "Navigation" });
-  await within(sheet).findByRole("link", { name: "Planner" });
+  await within(sheet).findByRole("link", { name: "Running Planner" });
   expect(
     within(sheet).getByRole("button", { name: "Unpin Planner from the sidebar" })
   ).toBeTruthy();
@@ -654,6 +668,24 @@ test.each([1100, 390])(
   }
 );
 
+test("Open navigation in the new issue page's rail, pressed as Safari presses it, gets the focus back when Escape closes the drawer", async () => {
+  const user = userEvent.setup();
+  const reads = stubOutlineReads();
+  try {
+    renderShellAt(1440, 0, 0, [], "/issues/CORE-1/conversation?issue_page=new");
+    const opener = within(await screen.findByTestId("icon-rail")).getByRole("button", {
+      name: "Open navigation",
+    });
+    await opensDrawerAsSafari(user, opener);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", { name: "Close navigation" })).toBeNull();
+    expect(opener).toHaveFocus();
+  } finally {
+    cleanup();
+    for (const read of reads) read.mockRestore();
+  }
+});
+
 test("a phone gives open agents their own sheet and sleeps a linked second pane", async () => {
   const user = userEvent.setup();
   api.getMyAgentState = async () => ({
@@ -677,7 +709,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   expect(reviewer.closest("li")).toHaveAttribute("data-view-state", "asleep");
   await user.click(within(sheet).getByRole("button", { name: "Close Planner" }));
   await waitFor(() =>
-    expect(screen.getByRole("region", { name: "Left pane" })).toHaveAttribute(
+    expect(screen.getByRole("region", { hidden: true, name: "Left pane" })).toHaveAttribute(
       "data-session-id",
       "reviewer-session"
     )
@@ -696,11 +728,78 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   ).toBeInTheDocument();
 });
 
-test("the Open agents button, an open agent's grip and open beside, and a pane's open beside draw their signs as shapes", async () => {
-  const drawn = (control: HTMLElement) => ({
-    shape: control.querySelector("svg")?.getAttribute("data-icon"),
-    text: control.textContent,
-  });
+function expectRailControls(bar: HTMLElement, names: readonly string[]) {
+  for (const name of names) within(bar).getByRole("button", { name });
+  for (const button of within(bar).getAllByRole("button")) {
+    const name = button.getAttribute("aria-label") ?? button.textContent;
+    expect(button, `${name} is not the shared control`).toHaveAttribute("data-design-focus");
+    expect(button, `${name} is not on the rail palette`).toHaveAttribute("data-palette", "rail");
+  }
+}
+
+test("the phone header and its drawer draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(390);
+  const opener = await screen.findByRole("button", { name: "Open navigation" });
+  const header = opener.closest("header");
+  if (header === null) throw new Error("Open navigation stands in no header");
+  expectRailControls(header, ["Peek at the inbox without leaving this page", "Open navigation"]);
+  await user.click(opener);
+  const drawer = screen.getByRole("dialog", { name: "Navigation" });
+  await within(drawer).findByRole("link", { name: "Core" });
+  expectRailControls(drawer, ["Close navigation", "Hide projects", "Search", "New issue"]);
+  expect(
+    within(drawer).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the drawer's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+});
+
+test("the column and the narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  renderShellAt(1440);
+  const hide = await screen.findByRole("button", { name: "Hide sidebar" });
+  const column = hide.closest("aside");
+  if (column === null) throw new Error("Hide sidebar stands in no column");
+  expectRailControls(column, ["Dispatch", "Hide projects", "Hide sidebar"]);
+  expect(
+    within(column).getByRole("navigation", { name: "Navigation" }).closest("[data-palette]"),
+    "the column's own markup reads no palette"
+  ).toHaveAttribute("data-palette", "rail");
+  await user.click(hide);
+  expectRailControls(screen.getByTestId("sidebar-rail"), ["Show sidebar"]);
+});
+
+test("the open agents and their narrow rail draw their buttons with the shared controls in the rail's colours", async () => {
+  const user = userEvent.setup();
+  api.getMyAgentState = async () => ({});
+  api.listAgentMessages = async () => [];
+  renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
+  const column = await screen.findByTestId("open-agents-column");
+  const beside = await within(column).findByRole("button", { name: "Open Planner to the side" });
+  expectRailControls(column, [
+    "Collapse open agents",
+    "Drag to reorder Planner",
+    "Open Planner to the side",
+    "Close Planner",
+  ]);
+  expect(beside).toHaveAccessibleDescription("The window is too narrow for two views.");
+  expect(await tabComesBackTo(user, beside)).toBe(false);
+  act(() => beside.focus());
+  await user.keyboard("{Enter}");
+  expect(screen.queryByRole("region", { name: "Right pane" })).not.toBeInTheDocument();
+  expect(beside).toHaveFocus();
+  await user.click(within(column).getByRole("button", { name: "Collapse open agents" }));
+  expectRailControls(await screen.findByTestId("open-agents-rail"), ["Expand open agents"]);
+  await user.click(screen.getByRole("button", { name: "Expand open agents" }));
+  expect(await screen.findByTestId("open-agents-column")).toBeInTheDocument();
+});
+
+const drawn = (control: HTMLElement) => ({
+  shape: control.querySelector("svg")?.getAttribute("data-icon"),
+  text: control.textContent,
+});
+
+test("the Open agents button, an open agent's buttons and a pane's open beside draw their signs as shapes", async () => {
   api.getMyAgentState = async () => ({});
   api.listAgentMessages = async () => [];
   renderShellAt(1440, 0, 0, [agent("planner-session", "Planner")], "/agents/planner-session/live");
@@ -711,6 +810,8 @@ test("the Open agents button, an open agent's grip and open beside, and a pane's
     shape: "square-plus",
     text: "",
   });
+  expect(drawn(await button("Close Planner"))).toEqual({ shape: "close", text: "" });
+  expect(drawn(await button("Collapse open agents"))).toEqual({ shape: "chevron-right", text: "" });
   expect(drawn(await screen.findByRole("button", { name: "Open next agent to the side" }))).toEqual(
     { shape: "square-plus", text: "" }
   );
@@ -887,7 +988,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
+    const drawer = await screen.findByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
     expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(
@@ -922,7 +1023,6 @@ function answerInboxAndSettings(): void {
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  api.getDeliverySettings = async () => null;
   api.getLegionDaemon = async () => null;
   api.getPushPublicKey = async () => ({ public_key: null });
   api.getSignIns = async () => [];

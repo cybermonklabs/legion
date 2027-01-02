@@ -30,6 +30,7 @@ and tmux, plus libpq for the loopback guard, so it too builds nothing and reache
 
 load("//bazel:dispatch_release_recipe.bzl", "dispatch_release_recipe")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//packages/envoy/scripts:defs.bzl", "dispatch_release_member")
 load(":composed-readers.bzl", "composed_readers")
 load(":composed-upgrade.bzl", "UPGRADE_WRITERS", "composed_upgrade")
 
@@ -43,6 +44,10 @@ _ENVOY_COMMANDS = {
     "LEGION_TEST_BUILD_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
     "LEGION_TEST_BUILD_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
     "LEGION_TEST_BUILD_LISTENER": "//packages/envoy/cmd/listener:listener_test_plain",
+}
+
+_DAEMON_PROOF_ENVOY = {
+    "task-copies.sh": ["LEGION_TEST_BUILD_DISPATCH"],
 }
 
 def _runfile(label):
@@ -61,8 +66,9 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
       cli: run the checkout's Dispatch CLI with the declared Bun install.
-      part: one part of a script that can run directly from the read-only runfiles.
-      args: the entry script's arguments, for a proof that uses the checkout's CLI.
+      part: one part of the script, handed to it as its first argument. A proof without cli runs
+        that part directly from the read-only runfiles.
+      args: the entry script's further arguments, for a proof that uses the checkout's CLI.
       **kwargs: passed to tool_harness_test.
     """
     given = {variable: _runfile(_ENVOY_COMMANDS[variable]) for variable in envoy}
@@ -84,13 +90,11 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
     name = name.replace("-", "_") + "_test"
     tools = ["jj", "loopback_libpq"] + tools
     if cli:
-        if part:
-            fail("%s: a proof that uses the checkout's CLI cannot run a part from runfiles" % name)
         script_path = "e2e/" + script
         with_tools_test(
             name = name,
             test = "//bazel/sh:checkout.sh",
-            args = ["scripts/" + script_path] + args,
+            args = ["scripts/" + script_path] + ([part] if part else []) + args,
             size = size,
             deadline = deadline,
             data = [
@@ -123,13 +127,26 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
 DAEMON_PROOFS = {
     "child-adoption.sh": "medium",
     "sub-architect.sh": "small",
+    "task-copies.sh": "small",
 }
 
 _DEADLINES = {"large": 840, "medium": 280, "small": 60}
 
 PARENT_WAITS_PARTS = [
     "released-and-closed",
+    "no-child-input",
+    "older-wire",
     "held-boot",
+    "stream-orders",
+    "restart-orders",
+    "listing-orders",
+]
+
+OWNER_STEPS_CLIENT_PARTS = [
+    "planned",
+    "cancelled",
+    "hosts",
+    "older",
 ]
 
 def fixture_proof_test(script, judges, fixtures, size, deadline, partitions = 1):
@@ -168,6 +185,7 @@ def live_proofs():
             script = script,
             size = size,
             deadline = _DEADLINES[size],
+            envoy = _DAEMON_PROOF_ENVOY.get(script, []),
             tools = ["gh", "git", "tmux"],
         )
     for part in PARENT_WAITS_PARTS:
@@ -175,7 +193,7 @@ def live_proofs():
             script = "parent-waits.sh",
             size = "small",
             deadline = 60,
-            data = ["//scripts/e2e/lib:parent-waits-junit.py"],
+            data = ["//scripts/e2e/lib:driver-junit.py"],
             env = {"PARENT_WAITS_DECLARED_PARTS": " ".join(PARENT_WAITS_PARTS)},
             part = part,
             tools = ["gh", "git", "tmux"],
@@ -193,13 +211,60 @@ def live_proofs():
         tools = ["gh", "git", "jq", "omp", "tmux"],
         data = [
             ":composed_previous",
+            "//packages/envoy/scripts:dispatch_covered_migrations",
+            "//scripts/e2e/lib:bounded_docker_runner",
+            "//scripts/e2e/lib:driver-junit.py",
             "//scripts/e2e/lib:target_go",
         ] + upgrade.data,
-        env = {"LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous")} | upgrade.env,
+        env = {
+            "LEGION_E2E_COMPOSED_BUILD": _runfile(":composed_previous"),
+            "LEGION_E2E_COVERED_MIGRATIONS_DISPATCH": _runfile("//packages/envoy/scripts:dispatch_covered_migrations") + "/envoy-dispatch",
+        } | upgrade.env,
         cli = True,
         args = ["--cases", "readers,upgrade"],
         tags = ["x86_64"],
     )
+    owner_recipe = dispatch_release_recipe("dispatch_owner_source")
+    dispatch_release_member(
+        name = "owner_source_archive",
+        member = "source.tar",
+        recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
+    )
+    dispatch_release_member(
+        name = "owner_node_modules_archive",
+        member = "node_modules.tar",
+        recipe = owner_recipe,
+        source = "@dispatch_owner_source//:release",
+    )
+    owner_archive = ":owner_source_archive"
+    owner_install = ":owner_node_modules_archive"
+    for part in OWNER_STEPS_CLIENT_PARTS:
+        data = []
+        env = {"OWNER_STEPS_CLIENT_DECLARED_PARTS": " ".join(OWNER_STEPS_CLIENT_PARTS)}
+        if part == "older":
+            data = [owner_archive, owner_install]
+            env.update({
+                "LEGION_E2E_PREVIOUS_ARCHIVE": _runfile(owner_archive),
+                "LEGION_E2E_PREVIOUS_INSTALL": _runfile(owner_install),
+            })
+        daemon_proof_test(
+            script = "owner-steps-client.sh",
+            size = "small",
+            deadline = 60,
+            envoy = ["LEGION_TEST_BUILD_DISPATCH"],
+            tools = ["gh", "git", "jq", "tmux"],
+            data = data + [
+                "e2e/owner-client.ts",
+                "//packages/claude-envoy:owner_client",
+                "//packages/contracts:daemon_api_fixtures",
+                "//packages/pi-legion:owner_client",
+                "//packages/pi-shared:srcs",
+            ],
+            env = env,
+            part = part,
+            cli = True,
+        )
     fixture_proof_test(
         script = "consumer-lag-judge-fixtures.sh",
         judges = ["consumer-lag-judge.sh", "consumer-lag-sample.sh"],

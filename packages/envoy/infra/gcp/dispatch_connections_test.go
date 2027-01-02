@@ -13,6 +13,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -58,11 +59,11 @@ func TestDispatchConnectionsPerPodIsTheServers(t *testing.T) {
 }
 
 // An entry whose roles include worker counts the background index builds' pool in its shared
-// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens 108
-// connections. The control is a demand that keeps a set size as set, 114.
+// size, set or not, as envoy-dispatch does: a worker entry that sets shared to 16 opens 109
+// connections. The control is a demand that keeps a set size as set, 115.
 func TestAWorkerEntrysSharedSizeHoldsTheBackgroundIndexBuildsPool(t *testing.T) {
 	t.Parallel()
-	require.Equal(t, 108, dispatchRoleDemand(roles.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
+	require.Equal(t, 109, dispatchRoleDemand(rolestest.Of(roles.Worker), &DispatchPoolSizesArgs{Shared: pulumi.IntRef(16)}))
 }
 
 func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
@@ -72,7 +73,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	text := string(readme)
 	const replicas, pods = 2, 5
 	bridgeReleaseConnections := map[string]int{"64.4.0": 144, "65.7.0": 145, "65.8.0": 145, "65.9.0": 145, "66.1.0": 144}
-	const today = 800 - 165 - postgresReservedConnections
+	const today = 800 - 171 - postgresReservedConnections
 	perProcess := max(store.ConnectionsPerProcess, slices.Max(slices.Collect(maps.Values(bridgeReleaseConnections))))
 
 	block := regexp.MustCompile("(?s)```yaml\n(connectionBudget:\n.*?)```").FindStringSubmatch(text)
@@ -97,7 +98,7 @@ func TestTheREADMEsConnectionBaselineFitsCurrentAndRollback(t *testing.T) {
 	for _, p := range b.OtherProcesses {
 		others += p.Count * p.Connections
 	}
-	require.Equal(t, 8, others, "the example includes the migration lock watch, the index builds that outlive their worker, versions and operator reads")
+	require.Equal(t, 11, others, "the example includes the migration lock watch, the migration runs' shared-key sessions, the index builds that outlive their worker, versions and operator reads")
 	require.Greater(t, server+others, today, "the example's account exceeds the original instance's available connections")
 	budget := &DispatchConnectionBudgetArgs{MaxConnections: b.MaxConnections, OtherDatabases: b.OtherDatabases, Roles: b.Roles}
 	for _, p := range b.OtherProcesses {

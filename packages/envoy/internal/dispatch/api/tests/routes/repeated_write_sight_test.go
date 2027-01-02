@@ -12,22 +12,28 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/modeltest"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func countWritten(t *testing.T, database *store.Store) (written string) {
@@ -40,8 +46,6 @@ func countWritten(t *testing.T, database *store.Store) (written string) {
 	return written
 }
 
-// settleWrites ends what the writes before it still store: an edited document stores its version and its question blocks
-// only after a pause, which can fall between two counts.
 func settleWrites(t *testing.T, served *api.ServerForTest) {
 	t.Helper()
 	testserver.AwaitBackgroundWrites(t, served)
@@ -62,8 +66,6 @@ func namesOfStoredRows(t *testing.T, database *store.Store) (names []string) {
 	return names
 }
 
-// requireWritten holds a first send to a write that took place. Two refusals of one key compare as equal, so a test of a
-// repeat that doesn't ask this proves nothing.
 func requireWritten(t *testing.T, what string, answer *httptest.ResponseRecorder, status int) {
 	t.Helper()
 	if answer.Code != status || apitest.Replayed(answer) {
@@ -76,13 +78,21 @@ func isKeptAnswer(answer *httptest.ResponseRecorder, status int) bool {
 }
 
 var stepsSentByAToken = []string{
+	"PATCH /api/v2/agents/{session_id}",
+	"PATCH /api/v2/issues/{key}: its design gates alone",
 	"PATCH /api/v2/projects/{key}: its gated steps, by the deployment's daemon",
+	"POST /api/v2/artifacts/{id}/asks: dry run",
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/going-runs",
+	"POST /api/v2/issues/{key}/asks: dry run",
+	"POST /api/v2/issues/{key}/check-in/reminders",
 	"POST /api/v2/issues/{key}/handoffs",
 	"POST /api/v2/issues/{key}/notice-comments",
 	"POST /api/v2/issues/{key}/parent-approvals",
+	"POST /api/v2/issues/{key}/role-failures",
+	"POST /api/v2/issues/{key}/role-failures: a failure the issue holds",
 	"POST /api/v2/issues/{key}/tasks/{task}/release/open",
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open: with the hand-back act",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/messages/{id}/replies: a follow-up",
 	"POST /api/v2/projects/{key}/legion-outages",
@@ -117,20 +127,137 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
+// stepsKeepingTheirAnswer answer their repeat as before once the project is hidden, each for its reason.
+var stepsKeepingTheirAnswer = map[string]string{
+	"DELETE /api/v2/artifacts/{id}": "the write removed the row of its own path; the kept 204 holds no word, and goes only to who removed it",
+}
+
+var patternsThatRefuseARepeat = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrite", "/api/v2/asks/{id}/rewrites",
+	"/api/v2/issues/{key}/tasks/{task}/release/open"}
+
+// The tour's keyed writes are walked in eight parts, each of every eighth step on a tour of its own: in four
+// parts, a part took up to 59.4 s, near the 60 s case cap.
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
-	tour := witnessedTour(t)
-	refused := map[string]int{}
-	var sentByAToken, stillTaken []string
-	for _, step := range testserver.TourSteps() {
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8(t *testing.T) {
+	t.Parallel()
+	repeatHiddenPart(t)
+}
+
+func repeatHiddenParts() []func(*testing.T) {
+	return []func(*testing.T){
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden5,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden6,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden7,
+		TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden8,
+	}
+}
+
+func repeatHiddenPart(t *testing.T) {
+	t.Helper()
+	parts := repeatHiddenParts()
+	part := slices.IndexFunc(parts, func(test func(*testing.T)) bool { return apitest.TestName(test) == t.Name() })
+	if part < 0 {
+		t.Fatalf("repeatHiddenParts does not list %s, so nothing says which steps it walks", t.Name())
+	}
+	tour, names, patterns := witnessedTour(t), map[string]bool{}, map[string]bool{}
+	var walked []testserver.TourStep
+	ownNames, ownPatterns := map[string]bool{}, map[string]bool{}
+	for index, step := range testserver.TourSteps() {
 		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
+		if !usecases.KeyedMethodForTest(route) {
 			continue
 		}
+		names[step.NameMethod()] = true
+		if !slices.Contains(stepsSentByAToken, step.NameMethod()) {
+			patterns[route.Pattern] = true
+			ownPatterns[route.Pattern] = ownPatterns[route.Pattern] || index%len(parts) == part
+		}
+		if index%len(parts) == part {
+			ownNames[step.NameMethod()] = true
+			walked = append(walked, step)
+		}
+	}
+	found := repeatHidden(t, tour, walked)
+	ofPart := func(listed []string) (held []string) {
+		for _, name := range listed {
+			if !names[name] {
+				t.Errorf("the tour holds no step %q, which this test lists", name)
+			}
+			if ownNames[name] {
+				held = append(held, name)
+			}
+		}
+		return held
+	}
+	slices.Sort(found.sentByAToken)
+	slices.Sort(found.stillTaken)
+	slices.Sort(found.kept)
+	if want := ofPart(stepsSentByAToken); !slices.Equal(found.sentByAToken, want) {
+		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", found.sentByAToken, want)
+	}
+	if want := ofPart(stepsStillTaken); !slices.Equal(found.stillTaken, want) {
+		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", found.stillTaken, want)
+	}
+	if want := ofPart(slices.Sorted(maps.Keys(stepsKeepingTheirAnswer))); !slices.Equal(found.kept, want) {
+		t.Errorf("the steps %q keep their answer, want %q", found.kept, want)
+	}
+	for _, pattern := range patternsThatRefuseARepeat {
+		if !patterns[pattern] || ownPatterns[pattern] && !slices.Contains(found.refused, pattern) {
+			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+		}
+	}
+}
+
+type hiddenRepeats struct {
+	sentByAToken, stillTaken, kept, refused []string
+}
+
+func repeatHidden(t *testing.T, tour *testserver.RouteTour, steps []testserver.TourStep) (found hiddenRepeats) {
+	t.Helper()
+	for _, step := range steps {
+		route := tour.StepRoute(t, step)
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
-				sentByAToken = append(sentByAToken, step.NameMethod())
+				found.sentByAToken = append(found.sentByAToken, step.NameMethod())
 				return
 			}
 			key := uuid.NewString()
@@ -139,7 +266,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			settleWrites(t, tour.Served)
 			var before []byte
 			if err := tour.Database.Pool.QueryRow(t.Context(),
-				`select jsonb_object_agg(key, jsonb_build_array(owner, visibility)) from projects`).Scan(&before); err != nil {
+				`select coalesce(jsonb_object_agg(key, jsonb_build_array(owner, visibility)), '{}') from projects`).Scan(&before); err != nil {
 				t.Fatal(err)
 			}
 			restore := func() {
@@ -163,13 +290,19 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			fresh := again
 			if route.Sight == core.SightPathForTest || route.Sight == core.SightProjectSettingsForTest || route.Pattern == "/api/v2/issues" {
 				if fresh = tour.Send(t, route, request, uuid.NewString()); fresh.Code < http.StatusBadRequest {
-					stillTaken = append(stillTaken, step.NameMethod())
+					found.stillTaken = append(found.stillTaken, step.NameMethod())
 					return
 				}
 			}
 			if fresh != again || takesAProject {
-				refused[route.Pattern]++
-				if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
+				found.refused = append(found.refused, route.Pattern)
+				if reason, keeps := stepsKeepingTheirAnswer[step.NameMethod()]; keeps {
+					found.kept = append(found.kept, step.NameMethod())
+					if !isKeptAnswer(again, step.Status) || again.Body.Len() != 0 || fresh.Code != http.StatusNotFound {
+						t.Errorf("the repeat answers %d %s, and a fresh write %d %s, want the kept answer without a word, and 404: %s",
+							again.Code, again.Body.String(), fresh.Code, fresh.Body.String(), reason)
+					}
+				} else if !takesAProject && (again.Code < http.StatusBadRequest || again.Code != fresh.Code || again.Body.String() != fresh.Body.String()) {
 					t.Errorf("the repeat answers %d %s\nwant what a fresh write answers its caller now: %d %s",
 						again.Code, again.Body.String(), fresh.Code, fresh.Body.String())
 				}
@@ -198,20 +331,7 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 		})
 	}
-	slices.Sort(sentByAToken)
-	slices.Sort(stillTaken)
-	if !slices.Equal(sentByAToken, stepsSentByAToken) {
-		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
-	}
-	if !slices.Equal(stillTaken, stepsStillTaken) {
-		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
-	}
-	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites",
-		"/api/v2/issues/{key}/tasks/{task}/release/open"} {
-		if refused[pattern] == 0 {
-			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
-		}
-	}
+	return found
 }
 
 type repeatedWrite struct {
@@ -465,27 +585,26 @@ func TestAnAnswerThatNamesNoProjectGoesBackToItsWriterAlone(t *testing.T) {
 			t.Errorf("a session repeats what was refused to the person: %d %s, want ANSWER_NOT_KEPT", again.Code, again.Body.String())
 		}
 	})
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		t.Run("a session that the token names on "+version, func(t *testing.T) {
-			session, target := "ses-"+uuid.NewString(), version+"/priorities"
-			named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
-			requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
-			priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
-			token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
-			first := token.send(t, target, priority, key)
-			requireWritten(t, "the token writes for a session", first, http.StatusCreated)
-			var charged string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
-				t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
-			}
-			if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
-				t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
-			}
-			if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
-				t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
-			}
-		})
-	}
+	t.Run("a session that the token names", func(t *testing.T) {
+		const target = "/api/v2/priorities"
+		session := "ses-" + uuid.NewString()
+		named := agentHolding(t, rig, "the named session", func(says *ciphertoken.Introspection) { says.Session = session })
+		requireWritten(t, "the session itself asks", named.send(t, path, question, uuid.NewString()), http.StatusCreated)
+		priority := map[string]any{"title": "What HIDDEN needs first, " + session, "actor": map[string]any{"kind": "session", "id": session}}
+		token, key := holderOfAPersonalToken(t, rig, "the personal token"), uuid.NewString()
+		first := token.send(t, target, priority, key)
+		requireWritten(t, "the token writes for a session", first, http.StatusCreated)
+		var charged string
+		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(charged_session, '') from request_keys where idempotency_key like '%' || $1`, key).Scan(&charged); err != nil || charged != session {
+			t.Fatalf("the key is charged to %q (%v), want the session that the token named, or this proves nothing", charged, err)
+		}
+		if again := token.send(t, target, priority, key); !isKeptAnswer(again, http.StatusCreated) || again.Body.String() != first.Body.String() {
+			t.Errorf("the token repeats: %d %s, want the first answer %s", again.Code, again.Body.String(), first.Body.String())
+		}
+		if refused := named.send(t, target, priority, key).Body.String(); !strings.Contains(refused, contracts.IdempotencyAnswerNotKept) || strings.Contains(refused, repeatsHidden) {
+			t.Errorf("the session that the token named repeats: %s, want ANSWER_NOT_KEPT without the words", refused)
+		}
+	})
 	t.Run("an answer that an earlier release kept", func(t *testing.T) {
 		session := "ses-" + uuid.NewString()
 		writer := agentHolding(t, rig, "the session", func(says *ciphertoken.Introspection) { says.Session = session })
@@ -512,7 +631,7 @@ func TestAnAgentWithANamedTokenRepeatsOnlyWhatItsProjectHolds(t *testing.T) {
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
 	named := func(name, project string) repeatSender {
 		return agentHolding(t, rig, name, func(says *ciphertoken.Introspection) {
-			says.ProjectScope, says.Projects = ciphertoken.ProjectScopeNamed, []string{project}
+			says.ProjectScope, says.Projects = cipheroauth.ProjectScopeNamed, []string{project}
 		})
 	}
 	own, other := named("the named token of the project", repeatsHidden), named("the named token of another project", repeatsOpen)
@@ -551,52 +670,45 @@ func TestAKeptAnswerNamesNoAgentThatItsCallerDoesNotSee(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	person := personAtSignIn(rig.Handler)
 	empty := map[string]any{"body": "Anyone?", "delivery": "steer", "session_ids": []string{"reviewer", "ghost"}}
-	emptyKeys := map[string]string{}
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		key, path := uuid.NewString(), version+"/broadcasts"
-		refusal := person.send(t, path, empty, key)
-		if refusal.Code != http.StatusBadRequest || !strings.Contains(refusal.Body.String(), "Reviewer") {
-			t.Fatalf("a broadcast that reaches nobody: %d %s, want 400 with the title of the one left out", refusal.Code, refusal.Body.String())
-		}
-		if again := person.send(t, path, empty, key); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
-			t.Errorf("while every project is public, the repeat answers %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
-		}
-		emptyKeys[version] = key
+	emptyKey, path := uuid.NewString(), "/api/v2/broadcasts"
+	refusal := person.send(t, path, empty, emptyKey)
+	if refusal.Code != http.StatusBadRequest || !strings.Contains(refusal.Body.String(), "Reviewer") {
+		t.Fatalf("a broadcast that reaches nobody: %d %s, want 400 with the title of the one left out", refusal.Code, refusal.Body.String())
+	}
+	if again := person.send(t, path, empty, emptyKey); !isKeptAnswer(again, refusal.Code) || again.Body.String() != refusal.Body.String() {
+		t.Errorf("while every project is public, the repeat answers %d %s, want the kept refusal %s", again.Code, again.Body.String(), refusal.Body.String())
 	}
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, repeatsHidden)
-	for _, version := range []string{"/api/v1", "/api/v2"} {
-		path := version + "/broadcasts"
-		if again := person.send(t, path, empty, emptyKeys[version]); again.Code != http.StatusBadRequest || !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) || strings.Contains(again.Body.String(), "Reviewer") {
-			t.Errorf("once a project is private, the repeat answers %d %s, want ANSWER_NOT_KEPT without the title", again.Code, again.Body.String())
-		}
-		sent, key := map[string]any{"body": "A word.", "delivery": "steer", "session_ids": []string{"planner", "reviewer"}}, uuid.NewString()
-		requireWritten(t, "a broadcast that leaves the reviewer out", person.send(t, path, sent, key), http.StatusCreated)
-		testserver.AwaitBackgroundWrites(t, rig.Served)
-		leftOut := func(answer *httptest.ResponseRecorder) []core.BroadcastExclusion {
-			t.Helper()
-			if !isKeptAnswer(answer, http.StatusCreated) {
-				t.Fatalf("the repeated broadcast answers %d %s, want it as sent", answer.Code, answer.Body.String())
-			}
-			return apitest.DecodeBody[struct {
-				Excluded []core.BroadcastExclusion `json:"excluded"`
-			}](t, answer).Excluded
-		}
-		if excluded := leftOut(person.send(t, path, sent, key)); len(excluded) != 1 || excluded[0].Title != "Reviewer" || excluded[0].Reason == contracts.NoLiveSession {
-			t.Errorf("a member repeats a broadcast that left out %+v, want the reviewer with its title and reason", excluded)
-		}
-		apitest.SeedExec(t, rig.Database, "the person loses the project", `update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
-		if excluded := leftOut(person.send(t, path, sent, key)); !slices.Equal(excluded, []core.BroadcastExclusion{{SessionID: "reviewer", Reason: contracts.NoLiveSession}}) {
-			t.Errorf("who lost the project repeats a broadcast that left out %+v, want the reviewer as a session that isn't there", excluded)
-		}
-		apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
+	if again := person.send(t, path, empty, emptyKey); again.Code != http.StatusBadRequest || !strings.Contains(again.Body.String(), contracts.IdempotencyAnswerNotKept) || strings.Contains(again.Body.String(), "Reviewer") {
+		t.Errorf("once a project is private, the repeat answers %d %s, want ANSWER_NOT_KEPT without the title", again.Code, again.Body.String())
 	}
+	sent, key := map[string]any{"body": "A word.", "delivery": "steer", "session_ids": []string{"planner", "reviewer"}}, uuid.NewString()
+	requireWritten(t, "a broadcast that leaves the reviewer out", person.send(t, path, sent, key), http.StatusCreated)
+	testserver.AwaitBackgroundWrites(t, rig.Served)
+	leftOut := func(answer *httptest.ResponseRecorder) []core.BroadcastExclusion {
+		t.Helper()
+		if !isKeptAnswer(answer, http.StatusCreated) {
+			t.Fatalf("the repeated broadcast answers %d %s, want it as sent", answer.Code, answer.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			Excluded []core.BroadcastExclusion `json:"excluded"`
+		}](t, answer).Excluded
+	}
+	if excluded := leftOut(person.send(t, path, sent, key)); len(excluded) != 1 || excluded[0].Title != "Reviewer" || excluded[0].Reason == contracts.NoLiveSession {
+		t.Errorf("a member repeats a broadcast that left out %+v, want the reviewer with its title and reason", excluded)
+	}
+	apitest.SeedExec(t, rig.Database, "the person loses the project", `update projects set owner = 'stranger@example.com' where key = $1`, repeatsHidden)
+	if excluded := leftOut(person.send(t, path, sent, key)); !slices.Equal(excluded, []core.BroadcastExclusion{{SessionID: "reviewer", Reason: contracts.NoLiveSession}}) {
+		t.Errorf("who lost the project repeats a broadcast that left out %+v, want the reviewer as a session that isn't there", excluded)
+	}
+	apitest.SeedExec(t, rig.Database, "the person has the project again", `update projects set owner = $2 where key = $1`, repeatsHidden, apitest.BrokerTestPerson)
 }
 
 func TestAKeptRefusalOfAHiddenItemAnswersAsForAMissingOne(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Register:      apptest.RegisterModules,
-		RewriteDefine: api.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
+		RewriteDefine: requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(modeltest.New(t).URL), Rules: reviewer.DefaultRules}),
 	})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
 	hidden, open := testserver.SeedProject(t, rig, repeatsHidden, "Hidden"), testserver.SeedProject(t, rig, repeatsOpen, "Open")
@@ -692,5 +804,117 @@ func TestAWriteThatDoesNotSayWhatItsKeptAnswerNamesIsRefused(t *testing.T) {
 	route.Sight = core.SightPathForTest
 	if refused := api.UnstatedKeptAnswersForTest([]core.ApiRouteForTest{route}); len(refused) != 0 {
 		t.Errorf("the start refuses %v, want none: the gate reads the row of its path", refused)
+	}
+}
+
+// TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool sends keyed writes through a server on storetest.Request,
+// whose role has no right on request_keys, so a keyed-layer statement that these writes reach outside the owner rule
+// fails with 42501. They reach the claim and the in-flight read, the settle, the held key's read on a repeat, a
+// takeover, the delete of an expired key, the lookup of a refused command-bar run, the read of an invocation's steps and
+// a release.
+func TestTheKeyedLayersOwnStatementsRunAsTheOwnerOnARequestPool(t *testing.T) {
+	t.Parallel()
+	_, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
+	testserver.SeedMember(t, database, deps, apitest.BrokerTestPerson, "full", "")
+	deps.Store = storetest.Request(t, database)
+	requests := testserver.DirectServer(deps)
+	mux := http.NewServeMux()
+	for _, route := range api.ServerRoutesForTest(requests) {
+		if route.Pattern != "/api/v2/going-requests" && route.Pattern != "/api/v2/me/invocations/{id}" {
+			continue
+		}
+		handler := api.ServerRouteHandlerForTest(requests, route)
+		mux.HandleFunc(route.Method+" "+route.Pattern, func(w http.ResponseWriter, r *http.Request) {
+			viewer, err := access.Resolve(r.Context(), database.Pool, model.BrowserActor(r.Header.Get("X-Dispatch-User")))
+			if err != nil {
+				t.Errorf("resolve the reader of %s: %v", r.URL.Path, err)
+			}
+			handler(w, r.WithContext(store.WithViewer(r.Context(), store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Open: viewer.Open})))
+		})
+	}
+	const path = "/api/v2/going-requests"
+	question := map[string]any{"words": "Which way does the key go?"}
+	send := func(key string) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.KeyedRequest(t, mux, http.MethodPost, path, question, apitest.BrokerTestPerson, key)
+	}
+	kept := uuid.NewString()
+	requireWritten(t, "the first write", send(kept), http.StatusCreated)
+	if again := send(kept); !isKeptAnswer(again, http.StatusCreated) {
+		t.Errorf("the repeat answers %d %s, want the kept 201", again.Code, again.Body.String())
+	}
+	for _, lost := range []struct{ what, change string }{
+		{"a key whose write lost its answer and its lease", `status = null, headers = null, response = null, committed_at = null, recovery = null, leased_at = now() - interval '1 hour'`},
+		{"a key past its lifetime", `created_at = now() - interval '3 days'`},
+	} {
+		key := uuid.NewString()
+		requireWritten(t, "a write under "+lost.what, send(key), http.StatusCreated)
+		apitest.SeedExec(t, database, lost.what, `update request_keys set `+lost.change+` where idempotency_key = $1`, key)
+		requireWritten(t, "the write sent again under "+lost.what, send(key), http.StatusCreated)
+	}
+	refusedRun := apitest.NewDispatchRequest(t, http.MethodPost, path, question, apitest.BrokerTestPerson)
+	refusedRun.Header.Set(contracts.IdempotencyKeyHeader, kept)
+	refusedRun.Header.Set(contracts.GoingRunHeader, uuid.NewString())
+	answer := httptest.NewRecorder()
+	mux.ServeHTTP(answer, refusedRun)
+	if answer.Code >= http.StatusInternalServerError {
+		t.Errorf("a write for a run that is gone, under a key that answered, answers %d %s", answer.Code, answer.Body.String())
+	}
+	if steps := apitest.KeyedRequest(t, mux, http.MethodGet, "/api/v2/me/invocations/no-such-invocation", nil, apitest.BrokerTestPerson, ""); steps.Code != http.StatusOK {
+		t.Errorf("the read of an invocation's steps answers %d %s, want 200", steps.Code, steps.Body.String())
+	}
+	released := uuid.NewString()
+	requireWritten(t, "a write whose key is released", send(released), http.StatusCreated)
+	var claim core.RequestKeyClaim
+	if err := database.Pool.QueryRow(t.Context(), `update request_keys set status = null, headers = null, response = null, committed_at = null, recovery = null
+		where idempotency_key = $1 returning login, idempotency_key, attempt, created_at`, released).Scan(&claim.Login, &claim.Key, &claim.Attempt, &claim.CreatedAt); err != nil {
+		t.Fatalf("take the answer out of the released key: %v", err)
+	}
+	requestkit.Of(requests.Server).ReleaseRequestKey(store.WithViewer(t.Context(), store.Viewer{Person: apitest.BrokerTestPerson, Open: true}), claim)
+	if left := apitest.CountRows(t, database, `select count(*) from request_keys where idempotency_key = $1`, released); left != 0 {
+		t.Errorf("the release left %d rows of its key, want none", left)
+	}
+}
+
+// TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool runs, with no handler, the hold of a key until its
+// recovery point is bound, the bind of that point and the commit mark, in one transaction of a request pool whose role
+// has no right on request_keys, so a statement of the three outside the owner rule fails with 42501.
+func TestAKeyedWritesTransactionKeepsItsKeyAsTheOwnerOnARequestPool(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	requests := storetest.Request(t, database)
+	var claim core.RequestKeyClaim
+	if err := database.Pool.QueryRow(t.Context(), `insert into request_keys (login, idempotency_key, request_digest, method, path)
+		values ('alice', $1, 'digest', 'POST', '/api/v2/issues/{key}/comments') returning login, idempotency_key, attempt, created_at`,
+		uuid.NewString()).Scan(&claim.Login, &claim.Key, &claim.Attempt, &claim.CreatedAt); err != nil {
+		t.Fatalf("claim a key: %v", err)
+	}
+	var running atomic.Bool
+	running.Store(true)
+	ctx := context.WithValue(store.WithViewer(t.Context(), store.Viewer{Person: "alice", Open: true}), core.RequestKeyClaimKey{}, claim)
+	ctx = store.WithBeforeCommit(ctx, requestkit.MarkRequestKeyCommitted(claim, &running, func() string { return "" }))
+	tx, err := requests.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	var recovery core.RecoveryHandle[core.CommentRecovery]
+	if err := recovery.HoldUntilBound(ctx, tx); err != nil {
+		t.Fatalf("hold the key: %v", err)
+	}
+	if err := recovery.Bind(ctx, tx, core.CommentRecovery{CommentID: uuid.NewString()}); err != nil {
+		t.Fatalf("bind the recovery point: %v", err)
+	}
+	// The request's Write-class statement: without one the store runs no before-commit step, so the commit mark never runs.
+	if _, err := tx.Exec(ctx, `update issues set title = title where false`); err != nil {
+		t.Fatalf("send a statement of the class Write: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit under the key's mark: %v", err)
+	}
+	var bound, marked bool
+	if err := database.Pool.QueryRow(t.Context(), `select recovery is not null, committed_at is not null from request_keys where idempotency_key = $1`,
+		claim.Key).Scan(&bound, &marked); err != nil || !bound || !marked {
+		t.Errorf("the transaction left its key bound %t and marked %t (%v), want both", bound, marked, err)
 	}
 }

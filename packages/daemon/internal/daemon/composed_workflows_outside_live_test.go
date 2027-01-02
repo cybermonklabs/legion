@@ -132,7 +132,9 @@ type composedOutside struct {
 	sourceAccess     *composedSourceApp
 	pullObservations *sync.Map
 	launchFailure    *composedLaunchFailure
+	homePods         func(*composedWorkerRuntime, *store.Store) runtime.Runtime
 	origin           string
+	notices          *noticeListener
 }
 
 func newComposedOutside(t *testing.T, name string) *composedOutside {
@@ -147,6 +149,13 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 
 func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, dispatchEnv ...string) *composedOutside {
 	t.Helper()
+	root := liveCLICheckout(t)
+	_, nats := testnats.StartInProcess(t)
+	return newComposedOutsideWithServices(t, name, handle, activate, root, nats, dispatchEnv...)
+}
+
+func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, root, nats string, dispatchEnv ...string) *composedOutside {
+	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
 		if dsn == "" {
@@ -154,8 +163,6 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		}
 		t.Setenv("BROKER_TEST_DATABASE_URL", dsn)
 	}
-	root := liveCLICheckout(t)
-	_, nats := testnats.StartInProcess(t)
 	broker := ciphertest.NewRig(t, ciphertest.WithDelegationAccounts())
 	brokerRig := &dispatchBrokerRig{t: t, broker: broker, dir: t.TempDir()}
 	homeGit := githubtest.GitRepository(t, "example-org", "source", "main")
@@ -206,7 +213,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		case req.Method == http.MethodGet && req.URL.Path == "/app":
 			_, _ = io.WriteString(w, `{"id":1,"slug":"composed-workflow-app"}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/installation/repositories":
-			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"full_name":"`+composedSourceRepo+`"},{"full_name":"example-org/contributor"}]}`)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, `{"total_count":2,"repositories":[{"id":81,"full_name":"example-org/source","default_branch":"main"},{"id":82,"full_name":"example-org/contributor","default_branch":"main"}]}`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/hook/deliveries":
 			_, _ = io.WriteString(w, `[]`)
 		case req.Method == http.MethodGet && req.URL.Path == "/app/installations":
@@ -264,7 +272,8 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 			githubtest.Unexpected(t, w, req)
 		}
 	}})
-	listener := httptest.NewServer(newNoticeListener())
+	notices := newNoticeListener()
+	listener := httptest.NewServer(notices)
 	t.Cleanup(listener.Close)
 	proxy := newRecordingProxy()
 	front := httptest.NewServer(proxy.at("composed"))
@@ -300,7 +309,7 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 		clients: map[*personHandoverRig]*http.Client{}, streams: map[*personHandoverRig]*built{}, broker: broker, origin: front.URL,
 		sourceAccess:     sourceAccess,
 		workerRuntimes:   map[*personHandoverRig]*composedWorkerRuntime{},
-		pullObservations: pullObservations, architectClients: map[string]*http.Client{},
+		pullObservations: pullObservations, architectClients: map[string]*http.Client{}, notices: notices,
 	}
 	for r, account := range map[*personHandoverRig]string{
 		home:  ciphertest.DelegationDaemonAccount,
@@ -332,6 +341,9 @@ func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWr
 				}
 				if err == nil && f.decorateRuntime != nil {
 					return f.decorateRuntime(r, workers), nil
+				}
+				if err == nil && r == home && f.homePods != nil {
+					return f.homePods(workers, st), nil
 				}
 				return rt, err
 			}
@@ -412,9 +424,14 @@ func (f *composedOutside) holdSpecIn(rig *personHandoverRig, source scratchIssue
 	f.t.Helper()
 	dispatchCallAs(f.t, f.board.base, http.MethodPut, "/api/v1/projects/"+rig.cfg.Project+"/gated-steps",
 		map[string]any{"steps": []string{"spec"}}, nil, asSession)
-	dispatchCallAs(f.t, f.board.base, http.MethodPatch, "/api/v2/issues/"+source.Key, map[string]any{
+	f.holdIssueSpec(rig, source)
+}
+
+func (f *composedOutside) holdIssueSpec(rig *personHandoverRig, source scratchIssue) {
+	f.t.Helper()
+	f.callWith(f.clients[rig], "hold-spec-"+source.Key, http.MethodPatch, "/api/v2/issues/"+source.Key, map[string]any{
 		"design_gates": []map[string]any{{"step": "spec", "artifact_id": source.PrimaryArtifactID, "holds": true}},
-	}, nil, asPerson)
+	}, http.StatusOK)
 }
 
 func (f *composedOutside) document(issue string, tasks ...string) string {
@@ -504,15 +521,6 @@ func (f *composedOutside) callKeyedWith(client *http.Client, label, method, path
 type composedOutsideDefinition struct {
 	ID         string `json:"id"`
 	ChildIssue string `json:"child_issue"`
-}
-
-type composedOutsideSlot struct {
-	ID                string `json:"id"`
-	TeamRun           string `json:"team_run"`
-	Key               string `json:"key"`
-	ReadinessRevision int64  `json:"readiness_revision"`
-	Attempt           string `json:"attempt"`
-	Ready             bool   `json:"ready"`
 }
 
 type composedOutsidePull struct {

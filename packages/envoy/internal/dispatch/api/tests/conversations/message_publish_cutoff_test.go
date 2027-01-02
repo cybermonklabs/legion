@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -39,12 +40,6 @@ func requireCreatedMessage(t *testing.T, response *httptest.ResponseRecorder) mo
 		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
 	}
 	return apitest.DecodeBody[model.Message](t, response)
-}
-
-type failingAgentPublisher struct{ err error }
-
-func (p failingAgentPublisher) PublishSessionCopy(context.Context, string, contracts.Envelope, string) (bool, error) {
-	return false, p.err
 }
 
 type agentPublisherFunc func(context.Context, contracts.Envelope) (bool, error)
@@ -234,6 +229,8 @@ func TestAQueuedPublishWithNoAnswerIsTriedAgainUntilItsLimit(t *testing.T) {
 		stored, expires bool
 	}{
 		{name: "the stream takes the next try", unanswered: []error{envoybustest.ErrUnacknowledged}},
+		{name: "the connection is down, so it is never sent", unanswered: []error{envoybustest.ErrReconnecting}},
+		{name: "the stream has no leader to take it", unanswered: []error{natsgo.ErrNoStreamResponse}},
 		{name: "the stream has it in process, then holds it",
 			unanswered: []error{envoybustest.ErrUnacknowledged, envoybustest.ErrDuplicateInProcess}, stored: true},
 		{name: "the limit passes before the next try", unanswered: []error{envoybustest.ErrUnacknowledged}, expires: true},
@@ -263,6 +260,7 @@ type answeredPost struct {
 	name   string
 	tries  int
 	sends  int
+	taken  bool
 	answer string
 	relays int
 	state  string
@@ -274,7 +272,8 @@ var answeredPosts = []answeredPost{
 	{name: "a reply, and a late relay of the same intent", tries: 1, sends: 1, answer: "body", relays: 2, state: model.DeliveryStateSent, lines: 1},
 	{name: "an error in place of the reply", tries: 1, sends: 1, answer: "error", relays: 1, state: model.DeliveryStateFailed, lines: 1},
 	{name: "a reply after a try that found no live session", tries: 1, answer: "body", relays: 1, state: model.DeliveryStateSent, lines: 1},
-	{name: "a reply before the first try", answer: "body", relays: 1, state: model.DeliveryStateSent},
+	{name: "a reply before the first try", answer: "body", relays: 1, state: model.DeliveryStateSent, lines: 1},
+	{name: "a reply after another sender claimed the attempt", tries: 1, sends: 1, taken: true, answer: "body", relays: 1, state: model.DeliveryStateSent, lines: 1},
 }
 
 func (row answeredPost) takeover() time.Duration {
@@ -291,6 +290,13 @@ func (row answeredPost) relayPastTheAnswer(
 	for try := range row.tries {
 		if err := testserver.RelayOnce(t, served, database, postID); err != nil {
 			t.Fatalf("the relay's try %d: %v", try+1, err)
+		}
+	}
+	if row.taken {
+		if _, err := database.Pool.Exec(t.Context(),
+			`update delivery_intents set claimed_at = claimed_at - interval '1 second' where post_id = $1`, postID,
+		); err != nil {
+			t.Fatalf("leave the intent an older claim than its attempt's: %v", err)
 		}
 	}
 	answer["attempt"], answer[row.answer] = 1, "Already on it."
@@ -330,7 +336,7 @@ func TestAReplyBetweenTwoTriesLeavesOneDeliveryLine(t *testing.T) {
 
 			want := slices.Repeat([]apitest.DeliveryReceipt{{Attempt: 1, State: row.state}}, row.lines)
 			if receipts := apitest.MessageDeliveryReceiptRows(t, rig.database, rig.message.ID); !slices.Equal(receipts, want) {
-				t.Fatalf("delivery receipts = %#v, want %#v", receipts, want)
+				t.Fatalf("delivery receipts = %#v, want %#v; another sender claimed the attempt: %t", receipts, want, row.taken)
 			}
 			replied := row.answer == "body"
 			if got := testserver.MessageAttempts(t, rig.database, rig.message.ID); len(got) != 1 || got[0].State != row.state ||
@@ -397,7 +403,7 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 			committing := make(chan uint32, 1)
 			commitOn, letFirstCommit := apitest.HeldUntilReleased(t)
 			firstSettled := relay(rig.served, model.Fence{Hold: func(_ context.Context, tx pgx.Tx) error {
-				committing <- tx.Conn().PgConn().PID()
+				committing <- store.ConnForTest(tx).PgConn().PID()
 				<-commitOn
 				return nil
 			}})
@@ -488,6 +494,10 @@ func TestAQueueFallbackThatEndsItsPostSaysWhetherItMayHaveBeenSent(t *testing.T)
 	}
 }
 
+// A session that answers its pending attempt while the relay's queued publish waits moves the
+// attempt out of pending, so its reply records the receipt that move owes, the attempt's one sent
+// receipt. The publish then ends with no answer, at the exit cutoff or unacknowledged, and the
+// relay's settle follows that receipt and appends none.
 func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -541,8 +551,9 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 				"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 				"body": "Already on it.",
 			}))
-			if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 0 {
-				t.Fatalf("delivery receipts before the publisher returns = %#v, want none", receipts)
+			want := apitest.DeliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
+			if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
+				t.Fatalf("delivery receipts once the reply committed = %#v, want the one %#v its move out of pending commits", receipts, want)
 			}
 			releasePublish()
 
@@ -555,46 +566,8 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 				got[0].Error != nil || got[0].EnvelopeID != nil || got[0].Duplicate {
 				t.Fatalf("stored attempts = %#v, want attempt 1 sent with reply %s and no publish result", got, reply.ID)
 			}
-			want := apitest.DeliveryReceipt{Attempt: 1, State: model.DeliveryStateSent}
 			if receipts := apitest.MessageDeliveryReceiptRows(t, database, messageID); len(receipts) != 1 || receipts[0] != want {
-				t.Fatalf("delivery receipts = %#v, want exactly one %#v for the actual reply", receipts, want)
-			}
-		})
-	}
-}
-
-// A deployment with no bus to publish on - NATS disabled, no test hooks - records a targeted
-// message to a session no store of the listener's holds failed, as it did before Dispatch queued
-// any, from the registry's 404 and from the send's alike.
-func TestATargetedMessageWithNoPublisherFails(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		listener func(t *testing.T) *httptest.Server
-	}{
-		{name: "the registry holds no record", listener: func(t *testing.T) *httptest.Server {
-			live := false
-			sent := []map[string]any{}
-			listener := apitest.SessionListener(t, &live, &sent)
-			testcleanup.Add(t, listener.Close)
-			return listener
-		}},
-		{name: "the send finds no record", listener: func(t *testing.T) *httptest.Server {
-			listener, _ := sendFindsNoSessionListener(t)
-			return listener
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			handler, database, _ := testserver.NewTakeOverWindowServer(t, testserver.TestServerOptions{
-				EnvoyURL: tc.listener(t).URL, NoAgentPublisher: true,
-			})
-			created := apitest.PostAgentMessage(t, handler, "s1", map[string]any{"body": "Restart the deploy.", "delivery": "steer"}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("direct message: status=%d body=%s", created.Code, created.Body.String())
-			}
-			attempt := testserver.QueuedAttempt(t, database, apitest.DecodeBody[model.Message](t, created).ID)
-			if attempt.State != "failed" || attempt.Error == nil || *attempt.Error != "no live session s1" {
-				t.Fatalf("delivery with no publisher = %#v, want it failed with no live session s1", attempt)
+				t.Fatalf("delivery receipts = %#v, want only the reply's %#v: the relay's settle follows it", receipts, want)
 			}
 		})
 	}

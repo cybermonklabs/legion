@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -13,7 +15,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -236,7 +237,7 @@ func TestABeginAfterAPreparationLeftBehindKeepsItsConnection(t *testing.T) {
 		{"a statement that failed", 512, func(t *testing.T, pool *Pool) {
 			t.Helper()
 			_, err := pool.Exec(context.Background(), "select 1 / $1::int", 0)
-			if refused, ok := errors.AsType[*pgconn.PgError](err); !ok || refused.Code != pgerrcode.DivisionByZero {
+			if !ReadSQLState(err).Is(pgerrcode.DivisionByZero) {
 				t.Fatalf("the failing statement answered %v, want division_by_zero", err)
 			}
 		}},
@@ -447,7 +448,7 @@ func TestACommitWhoseCloseIsNotAnsweredEndsAtItsDeadline(t *testing.T) {
 	}
 	losing.Store(true)
 	started := time.Now()
-	if err := Commit(ctx, tx); !CommitStoredNothing(err) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil {
+	if err := tx.Commit(ctx); !CommitStoredNothing(err) || !errors.Is(err, context.DeadlineExceeded) || ctx.Err() == nil {
 		t.Errorf("the commit answered %v with its context at %v, want the context's deadline, as one of a commit not sent", err, ctx.Err())
 	}
 	if took := time.Since(started); took >= AbortedStatementBound {
@@ -476,7 +477,7 @@ func TestASecondCommitLeavesTheConnectionToItsNextCaller(t *testing.T) {
 	if err := first.Commit(ctx); !errors.Is(err, pgx.ErrTxClosed) {
 		t.Errorf("a second commit of the first transaction answered %v, want %v", err, pgx.ErrTxClosed)
 	}
-	if left := leftBehindOn(next.Conn()); !left.preparation {
+	if left := leftBehindOn(pgxConnOf(next)); !left.preparation {
 		t.Error("the second commit cleared the connection inside the next caller's transaction")
 	}
 	if err := next.Commit(ctx); err != nil {

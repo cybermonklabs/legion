@@ -6,12 +6,12 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { afterFrameAndTasks, holdFrames } from "../../__tests__/frames";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { useFocusLossOwner } from "../../components/focus-place";
+import { KeptPanel } from "../../components/KeptPanel";
 import * as loader from "../../components/panel-parts-loader";
 import { loadPanelParts, resetPanelParts } from "../../components/panel-parts-store";
 import { AppDialog } from "./AppDialog";
-import { KeptPanel } from "./KeptPanel";
 import { KeymapProvider } from "./KeymapProvider";
-import { appKeymap } from "./keymap";
+import { appKeymap, DIALOG_SCOPE, useKeymap } from "./keymap";
 import { dialogOpen, useDialog } from "./useDialog";
 
 let code = Promise.withResolvers<loader.PanelParts>();
@@ -91,6 +91,58 @@ function RenameButton({ restoreFocusTo }: { restoreFocusTo?: () => HTMLElement |
       ) : null}
     </>
   );
+}
+
+function ArrowKeys({ onMove }: { onMove: (key: string) => void }) {
+  useKeymap(DIALOG_SCOPE, [
+    {
+      effect: "moves the reader",
+      id: "test.move",
+      keys: ["ArrowDown", "Home"],
+      label: "Move",
+      run: (event) => onMove(event.key),
+    },
+  ]);
+  return <button type="button">Row</button>;
+}
+
+function Sheet() {
+  const [open, setOpen] = useState(false);
+  return (
+    <KeymapProvider>
+      {["Open the sheet", "Open it from here"].map((name) => (
+        <button key={name} onClick={() => setOpen(true)} type="button">
+          {name}
+        </button>
+      ))}
+      <AppDialog
+        keepMounted
+        label="Sheet"
+        onClose={() => setOpen(false)}
+        open={open}
+        placement="full"
+      >
+        <button type="button">Back</button>
+        <input aria-label="Reply" />
+      </AppDialog>
+    </KeymapProvider>
+  );
+}
+
+const sheet = () => screen.queryByRole("dialog", { name: "Sheet" });
+
+function RenameByKey() {
+  const [open, setOpen] = useState(false);
+  useKeymap(DIALOG_SCOPE, [
+    {
+      effect: "moves the reader",
+      id: "rename",
+      keys: "r",
+      label: "Rename",
+      run: () => setOpen(true),
+    },
+  ]);
+  return open ? <Rename label="Rename" onClose={() => setOpen(false)} /> : null;
 }
 
 function Page() {
@@ -510,6 +562,30 @@ for (const [which, before] of DIALOGS) {
     expect(opener).toHaveFocus();
   });
 
+  test(`${which}, opened by a key before the first frame of the dialog under it, keeps the focus and gives it back to that one's first control`, async () => {
+    await before();
+    const user = userEvent.setup();
+    const runFrames = holdFrames();
+    try {
+      render(
+        <KeymapProvider>
+          <OtherDialog onClose={() => undefined}>
+            <RenameByKey />
+          </OtherDialog>
+        </KeymapProvider>
+      );
+      expect(screen.getByRole("dialog", { name: "Other" })).toHaveFocus();
+      await user.keyboard("r");
+      expect(dialog()).toBeVisible();
+    } finally {
+      await runFrames();
+    }
+    expect(nameField()).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(dialog()).toBeNull();
+    expect(screen.getByRole("button", { name: "Other action" })).toHaveFocus();
+  });
+
   test(`${which} gives the focus to the place that its page names`, async () => {
     await before();
     const user = userEvent.setup();
@@ -523,6 +599,44 @@ for (const [which, before] of DIALOGS) {
     await user.keyboard("{Escape}");
     expect(dialog()).toBeNull();
     expect(screen.getByRole("link", { name: "Named" })).toHaveFocus();
+  });
+
+  test(`the app's keys hear the arrow keys and Home from inside ${which}`, async () => {
+    await before();
+    const user = userEvent.setup();
+    const moves: string[] = [];
+    render(
+      <KeymapProvider>
+        <AppDialog label="Rows" onClose={() => undefined}>
+          <ArrowKeys onMove={(key) => moves.push(key)} />
+        </AppDialog>
+      </KeymapProvider>
+    );
+    await waitFor(() => expect(screen.getByRole("button", { name: "Row" })).toHaveFocus());
+    await user.keyboard("{ArrowDown}{Home}");
+    expect(moves).toEqual(["ArrowDown", "Home"]);
+  });
+
+  test(`${which} that stays in the page keeps its typed text while it is closed, and gives the focus back to each opener in turn`, async () => {
+    await before();
+    const user = userEvent.setup();
+    render(<Sheet />);
+    expect(sheet()).toBeNull();
+    for (const [name, words] of [
+      ["Open the sheet", ""],
+      ["Open it from here", "On it"],
+    ] as const) {
+      const opener = screen.getByRole("button", { name });
+      await user.click(opener);
+      const reply = await screen.findByRole("textbox", { name: "Reply" });
+      expect(reply).toHaveValue(words);
+      await waitFor(() => expect(screen.getByRole("button", { name: "Back" })).toHaveFocus());
+      if (words === "") await user.type(reply, "On it");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(sheet()).toBeNull());
+      expect(dialogOpen()).toBe(false);
+      await waitFor(() => expect(opener).toHaveFocus());
+    }
   });
 
   test(`${which}, opened from a control of a dialog that has gone, gives the focus into that dialog`, async () => {

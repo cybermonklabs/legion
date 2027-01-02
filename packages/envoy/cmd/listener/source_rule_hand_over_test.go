@@ -1,16 +1,19 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -22,7 +25,11 @@ import (
 
 func newSourceRulePassRig(t *testing.T, on bool, options ...bus.ConnectOption) *passRig {
 	t.Helper()
-	url := testnats.URL(t)
+	return newSourceRulePassRigOn(t, testnats.URL(t), on, options...)
+}
+
+func newSourceRulePassRigOn(t *testing.T, url string, on bool, options ...bus.ConnectOption) *passRig {
+	t.Helper()
 	relay := newRelayRigUnownedOn(t, sourceRuleClient(t, url, on, options...), url, relayPauseFirst, relayPauseMax)
 	return newPassRigWith(t, rolePassMaxInFlight, privateRigOptions{relay: relay})
 }
@@ -74,7 +81,7 @@ func TestEveryReaderTakesDispatchsHandOverWithTheSourceCheckOn(t *testing.T) {
 				t.Fatalf("keep the message beside its forward: %v", err)
 			}
 			cfg := *rig.deps.delivery
-			cfg.dedupeCache, cfg.attemptCache = dedupe.New[bus.MsgKey](time.Minute), dedupe.New[bus.MsgKey](time.Minute)
+			cfg.ledger = dedupe.NewMemory(deliveryHandlingLimit + ledgerTakeoverMargin)
 			rig.requireDrained(t, cfg)
 			rig.requireOneFromDispatch(t, agent)
 		}},
@@ -205,26 +212,15 @@ func TestACopyPlantedUnderDispatchsIDIsNoDelivery(t *testing.T) {
 	agent, lane := contracts.LegacyAgentSubject(passHolder), bus.KeptRoleSubject(passRole)
 	for name, made := range map[string]func(string) contracts.Envelope{"a post": passPost, "an event": passEvent} {
 		for _, on := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s to a live holder, source check %t", name, on), func(t *testing.T) {
-				t.Parallel()
-				rig := newSourceRulePassRig(t, on)
-				rig.claimed(t, passHolder, passRole, "INFRA")
-				item := made(passRole)
-				forward := roleForward{item: item, sessionID: passHolder}
-				rig.plants(t, agent, marshalListenerEnvelope(t, forward.forwarded()), forward.msgID(agent))
-				answer := rig.send(t, passOf(t, passDispatch(), item))
-				if !on {
-					answer.require(t, "the hand-over", http.StatusOK)
-					return
-				}
-				answer.requireCode(t, "the hand-over", listenerwire.CodeMaybeStored)
-			})
 			t.Run(fmt.Sprintf("%s kept for the next holder, source check %t", name, on), func(t *testing.T) {
 				t.Parallel()
 				rig := newSourceRulePassRig(t, on)
 				item := made(passRole)
 				rig.plants(t, lane, marshalListenerEnvelope(t, item), bus.KeptAttemptMsgID(item.DedupeKey, passRole, 1))
 				rig.send(t, passOf(t, passDispatch(), item)).require(t, "the hand-over", http.StatusAccepted)
+				if kept := rig.stored(t, lane); !on && len(kept) != 1 {
+					t.Fatalf("the lane holds %d copies, want the planted one alone", len(kept))
+				}
 				rig.claimed(t, passHolder, passRole, "INFRA")
 				rig.requireDrained(t, *rig.deps.delivery)
 				if on {
@@ -233,6 +229,337 @@ func TestACopyPlantedUnderDispatchsIDIsNoDelivery(t *testing.T) {
 					t.Fatalf("the holder has %d copies, want one", len(stored))
 				}
 			})
+		}
+	}
+}
+
+func TestASendToALiveHolderGoesPastAPlantedCopy(t *testing.T) {
+	t.Parallel()
+	const ofASession, ofADaemon = "a session's message", "a daemon's notice"
+	agent := contracts.LegacyAgentSubject(passHolder)
+	asAnother := func(t *testing.T, forward contracts.Envelope) []byte {
+		if forward.Source == "agent" {
+			forward.Source = "github"
+		}
+		return marshalListenerEnvelope(t, forward)
+	}
+	forged := plantedCopy{"a forged source", agent, asAnother}
+	undecodable := plantedCopy{"no envelope", agent, undecodableCopy}
+	elsewhere := plantedCopy{"another subject", contracts.AgentSubject("INFRA", passHolder), marshalListenerEnvelope}
+	fromAnAgent := func(t *testing.T, forward contracts.Envelope) []byte {
+		forward.Source, forward.SourceSession, forward.PayloadSummary = "agent", passSender, "an agent's words"
+		return marshalListenerEnvelope(t, forward)
+	}
+	another := plantedCopy{"another key", agent, func(t *testing.T, forward contracts.Envelope) []byte {
+		forward.DedupeKey += "-other"
+		return fromAnAgent(t, forward)
+	}}
+	sameKey := plantedCopy{"its key from an agent", agent, fromAnAgent}
+	fromDispatch := func(made func(string) contracts.Envelope) func(*testing.T) (native.RolePassRequest, contracts.Envelope) {
+		return func(t *testing.T) (native.RolePassRequest, contracts.Envelope) {
+			item := made(passRole)
+			return passOf(t, passDispatch(), item), roleForward{item: item, sessionID: passHolder}.forwarded()
+		}
+	}
+	for sender, made := range map[string]func(*testing.T) (native.RolePassRequest, contracts.Envelope){
+		"a post":   fromDispatch(passPost),
+		"an event": fromDispatch(passEvent),
+		ofASession: func(t *testing.T) (native.RolePassRequest, contracts.Envelope) {
+			item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message")
+			forward := item
+			forward.DedupeKey = callersForwardKey(item)
+			return passOf(t, passSession(passSender, "INFRA"), item), forward
+		},
+		"a daemon's task": func(t *testing.T) (native.RolePassRequest, contracts.Envelope) {
+			item := passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:"+id.New(), "a task")
+			forward := item
+			forward.DedupeKey = callersForwardKey(item)
+			return passOf(t, passDaemon("INFRA"), item), forward
+		},
+		ofADaemon: func(t *testing.T) (native.RolePassRequest, contracts.Envelope) {
+			item := passEnvelope(passRole, "agent", passDaemonSession, "legion-notice:"+id.New(), "a notice")
+			forward := item
+			forward.DedupeKey = callersForwardKey(item)
+			return passOf(t, passDaemon("INFRA"), item), forward
+		},
+	} {
+		planted := []plantedCopy{forged, undecodable, another, elsewhere}
+		if sender != ofASession && sender != ofADaemon {
+			planted = append([]plantedCopy{sameKey}, planted...)
+		}
+		t.Run(sender, func(t *testing.T) {
+			t.Parallel()
+			rig := newSourceRulePassRig(t, true)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			request, forward := made(t)
+			first := bus.KeyedMsgID(forward, agent)
+			msgID := first
+			for _, copy := range planted {
+				msgID = pastOtherMsgID(first, rig.plants(t, copy.subject, copy.data(t, forward), msgID))
+			}
+			eventID := ""
+			for range 2 {
+				answer := rig.send(t, request).require(t, "the send", http.StatusOK)
+				if eventID == "" {
+					eventID = answer.taken.EventID
+				} else if answer.taken.EventID != eventID {
+					t.Errorf("the repeat hears of the event %s, want %s, which the first send stored", answer.taken.EventID, eventID)
+				}
+				var own []bus.StoredMessage
+				for _, stored := range rig.stored(t, agent) {
+					if stored.Keep.Origin != agent {
+						own = append(own, stored)
+					}
+				}
+				if len(own) != 1 || own[0].MsgID != msgID {
+					t.Fatalf("the holder has %+v, want one copy under %s", own, msgID)
+				}
+				rig.deps.confirmed = newConfirmedRecord(t)
+			}
+		})
+	}
+	for _, row := range []struct {
+		planted plantedCopy
+		stands  bool
+	}{{forged, true}, {elsewhere, false}, {undecodable, false}} {
+		t.Run("an event behind "+row.planted.name+", with the source check off", func(t *testing.T) {
+			t.Parallel()
+			rig := newSourceRulePassRig(t, false)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			request, forward := fromDispatch(passEvent)(t)
+			rig.plants(t, row.planted.subject, row.planted.data(t, forward), bus.KeyedMsgID(forward, agent))
+			before := len(rig.stored(t, agent))
+			if answer := rig.send(t, request); row.stands {
+				answer.require(t, "the send", http.StatusOK)
+			} else {
+				answer.requireCode(t, "the send", listenerwire.CodeMaybeStored)
+			}
+			if stored := rig.stored(t, agent); len(stored) != before {
+				t.Fatalf("the holder has %d copies, want %d: nothing new", len(stored), before)
+			}
+		})
+	}
+	t.Run("a session's message past a planted copy that stands behind a withdrawn one", func(t *testing.T) {
+		t.Parallel()
+		rig := newSourceRulePassRig(t, true)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message")
+		forward := item
+		forward.DedupeKey = callersForwardKey(item)
+		first := bus.KeyedMsgID(forward, agent)
+		withdrawn := plantWithdrawn(t, rig.harness.client, passRole, passHolder, forward, first, bus.KeptReceipt{})
+		planted := rig.plants(t, agent, asAnother(t, forward), withdrawnForwardMsgID(first, withdrawn))
+		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).require(t, "the send", http.StatusOK)
+		if stored := rig.stored(t, agent); len(stored) != 3 || stored[2].MsgID != pastOtherMsgID(first, planted) {
+			t.Fatalf("the holder has %+v, want the message once more, under the id that the drain gives it", stored)
+		}
+	})
+	t.Run("a daemon's message owes its receipt under the id past the planted copy", func(t *testing.T) {
+		t.Parallel()
+		rig := newSourceRulePassRig(t, true)
+		rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		item := passEnvelope(passRole, "agent", "", "legion-outbox:"+id.New(), "the daemon's task")
+		forward := item
+		forward.DedupeKey = callersForwardKey(item)
+		first := bus.KeyedMsgID(forward, agent)
+		msgID := pastOtherMsgID(first, rig.plants(t, agent, asAnother(t, forward), first))
+		rig.route(t, "daemon", item, nil).require(t, "the daemon's task on its own route", http.StatusOK)
+		stored := rig.stored(t, agent)
+		if len(stored) != 2 || stored[1].MsgID != msgID || stored[1].Keep.Receipt.ID != receiptKeyPrefix+passRole+"."+msgID {
+			t.Fatalf("the holder has %+v, want the task under %s, with a receipt of that id", stored, msgID)
+		}
+	})
+	t.Run("a session's message behind another session's under the same key", func(t *testing.T) {
+		t.Parallel()
+		rig := newSourceRulePassRig(t, true)
+		rig.claimed(t, passHolder, passRole, "INFRA")
+		const words = "the other session's words"
+		item := passEnvelope(passRole, "agent", passSender, "own-key-"+id.New(), "a message")
+		forward := item
+		forward.DedupeKey, forward.SourceSession, forward.PayloadSummary = callersForwardKey(item), "ses_pass_other_sender", words
+		rig.plants(t, agent, marshalListenerEnvelope(t, forward), bus.KeyedMsgID(forward, agent))
+		rig.send(t, passOf(t, passSession(passSender, "INFRA"), item)).requireKeyTaken(t, "the send", words)
+		if stored := rig.stored(t, agent); len(stored) != 1 {
+			t.Fatalf("the holder has %d copies, want the other session's alone", len(stored))
+		}
+	})
+}
+
+func TestALateFrameWhoseSourceIsRefusedPutsNoCopyOnAKeptLane(t *testing.T) {
+	t.Parallel()
+	rig := newSourceRulePassRig(t, true)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	agent := contracts.LegacyAgentSubject(passHolder)
+	item := passEvent(passRole)
+	forward := roleForward{item: item, sessionID: passHolder}
+	first := forward.msgID(agent)
+	_, late := plantLateFrame(t, rig.harness.client, passHolder, forward.forwarded(), first,
+		bus.Keep{For: time.Hour, Since: time.Now().Add(-2 * lateFrameAge)})
+	for try := range 3 {
+		rig.send(t, passOf(t, passDispatch(), item)).require(t, "the send", http.StatusOK)
+		for _, lane := range []string{bus.KeptRoleSubject(passRole), bus.KeptRoleForSubject(time.Hour, passRole)} {
+			if kept := rig.stored(t, lane); len(kept) != 0 {
+				t.Fatalf("after try %d %s holds %d copies, want none of a frame whose source is refused", try, lane, len(kept))
+			}
+		}
+		if stored := rig.stored(t, agent); len(stored) != 2 || stored[1].MsgID != pastOtherMsgID(first, late) {
+			t.Fatalf("after try %d the holder has %+v, want the message once past the late frame", try, stored)
+		}
+		rig.deps.confirmed = newConfirmedRecord(t)
+	}
+}
+
+func TestARepeatOfDispatchsKnowsTheCopyThatTheDrainHandedOver(t *testing.T) {
+	t.Parallel()
+	for name, made := range map[string]func(string) contracts.Envelope{"a post": passPost, "an event": passEvent} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			rig := newSourceRulePassRig(t, true)
+			request := passOf(t, passDispatch(), made(passRole))
+			rig.send(t, request).require(t, "the hand-over with no holder", http.StatusAccepted)
+			rig.claimed(t, passHolder, passRole, "INFRA")
+			rig.requireDrained(t, *rig.deps.delivery)
+			rig.send(t, request).require(t, "the repeat, to the holder", http.StatusOK)
+			rig.requireOneFromDispatch(t, contracts.LegacyAgentSubject(passHolder))
+		})
+	}
+}
+
+func TestASendWaitsForACopyThatCannotBeReadNow(t *testing.T) {
+	t.Parallel()
+	agent := contracts.LegacyAgentSubject(passHolder)
+	reads := bustest.StartUnreadableReads(t, testnats.URL(t))
+	rig := newSourceRulePassRigOn(t, reads.URL(), true)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	item := passEvent(passRole)
+	request, forward := passOf(t, passDispatch(), item), roleForward{item: item, sessionID: passHolder}
+	planted := rig.plants(t, agent, marshalListenerEnvelope(t, forward.forwarded()), forward.msgID(agent))
+	reads.Damage(agent, planted)
+	reads.Fail(bustest.LastRead, agent, -1)
+	rig.send(t, request).requireCode(t, "the send while the copy under its id cannot be read", listenerwire.CodeMaybeStored)
+	reads.Heal()
+	if stored := rig.stored(t, agent); len(stored) != 1 {
+		t.Fatalf("the holder has %d copies, want the unread one alone", len(stored))
+	}
+	rig.send(t, request).require(t, "the send once the copy is read as planted", http.StatusOK)
+	if stored := rig.stored(t, agent); len(stored) != 2 || stored[1].Keep.Origin != passDispatchSends {
+		t.Fatalf("the holder has %+v, want Dispatch's copy behind the planted one", stored)
+	}
+}
+
+func TestASendPastAPlantedCopyFollowsItsRoleToTheNextHolder(t *testing.T) {
+	t.Parallel()
+	const next = "ses_pass_next_holder"
+	agent, nextAgent := contracts.LegacyAgentSubject(passHolder), contracts.LegacyAgentSubject(next)
+	rig := newSourceRulePassRig(t, true)
+	rig.claimed(t, passHolder, passRole, "INFRA")
+	item := passEvent(passRole)
+	first := roleForward{item: item, sessionID: passHolder}
+	rig.plants(t, agent, marshalListenerEnvelope(t, first.forwarded()), first.msgID(agent))
+
+	delivery := *rig.deps.delivery
+	forward := delivery.forwardRole
+	var moves sync.Once
+	delivery.forwardRole = func(ctx context.Context, subject string, sent contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		wait, err := forward(ctx, subject, sent, msgID, timeout, keep)
+		if err != nil {
+			return nil, err
+		}
+		return func() (bus.StoredAck, error) {
+			ack, err := wait()
+			moves.Do(func() { rig.claimed(t, next, passRole, "INFRA") })
+			return ack, err
+		}, nil
+	}
+	rig.deps.delivery = &delivery
+	for _, what := range []string{"the send", "its repeat on another listener"} {
+		rig.send(t, passOf(t, passDispatch(), item)).require(t, what, http.StatusOK)
+		rig.deps.confirmed = newConfirmedRecord(t)
+	}
+	if stored := rig.stored(t, nextAgent); len(stored) != 1 || stored[0].MsgID != (roleForward{item: item, sessionID: next}).msgID(nextAgent) {
+		t.Fatalf("the next holder has %+v, want one copy, under its own id", stored)
+	}
+	if stored := rig.stored(t, agent); len(stored) != 1 {
+		t.Fatalf("the former holder has %d copies, want the planted one alone", len(stored))
+	}
+}
+
+func TestAKeptMessagePassesAnAgentsCopyUnderItsOwnKey(t *testing.T) {
+	t.Parallel()
+	agent, lane := contracts.LegacyAgentSubject(passHolder), bus.KeptRoleSubject(passRole)
+	byTheRoleService := func(t *testing.T, rig *passRig, item contracts.Envelope) passedAs {
+		return rig.send(t, passOf(t, passDispatch(), item))
+	}
+	for name, row := range map[string]struct {
+		item contracts.Envelope
+		keep func(t *testing.T, rig *passRig, item contracts.Envelope) passedAs
+	}{
+		"a post":   {passPost(passRole), byTheRoleService},
+		"an event": {passEvent(passRole), byTheRoleService},
+		"a daemon's task": {passEnvelope(passRole, "agent", passDaemonSession, "legion-outbox:"+id.New(), "a task"), func(t *testing.T, rig *passRig, item contracts.Envelope) passedAs {
+			rig.broker.Says("daemon", daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
+			return rig.route(t, "daemon", item, nil)
+		}},
+	} {
+		for _, planted := range []struct {
+			place, subject string
+			otherKeys      []string
+		}{
+			{"on the holder's subject", agent, []string{""}},
+			{"on the lane", lane, []string{""}},
+			{"on the lane, under another key", lane, []string{"-other"}},
+			{"twice on the lane", lane, []string{"", "-other"}},
+		} {
+			for _, on := range []bool{true, false} {
+				if !on && name != "an event" {
+					continue
+				}
+				t.Run(fmt.Sprintf("%s, planted %s, source check %t", name, planted.place, on), func(t *testing.T) {
+					t.Parallel()
+					rig := newSourceRulePassRig(t, on)
+					rig.claimed(t, passHolder, passRole, "INFRA")
+					rig.goesSilent()
+					forward := row.item
+					forward.DedupeKey = roleForwardDedupePrefix + row.item.DedupeKey
+					msgID := bus.KeyedMsgID(forward, agent)
+					identity := keptRoleIdentity(passRole, row.item)
+					for _, otherKey := range planted.otherKeys {
+						copied, id := forward, msgID
+						if planted.subject == lane {
+							copied, id = row.item, identity.LogicalID()
+							copied.DedupeKey += otherKey
+						}
+						copied.Source, copied.SourceSession, copied.PayloadSummary = "agent", passSender, "an agent's words"
+						identity.After = rig.plants(t, planted.subject, marshalListenerEnvelope(t, copied), id)
+					}
+					if planted.subject == agent {
+						msgID = pastOtherMsgID(msgID, identity.After)
+					}
+					answer := row.keep(t, rig, row.item)
+					if on {
+						answer.require(t, "the message for a silent holder", http.StatusAccepted)
+					}
+					awaitKeptHandoversIdle(t, rig.deps.delivery, passRole)
+					rig.comesBack(t)
+					rig.requireDrained(t, *rig.deps.delivery)
+					var got contracts.Envelope
+					stored := rig.stored(t, agent)
+					if !on {
+						if len(stored) != len(planted.otherKeys) {
+							t.Fatalf("the holder has %+v, want what was planted alone", stored)
+						}
+						return
+					}
+					last := len(planted.otherKeys)
+					if len(stored) != last+1 || stored[last].MsgID != msgID {
+						t.Fatalf("the holder has %+v, want the kept message behind what was planted, under %s", stored, msgID)
+					}
+					if err := json.Unmarshal(stored[last].Data, &got); err != nil || got.PayloadSummary != row.item.PayloadSummary {
+						t.Fatalf("the holder was sent %+v (%v), want the kept message's own words", got, err)
+					}
+				})
+			}
 		}
 	}
 }

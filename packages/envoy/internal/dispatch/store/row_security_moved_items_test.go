@@ -1,9 +1,13 @@
+//go:build testhooks
+
 package store
 
 import (
 	"testing"
 
 	"github.com/jackc/pgerrcode"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // TestNoItemChangesItsProjectUnseen: the database refuses to delete a project, and another key for it, also where only its own
@@ -17,6 +21,7 @@ func TestNoItemChangesItsProjectUnseen(t *testing.T) {
 		item  = "98000000-0000-4000-8000-000000000001"
 	)
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('ALPHA', 'Alpha', 'carol'), ('BETA', 'Beta', 'carol'), ('EMPTY', 'Empty', 'carol')`)
 	changeRow(t, database, `insert into issues (key, project_key, number, title, rank, created_by) values
 		('ALPHA-1', 'ALPHA', 1, 'A public issue', '1', $1), ('BETA-1', 'BETA', 1, 'A private issue', '2', $1)`, carol)

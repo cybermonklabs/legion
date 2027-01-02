@@ -32,8 +32,8 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 	}
 
 	recordScratchProtectedMerges(t, r.board.database, scratchProtectedMerge{issue: r.issue, taskKey: slot.Key})
-	repository := "/api/v1/projects/LEGION/default-repository"
-	dispatchCallAs(t, r.board.base, http.MethodPut, repository, map[string]string{"repo": liveRepo}, nil, asPerson)
+	project := "/api/v2/projects/LEGION"
+	dispatchCallAs(t, r.board.base, http.MethodPatch, project, map[string]string{"default_repository": liveRepo}, nil, asPerson)
 	var uploaded struct {
 		Artifact struct {
 			ID string `json:"id"`
@@ -69,7 +69,7 @@ func TestAVerifiedChildsReopenAfterAFailedCheckReleasesTheGrantItsAncestorsStopH
 		t.Fatalf("premise: the close of %s must be verified: %+v, %v", r.issue, state, err)
 	}
 	result("fail", "The default branch does not carry the document.")
-	dispatchCallAs(t, r.board.base, http.MethodPut, repository, map[string]any{"repo": nil}, nil, asPerson)
+	dispatchCallAs(t, r.board.base, http.MethodPatch, project, map[string]any{"default_repository": nil}, nil, asPerson)
 	r.move("todo")
 	if reopened, held := r.read(); !reopened.Open || reopened.Status != "todo" || held.ClosedAt != nil || held.Attempt != original {
 		t.Fatalf("premise: the person's todo must reopen the child with the old grant still open: open %t, status %s, slot %+v",

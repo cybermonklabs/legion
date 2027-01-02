@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A search by meaning over `meaning_vectors` says when a project's vectors moved while it ran. The
+  search's first reader connection holds the lock that keeps those vectors where they are. Where
+  that connection was lost, or gave up on a lock, a move could commit under the search's later
+  reads. They then found none of that project's vectors, and the page left its matches out with no
+  mark. Such a search now looks once more after its page is read, and answers `degraded:
+  "meaning_partial"` where a project that it reads has moved. A search that keeps its first reader
+  sends no statement more than before.
+time: 2026-12-31T05:37:03Z
+custom:
+  Issue: INFRA-7302

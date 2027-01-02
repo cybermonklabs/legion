@@ -47,10 +47,22 @@ type State struct {
 	LowestPluginContract *int                    `json:"lowestPluginContract,omitempty"`
 	IntakeGiveUps        IntakeGiveUpsView       `json:"intakeGiveUps"`
 	ProjectRelease       *ProjectReleaseResponse `json:"projectRelease,omitempty"`
+	KeptVolumes          *KeptVolumesView        `json:"keptVolumes,omitempty"`
 	intakeGiveUpsHidden  bool
 }
 
 const ClaimsToRefreshField = "claimsToRefresh"
+
+// KeptVolumesView is the project's issue Sandboxes that own a kept volume claim, read from the
+// daemon's Sandbox store, against runtime.kubernetes.sandbox.microvm.keep_volume_limit (Limit
+// absent: no limit), and how many times this daemon process refused a kept volume because the
+// count was at the limit: a new issue Sandbox made with a pod-owned disk, or a wait of a launch
+// under codex_issues.
+type KeptVolumesView struct {
+	Claims   int   `json:"claims"`
+	Limit    *int  `json:"limit,omitempty"`
+	Refusals int64 `json:"refusals"`
+}
 
 type ConsumerLagView struct {
 	Name             string     `json:"name"`
@@ -448,9 +460,29 @@ type Issue struct {
 	StartWaitsForPod      []StartWaitView                `json:"startWaitsForPod,omitempty"`
 	startWaitsHidden      bool
 	Tasks                 []TaskView `json:"tasks,omitempty"`
+	Plan                  *PlanView  `json:"plan,omitempty"`
+	// NoPlanSelected is set by the goal view alone, on an issue imported into Dispatch's task
+	// workflow for which Dispatch selects no plan: the issue has no plan and no task, and no default
+	// task runs for it (readNativeGoalPlans).
+	NoPlanSelected bool `json:"noPlanSelected,omitempty"`
 
 	branchRefusedForCaller bool
 	pullRequestsForCaller  bool
+	taskWorkflowImported   bool
+}
+
+// MarkTaskWorkflowImported records that the daemon imported the issue into Dispatch's task workflow,
+// so Dispatch holds the issue's plan and tasks and the daemon's own rows of them are the copy the
+// import read. The answer does not carry it; the goal view reads it to take the issue's plan and
+// tasks from Dispatch where it would otherwise keep the daemon's own (readNativeGoalPlans).
+func (i *Issue) MarkTaskWorkflowImported() {
+	i.taskWorkflowImported = true
+}
+
+type PlanView struct {
+	Document string `json:"document,omitempty"`
+	Version  int    `json:"version"`
+	Source   string `json:"source"`
 }
 
 type TaskView struct {
@@ -464,6 +496,9 @@ type TaskView struct {
 	Role           string           `json:"role,omitempty"`
 	Agent          string           `json:"agent,omitempty"`
 	Claim          claim.Token      `json:"claim,omitempty"`
+	WorkerState    string           `json:"workerState,omitempty"`
+	WorkerInTurn   *bool            `json:"workerInTurn,omitempty"`
+	LastMovedAt    *time.Time       `json:"lastMovedAt,omitempty"`
 	PhaseEntry     int64            `json:"phaseEntry,omitempty"`
 	GivenEntry     int64            `json:"givenEntry,omitempty"`
 	PhaseEntryRole claim.Role       `json:"phaseEntryRole,omitempty"`

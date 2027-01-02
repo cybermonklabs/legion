@@ -1,3 +1,4 @@
+import type { ArchitectureSource } from "@legion/contracts";
 import { GITHUB_REPOSITORY_NAME_PATTERN } from "@legion/contracts/github-repository-names";
 import { Button, Field, Input } from "@legion/design/ui";
 import {
@@ -8,15 +9,20 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useState } from "react";
-
-import { api, apiErrorMessage, isSourceNotFound, removedEvenIfGone } from "../../api/client";
+import {
+  api,
+  apiErrorMessage,
+  errorWorthRetry,
+  isSourceNotFound,
+  removedEvenIfGone,
+} from "../../api/client";
 import { projectArchitectureSourcesQuery, projectsQuery } from "../../api/queries";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { holdReadThrough } from "../../api/read-bound";
-import type { ArchitectureSource } from "../../api/types";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -36,13 +42,8 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import {
-  refusedNote,
-  stoppedNote,
-  useKeyedWrite,
-  useRefusalOfSubject,
-} from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
+import { writeFailure } from "../writes/keyed-write";
+import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
 interface SourceKey {
   readonly project: string;
@@ -56,6 +57,7 @@ function sourcesKey(project: string): QueryKey {
 function sourcesOfEveryProject(reads: UseQueryResult<ArchitectureSource[]>[]) {
   const failed = reads.filter((read) => read.isError);
   return {
+    error: errorWorthRetry(failed.map((read) => read.error)),
     isError: failed.length > 0,
     isFetching: failed.some((read) => read.isFetching),
     isPending: reads.some((read) => read.isPending),
@@ -149,6 +151,30 @@ export function ArchitectureSourcesSection(): ReactNode {
   const refreshRefused = useRefusalOfSubject(refreshSource, listed)
     ? refreshSource.variables
     : undefined;
+  const saveFailure = writeFailure(
+    saveSource,
+    "the architecture source",
+    "saved",
+    apiErrorMessage(saveSource.error, "Couldn't save the architecture source.")
+  );
+  const deleteFailure =
+    deleteRefused === undefined
+      ? undefined
+      : writeFailure(
+          deleteSource,
+          `the removal of ${sourceName(deleteRefused)}`,
+          "made",
+          `Couldn't delete ${sourceName(deleteRefused)}.`
+        );
+  const refreshFailure =
+    refreshRefused === undefined
+      ? undefined
+      : writeFailure(
+          refreshSource,
+          `the refresh of ${sourceName(refreshRefused)}`,
+          "made",
+          refusedNote(`refresh ${sourceName(refreshRefused)}`, refreshSource.error)
+        );
 
   return (
     <section aria-labelledby={ARCHITECTURE_SOURCES_HEADING_ID}>
@@ -289,6 +315,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           {sources.isError ? (
             <div className="mt-6">
               <QueryError
+                error={sources.error}
                 message="Couldn't load architecture sources."
                 onRetry={sources.refetch}
                 retrying={sources.isFetching}
@@ -297,7 +324,7 @@ export function ArchitectureSourcesSection(): ReactNode {
           ) : null}
 
           <form
-            className={`mt-6 grid gap-4 rounded-xl border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}
+            className={`mt-6 grid gap-4 rounded-lg border p-4 sm:grid-cols-2 sm:items-end ${borderDefault}`}
             onSubmit={submit}
           >
             <ProjectSelect
@@ -340,41 +367,28 @@ export function ArchitectureSourcesSection(): ReactNode {
           {saveSource.isError ? (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(saveSource, "the architecture source", "saved") ??
-                  apiErrorMessage(saveSource.error, "Couldn't save the architecture source.")
+                message={saveFailure.message}
+                onRetry={
+                  saveFailure.retryable ? () => submitGuard.retryLast(saveSource) : undefined
                 }
-                onRetry={() => submitGuard.retryLast(saveSource)}
                 retrying={saveSource.isPending}
               />
             </div>
           ) : null}
-          {deleteRefused === undefined ? null : (
+          {deleteFailure === undefined ? null : (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(
-                    deleteSource,
-                    `the removal of ${sourceName(deleteRefused)}`,
-                    "made"
-                  ) ?? `Couldn't delete ${sourceName(deleteRefused)}.`
-                }
-                onRetry={deleteSource.retry}
+                message={deleteFailure.message}
+                onRetry={deleteFailure.retryable ? deleteSource.retry : undefined}
                 retrying={deleteSource.isPending}
               />
             </div>
           )}
-          {refreshRefused === undefined ? null : (
+          {refreshFailure === undefined ? null : (
             <div className="mt-4">
               <QueryError
-                message={
-                  stoppedNote(
-                    refreshSource,
-                    `the refresh of ${sourceName(refreshRefused)}`,
-                    "made"
-                  ) ?? refusedNote(`refresh ${sourceName(refreshRefused)}`, refreshSource.error)
-                }
-                onRetry={refreshSource.retry}
+                message={refreshFailure.message}
+                onRetry={refreshFailure.retryable ? refreshSource.retry : undefined}
                 retrying={refreshSource.isPending}
               />
             </div>

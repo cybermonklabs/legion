@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
+import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -53,13 +53,6 @@ beforeEach(() => {
   resetAdviceMemory();
 });
 
-function problem(status: number, code: string, error: string): Response {
-  return new Response(
-    JSON.stringify({ type: "about:blank", title: code, status, detail: error, code, error }),
-    { status, headers: { "Content-Type": "application/problem+json" } }
-  );
-}
-
 function reviewsPage(request: Request, reviews: readonly unknown[]): Response {
   const { searchParams } = new URL(request.url);
   const limit = Number(searchParams.get("limit"));
@@ -90,7 +83,10 @@ function review(version: number) {
 }
 
 async function dispatchAnswer(request: Request): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
+  if (searchParams.has("dry_run")) {
+    return Response.json({ id: (await request.json()).comparison, outcome: "passed" });
+  }
   switch (`${request.method} ${pathname}`) {
     case "GET /api/v1/projects/DSP/artifacts/runbook-md":
       return Response.json({ ...RUNBOOK, versions: [VERSION] });
@@ -124,13 +120,17 @@ async function dispatchAnswer(request: Request): Promise<Response> {
       );
     case "POST /api/v2/artifacts/runbook-3/asks":
       return Response.json(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          id: "ask-1",
-          artifact_id: RUNBOOK.id,
-          issue_key: null,
-          question: (await request.json()).question,
-          urgency: "med",
-        }),
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            id: "ask-1",
+            artifact_id: RUNBOOK.id,
+            issue_key: null,
+            question: (await request.json()).question,
+            urgency: "med",
+          },
+          201
+        ),
         { status: 201 }
       );
     case "POST /api/v2/artifacts/runbook-3/comments":
@@ -144,19 +144,24 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         }),
         { status: 201 }
       );
-    case "POST /api/v1/artifacts/runbook-3/edits":
+    case "POST /api/v2/artifacts/runbook-3/edits": {
+      const { precondition } = await request.json();
       return Response.json(
-        routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+        routeAnswer("POST /api/v2/artifacts/{id}/edits", {
           applied: 1,
           changed: true,
           lost_ops: [],
-          token: "sha256:edited",
+          ...(precondition?.document === undefined ? {} : { token: "sha256:edited" }),
           written: "",
           version: { ...VERSION, number: 3 },
         })
       );
+    }
   }
-  return problem(404, "NOT_FOUND", `no route for ${request.method} ${pathname}`);
+  return problemAnswer(404, {
+    code: "NOT_FOUND",
+    error: `no route for ${request.method} ${pathname}`,
+  });
 }
 
 const stubDispatch = keyedLayer(async (input: string | URL | Request, init?: RequestInit) => {
@@ -237,11 +242,14 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "ask",
       ["ask", ...RUNBOOK_FLAGS, "--question", "The runbook is ready. How should we publish it?"],
-      ["POST /api/v2/artifacts/runbook-3/asks"],
+      [
+        "POST /api/v2/artifacts/runbook-3/asks?dry_run=true",
+        "POST /api/v2/artifacts/runbook-3/asks",
+      ],
       [
         "Asked ask-1 on DSP/runbook-md (urgency med): The runbook is ready. How should we publish it?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "You follow this ask: its answer and replies reach you directly.",
         "Following ask ask-1 on DSP/runbook-md: its answer and replies reach you directly (dispatch unfollow --ask ask-1 to stop following it).",
         "",
@@ -287,12 +295,18 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     ]);
   });
 
+  const removal = [
+    "doc-edit",
+    ...RUNBOOK_FLAGS,
+    "--ops-json",
+    JSON.stringify([{ op: "delete", block: "p-1" }]),
+  ];
+
   test("doc-edit reads the blocks that a delete takes away", async () => {
     const { code, stdout } = await run([
-      "doc-edit",
-      ...RUNBOOK_FLAGS,
-      "--ops-json",
-      JSON.stringify([{ op: "delete", block: "p-1" }]),
+      ...removal,
+      "--precondition-json",
+      JSON.stringify({ document: "sha256:read" }),
     ]);
 
     expect(stdout).toBe("Applied 1 ops (version 3)\nDocument token: sha256:edited\n");
@@ -309,24 +323,29 @@ describe("a document command sends its call to /api/v2 and prints what it printe
         : undefined
     );
 
-    const { code, stdout } = await run([
-      "doc-edit",
-      ...RUNBOOK_FLAGS,
-      "--ops-json",
-      JSON.stringify([{ op: "delete", block: "p-1" }]),
-    ]);
+    const { code, stdout } = await run(removal);
 
     expect(stdout).toContain("NOT_DOCUMENT: artifact is not a document");
     expect(code).toBe(1);
     expect(routes("POST ")).toEqual([]);
   });
-});
 
-test("a blank address of lenses is refused in the words of the one address that the command takes", async () => {
-  expect(await refusalOf(client().lenses(" "))).toBe(
-    "INVALID_QUERY: on is required: the dispatch:// address of the node whose lenses are read"
-  );
-  expect(sent).toEqual([]);
+  test("doc-edit prints which read gives the token that a 428 asks for, and sends the edit once, with no token of its own", async () => {
+    const bodies: unknown[] = [];
+    const words =
+      'operation 0: a delete of block "p-1" removes all that the block holds, so it needs the token of a read. Nothing was written. Read the document with dispatch doc-read.';
+    answers.push(async (request) => {
+      if (request.method !== "POST") return undefined;
+      bodies.push(await request.clone().json());
+      return problemAnswer(428, { code: "PRECONDITION_REQUIRED", error: words });
+    });
+
+    const { code, stdout } = await run(removal);
+
+    expect(stdout).toContain(`PRECONDITION_REQUIRED: ${words}`);
+    expect(code).toBe(1);
+    expect(bodies).toEqual([expect.not.objectContaining({ precondition: expect.anything() })]);
+  });
 });
 
 describe("a refusal that /api/v2 names with another code is printed with the code of /api/v1", () => {
@@ -339,6 +358,19 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
   };
   const rename = (dispatch: DispatchClient) =>
     dispatch.renameArtifact("runbook-3", { name: "guide.md", actor });
+  const edit = (dispatch: DispatchClient) =>
+    dispatch.docEdit("runbook-3", {
+      ops: [{ op: "replace", find: "Runbook", with: "Guide" }],
+      actor,
+    });
+  const message = (dispatch: DispatchClient) =>
+    dispatch.message("DSP-1", { body: "It shipped.", actor });
+  const corrections = {
+    "an edit of a message": (dispatch: DispatchClient) =>
+      dispatch.editMessage("message-1", { body: "It ships at noon.", actor }),
+    "a delete of a message": (dispatch: DispatchClient) =>
+      dispatch.deleteMessage("message-1", actor),
+  };
   const refusals: (readonly [
     string,
     (dispatch: DispatchClient) => Promise<unknown>,
@@ -390,12 +422,37 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       "ISSUE_NOT_FOUND: issue not found",
     ],
     [
-      "a lens",
-      (dispatch) =>
-        dispatch.invokeLens("DSP-1", { kind: "pre-mortem", on: "dispatch://DSP-1/spec", actor }),
+      "a message on no issue",
+      message,
       [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
-      'NOT_FOUND: no node "dispatch://DSP-1/spec" under DSP-1',
+      "NOT_FOUND: not found",
     ],
+    [
+      "a message on no issue in the words that stay",
+      message,
+      [404, "ISSUE_NOT_FOUND", "issue not found"],
+      "ISSUE_NOT_FOUND: issue not found",
+    ],
+    ...Object.entries(corrections).flatMap(([name, call]) => [
+      [
+        `${name} that is not there`,
+        call,
+        [404, "MESSAGE_NOT_FOUND", "no message has the id message-1"],
+        "NOT_FOUND: not found",
+      ] as const,
+      [
+        `${name} that is not there, whose words stay`,
+        call,
+        [404, "MESSAGE_NOT_FOUND", "message not found"],
+        "NOT_FOUND: message not found",
+      ] as const,
+      [
+        `${name} that is deleted, whose words are the same`,
+        call,
+        [409, "POST_DELETED", "this message is deleted"],
+        "POST_DELETED: this message is deleted",
+      ] as const,
+    ]),
     [
       "a round trip of text",
       (dispatch) => dispatch.markdownRoundTrip("# Notes\n"),
@@ -423,6 +480,30 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
         ] as const
     ),
     [
+      "an edit that makes a document too large to store",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "operation 0: document too large to store: 11 MiB of text"],
+      "CAP_EXCEEDED: operation 0: document too large to store: 11 MiB of text",
+    ],
+    [
+      "an edit past the bound of a request, whose codes are the same",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "request body too large"],
+      "REQUEST_TOO_LARGE: request body too large",
+    ],
+    [
+      "an edit of a plan whose role another session holds",
+      edit,
+      [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+      "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+    ],
+    [
+      "an edit of a plan that moved",
+      edit,
+      [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+      "STATE_STALE: the plan moved",
+    ],
+    [
       "a comment past the bound of a request, whose codes are the same",
       (dispatch) => dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),
       [413, "REQUEST_TOO_LARGE", "request body too large"],
@@ -432,27 +513,59 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
 
   test.each(refusals)("%s", async (_name, call, [status, code, error], printed) => {
     answers.push((request) =>
-      request.method === "GET" ? undefined : problem(status, code, error)
+      request.method === "GET" ? undefined : problemAnswer(status, { code, error })
     );
 
     expect(await refusalOf(call(client()))).toBe(printed);
   });
 
-  test("so is the refusal of a retry after an answer that was lost, which keeps its path and its key", async () => {
-    answers.push((request) => {
-      if (request.method === "GET") return undefined;
-      return routes("PATCH ").length === 1
-        ? new Response("<html>502</html>", {
-            status: 502,
-            headers: { "Content-Type": "text/html" },
-          })
-        : problem(409, "RUN_REPORT_CONFLICT", "the plan moved");
-    });
+  test.each([
+    [
+      "a rename",
+      rename,
+      "PATCH /api/v2/artifacts/runbook-3",
+      [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+      "STATE_STALE: the plan moved",
+    ],
+    [
+      "a message on no issue",
+      message,
+      "POST /api/v2/issues/DSP-1/messages",
+      [404, "ISSUE_NOT_FOUND", "no issue DSP-1"],
+      "NOT_FOUND: not found",
+    ],
+    [
+      "an edit of a message that is not there",
+      corrections["an edit of a message"],
+      "PATCH /api/v2/messages/message-1",
+      [404, "MESSAGE_NOT_FOUND", "message not found"],
+      "NOT_FOUND: message not found",
+    ],
+    [
+      "a delete of a message that is not there",
+      corrections["a delete of a message"],
+      "DELETE /api/v2/messages/message-1",
+      [404, "MESSAGE_NOT_FOUND", "no message has the id message-1"],
+      "NOT_FOUND: not found",
+    ],
+  ] as const)(
+    "so is the refusal of a retry after an answer that was lost, which keeps its path and its key: %s",
+    async (_name, call, route, [status, code, error], printed) => {
+      answers.push((request) => {
+        if (request.method === "GET") return undefined;
+        return routes(route).length === 1
+          ? new Response("<html>502</html>", {
+              status: 502,
+              headers: { "Content-Type": "text/html" },
+            })
+          : problemAnswer(status, { code, error });
+      });
 
-    expect(await refusalOf(rename(client()))).toBe(
-      "DispatchWriteUnsettledError: STATE_STALE: the plan moved (the last of 2 attempts), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key."
-    );
-    expect(routes("PATCH ")).toEqual(Array(2).fill("PATCH /api/v2/artifacts/runbook-3"));
-    expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
-  });
+      expect(await refusalOf(call(client()))).toBe(
+        `DispatchWriteUnsettledError: ${printed} (the last of 2 attempts), and an earlier attempt of the write may have reached Dispatch, so it may or may not have taken effect. Dispatch finishes an attempt it received whatever this command does, so read the write back before you send it again: a new command sends it under a new key.`
+      );
+      expect(sent.map((request) => request.route)).toEqual([route, route]);
+      expect(new Set(sent.map(({ key }) => key)).size).toBe(1);
+    }
+  );
 });

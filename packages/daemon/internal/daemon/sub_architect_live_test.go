@@ -38,12 +38,9 @@ import (
 )
 
 const (
-	subArchitectCap       = 6
-	subArchitectClockLag  = time.Hour
-	subArchitectGate      = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
-	subArchitectOwnership = "Its own architect is queued and owns its decomposition, children and acceptance while holding the role. " +
-		"You hear its child-status and child-closed notices, a worker-died or worker-stalled of its architect, " +
-		"and its other notices while its architect does not hold the role"
+	subArchitectCap      = 6
+	subArchitectClockLag = time.Hour
+	subArchitectGate     = "7d2e4f6a-8b1c-4e3d-9a5f-0c2b4d6e8f1a"
 	subArchitectPlanTask = "plan"
 	subArchitectPlanKey  = "b239b31c-0026-4fd6-8816-c58b7eda3574"
 	subArchitectPlanRun  = "93f067a9-c001-43cd-ac0d-7afc390e661f"
@@ -56,6 +53,7 @@ type subArchitectLive struct {
 	clock                                                           *hourClock
 	built                                                           *built
 	logged                                                          *recordingLog
+	passes                                                          *owedPassTimer
 	dispatch                                                        *subArchitectDispatch
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
 	root, childArchitect, todoArchitect                             *subArchitectSession
@@ -93,6 +91,7 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.clock = r.clock
+	o.owedPasses = func(timer *owedPassTimer) { r.passes = timer }
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
 	r.logged = newRecordingLog(r.log())
@@ -164,13 +163,7 @@ func (r *subArchitectLive) releaseStep() {
 	if got := fmt.Sprintf("generation=%v launch=%v issues=%v", line.Attrs["generation"], line.Attrs["launch"], line.Attrs["issues"]); got != want {
 		t.Fatalf("the daemon's line for %s's catch-up names %s, want %s", c, got, want)
 	}
-	started := r.waitTold(r.tree, "the child-status notice that "+c+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, c+" was admitted under "+r.tree)
-	})
-	if !strings.HasSuffix(started.Reason, ". "+subArchitectOwnership) {
-		t.Fatalf("%s's architect was told that %s started as %q, want it to end %q", r.tree, c, started.Reason, subArchitectOwnership)
-	}
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, started.Reason)
+	r.wantStartUntold(c, r.tree)
 }
 
 func (r *subArchitectLive) grandchildStep() {
@@ -185,16 +178,7 @@ func (r *subArchitectLive) grandchildStep() {
 		t.Fatalf("the daemon records %s as %+v, want it under %s in the tree of %s", g, recorded, c, r.tree)
 	}
 	r.note("read back: the daemon records %s under %s in the tree of %s", g, c, r.tree)
-	startsG := func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, g+" was admitted under "+r.tree)
-	}
-	told := r.waitTold(c, "the child-status notice that "+g+" started", startsG)
-	r.note("read back: a child-status notice on %s's architect topic — %s", c, told.Reason)
-	if root := slices.IndexFunc(r.told(r.tree), startsG); root >= 0 {
-		t.Fatalf("%s's architect topic was also told that %s started; want it told to %s's architect alone", r.tree, g, c)
-	}
-	r.loggedPublish("child-status", g, r.token(c, claim.RoleArchitect))
-	r.note("read back: %s's architect topic holds no child-status of %s", r.tree, g)
+	r.wantStartUntold(g, c, r.tree)
 }
 
 func (r *subArchitectLive) ownershipStep() {
@@ -278,10 +262,7 @@ func (r *subArchitectLive) blockerStep() {
 	if slices.ContainsFunc(admission.Blocked, func(row api.BlockedIssue) bool { return row.Issue == e }) {
 		t.Fatalf("after %s closed, the daemon lists %s as holding a slot and still shows it blocked: %+v", b, e, admission.Blocked)
 	}
-	told := r.waitTold(r.tree, "the child-status notice that "+e+" started", func(n record.Notice) bool {
-		return n.Kind == "child-status" && strings.HasPrefix(n.Reason, e+" was admitted under "+r.tree)
-	})
-	r.note("read back: a child-status notice on %s's architect topic — %s", r.tree, told.Reason)
+	r.wantStartUntold(e, r.tree)
 }
 
 func (r *subArchitectLive) failureStep() {
@@ -355,6 +336,15 @@ func (r *subArchitectLive) failureStep() {
 		t.Fatalf("%s's launch is held until %s, want still until %s", architect, still.DueAt, hold.DueAt)
 	}
 	sessionLost := func(n record.Notice) bool { return n.Kind == "session-lost" }
+	testwait.Eventually(t, "the session-lost of "+c+"'s planner to be tried and kept queued, or told", func() bool {
+		var kept bool
+		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from outbox
+			where kind = $1 and issue = $2 and payload->>'kind' = 'session-lost' and attempts > 0)`,
+			string(record.OutboxKindNotice), c).Scan(&kept); err != nil {
+			t.Fatalf("read the queued session-lost of %s's planner: %v", c, err)
+		}
+		return kept || slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost)
+	})
 	if slices.ContainsFunc(r.told(r.tree), sessionLost) || slices.ContainsFunc(r.told(c), sessionLost) {
 		t.Fatalf("the session-lost of %s's planner was told while %s's own architect, which holds the role, waits for its held launch, want it held for that architect", c, c)
 	}
@@ -369,15 +359,16 @@ func (r *subArchitectLive) failureStep() {
 	if err != nil {
 		t.Fatalf("take the daemon's fact gate before advancing its clock: %v", err)
 	}
-	r.clock.pass(hold.DueAt.Add(time.Second).Sub(r.clock.Now()) + time.Millisecond)
+	r.clock.passBeyond(hold.DueAt)
 	release()
 	mark = len(r.rt.Calls())
 	r.clock.passTheHold(hold.DueAt)
+	countOnlyPassesFrom(r.passes, r.clock.Now())
 	r.note("advanced the daemon's clock past %s, the end of the hour of the failed launches, and fired the held launch's timer", hold.DueAt.Format(time.RFC3339Nano))
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)
-	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile {
-		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session file %s", architect, launches, booted.SessionFile)
+	if len(launches) != 1 || launches[0].Method != "Resume" || relaunch.ResumeSessionFile != booted.SessionFile || relaunch.ResumeSessionID != booted.Session {
+		t.Fatalf("the end of the hold launched %s %+v, want one resume of its session %s from its file %s", architect, launches, booted.Session, booted.SessionFile)
 	}
 	r.note("read back: the fake runtime was asked to resume %s from %s (launch %d)", architect, relaunch.ResumeSessionFile, relaunch.Generation)
 	r.childArchitect = r.register(c, claim.RoleArchitect, booted.Session, mark)
@@ -502,8 +493,6 @@ func (r *subArchitectLive) waitClaim(token claim.Token, what string, want func(a
 	testwait.Eventually(r.t, string(token)+" "+what, func() bool { return want(r.d.claim(token)) })
 }
 
-// launchHeld waits for GET /legion/v1/state to show key's architect with its launch held for its failed
-// launches, and returns that wake. The state's own list of waiting wakes leaves held launches out.
 func (r *subArchitectLive) launchHeld(key string) api.WakeView {
 	r.t.Helper()
 	var held api.WakeView
@@ -620,6 +609,19 @@ func (r *subArchitectLive) told(key string) []record.Notice {
 		notices = append(notices, notice)
 	}
 	return notices
+}
+
+// wantStartUntold wants no child-status about the start of child on the topic of any architect above it.
+func (r *subArchitectLive) wantStartUntold(child string, above ...string) {
+	r.t.Helper()
+	for _, key := range above {
+		for _, n := range r.told(key) {
+			if n.Kind == "child-status" && strings.HasPrefix(n.Reason, child+" ") {
+				r.t.Fatalf("%s's architect topic was told %q; want nothing of the start of %s, which asks nothing of it", key, n.Reason, child)
+			}
+		}
+		r.note("read back: %s's architect topic holds no child-status about the start of %s", key, child)
+	}
 }
 
 func (r *subArchitectLive) waitTold(key, what string, want func(record.Notice) bool) record.Notice {
@@ -1052,10 +1054,14 @@ func (d *subArchitectDispatch) servePlanner(w http.ResponseWriter, req *http.Req
 		var binding report.Binding
 		if err := json.NewDecoder(req.Body).Decode(&binding); err != nil || unnumbered != nil || number == 0 || binding.TeamRun == "" ||
 			binding.TeamRun != d.plannerTake.TeamRun || binding.BindingID == "" || binding.Repository != liveRepo ||
-			binding.ReadinessRevision != b.lastSeq(issue) || binding.Revision != "" && binding.Revision != subArchitectHead ||
+			binding.Revision != "" && binding.Revision != subArchitectHead ||
 			req.URL.Query().Get("report_write_route") != report.DurableWriteRoute {
 			b.t.Errorf("confirm the planning launch %s of %s: %+v, decode error %v", requestPath, issue, binding, errors.Join(err, unnumbered))
 			w.WriteHeader(http.StatusBadRequest)
+			return true
+		}
+		if binding.ReadinessRevision != b.lastSeq(issue) {
+			answerRefusal(w, http.StatusConflict, "RUN_REPORT_CONFLICT", "the planning task changed")
 			return true
 		}
 		latest := uint64(len(d.plannerLaunches))

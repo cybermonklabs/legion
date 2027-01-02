@@ -294,7 +294,7 @@ func (s *curveStep) judge() {
 	v[critFailed] = check(s.sampledDispatch())
 }
 
-func (s *curveStep) sampledDispatch() bool { return s.role(dispatchRoleName) != nil }
+func (s *curveStep) sampledDispatch() bool { return s.role("dispatch") != nil }
 
 func (s *curveStep) markVoid() error {
 	if !s.se.voidsStarved || s.failed {
@@ -659,25 +659,6 @@ var curveTables = []curveTable{
 				resStat(func(r *resourcesSummary) stat { return r.PoolAcquireGoroutines }, smax)},
 		},
 	},
-	{
-		title: "Commit-order lock",
-		about: "The commit-order lock probe (summary.json `commit_order_lock`), every second from 20 s into the window.",
-		cols: []curveCol{
-			{"commit_order_lock_waiters_p50", "lock waiters p50", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.P50 })},
-			{"commit_order_lock_waiters_max", "lock waiters max", 0, false, lockFigure(func(l lockSummary) float64 { return l.Waiters.Max })},
-			{"commit_order_lock_held_share", "time held", 0, true, lockFigure(func(l lockSummary) float64 { return l.HeldFraction })},
-		},
-	},
-}
-
-func lockFigure(f func(lockSummary) float64) func(*curveStep) (float64, bool) {
-	return func(s *curveStep) (float64, bool) {
-		l := s.sum.CommitOrderLock
-		if l.Samples == 0 {
-			return 0, false
-		}
-		return f(l), true
-	}
 }
 
 type knee struct {

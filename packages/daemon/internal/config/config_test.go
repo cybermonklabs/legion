@@ -218,11 +218,14 @@ func defaultsFor(port int) Config {
 		WorkerBootTimeout:                       120 * time.Second,
 		WorkerBootRegistrationDeadlineIntervals: 3,
 		WorkerRPCTimeout:                        5 * time.Second,
-		WorkerStopTimeout:                       10 * time.Second,
+		WorkerStopTimeout:                       20 * time.Second,
 		TreeStopTimeout:                         60 * time.Second,
 		SlowCommandTimeout:                      300 * time.Second,
 		ProbeInterval:                           30 * time.Second,
 		ControllerWakeInterval:                  time.Hour,
+		ToolCallLimit:                           time.Hour,
+		WaitCallLimit:                           4 * time.Hour,
+		ModelCallLimit:                          2 * time.Hour,
 		LaunchFailureLimit:                      3,
 		PromptFailureLimit:                      3,
 		PromptRetireLimit:                       2,
@@ -315,6 +318,9 @@ worker_boot_timeout_seconds: 90
 worker_boot_registration_deadline_intervals: 4
 worker_rpc_timeout_seconds: 7
 worker_stop_timeout_seconds: 11
+tool_call_limit_seconds: 120
+wait_call_limit_seconds: 240
+model_call_limit_seconds: 480
 tree_stop_timeout_seconds: 61
 slow_command_timeout_seconds: 301
 probe_interval_seconds: 15
@@ -327,6 +333,7 @@ worker_wake_burst: 3
 operator_token_file: tokens/OPERATOR_TOKEN
 envoy_url: http://127.0.0.1:19020
 nats_urls: [nats://127.0.0.1:4222, nats://127.0.0.1:4223, nats://127.0.0.1:4222]
+native_nats_urls: [wss://a.example.com:443, wss://b.example.com:443, wss://a.example.com:443]
 envoy_token_file: /run/legion/ENVOY_TOKEN
 nats_nkey_seed_file: secrets/legion-pane.nk
 `)
@@ -352,6 +359,9 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.WorkerBootRegistrationDeadlineIntervals = 4
 	want.WorkerRPCTimeout = 7 * time.Second
 	want.WorkerStopTimeout = 11 * time.Second
+	want.ToolCallLimit = 2 * time.Minute
+	want.WaitCallLimit = 4 * time.Minute
+	want.ModelCallLimit = 8 * time.Minute
 	want.TreeStopTimeout = 61 * time.Second
 	want.SlowCommandTimeout = 301 * time.Second
 	want.ProbeInterval = 15 * time.Second
@@ -364,6 +374,7 @@ nats_nkey_seed_file: secrets/legion-pane.nk
 	want.OperatorTokenFile = filepath.Join(dir, "tokens/OPERATOR_TOKEN")
 	want.EnvoyURL = "http://127.0.0.1:19020"
 	want.NatsURLs = []string{"nats://127.0.0.1:4222", "nats://127.0.0.1:4223"}
+	want.NativeNatsURLs = []string{"wss://a.example.com:443", "wss://b.example.com:443"}
 	want.EnvoyTokenFile = "/run/legion/ENVOY_TOKEN"
 	want.NatsNkeySeedFile = filepath.Join(dir, "secrets/legion-pane.nk")
 	if !reflect.DeepEqual(cfg, want) {
@@ -394,7 +405,6 @@ github_apps:
     app_id: "22"
     private_key: review-key
 linger_hours: 96
-production_check_hours: 48
 hooks:
   - name: back-to-implementing
     on: work_back
@@ -430,8 +440,8 @@ hooks:
 	if cfg.GitHubApps.Review.AppID != "22" || cfg.GitHubApps.Review.PrivateKey != "review-key" {
 		t.Errorf("review app = %#v", cfg.GitHubApps.Review)
 	}
-	if cfg.Linger != 96*time.Hour || cfg.ProductionCheckBound != 48*time.Hour {
-		t.Errorf("Linger=%s ProductionCheckBound=%s, want 96h and 48h", cfg.Linger, cfg.ProductionCheckBound)
+	if cfg.Linger != 96*time.Hour {
+		t.Errorf("Linger=%s, want 96h", cfg.Linger)
 	}
 	if want := []Hook{{
 		Name: "back-to-implementing", On: HookEventWorkBack, Every: 2,
@@ -502,7 +512,7 @@ func TestATmuxDaemonTakesTheBrokerBesideTheClaudeCodePanesBearer(t *testing.T) {
 		t.Fatal("minimalFile names no dispatch_url to take out")
 	}
 	for name, tc := range map[string]struct{ body, want string }{
-		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane presents to Dispatch, where each Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
+		"without dispatch_token_file": {withoutFile, "dispatch_token_broker needs dispatch_token_file when runtime is tmux: the file holds the bearer each Claude Code pane and each agent of a role in acp_roles presents to Dispatch, where every other Oh My Pi pane trades a session of its own at the secrets broker; the daemon's own calls present its traded token"},
 		"without dispatch_url":        {withoutURL, "dispatch_token_broker is set but dispatch_url is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1346,7 +1356,50 @@ func TestNatsURLsThatLoad(t *testing.T) {
 			if !slices.Equal(cfg.NatsURLs, tc.want) {
 				t.Fatalf("NatsURLs = %q, want %q", cfg.NatsURLs, tc.want)
 			}
+			cfg, err = Load(writeConfigFile(t, minimalFile+"native_"+tc.line), noEnv)
+			if err != nil {
+				t.Fatalf("Load of the native list: %v", err)
+			}
+			if daemons := []string{"nats://127.0.0.1:4222"}; !slices.Equal(cfg.NativeNatsURLs, tc.want) || !slices.Equal(cfg.NatsURLs, daemons) {
+				t.Fatalf("NativeNatsURLs = %q and NatsURLs = %q, want %q and %q", cfg.NativeNatsURLs, cfg.NatsURLs, tc.want, daemons)
+			}
 		})
+	}
+}
+
+func TestARefusedNativeNATSEntryIsNamedByItsKeyAndPositionAlone(t *testing.T) {
+	files := map[string]struct {
+		body string
+		load func(path string) error
+	}{
+		"legion.yaml":     {minimalFile, func(path string) error { _, err := Load(path, noEnv); return err }},
+		"controller.yaml": {requiredControllerKeys, func(path string) error { _, err := LoadController(path, ""); return err }},
+	}
+	for name, entry := range map[string]string{
+		"no URL":                      "madeUpNative",
+		"a query string":              "wss://nats.example.com:443?token=madeUpNative",
+		"two servers":                 "wss://madeUpNative.example.com:443,wss://nats.example.com:443",
+		"a token with a /":            "wss://madeUpNative/rest@nats.example.com:443",
+		"a port no client can dial":   "wss://madeUpNative.example.com:65536",
+		"another kind than the first": "nats://madeUpNative.example.com:4222",
+	} {
+		for file, reads := range files {
+			t.Run(file+" with "+name, func(t *testing.T) {
+				err := reads.load(writeConfigFile(t, reads.body+fmt.Sprintf("native_nats_urls: [%q, %q]\n", "wss://nats.example.com:443", entry)))
+				if err == nil {
+					t.Fatalf("%s loaded with the native entry %q", file, entry)
+				}
+				if !strings.HasPrefix(err.Error(), "native_nats_urls entry 2 ") {
+					t.Errorf("the refusal %q does not start with the key and the position of its entry", err)
+				}
+				if strings.Contains(err.Error(), "madeUpNative") {
+					t.Errorf("the refusal %q holds text of the entry", err)
+				}
+				if strings.Contains(strings.ReplaceAll(err.Error(), "native_nats_urls", ""), "nats_urls") {
+					t.Errorf("the refusal %q sends its reader to nats_urls", err)
+				}
+			})
+		}
 	}
 }
 
@@ -1884,17 +1937,17 @@ func TestLoadRefuses(t *testing.T) {
 		{
 			name: "an unknown runtime name",
 			body: minimalFile + "runtime: docker\n",
-			want: "runtime must be 'tmux' or 'kubernetes'",
+			want: "runtime must be 'tmux', 'kubernetes' or 'actors'",
 		},
 		{
 			name: "a runtime mapping with two keys",
 			body: minimalFile + "runtime: {kubernetes: {namespace: legion}, tmux: {}}\n",
-			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux",
+			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors",
 		},
 		{
 			name: "a runtime mapping with another single key",
 			body: minimalFile + "runtime: {podman: {}}\n",
-			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes or tmux",
+			want: "runtime accepts tmux, kubernetes, or a mapping with the single key kubernetes, tmux or actors",
 		},
 		{
 			name: "a runtime.tmux block that is not a mapping",
@@ -2324,6 +2377,9 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "worker_boot_registration_deadline_intervals", line: "worker_boot_registration_deadline_intervals: 3", class: modelled},
 		{key: "worker_rpc_timeout_seconds", line: "worker_rpc_timeout_seconds: 5", class: modelled},
 		{key: "worker_stop_timeout_seconds", line: "worker_stop_timeout_seconds: 10", class: modelled},
+		{key: "tool_call_limit_seconds", line: "tool_call_limit_seconds: 3600", class: modelled},
+		{key: "wait_call_limit_seconds", line: "wait_call_limit_seconds: 14400", class: modelled},
+		{key: "model_call_limit_seconds", line: "model_call_limit_seconds: 7200", class: modelled},
 		{key: "tree_stop_timeout_seconds", line: "tree_stop_timeout_seconds: 60", class: modelled},
 		{key: "slow_command_timeout_seconds", line: "slow_command_timeout_seconds: 300", class: modelled},
 		{key: "envoy_url", line: "envoy_url: http://127.0.0.1:9020", class: modelled},
@@ -2332,6 +2388,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "nats_daemon_nkey_seed_file", line: "nats_daemon_nkey_seed_file: /var/run/legion/NATS_DAEMON_NKEY_SEED", class: modelled},
 		{key: "nats_daemon_service_token_file", line: "nats_daemon_service_token_file: /var/run/secrets/legion/nats-token", class: modelled},
 		{key: "nats_urls", line: "nats_urls: [nats://127.0.0.1:4222]", class: modelled},
+		{key: "native_nats_urls", line: "native_nats_urls: [wss://nats.example.com:443]", class: modelled},
 		{key: "operator_token_file", line: "operator_token_file: /var/run/legion/OPERATOR_TOKEN", class: modelled},
 		{key: "state_token_file", line: "state_token_file: /var/run/legion/STATE_TOKEN", class: modelled},
 		{key: "worker_wakes_per_minute", line: "worker_wakes_per_minute: 8", class: modelled},
@@ -2346,7 +2403,7 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "gates", line: "gates: {design: off}", class: modelled},
 		{key: "github_apps", line: "github_apps: {implement: {app_id: \"1\", private_key: key}, review: {app_id: \"2\", private_key: key}}", class: modelled},
 		{key: "linger_hours", line: "linger_hours: 72", class: modelled},
-		{key: "production_check_hours", line: "production_check_hours: 336", class: modelled},
+		{key: "production_check_hours", line: "production_check_hours: 336", class: warned},
 		{key: "pod_update_grace_minutes", line: "pod_update_grace_minutes: 30", class: modelled},
 		{key: "goal_check_interval_minutes", line: "goal_check_interval_minutes: 0.05", class: modelled},
 		{key: "stalled_tree_notice_hours", line: "stalled_tree_notice_hours: 5.5", class: modelled},
@@ -2356,11 +2413,11 @@ func TestLoadClassifiesEveryShippedKey(t *testing.T) {
 		{key: "blocker_merge_ends_wait", line: "blocker_merge_ends_wait: true", class: warned},
 		{
 			key: "pod_update_retask_hours", line: "pod_update_retask_hours: 1", class: warned,
-			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
+			want: "setting pod_update_retask_hours changes nothing: no update round asks a worker anything; remove pod_update_retask_hours from legion.yaml",
 		},
 		{
 			key: "pod_update_notice_hours", line: "pod_update_notice_hours: 4", class: warned,
-			want: "setting pod_update_notice_hours changes nothing: the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+			want: "setting pod_update_notice_hours changes nothing: no update round tells the controller that it is held; remove pod_update_notice_hours from legion.yaml",
 		},
 		{
 			key: "github_session_rest_budget", line: "github_session_rest_budget: 0", class: warned,

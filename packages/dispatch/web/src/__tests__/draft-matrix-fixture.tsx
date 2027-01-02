@@ -1,13 +1,4 @@
 import { expect, spyOn } from "bun:test";
-import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import { type ReactNode, useEffect } from "react";
-import { MemoryRouter, useLocation } from "react-router-dom";
-
-import { ApiError, api } from "../api/client";
-import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
   Agent,
@@ -19,7 +10,16 @@ import type {
   MessageRead,
   MyReplyRow,
   UserState,
-} from "../api/types";
+} from "@legion/contracts";
+import type { CommentBodyBlockV2 } from "@legion/contracts/dispatch-api-v2";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import type { UserEvent } from "@testing-library/user-event";
+import { type ReactNode, useEffect } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
+import { ApiError, api } from "../api/client";
+import { userStateQuery } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import { ConversationTab } from "../features/conversation/ConversationTab";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
@@ -37,7 +37,7 @@ import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
-import { writesOf } from "../features/writes/write-store";
+import { writesOf } from "../features/writes/useWrites";
 import { SAME_KEY_CHANGE_NOTE, SEND_KIND_WORDS } from "../features/writes/write-words";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
@@ -244,12 +244,10 @@ export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => v
   };
 }
 
-const READ_ONCE = {
-  defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
-};
-
 export function newQueryClient(): QueryClient {
-  return new QueryClient(READ_ONCE);
+  return new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
 }
 
 const READER_LOGIN = "alice";
@@ -287,6 +285,7 @@ export function tab(
   issueArtifacts: ReadonlyMap<string, Artifact> = new Map(),
   focusItemId?: string
 ): ReactNode {
+  queryClient.setQueryData(userStateQuery().queryKey, state);
   return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <KeymapProvider>
@@ -348,7 +347,7 @@ export async function openMarginThread(user: UserEvent, id: string): Promise<voi
 }
 
 export function marginClient(comments: readonly Comment[]): QueryClient {
-  const queryClient = new DispatchQueryClient(READ_ONCE);
+  const queryClient = newQueryClient();
   queryClient.setQueryData(["issue", issue.key], issue);
   queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);

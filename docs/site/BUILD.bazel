@@ -3,7 +3,6 @@ load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:static_binaries.bzl", "static_binaries")
 load(":cipher_reference.bzl", "cipher_reference", "cipher_refusals_test")
-load(":tags.bzl", "require_tag")
 
 bun_script_test(
     name = "typecheck",
@@ -110,7 +109,6 @@ bun_script_test(
     services = ["postgres_bun"],
     store_in_copy = True,
     tags = [
-        "no-remote",
         "resources:memory:3800",
         "x86_64",
     ],
@@ -120,11 +118,6 @@ bun_script_test(
         "playwright_chromium",
         "postgresql_server",
     ],
-)
-
-require_tag(
-    tag = "no-remote",
-    target = "build",
 )
 
 static_binaries(
@@ -192,6 +185,24 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/accesslog:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "src/content/docs/dispatch/server/ask-comparison.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/asks/compare:__pkg__",
+    ],
+)
+
+exports_files(
+    [
+        "src/content/docs/dispatch/server/ci-repair.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/duty:__pkg__",
     ],
 )
 

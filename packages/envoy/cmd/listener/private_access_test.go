@@ -51,22 +51,30 @@ func (c *accessCase) topics(projects ...string) []string {
 	return topics
 }
 
-func (c *accessCase) register(t *testing.T, want int, token string, topics ...string) {
+func (c *accessCase) register(t *testing.T, want int, token string, topics ...string) *httptest.ResponseRecorder {
 	t.Helper()
 	c.rig.harness.sessionClock.Advance(time.Millisecond)
-	requireStatus(t, c.rig.subscribe(t, token, accessSession, topics...), want, "the session's registration")
+	answer := c.rig.subscribe(t, token, accessSession, topics...)
+	requireStatus(t, answer, want, "the session's registration")
+	return answer
 }
 
 func (c *accessCase) registerElsewhere(t *testing.T, sessions *session.SessionRegistry, want int, token string, topics ...string) {
 	t.Helper()
+	here := c.rig
+	c.rig = c.elsewhere(sessions)
+	c.register(t, want, token, topics...)
+	c.rig = here
+}
+
+func (c *accessCase) elsewhere(sessions *session.SessionRegistry) *edgeRig {
 	deps, logger := *c.rig.deps, c.rig.harness.config.logger
 	deps.sessions = sessions
 	routes := http.NewServeMux()
 	registerV1Routes(routes, &deps, "test-machine", logger)
-	here := c.rig.handler
-	c.rig.handler = apiAuth(listenerAPIAuth{brokers: c.private.brokers, logger: logger}, routes)
-	c.register(t, want, token, topics...)
-	c.rig.handler = here
+	rig := *c.rig
+	rig.handler = apiAuth(listenerAPIAuth{brokers: c.private.brokers, logger: logger}, routes)
+	return &rig
 }
 
 func (c *accessCase) record(t *testing.T, project string, private bool) contracts.Envelope {
@@ -113,7 +121,7 @@ func narrowStoredProjects(t *testing.T, sessions *session.SessionRegistry, sessi
 func privateRecordMessage(t *testing.T, project string) bus.SessionMessage {
 	t.Helper()
 	subject := contracts.PrivateSubject(project, contracts.DispatchRecordTopicPrefix+project+"."+project+"-1.plan.recorded")
-	return bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent(project, "plan.recorded", map[string]string{"body": "private"}), subject, "")}
+	return bus.SessionMessage{Subject: subject, Data: dispatchEventFrame(t, project, "plan.recorded", map[string]string{"body": "private"}, subject, "")}
 }
 
 func forwardedFrom(origin, sessionID string, data []byte) bus.SessionMessage {
@@ -412,8 +420,11 @@ func (c *accessCase) awaitGivenBack(t *testing.T, messages int) {
 // and both work in acme/pub. The first registration with the new token narrows the session's access
 // to no project and then fails, before the listener admits it or after. An event of acme/pub that
 // comes once the time of the failed one has passed waits until the next registration and arrives
-// then, with no gap. It fails where the relay asks which repositories no project works in: it then
-// acknowledges the event as withheld and tells of a gap.
+// then, and neither its frame nor the registration's answer tells of a gap. It fails where the relay
+// asks which repositories no project works in: it then acknowledges the event as withheld and tells
+// of a gap. The session first follows acme/pub alone: a registration that leaves out a topic of the
+// session and fails after it is admitted stops that topic for a moment, and the listener then tells
+// of a gap.
 func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 	t.Parallel()
 	const event = "notifications.github.acme.pub.>"
@@ -436,7 +447,7 @@ func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 			c.rig.repositories.serve("INFRA", "PRIV")
 			c.rig.repositories.answer("INFRA", "acme/pub")
 			c.standIn = startSessionStandIn(t, c.rig.url, accessSession, answerDone)
-			c.register(t, http.StatusOK, c.token("INFRA"), append(c.topics("INFRA"), event)...)
+			c.register(t, http.StatusOK, c.token("INFRA"), event)
 			c.requireNone(t)
 
 			restore := row.fail(t, c)
@@ -445,11 +456,12 @@ func TestAnEdgeKeepsAGithubEventWhileTheSessionsAccessChanges(t *testing.T) {
 			stored := c.rig.storeGithubEvent(t, "acme/pub", "pr.9")
 			c.awaitGivenBack(t, 1)
 			restore()
-			c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), event)...)
+			answer := c.register(t, http.StatusOK, c.token("PRIV"), append(c.topics("PRIV"), event)...)
 
 			frames := c.standIn.receive(t, 1)
 			requireFrames(t, frames, stored)
 			requireFrameGap(t, frames[0], false)
+			requireAnswerGap(t, decodeSubscribed(t, "the next registration", answer), false)
 		})
 	}
 }
@@ -475,7 +487,7 @@ func TestEachGateHoldsARecordToTheSessionsProjects(t *testing.T) {
 	repositories := newEdgeRepositories(reader.server.URL, listenerBrokerAccount(edgeAccountToken), []string{"INFRA", "PRIV"}, newEdgeWithheldCounter(rig.met), rig.harness.config.logger)
 	public := func(project string) bus.SessionMessage {
 		subject := contracts.DispatchRecordTopicPrefix + project + "." + project + "-1.plan.recorded"
-		return bus.SessionMessage{Subject: subject, Data: routed(t, issueEvent(project, "plan.recorded", map[string]string{"body": "public"}), subject, "")}
+		return bus.SessionMessage{Subject: subject, Data: dispatchEventFrame(t, project, "plan.recorded", map[string]string{"body": "public"}, subject, "")}
 	}
 	private := privateRecordMessage(t, "PRIV")
 	for _, row := range []struct {

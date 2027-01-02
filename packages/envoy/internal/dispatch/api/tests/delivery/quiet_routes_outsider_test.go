@@ -52,7 +52,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	apitest.SeedPeople(t, rig.Database, "alice", "bob")
 	apitest.CreateTestProject(t, rig.Handler, "HUB", "VAULT")
 	apitest.SeedExec(t, rig.Database, "the repository the merge window serves", `insert into merge_window_repositories
-		(repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', 'base', $2, now())`, repo, []string{checknames.MergeWindowCheck})
+		(repo, default_branch, base_sha, required_checks, read_at, github_readiness_complete_at) values ($1, 'main', 'base', $2, now(), now())`, repo, []string{checknames.MergeWindowCheck})
 	for _, pull := range []struct {
 		number                int
 		project, issue, title string
@@ -85,7 +85,7 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 	pass := apitest.EndedCIPass(t, rig.Database, uuid.NewString(), time.Minute, "complete")
 	apitest.SeedExec(t, rig.Database, "the pull request the pass stopped at", `update ci_reconcile_passes set cursor_from = $1, cursor_number = $1 where id = $2`, vaultPull, pass)
 
-	apitest.SeedExec(t, rig.Database, "the last error of the deliveries", `update delivery_settings set last_error = $1`,
+	apitest.SeedExec(t, rig.Database, "the last error and event of the deliveries", `update delivery_settings set last_error = $1, last_event_at = now()`,
 		fmt.Sprintf("record issue.deployed for %s#%d on VAULT-1: no such session", repo, vaultPull))
 
 	vaultCommit, hubCommit := fmt.Sprintf("%040d", vaultPull), fmt.Sprintf("%040d", hubPull)
@@ -100,8 +100,8 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		"/api/v2/merge-window/labels?repo=" + repo + "&day=" + day:    {vaultCommit, hubCommit},
 		"/api/v1/merge-window/repos/" + repo + "/tail":                {`"remove":[{"place":2,`, vaultCommit, hubCommit},
 		"/api/v2/ci-reconcile-passes":                                 {passRow},
-		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
-		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_error":"`},
+		"/api/v1/settings/delivery":                                   {"on VAULT-1: no such session", `"last_event_at":"`, `"last_error":"`},
+		"/api/v2/settings/delivery":                                   {"on VAULT-1: no such session", `"last_event_at":"`, `"last_error":"`},
 	}
 	markers := []string{"VAULT", "Quokka", "narwhal", "no such session"}
 	const agentToken = "a-token-of-alices-agent"
@@ -168,8 +168,8 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes(t *testi
 		if row := routes[target][len(routes[target])-1]; !strings.Contains(body, row) {
 			t.Errorf("GET %s no longer answers bob the row with %s: %s", target, row, body)
 		}
-		if strings.HasSuffix(target, "/settings/delivery") && !strings.Contains(body, `"last_error":"The last delivery reconcile failed."`) {
-			t.Errorf("GET %s does not answer bob that the last reconcile failed: %s", target, body)
+		if strings.HasSuffix(target, "/settings/delivery") && (!strings.Contains(body, `"last_error":"The last delivery reconcile failed."`) || !strings.Contains(body, `"last_event_at":null`)) {
+			t.Errorf("GET %s does not answer bob that the last reconcile failed, and no time of the last event: %s", target, body)
 		}
 	}
 

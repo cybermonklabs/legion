@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/core.go b/packages/envoy/internal/fanout/slice/core.go
+--- a/packages/envoy/internal/fanout/slice/core.go
++++ b/packages/envoy/internal/fanout/slice/core.go
+@@ -509,6 +509,9 @@
+ 	}
+ 	clear(c.asked.of)
+ 	before, led := c.route.End(listed, m.StoredAt)
++	if s := c.sessions[listed]; onList && s != nil && s.passed == nil && len(s.lists) > 0 {
++		c.route.ToldLost(listed)
++	}
+ 	verdict, err := c.route.Apply(m)
+ 	if err != nil {
+ 		return err

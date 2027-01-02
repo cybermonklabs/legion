@@ -21,10 +21,12 @@ import { documentListLines } from "../dispatch-commands/document-targets";
 import type { DispatchToolName } from "../dispatch-commands/table";
 import {
   ASK_OPENED,
+  brokerCut,
   callsAtCutProblems,
   HOLDER_TITLE,
   leftOutParts,
   OWNER,
+  READ_COMMANDS,
   READ_FORMS,
   type Run,
   routesCalled,
@@ -106,6 +108,10 @@ const ASK_WORDING_FIELDS = [
   "the urgency of each ask whose wording a restore changed",
 ];
 
+const COMPONENT_FIELDS = ["the component ids", "the unknown components"];
+
+const DOCUMENT_ISSUE_FIELDS = [...COMPONENT_FIELDS, ...ASK_WORDING_FIELDS];
+
 const ISSUE_FIELDS = [
   "the route's state now",
   "the route's holder now",
@@ -113,11 +119,7 @@ const ISSUE_FIELDS = [
   "whether the claim's holder runs now",
   "when the claim's holder was last seen",
   "when another session may take the claim",
-  "the design gates",
-  "how many nodes reference each item now",
-  "the component ids",
-  "the unknown components",
-  ...ASK_WORDING_FIELDS,
+  ...DOCUMENT_ISSUE_FIELDS,
 ];
 
 const RESULTS_FIELDS = [
@@ -134,16 +136,81 @@ const RESULTS_FIELDS = [
   "whether the words of a check moved after each result",
 ];
 
+const WHOAMI = "GET /api/v1/whoami";
+
+function seen(run: Run) {
+  return {
+    code: run.code,
+    stdout: run.stdout,
+    stderr: run.stderr,
+    calls: run.calls.map((call) => call.text).sort(),
+  };
+}
+
+describe("a command asks whose token it holds only where the answer can change what it does", () => {
+  const { inbox: _inbox, ...reads } = READ_FORMS;
+  for (const form of Object.values(reads)) {
+    for (const argv of [form, [...form, "--as-of", CUT]]) {
+      test(`${argv.join(" ")} with a token traded for no past time sends its own reads alone`, async () => {
+        const asking = seen(await standIn.run(argv));
+        const traded = seen(await standIn.run(argv, { credential: "traded" }));
+        expect(asking.calls).toContain(WHOAMI);
+        expect(traded).toEqual({
+          ...asking,
+          code: 0,
+          calls: asking.calls.filter((call) => call !== WHOAMI),
+        });
+      });
+    }
+  }
+
+  test("open-asks with such a token is one request", async () => {
+    const run = await standIn.run(READ_FORMS.openAsks, { credential: "traded" });
+    expect(run.calls).toHaveLength(1);
+  });
+
+  test("inbox with such a token still asks, for the person it prints", async () => {
+    const asking = seen(await standIn.run(READ_FORMS.inbox));
+    const traded = seen(await standIn.run(READ_FORMS.inbox, { credential: "traded" }));
+    expect(asking.calls).toContain(WHOAMI);
+    expect(traded).toEqual({ ...asking, code: 0 });
+  });
+
+  for (const argv of READ_COMMANDS) {
+    test(`${argv.join(" ")} with a token that reads a past time prints what that time held`, async () => {
+      const whoamiCut = brokerCut(Date.parse(CUT));
+      const told = await standIn.run(argv, { whoamiCut });
+      expect(callsAtCutProblems(told, CUT)).toEqual([]);
+      expect(leftOutParts(`${told.stdout}${told.stderr}`, whoamiCut)).toBeDefined();
+      for (const credential of [{ tradedAt: CUT }, "token file"] as const) {
+        const run = await standIn.run(argv, {
+          credential,
+          ...(credential === "token file" ? { whoamiCut } : {}),
+        });
+        expect(seen(run)).toEqual({ ...seen(told), code: 0 });
+      }
+    });
+  }
+});
+
 describe("each read command with and without --as-of", () => {
   test("read of an issue leaves out the graph, the coverage and liveness, and says nothing present of its route or claim", async () => {
     const { present, past } = await readBothWays(READ_FORMS.issue, {
       noHistory: [
-        "GET /api/v1/agents",
         "GET /api/v1/issues/{key}/coverage",
-        "GET /api/v1/issues/{key}/references",
-        "GET /api/v1/references",
+        "GET /api/v2/agents/states",
+        "GET /api/v2/issues/{key}",
+        "GET /api/v2/issues/{key}/reference-summary",
+        "GET /api/v2/references",
       ],
-      parts: [LEFT_OUT.graph, LEFT_OUT.issueReferences, LEFT_OUT.coverage, LEFT_OUT.liveness],
+      parts: [
+        LEFT_OUT.issueReferences,
+        LEFT_OUT.checkIn,
+        LEFT_OUT.graph,
+        LEFT_OUT.liveness,
+        LEFT_OUT.coverage,
+        LEFT_OUT.legion,
+      ],
       fields: ISSUE_FIELDS,
     });
     expect(body(present.stdout)).toEqual(
@@ -151,6 +218,7 @@ describe("each read command with and without --as-of", () => {
         `Claimed by: ${HOLDER_TITLE} since ${AT}`,
         `Route: role:implementer (held by ${HOLDER_TITLE})`,
         "Components: cli",
+        "Legion: has not started it: it waits for the approval of its tree's design",
         "- a5c00001-0000-4000-8000-000000000001: Which way should the release go?",
       ])
     );
@@ -162,6 +230,7 @@ describe("each read command with and without --as-of", () => {
         `Route: role:implementer (whether it reaches anyone is left out at ${CUT})`,
         `Components: left out at ${CUT}`,
         `Coverage: left out at ${CUT}`,
+        `Legion: left out at ${CUT}`,
         `- a5c00001-0000-4000-8000-000000000001: left out at ${CUT}`,
       ])
     );
@@ -178,7 +247,7 @@ describe("each read command with and without --as-of", () => {
 
   test("read of a comment prints its body and the block a reply answers as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.comment, {
-      noHistory: ["GET /api/v1/references"],
+      noHistory: ["GET /api/v2/references"],
       parts: [LEFT_OUT.graph],
       fields: [
         "the bodies of posts deleted or edited since",
@@ -204,7 +273,7 @@ describe("each read command with and without --as-of", () => {
 
   test("read of an ask prints its wording and a reply's body the records at the cut cannot give as left out", async () => {
     const { present, past } = await readBothWays(READ_FORMS.ask, {
-      noHistory: ["GET /api/v1/references"],
+      noHistory: ["GET /api/v2/references"],
       parts: [LEFT_OUT.graph],
       fields: [...ASK_WORDING_FIELDS, "the bodies of posts deleted or edited since"],
     });
@@ -231,7 +300,7 @@ describe("each read command with and without --as-of", () => {
     const { present, past } = await readBothWays(READ_FORMS.document, {
       noHistory: [],
       parts: [],
-      fields: [...ISSUE_FIELDS, "the document token"],
+      fields: [...DOCUMENT_ISSUE_FIELDS, "the document token"],
     });
     expect(body(present.stdout)).toContain("Question: Which way should the release go?");
     expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
@@ -242,7 +311,7 @@ describe("each read command with and without --as-of", () => {
       noHistory: [],
       parts: [],
       fields: [
-        ...ISSUE_FIELDS,
+        ...COMPONENT_FIELDS,
         "the document token",
         "the block tokens",
         "the block embeddings",
@@ -622,6 +691,11 @@ const ABSENT_FIELDS = join(
 
 const READER_FIRST_WORDS = ["kind", "role", "approval", "versions/*/token"];
 
+/** The keys of `ABSENT_FIELD_WORDS` this reader still words after `AbsentFields` stopped naming
+ *  them: the server of the release before still leaves them out at a cut while both serve, so the
+ *  clients deployed then keep reading its answers. Remove a key once no serving release names it. */
+const OLDER_SERVER_WORDS = ["/items"];
+
 describe("the words of the Left out at line", () => {
   test("name each field a route's declaration can name absent, and no field it does not", () => {
     const byRoute: Record<string, readonly string[]> = JSON.parse(
@@ -642,10 +716,20 @@ describe("the words of the Left out at line", () => {
       ].filter((pointer) => !pointers.includes(pointer)),
       withoutWords: pointers.filter((pointer) => absentFieldWords(pointer) === pointer),
       wordsOfNoField: Object.keys(ABSENT_FIELD_WORDS).filter(
-        (end) => !READER_FIRST_WORDS.includes(end) && !namesAField(end)
+        (end) =>
+          !READER_FIRST_WORDS.includes(end) &&
+          !OLDER_SERVER_WORDS.includes(end) &&
+          !namesAField(end)
       ),
+      olderServerNamed: OLDER_SERVER_WORDS.filter(namesAField),
       readerFirstNamed: READER_FIRST_WORDS.filter(namesAField),
-    }).toEqual({ notRead: [], withoutWords: [], wordsOfNoField: [], readerFirstNamed: [] });
+    }).toEqual({
+      notRead: [],
+      withoutWords: [],
+      wordsOfNoField: [],
+      readerFirstNamed: [],
+      olderServerNamed: [],
+    });
   });
 
   test("word a version token and an option id by their own field, keep a whole pointer and a block token, and name a pointer of no field as itself", () => {

@@ -1,20 +1,22 @@
+import { IconButton, PaletteScope } from "@legion/design/ui";
 import { type ReactElement, type RefObject, useRef } from "react";
 
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
+import type { TONES } from "./composer-look";
 import type { MentionFieldHandle } from "./MentionField";
 
 export function ComposerReplyRow({
   cancelReply,
   children,
   field,
-  footTone,
+  palette,
   sending,
   standing,
 }: {
   readonly cancelReply: () => void;
   readonly children: ReactElement | false;
   readonly field: RefObject<MentionFieldHandle | null>;
-  readonly footTone: string;
+  readonly palette: keyof typeof TONES;
   readonly sending: boolean;
   readonly standing: boolean;
 }): ReactElement | null {
@@ -22,23 +24,24 @@ export function ComposerReplyRow({
   const cancelLeft = useFocusHandOff(() => field.current?.textarea(), cancelled);
   if (children === false) return null;
   return (
-    <div className="flex items-center gap-1">
+    <div
+      className={`flex items-center gap-1 ${standing ? "" : "any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-3"}`}
+    >
       {children}
       {}
       {standing ? null : (
-        <button
-          aria-disabled={sending || undefined}
-          aria-label="Cancel reply"
-          className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-lg text-lg leading-none refused:cursor-not-allowed refused:opacity-50 md:min-h-8 md:min-w-8 ${footTone}`}
-          onClick={() => {
-            cancelled.current = true;
-            cancelReply();
-          }}
-          ref={cancelLeft}
-          type="button"
-        >
-          ×
-        </button>
+        <PaletteScope name={palette === "page" ? "page" : null}>
+          <IconButton
+            icon="close"
+            label="Cancel reply"
+            onClick={() => {
+              cancelled.current = true;
+              cancelReply();
+            }}
+            pending={sending}
+            ref={cancelLeft}
+          />
+        </PaletteScope>
       )}
     </div>
   );

@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -25,8 +27,13 @@ func textVersionsTime(t time.Time) string {
 // TextVersions is the keyword table at one time: each item's version of its searchable text that
 // held at Cut (migration 20261120021308, search_text_versions). TextVersionsAt hands it out only
 // for a cut the keyword table's fill has reached, so every version that held then is a row.
+//
+// EndsMissing is whether a row may lack its end (search_text_versions.ended_at, migration
+// 20261230191500): it is set until the fill has written the ends of the versions stored before
+// that migration (search_text_versions_fill.ends_written).
 type TextVersions struct {
-	Cut time.Time
+	Cut         time.Time
+	EndsMissing bool
 }
 
 // TextVersionsRules is the version of the fill's event rules that the relation needs
@@ -42,9 +49,8 @@ const TextVersionsRules = 2
 // vector the row stores, which a narrowed row keeps too; and Spec, the spec version's
 // artifact_versions.search at weight C. The relation answers Whole as such a version's search
 // (TextVersions.SQL); textversions' pass narrows a row only where the vector it stores equals
-// Whole byte for byte, and its restore writes Whole back. All three are made from this one text,
-// so the restore writes back exactly the vector the relation answers and the pass proved equal to
-// the one it replaced.
+// Whole byte for byte. Both are made from this one text, so the relation answers exactly the
+// vector that the pass proved equal to the one it replaced.
 type TextVersionParts struct {
 	Head, Spec string
 }
@@ -112,7 +118,10 @@ func (p TextVersionParts) Whole() string {
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
-// version at any time, and none before its first version started. The cut is written into the
+// version at any time, and none before its first version started. The row's ended_at is the
+// earliest start of its later versions, so the relation reads this from the row, and looks a later
+// version up only while EndsMissing. An issue version that no later one has replaced is never
+// narrowed, so with the ends its mark is not read. The cut is written into the
 // text as a literal, cut to the microsecond in UTC, from the time value alone and never from text
 // a request carried. Its tables are named with their schema, so a common table expression of the
 // statement that joins it cannot stand in for them.
@@ -120,9 +129,15 @@ func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
 	whole := TextVersionPartsOf("v.search", `(select `+versions.SearchOf("a")+` from public.artifact_versions a
                                             where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
+	replaced, holds := " and v.spec_version is not null and v.ended_at < 'infinity'", "v.ended_at > "+cut
+	if v.EndsMissing {
+		replaced, holds = "", `not exists (select from public.search_text_versions l
+                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
+                       and l.started_at <= `+cut+`)`
+	}
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
-        case when v.kind = 'issue'
+        case when v.kind = 'issue'` + replaced + `
                   and (select s.spec_vector from public.search_text_versions_spec s
                         where s.id = v.id and s.event_seq = v.event_seq
                           and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
@@ -138,9 +153,7 @@ func (v TextVersions) SQL() string {
         v.search as match_search
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
-    and not exists (select from public.search_text_versions l
-                     where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
-                       and l.started_at <= ` + cut + `))`
+    and ` + holds + `)`
 }
 
 type TextVersionsNotReachedError struct {
@@ -155,15 +168,24 @@ func (e *TextVersionsNotReachedError) Error() string {
 	return "the keyword table's fill has reached " + textVersionsTime(e.Reach) + ", before the cut " + textVersionsTime(e.Cut)
 }
 
-const textVersionsCursorQuery = `select event_id, reach from public.search_text_versions_fill where id = 1 and rules >= $1`
+const textVersionsCursorQuery = `select event_id, reach, ends_written from public.search_text_versions_fill where id = 1 and rules >= $1`
 
-func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found bool, err error) {
-	if err := row.Scan(&cursor, &reach); errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, false, nil
+type textVersionsCursor struct {
+	event       int64
+	reach       *time.Time
+	endsWritten bool
+	found       bool
+}
+
+func scanTextVersionsCursor(row pgx.Row) (textVersionsCursor, error) {
+	var cursor textVersionsCursor
+	if err := row.Scan(&cursor.event, &cursor.reach, &cursor.endsWritten); errors.Is(err, pgx.ErrNoRows) {
+		return textVersionsCursor{}, nil
 	} else if err != nil {
-		return 0, nil, false, fmt.Errorf("read the keyword table's fill cursor: %w", err)
+		return textVersionsCursor{}, fmt.Errorf("read the keyword table's fill cursor: %w", err)
 	}
-	return cursor, reach, true, nil
+	cursor.found = true
+	return cursor, nil
 }
 
 // TextVersionsAt answers the keyword table at cut, or *TextVersionsNotReachedError when the fill
@@ -186,29 +208,29 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Duration) (TextVersions, error) {
 	started := time.Now()
 	at := cut.Truncate(time.Microsecond)
-	var stored *time.Time
-	var found bool
+	var cursor textVersionsCursor
 	batch := &pgx.Batch{}
 	QueueBoundedRead(batch, bound)
 	batch.Queue(textVersionsCursorQuery, TextVersionsRules).QueryRow(func(row pgx.Row) (err error) {
-		_, stored, found, err = scanTextVersionsCursor(row)
+		cursor, err = scanTextVersionsCursor(row)
 		return err
 	})
 	if err := s.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return TextVersions{}, err
 	}
-	if !found {
+	if !cursor.found {
 		return TextVersions{}, &TextVersionsNotReachedError{Cut: cut}
 	}
-	if stored != nil && !at.After(*stored) {
-		return TextVersions{Cut: cut}, nil
+	held := TextVersions{Cut: cut, EndsMissing: !cursor.endsWritten}
+	if cursor.reach != nil && !at.After(*cursor.reach) {
+		return held, nil
 	}
-	reach, reached, err := s.textVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
+	reach, reached, err := s.TextVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
 	if reached && !at.After(reach) {
-		return TextVersions{Cut: cut}, nil
+		return held, nil
 	}
 	return TextVersions{}, &TextVersionsNotReachedError{Cut: cut, Reach: reach, Reached: reached}
 }
@@ -221,12 +243,8 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Du
 // It reads the cursor row and computes the reach again (ComputeTextVersionsReach), with the
 // store's TextVersionsReachMargin, in one read-only READ COMMITTED transaction, and answers the
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
-// the one the fill stored.
-func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
-	return s.textVersionsReach(ctx)
-}
-
-func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
+// the one the fill stored. The transaction runs each statement of settings first.
+func (s *Store) TextVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
@@ -237,11 +255,11 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 			return time.Time{}, false, fmt.Errorf("bound the keyword table's reach read: %w", err)
 		}
 	}
-	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
-	if err != nil || !found {
+	cursor, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
+	if err != nil || !cursor.found {
 		return time.Time{}, false, err
 	}
-	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor, s.TextVersionsReachMargin)
+	computed, ok, err := ComputeTextVersionsReach(ctx, tx, cursor.event, s.TextVersionsReachMargin)
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -249,8 +267,8 @@ func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reac
 		return time.Time{}, false, fmt.Errorf("end the keyword table's reach read: %w", err)
 	}
 	switch {
-	case stored != nil && (!ok || !computed.After(*stored)):
-		return *stored, true, nil
+	case cursor.reach != nil && (!ok || !computed.After(*cursor.reach)):
+		return *cursor.reach, true, nil
 	case ok:
 		return computed, true, nil
 	default:
@@ -262,37 +280,58 @@ const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is n
 
 // WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
 // row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
-// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+// asks for it. It leaves out three sessions of this server and, of any session, each VACUUM and each
+// concurrent index build, none of which commits a row of a table:
 //
 //   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
 //     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
 //     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
-//   - A step of the search index compaction, open for up to SearchIndexStepTimeout
-//     (CompactSearchIndex).
+//   - A step of the search index compaction, which works for up to SearchIndexStepTimeout, or up to
+//     its statement_timeout where no process ends it, and then cleans up (CompactSearchIndex).
+//   - The write-out of one search index, with a limit of its own (WriteOutSearchIndexes). It rolls back the
+//     only row that it writes, the index's in pg_class.
+//   - A VACUUM or a concurrent index build, which runs in no transaction block and can run for long: a
+//     VACUUM of a partition of meaning_vectors (hnswfreeze), a build of an owed index. PostgreSQL reads
+//     their progress from the same copy of the sessions as pg_stat_activity, so no session ends one and
+//     begins to write between the two. An index build that is not concurrent counts, since its
+//     transaction can write too, and so does one whose command PostgreSQL hides from the reader.
 //
 // So passing over them misses no event below the keyword table's reach, no event that the recipients'
 // catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
 // needs it for another reason: a pause as long as a build would leave every search at a recent past
 // time refused.
 //
-// A build has MaintenanceIndexBuildApplication and holds MeaningGraphBuildsKey, and a step has
-// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: the
-// graph pass's coordinator has the build's name, and it writes rows (markRepeatRange).
+// A build has IndexBuildApplication, or EarlierGraphBuildApplication where an earlier release sent it,
+// and holds MeaningGraphBuildsKey. A step has SearchIndexStepApplicationName and holds the lease of the
+// steps, and a write-out has SearchIndexWriteOutApplicationName and holds the lease of the write-outs.
+// The name alone proves nothing: each background index build has the build's name, and the graph pass's
+// coordinator writes rows (markRepeatRange).
+//
+// The case looks in pg_locks only for a session that has one of these names: PostgreSQL reads that whole
+// list again for each session it looks up.
 var WritingClientBackend = ClientBackend + `
-   and not exists (select from pg_catalog.pg_locks k
-        where k.pid = a.pid and k.locktype = 'advisory' and k.granted
-          and (a.application_name = '` + MaintenanceIndexBuildApplication + `' and k.objsubid = 1
-               and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
-               and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
-            or a.application_name = '` + SearchIndexStepApplicationName + `'
-               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))`
+   and case when a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `', '` + SearchIndexStepApplicationName + `', '` + SearchIndexWriteOutApplicationName + `')
+            then not exists (select from pg_catalog.pg_locks k
+                 where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+                   and (a.application_name in ('` + IndexBuildApplication + `', '` + EarlierGraphBuildApplication + `') and k.objsubid = 1
+                        and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+                        and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
+                     or a.application_name = '` + SearchIndexStepApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `
+                     or a.application_name = '` + SearchIndexWriteOutApplicationName + `'
+                        and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexWriteOutLease)) + `))
+            else true
+       end
+   and not exists (select from pg_catalog.pg_stat_progress_vacuum v where v.pid = a.pid)
+   and not exists (select from pg_catalog.pg_stat_progress_create_index i
+        where i.pid = a.pid and i.command in ('CREATE INDEX CONCURRENTLY', 'REINDEX CONCURRENTLY'))`
 
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
-// event, the oldest start of a transaction whose start it can read, and whether one is in a
-// transaction whose start it cannot read. Its parameter is the privilege on public.events that
-// makes a writer: INSERT for the keyword table's reach, whose fill reads each event its insert
-// wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass, whose events a
-// publish updates (CatchUpRecipients).
+// event, the oldest start of a transaction whose start it can read, and the virtual transaction ids
+// of those whose start it cannot read, of $2 alone where that is not null. $1 is the privilege on
+// public.events that makes a writer: INSERT for the keyword table's reach, whose fill reads each
+// event its insert wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass,
+// whose events a publish updates (CatchUpRecipients). oldestOpenWriter runs it.
 //
 // A backend can write an event when its login is a superuser, or is a member of a role with the
 // privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
@@ -304,18 +343,22 @@ var WritingClientBackend = ClientBackend + `
 // backends, WAL senders and background workers record a user, and a client of another role shows its
 // role), so it counts in neither answer.
 //
-// The second answer reads a hidden transaction start: a backend in a
-// transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
-// and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
-// began its transaction after pg_stat_activity was read, which is later than the T0 read before.
-// state is compared with `is distinct from`, since a hidden row's state is null.
+// The second answer reads the transactions that show no start: a backend in a transaction holds the
+// lock of its virtual transaction id. One that shows no xact_start yet holds that lock and is not
+// idle is in a transaction whose start this role cannot read, or was just beginning or ending one,
+// since Postgres takes the lock before it reports xact_start and the two views are read at two
+// moments (oldestOpenWriter tells them apart). An idle one that holds it began its transaction after
+// pg_stat_activity was read, which is later than the T0 read before. state is compared with
+// `is distinct from`, since a hidden row's state is null.
 var textVersionsOpenWritersQuery = `
 with writers as materialized (
        select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      in_transaction as materialized (
-       select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
+       select l.pid, l.virtualxid from pg_locks l
+        where l.locktype = 'virtualxid' and l.mode = 'ExclusiveLock' and l.granted)
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
-       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and t.pid is not null), false)
+       array_agg(t.virtualxid) filter (where a.xact_start is null and a.state is distinct from 'idle'
+         and t.pid is not null and ($2::text[] is null or t.virtualxid = any($2)))
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
   left join in_transaction t on t.pid = a.pid
@@ -325,6 +368,29 @@ select min(a.xact_start) filter (where a.backend_type = 'client backend'),
             when u.rolsuper then true
             else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
+
+var openWriterPauses = [...]time.Duration{time.Millisecond, 20 * time.Millisecond}
+
+func oldestOpenWriter(ctx context.Context, q interface {
+	Queryer
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}, privilege string) (oldest *time.Time, hidden bool, err error) {
+	var unstarted []string
+	for look := 0; ; look++ {
+		if _, err := q.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
+			return nil, false, fmt.Errorf("clear the activity snapshot: %w", err)
+		}
+		if err := q.QueryRow(ctx, textVersionsOpenWritersQuery, privilege, unstarted).Scan(&oldest, &unstarted); err != nil {
+			return nil, false, fmt.Errorf("read the open transactions: %w", err)
+		}
+		if len(unstarted) == 0 || look == len(openWriterPauses) {
+			return oldest, len(unstarted) > 0, nil
+		}
+		if err := clock.Real().Sleep(ctx, openWriterPauses[look]); err != nil {
+			return nil, false, err
+		}
+	}
+}
 
 // textVersionsFillWindow bounds the number of unwritten events above the cursor for which the
 // reach is computed. A larger backlog keeps the stored reach until the fill catches up.
@@ -364,18 +430,21 @@ const textVersionsReachMargin = time.Second
 //  1. T0, clock_timestamp(), with whether at most 5,000 event rows stand above the cursor
 //     and the cursor is at or below the newest id (textVersionsStartQuery). Otherwise no value
 //     is computed, and no later step runs.
-//  2. pg_stat_clear_snapshot(), so the next read of pg_stat_activity is fresh rather than the
-//     transaction's copy, then A, the oldest xact_start of another backend of this database that
-//     can write an event, and whether one is in a transaction whose start cannot be read
-//     (textVersionsOpenWritersQuery, with the privilege INSERT).
+//  2. A, the oldest xact_start of another backend of this database that can write an event, and
+//     whether one is in a transaction whose start cannot be read (oldestOpenWriter, with the
+//     privilege INSERT). A transaction that is just beginning or ending shows no start either, for
+//     a moment. So while one shows none the step looks again, at most twice, and counts only a
+//     transaction that shows none at each look. The last look gives A. Each look first clears the
+//     transaction's copy of pg_stat_activity, which would show the same moment again.
 //  3. In a later statement, with a snapshot of its own: whether the cursor is still in the
 //     window, and B, the oldest created_at of the committed events above the cursor
 //     (textVersionsUnwrittenQuery).
 //  4. The reach: least(A, B, T0 − margin) − 1 µs.
 //
 // The order is what makes it safe. An event's created_at is the start of the transaction that
-// wrote it. A transaction open at step 2 is in A; one that commits after step 2 and before step
-// 3's snapshot is in B; one that starts after step 2 started after T0. The margin covers the
+// wrote it. A transaction open at step 2's last look is in A; one that commits before step 3's
+// snapshot is in B; one that starts after step 2's first look started after T0, and so did one that
+// shows no start at a later look and was not among those of the first. The margin covers the
 // moment between a transaction's start and its report of xact_start: zero is
 // textVersionsReachMargin, 1 s, and only a test passes a shorter one
 // (Store.TextVersionsReachMargin, and the fill's own), so its waits on the database's clock pass
@@ -398,15 +467,11 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	if !near {
 		return time.Time{}, false, nil
 	}
-	if _, err := tx.Exec(ctx, `select pg_stat_clear_snapshot()`); err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: clear the activity snapshot: %w", err)
+	oldestOpen, hidden, err := oldestOpenWriter(ctx, tx, "INSERT")
+	if err != nil {
+		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: %w", err)
 	}
-	var oldestOpen *time.Time
-	var unreadable bool
-	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery, "INSERT").Scan(&oldestOpen, &unreadable); err != nil {
-		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the open transactions: %w", err)
-	}
-	if unreadable {
+	if hidden {
 		return time.Time{}, false, nil
 	}
 	var oldestUnwritten *time.Time

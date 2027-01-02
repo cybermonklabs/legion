@@ -6,9 +6,12 @@ go_library(
     srcs = [
         "cut.go",
         "doc.go",
+        "event_repository.go",
         "finished_body.go",
         "header_block.go",
         "lane_rule.go",
+        "private_list.go",
+        "sender.go",
         "source.go",
         "stored_frame.go",
         "topic.go",
@@ -29,9 +32,12 @@ go_test(
     timeout = "short",
     srcs = [
         "cut_test.go",
+        "event_repository_test.go",
         "finished_body_test.go",
         "lane_rule_test.go",
         "no_nats_test.go",
+        "private_list_test.go",
+        "sender_test.go",
         "source_test.go",
         "stored_frame_test.go",
         "topic_test.go",
@@ -80,11 +86,39 @@ go_control_run_test(
 
 # keep
 go_control_run_test(
+    name = "control_line_feed_counted_as_it_stands",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestATextCountsTheBytesThatTheCodecsWriteForIt",
+    library = ":copyrules",
+    message = "FinishedText(\"a\\nb\") = 5, false; a stored copy holds 6 bytes",
+    patch = "faults/line_feed_counted_as_it_stands.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_text_counted_as_encoding_json_writes_it",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestATextCountsTheBytesThatTheCodecsWriteForIt",
+    library = ":copyrules",
+    message = "FinishedText(\"a<b\") = 10, false; a stored copy holds 5 bytes",
+    patch = "faults/text_counted_as_encoding_json_writes_it.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
+go_control_run_test(
     name = "control_topic_word_for_word",
     size = "small",
     timeout = "short",
     deadline = 60,
-    filter = "TestTopicComparisonVectors",
+    filter = "TestTopicComparisonVectors/role_old_topic",
     library = ":copyrules",
     message = "topic comparison: got \"forged_topic\", want \"\"",
     patch = "faults/topic_word_for_word.patch",
@@ -107,6 +141,20 @@ go_control_run_test(
 )
 
 # keep
+go_control_run_test(
+    name = "control_private_key_from_any_writer",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = "TestPrivateListAcceptsOnlyDispatchStoredForms/forged-key",
+    library = ":copyrules",
+    message = "private-list stored form: got \"\", want \"private_list_form\"",
+    patch = "faults/private-key-from-any-writer.patch",
+    services = [],
+    test = ":copyrules_test",
+)
+
+# keep
 control_run_inventory_test(
     name = "control_run_inventory_test",
     size = "small",
@@ -116,6 +164,9 @@ control_run_inventory_test(
     runs = [
         ":control_doubled_field_read",
         ":control_github_body_measured",
+        ":control_line_feed_counted_as_it_stands",
+        ":control_private_key_from_any_writer",
+        ":control_text_counted_as_encoding_json_writes_it",
         ":control_topic_word_for_word",
         ":control_unreadable_role_skips",
     ],

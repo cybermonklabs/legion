@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/fanout/slice/own.go b/packages/envoy/internal/fanout/slice/own.go
+--- a/packages/envoy/internal/fanout/slice/own.go
++++ b/packages/envoy/internal/fanout/slice/own.go
+@@ -91,10 +91,7 @@
+ 	case newest.damaged:
+ 		before = stands
+ 	}
+-	if !c.d.Writer.Recover(s.name, before, s.row.StoredAt, stands) {
+-		c.later(func() { c.doubt(s) })
+-		return
+-	}
++	c.d.Writer.Recover(s.name, before, s.row.StoredAt, stands)
+ 	s.settling, s.tell = false, false
+ 	if verdict == look.Damaged || newest.damaged {
+ 		c.tellDamaged(s, due{})

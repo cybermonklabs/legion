@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Actor } from "../../api/types";
+import type { Actor } from "@legion/contracts";
 import { chipWords } from "./node-row-chip";
 import { NODE_REFERENCES_WORDS, NODE_TYPE_NAMES, PRESET_NAMES } from "./page-words";
 import {

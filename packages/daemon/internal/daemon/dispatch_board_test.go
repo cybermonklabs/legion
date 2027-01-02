@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -55,7 +56,7 @@ type liveDispatch struct {
 	unlogged          map[string]map[int64]string
 	logHorizon        *int64
 	logReads          []liveDispatchLogRead
-	rankInputs        dispatch.RankReadSet
+	rankInputs        issues.RankReadSet
 	rankRequests      int
 	heldRank          chan struct{}
 	held              map[string]chan struct{}
@@ -76,6 +77,7 @@ type liveDispatch struct {
 	retained          map[string][]liveDispatchEvent
 	retainedWrites    map[string]bool
 	replyHolds        map[string]*liveStatusReplyHold
+	statusAnswers     map[string]liveStatusAnswer
 	closeAsks         map[string][]dispatch.CloseRequest
 	closeRecords      map[string]dispatch.CloseRecord
 	closeRefusals     map[string][]liveCloseRefusal
@@ -84,6 +86,9 @@ type liveDispatch struct {
 	taskPlans         map[string][]dispatch.TaskPlanWrite
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
+	refusesListings   bool
+	historyAfterRead  map[string]int64
+	historyRead       map[string]bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
@@ -122,6 +127,7 @@ func (b *liveDispatch) showsWorkflow(key string) bool {
 
 func (b *liveDispatch) serveWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -276,16 +282,21 @@ type liveDispatchWrite struct {
 
 func newLiveDispatch(t *testing.T, project string) *liveDispatch {
 	t.Helper()
-	b := &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
+	b := newLiveDispatchWithoutServer(t, project)
+	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
+	t.Cleanup(server.Close)
+	b.url = server.URL
+	return b
+}
+
+func newLiveDispatchWithoutServer(t *testing.T, project string) *liveDispatch {
+	t.Helper()
+	return &liveDispatch{t: t, project: project, issues: map[string]liveDispatchIssue{}, handoffVersions: map[string]int{},
 		steps: map[string]map[string]any{}, plans: map[string]map[string]any{}, logs: map[string][]json.RawMessage{},
 		reportReceipts: map[string]report.Receipt{}, latestReports: map[string]string{}, reportKeys: map[string]report.Receipt{},
 		retained: map[string][]liveDispatchEvent{}, retainedWrites: map[string]bool{}, keptLogs: map[string]bool{}, replyHolds: map[string]*liveStatusReplyHold{},
 		closeAsks: map[string][]dispatch.CloseRequest{}, closeRecords: map[string]dispatch.CloseRecord{},
 		closeRefusals: map[string][]liveCloseRefusal{}}
-	server := httptest.NewServer(sharedScratchBroker().answersWhoami(b))
-	t.Cleanup(server.Close)
-	b.url = server.URL
-	return b
 }
 
 func (b *liveDispatch) show(key, status string) {
@@ -337,13 +348,6 @@ func (b *liveDispatch) listing() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.lists = true
-}
-
-// stopListing ends what listing started: the board again lists no issue, as before listing.
-func (b *liveDispatch) stopListing() {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.lists = false
 }
 
 func (b *liveDispatch) retainStatusChange(key string, seq int64, status, parent string, daemon bool) {
@@ -440,6 +444,13 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if key := issueOfDispatchPath(req.URL.Path); req.Method == http.MethodGet && key != "" && req.URL.Path == "/api/v2/issues/"+key+"/events" &&
 		(req.URL.Query().Has("after") || req.URL.Query().Has("ids")) {
+		b.mu.Lock()
+		refused := !req.URL.Query().Has("ids") && b.historyRefusedLocked(key)
+		b.mu.Unlock()
+		if refused {
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			return
+		}
 		b.serveIssueEvents(key, req, w)
 		return
 	}
@@ -504,7 +515,7 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			w.Header().Set(dispatch.IdempotencyKeyHeader, idempotencyKey)
 		}
 		b.record(liveDispatchWrite{Issue: key, Body: dispatchbody.EscapeNoticeParties(input.Body)}, w)
-	case req.Method == http.MethodPatch && key != "" && path == "/api/v1/issues/"+key:
+	case req.Method == http.MethodPatch && key != "" && path == "/api/v2/issues/"+key:
 		b.mu.Lock()
 		refusing := b.refusing[key]
 		if refusing {
@@ -530,8 +541,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews") &&
 		b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")) != "":
 		_, _ = io.WriteString(w, b.reviewsOf(strings.TrimSuffix(strings.TrimPrefix(path, "/api/v2/artifacts/"), "/reviews")))
-	case req.Method == http.MethodGet && (strings.HasPrefix(path, "/api/v1/artifacts/") && strings.HasSuffix(path, "/changes") ||
-		strings.HasPrefix(path, "/api/v2/artifacts/") && strings.HasSuffix(path, "/reviews")):
+	case req.Method == http.MethodGet && strings.HasPrefix(path, "/api/v2/artifacts/") &&
+		(strings.HasSuffix(path, "/changes") || strings.HasSuffix(path, "/reviews")):
 		w.WriteHeader(http.StatusNotFound)
 		_, _ = io.WriteString(w, `{"code":"`+dispatch.ArtifactNotFound+`","error":"artifact not found"}`)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/") && strings.HasSuffix(path, "/rating"):
@@ -565,6 +576,8 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.takeCloseRequest(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
 		b.showCloseState(key, req, w)
+	case req.Method == http.MethodPost && path == "/legion/v1/claims/activity":
+		w.WriteHeader(http.StatusNoContent)
 	default:
 		b.t.Errorf("Dispatch request = %s %s", req.Method, path)
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -672,6 +685,10 @@ func (b *liveDispatch) submitRunReport(issue, run, runPath string, w http.Respon
 func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.refusesListings && req.URL.Query().Has("project") {
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	listed := make([]map[string]any, 0, len(b.issues))
 	query := req.URL.Query()
 	statuses := query["status"]
@@ -697,8 +714,8 @@ func (b *liveDispatch) listIssues(req *http.Request, w http.ResponseWriter) {
 
 // TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames holds the board's listing to the parent filter of
 // Dispatch's GET /api/v2/issues, the route the daemon's client lists through: the handler trims the parent
-// (packages/envoy/internal/dispatch/api/core/v2_issues.go) and keeps an issue when the query names no parent or when
-// the issue's parent_key is that parent's key (issueListParentFilterV2 in core/issue_list_v2.go). So ListChildren
+// (packages/envoy/internal/dispatch/api/issues/v2_issues.go) and keeps an issue when the query names no parent or when
+// the issue's parent_key is that parent's key (issueListParentFilterV2 in issues/lists/issue_list_v2.go). So ListChildren
 // answers the parent's direct children, with or without the Legion label, and no grandchild; a listing that names
 // no parent answers every issue as before.
 func TestTheBoardListsOnlyTheChildrenOfTheParentAListingNames(t *testing.T) {
@@ -1441,7 +1458,7 @@ func (b *liveDispatch) rankReadCount() int {
 }
 
 func (b *liveDispatch) deliveryRankPath() string {
-	return "/api/v1/projects/" + b.project + "/delivery-rank"
+	return "/api/v2/projects/" + b.project + "/delivery-rank"
 }
 
 func (b *liveDispatch) holdsEventID(id int64) bool {
@@ -1507,6 +1524,9 @@ func (b *liveDispatch) readEvent(key string, req *http.Request, w http.ResponseW
 	}
 	b.mu.Lock()
 	b.idReads = append(b.idReads, liveDispatchIDRead{Issue: key, ID: id})
+	if b.historyAfterRead[key] == id {
+		b.historyRead[key] = true
+	}
 	stored, ok := b.events[key][id]
 	if !ok {
 		stored, ok = b.filledEventLocked(key, id)
@@ -1709,7 +1729,7 @@ func (b *liveDispatch) waitHeld(w http.ResponseWriter, req *http.Request) bool {
 			}
 		}
 	}
-	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v1/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
+	if issue, ok := strings.CutPrefix(req.URL.Path, "/api/v2/issues/"); ok && req.Method == http.MethodPatch && !strings.Contains(issue, "/") {
 		hold = b.heldWrites
 	}
 	if req.Method == http.MethodPost && req.URL.Path == b.deliveryRankPath() {
@@ -1747,8 +1767,33 @@ func (b *liveDispatch) refuseWorkflowReads(key string, refuse bool) {
 	b.refusesWorkflow[key] = refuse
 }
 
+func (b *liveDispatch) refuseProjectListings(refuse bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.refusesListings = refuse
+}
+
+func (b *liveDispatch) refuseHistoryUntilReadLocked(key string, id int64) {
+	if b.historyAfterRead == nil {
+		b.historyAfterRead, b.historyRead = map[string]int64{}, map[string]bool{}
+	}
+	b.historyAfterRead[key] = id
+	delete(b.historyRead, key)
+}
+
+func (b *liveDispatch) historyRefusedLocked(key string) bool {
+	_, gated := b.historyAfterRead[key]
+	return gated && !b.historyRead[key]
+}
+
+func (b *liveDispatch) openHistory(key string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.historyAfterRead, key)
+}
+
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
-// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (envoy api/workflow_reports.go, bindReportLaunch); a
+// /api/v2/issues/{key}/runs/{run}/launches/{number} binds it (bindReportLaunch in Envoy's api/issues); a
 // DELETE of the same path retires it.
 type liveRunLaunch struct {
 	number    uint64
@@ -1798,7 +1843,7 @@ func liveUUID(value string) bool {
 }
 
 // bindRunLaunch answers the daemon's binding of a launch of a step run as Dispatch does: 200 and an empty
-// report.Confirmation (workflow_reports.go:190), the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
+// report.Confirmation, the same answer to the same binding again, 409 RUN_REPORT_CONFLICT
 // to another binding of a number already bound, 409 ISSUE_CLOSED for a closed issue, and 400 RUN_REPORT_INPUT for
 // a binding Dispatch refuses (bindReportLaunch: a binding_id that is no UUID, no session, a start below 1). The
 // board holds no task attempt, so a task launch (team_run) answers 404 RUN_REPORT_NOT_FOUND, as Dispatch does for
@@ -1907,15 +1952,15 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 }
 
 // answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's
-// getIssueWorkflow answers a project daemon (envoy api/workflow_tasks.go), from what the board holds:
+// getIssueWorkflow answers a project daemon (envoy api/legion/workflow_tasks.go), from what the board holds:
 //
 //   - 404 ISSUE_NOT_FOUND for an issue the board does not hold.
 //   - issue, project, repository, open and revision from the issue: open is a status other than done; the revision,
 //     Dispatch's issues.last_seq, is the greatest of the board's own sequence of the issue (lastSeq) and the
 //     sequence of each event it holds of the issue.
-//   - status, labeled, admission, parent and children as readWorkflowIssueFacts (workflow_snapshot_facts.go:17):
+//   - status, labeled, admission, parent and children as legionkit's readWorkflowIssueFacts:
 //     labeled is the Legion label (handed); admission.rank is the board's rank; admission.blocked_by lists the
-//     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is workflowAdmissionEligible;
+//     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is WorkflowAdmissionEligible;
 //     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
 //   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
 //     published (PUT /api/v2/issues/{key}/plans/{id}).
@@ -1926,7 +1971,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     seedRoot) and does not publish its plan; Dispatch would hold that plan.
 //   - plan_task as the planning slot each workflow holds (workflowstore.PlanCustody: "@plan", planner, readiness 1,
 //     ready while the issue is open), and tasks empty: the board holds no task slot.
-//   - attempts as readTaskWorkflowFacts answers a plan without roles (task_snapshot.go:212): one per step record
+//   - attempts as readTaskWorkflowFacts answers a plan without roles: one per step record
 //     the daemon wrote, in the order it wrote them, each with the record and the launches the daemon bound to that
 //     run (readEvidence).
 //   - approval as readWorkflowApproval: no gate line on the board names a step, so it is not required, approved,
@@ -1935,6 +1980,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     holds that event; no approvals, asks, waits or notices, which the board holds none of. asks likewise.
 func (b *liveDispatch) answerWorkflow(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
+	delete(b.historyRead, key)
 	if b.refusesWorkflow[key] {
 		b.mu.Unlock()
 		http.Error(w, "unavailable", http.StatusServiceUnavailable)
@@ -2185,7 +2231,7 @@ func (b *liveDispatch) stepAttemptsLocked(key string) []any {
 	return attempts
 }
 
-// stepRecordLocked answers a step record as StepRead.Record does (workflowstore/read.go:64): each text the daemon
+// stepRecordLocked answers a step record as workflowstore's StepRead.Record does: each text the daemon
 // left unwritten is empty, each other field it left unwritten null, and attempt counts the records of its place.
 func (b *liveDispatch) stepRecordLocked(id string, step map[string]any) map[string]any {
 	attempt := 0

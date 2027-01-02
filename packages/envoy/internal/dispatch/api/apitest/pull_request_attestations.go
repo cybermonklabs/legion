@@ -17,9 +17,9 @@ func NamedAttestationPath(prefix, issue, pair string) string {
 	return prefix + "/issues/" + issue + "/pull-request-attestations/1/a/c/1/" + pair
 }
 
-func ListedAttestations(t *testing.T, handler http.Handler, prefix, issue string) []model.AttestationRecord {
+func ListedAttestations(t *testing.T, handler http.Handler, issue string) []model.AttestationRecord {
 	t.Helper()
-	got := DispatchRequest(t, handler, http.MethodGet, prefix+"/issues/"+issue+"/attestations", nil, "alice")
+	got := DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/attestations", nil, "alice")
 	if got.Code != http.StatusOK {
 		t.Fatalf("GET attestations: %d %s", got.Code, got.Body.String())
 	}
