@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -60,10 +62,11 @@ const (
 	noticeNotificationStream = "ENVOY_NOTIFICATIONS"
 	noticeConsumerPrefix     = "s-"
 
-	noticeStartBound  = 30 * time.Second
-	noticeSettleBound = 20 * time.Second
-	noticeQuiet       = 2 * time.Second
-	noticePoll        = 25 * time.Millisecond
+	noticeStartBound    = 30 * time.Second
+	noticeSettleBound   = 20 * time.Second
+	noticeHandOverBound = 40 * time.Second
+	noticeQuiet         = 2 * time.Second
+	noticePoll          = 25 * time.Millisecond
 )
 
 func runNoticeRunner(dir string) int {
@@ -205,6 +208,8 @@ type noticeRig struct {
 	broker    string
 	mu        sync.Mutex
 	keys      map[string]string
+	sessions  map[string]string
+	label     string
 	tokenFile string
 	agentHome string
 	agentDir  string
@@ -238,15 +243,7 @@ func newRoleNoticeRig(t *testing.T, role string) *noticeRig {
 
 func openNoticeRig(t *testing.T, unshown bool, role string) *noticeRig {
 	t.Helper()
-	r := &noticeRig{t: t, dir: testtmp.Dir(t, noticeProxySocket), logs: t.TempDir(), scratch: t.TempDir(), agentHome: t.TempDir(), agentDir: t.TempDir(), unshown: unshown, role: role}
-	for _, name := range []string{"config", "work"} {
-		if err := os.Mkdir(filepath.Join(r.dir, name), 0o700); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(r.dir, "role.md"), []byte("You are the implementer."), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	r := &noticeRig{t: t, logs: t.TempDir(), unshown: unshown, role: role}
 	r.agentBin = envoyAgentBinary(t)
 	r.startBroker()
 	r.hub = testnatscallout.Start(t, "", refuseServiceTokens, func(_ testing.TB, deps *testnatscallout.Deps) { deps.Introspect = r.introspect })
@@ -258,10 +255,38 @@ func openNoticeRig(t *testing.T, unshown bool, role string) *noticeRig {
 		t.Fatal(err)
 	}
 	r.js = js
-	r.startRunner()
-	r.proxy = startNoticeProxy(t, filepath.Join(r.dir, noticeProxySocket), filepath.Join(r.dir, noticeClientsSocket))
-	r.startAgent()
+	r.openSession()
 	return r
+}
+
+func (r *noticeRig) neighbour(label string) *noticeRig {
+	r.t.Helper()
+	n := &noticeRig{
+		t: r.t, logs: r.t.TempDir(), label: label, natsURL: r.natsURL, hub: r.hub, listener: r.listener, broker: r.broker,
+		agentBin: r.agentBin, js: r.js,
+	}
+	n.openSession()
+	return n
+}
+
+func (r *noticeRig) openSession() {
+	r.t.Helper()
+	r.dir, r.scratch, r.agentHome, r.agentDir = testtmp.Dir(r.t, noticeProxySocket), r.t.TempDir(), r.t.TempDir(), r.t.TempDir()
+	for _, name := range []string{"config", "work"} {
+		if err := os.Mkdir(filepath.Join(r.dir, name), 0o700); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(r.dir, "role.md"), []byte("You are the implementer."), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.tokenFile = filepath.Join(r.agentHome, "token")
+	if err := os.WriteFile(r.tokenFile, []byte("notice-rig-machine"), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+	r.startRunner()
+	r.proxy = startNoticeProxy(r.t, filepath.Join(r.dir, noticeProxySocket), filepath.Join(r.dir, noticeClientsSocket))
+	r.startAgent()
 }
 
 func envoyAgentBinary(t *testing.T) string {
@@ -311,7 +336,7 @@ func (r *noticeRig) startListener() {
 
 func (r *noticeRig) startBroker() {
 	r.t.Helper()
-	r.keys = map[string]string{}
+	r.keys, r.sessions = map[string]string{}, map[string]string{}
 	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost || req.URL.Path != "/v1/oauth/token" {
 			http.NotFound(w, req)
@@ -324,8 +349,9 @@ func (r *noticeRig) startBroker() {
 			return
 		}
 		token := "notice-rig-" + uuid.NewString()
+		session := req.PostFormValue("session")
 		r.mu.Lock()
-		r.keys[token] = key
+		r.keys[token], r.sessions[token] = key, session
 		r.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -335,16 +361,12 @@ func (r *noticeRig) startBroker() {
 	}))
 	r.t.Cleanup(broker.Close)
 	r.broker = broker.URL
-	r.tokenFile = filepath.Join(r.agentHome, "token")
-	if err := os.WriteFile(r.tokenFile, []byte("notice-rig-machine"), 0o600); err != nil {
-		r.t.Fatal(err)
-	}
 }
 
 func (r *noticeRig) introspect(_ context.Context, token string) (ciphertoken.Introspection, error) {
 	r.mu.Lock()
 	key, known := r.keys[token]
-	session := r.session
+	session := cmp.Or(r.sessions[token], r.session)
 	r.mu.Unlock()
 	if !known {
 		return ciphertoken.Introspection{}, nil
@@ -424,7 +446,7 @@ func (r *noticeRig) startRunner() {
 		cmd.Env = append(cmd.Env, noticeUnshownVariable+"=1")
 	}
 	_ = os.Remove(filepath.Join(r.dir, noticeEndingFile))
-	r.runner = r.start("runner-"+run, cmd)
+	r.runner = r.start(r.label+"runner-"+run, cmd)
 	if !testwait.Holds(noticeStartBound, noticePoll, func() bool {
 		data, err := os.ReadFile(filepath.Join(r.dir, noticeConversationFile))
 		if err != nil || len(data) == 0 || r.session != "" && string(data) != r.session {
@@ -467,7 +489,7 @@ func (r *noticeRig) startAgent() {
 		"AGENT_ACP_STATE_DIR=" + r.agentDir, "AGENT_SECRETS_URL=" + r.broker, "AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
 		"AGENT_SECRETS_MACHINE_TOKEN_FILE=" + r.tokenFile,
 	}
-	r.agent = r.start("envoy-agent-"+strconv.Itoa(r.agents), cmd)
+	r.agent = r.start(r.label+"envoy-agent-"+strconv.Itoa(r.agents), cmd)
 	if !testwait.Holds(noticeStartBound, noticePoll, func() bool {
 		var entry struct {
 			State string `json:"state"`
@@ -595,19 +617,86 @@ func (r *noticeRig) holder(role string) string {
 	return holder.Holder
 }
 
-func (r *noticeRig) takeRole(session, role string) {
+func (r *noticeRig) claim(session, role string) {
 	r.t.Helper()
-	status, read := r.post("/v1/interests/subscribe", map[string]any{
-		"session_id": session, "dir": "/", "topics": []string{}, "capabilities": []string{}, "self_subscribed": true,
-		"delivery": map[string]any{"consumer": true, "epoch": "1"},
-	})
-	if status != http.StatusOK {
-		r.t.Fatalf("the listener answered the registration of %s with %d %s", session, status, read)
-	}
-	status, read = r.post("/v1/roles/set", map[string]any{"session_id": session, "role": role})
+	status, read := r.post("/v1/roles/set", map[string]any{"session_id": session, "role": role})
 	if status != http.StatusOK {
 		r.t.Fatalf("the listener answered the claim of role %s by %s with %d %s", role, session, status, read)
 	}
+}
+
+type noticeCarried struct {
+	notice string
+	turns  []noticeTurn
+	proven bool
+}
+
+func (r *noticeRig) carried(text string) []noticeCarried {
+	r.t.Helper()
+	var out []noticeCarried
+	for _, notice := range r.proxy.carrying(text) {
+		out = append(out, noticeCarried{notice: notice, turns: r.turnsOf(notice), proven: r.message(notice).State == journal.MessageStarted})
+	}
+	return out
+}
+
+func (r *noticeRig) ackState(seq uint64) (confirmed bool, state string) {
+	r.t.Helper()
+	info, err := r.consumer()
+	if err != nil {
+		r.t.Fatalf("the session's consumer: %v", err)
+	}
+	stored := "gone from the stream"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if stream, err := r.js.Stream(ctx, noticeNotificationStream); err == nil {
+		if msg, err := stream.GetMsg(ctx, seq); err == nil {
+			stored = "kept on " + msg.Subject
+		}
+	}
+	state = fmt.Sprintf("ack floor %d, %d unacknowledged, %d redelivered, delivered through %d, message %d %s",
+		info.AckFloor.Stream, info.NumAckPending, info.NumRedelivered, info.Delivered.Stream, seq, stored)
+	return r.confirmed(seq), state
+}
+
+func (r *noticeRig) copiesOf(text string, after uint64) []uint64 {
+	r.t.Helper()
+	info, err := r.consumer()
+	if err != nil {
+		r.t.Fatalf("the session's consumer: %v", err)
+	}
+	filters := slices.DeleteFunc(append([]string{info.Config.FilterSubject}, info.Config.FilterSubjects...), func(s string) bool { return s == "" })
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	stream, err := r.js.Stream(ctx, noticeNotificationStream)
+	if err != nil {
+		r.t.Fatalf("the notification stream: %v", err)
+	}
+	state, err := stream.Info(ctx)
+	if err != nil {
+		r.t.Fatalf("the notification stream: %v", err)
+	}
+	var copies []uint64
+	for seq := after + 1; seq <= state.State.LastSeq; seq++ {
+		msg, err := stream.GetMsg(ctx, seq)
+		if err == nil && slices.ContainsFunc(filters, func(filter string) bool { return subjectFits(filter, msg.Subject) }) && bytes.Contains(msg.Data, []byte(text)) {
+			copies = append(copies, seq)
+		}
+	}
+	return copies
+}
+
+func subjectFits(filter, subject string) bool {
+	want, got := strings.Split(filter, "."), strings.Split(subject, ".")
+	for i, token := range want {
+		switch {
+		case token == ">":
+			return len(got) > i
+		case i >= len(got) || token != "*" && token != got[i]:
+			return false
+		}
+	}
+	return len(want) == len(got)
 }
 
 func (r *noticeRig) consumer() (*jetstream.ConsumerInfo, error) {
@@ -755,7 +844,7 @@ type noticeProxy struct {
 }
 
 type noticeOffer struct {
-	notice, method string
+	notice, method, line string
 }
 
 type noticeAnswer struct {
@@ -855,7 +944,7 @@ func (p *noticeProxy) up(l *noticeLink) {
 			var m rpcLine
 			_ = json.Unmarshal(line, &m)
 			if notice := deliveryOf(m); notice != "" {
-				offer := noticeOffer{notice: notice, method: m.Method}
+				offer := noticeOffer{notice: notice, method: m.Method, line: string(line)}
 				l.mu.Lock()
 				l.asked[string(m.ID)] = offer
 				l.mu.Unlock()
@@ -1073,6 +1162,18 @@ func (p *noticeProxy) answersOf(notice string) []noticeAnswer {
 	for _, answer := range p.answers {
 		if answer.notice == notice {
 			out = append(out, answer)
+		}
+	}
+	return out
+}
+
+func (p *noticeProxy) carrying(text string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []string
+	for _, offer := range p.offers {
+		if strings.Contains(offer.line, text) && !slices.Contains(out, offer.notice) {
+			out = append(out, offer.notice)
 		}
 	}
 	return out
