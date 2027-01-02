@@ -1,5 +1,5 @@
-Fault: The former task-stop endpoint accepts the released request
-Expect: want 410 ROUTE_REMOVED
+Fault: The former task-stop endpoint accepts requests for unknown or selected tasks, including replays
+Expect: stop of (?:obsolete|document), request 1 = 200 \{\}
 diff --git a/packages/daemon/internal/api/plan.go b/packages/daemon/internal/api/plan.go
 --- a/packages/daemon/internal/api/plan.go
 +++ b/packages/daemon/internal/api/plan.go

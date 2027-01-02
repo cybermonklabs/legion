@@ -1,4 +1,4 @@
-Fault: Child admission publishes the former informational child-status notice
+Fault: Child admission restores the informational child-status notice to an ancestor architect
 Expect: want no notice of the start of LEGION-2: it asks nothing
 diff --git a/packages/daemon/internal/admit/admit.go b/packages/daemon/internal/admit/admit.go
 --- a/packages/daemon/internal/admit/admit.go
