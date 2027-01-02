@@ -420,7 +420,7 @@ func (f *pushCensusFixture) nextLook(t *testing.T, what string, rests <-chan str
 func TestGitHubReadinessRepairLooksAtItsDueTimesEveryFiveMinutes(t *testing.T) {
 	t.Parallel()
 	f := newOrdersFixture(t, "release", 1)
-	due, err := f.r.nextGitHubReadinessDeadline(t.Context(), f.r.readiness)
+	due, err := f.r.nextGitHubReadinessDeadline(t.Context(), f.r.readiness, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,5 +614,54 @@ func TestGitHubReadinessAHeadThatIsNotStoredStopsTheConfirmation(t *testing.T) {
 	}
 	if !slices.Contains(progress.blocked, "acme/widgets") || slices.Contains(progress.served, "acme/widgets") {
 		t.Errorf("the pass left acme/widgets blocked %v and served %v, want it blocked for a retry", progress.blocked, progress.served)
+	}
+}
+
+// A pull request the batch leaves unanswered keeps its missing-answer hold when another pull
+// request of the batch stops the head confirmation, whichever of the two the batch reads first.
+func TestGitHubReadinessAStoppedConfirmationKeepsAnotherPullsOmission(t *testing.T) {
+	t.Parallel()
+	for name, read := range map[string]string{
+		"confirmation_first": "clock_timestamp() - interval '1 millisecond'",
+		"omission_first":     "clock_timestamp() - interval '1 hour'",
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			r, fake, _ := newPrimedReadinessIntake(t)
+			p := readinessTestPull("MERGEABLE", "base")
+			p["headRefOid"] = "head-7b"
+			p["potentialMergeCommit"] = map[string]any{"oid": "merge-7b", "statusCheckRollup": nil,
+				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-7b"}}}}
+			fake.direct[7] = p
+			fake.rest[7] = windowRESTPullAt(7, "a change", "main", "head-7b")
+			seedWindowHead(t, ctx, r.pool, "acme/widgets", 8, "main")
+			fake.omitDirect = map[int]bool{8: true}
+			if _, err := r.pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+				values ('acme/widgets', 8, 'head-8', jsonb_build_object('read_at', `+read+`, 'head', 'head-8', 'base_ref', 'main'))
+				on conflict (repo, number) do update set github_readiness = excluded.github_readiness`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set github_readiness_invalidated_at = clock_timestamp()
+				where repo = 'acme/widgets' and number in (7, 8)`); err != nil {
+				t.Fatal(err)
+			}
+			fault := &failingStatement{match: func(sql string) bool {
+				return strings.Contains(sql, "github_readiness_invalidated_at, '-infinity') > $3::timestamptz")
+			}}
+			r.pool = storetest.Traced(t, r.pool, fault, nil)
+			_, err := r.refreshGitHubReadinessPass(ctx, r.readiness)
+			if !fault.failed.Load() || !errors.Is(err, errReadinessHeadNotStored) {
+				t.Fatalf("control: the confirmed head of #7 was stored (%t) or the pass did not stop for it: %v", !fault.failed.Load(), err)
+			}
+			var held bool
+			if err := r.pool.QueryRow(ctx, `select coalesce(github_readiness_fence ? 'head_repair_at'
+				and github_readiness_fence->>'head_repair_sent' = 'false', false)
+				from pull_request_window_facts where repo = 'acme/widgets' and number = 8`).Scan(&held); err != nil {
+				t.Fatal(err)
+			}
+			if !held {
+				t.Errorf("the batch left #8 unanswered and the stopped confirmation of #7 dropped its missing-answer hold: %v", err)
+			}
+		})
 	}
 }

@@ -80,6 +80,9 @@ func setWaitingReadiness(_ testing.TB, r *WindowReconcile, hook func()) {
 	r.waitingReadiness = hook
 }
 
+// readinessAnchorsHeard reports whether setReadinessAsked hears when the repair stores a wait.
+const readinessAnchorsHeard = true
+
 func setReadinessAsked(_ testing.TB, r *WindowReconcile, hook func(int, time.Time)) {
 	r.readinessAsked = hook
 }

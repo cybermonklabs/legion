@@ -54,20 +54,19 @@ func readinessAnchorsFor(r *WindowReconcile) *readinessAnchors {
 func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (time.Time, error) {
 	t.Helper()
 	next, err := r.refreshGitHubReadiness(ctx)
-	type dueRow struct {
-		number int
-		due    *time.Time
-		now    time.Time
-	}
 	rows, queryErr := r.pool.Query(t.Context(), windowReadinessDue+`
-		select number, nullif(due_at, '-infinity'), clock_timestamp() from due where due_at is not null`,
+		select d.number, nullif(d.due_at, '-infinity'), clock_timestamp(),
+			(f.github_readiness_fence->>'retry_at')::timestamptz, coalesce((f.github_readiness_fence->>'retries')::int, 0),
+			(f.github_readiness_fence->>'head_repair_held_at')::timestamptz
+		from due d left join pull_request_window_facts f on f.repo = d.repo and f.number = d.number
+		where d.due_at is not null`,
 		r.readiness, windowReadinessRetry, windowReadinessRefusedRetry, windowColdReadAge)
 	if queryErr != nil {
 		t.Fatal(queryErr)
 	}
-	due, queryErr := pgx.CollectRows(rows, func(row pgx.CollectableRow) (dueRow, error) {
-		var d dueRow
-		return d, row.Scan(&d.number, &d.due, &d.now)
+	due, queryErr := pgx.CollectRows(rows, func(row pgx.CollectableRow) (readinessDueRow, error) {
+		var d readinessDueRow
+		return d, row.Scan(&d.number, &d.due, &d.now, &d.retryAt, &d.retries, &d.heldAt)
 	})
 	if queryErr != nil {
 		t.Fatal(queryErr)
@@ -81,6 +80,9 @@ func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (ti
 			from, ok := anchors.rows[d.number]
 			if !ok {
 				from = readinessAnchor{d.now, r.clock.Now()}
+				if stored, persisted := d.persisted(); persisted && !readinessAnchorsHeard {
+					from.stored = stored
+				}
 			}
 			asked = from.at.Add(d.due.Sub(from.stored))
 		}
@@ -89,6 +91,33 @@ func readinessRefresh(ctx context.Context, t *testing.T, r *WindowReconcile) (ti
 		}
 	}
 	return next, err
+}
+
+type readinessDueRow struct {
+	number, retries int
+	due, retryAt    *time.Time
+	heldAt          *time.Time
+	now             time.Time
+}
+
+// persisted is the database time at which the repair last stored the wait of d's pull request, the
+// time the readiness-asked hook reports in a testhooks build: the start of its missing-answer hold,
+// or the time its retry counts from, which is retry_at less the wait of its count of retries in a
+// row. Without the hook, a deadline counted from the later query's time would lose the time the
+// database took since, where the repair's own clock stood still.
+func (d readinessDueRow) persisted() (time.Time, bool) {
+	var stored time.Time
+	if d.heldAt != nil && !d.heldAt.After(d.now) {
+		stored = *d.heldAt
+	}
+	if d.retryAt != nil && d.retries > 0 {
+		for _, wait := range []time.Duration{windowConflictRetry.Ceiling(d.retries), windowReadinessRetryBackoff.Ceiling(d.retries)} {
+			if at := d.retryAt.Add(-wait); !at.After(d.now) && d.now.Sub(at) < 5*time.Second && at.After(stored) {
+				stored = at
+			}
+		}
+	}
+	return stored, !stored.IsZero()
 }
 
 func readinessDatabaseTime(t *testing.T, r *WindowReconcile, at time.Time) time.Time {

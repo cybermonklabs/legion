@@ -1041,7 +1041,7 @@ func TestGitHubReadinessStoresAttemptedBaseForIncompleteLandingRead(t *testing.T
 	var storedAtRead bool
 	if err := f.r.pool.QueryRow(t.Context(), `select coalesce(github_readiness_fence->>'head_repair_base_sha', ''),
 		coalesce((github_readiness_fence->>'head_repair_at')::timestamptz = (github_readiness->>'read_at')::timestamptz
-			and github_readiness->>'base' = 'base', false), coalesce(github_readiness::text, ''), coalesce(github_readiness_fence::text, '')
+			and github_readiness->>'base' = 'another-base', false), coalesce(github_readiness::text, ''), coalesce(github_readiness_fence::text, '')
 		from pull_request_window_facts where repo = $1 and number = 7`, pushCensusRepo).Scan(&attempted, &storedAtRead, &facts, &fence); err != nil {
 		t.Fatal(err)
 	}
@@ -1133,8 +1133,13 @@ func TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead(t *testing.T
 	f.fake.omitDirect = map[int]bool{8: true}
 	f.fake.mu.Unlock()
 	f.advanceTo(t, f.clock.Now().Add(time.Hour+time.Second))
-	if listed, _ := f.runDue(t); !listed {
-		t.Fatal("control: the hourly census did not run")
+	before, start := f.listings.Load(), f.clock.Now()
+	next, err := f.r.readOwedGitHubReadiness(t.Context())
+	delay := next.Sub(f.clock.Now())
+	f.age(t, f.clock.Now().Sub(start))
+	if !errors.Is(err, errReadinessIncomplete) || f.listings.Load()-before != 1 || delay != pushCensusBound || f.evidenceBase(t, 8) != "" {
+		t.Fatalf("control: the hourly census should list once, leave #8 unanswered and owe a census in five minutes: listings=%d next=%s #8 base=%q err=%v",
+			f.listings.Load()-before, delay, f.evidenceBase(t, 8), err)
 	}
 	if listed, _ := f.runDue(t); listed {
 		t.Fatal("the census immediately repeated its listing")
@@ -1146,6 +1151,105 @@ func TestGitHubReadinessCensusListsAgainForAPullTheRepairCannotRead(t *testing.T
 	if listed, _ := f.runDue(t); !listed {
 		t.Fatal("the census left a pull request the repair cannot read for the hourly recovery")
 	}
+	if got := f.evidenceBase(t, 8); got != "base" {
+		t.Fatalf("the census listed again but #8 stored base %q, want base", got)
+	}
+}
+
+// Events on many pull requests, one every seven seconds, owe a census five minutes after the first
+// of them and then at most one census in five minutes, and the repair owes no read of each pull
+// request again after its event: a read of each again would send a request for each of them.
+func TestGitHubReadinessCensusListsOnceInFiveMinutesForEventsOnManyPulls(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 6)
+	f.advanceTo(t, f.clock.Now().Add(10*time.Minute))
+	if listed, _ := f.runDue(t); listed {
+		t.Fatal("control: the census listed with no event owed")
+	}
+	start := f.clock.Now()
+	var listed []time.Duration
+	for step := 0; f.clock.Now().Sub(start) <= 10*time.Minute+10*time.Second; step++ {
+		if _, err := f.r.pool.Exec(t.Context(), `update pull_request_window_facts
+			set github_readiness_invalidated_at = clock_timestamp(),
+				github_readiness = jsonb_set(github_readiness, '{read_at}', to_jsonb(clock_timestamp() + interval '1 millisecond'))
+			where repo = $1 and number = $2`, pushCensusRepo, 7+step%f.pulls); err != nil {
+			t.Fatal(err)
+		}
+		if did, _ := f.runDue(t); did {
+			listed = append(listed, f.clock.Now().Sub(start))
+		}
+		due, err := f.r.nextGitHubReadinessDeadline(t.Context(), f.r.readiness, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !due.IsZero() && due.Before(f.clock.Now().Add(time.Hour)) {
+			t.Fatalf("after an event on #%d the repair owes a read %s later, want the census to cover it", 7+step%f.pulls, due.Sub(f.clock.Now()))
+		}
+		f.advanceTo(t, f.clock.Now().Add(7*time.Second))
+	}
+	if len(listed) != 2 || listed[0] < 5*time.Minute || listed[1]-listed[0] < 5*time.Minute {
+		t.Fatalf("events every seven seconds for ten minutes listed at %v after the first, want twice, five minutes after it and five minutes apart", listed)
+	}
+}
+
+// A census at start that reads the repository after a push serves that push: the census worker
+// does not list again for it.
+func TestGitHubReadinessStartCensusServesAnOwedPush(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.answer("new-base")
+	f.push(t, "main", "base", "new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	var owed bool
+	if err := f.r.pool.QueryRow(t.Context(), `select github_readiness_push_at is not null from merge_window_repositories
+		where repo = $1`, pushCensusRepo).Scan(&owed); err != nil || !owed {
+		t.Fatalf("control: the push owes no census (%t, %v)", owed, err)
+	}
+	before := f.listings.Load()
+	if err := f.r.sweepGitHubReadiness(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if f.listings.Load() == before {
+		t.Fatal("control: the census at start did not list")
+	}
+	f.requireBase(t, "new-base")
+	if listed, _ := f.runDue(t); listed {
+		t.Fatal("the census worker listed again for the push the census at start served")
+	}
+}
+
+// A default-branch move an older worker commits after the census read the repository's row, and
+// before it stores its coverage, keeps a census owed when the census read another commit: the
+// coverage it stores does not serve the move.
+func TestGitHubReadinessCensusKeepsAMoveCommittedUnderItOwed(t *testing.T) {
+	t.Parallel()
+	f := newPushCensusFixture(t, "main", 1)
+	f.advanceTo(t, f.clock.Now().Add(10*time.Minute))
+	var moved atomic.Bool
+	f.fake.mu.Lock()
+	f.fake.beforeList = func() {
+		if !moved.CompareAndSwap(false, true) {
+			return
+		}
+		if _, err := f.r.pool.Exec(t.Context(), `update merge_window_repositories
+			set base_sha = 'new-base', base_moved_at = clock_timestamp() - interval '1 minute' where repo = $1`, pushCensusRepo); err != nil {
+			t.Errorf("move the base under the census: %v", err)
+		}
+	}
+	f.fake.mu.Unlock()
+	f.advanceTo(t, f.clock.Now().Add(time.Hour))
+	if listed, _ := f.runDue(t); !listed || !moved.Load() {
+		t.Fatalf("control: the hourly census listed %t and moved the base %t", listed, moved.Load())
+	}
+	if listed, _ := f.runDue(t); listed {
+		t.Fatal("the census listed again at once")
+	}
+	f.answer("new-base")
+	f.advanceTo(t, f.clock.Now().Add(pushCensusBound+time.Second))
+	if listed, _ := f.runDue(t); !listed {
+		t.Fatal("the census stored coverage at the old commit for a move committed under it and owes no census")
+	}
+	f.requireBase(t, "new-base")
 }
 
 type pushCensusClaimClock struct {
@@ -1340,13 +1444,8 @@ func TestGitHubReadinessPushCensusRetriesInterruptedListing(t *testing.T) {
 			} else if delay != pushCensusBound {
 				t.Fatalf("a failed census armed a %s retry, want five minutes", delay)
 			}
-			listener := listenConn(t, ctx, f.r.pool, MergeWindowRefreshChannel)
 			f.advanceTo(t, retry)
-			notice := nextNotification(t, listener, "the census coverage after retry")
-			if notice.Payload != "" || f.listings.Load()-before != 2 {
-				t.Fatalf("the retry produced %v with %d listings including the interruption, want two", notice, f.listings.Load()-before)
-			}
-			f.requireBase(t, "new-base")
+			f.awaitCensus(t, before, 2, "new-base", "the census coverage after retry, with the interrupted listing")
 		})
 	}
 }
@@ -1513,8 +1612,9 @@ func (f *pushCensusFixture) age(t *testing.T, by time.Duration) {
 					'refused_at', (github_readiness_fence->>'refused_at')::timestamptz - $2::interval,
 					'retry_at', (github_readiness_fence->>'retry_at')::timestamptz - $2::interval,
 					'head_repair_at', (github_readiness_fence->>'head_repair_at')::timestamptz - $2::interval,
-					'head_repair_held_at', (github_readiness_fence->>'head_repair_held_at')::timestamptz - $2::interval)) end
-		where repo = $1 and (github_readiness->>'read_at' is not null
+					'head_repair_held_at', (github_readiness_fence->>'head_repair_held_at')::timestamptz - $2::interval)) end,
+			github_readiness_invalidated_at = github_readiness_invalidated_at - $2::interval
+		where repo = $1 and (github_readiness->>'read_at' is not null or github_readiness_invalidated_at is not null
 			or github_readiness_fence ?| array['refused_at', 'retry_at', 'head_repair_at', 'head_repair_held_at'])
 	), tips as (
 		update workflow_task_readiness_base_tips
@@ -1606,12 +1706,20 @@ func (f *pushCensusFixture) requireTimerCoverage(t *testing.T, deadline, pushed 
 		t.Fatalf("the idle sweep armed its timer %s after the push, want a future timer within five minutes", deadline.Sub(pushed))
 	}
 	f.requireBase(t, "base")
-	listener := listenConn(t, t.Context(), f.r.pool, MergeWindowRefreshChannel)
 	before := f.listings.Load()
 	f.advanceTo(t, deadline)
-	notification := nextNotification(t, listener, "the census completion after the idle timer fires")
-	if notification.Payload != "" || f.listings.Load()-before != 1 {
-		t.Fatalf("the idle timer produced notification %v and %d listings, want one census for %s", notification, f.listings.Load()-before, pushCensusRepo)
+	f.awaitCensus(t, before, 1, base, "the census after the idle timer fires")
+}
+
+// awaitCensus waits for the sweep's census to list and store base for every pull: a complete census
+// wakes the ordinary refresh only for pull requests it left unread, so no notice marks its end.
+func (f *pushCensusFixture) awaitCensus(t *testing.T, before int32, listings int32, base, what string) {
+	t.Helper()
+	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, what, func() bool {
+		return f.listings.Load()-before >= listings && f.covered(t, base) == f.pulls
+	})
+	if got := f.listings.Load() - before; got != listings {
+		t.Fatalf("%s: %d listings, want %d for %s", what, got, listings, pushCensusRepo)
 	}
 	f.requireBase(t, base)
 }

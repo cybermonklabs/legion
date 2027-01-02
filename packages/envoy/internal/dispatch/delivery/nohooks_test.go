@@ -110,6 +110,10 @@ func setWaitingReadiness(t testing.TB, _ *WindowReconcile, _ func()) {
 	t.Fatal(needsHooks)
 }
 
+// readinessAnchorsHeard reports whether setReadinessAsked hears when the repair stores a wait: here
+// it does not, and readinessRefresh derives that time from the stored wait (readinessDueRow.persisted).
+const readinessAnchorsHeard = false
+
 func setReadinessAsked(testing.TB, *WindowReconcile, func(int, time.Time)) {}
 
 func setLoopWaiting(t testing.TB, _ *duty.WokenLoop, _ func(time.Time, bool)) {

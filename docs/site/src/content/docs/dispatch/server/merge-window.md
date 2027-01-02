@@ -212,7 +212,7 @@ GitHub's review aggregate, effective rules and check rollup can lag a delivery.
 A required check run that a CI record of the head holds and the rollup does not show yet keeps the head's checks unread: a run in the listener's record, and, after [`ci-lane serve`](/legion/dispatch/server/ci-lane/), a run in Dispatch's own record.
 Dispatch wakes the readiness repair when an event invalidates a pull request's observation.
 An invalidated pull gets the full readiness query so a change in eligibility can be recorded in one read.
-It reads that pull request again five minutes after the event if the earlier read started before that deadline.
+Because the read right after an event can get GitHub's answer from before the event, Dispatch lists the repository again five minutes after the event, and at least five minutes after the start of the last census attempt, unless a census or a read of that pull request has started since five minutes after the event; events on any number of pull requests owe at most one such census in five minutes.
 The repair also reads open pull requests with missing or incomplete evidence or with evidence for an earlier head or target branch.
 GitHub computes a conflict result only once it is asked, and answers `UNKNOWN` until then.
 A pull request eligible for a full readiness read whose conflict result GitHub has not computed is read again 5 seconds later with no event to come, and after each such read in a row twice as long as before, up to five minutes, until GitHub answers; a read at a new base starts the waits again.
@@ -230,7 +230,7 @@ Both answers must agree before Dispatch changes the stored head or state.
 An unconfirmed answer waits five minutes after Dispatch sends its REST confirmation, unless newer head information or an invalidation arrives first.
 The repair keeps the other pull requests' deadlines when GitHub leaves one answer incomplete.
 These reads work with or without the notification stream.
-Dispatch lists a repository's open pull requests for initial coverage, after a recorded event gap, and once an hour to recover changes that have no event.
+Dispatch lists a repository's open pull requests for initial coverage, after a recorded event gap, after an event as above, and once an hour to recover changes that have no event.
 The first recorded move of the default branch or the target of an open pull request also schedules a census after five minutes.
 Later pushes keep that deadline, and a push during a census can schedule the next one.
 When ordinary reconciliation discovers a different default-branch tip, it schedules the same census.
@@ -266,13 +266,14 @@ The first empty census for a gap schedules the second after five minutes.
 An empty listing also keeps an owed base-push census due if Dispatch still knows of open pull requests.
 When neither case applies, the next regular recovery is hourly.
 At start, Dispatch lists every readiness repository once, and tries again after a failed listing with waits that double from one second up to five minutes, until every repository holds coverage or has listed empty.
+A listing at start that names every open pull request serves the pushes recorded before it, so the census worker does not list again for them.
 Each listing that names every open pull request renews the repository's coverage, also where GitHub's answer left a pull request out.
 For such a pull request, that listing removes the positive evidence and the draft flag from an observation older than the listing (its review, conflict result and check sets), and wakes the repair, so the pull request stays unread until a read answers it.
 Where the open pull requests change during each of up to three confirming lists, the listing does this for every open pull request whose observation is older than the listing.
 A read after an invalidation that still leaves the pull request uncovered asks for another read later each time: one minute after the first such read, doubling up to an hour.
-The repair reads such a pull request again at that time, unless a new event or a landing reason above makes it due sooner: the five-minute reads of incomplete evidence, after an event, after an empty listing, and of a pull request that waits for a required review do not apply to it.
+The repair reads such a pull request again at that time, unless a new event or a landing reason above makes it due sooner: the five-minute reads of incomplete evidence, after an empty listing, and of a pull request that waits for a required review do not apply to it.
 A read the repair owes after an invalidation or a ruleset wake, or at a retry time, that GitHub leaves unanswered is tried again one minute after the repair's reads of that repository end; a by-number answer that Dispatch confirms through REST keeps the five-minute wait above.
-A repository whose repair read fails, as on a server error, is read again one minute later, or sooner when a wake or another repository's due read runs the repair.
+A repository whose repair read fails, as on a server error, is read again one minute later, or sooner when a wake, another repository's due read, or another of its pull requests' deadlines after the failed read, such as a conflict retry, runs the repair.
 A ruleset wake makes the facts of the repository's pull requests due, and the repair reads none of them until 10 seconds after the wake, since GitHub's rules endpoint can answer the old rules for a while.
 
 ### The `merge-window` check run

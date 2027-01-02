@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// An approval whose first read still gets the old review aggregate is covered by a census five
+// minutes after the event, and the census does not list again for the same event.
 func TestRunReadinessRepairsLaggingApproval(t *testing.T) {
 	t.Parallel()
 	for _, review := range []string{"REVIEW_REQUIRED", "CHANGES_REQUESTED"} {
@@ -31,7 +33,13 @@ func TestRunReadinessRepairsLaggingApproval(t *testing.T) {
 			}
 			rig.answer("APPROVED", "base")
 			rig.advance(t, 5*time.Minute)
-			rig.require(t, "APPROVED", "base", 1)
+			testwait.WithinPolling(t, 30*time.Second, 10*time.Millisecond, "the census five minutes after the approval to cover it", func() bool {
+				o := rig.observation(t)
+				return o != nil && o.Review == "APPROVED"
+			})
+			rig.require(t, "APPROVED", "base", 2)
+			rig.advance(t, 5*time.Minute)
+			rig.require(t, "APPROVED", "base", 2)
 		})
 	}
 }
@@ -1390,9 +1398,9 @@ func TestReadinessWaitAfterAFailedReadArmsItsMinute(t *testing.T) {
 	}
 	passes(1)
 	retry := clock.AwaitArmed(t, "the retry of the refused read", 1)[0]
-	if delay := retry.Sub(clock.Now()); delay != windowWakeGap || scaleReadinessStored(t, r, 7) {
-		t.Fatalf("control: the refused read armed a %s retry and stored #7 %t, want the %s backoff and #7 unread",
-			delay, scaleReadinessStored(t, r, 7), windowWakeGap)
+	if delay := retry.Sub(clock.Now()); delay != windowReadinessRetryAfter || scaleReadinessStored(t, r, 7) {
+		t.Fatalf("control: the refused read armed a %s retry and stored #7 %t, want the %s wait and #7 unread",
+			delay, scaleReadinessStored(t, r, 7), windowReadinessRetryAfter)
 	}
 	refusing.Store(false)
 	if _, err := r.pool.Exec(ctx, `delete from merge_window_repositories where repo = 'acme/widgets'`); err != nil {
@@ -1408,6 +1416,54 @@ func TestReadinessWaitAfterAFailedReadArmsItsMinute(t *testing.T) {
 	}
 	if got := fake.requests.Load() - requests; got != 0 {
 		t.Fatalf("the repair sent %d GitHub requests while it waited for the window's first read, want none", got)
+	}
+}
+
+// A read the repair fails, as a refused request, holds its repository for a minute, but another
+// pull request of that repository whose conflict retry falls due sooner is read at its own time.
+func TestReadinessRepairKeepsAnotherPullsRetryAfterAFailedRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	r, fake := newReadinessTestReconcile(t)
+	seedWindowRepository(t, ctx, r.pool)
+	seedDueReadinessPulls(t, r, fake, 7, 8)
+	if _, err := r.refreshGitHubReadiness(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !scaleReadinessStored(t, r, 7) || !scaleReadinessStored(t, r, 8) {
+		t.Fatal("control: the first read did not store #7 and #8")
+	}
+	if _, err := r.pool.Exec(ctx, `update pull_request_window_facts set
+		github_readiness_fence = case when number = 8 then coalesce(github_readiness_fence, '{}') || jsonb_build_object(
+			'retry', true, 'retries', 1, 'retry_at', clock_timestamp() + interval '10 seconds') else github_readiness_fence end,
+		github_readiness_invalidated_at = case when number = 7 then clock_timestamp() else github_readiness_invalidated_at end
+		where repo = 'acme/widgets' and number in (7, 8)`); err != nil {
+		t.Fatal(err)
+	}
+	var refused atomic.Int32
+	fake.mu.Lock()
+	fake.reply = func(w http.ResponseWriter, _, query string) bool {
+		if !strings.Contains(query, "pullRequest(number:") {
+			return false
+		}
+		refused.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+		return true
+	}
+	fake.mu.Unlock()
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	clock := startReadinessLoop(t, r, windowReadinessRepairLease, func(ctx context.Context, leases duty.Leases) {
+		r.clock = censusPacingClock{r.clock.(*clocktest.Fake)}
+		r.splitReadinessWake(ctx, leases, nil)
+	})
+	awaitLeaseLine(t, &logs, "dispatch duty: leased pass ran", windowReadinessRepairLease)
+	next := clock.AwaitArmed(t, "the pass after the refused read of #7", 1)[0]
+	if refused.Load() == 0 {
+		t.Fatal("control: the repair did not ask GitHub for #7")
+	}
+	if delay := next.Sub(clock.Now()); delay < windowWakeGap || delay > 15*time.Second {
+		t.Fatalf("after a refused read of #7 the repair armed its next pass %s later, want #8's conflict retry about ten seconds away", delay)
 	}
 }
 
