@@ -1,11 +1,4 @@
-import {
-  closeSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -522,8 +515,10 @@ function nativeSettings(
   }
 }
 
+const holdPort = () => Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+
 function freePort(): number {
-  const held = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
+  const held = holdPort();
   held.stop(true);
   return held.port;
 }
@@ -576,6 +571,67 @@ async function startNativeServices(
   ];
 }
 
+interface NatsServer {
+  readonly name: string;
+  readonly child: Subprocess;
+  readonly log: string;
+}
+
+interface NatsAddresses {
+  readonly client: string;
+  readonly monitor: string;
+}
+
+const NATIVE_COPIES = 3;
+
+function clusterArguments(): string[][] {
+  const held = Array.from({ length: NATIVE_COPIES }, holdPort);
+  for (const one of held) one.stop(true);
+  const addresses = held.map(({ port }) => `nats://127.0.0.1:${port}`);
+  return addresses.map((address, at) => [
+    ...["-a", "127.0.0.1"],
+    ...["-n", `natsd-${at}`],
+    ...["-cluster_name", "envoy-stack"],
+    ...["-cluster", address],
+    ...["-routes", addresses.filter((other) => other !== address).join(",")],
+    "-no_advertise",
+  ]);
+}
+
+async function untilUp(
+  { name, child, log }: NatsServer,
+  signal: AbortSignal | undefined
+): Promise<NatsAddresses> {
+  let addresses: NatsAddresses | undefined;
+  await until(
+    `${name} to take connections`,
+    serving(name, child, log, signal, async () => {
+      addresses = natsdAddresses(log);
+      return addresses !== undefined;
+    })
+  );
+  if (addresses === undefined) throw new Error(`${name} reported no ports: ${tail(log, 10)}`);
+  return addresses;
+}
+
+async function untilHealthy(
+  { name, child, log }: NatsServer,
+  { monitor }: NatsAddresses,
+  signal: AbortSignal | undefined
+): Promise<void> {
+  await until(
+    `${name} to answer healthy`,
+    serving(
+      name,
+      child,
+      log,
+      signal,
+      async (stopped) =>
+        (await getJson(`http://${monitor}/healthz`, StatusSchema, stopped))?.status === "ok"
+    )
+  );
+}
+
 export async function startEnvoyStack(options: EnvoyStackOptions): Promise<EnvoyStack> {
   const { PATH = "" } = process.env;
   const work = options.work;
@@ -608,32 +664,34 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     const listenerHome = path.join(work, "listener-home");
     mkdirSync(natsHome);
     mkdirSync(listenerHome);
-    const natsLog = path.join(work, "natsd.log");
-    const natsArgs = ["-p", "-1", "-m", "-1", "-store_dir", path.join(work, "nats-store")];
+    const natsArgs = ["-p", "-1", "-m", "-1"];
     if (options.natsConfig !== undefined) natsArgs.push("-c", options.natsConfig);
     const keys = options.native === undefined ? undefined : makeNativeKeys(work);
     if (keys !== undefined) {
       natsArgs.push("-callout-keys", keys.callout, "-callout-static-seed", keys.seedFile);
     }
-    const natsd = startServer({
-      command: [path.join(bin, "natsd"), ...natsArgs],
-      env: { ...bunCacheOff, PATH, HOME: natsHome },
-      log: natsLog,
-    });
-    processes.push(natsd);
-    await until(
-      "natsd to answer healthy",
-      serving("natsd", natsd, natsLog, options.signal, async (signal) => {
-        const reported = natsdAddresses(natsLog);
-        if (reported === undefined) return false;
-        return (
-          (await getJson(`http://${reported.monitor}/healthz`, StatusSchema, signal))?.status ===
-          "ok"
-        );
-      })
-    );
-    const addresses = natsdAddresses(natsLog);
-    if (addresses === undefined) throw new Error(`natsd reported no ports: ${tail(natsLog, 10)}`);
+    const startNats = (name: string, args: readonly string[]): NatsServer => {
+      const log = path.join(work, `${name}.log`);
+      const store = path.join(work, `${name}-store`);
+      const child = startServer({
+        command: [path.join(bin, "natsd"), ...natsArgs, "-store_dir", store, ...args],
+        env: { ...bunCacheOff, PATH, HOME: natsHome },
+        log,
+      });
+      processes.push(child);
+      return { name, child, log };
+    };
+    const [ownArgs = [], ...peerArgs] = keys === undefined ? [] : clusterArguments();
+    const natsd = startNats("natsd", ownArgs);
+    const addresses = await untilUp(natsd, options.signal);
+    const peers = peerArgs.map((args, at) => startNats(`natsd-${at + 1}`, args));
+    await Promise.all([
+      untilHealthy(natsd, addresses, options.signal),
+      ...peers.map(async (peer) =>
+        untilHealthy(peer, await untilUp(peer, options.signal), options.signal)
+      ),
+    ]);
+    const natsLog = natsd.log;
     const natsHostPort = addresses.client;
     const natsUrl = `nats://${natsHostPort}`;
     const monitor = `http://${addresses.monitor}`;
@@ -643,7 +701,10 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       options.listenerEnv?.["ENVOY_GITHUB_CI_COPIES"] === "on" ? ["-ci-evidence"] : [];
     const privateProjects =
       options.privateProjectsSynced === true ? ["-private-projects-synced"] : [];
-    const nativeStores = keys === undefined ? [] : ["-native-stores", "-role-stores"];
+    const nativeStores =
+      keys === undefined
+        ? []
+        : ["-native-stores", "-role-stores", "-replicas", String(NATIVE_COPIES)];
     const provision = Bun.spawn(
       [
         path.join(bin, "fixturebuckets"),
@@ -716,7 +777,7 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     );
     await until(
       "natsd to hold the ENVOY_NOTIFICATIONS stream",
-      serving("natsd", natsd, natsLog, options.signal, async (signal) => {
+      serving("natsd", natsd.child, natsLog, options.signal, async (signal) => {
         const jsz = await getJson(`${monitor}/jsz?streams=true`, JszSchema, signal);
         return (jsz?.account_details ?? []).some((account) =>
           (account.stream_detail ?? []).some((stream) => stream.name === "ENVOY_NOTIFICATIONS")
@@ -724,7 +785,9 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       })
     );
     const exited = () =>
-      exitOf("natsd", natsd, natsLog, TAIL_LINES) ??
+      [natsd, ...peers]
+        .map(({ name, child, log }) => exitOf(name, child, log, TAIL_LINES))
+        .find((exit) => exit !== undefined) ??
       exitOf("the listener", listener, listenerLog, TAIL_LINES) ??
       services.map((exit) => exit()).find((exit) => exit !== undefined);
     if (options.signal?.aborted === true) throw new Error("the Envoy stack's start was stopped");
@@ -759,7 +822,7 @@ export function startStoppableEnvoyStack(options: Omit<EnvoyStackOptions, "signa
   };
 }
 
-export function natsdAddresses(log: string): { client: string; monitor: string } | undefined {
+export function natsdAddresses(log: string): NatsAddresses | undefined {
   const text = readFileSync(log, "utf8");
   if (!text.includes("Server is ready")) return undefined;
   const client = /Listening for client connections on (\S+:\d+)/.exec(text)?.[1];
