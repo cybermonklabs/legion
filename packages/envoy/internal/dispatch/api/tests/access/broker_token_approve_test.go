@@ -57,7 +57,6 @@ func TestNoBrokerTokenGetsApprove(t *testing.T) {
 	for _, want := range []string{
 		"POST /api/v1/credential-requests/{id}/approve",
 		"PUT /api/v2/credential-requests/{id}/state",
-		"PATCH /api/v2/me/credential-requests/{id}",
 		"DELETE /api/v2/machine-logins/{id}",
 		"POST /api/v1/me/agent-tokens",
 		"POST /api/v2/me/agent-tokens",

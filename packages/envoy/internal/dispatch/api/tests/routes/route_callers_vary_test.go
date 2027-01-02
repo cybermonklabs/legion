@@ -333,17 +333,6 @@ var callerValueChecks = []callerValueCheck{
 				body["state"] = "dismissed"
 			}), v.built.Target)
 		}),
-	callerAuthority("PATCH /api/v2/me/credential-requests/{id}", "the body's state: approved or denied, which needs person and approve, or dismissed, which needs person",
-		func(t *testing.T, v callerVary) callerfixture.CallerReply {
-			record := v.mount.PathValue(v.built.Send.Target, "{id}")
-			v.w.Tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+"/dismiss", http.StatusOK, map[string]any{
-				"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z",
-			})
-			return v.Send(t, callerBodyEdited(t, v.built.Send, func(body map[string]any) {
-				clear(body)
-				body["state"] = "dismissed"
-			}), v.built.Target)
-		}),
 }
 
 func callerAuthority(mount, value string, vary func(t *testing.T, v callerVary) callerfixture.CallerReply) callerValueCheck {

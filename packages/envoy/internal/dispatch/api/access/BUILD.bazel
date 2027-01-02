@@ -164,7 +164,6 @@ go_library(
         "//packages/envoy/ciphertoken",
         "//packages/envoy/cipherwire",
         "//packages/envoy/clock",
-        "//packages/envoy/dispatchops/credentialrequests",
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/events",
         "//packages/envoy/dispatchwire/live",

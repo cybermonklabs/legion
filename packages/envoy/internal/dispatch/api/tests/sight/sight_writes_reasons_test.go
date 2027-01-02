@@ -400,7 +400,6 @@ var sightUnsentWrites = map[string]string{
 	"POST /api/v1/credential-requests/{id}/approve":                                                                     "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/{id}/deny":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"POST /api/v1/credential-requests/{id}/dismiss":                                                                     "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
-	"PATCH /api/v2/me/credential-requests/{id}":                                                                         "the secrets broker's answer, in Dispatch's own members: Dispatch adds no row of a project",
 	"PUT /api/v2/credential-requests/{id}/state":                                                                        "the secrets broker's answer, relayed as it comes: Dispatch adds no row of a project",
 	"PUT /api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      "the project's proven daemon alone; every person and every other session is refused",
 	"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}":                                      "the project's proven daemon alone; every person and every other session is refused",

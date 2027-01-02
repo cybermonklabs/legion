@@ -11,7 +11,6 @@ var V2BrokerCalls = map[string][]brokercall.Call{
 	"DELETE /api/v2/credential-grants/{id}":      {brokercall.RevokeGrant},
 	"GET /api/v2/credential-requests":            {brokercall.Pending},
 	"PUT /api/v2/credential-requests/{id}/state": {brokercall.Decision, brokercall.Dismissal, brokercall.MachineLookup},
-	"PATCH /api/v2/me/credential-requests/{id}":  {brokercall.Decision, brokercall.Dismissal, brokercall.MachineLookup},
 	"POST /api/v2/machine-login-lookups":         {brokercall.MachineLookup},
 	"GET /api/v2/machine-logins":                 {brokercall.MachineLogins},
 	"DELETE /api/v2/machine-logins/{id}":         {brokercall.RevokeMachineLogin},

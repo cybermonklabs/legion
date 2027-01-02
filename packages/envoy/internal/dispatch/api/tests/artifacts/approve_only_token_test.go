@@ -180,7 +180,7 @@ func TestARoomsProcessRefusesALimitedTokenInTheWordsOfTheAPI(t *testing.T) {
 // names by state, a case of an address included, and sends each state the row declares under the
 // approve-only token: it is refused 403 APPROVE_ONLY_TOKEN exactly when the row's states for the
 // token leave it out, so a state the list does not give the token cannot be reached by naming it. The
-// states are read from each row's body, never listed here. A state the token may not send carries an
+// states are read from each row's union, never listed here. A state the token may not send carries an
 // Idempotency-Key, and none of those keys is claimed: the check runs before the keyed layer. A walk
 // that sent no state the token may send, or none it may not, fails.
 // If this test fails because it is brittle, delete it.
@@ -199,10 +199,9 @@ func TestAnApproveOnlyTokenIsHeldToTheStatesOfAByStateRoute(t *testing.T) {
 			continue
 		}
 		path := testserver.ReadOnlyProbePath(route.Pattern)
-		bodies := testserver.StateBodies(t, route)
-		for _, state := range slices.Sorted(maps.Keys(bodies)) {
+		for _, state := range slices.Sorted(maps.Keys(route.Body.Arms)) {
 			allowed := slices.Contains(route.ApproveStates, state)
-			asked := testserver.AtPublicAddress(t, table, route, path, bodies[state])
+			asked := testserver.AtPublicAddress(t, table, route, path, testserver.UnionArmBody(t, route, state))
 			request := rig.Caller.Presenting(t, asked.Method, asked.Target, rig.ApproveOnly, asked.Body)
 			if !allowed {
 				request.Header.Set(contracts.IdempotencyKeyHeader, keys+strconv.Itoa(left+leftByCases))

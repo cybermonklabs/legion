@@ -4,7 +4,6 @@ go_library(
     name = "credentialrequests",
     srcs = [
         "credentialrequests.go",
-        "decide.go",
         "list.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchops/credentialrequests",
