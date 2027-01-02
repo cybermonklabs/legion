@@ -1,26 +1,21 @@
 package inbox
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchops/askcounts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type sessionAskCount struct {
-	SessionID      string   `json:"session_id"`
-	WaitingOnYou   int      `json:"waiting_on_you"`
-	WaitingOnAgent int      `json:"waiting_on_agent"`
-	IssueKeys      []string `json:"issue_keys"`
-}
-
-func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) []sessionAskCount {
-	counts := []sessionAskCount{}
+func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) []askcounts.SessionAskCount {
+	counts := []askcounts.SessionAskCount{}
 	entries := map[string]int{}
 	for _, ask := range rows {
 		if ask.Author.Kind != "session" {
@@ -30,7 +25,7 @@ func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) [
 		if !listed {
 			index = len(counts)
 			entries[ask.Author.ID] = index
-			counts = append(counts, sessionAskCount{SessionID: ask.Author.ID, IssueKeys: []string{}})
+			counts = append(counts, askcounts.SessionAskCount{SessionID: ask.Author.ID, IssueKeys: []string{}})
 		}
 		entry := &counts[index]
 		if ask.WaitsOn(viewer, now) {
@@ -47,7 +42,9 @@ func sessionAskCounts(rows []core.InboxCountRow, viewer string, now time.Time) [
 		slices.Sort(counts[index].IssueKeys)
 		counts[index].IssueKeys = slices.Compact(counts[index].IssueKeys)
 	}
-	slices.SortFunc(counts, func(left, right sessionAskCount) int { return strings.Compare(left.SessionID, right.SessionID) })
+	slices.SortFunc(counts, func(left, right askcounts.SessionAskCount) int {
+		return strings.Compare(left.SessionID, right.SessionID)
+	})
 	return counts
 }
 
@@ -55,10 +52,6 @@ var (
 	inboxCountRowsOfSessions = InboxCountRowsStatement + `
 		  and a.author->>'kind' = 'session'`
 )
-
-type sessionAskCountsRead struct {
-	Sessions []sessionAskCount `json:"sessions"`
-}
 
 func (s *Server) getAsksWaitingCount(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.ActingPerson(w, r)
@@ -79,20 +72,6 @@ func (s *Server) getProjectAsksWaitingCount(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	s.AnswerAsksWaitingCount(w, r, caller, key)
-}
-
-func (s *Server) getSessionAskCounts(w http.ResponseWriter, r *http.Request) {
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.ReadInboxCountRows(r, inboxCountRowsOfSessions, "", login)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, sessionAskCountsRead{Sessions: sessionAskCounts(asks, login, s.Clock().Now())})
 }
 
 func asksWaitingOn(rows []core.InboxCountRow, viewer string, now time.Time) int {
@@ -119,12 +98,12 @@ var (
 		  and ` + askrows.WaitsOn("$2")
 )
 
-func (s *Server) ReadInboxCountRows(r *http.Request, statement, project, login string) ([]core.InboxCountRow, error) {
-	credential, err := s.RequestCredentialArgument(r)
+func (s *Server) ReadInboxCountRows(ctx context.Context, statement, project, login string) ([]core.InboxCountRow, error) {
+	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(r.Context(), statement, project, login, credential)
+	rows, err := s.Deps.Store.Pool.Query(ctx, statement, project, login, credential)
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +129,7 @@ type AsksWaitingCount struct {
 
 func (s *Server) AnswerAsksWaitingCount(w http.ResponseWriter, r *http.Request, caller model.Actor, project string) {
 	login := model.CanonicalLogin(caller.ID)
-	asks, err := s.ReadInboxCountRows(r, inboxCountRowsOfCaller, project, login)
+	asks, err := s.ReadInboxCountRows(r.Context(), inboxCountRowsOfCaller, project, login)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
