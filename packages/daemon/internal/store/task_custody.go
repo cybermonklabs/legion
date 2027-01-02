@@ -887,7 +887,9 @@ func EndUnstartedOutsideTaskLaunches(ctx context.Context, tx pgx.Tx, issue strin
 
 func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()),
+		var ran bool
+		var ended *time.Time
+		err := tx.QueryRow(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, c.process_ended_at, now()),
 			process_generation = 0, prepared_pod = null
 			from claims c join task_issue_custody team on team.issue = c.issue
 			where c.token = l.claim_token and c.generation = $6 and team.team_run = l.team_run
@@ -896,13 +898,17 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 			  and (c.locator is null and l.process_locator is null or
 			       (c.issue = l.issue or l.ended_at is not null) and c.locator = l.process_locator and c.process_ended_generation = $6 and
 			       c.process_ended_at is not null and l.process_locator->>'incarnation' = c.process_ended_incarnation
-			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))`,
+			       and c.ended_work->>'death' = $9 and c.ended_work->'generation' = to_jsonb(c.generation))
+			returning l.process_locator is not null, c.process_ended_at`,
 			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, generation, saved.TeamRun, saved.Claim,
-			runtime.DeathMissingCheckout)
-		if err == nil && tag.RowsAffected() != 1 {
+			runtime.DeathMissingCheckout).Scan(&ran, &ended)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrTaskCustodyChanged
 		}
-		return err
+		if err != nil || !ran || ended == nil {
+			return err
+		}
+		return recordBoundExecutionEnd(ctx, tx, saved.BindingID, *ended)
 	})
 }
 
@@ -1342,6 +1348,20 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 		  and l.process_locator->>'incarnation' = $5 and l.execution_ended_at is null
 		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
 		worker, session, generation, ended, incarnation)
+	return queueExecutionEnds(ctx, tx, rows, err, ended)
+}
+
+func recordBoundExecutionEnd(ctx context.Context, tx pgx.Tx, binding string, ended time.Time) error {
+	ended = ended.UTC().Truncate(time.Microsecond)
+	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $2
+		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
+		  and l.binding_id = $1::uuid and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
+		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
+		binding, ended)
+	return queueExecutionEnds(ctx, tx, rows, err, ended)
+}
+
+func queueExecutionEnds(ctx context.Context, tx pgx.Tx, rows pgx.Rows, err error, ended time.Time) error {
 	if err != nil {
 		return err
 	}
@@ -1438,7 +1458,10 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err != nil {
 			return err
 		}
-		return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At)
+		if err := recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At); err != nil {
+			return err
+		}
+		return recordBoundExecutionEnd(ctx, tx, saved.BindingID, observed.At)
 	})
 }
 
@@ -1485,7 +1508,10 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			return recordOutsideTaskScopeEnd(ctx, tx, saved, session, observed.At)
 		}
 		if observed.Kind == runtime.Gone && !observed.Displaced {
-			return recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At)
+			if err := recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At); err != nil {
+				return err
+			}
+			return recordBoundExecutionEnd(ctx, tx, saved.BindingID, observed.At)
 		}
 		return nil
 	})
