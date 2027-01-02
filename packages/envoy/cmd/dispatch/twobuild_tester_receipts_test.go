@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -152,7 +153,7 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	if test.candidateIntake {
 		reader = start(current, "")
 	}
-	u.accept(t, test)
+	releaseChecks := u.accept(t, test)
 	acceptedAt := u.acceptedAt(t, test.roll)
 	if test.name == "rolling_old_writer" {
 		u.requireUnmarkedReceipt(t)
@@ -231,6 +232,9 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	if !test.settled {
 		u.addVerification(t, reader)
 	}
+	if releaseChecks != nil {
+		releaseChecks()
+	}
 	u.checkUpgrade(t, reader, test, acceptedAt, baseline, oldNotices)
 
 	finished := u.attempt(t, reader)
@@ -244,15 +248,20 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	if replayed := u.submit(t, reader); !reflect.DeepEqual(replayed, u.receipt) {
 		t.Fatalf("replaying the accepted report returned %+v, want %+v", replayed, u.receipt)
 	}
-	apitest.SeedExec(t, db, "revisit the original receipt after replay", `select check_scope_owe_issue($1)`, u.issue)
-	u.awaitPullScope(t)
+	if finished.Decision == report.TaskWaiting {
+		apitest.SeedExec(t, db, "revisit the original receipt after replay", `select check_scope_owe_issue($1)`, u.issue)
+		u.awaitPullScope(t)
+	}
 	if test.name == "rolling_old_writer" {
 		u.requireUnmarkedReceipt(t)
 	}
 	got := u.attempt(t, reader)
+	replayedNotices := u.notices(t)
 	if got.Decision != finished.Decision || got.TestedCommit != finished.TestedCommit || got.CheckSerial != finished.CheckSerial || got.PassStands != finished.PassStands ||
-		got.Report.Status != report.Accepted || !reflect.DeepEqual(u.notices(t), notices) {
-		t.Fatalf("replay or restart changed decision, tested commit, check serial, or notices for receipt %s", u.receipt.ID)
+		got.Report.Status != report.Accepted || !reflect.DeepEqual(replayedNotices, notices) {
+		t.Fatalf("replay or restart changed receipt %s: before %s at %q, serial %d, stands=%t, disposition %s, notices %+v; after %s at %q, serial %d, stands=%t, disposition %s, notices %+v",
+			u.receipt.ID, finished.Decision, finished.TestedCommit, finished.CheckSerial, finished.PassStands, finished.Report.Status, notices,
+			got.Decision, got.TestedCommit, got.CheckSerial, got.PassStands, got.Report.Status, replayedNotices)
 	}
 	for _, notice := range notices {
 		sends := notice.sends(listener)
@@ -418,7 +427,7 @@ func (u *testerReceiptUpgrade) addVerification(t *testing.T, p *dispatchProcess)
 		jsonBody(t, map[string]string{"name": "verification.md", "content": apitest.CheckStatesBlock(testerReceiptCheck, apitest.CiCheckOrdinary, "Verify the tested pull.")}), http.StatusCreated)
 }
 
-func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) {
+func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) (releaseChecks func()) {
 	t.Helper()
 	p := u.writer
 	p.createProject(t, u.project, "Tester receipt upgrade")
@@ -426,6 +435,10 @@ func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) {
 	var issue struct{ Key string }
 	readTesterReceiptJSON(t, p.call(t, http.MethodPost, "/api/v2/issues", jsonBody(t, map[string]string{"project": u.project, "title": "Tester receipt upgrade", "spec": "Verify the bound tester."}), http.StatusCreated), &issue)
 	u.issue = issue.Key
+	if test.preColumn || test.candidateIntake && !test.missingHead {
+		releaseChecks = holdWorkerLeases(t, "hold publication until the tester waits and Verification names the check", u.db,
+			[]string{apidelivery.CheckStatesLeasePrefixForTest + u.issue}, p)
+	}
 	if test.signedInitial {
 		u.observe(t, time.Now().Add(-time.Minute), "opened", "", testerReceiptLaunch)
 	} else {
@@ -478,6 +491,7 @@ func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) {
 	if u.receipt.ID == "" || u.receipt.Run != grant.Attempt || u.receipt.Status != report.Accepted || u.receipt.Commit != "" {
 		t.Fatalf("old build did not accept an omitted-commit report: %+v", u.receipt)
 	}
+	return releaseChecks
 }
 
 func (u *testerReceiptUpgrade) path(suffix string) string {
