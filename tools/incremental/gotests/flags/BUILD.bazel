@@ -6,20 +6,22 @@ go_library(
         "compile.go",
         "decls.go",
         "flags.go",
+        "marks.go",
         "read.go",
         "told.go",
     ],
     embedsrcs = [  # keep
         "decls.go",
         "flags.go",
+        "marks.go",
         "told.go.txt",
-        "//tools/incremental/gotests/flags/legionran:calls_linux_amd64.go",
-        "//tools/incremental/gotests/flags/legionran:calls_linux_arm64.go",
-        "//tools/incremental/gotests/flags/legionran:ran.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests/flags",
     visibility = ["//visibility:public"],
-    deps = ["//tools/incremental/gotests/testkeys/analysis"],
+    deps = [
+        "//tools/incremental/gotests/compiled",
+        "//tools/incremental/gotests/testkeys/analysis",
+    ],
 )
 
 go_test(

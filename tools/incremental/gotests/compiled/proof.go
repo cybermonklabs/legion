@@ -99,9 +99,21 @@ func (p *Program) prove(l *linked, whole bool) *proof {
 	if len(v.later) == 0 {
 		return v
 	}
+	// Which places are taken already, of those that such functions can have: they are few, and the symbols that stand somewhere are many.
+	can := map[uint64]bool{}
+	for _, n := range v.later {
+		o, i := p.at(n)
+		first, more := v.l.under(o.name(i), o.version(i), o.isText(i))
+		can[first.at] = true
+		for _, one := range more {
+			can[one.at] = true
+		}
+	}
 	v.taken = map[uint64]bool{}
 	for _, at := range v.at {
-		v.taken[at] = true
+		if (at != 0 || can[0]) && can[at] {
+			v.taken[at] = true
+		}
 	}
 	for _, n := range v.later {
 		if err := readable(func() error { return v.find(p.at(n)) }); err != nil {
@@ -185,13 +197,13 @@ func (v *proof) named(o *object, i int, at uint64) error {
 }
 
 // unnamed says that the program has no name for a symbol (cmd/link/internal/ld/symtab.go, symtab): what has its name from its content, what one file keeps
-// to itself, and types.
+// to itself, types, and counters.
 func (o *object) unnamed(i int) bool {
 	if o.isText(i) {
 		return false
 	}
 	name := o.called(i)
-	return o.hashed(i) || o.version(i) == staticABI || o.symbol(i)[12]&isItab != 0 ||
+	return o.hashed(i) || o.version(i) == staticABI || o.symbol(i)[12]&isItab != 0 || o.kind(i) == counterKind ||
 		bytes.HasPrefix(name, []byte("type:")) || bytes.HasPrefix(name, []byte("go:string.")) || bytes.HasPrefix(name, []byte("runtime.gcbits.")) ||
 		bytes.HasSuffix(name, []byte("\u00b7f"))
 }
@@ -472,6 +484,12 @@ func (v *proof) stands(n int, at uint64, table bool) error {
 			v.Named++
 		}
 	} else {
+		// Where a C linker made the program it does have the names of counters.
+		if o.kind(i) == counterKind {
+			if err := v.named(o, i, at); err != nil && !errors.Is(err, errNoName) {
+				return err
+			}
+		}
 		v.Unnamed++
 	}
 	v.at[n] = at

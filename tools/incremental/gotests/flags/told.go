@@ -135,7 +135,7 @@ func legionFrom(kind string, dirfd int, name string) {
 `
 	sameGo = `
 //go:linkname legionSame runtime.legionSame
-func legionSame()
+func legionSame() bool
 `
 	hiddenGo = `
 //go:linkname legionHidden runtime.legionHidden
@@ -197,6 +197,8 @@ func (legionLog) Chdir(name string) {
 
 const (
 	toldFile = "told"
+	// ranFile begins the name of the file that lies under the bytes of one process.
+	ranFile  = "ran-"
 	toldSize = 1 << 26
 )
 
@@ -209,9 +211,9 @@ type At struct {
 
 // Said is what the processes of a program said that wrote into one directory.
 type Said struct {
-	// Ran are the declarations that ran.
-	Ran  []string
-	Told []At
+	// Ran are the declarations that ran, and Generic those of which nobody says it (Tables).
+	Ran, Generic []string
+	Told         []At
 	// Anything says why the process can have been told the place of everything that ran in it, or is empty.
 	Anything string
 	// Started is a program that a process started, or is empty. Nobody here hears what that one used.
@@ -226,7 +228,9 @@ type Said struct {
 //   - hides is for a program that it started without the variable that says where to write, so that nobody hears that one even if it could
 //     say what it uses.
 //   - link is for a link that it made. Linked takes the name apart.
-//   - numbers is for what the system says of all files that it looked at: their time, or all their numbers.
+//   - times is for a file whose time it asked for, and numbers for one of which it asked for all numbers. The name is the one by which package os
+//     knows the file, of which only the last part says anything, or AnyFile.
+//   - given is for a name that it gave itself to a file that was open.
 type Ask struct {
 	Verb, Name string
 	By         int
@@ -241,11 +245,8 @@ func (a Ask) Linked() (name, to string) {
 // between stands between the two names of a link. A name that holds it counts as one that fits into no line.
 const between = "\x01"
 
-// Times and Numbers are the names that go with the verb numbers.
-const (
-	Times   = "times"
-	Numbers = "numbers"
-)
+// AnyFile goes with the verb numbers where nobody knows of which file they are. No file has this name, as it ends with a slash.
+const AnyFile = "any file/"
 
 var verbs = map[byte]string{'S': "stat", 'R': "readlink", 'O': "open", 'C': "chdir", 'D': "begins", 'H': "hides", 'M': "link"}
 
@@ -300,9 +301,9 @@ var allHooks = []hook{
 	{"syscall", "", "Open", false, hearsFirst("O", 3)},
 	{"syscall", "", "Openat", false, hearsFrom("O", 4)},
 	// These give all numbers of a file. Package os takes them too, and says apart who takes them from there.
-	{"syscall", "", "Stat", false, with(`legionHears("S", %[1]s); legionSame(); `, params(2))},
-	{"syscall", "", "Lstat", false, with(`legionHears("S", %[1]s); legionSame(); `, params(2))},
-	{"syscall", "", "Fstat", false, with("legionSame(); ")},
+	{"syscall", "", "Stat", false, with(`legionHears("S", %[1]s); if legionSame() { legionHears("U", %[1]s) }; `, params(2))},
+	{"syscall", "", "Lstat", false, with(`legionHears("S", %[1]s); if legionSame() { legionHears("U", %[1]s) }; `, params(2))},
+	{"syscall", "", "Fstat", false, with(`if legionSame() { legionHears("U", "` + AnyFile + `") }; `)},
 	{"syscall", "", "Statfs", false, hearsFirst("S", 2)},
 	{"syscall", "", "Readlink", false, hearsFirst("R", 2)},
 	// What these do depends on what is there, and a program can see whether they could. Access, Chmod, Chown, Lchown, Mkdir, Mknod and Rename
@@ -337,10 +338,13 @@ var allHooks = []hook{
 	{"syscall", "", "Fchdir", false, with(`defer func() { if %[2]s == nil { legionHears("C", legionWhere()) } }(); `, params(1), results(1))},
 	{"syscall", "", "forkExec", false, with("%[3]s = legionStarts(%[1]s, %[3]s); ", params(3))},
 	{"syscall", "", "Exec", false, with("%[3]s = legionStarts(%[1]s, &ProcAttr{Env: %[3]s}).Env; ", params(3))},
-	// A time is asked for where somebody takes it from what package os says of a file.
-	{"os", "fileStat", "ModTime", false, with(`legionHears("T", "` + Times + `"); `)},
-	{"os", "fileStat", "Sys", false, with(`legionHears("T", "` + Numbers + `"); `)},
-	{"os", "", "SameFile", false, with("legionSame(); ")},
+	// A time is asked for where somebody takes it from what package os says of a file, which knows the last part of the file's name. Go's package net
+	// does that with /etc/hosts at each name that it looks up, so the times of all other files must not count for that.
+	{"os", "fileStat", "ModTime", false, with(`legionHears("T", %[1]s.name); `, receiver)},
+	{"os", "fileStat", "Sys", false, with(`legionHears("U", %[1]s.name); `, receiver)},
+	{"os", "", "SameFile", false, with(`if legionSame() { for _, one := range [...]FileInfo{%[1]s, %[2]s} { if one, ok := one.(*fileStat); ok { legionHears("U", one.name) } } }; `, params(2))},
+	// The program itself chooses this name for a file that it opened before, by another name or by none.
+	{"os", "", "NewFile", false, with(`if %[1]s > 2 { legionHears("W", "/"+%[2]s) }; `, params(2))},
 	// Package protobuf reads a part of its own program at the start, and by that puts more or fewer spaces into its texts, so that nobody relies on
 	// them. With it, each edit would run every test of the program. Where it does not learn the name of the program it always puts the same.
 	{"os", "", "Executable", false, with(`if legionHidden("google.golang.org/protobuf/internal/detrand.") { return "", ErrNotExist }; `)},
@@ -452,7 +456,46 @@ func hears(out string, b *analysis.Binary) (made map[string]string, root string,
 		}
 		maps.Copy(made, one)
 	}
+	for name, text := range runtimeGo(b) {
+		to := filepath.Join(out, "runtime", name+".txt")
+		if err := os.WriteFile(to, []byte(generated+text), 0o644); err != nil {
+			return nil, "", err
+		}
+		made[filepath.Join(root, "src", "runtime", name)] = to
+	}
 	return made, root, nil
+}
+
+// runtimeGo are more files for the copy of the runtime, by their names.
+func runtimeGo(b *analysis.Binary) map[string]string {
+	files := map[string]string{
+		"0-legion_race.go": `//go:build race
+
+package runtime
+
+// legionUnwatched takes what stands behind an address out of the data that the race detector looks at. Two goroutines that run one function
+// store the same value into the same byte. That is no race of the program, and as an atomic store it could hide one.
+func legionUnwatched(from uintptr) { racedataend = from }
+`,
+		"0-legion_norace.go": `//go:build !race
+
+package runtime
+
+func legionUnwatched(uintptr) {}
+`,
+	}
+	if !slices.ContainsFunc(b.Packages, func(p *analysis.Package) bool { return p.Std && p.Path == "runtime/coverage" }) {
+		// In each package main that has counters the compiler adds a call of this function, which writes the files of go test -cover at the end. This
+		// program has none to write. One that holds the package itself keeps the function from there, which finds no counters that anybody registered.
+		files["0-legion_cover.go"] = `package runtime
+
+import _ "unsafe" // for go:linkname
+
+//go:linkname legionCover runtime/coverage.initHook
+func legionCover(bool) {}
+`
+	}
+	return files
 }
 
 // otherName makes another name for the directory of this Go. It is the same for all programs of a user, because the compiled packages hold it. The
@@ -570,8 +613,9 @@ type heard struct {
 	places  []At
 	asked   []Ask
 	started string
-	// anything says why they can have been told any place, and lost why they can have asked for more than is here.
-	anything, lost string
+	// anything says why they can have been told any place, lost why they can have asked for more than is here, and silent why they can have run more
+	// than they said.
+	anything, lost, silent string
 }
 
 // Asked gives what the processes asked of the file system and of their variables, in the order in which they did.
@@ -627,10 +671,16 @@ func hear(dir string) (*heard, error) {
 		case kind == 'X' || !utf8.ValidString(rest) || kind == 'M' && strings.Count(rest, between) != 1:
 			// What the engine is asked goes by a text that holds only such names. X is a name that held the byte for a line's end.
 			h.lost = fmt.Sprintf("it asked for a name that does not fit into a line: %q", rest)
+		case kind == 'F':
+			h.silent = "a process could not lay a file under the bytes of its functions, so the record may lack what ran there"
 		case kind == 'E':
 			h.asked = append(h.asked, Ask{Verb: "getenv", Name: rest})
 		case kind == 'T':
+			h.asked = append(h.asked, Ask{Verb: "times", Name: rest})
+		case kind == 'U':
 			h.asked = append(h.asked, Ask{Verb: "numbers", Name: rest})
+		case kind == 'W':
+			h.asked = append(h.asked, Ask{Verb: "given", Name: strings.TrimPrefix(rest, "/")})
 		default:
 			colon := strings.LastIndexByte(rest, ':')
 			n, err := strconv.Atoi(rest[colon+1:])

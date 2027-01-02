@@ -185,57 +185,13 @@ const Profile = "default.pgo"
 // Load lists the test binary of the one package pattern names, as a go test run from dir with
 // these options builds it, or with Program the binary that go build makes of it.
 func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error) {
-	args := []string{"list", "-e", "-deps", "-json=" + fields()}
+	var more []string
 	if !opt.Program {
-		args = append(args, "-test")
+		more = []string{"-test"}
 	}
-	if len(opt.Tags) > 0 {
-		args = append(args, "-tags="+strings.Join(opt.Tags, ","))
-	}
-	if opt.Race {
-		args = append(args, "-race")
-	}
-	var settings, unlisted, list []byte
-	var envErr, unlistedErr, listErr error
-	var wg sync.WaitGroup
-	wg.Go(func() { settings, envErr = goCommand(ctx, dir, opt.Env, "env", "-json") })
-	wg.Go(func() {
-		unlisted, unlistedErr = goCommand(ctx, dir, opt.Env, append([]string{"env", "-json"}, Unlisted...)...)
-	})
-	wg.Go(func() { list, listErr = goCommand(ctx, dir, opt.Env, append(args, "--", pattern)...) })
-	wg.Wait()
-	if err := errors.Join(envErr, unlistedErr, listErr); err != nil {
-		return nil, err
-	}
-	b := &Binary{Tags: opt.Tags, Race: opt.Race}
-	if err := json.Unmarshal(settings, &b.Env); err != nil {
-		return nil, fmt.Errorf("go env: %w", err)
-	}
-	var more map[string]string
-	err := json.Unmarshal(unlisted, &more)
+	b, modcache, list, err := settle(ctx, dir, opt, more, pattern)
 	if err != nil {
-		return nil, fmt.Errorf("go env: %w", err)
-	}
-	for _, name := range Unlisted {
-		if value := cmp.Or(more[name], os.Getenv(name)); value != "" {
-			b.Env[name] = value
-		}
-	}
-	if b.Workspace, err = workspaceLines(b.Env["GOWORK"]); err != nil {
 		return nil, err
-	}
-	if b.Versions, err = versionFiles(b.Env["GOWORK"], b.Env["GOMOD"]); err != nil {
-		return nil, err
-	}
-	b.GOROOT, b.GCCFlags = b.Env["GOROOT"], strings.Fields(b.Env["GOGCCFLAGS"])
-	modcache := b.Env["GOMODCACHE"] + string(filepath.Separator)
-	for _, name := range places {
-		delete(b.Env, name)
-	}
-	for _, flag := range strings.Fields(b.Env["GOFLAGS"]) {
-		if !knownGoFlags.MatchString(flag) && b.Unknown == "" {
-			b.Unknown = "GOFLAGS holds " + flag + ", and testkeys does not know what it brings into the binary"
-		}
 	}
 	binary := "test binary"
 	if opt.Program {
@@ -309,6 +265,78 @@ func Load(ctx context.Context, dir, pattern string, opt Options) (*Binary, error
 	}
 	if len(b.Tests) == 0 && !opt.Program {
 		return nil, fmt.Errorf("%s has no test package in its binary", pattern)
+	}
+	return b, nil
+}
+
+// settle asks the go command for its settings and, with more flags, for these packages and all that they import. It gives a Binary that has no packages
+// yet, the begin of the directory of each package of another module, and what the go command listed.
+func settle(ctx context.Context, dir string, opt Options, more []string, patterns ...string) (*Binary, string, []byte, error) {
+	args := append([]string{"list", "-e", "-deps", "-json=" + fields()}, more...)
+	if len(opt.Tags) > 0 {
+		args = append(args, "-tags="+strings.Join(opt.Tags, ","))
+	}
+	if opt.Race {
+		args = append(args, "-race")
+	}
+	var settings, unlisted, list []byte
+	var envErr, unlistedErr, listErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { settings, envErr = goCommand(ctx, dir, opt.Env, "env", "-json") })
+	wg.Go(func() {
+		unlisted, unlistedErr = goCommand(ctx, dir, opt.Env, append([]string{"env", "-json"}, Unlisted...)...)
+	})
+	wg.Go(func() { list, listErr = goCommand(ctx, dir, opt.Env, append(append(args, "--"), patterns...)...) })
+	wg.Wait()
+	if err := errors.Join(envErr, unlistedErr, listErr); err != nil {
+		return nil, "", nil, err
+	}
+	b := &Binary{Tags: opt.Tags, Race: opt.Race}
+	if err := json.Unmarshal(settings, &b.Env); err != nil {
+		return nil, "", nil, fmt.Errorf("go env: %w", err)
+	}
+	var further map[string]string
+	err := json.Unmarshal(unlisted, &further)
+	if err != nil {
+		return nil, "", nil, fmt.Errorf("go env: %w", err)
+	}
+	for _, name := range Unlisted {
+		if value := cmp.Or(further[name], os.Getenv(name)); value != "" {
+			b.Env[name] = value
+		}
+	}
+	if b.Workspace, err = workspaceLines(b.Env["GOWORK"]); err != nil {
+		return nil, "", nil, err
+	}
+	if b.Versions, err = versionFiles(b.Env["GOWORK"], b.Env["GOMOD"]); err != nil {
+		return nil, "", nil, err
+	}
+	b.GOROOT, b.GCCFlags = b.Env["GOROOT"], strings.Fields(b.Env["GOGCCFLAGS"])
+	modcache := b.Env["GOMODCACHE"] + string(filepath.Separator)
+	for _, name := range places {
+		delete(b.Env, name)
+	}
+	for _, flag := range strings.Fields(b.Env["GOFLAGS"]) {
+		if !knownGoFlags.MatchString(flag) && b.Unknown == "" {
+			b.Unknown = "GOFLAGS holds " + flag + ", and testkeys does not know what it brings into the binary"
+		}
+	}
+	return b, modcache, list, nil
+}
+
+// Compiled lists what the compiler takes for these packages by themselves, without tests and without a program: them and all that they import. It holds
+// also those that the go command can't take in, as far as it knows them.
+func Compiled(ctx context.Context, dir string, packages []string, opt Options) (*Binary, error) {
+	b, modcache, list, err := settle(ctx, dir, opt, nil, packages...)
+	if err != nil {
+		return nil, err
+	}
+	for dec := json.NewDecoder(bytes.NewReader(list)); dec.More(); {
+		p := &listed{}
+		if err := dec.Decode(p); err != nil {
+			return nil, fmt.Errorf("go list: %w", err)
+		}
+		b.Packages = append(b.Packages, convert(p, modcache, b.Env))
 	}
 	return b, nil
 }

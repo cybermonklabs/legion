@@ -83,6 +83,7 @@ func listens(name string) func(string) error {
 
 func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 	word := text("word.txt", "one")
+	twin := func(dir string) error { return os.Link(filepath.Join(dir, "word.txt"), filepath.Join(dir, "twin.txt")) }
 	const another = "package m_test\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) { t.Log(\"two-of-them\") }\n"
 	cases := map[string]seen{
 		// Rights, times and numbers.
@@ -95,6 +96,25 @@ func TestAllThatAProcessSeesOfAPlaceCounts(t *testing.T) {
 			each(word, func(dir string) error { return os.Link(filepath.Join(dir, "word.txt"), filepath.Join(dir, "twin.txt")) }), each(gone("twin.txt"), text("twin.txt", "one")), false},
 		"statbycall":  {`"syscall"`, `var is syscall.Stat_t; err := syscall.Stat("word.txt", &is); t.Log(is.Mtim.Sec, err)`, "", word, oldTime("word.txt"), false},
 		"fstatbycall": {`"os"; "syscall"`, `var is syscall.Stat_t; f, _ := os.Open("word.txt"); defer f.Close(); t.Log(syscall.Fstat(int(f.Fd()), &is), is.Mtim.Sec)`, "", word, oldTime("word.txt"), false},
+		// Each way to a time, and the times and numbers of other files, which do not count. Package net asks for the time of /etc/hosts.
+		"timeopened":   {`"os"`, `f, _ := os.Open("word.txt"); defer f.Close(); info, err := f.Stat(); t.Log(info.ModTime(), err)`, "", word, oldTime("word.txt"), false},
+		"timeofdir":    {`"os"`, `info, err := os.Stat("d"); t.Log(info.ModTime(), err)`, "", text("d/a", ""), oldTime("d"), false},
+		"timebyslash":  {`"os"`, `info, err := os.Stat("./d/"); t.Log(info.ModTime(), err)`, "", text("d/a", ""), oldTime("d"), false},
+		"timebydot":    {`"os"`, `info, err := os.Stat("d/."); t.Log(info.ModTime(), err)`, "", text("d/a", ""), oldTime("d"), false},
+		"timehere":     {`"os"`, `dir, _ := os.Getwd(); info, err := os.Stat(dir); t.Log(info.ModTime(), err)`, "", nil, oldTime("."), false},
+		"timebylink":   {`"os"`, `info, err := os.Stat("now"); t.Log(info.ModTime(), err)`, "", each(word, link("word.txt", "now")), oldTime("word.txt"), false},
+		"timebyroot":   {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); info, err := root.Stat("e/a"); t.Log(info.ModTime(), err)`, "", text("d/e/a", ""), oldTime("d/e/a"), false},
+		"timeinroot":   {`"os"`, `root, _ := os.OpenRoot("d"); defer root.Close(); f, _ := root.Open("e/a"); defer f.Close(); info, err := f.Stat(); t.Log(info.ModTime(), err)`, "", text("d/e/a", ""), oldTime("d/e/a"), false},
+		"timebyfs":     {`"io/fs"; "os"`, `info, err := fs.Stat(os.DirFS("."), "d/a"); t.Log(info.ModTime(), err)`, "", text("d/a", ""), oldTime("d/a"), false},
+		"timeread":     {`"os"`, `d, _ := os.Open("d"); defer d.Close(); all, err := d.Readdir(-1); t.Log(all[0].ModTime(), err)`, "", text("d/a", ""), oldTime("d/a"), false},
+		"timewalked":   {`"io/fs"; "path/filepath"`, `err := filepath.Walk(".", func(_ string, info fs.FileInfo, _ error) error { if !info.IsDir() { t.Log(info.ModTime()) }; return nil }); t.Log(err)`, "", text("d/e/a", ""), oldTime("d/e/a"), false},
+		"timerenamed":  {`"os"; "syscall"`, `n, _ := syscall.Open("word.txt", syscall.O_RDONLY, 0); f := os.NewFile(uintptr(n), "other.txt"); defer f.Close(); os.Stat("other.txt"); info, err := f.Stat(); t.Log(info.ModTime(), err)`, "", word, oldTime("word.txt"), false},
+		"timenoname":   {`"os"; "syscall"`, `n, _ := syscall.Open("word.txt", syscall.O_RDONLY, 0); f := os.NewFile(uintptr(n), ""); defer f.Close(); os.Stat("."); info, err := f.Stat(); t.Log(info.ModTime(), err)`, "", word, oldTime("word.txt"), false},
+		"timeofother":  {`"os"`, `info, err := os.Stat("other.txt"); text, _ := os.ReadFile("word.txt"); t.Log(info.ModTime(), err, text)`, "", each(word, text("other.txt", "")), each(oldTime("word.txt"), oldTime(".")), true},
+		"timeofhosts":  {`"context"; "net"; "os"`, `all, err := (&net.Resolver{PreferGo: true}).LookupHost(context.Background(), "localhost"); text, _ := os.ReadFile("word.txt"); t.Log(all, err, text)`, "", word, each(oldTime("word.txt"), oldTime(".")), true},
+		"sys":          {`"os"; "syscall"`, `info, err := os.Stat("word.txt"); t.Log(info.Sys().(*syscall.Stat_t).Nlink, err)`, "", word, twin, false},
+		"sysofother":   {`"os"; "syscall"`, `info, err := os.Stat("other.txt"); text, _ := os.ReadFile("word.txt"); t.Log(info.Sys().(*syscall.Stat_t).Nlink, err, text)`, "", each(word, text("other.txt", "")), twin, true},
+		"sameofothers": {`"os"`, `a, _ := os.Stat("a.txt"); b, _ := os.Stat("b.txt"); text, _ := os.ReadFile("word.txt"); t.Log(os.SameFile(a, b), text)`, "", each(word, text("a.txt", ""), text("b.txt", "")), twin, true},
 		// Links.
 		"filetolink": {`"os"`, `info, err := os.Lstat("word.txt"); t.Log(info.Mode(), err)`, "", each(word, text("same.txt", "one")), link("same.txt", "word.txt"), false},
 		"dirtolink": {`"io/fs"; "path/filepath"`, `n := 0; err := filepath.WalkDir("d", func(string, fs.DirEntry, error) error { n++; return nil }); t.Log(n, err)`, "",
@@ -238,7 +258,7 @@ func TestSays(t *testing.T) { all, err := fs.Glob(data, "testdata/*.in"); t.Log(
 func (h *host) expectTests(what string, units ...string) {
 	h.t.Helper()
 	slices.Sort(units)
-	if ran := slices.DeleteFunc(h.run(), func(unit string) bool { return strings.HasPrefix(unit, "program ") }); !slices.Equal(ran, units) {
+	if ran := slices.DeleteFunc(h.run(), func(unit string) bool { return strings.HasPrefix(unit, "program ") || unit == unitUntested }); !slices.Equal(ran, units) {
 		h.t.Errorf("after %s these tests ran: %q, want %q", what, ran, units)
 	}
 }

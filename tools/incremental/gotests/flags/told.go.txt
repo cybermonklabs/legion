@@ -14,15 +14,16 @@ import (
 // statement of the process to its last: the list that package testing keeps of files and variables lacks what an init function or a TestMain
 // does before or after it runs the tests.
 //
-// What was told goes into a file that the process has mapped, as what ran does (package legionran). The file is there before the process
+// What was told goes into a file that the process has mapped, as what ran does (legionLay). The file is there before the process
 // begins. Its first eight bytes count the bytes that processes wanted behind them, so a count above the file's size says that something is
 // missing. A line is a letter and what it is about: B for a process that began, L for a line that was told and N for a name, with
 // the place of the function's first code, O for a file or directory that was opened, S for one that was only looked at or changed, D for the
 // directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
-// where that leads, E for a variable, P for a program that it started, and T for the times or for all the numbers of files. Behind B, O, S, D,
+// where that leads, E for a variable, P for a program that it started, T for a file whose time it asked for, U for one of which it asked for all
+// numbers, and W for a name that it gave to a file that was open. Behind B, O, S, D,
 // C, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
 // each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
-// for a name that holds that byte itself.
+// for a name that holds that byte itself. F says that there is no file for what this process ran.
 
 // The file has holes, and takes up only what is written.
 const legionSize = 1 << 26
@@ -58,6 +59,9 @@ func legionBegin() {
 	legionPid = getpid()
 	atomic.Storeuintptr(&legionAt, uintptr(at))
 	legionSay("B", "", legionPid)
+	if !legionLay(dir) {
+		legionSay("F", "ran", -1)
+	}
 	// The runtime itself goes by these, and has read them by now.
 	for _, name := range [...]string{"GODEBUG", "GOGC", "GOMAXPROCS", "GOMEMLIMIT", "GOTRACEBACK"} {
 		legionHears("E", name)
@@ -95,6 +99,59 @@ func legionOwnDir() string {
 		return ""
 	}
 	return legionDir
+}
+
+// legionLay lays a file under the bytes into which the functions of our own code store that they ran (marks.go). It is a file of this process alone. It
+// begins with a page that says of which program it is and where that one lies, and then come the pages of the program as they are now, with what else
+// stands on the first and the last of them. From then on a store there is one into the file. Nothing else of the program runs yet.
+func legionLay(dir string) bool {
+	datap := &firstmoduledata
+	if datap.ecovctrs == 0 {
+		return true
+	}
+	// The linker can name a begin that is up to three bytes late (go.dev/issue/58936). So with up to three counters it can name the end as their begin,
+	// as it does where there is none.
+	begin := datap.covctrs - 3
+	legionUnwatched(begin)
+	from := alignDown(begin, physPageSize)
+	size := alignUp(datap.ecovctrs, physPageSize) - from
+	name := append([]byte(dir), "/ran-"...)
+	var digits [20]byte
+	name = append(name, itoa(digits[:], uint64(legionPid))...)
+	end, fd := len(name), int32(-1)
+	// A number can come again once its process has ended.
+	for c := byte('a'); c <= 'z' && fd < 0; c++ {
+		name = append(name[:end], '-', c, 0)
+		// The numbers are O_RDWR with O_CREAT, O_EXCL and O_CLOEXEC.
+		fd = open(&name[0], 0x2|0x40|0x80|0x80000, 0o600)
+	}
+	if fd < 0 {
+		return false
+	}
+	write := func(at, n uintptr) bool {
+		for n > 0 {
+			did := write1(uintptr(fd), unsafe.Pointer(at), int32(n))
+			if did == -_EINTR {
+				continue
+			}
+			if did <= 0 {
+				return false
+			}
+			at, n = at+uintptr(did), n-uintptr(did)
+		}
+		return true
+	}
+	page := make([]byte, physPageSize)
+	*(*[8]uintptr)(unsafe.Pointer(&page[0])) = [8]uintptr{0x6e6172_6e6f6967, physPageSize, from, size, datap.covctrs, datap.ecovctrs, datap.text, datap.etext}
+	laid := write(uintptr(unsafe.Pointer(&page[0])), physPageSize) && write(from, size)
+	KeepAlive(page)
+	if laid {
+		// MAP_SHARED with MAP_FIXED
+		_, failed := mmap(unsafe.Pointer(from), size, 0x1|0x2, 0x1|0x10, fd, uint32(physPageSize))
+		laid = failed == 0
+	}
+	closefd(fd)
+	return laid
 }
 
 // legionHears is how packages syscall and internal/testlog say what the program wants from outside.
@@ -206,15 +263,13 @@ func legionKey(kind byte, text string, line int) uintptr {
 	return memhash(unsafe.Pointer(unsafe.StringData(text)), uintptr(line)<<8|uintptr(kind), uintptr(len(text)))
 }
 
-// legionSame hears that somebody asked whether two files are one, or for all numbers of a file. Package os asks that too, to find out where it is
-// and for what it says of a file, which says there what of it somebody takes.
+// legionSame says whether somebody asks whether two files are one, or for all numbers of a file, for a use of their own. Package os asks that too, to
+// find out where it is and for what it says of a file, which says there what of it somebody takes.
 //
 //go:linkname legionSame
 //go:noinline
-func legionSame() {
-	if legionAt != 0 && !legionBy("os.", "internal/poll.", "testing.") {
-		legionHears("T", "numbers")
-	}
+func legionSame() bool {
+	return legionAt != 0 && !legionBy("os.", "internal/poll.", "testing.")
 }
 
 // legionHidden says whether a function of this package asks for the name of its program, and must not learn it.

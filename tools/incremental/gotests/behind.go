@@ -111,12 +111,12 @@ func head(from *bufio.Reader) (commit, code string, err error) {
 }
 
 // behind says for each process of a program what changed since its note, and keeps that for the runs in which nothing changes.
-func (p *plugin) behind(a *program, name string, of map[string][]string) error {
+func (p *plugin) behind(a *program, source *analysis.Binary, name string, of map[string][]string) error {
 	dir := p.notes(name)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	r := newReach(a.source)
+	r := newReach(source)
 	since := map[string]map[int32][]string{}
 	gaps := map[string]gap{}
 	for unit, tests := range of {
@@ -148,7 +148,7 @@ func (p *plugin) behind(a *program, name string, of map[string][]string) error {
 						return g, err
 					}
 				}
-				if id := a.source.Uses[i].ID; !ran[uint32(numberOf(id))] {
+				if id := source.Uses[i].ID; !ran[uint32(numberOf(id))] {
 					g.Names = append(g.Names, id)
 				}
 			}

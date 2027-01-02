@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"bytes"
+	"fmt"
 	"io"
 	"strings"
 	"time"
@@ -41,9 +43,22 @@ const (
 // or FAIL where the binary came to the end of its tests, and else empty.
 func read(from io.Reader, copyTo io.Writer, paused func()) (tests map[string]outcome, verdict string) {
 	tests = map[string]outcome{}
-	in := bufio.NewReader(from)
+	in := bufio.NewReaderSize(from, 64<<10)
+	var held []byte
 	for {
-		line, err := in.ReadString('\n')
+		piece, err := in.ReadSlice('\n')
+		held = append(held, piece...)
+		if err == bufio.ErrBufferFull {
+			if len(held) >= longest {
+				cut := cutOf(held)
+				plain, _ := unmarked(string(held[:cut]))
+				_, _ = io.WriteString(copyTo, plain)
+				held = append(held[:0], held[cut:]...)
+			}
+			continue
+		}
+		line := string(held)
+		held = held[:0]
 		plain, at := unmarked(line)
 		if at >= 0 {
 			said := strings.TrimSpace(plain[at:])
@@ -60,6 +75,54 @@ func read(from io.Reader, copyTo io.Writer, paused func()) (tests map[string]out
 			return tests, verdict
 		}
 	}
+}
+
+// longest is how much of one line read holds at most.
+const longest = 1 << 20
+
+// cutOf says how much of the begin of a long line can be copied before its end is there: all up to the last words of the testing package, which can
+// begin in the middle of a line, and never the first half of a byte that is put in two.
+func cutOf(line []byte) int {
+	cut := len(line)
+	if i := bytes.LastIndexByte(line, frame); i > 0 {
+		cut = i
+	}
+	escapes := 0
+	for cut > escapes && line[cut-1-escapes] == escaped {
+		escapes++
+	}
+	return cut - escapes%2
+}
+
+// ends holds the begin and the end of what is written to it.
+type ends struct {
+	begin, end []byte
+	// all is how many bytes were written.
+	all int
+}
+
+// most is how much ends holds of each of the two.
+const most = 1 << 20
+
+func (e *ends) Write(text []byte) (int, error) {
+	n := len(text)
+	e.all += n
+	if room := most - len(e.begin); room > 0 {
+		k := min(room, len(text))
+		e.begin, text = append(e.begin, text[:k]...), text[k:]
+	}
+	if e.end = append(e.end, text[max(0, len(text)-most):]...); len(e.end) > 2*most {
+		e.end = append(e.end[:0], e.end[len(e.end)-most:]...)
+	}
+	return n, nil
+}
+
+func (e *ends) String() string {
+	end := e.end[max(0, len(e.end)-most):]
+	if left := e.all - len(e.begin) - len(end); left > 0 {
+		return fmt.Sprintf("%s\n... %d bytes that the tests printed are left out here ...\n%s", e.begin, left, end)
+	}
+	return string(e.begin) + string(end)
 }
 
 // unmarked gives a line as go test prints it, and where in it the words of the testing package begin, or -1.

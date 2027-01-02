@@ -10,6 +10,7 @@ package compiled
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -61,6 +62,7 @@ const (
 	staticABI      = 1<<16 - 1
 	textKind       = 1
 	textKindFIPS   = 2
+	counterKind    = 23
 	headerNumbers  = len(magic) + 8 + 4
 	functionNumber = 16
 )
@@ -135,6 +137,9 @@ type Program struct {
 	strangers []string
 	// others are, for a copy that the program can have, the other ones that it can have as well.
 	others map[int][]int32
+	// counters are the variables that the compiler took for counters, by their names, and uncounted says why nobody knows where they all are.
+	counters  map[string]Counter
+	uncounted string
 	// mapped are the files that the kernel maps into memory, until Release.
 	mapped [][]byte
 }
@@ -154,6 +159,56 @@ type Function struct {
 	label string
 	// declared says that a declaration has it. The names of others can have numbers that differ from copy to copy.
 	declared bool
+}
+
+// Counter is where a program has a variable of the compiler's own kind for counters. The linker leaves their names out of the program
+// (cmd/link/internal/ld/symtab.go, symtab), so the code that stores into one is what says where it is. At is 0 where no function of the program
+// leads to it: then none of those that would is in the program.
+type Counter struct {
+	At   uint64 `json:"at"`
+	Size uint64 `json:"size"`
+}
+
+// countersOf finds them in the project's own files. It is an error if a function of the project was not found as the compiler made it: that one can lead
+// to a counter that stands nowhere else.
+func (p *Program) countersOf() (map[string]Counter, error) {
+	all := map[string]Counter{}
+	type place struct {
+		name string
+		Counter
+	}
+	var places []place
+	unsure := len(p.strangers) > 0
+	for n := range p.proof.against {
+		unsure = unsure || p.of[n] > 0
+	}
+	for _, o := range p.objects {
+		if !o.own {
+			continue
+		}
+		for i := range o.defined() {
+			if o.kind(i) != counterKind {
+				continue
+			}
+			name, one := o.name(i), Counter{p.proof.at[o.first+i], uint64(o.size(i))}
+			if _, twice := all[name]; twice {
+				return nil, fmt.Errorf("two files have %s", name)
+			}
+			all[name] = one
+			if one.At != 0 {
+				places = append(places, place{name, one})
+			} else if unsure {
+				return nil, fmt.Errorf("no proven function leads to %s, and the program has functions that are not proven", name)
+			}
+		}
+	}
+	slices.SortFunc(places, func(x, y place) int { return cmp.Compare(x.At, y.At) })
+	for i, one := range places[:max(0, len(places)-1)] {
+		if next := places[i+1]; one.At+one.Size > next.At {
+			return nil, fmt.Errorf("%s and %s stand at one place", one.name, next.name)
+		}
+	}
+	return all, nil
 }
 
 // Left reads the files of a built program's packages, and holds them against the program itself. own says which packages are the project's. dir is where the
@@ -194,6 +249,9 @@ func (p *Program) hold(l *linked, own func(pkg string) bool, whole bool) (err er
 	p.proof = p.prove(l, whole)
 	p.proof.several()
 	p.strangers = p.proof.strangers(own)
+	if p.counters, err = p.countersOf(); err != nil {
+		p.counters, p.uncounted = nil, err.Error()
+	}
 	return nil
 }
 
@@ -819,6 +877,9 @@ type Said struct {
 	Strangers []string `json:"strangers,omitempty"`
 	// Copies are things of which several packages have a copy of their own, and the program does not show which of two that differ it has. All of them count.
 	Copies []string `json:"copies,omitempty"`
+	// Counters are the variables that the compiler took for counters, by their names, and Uncounted says why nobody knows where they all are.
+	Counters  map[string]Counter `json:"counters,omitempty"`
+	Uncounted string             `json:"uncounted,omitempty"`
 	// Functions are those with a declaration, and Without those with none.
 	Functions int `json:"functions"`
 	Without   int `json:"without"`
@@ -913,7 +974,7 @@ func (p *Program) Say(home Home) (said *Said, err error) {
 	if p.objects == nil {
 		return nil, errReleased
 	}
-	said = &Said{Code: make(map[string]string, len(p.functions)), Starts: map[string]string{}, Strangers: p.strangers}
+	said = &Said{Code: make(map[string]string, len(p.functions)), Starts: map[string]string{}, Strangers: p.strangers, Counters: p.counters, Uncounted: p.uncounted}
 	homes, count := make([][]string, len(p.functions)), map[string]int{}
 	for i := range p.functions {
 		f := &p.functions[i]

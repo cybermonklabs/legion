@@ -186,6 +186,9 @@ func run() error {
 	if b.program, err = groups.Of(b.was, started, comes); err != nil {
 		return err
 	}
+	if err := tables.Linked(b.base, b.program.Counters, b.program.Uncounted); err != nil {
+		return err
+	}
 	// The other checkouts are not built, so they are compared by their source.
 	was := sources(b.was)
 	if b.program.Unknown != "" {
@@ -315,7 +318,7 @@ func (b *bench) build(ctx context.Context, tree string, now *analysis.Binary, ou
 		return nil, nil, "", err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", to}, flags.Compile(os.Getenv("GOFLAGS"))...)
+	args := append([]string{"test", "-c", "-vet=off", "-work", "-overlay=" + overlay, "-o", to}, tables.Compile(os.Getenv("GOFLAGS"), tree)...)
 	if b.race {
 		args = append(args, "-race")
 	}

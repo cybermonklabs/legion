@@ -15,7 +15,8 @@ import (
 // A process that failed keeps nothing. So a test that fails in every run, as for want of a program that this machine lacks, would make its
 // neighbours run each time. One that failed in two runs after each other gets a process of its own, and the others are kept without it. Once it
 // passes there, it has to pass in one process with them too before it counts as passed: else a test that fails only because of what another
-// one left would look healed. From the next run on it shares their process again.
+// one left would look healed. Those that run alone as well are in that process, because two tests can each fail only because of the other.
+// From the next run on it shares the process of the others again.
 
 // failsAlone is how many runs after each other a test has to fail for that. After one failure somebody mostly repairs something, and then
 // everything would run once more for the parting and once more for the return.
@@ -97,14 +98,22 @@ func (p *plugin) runTests(ctx context.Context, w work, r *ran) error {
 		p.noteFails(w.of, passed, failed)
 		return err
 	}
-	// The record is that of the second process, in which the test ran too.
-	alone := *r
+	// The record is that of the last process, in which the test ran too.
+	test, alone, whole := w.tests[0], *r, *r
 	if _, failed, err := p.process(ctx, w, w.tests, &alone); err != nil {
 		p.noteFails(w.of, nil, failed)
 		return err
 	}
-	if _, _, err := p.process(ctx, w, w.beside, r); err != nil {
-		return fmt.Errorf("%s passes alone, and not in one process with its neighbours: %w", w.tests[0], err)
+	isApart := func(other string) bool { return other != test && slices.Contains(w.apart, other) }
+	passed, failed, err := p.process(ctx, w, w.beside, &whole)
+	if err == nil {
+		*r = whole
+	} else if slices.Contains(passed, test) && !slices.ContainsFunc(failed, func(other string) bool { return !isApart(other) }) {
+		// It passes beside those that still fail, and each of them says so itself. A process in which a test failed leaves no record.
+		_, _, err = p.process(ctx, w, slices.DeleteFunc(slices.Clone(w.beside), isApart), r)
+	}
+	if err != nil {
+		return fmt.Errorf("%s passes alone, and not in one process with its neighbours: %w", test, err)
 	}
 	p.noteFails(w.of, w.tests, nil)
 	return nil

@@ -12,7 +12,8 @@
 // program with C or assembly of the project's own is kept only while the built program is the same file.
 //
 // For each package there is a unit "program <package>", which says what the test program is made of, and one for each process of tests, by
-// the package and the first test in it. So an edit that changes nothing in a program but a comment ends there.
+// the package and the first test in it. So an edit that changes nothing in a program but a comment ends there. One more unit compiles all packages
+// that have no tests, because go test does so too (untested.go).
 //
 // Nobody here hears these, and go test does not either:
 //   - which files a program uses that a test started. Such a process is kept only while the built test program is the same file, which is all
@@ -21,9 +22,9 @@
 //   - code that looks through all variables with os.Environ, or a variable that only a started program reads;
 //   - a file that code opens with a system call of its own, past packages os and syscall, as golang.org/x/sys does;
 //   - files, variables and shared libraries that C code asks for, and the extended attributes of a file;
-//   - what a server answers, the time, chance, the number of processors, and what stands below /proc, /sys and /dev.
+//   - what a server answers, the time, chance, the number of processors, what the system says of a single process, and devices.
 //
-// go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for a time.
+// go test runs a package again when a file that it read has another time. This plug-in does that only for a process that asked for the time of that file.
 //
 // go test does not hear either what an init function or a TestMain reads before or after the tests. This plug-in does. The result is that of
 // the tests and not that of go vet, which go test runs first.
@@ -46,6 +47,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -170,14 +172,16 @@ const (
 	aProgram = iota
 	aGroup
 	aMaker
+	anUntested
 )
 
 // work is what a unit does. beside are the tests with which one that failed before has to pass in one process, itself among them, once it passes
-// alone (alone.go).
+// alone, and apart are those of them that run alone as well (alone.go). packages are those without tests (untested.go).
 type work struct {
-	kind          int
-	of            listed
-	tests, beside []string
+	kind                 int
+	of                   listed
+	tests, beside, apart []string
+	packages             []string
 }
 
 func main() {
@@ -186,10 +190,43 @@ func main() {
 	if os.Getenv("GOGC") == "" {
 		debug.SetGCPercent(400)
 	}
+	// With that the heap may grow to five times what is in use. The plug-in shares the machine with the compiler and the linker, which build
+	// beside it, and with the processes of the tests and what they start. So it takes a quarter of the memory that it may have, and collects
+	// more often where its heap comes near that: on a machine of 16 GB that is 4 GB.
+	if limit := memoryOf(); limit > 0 && os.Getenv("GOMEMLIMIT") == "" {
+		debug.SetMemoryLimit(limit / 4)
+	}
 	if err := run(); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests:", err)
 		os.Exit(1)
 	}
+}
+
+// memoryOf is the memory that this program may have: the limit of its control group, where that is less than the machine has, or else all of
+// the machine's. It is 0 where neither says.
+func memoryOf() int64 {
+	var all int64
+	if data, err := os.ReadFile("/proc/meminfo"); err == nil {
+		for line := range strings.Lines(string(data)) {
+			if rest, ok := strings.CutPrefix(line, "MemTotal:"); ok {
+				if kb, err := strconv.ParseInt(strings.TrimSuffix(strings.TrimSpace(rest), " kB"), 10, 64); err == nil {
+					all = kb << 10
+				}
+			}
+		}
+	}
+	// Version 2 of control groups, then version 1, which says a very large number where there is no limit.
+	for _, name := range []string{"/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory/memory.limit_in_bytes"} {
+		data, err := os.ReadFile(name)
+		if err != nil {
+			continue
+		}
+		if limit, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil && limit > 0 && (all == 0 || limit < all) {
+			return limit
+		}
+		break
+	}
+	return all
 }
 
 func run() error {
@@ -208,7 +245,7 @@ func run() error {
 	flag.IntVar(&p.size, "size", 10, "how many tests share a process, more or less")
 	flag.IntVar(&p.parallel, "parallel", 4, "how many tests of a process that call t.Parallel run at the same time")
 	flag.DurationVar(&p.time, "timeout", 10*time.Minute, "how long one process may take")
-	at := flag.Int("p", 0, "how many processes of tests run at the same time. Without it as many as together run no more tests at once than go test does, so that a server that the tests share has no more to bear")
+	at := flag.Int("p", 0, "how many processes of tests run at the same time. Without it as many as there are processors, as go test does with packages. A server that the tests share can want fewer")
 	flag.Func("maker", "<packages>=[<package>:]<test>[,<declaration>]: a test that makes what those packages copy, such as a database, and what it runs only then. It is a test of the same package, where it names none. <packages> may end in /...", func(text string) error {
 		of, rest, ok := strings.Cut(text, "=")
 		if !ok {
@@ -258,8 +295,8 @@ func run() error {
 	})
 	only := flag.Bool("list", false, "print which tests share a process, a line for each, and run nothing")
 	flag.Parse()
-	if *at == 0 && p.parallel > 0 {
-		*at = max(1, processors/p.parallel)
+	if *at == 0 {
+		*at = processors
 	}
 	if p.size < 1 || p.parallel < 1 || *at < 1 {
 		return errors.New("-size, -parallel and -p take a number from 1 on")
@@ -381,6 +418,7 @@ const (
 	kindTimes   = "times"
 	kindNumbers = "numbers"
 	kindWhere   = "where"
+	kindSystem  = "system"
 	kindGo      = "go stands"
 	kindSet     = "set for"
 )
@@ -420,7 +458,7 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 			answers[i] = p.limits()
 		case q.kind == "own" && q.of == kindSet:
 			answers[i] = p.setFor(q.name)
-		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindGo):
+		case q.kind == "own" && (q.of == kindStands || q.of == kindTimes || q.of == kindNumbers || q.of == kindWhere || q.of == kindSystem || q.of == kindGo):
 			answers[i] = p.stands(q.of, q.name)
 		case q.kind == "own" && q.of == kindMade:
 			if by, err := p.madeAnswer(ctx, q.name); err != nil {
@@ -436,6 +474,9 @@ func (p *plugin) answer(ctx context.Context, questions []question) ([]any, error
 }
 
 func membersOf(w work) string {
+	if w.kind == anUntested {
+		return strings.Join(w.packages, " ")
+	}
 	says := strings.Join(w.tests, " ")
 	if len(w.beside) > 0 {
 		says += " alone, and then " + strings.Join(w.beside, " ")
@@ -488,7 +529,7 @@ func (p *plugin) limits() string { return fmt.Sprintf("%v, %d beside each other"
 
 // list gives the units as the test files are now.
 func (p *plugin) list(ctx context.Context) ([]unit, error) {
-	all, err := listAll(ctx, p.root, p.options, p.patterns)
+	all, untested, err := listAll(ctx, p.root, p.options, p.patterns)
 	if err != nil {
 		return nil, err
 	}
@@ -536,12 +577,15 @@ func (p *plugin) list(ctx context.Context) ([]unit, error) {
 			}
 			for _, test := range alone {
 				w := work{kind: aGroup, of: of, tests: []string{test}}
-				if len(together) > 0 {
-					w.beside = slices.DeleteFunc(slices.Clone(group), func(other string) bool { return other != test && slices.Contains(alone, other) })
+				if len(group) > 1 {
+					w.beside, w.apart = group, alone
 				}
 				add(unit{Unit: of.Name + " " + test + " alone", Needs: needs, Sees: code}, w)
 			}
 		}
+	}
+	if len(untested) > 0 && p.shard == 0 {
+		add(unit{Unit: unitUntested}, work{kind: anUntested, packages: untested})
 	}
 	p.mu.Lock()
 	p.units = found
@@ -559,9 +603,12 @@ func (p *plugin) one(ctx context.Context, name string) ran {
 	r := ran{Unit: name, Ended: "done", Complete: true, ObservedBy: "plug-in"}
 	err := errors.New("there is no such unit in the newest list")
 	if ok {
-		if w.kind == aProgram {
+		switch w.kind {
+		case aProgram:
 			err = p.runProgram(ctx, w, &r)
-		} else {
+		case anUntested:
+			err = p.runUntested(ctx, w, &r)
+		default:
 			err = p.runTests(ctx, w, &r)
 		}
 	}
@@ -595,14 +642,14 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	if w.of.broken != "" {
 		return errors.New(w.of.broken + "\n" + setupFailed)
 	}
-	p.mu.Lock()
-	delete(p.binaries, w.of.Name)
-	p.mu.Unlock()
-	b, err := p.binary(ctx, w.of)
+	b, err := p.binary(ctx, w.of, true)
 	if err != nil {
 		return err
 	}
 	a := b.program
+	// Only behind reads the analysis now.
+	source := a.source
+	a.source = nil
 	of := map[string][]string{}
 	p.mu.Lock()
 	for unit, other := range p.units {
@@ -612,7 +659,7 @@ func (p *plugin) runProgram(ctx context.Context, w work, r *ran) error {
 	}
 	p.mu.Unlock()
 	p.behinds.Go(func() {
-		if err := p.behind(a, w.of.Name, of); err != nil {
+		if err := p.behind(a, source, w.of.Name, of); err != nil {
 			fmt.Fprintln(os.Stderr, "gotests:", err)
 		}
 	})
@@ -663,14 +710,16 @@ func waitPast(file string) error {
 	}
 }
 
-func (p *plugin) binary(ctx context.Context, of listed) (*binary, error) {
+// binary gives the built program of a package, and builds it where it is not there yet. anew builds it again, for the program's own unit, which
+// alone keeps the analysis for behind: the units of its tests that ask after that share this build.
+func (p *plugin) binary(ctx context.Context, of listed, anew bool) (*binary, error) {
 	p.mu.Lock()
 	get := p.binaries[of.Name]
-	if get == nil {
+	if get == nil || anew {
 		get = sync.OnceValues(func() (*binary, error) {
 			p.builds <- struct{}{}
 			defer func() { <-p.builds }()
-			return p.build(ctx, of)
+			return p.build(ctx, of, anew)
 		})
 		p.binaries[of.Name] = get
 	}

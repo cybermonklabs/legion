@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -23,7 +24,10 @@ import (
 
 // program is a test program as the source says it.
 type program struct {
+	// source is the analysis. Once the program is built only behind reads it, and then nothing (runProgram).
 	source *analysis.Binary
+	// foreign is a package of the project's own with C or assembly code, or empty: what ran of such code nobody hears.
+	foreign string
 	// code is there as soon as the program is built.
 	code *groups.Program
 	// settings are those of the go command that builds it, and dir the directory in which the tests run.
@@ -38,10 +42,39 @@ type program struct {
 // tick is more than the step in which a file's time moves on.
 const tick = 20 * time.Millisecond
 
-// analyse says what the test program of a package is made of, in the tree as it is now. hears gets its packages before that.
-func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *analysis.Binary, given string)) (*program, error) {
+// analyse says what the test program of a package is made of, in the tree as it is now. hears gets its packages before that, and the settings of the go
+// command.
+func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *analysis.Binary, settings map[string]string)) (*program, error) {
 	began := time.Now()
 	o := p.options.analysis(filepath.Join(p.keep, "analysis"))
+	settings, err := p.settle(ctx, &o)
+	if err != nil {
+		return nil, err
+	}
+	a := &program{dir: of.Dir, settings: settings}
+	if err := givesToTests(a.settings["GOFLAGS"]); err != nil {
+		return nil, err
+	}
+	o.Listed = func(source *analysis.Binary) { hears(source, a.settings) }
+	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
+		return nil, err
+	}
+	for _, one := range a.source.Packages {
+		if one.Own && len(one.CgoFiles)+len(one.Others) > 0 {
+			a.foreign = one.Path
+			break
+		}
+	}
+	a.rests, a.complete = p.restsWith(ctx, a.source, a.settings)
+	if why := changedSince(a.source, began); why != "" {
+		a.complete = why
+	}
+	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", of.Name, a.source.Stats.Analysed, a.source.Stats.Packages, time.Since(began).Seconds())
+	return a, nil
+}
+
+// settle gives the settings of the go command for the project, and lets each later one with these options keep to what it chose.
+func (p *plugin) settle(ctx context.Context, o *analysis.Options) (settings map[string]string, err error) {
 	// The analysis keeps the go command from changing to another version, unless it is told how to choose
 	// one. The build chooses as go test does, so the analysis has to choose the same. The installed go command answers this
 	// question itself only where it is asked nothing else: the one that go.mod chooses answers the rest.
@@ -54,31 +87,50 @@ func (p *plugin) analyse(ctx context.Context, of listed, hears func(source *anal
 	if err != nil {
 		return nil, err
 	}
-	a := &program{dir: of.Dir}
-	if err := json.Unmarshal([]byte(out), &a.settings); err != nil {
+	if err := json.Unmarshal([]byte(out), &settings); err != nil {
 		return nil, err
 	}
-	if err := givesToTests(a.settings["GOFLAGS"]); err != nil {
-		return nil, err
-	}
-	o.Listed = func(source *analysis.Binary) { hears(source, a.settings["GOFLAGS"]) }
-	if a.source, err = analysis.Load(ctx, p.root, of.Path, o); err != nil {
-		return nil, err
-	}
-	rests, complete := restsOn(p.root, a.source, a.settings)
-	a.complete = complete
-	for _, q := range rests {
+	o.Env = append(o.Env, workspace(settings))
+	return settings, nil
+}
+
+// restsWith gives what restsOn lists, with the answers that are known, and where no workspace was.
+func (p *plugin) restsWith(ctx context.Context, b *analysis.Binary, settings map[string]string) (rests []any, complete any) {
+	all, complete := restsOn(p.root, b, settings)
+	for _, q := range all {
 		if q.kind != "own" {
-			a.rests = append(a.rests, q)
+			rests = append(rests, q)
 			continue
 		}
-		a.rests = append(a.rests, fact{q, p.own(ctx, q).Answer})
+		rests = append(rests, fact{q, p.own(ctx, q).Answer})
 	}
-	if why := changedSince(a.source, began); why != "" {
-		a.complete = why
+	if given := os.Getenv("GOWORK"); given == "" || given == "auto" {
+		for _, file := range without(p.root, settings["GOWORK"]) {
+			rests = append(rests, fact{question{kind: "file", of: within(p.root, file)}, false})
+		}
 	}
-	fmt.Fprintf(os.Stderr, "gotests: analysed %s: %d of its %d packages from their source, in %.1f s\n", of.Name, a.source.Stats.Analysed, a.source.Stats.Packages, time.Since(began).Seconds())
-	return a, nil
+	return rests, complete
+}
+
+// workspace is the variable that keeps each later go command at what the first one found: its workspace, or none. So no later one looks, and what the
+// first one said of the files where it looked is what all of them got.
+func workspace(settings map[string]string) string {
+	return "GOWORK=" + cmp.Or(settings["GOWORK"], "off")
+}
+
+// without lists the files in which a go command in this directory looked for a workspace before it found this one, or where it found none. The one that
+// it found is among the versions (analysis.Binary).
+func without(dir, found string) (files []string) {
+	for ; ; dir = filepath.Dir(dir) {
+		file := filepath.Join(dir, "go.work")
+		if file == found {
+			return files
+		}
+		files = append(files, file)
+		if dir == filepath.Dir(dir) {
+			return files
+		}
+	}
 }
 
 // changed is when a file last changed. The kernel sets this time, and no program can set it back.
@@ -213,7 +265,7 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 		if len(p.CgoFiles)+len(p.Others) > 0 {
 			complete = "the C compiler and the assembler can read files for " + p.Path + " that nobody lists"
 		}
-		if p.Path == b.Path && p.Name == "main" {
+		if (p.Path == b.Path || b.Path == "") && p.Name == "main" {
 			// The go command gives this profile to the compiler for each package of the program.
 			add("file", filepath.Join(p.Dir, analysis.Profile))
 		}
@@ -240,19 +292,13 @@ func restsOn(root string, b *analysis.Binary, settings map[string]string) (rests
 			add("file", filepath.Dir(file))
 		}
 	}
-	// The go command looks for a module and for a workspace in the directory it runs in and in each one above it, up to
-	// the first that it finds.
-	upwards := func(name string) {
-		for dir := root; ; dir = filepath.Dir(dir) {
-			add("file", filepath.Join(dir, name))
-			if _, err := os.Stat(filepath.Join(dir, name)); err == nil || dir == filepath.Dir(dir) {
-				return
-			}
+	// The go command looks for a module in the directory it runs in and in each one above it, up to the first that it finds. Of a workspace its
+	// caller says more (without).
+	for dir := root; ; dir = filepath.Dir(dir) {
+		add("file", filepath.Join(dir, "go.mod"))
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil || dir == filepath.Dir(dir) {
+			break
 		}
-	}
-	upwards("go.mod")
-	if os.Getenv("GOWORK") == "" {
-		upwards("go.work")
 	}
 	for name, file := range flags.Given(settings["GOFLAGS"]) {
 		if name != "pgo" && name != "modfile" {

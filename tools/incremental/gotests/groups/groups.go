@@ -35,6 +35,9 @@ type Program struct {
 	Code map[string]string
 	// Unproven names what counts as changed because the program does not have it as the compiler left it, each with the reason (compiled.Said).
 	Unproven []string
+	// Counters says where the program has the bytes of what ran, and Uncounted why nobody knows it (compiled.Said). flags.Tables.Linked wants both.
+	Counters  map[string]compiled.Counter
+	Uncounted string
 	// Places says of each declaration where it stands, and Numbers which number the compiler gives to the functions in it that have no name.
 	// Both count only for a process that was told of them.
 	Places, Numbers map[string]string
@@ -110,7 +113,7 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 		return nil, err
 	}
 	maps.Copy(p.Code, said.Code)
-	p.Unproven = said.Unproven
+	p.Unproven, p.Counters, p.Uncounted = said.Unproven, said.Counters, said.Uncounted
 	if len(said.Strangers) > 0 && p.Unknown == "" {
 		p.Unknown = fmt.Sprintf("the built program has %d functions of this project that the compiler left in no file, such as %s", len(said.Strangers), said.Strangers[0])
 	}
@@ -141,8 +144,12 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 }
 
 // home gives the declarations of ours that can hold a function of the compiler: those in which it begins, and after which it is named. Two variables in
-// one line can both hold a function without a name.
+// one line can both hold a function without a name. What the compiler made of a generic function for some types has none, and is part of the functions
+// that lead to it: no process says that it ran (flags.Tables).
 func (p *Program) home(f *compiled.Function) (ids []string) {
+	if strings.Contains(f.Name, "[") {
+		return nil
+	}
 	name := ""
 	for _, file := range slices.Compact(slices.Clone(f.Files)) {
 		for _, s := range p.at[file] {
@@ -277,6 +284,9 @@ func (p *Program) hear(r *Record, said *flags.Said) {
 		for id := range r.Ran {
 			place(id)
 		}
+		for _, id := range said.Generic {
+			place(id)
+		}
 		for _, id := range p.begins {
 			place(id)
 		}
@@ -305,6 +315,12 @@ func (p *Program) Record(tests []string, said *flags.Said, rests ...*Record) (*R
 			return nil, fmt.Errorf("%s ran, and the analysis of the program does not know it", id)
 		}
 		r.Ran[id] = code
+	}
+	for _, id := range said.Generic {
+		// The compiler gives the code of each a name with types in it. Should one have another name, nobody would say that it ran.
+		if code, ok := p.Code[id]; ok && code != uncoded {
+			r.Ran[id] = code
+		}
 	}
 	p.hear(r, said)
 	for _, test := range tests {

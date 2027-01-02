@@ -4,11 +4,14 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -109,7 +112,7 @@ func (h *host) run() (ran []string) {
 		h.t.Fatalf("the engine said nothing of any unit: %v\n%s%s", err, out, said.String())
 	}
 	h.said = string(out) + said.String()
-	h.t.Log(h.said)
+	h.t.Log(h.said[:min(len(h.said), 64<<10)])
 	slices.Sort(ran)
 	return ran
 }
@@ -141,7 +144,12 @@ var errUnused = errors.New("unused")
 
 func One() error { return ErrOne }
 
+// Spare stays a function of its own. Built into its caller, it would be a part of what that one runs, as Short is.
+//
+//go:noinline
 func Spare() string { return ErrTwo.Error() }
+
+func Short() string { return "short" }
 
 func Never() string { return "never" }
 
@@ -161,7 +169,7 @@ import (
 func One() string { return low.One().Error() }
 func Two() string {
 	if len(os.Args) > 99 {
-		return low.Spare()
+		return low.Spare() + low.Short()
 	}
 	return "two"
 }
@@ -218,6 +226,8 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 		{"a function that now fails", "low/low.go", "return ErrOne", "return ErrTwo", []string{made, "failed m TestOne", "m TestStarts"}},
 		{"a first value that a function sets", "low/low.go", `started("low")`, `started("lower")`, all},
 		{"a first value that needs no code, of a variable that no test uses", "low/low.go", `New("two")`, `New("2")`, []string{made, "m TestStarts"}},
+		{"a function that no test uses", "low/low.go", `return ErrTwo.Error()`, `return ErrTwo.Error() + "."`, []string{made, "m TestStarts"}},
+		{"a function that no test uses, and that stands in the code of one that a test ran", "low/low.go", `return "short"`, `return "shorter"`, []string{made, "m TestTwo", "m TestStarts"}},
 		{"a start-up variable that the linker leaves out", "low/low.go", `New("unused")`, `New("not used")`, []string{made}},
 		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
 		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
@@ -584,7 +594,7 @@ func TestOther(t *testing.T) { Other() }
 	place := filepath.Base(t.TempDir()) + "-made"
 	files["m_test.go"] = strings.ReplaceAll(files["m_test.go"], "PLACE", place)
 	t.Cleanup(func() { _ = os.Remove("/dev/shm/" + place) })
-	h := newHost(t, files, "-maker=example.com/m=TestMakes,example.com/m.build")
+	h := newHost(t, files, "-maker=example.com/m=TestMakes,example.com/m.build", "-where=/dev/shm/"+place)
 	h.run()
 	h.expect("no edit")
 	_ = os.Remove("/dev/shm/" + place)
@@ -614,6 +624,9 @@ func Made(at string) string {
 	return build(at)
 }
 
+// build stays a function of its own. Built into Made, it would be a part of what TestUses runs, whoever made the thing.
+//
+//go:noinline
 func build(at string) string {
 	_ = os.WriteFile(at, []byte("made"), 0o644)
 	return "made"
@@ -632,7 +645,7 @@ func TestOther(t *testing.T) { Other() }
 	gone := func() { _ = os.Remove(place) }
 	t.Cleanup(gone)
 	h := newHost(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m.go": source, "m_test.go": tests},
-		"-maker=example.com/m=TestMakes,example.com/m.build", "-made=stat -c '%i %z' "+place+" 2>/dev/null || true")
+		"-maker=example.com/m=TestMakes,example.com/m.build", "-where="+place, "-made=stat -c '%i %z' "+place+" 2>/dev/null || true")
 	edit := func(file string, text *string, old, by string) {
 		t.Helper()
 		if strings.Count(*text, old) == 0 {
@@ -719,13 +732,13 @@ import "testing"
 func TestPlain(t *testing.T) {}
 `,
 	}
-	h := newHost(t, files, "-maker=example.com/m/uses/...=example.com/m/first:TestMakes,example.com/m/lib.build")
+	h := newHost(t, files, "-maker=example.com/m/uses/...=example.com/m/first:TestMakes,example.com/m/lib.build", "-where="+place)
 	h.pattern = "./..."
 	h.run()
 	h.expect("no edit")
 	_ = os.Remove(place)
 	h.write("lib/lib.go", strings.ReplaceAll(files["lib/lib.go"], `"made"`, `"made anew"`))
-	h.expect("an edit of what only the maker ran", "program m/first", "program m/uses/a", "maker m/first", "m/uses/a TestUses")
+	h.expect("an edit of what only the maker ran", unitUntested, "program m/first", "program m/uses/a", "maker m/first", "m/uses/a TestUses")
 	h.expect("no edit, once more")
 }
 
@@ -976,6 +989,103 @@ func TestReads(t *testing.T) {
 	}
 }
 
+// TestWhatTheSystemSaysOfItselfCounts reads below /proc. The kernel makes another uuid for each reader, so that one stands for a setting that somebody changed.
+func TestWhatTheSystemSaysOfItselfCounts(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import ("net"; "os"; "testing")
+
+func read(t *testing.T, name string) {
+	if _, err := os.ReadFile(name); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestItself(t *testing.T)         { read(t, "/proc/self/stat") }
+func TestSetting(t *testing.T)        { read(t, "/proc/sys/kernel/osrelease") }
+func TestChangedSetting(t *testing.T) { read(t, "/proc/sys/kernel/random/uuid") }
+func TestConnections(t *testing.T)    { read(t, "/proc/net/tcp") }
+func TestOwnNetwork(t *testing.T)     { read(t, "/proc/self/net/tcp") }
+func TestUptime(t *testing.T)         { read(t, "/proc/uptime") }
+func TestLooks(t *testing.T) {
+	if _, err := os.Stat("/proc/uptime"); err != nil {
+		t.Fatal(err)
+	}
+}
+func TestListens(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.Close()
+}
+`,
+	})
+	h.run()
+	h.expect("no edit", "m TestChangedSetting", "m TestConnections", "m TestOwnNetwork", "m TestUptime")
+	for _, name := range []string{"/proc/net/tcp", "/proc/self/net/tcp", "/proc/uptime"} {
+		if want := "it read " + name + ", which says something else each time"; !strings.Contains(h.said, want) {
+			t.Errorf("the run does not say %q", want)
+		}
+	}
+}
+
+// TestAResultThatTheMachineChangedIsNotKept changes what two tests see, and no file of the project: somebody listens on a port, and writes a file
+// into the memory that all processes share. Both tests fail from then on.
+func TestAResultThatTheMachineChangedIsNotKept(t *testing.T) {
+	l, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := l.Addr().String()
+	l.Close()
+	shared := "/dev/shm/" + filepath.Base(t.TempDir()) + "-shared"
+	t.Cleanup(func() { _ = os.Remove(shared) })
+	if err := os.WriteFile(shared, []byte("one"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": fmt.Sprintf(`package m
+
+import ("os"; "strings"; "testing")
+
+func read(t *testing.T, name string) string {
+	text, err := os.ReadFile(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
+func TestNobodyListens(t *testing.T) {
+	if strings.Contains(read(t, "/proc/net/tcp"), ":%04X 00000000:0000 0A") {
+		t.Fatal("somebody listens")
+	}
+}
+
+func TestShared(t *testing.T) {
+	if text := read(t, %q); text != "one" {
+		t.Fatal(text)
+	}
+}
+`, l.Addr().(*net.TCPAddr).Port, shared),
+	})
+	if ran := h.run(); !slices.Contains(ran, "m TestNobodyListens") || !slices.Contains(ran, "m TestShared") {
+		t.Fatalf("at first these ran: %q", ran)
+	}
+	if l, err = net.Listen("tcp4", address); err != nil {
+		t.Fatal("somebody else took the port, so this says nothing: ", err)
+	}
+	defer l.Close()
+	if err := os.WriteFile(shared, []byte("two"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.expect("a listener and another text, which only the machine has", "failed m TestNobodyListens", "failed m TestShared")
+}
+
 func TestTwoDotsBehindALinkLeadOutOfTheDirectoryToWhichItLeads(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -1094,5 +1204,74 @@ func TestOther(t *testing.T) { t.Log(Other()) }
 		if s.Unknown == "" || s.Commit != "" || len(s.Gap) > 0 {
 			t.Errorf("without notes it writes of %s %+v, and not that nobody knows", unit, s)
 		}
+	}
+}
+
+// TestAsManyProgramsRunAtOnceAsThereAreProcessors has a test for each processor, and each of them waits until all others are there.
+func TestAsManyProgramsRunAtOnceAsThereAreProcessors(t *testing.T) {
+	n := runtime.GOMAXPROCS(0)
+	if n < 2 {
+		t.Skip("with one processor nothing runs side by side")
+	}
+	code := `package m
+
+import ("os"; "testing"; "time")
+
+func meet(t *testing.T) {
+	at := os.Getenv("MEET")
+	if err := os.WriteFile(at+"/"+t.Name(), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for began := time.Now(); time.Since(began) < 20*time.Second; time.Sleep(10*time.Millisecond) {
+		if all, err := os.ReadDir(at); err != nil || len(all) == ` + fmt.Sprint(n) + ` {
+			return
+		}
+	}
+	t.Fatal("the others did not come")
+}
+`
+	for i := range n {
+		code += fmt.Sprintf("func Test%03d(t *testing.T) { meet(t) }\n", i)
+	}
+	h := newHost(t, map[string]string{"go.mod": "module example.com/m\n\ngo 1.26\n", "m_test.go": code})
+	h.env = append(h.env, "MEET="+t.TempDir())
+	ran := h.run()
+	if len(ran) != n+1 {
+		t.Errorf("%d units ran, want the program and %d tests", len(ran), n)
+	}
+	for _, unit := range ran {
+		if strings.HasPrefix(unit, "failed ") {
+			t.Errorf("%s: fewer than %d ran at once", unit, n)
+		}
+	}
+}
+
+// TestATestThatPrintsWithoutEndShowsBeginAndEnd prints more than anybody reads, and then fails.
+func TestATestThatPrintsWithoutEndShowsBeginAndEnd(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import ("bytes"; "fmt"; "os"; "testing")
+
+func TestLoud(t *testing.T) {
+	fmt.Println("the begin of it")
+	for range 64 {
+		os.Stdout.Write(bytes.Repeat([]byte("x"), 1<<20))
+	}
+	t.Fatal("the end of it")
+}
+`,
+	})
+	if ran := h.run(); len(ran) != 2 || !slices.ContainsFunc(ran, func(unit string) bool { return strings.HasPrefix(unit, "failed ") }) {
+		t.Errorf("these ran: %q", ran)
+	}
+	for _, part := range []string{"the begin of it", "bytes that the tests printed are left out here", "the end of it"} {
+		if !strings.Contains(h.said, part) {
+			t.Errorf("nobody says %q", part)
+		}
+	}
+	if len(h.said) > 8<<20 {
+		t.Errorf("it says %d bytes", len(h.said))
 	}
 }

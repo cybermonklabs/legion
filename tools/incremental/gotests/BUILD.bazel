@@ -14,6 +14,7 @@ go_library(
         "places.go",
         "program.go",
         "tests.go",
+        "untested.go",
         "wire.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/incremental/gotests",
@@ -39,8 +40,12 @@ go_test(
     srcs = [
         "alone_test.go",
         "behind_test.go",
+        "events_test.go",
         "places_test.go",
         "plugin_test.go",
+        "red_test.go",
+        "untested_test.go",
+        "workspace_test.go",
     ],
     embed = [":gotests_lib"],
     tools = ["go_sdk"],  # keep

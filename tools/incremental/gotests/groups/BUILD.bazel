@@ -19,7 +19,9 @@ go_test(
     name = "groups_test",
     size = "medium",  # keep
     srcs = [
+        "generic_test.go",
         "groups_test.go",
+        "marks_test.go",
         "order_test.go",
         "program_test.go",
         "start_test.go",

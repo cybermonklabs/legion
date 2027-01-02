@@ -61,6 +61,9 @@ It runs again when one of these is another one than in its last run:
 - A file, directory or variable that it asked for. This holds from the start of the process to its end.
 - A line number or the name of a function without a name, where the process was told of one, such as in a stack.
 
+Packages that have no tests are compiled together, as `go test` does it, and again when a file changes that one of them is made of.
+In the list they are one line, `packages without tests`, and that line names each one that does not compile.
+
 ## When all tests of a package run
 
 - The first time, and once after each change of `gotests` itself.
@@ -76,12 +79,15 @@ The tests of each program that holds such a package are kept only while the buil
 ## Times of files
 
 `go test` runs a package again when a file that it read has another time, even with the same content. In a fresh checkout every file has a new time, so there it runs all of them.
-`gotests` compares the content, the kind, the rights and where links lead. It compares times only for a process that asked for one, with `ModTime` or with `Sys` of what `os` says of a file, and then for all files of the project that the process looked at.
+`gotests` compares the content, the kind, the rights and where links lead. It compares the time of a file only for a process that asked for it, with `ModTime` or with `Sys` of what `os` says of the file.
+It knows such a file by the last part of its name, so another file of that name that the process looked at counts too.
+Where the program gave that name itself to an open file (`os.NewFile`), or calls `syscall.Fstat`, the times of all files of the project count that the process looked at.
 
 | What changed | The test asks for the time | `go test` | `gotests` |
 | --- | --- | --- | --- |
 | the time of a file, and not its content | yes | runs | runs |
 | the time of a file, and not its content | no | runs | keeps the result |
+| the time of a file, and not its content | only for another file | runs | keeps the result |
 
 ## What it does not notice
 
@@ -96,7 +102,7 @@ A kept result can be wrong after one of these changes, and `go test` keeps it to
 - A file that code opens with a system call of its own, past the packages `os` and `syscall`. `golang.org/x/sys/unix` does that.
 - What C code asks for while it runs: files, variables and shared libraries.
 - The extended attributes of a file, which `syscall.Getxattr` reads.
-- What a server answers, the time, random numbers, the number of processors, and what stands below `/proc`, `/sys` and `/dev`.
+- What a server answers, the time, random numbers, the number of processors, what the system says of a single process (`/proc/self`), and devices. A setting below `/proc/sys` or `/sys` counts by what it says, and a process that reads anything else below `/proc` runs again each time.
 - An edit in the module cache or in Go's own source.
 
 Other things to know:

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 )
 
 // ErrNothing says that no process of the program began, or that nothing could be written.
@@ -29,36 +30,23 @@ func (t *Tables) Read(dir string) (*Said, error) {
 	if err != nil {
 		return nil, err
 	}
-	said := &Said{Told: h.places, Anything: h.anything, Started: h.started}
+	if h.silent != "" {
+		return nil, errors.New(h.silent)
+	}
+	said := &Said{Generic: t.Generic, Told: h.places, Anything: h.anything, Started: h.started}
 	ran := slices.Clone(t.Unmarked)
 	for _, e := range entries {
 		if e.Name() == toldFile {
 			continue
 		}
-		name := filepath.Join(dir, e.Name())
-		ids, ok := t.IDs[e.Name()]
-		if !ok {
-			return nil, fmt.Errorf("%s belongs to no package of this program", name)
+		if !strings.HasPrefix(e.Name(), ranFile) {
+			return nil, fmt.Errorf("%s is no file of a process", filepath.Join(dir, e.Name()))
 		}
-		bytes, err := os.ReadFile(name)
+		one, err := t.ranIn(filepath.Join(dir, e.Name()))
 		if err != nil {
 			return nil, err
 		}
-		if len(bytes) == 0 {
-			// The process ended before the first function of the package began.
-			continue
-		}
-		if len(bytes) != len(ids)+1 {
-			return nil, fmt.Errorf("%s holds %d bytes for %d declarations", name, len(bytes), len(ids))
-		}
-		if bytes[len(ids)] != 0 {
-			return nil, errors.New("a process could not open the file of one of its packages, so the record may lack what ran there")
-		}
-		for i, id := range ids {
-			if bytes[i] != 0 {
-				ran = append(ran, id)
-			}
-		}
+		ran = append(ran, one...)
 	}
 	slices.Sort(ran)
 	said.Ran = slices.Compact(ran)

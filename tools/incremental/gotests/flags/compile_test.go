@@ -18,7 +18,7 @@ func TestTheFlagsFromGOFLAGSStillCount(t *testing.T) {
 		"-gcflags=":                     {"-gcflags= -dwarf=false"},
 		`"-gcflags=m=-N`:                {"-gcflags=m=-N -dwarf=false"},
 	} {
-		if got, want := flags.Compile(given), slices.Concat(ours, more); !slices.Equal(got, want) {
+		if got, want := (&flags.Tables{}).Compile(given, ""), slices.Concat(ours, more); !slices.Equal(got, want) {
 			t.Errorf("%s: %q, want %q", given, got, want)
 		}
 	}

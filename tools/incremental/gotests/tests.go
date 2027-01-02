@@ -1,12 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -45,15 +45,16 @@ var errUnbuilt = errors.New("its program was not built")
 type unbuilt struct{ error }
 
 // build builds the program and says what it is made of. The two go side by side, because the go command needs nothing of what the analysis
-// finds, and each of them keeps a processor or more busy for a good part of a run.
-func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
+// finds, and each of them keeps a processor or more busy for a good part of a run. The analysis stays for behind only where the program's own
+// unit asked for the build: the plug-in keeps each built program while it lives, and the analysis of a large one takes hundreds of megabytes.
+func (p *plugin) build(ctx context.Context, of listed, behind bool) (*binary, error) {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var b *binary
 	var failed error
 	var compiling sync.WaitGroup
-	a, err := p.analyse(ctx, of, func(source *analysis.Binary, given string) {
-		compiling.Go(func() { b, failed = p.compile(ctx, of, source, given) })
+	a, err := p.analyse(ctx, of, func(source *analysis.Binary, settings map[string]string) {
+		compiling.Go(func() { b, failed = p.compile(ctx, of, source, settings) })
 	})
 	if err != nil {
 		stop()
@@ -78,17 +79,25 @@ func (p *plugin) build(ctx context.Context, of listed) (*binary, error) {
 	if a.code, err = groups.Of(a.source, started, b.comes); err != nil {
 		return nil, err
 	}
+	if err := b.tables.Linked(b.file, a.code.Counters, a.code.Uncounted); err != nil {
+		fmt.Fprintf(os.Stderr, "gotests: %s: each of its tests rests on the whole program: %v\n", of.Name, err)
+	}
+	// What counts of what the compiler made is in a.code now, and nothing reads the rest again.
+	b.comes, b.made = nil, nil
 	for _, one := range a.code.Unproven {
 		fmt.Fprintf(os.Stderr, "gotests: %s: counts as changed, because the program does not have it as the compiler left it: %s\n", of.Name, one)
 	}
 	// The unit of the program can have been kept, and then its record is from the files as they were when the engine looked, which is
 	// after this program began.
 	b.doubt = changedSince(a.source, p.began)
+	if !behind {
+		a.source = nil
+	}
 	return b, nil
 }
 
 // compile builds the program. Its directory is the same each time, so the go command finds what it built there before.
-func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary, given string) (*binary, error) {
+func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary, settings map[string]string) (*binary, error) {
 	began := time.Now()
 	at := filepath.Join(p.keep, "programs", digest(p.root, of.Name)[:16])
 	out := filepath.Join(at, "flags")
@@ -110,6 +119,7 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		return err
 	}
 	program, env := tables.Go()
+	env = append(slices.Clip(env), workspace(settings))
 	if os.Getenv("GOGC") == "" {
 		// The compiler and the linker collect half as often, which takes a tenth less processor time. Without what a debugger reads, they still need no more
 		// memory than go test.
@@ -122,9 +132,9 @@ func (p *plugin) compile(ctx context.Context, of listed, source *analysis.Binary
 		}
 		defer func() { _ = os.RemoveAll(work) }()
 		// go test leaves out what only a debugger reads, and go test -c does not. The names of the symbols stay, because one of them says what starts.
-		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(flags.Compile(given), "-overlay="+overlay, "-work")...); err != nil {
+		if err := test(append(slices.Clip(env), "GOTMPDIR="+work), program, append(tables.Compile(settings["GOFLAGS"], p.root), "-overlay="+overlay, "-work")...); err != nil {
 			// The copies with flags have other names and columns, so what somebody reads comes from a build of the files themselves.
-			if plain := test(nil, "go"); plain != nil {
+			if plain := test([]string{workspace(settings)}, "go"); plain != nil {
 				err = plain
 			} else {
 				err = fmt.Errorf("it compiles, and its copy with flags does not, which is a fault of this plug-in:\n%w", err)
@@ -201,7 +211,7 @@ func contentOf(ctx context.Context, dir, file string) (string, error) {
 // process runs tests of a unit in one process and says what it used. passed and failed are empty where the process did not come to the end of its
 // tests, as nobody can say then which of them was the reason.
 func (p *plugin) process(ctx context.Context, w work, tests []string, r *ran) (passed, failed []string, err error) {
-	b, err := p.binary(ctx, w.of)
+	b, err := p.binary(ctx, w.of, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -250,14 +260,22 @@ func (p *plugin) process(ctx context.Context, w work, tests []string, r *ran) (p
 		}
 	}
 	cmd.Env = append(cmd.Env, "TMPDIR="+temp, "PWD="+b.dir, "PATH="+path, flags.DirVariable+"="+said)
-	var out, shown bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	// The output is read as it comes, and of what the tests print only the begin and the end are held: one that prints without an end would fill the
+	// memory of the machine.
+	var outcomes map[string]outcome
+	var verdict string
+	var shown ends
+	out, in := io.Pipe()
+	cmd.Stdout, cmd.Stderr = in, in
+	var reading sync.WaitGroup
+	reading.Go(func() { outcomes, verdict = read(out, &shown, func() {}) })
 	var before look
 	if _, makes := p.makerIn(w.of.Path); makes && p.made != "" {
 		before = p.things(ctx)
 	}
 	ended := cmd.Run()
-	outcomes, verdict := read(&out, &shown, func() {})
+	_ = in.Close()
+	reading.Wait()
 	skipped := 0
 	var started []string
 	var bad []string
@@ -398,10 +416,8 @@ func (p *plugin) whatRan(b *binary, tests []string, dir string) (*groups.Record,
 	if said.Started != "" {
 		return nil, fmt.Errorf("it started %s, and nobody hears what that one used", said.Started)
 	}
-	for _, one := range b.source.Packages {
-		if one.Own && len(one.CgoFiles)+len(one.Others) > 0 {
-			return nil, fmt.Errorf("%s has C or assembly code, and nobody hears what of it ran", one.Path)
-		}
+	if b.foreign != "" {
+		return nil, fmt.Errorf("%s has C or assembly code, and nobody hears what of it ran", b.foreign)
 	}
 	// It refuses a record that lacks one of the tests, or holds what the analysis does not know, and each one where the analysis gave up.
 	return b.code.Record(tests, said)

@@ -36,17 +36,16 @@ type listed struct {
 // are the words of go test for such a package, and no test can have this name.
 const setupFailed = "[setup failed]"
 
-// listAll gives the packages of these patterns that have test files, in the order of the go command.
-func listAll(ctx context.Context, root string, f options, patterns []string) ([]listed, error) {
+// listAll gives the packages of these patterns that have test files, in the order of the go command, and the import paths of those that have none.
+func listAll(ctx context.Context, root string, f options, patterns []string) (all []listed, untested []string, err error) {
 	// Without -buildvcs=false the go command asks git for the state of the whole repository, to stamp each program with it. No name
 	// needs that, and in a large repository it takes seconds, in each run.
 	// With -e a package that it can't take in, such as one with a file that is no Go, doesn't end the list.
 	args := append([]string{"list", "-e", "-buildvcs=false", "-json=ImportPath,Dir,TestGoFiles,XTestGoFiles,Error"}, f.args()...)
 	out, err := command(ctx, root, "go", append(args, patterns...)...)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	all := []listed{}
 	var files [][]string
 	for in := json.NewDecoder(strings.NewReader(out)); ; {
 		var one struct {
@@ -57,13 +56,14 @@ func listAll(ctx context.Context, root string, f options, patterns []string) ([]
 		if err := in.Decode(&one); errors.Is(err, io.EOF) {
 			break
 		} else if err != nil {
-			return nil, fmt.Errorf("go list: %w", err)
+			return nil, nil, fmt.Errorf("go list: %w", err)
 		}
 		names := slices.Concat(one.TestGoFiles, one.XTestGoFiles)
 		broken := ""
 		if one.Error != nil {
 			broken = strings.TrimPrefix(one.Error.Pos+": "+cmp.Or(one.Error.Err, "the go command does not say why"), ": ")
 		} else if len(names) == 0 {
+			untested = append(untested, one.ImportPath)
 			continue
 		}
 		for i, name := range names {
@@ -90,7 +90,7 @@ func listAll(ctx context.Context, root string, f options, patterns []string) ([]
 		})
 	}
 	wg.Wait()
-	return all, nil
+	return all, untested, nil
 }
 
 // testsIn gives the tests, fuzz targets and examples in these test files in the order of the source, each name once. Of a function with the
