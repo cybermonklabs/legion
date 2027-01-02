@@ -210,7 +210,12 @@ class Stage {
   count(name: string, ...texts: string[]): void {
     const counter = process.env.AGENT_VIEW_MODEL_REQUESTS;
     if (!counter) throw new Unknown("AGENT_VIEW_MODEL_REQUESTS names no program");
-    const said = execFileSync(counter, texts, { encoding: "utf8" }).trim();
+    let said = "";
+    try {
+      said = execFileSync(counter, texts, { encoding: "utf8" }).trim();
+    } catch (error) {
+      throw new Unknown(`the counter of the model's requests failed: ${String(error).slice(0, 300)}`);
+    }
     const count = /^\d+$/.test(said) ? Number(said) : null;
     this.tape.entries.push({ at: Date.now(), what: "requests", name, count });
   }

@@ -60,14 +60,18 @@ const goesOn =
 
 async function keep(answer: ReadableStream<Uint8Array>, file: string) {
   const decoder = new TextDecoder();
-  const times: { reasoned?: number; wentOn?: number } = {};
+  const times: { reasoned?: number; wentOn?: number; cut?: string } = {};
   let text = "";
-  for await (const chunk of answer) {
-    const before = text.length;
-    text += decoder.decode(chunk, { stream: true });
-    const news = text.slice(Math.max(0, before - 200));
-    if (!times.reasoned && reasons.test(news)) times.reasoned = Date.now();
-    if (!times.wentOn && goesOn.test(news)) times.wentOn = Date.now();
+  try {
+    for await (const chunk of answer) {
+      const before = text.length;
+      text += decoder.decode(chunk, { stream: true });
+      const news = text.slice(Math.max(0, before - 200));
+      if (!times.reasoned && reasons.test(news)) times.reasoned = Date.now();
+      if (!times.wentOn && goesOn.test(news)) times.wentOn = Date.now();
+    }
+  } catch (error) {
+    times.cut = String(error);
   }
   await Bun.write(file, text);
   return times;

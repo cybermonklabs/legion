@@ -1,7 +1,6 @@
 #!/usr/bin/env bun
 import {
   appendFileSync,
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -290,18 +289,21 @@ function requestsWith(out: string, texts: string[]): string[] {
 const askedByBasic = "This is a test of the live view.";
 const firstBy = 500;
 
-type Kept = { n: number; reasoned?: number; wentOn?: number };
+type Answer = { status?: number; reasoned?: number; wentOn?: number };
 
 function reasoned(out: string, first: boolean): number {
-  const own = new Set(requestsWith(out, [askedByBasic]).map(Number));
-  const kept = readFileSync(join(out, "model.jsonl"), "utf8")
-    .split("\n")
-    .filter((line) => line !== "")
-    .map((line) => JSON.parse(line) as Kept)
-    .filter(({ n }) => own.has(n) && existsSync(join(out, "answers", `${n}`)));
-  if (kept.length === 0) throw new Unknown("no answer of the model was kept");
-  return kept.filter(
-    ({ reasoned: at, wentOn = Number.POSITIVE_INFINITY }) => at && (!first || wentOn - at >= firstBy)
+  const answers = new Map(requestsWith(out, [askedByBasic]).map((n) => [Number(n), {} as Answer]));
+  for (const line of readFileSync(join(out, "model.jsonl"), "utf8").split("\n")) {
+    const { n, ...news } = line ? (JSON.parse(line) as Answer & { n: number }) : { n: 0 };
+    if (answers.has(n)) answers.set(n, { ...answers.get(n), ...news });
+  }
+  const given = [...answers].filter(([, { status = 0 }]) => status < 400);
+  const blank = given.filter(([, answer]) => !answer.reasoned && !answer.wentOn);
+  if (given.length === 0 || blank.length > 0)
+    throw new Unknown(`the model's answers are not known: ${blank.map(([n]) => n).join(", ") || "none came"}`);
+  return given.filter(
+    ([, { reasoned: at, wentOn = Number.POSITIVE_INFINITY }]) =>
+      at && (!first || wentOn - at >= firstBy)
   ).length;
 }
 
