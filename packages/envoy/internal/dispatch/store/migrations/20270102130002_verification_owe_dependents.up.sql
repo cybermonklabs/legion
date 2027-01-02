@@ -14,6 +14,4 @@
 create or replace function verification_owe_keys(p_keys text[]) returns setof text
 language sql stable as $$
   select key from unnest(p_keys) key where key <> ''
-  union
-  select dependent from verification_dependents(p_keys) dependent
 $$;
