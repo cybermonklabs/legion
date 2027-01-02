@@ -194,6 +194,13 @@ func MailboxFinished(f MailboxFinishFacts) bool {
 // a daemon instruction to another host. Whoever has passed a number of NotedLost may never have got its copy. byTopic
 // says that the copy came by an open topic (CameByTopic) and does not mention the session: up to FormerHandled, the
 // former reader can have handled such an event in another mailbox. It is called only for an own copy up to there.
+//
+// After a loss of the mailboxes fan-out makes the lost copies again. The cut of a place leaves its number of the log, so
+// a copy above a place and not above its number of the log can have been handled before the loss. This counts only where
+// MaybeUpTo names the record's mailbox, as it does from the write of the cut on: without a loss such a copy is one that
+// fan-out wrote late, and nobody has handled it. Each place counts alone: a copy between the two that is read a second
+// time is no such copy. For the session itself its own place tells nothing, since that is not what another one has
+// handled.
 func HandledElsewhere(record MailboxNumbers, copied Position, own, daemon bool, byTopic func() bool) string {
 	seq, others := copied.Seq, record.OthersPlace.Seq
 	if daemon {
@@ -206,13 +213,18 @@ func HandledElsewhere(record MailboxNumbers, copied Position, own, daemon bool, 
 		return "no"
 	}
 	maybe, unseen := record.MaybeUpTo, record.OthersPassedUnseen
-	if maybe.MailboxID == record.MailboxID && seq <= maybe.Seq || own && (unseen != nil && seq <= unseen.Seq || seq <= others && record.Noted(seq)) {
+	again := madeAgain(copied, record.OthersPlace) || !own && madeAgain(copied, record.Place)
+	if maybe.MailboxID == record.MailboxID && (seq <= maybe.Seq || again) || own && (unseen != nil && seq <= unseen.Seq || seq <= others && record.Noted(seq)) {
 		return "maybe"
 	}
 	if own && seq <= others {
 		return "yes"
 	}
 	return "no"
+}
+
+func madeAgain(copied, place Position) bool {
+	return copied.LogSeq != 0 && copied.Seq > place.Seq && (LogPosition{copied.LogID, copied.LogSeq}).NotAbove(LogPosition{place.LogID, place.LogSeq})
 }
 
 // NoteFormerHandled notes in the record of a session that wakes how far its former reader has come in the log: handled is

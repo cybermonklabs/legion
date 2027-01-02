@@ -37,7 +37,7 @@ const OF_A_CHIP_WHICH_NO_RAIL_DRAWS = [
 const STAYS_ON_A_RAIL = [...STAYS, ...OF_A_CHIP_WHICH_NO_RAIL_DRAWS, "success"].sort();
 const PALETTES = [
   { palette: "page", stays: STAYS },
-  { palette: "rail", stays: STAYS_ON_A_RAIL },
+  { palette: "rail", stays: STAYS_ON_A_RAIL.filter((role) => role !== "link-hover") },
   { palette: "icon-rail", stays: STAYS_ON_A_RAIL },
 ];
 

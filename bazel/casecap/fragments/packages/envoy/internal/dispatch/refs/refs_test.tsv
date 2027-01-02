@@ -201,7 +201,6 @@
 ["TestScopeOfAndScopeSourcesAgree"]	900
 ["TestScopeOfAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestScopeSourcesSeedArmsAnswerTheOneSeed"]	900
-["TestScopeSourcesSeedReadsCommentsThroughItsIndexes"]	900
 ["TestSharedRepositoryNameTable"]	900
 ["TestStoredExcerptsAnswerANodeReservedForItsAuthorToThatAuthorAlone"]	900
 ["TestTargetOfStoresRecordsAndNeitherURLsNorParties"]	900
