@@ -232,7 +232,7 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
 	encoded, err := json.Marshal(model.DeliveryFrame{
-		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question), Project: frame.project},
+		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question)},
 		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
 	})
 	if err != nil {
