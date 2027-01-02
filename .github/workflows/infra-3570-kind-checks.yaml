@@ -6,7 +6,6 @@ on:
 
 permissions:
   contents: read
-cache-mode: read
 
 env:
   CHECK_PROOFS_DRIVER_HEAD: 7718338f200357d77719db732cfe41a0392b38fd
@@ -16,6 +15,7 @@ jobs:
   restoration:
     name: infra-3570/v-proof-restoration
     runs-on: ubuntu-24.04
+    cache-mode: read
     timeout-minutes: 75
     env:
       CHECK_PROOFS_JOB_NAME: infra-3570/v-proof-restoration
