@@ -205,7 +205,7 @@ put(p, t)
 
 p = f"{E}/store/testdata/lock_form_migrations.txt"
 t = was(p)
-if not t.endswith("20270101222820_search_tables_closed.up.sql\n"):
+if not t.endswith("\n") or t.splitlines()[-1] >= "20270102030000":
     raise SystemExit(f"{p}: another last line")
 put(p, t + "20270102030000_drop_merge_window_verdicts.up.sql\n20270102030001_drop_merge_window_post_attempts.up.sql\n")
 

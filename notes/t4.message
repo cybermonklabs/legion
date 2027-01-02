@@ -1,0 +1,6 @@
+test: trial of the journal's deletion under floor-drops' lock-form test (INFRA-10507)
+
+Not for merging. The three test files are those of legion/INFRA-10507.floor-drops.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer

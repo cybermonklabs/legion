@@ -1,0 +1,8 @@
+dispatch: merge main, which splits the merge window's evaluator into five files (INFRA-10507)
+
+legion-carry took this branch's change into the new files. Each statement that
+main moved reads and writes the check_run_* tables there, as it did in
+evaluator.go.
+
+Omp-Session: 01a2cf79-b492-77da-a492-6697e57b59c7
+Legion-Role: implementer
