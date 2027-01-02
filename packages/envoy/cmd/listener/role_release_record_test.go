@@ -422,10 +422,12 @@ func TestAReaperPassThatCannotLearnWhatIsUnreadRecordsEachRole(t *testing.T) {
 		mayRead             bool
 		unanswered          error
 		stalls              bool
+		refused             error
 		lists, looks, lines int
 	}{
 		{name: "the look at the first holder runs out of time", mayRead: true, stalls: true, lists: len(mailLanes), looks: 1, lines: 1},
 		{name: "the grant refuses the read of a consumer"},
+		{name: "the grant refuses it since its last good answer", mayRead: true, refused: bus.ErrRefused, lists: len(mailLanes), looks: 2, lines: 2},
 		{name: "no answer says whether the grant allows it", unanswered: errors.New("the consumers' list drew no answer"), lines: 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -449,7 +451,7 @@ func TestAReaperPassThatCannotLearnWhatIsUnreadRecordsEachRole(t *testing.T) {
 			var looked []string
 			faults := takeoverFaultSet{floorRead: func(previous string) error {
 				looked = append(looked, previous)
-				return nil
+				return row.refused
 			}}
 			if row.stalls {
 				faults.mailCheckRead = func(ctx context.Context, _ string) error {
