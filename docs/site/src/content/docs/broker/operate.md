@@ -6353,6 +6353,7 @@ These have the names and the values that they have at the broker, and the same c
 | `BROKER_NATS_SERVICES` | Who gets in as which service. Give the whole list, with the edge listeners |
 | `BROKER_NATS_LEGION_PROJECTS`, `BROKER_NATS_LISTENER_MACHINE_IDS` | The rights that must not reach into another program's mail |
 | `BROKER_NATS_WAKE_READERS` | The readers that a `wake-advisories` service watches. Needed where the list of services has such an entry |
+| `ENVOY_LOGIN_EXAMPLE` | not set | An example. |
 | `BROKER_NATS_K8S_AUDIENCE`, `BROKER_NATS_GOOGLE_AUDIENCE`, `BROKER_K8S_OIDC_ISSUER`, `BROKER_K8S_OIDC_AUDIENCE`, `BROKER_GOOGLE_OIDC_ISSUER` | The check of a service's own token |
 | `BROKER_EXCHANGE_ACCOUNTS`, `BROKER_EXCHANGE_JOB_ACCOUNTS`, `BROKER_EXCHANGE_K8S_AUDIENCE`, `BROKER_EXCHANGE_K8S_ISSUER`, `BROKER_VM_EXCHANGE_ACCOUNTS`, `BROKER_VM_EXCHANGE_JOB_ACCOUNTS`, `BROKER_VM_SERVICES` | The projects of a Legion daemon whose entry in the list of services has `-` and not `*`. Without the list that names it, the program refuses a daemon that the broker lets in |
 | `BROKER_GOOGLE_OIDC_AUDIENCE` | Needed with the two `BROKER_VM_EXCHANGE_...` settings. The broker does not start with it while nobody signs in to its API by a Google account. The program takes it and does nothing with it |

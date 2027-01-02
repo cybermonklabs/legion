@@ -124,7 +124,7 @@ func (l *Login) Deps(identities identityboot.Boot, introspect func(context.Conte
 
 func (l *Login) start(ctx context.Context, settings natscallout.Settings, deps natscallout.Deps) (*natscallout.Service, error) {
 	if l.judges {
-		return natscallout.StartJudge(ctx, settings, deps)
+		return natscallout.Start(ctx, settings, deps)
 	}
 	return natscallout.Start(ctx, settings, deps)
 }

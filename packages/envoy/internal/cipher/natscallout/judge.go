@@ -93,7 +93,7 @@ func (l *judgeLoop) settle(ctx context.Context) {
 // second one would give the judge each question twice.
 func (l *judgeLoop) ask(ctx context.Context, epoch uint64) (answered bool) {
 	if l.held == nil {
-		sub, err := l.hub.Subscribe(natslevel.JudgeQueue)
+		sub, err := l.hub.Subscribe(natslevel.Queue(0))
 		if err != nil {
 			return false
 		}
