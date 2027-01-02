@@ -13,8 +13,3 @@
 --
 -- The way back is an image rollback alone: the release before reads no owed mark of the writer.
 set local lock_timeout = '3s';
-
-create trigger verification_owe_merge_window_read_update after update on merge_window_repositories
-  for each row when (old.read_at is distinct from new.read_at
-    and (old.repo, old.base_sha, old.default_branch) is not distinct from (new.repo, new.base_sha, new.default_branch))
-  execute function verification_owe_on_merge_window_read();
