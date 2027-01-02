@@ -9,11 +9,14 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 
@@ -111,6 +114,34 @@ func writeRoleKey(t *testing.T, dir string, key *ecdsa.PrivateKey) {
 
 func getenvOf(env map[string]string) func(string) string {
 	return func(name string) string { return env[name] }
+}
+
+func TestTheMachineClientFollowsNoRedirectOfTheBroker(t *testing.T) {
+	t.Parallel()
+	var followed atomic.Int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		followed.Add(1)
+		w.WriteHeader(http.StatusTeapot)
+	}))
+	t.Cleanup(elsewhere.Close)
+	broker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(broker.Close)
+	path := filepath.Join(t.TempDir(), "token")
+	writeProjected(t, path, "machine.kubernetes.token")
+	client, err := NewMachineClient(getenvOf(map[string]string{IdentityVar: IdentityKubernetes, MachineTokenFileVar: path, BrokerURLVar: broker.URL}), "ses_agent")
+	if err != nil {
+		t.Fatalf("NewMachineClient: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if _, err := client.Token(ctx); err == nil {
+		t.Fatal("the machine client took a token through the broker's redirect")
+	}
+	if n := followed.Load(); n != 0 {
+		t.Fatalf("the machine client followed the broker's redirect: %d requests reached the redirect's target", n)
+	}
 }
 
 func tradeThumbprint(t *testing.T, key *ecdsa.PrivateKey) string {
