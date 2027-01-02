@@ -42,6 +42,7 @@ type GitHubAuthorityEvent struct {
 	InstallationID    int64
 	Account           string
 	GitHubUserID      int64
+	AppID             int64
 }
 
 // Grants reports whether the event gives the App authority rather than ending or changing it: an
@@ -50,6 +51,10 @@ type GitHubAuthorityEvent struct {
 // publishes the others, and a reader that ends authority ends none on them.
 func (e GitHubAuthorityEvent) Grants() bool {
 	return githubAuthorityActions[e.Kind][e.Action]
+}
+
+func (e GitHubAuthorityEvent) ForAnotherApp(appID int64) bool {
+	return false
 }
 
 func githubAuthorityPayload(event, repo string, body map[string]any) map[string]string {

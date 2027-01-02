@@ -342,3 +342,104 @@ func TestGitHubAuthorityEventDecoderReadsOnlyItsKindsAndRefusesTheirMalformedPay
 		t.Fatalf("DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v", got, ok, err, want)
 	}
 }
+
+// An installation or installation_repositories delivery that reached the listener through an App's
+// webhook names that App as app_id, and the decoded event holds it as AppID. A repository or
+// authorization delivery reaches every App that can see it, so it names no App whatever webhook
+// delivered it, and neither does a delivery whose target App is no positive number.
+func TestGitHubAuthorityEventsNameTheirAppOnlyForInstallations(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		event, file, app string
+		want             int64
+	}{
+		{"installation", "installation.deleted.provider-example.json", "7001", 7001},
+		{"installation", "installation.suspend.provider-example.json", "7002", 7002},
+		{"installation", "installation.created.provider-example.json", "7001", 7001},
+		{"installation_repositories", "installation_repositories.removed.provider-example.json", "7001", 7001},
+		{"installation_repositories", "installation_repositories.added.provider-example.json", "7002", 7002},
+		{"installation", "installation.deleted.provider-example.json", "", 0},
+		{"installation", "installation.deleted.provider-example.json", "0", 0},
+		{"installation", "installation.deleted.provider-example.json", "-7001", 0},
+		{"installation", "installation.deleted.provider-example.json", "an-app", 0},
+		{"installation", "installation.deleted.provider-example.json", "18446744073709551615", 0},
+		{"repository", "repository.privatized.provider-example.json", "7001", 0},
+		{"github_app_authorization", "github_app_authorization.revoked.provider-example.json", "7001", 0},
+	} {
+		name := tc.event + " " + tc.file + " through App " + strconv.Quote(tc.app)
+		input := GithubEnvelopeInput{Body: readGitHubEvent(t, tc.file), Delivery: "00000000-3130-4000-8000-00000000aaab", Event: tc.event, EventID: "e", TraceID: "t"}
+		untagged := GithubEnvelopes(input, "@legion")
+		input.TargetApp = tc.app
+		tagged := GithubEnvelopes(input, "@legion")
+		if len(untagged) != 1 || len(tagged) != 1 {
+			t.Fatalf("%s: published %d envelopes, and %d naming no App; want one of each", name, len(tagged), len(untagged))
+		}
+		var flat map[string]string
+		if err := json.Unmarshal([]byte(tagged[0].Payload), &flat); err != nil {
+			t.Fatalf("%s: payload %s: %v", name, tagged[0].Payload, err)
+		}
+		if app, named := flat["app_id"]; named != (tc.want != 0) || named && app != strconv.FormatInt(tc.want, 10) {
+			t.Errorf("%s: payload %s, want app_id %d (0: no app_id)", name, tagged[0].Payload, tc.want)
+		}
+		got, ok, err := DecodeGitHubAuthorityEvent(tagged[0])
+		want, wantOK, wantErr := DecodeGitHubAuthorityEvent(untagged[0])
+		want.AppID = tc.want
+		if err != nil || !ok || wantErr != nil || !wantOK || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: DecodeGitHubAuthorityEvent = %+v, %v, %v; want %+v, the event with no App and AppID %d", name, got, ok, err, want, tc.want)
+		}
+	}
+}
+
+func TestGitHubAuthorityEventDecoderReadsAppOnlyForInstallations(t *testing.T) {
+	t.Parallel()
+	envelope := func(payload map[string]any) Envelope {
+		raw, err := json.Marshal(payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return Envelope{Source: "github", SourceEventID: "delivery", Payload: string(raw)}
+	}
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    int64
+	}{
+		{"an installation event", map[string]any{"kind": "installation", "action": "deleted", "installation_id": "2", "app_id": "7001"}, 7001},
+		{"an installation_repositories event", map[string]any{"kind": "installation_repositories", "action": "removed", "installation_id": "2", "app_id": "7002"}, 7002},
+		{"an installation event an older listener published", map[string]any{"kind": "installation", "action": "deleted", "installation_id": "2"}, 0},
+		{"a repository event", map[string]any{"kind": "repository", "action": "privatized", "repository_id": "1", "app_id": "7001"}, 0},
+		{"an authorization event", map[string]any{"kind": "github_app_authorization", "action": "revoked", "github_user_id": "1", "app_id": "7001"}, 0},
+	} {
+		if got, ok, err := DecodeGitHubAuthorityEvent(envelope(tc.payload)); err != nil || !ok || got.AppID != tc.want {
+			t.Errorf("%s: DecodeGitHubAuthorityEvent = %+v, %v, %v; want AppID %d", tc.name, got, ok, err, tc.want)
+		}
+	}
+	for _, app := range []any{"0", "-1", "one", 7001} {
+		payload := map[string]any{"kind": "installation", "action": "deleted", "installation_id": "2", "app_id": app}
+		if got, ok, err := DecodeGitHubAuthorityEvent(envelope(payload)); err == nil || ok {
+			t.Errorf("an installation event whose app_id is %#v: DecodeGitHubAuthorityEvent = %+v, %v, %v; want an error", app, got, ok, err)
+		}
+	}
+}
+
+func TestGitHubAuthorityEventForAnotherApp(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		event GitHubAuthorityEvent
+		app   int64
+		want  bool
+	}{
+		{"another App's installation event", GitHubAuthorityEvent{Kind: "installation", AppID: 7002}, 7001, true},
+		{"another App's installation_repositories event", GitHubAuthorityEvent{Kind: "installation_repositories", AppID: 7002}, 7001, true},
+		{"the reader's own App's installation event", GitHubAuthorityEvent{Kind: "installation", AppID: 7001}, 7001, false},
+		{"an installation event that names no App", GitHubAuthorityEvent{Kind: "installation"}, 7001, false},
+		{"an installation event for a reader that knows no App of its own", GitHubAuthorityEvent{Kind: "installation", AppID: 7002}, 0, false},
+		{"a repository event that names an App", GitHubAuthorityEvent{Kind: "repository", AppID: 7002}, 7001, false},
+		{"an authorization event that names an App", GitHubAuthorityEvent{Kind: "github_app_authorization", AppID: 7002}, 7001, false},
+	} {
+		if got := tc.event.ForAnotherApp(tc.app); got != tc.want {
+			t.Errorf("%s: ForAnotherApp(%d) = %t, want %t", tc.name, tc.app, got, tc.want)
+		}
+	}
+}

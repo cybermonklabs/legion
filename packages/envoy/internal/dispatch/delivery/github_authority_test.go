@@ -2,7 +2,9 @@ package delivery
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,8 +16,10 @@ import (
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -459,16 +463,17 @@ func TestGitHubAuthorityEventGrantEndsNoAuthority(t *testing.T) {
 }
 
 // TestGitHubAuthorityEventsSendNoGitHubRequest routes an envelope of each authority action, grants
-// included, through an intake whose GitHub client counts every request it sends, whatever its
-// answer: applying an authority event reads and writes Dispatch's own store alone. Each envelope
-// that ends authority must be applied, so an envelope that never reaches the intake's authority
-// step fails the test rather than passing it with no request.
+// included, and each installation envelope again as the intake's own App's and as another App's,
+// through an intake whose GitHub client counts every request it sends, whatever its answer:
+// applying an authority event reads and writes Dispatch's own store alone. Each envelope that ends
+// authority must be applied, so an envelope that never reaches the intake's authority step fails
+// the test rather than passing it with no request.
 func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
 	var requests atomic.Int32
-	github := newAppClient(t, githubapitest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: http.NotFound})
+	github := appClientAs(t, ownAuthorityApp, githubapitest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: http.NotFound})
 	in := &Intake{pool: pool, github: github, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
 	var items []contracts.Envelope
 	for _, action := range []string{"created", "deleted", "renamed", "transferred", "publicized", "privatized", "archived", "unarchived"} {
@@ -482,6 +487,22 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 	}, grantPayloads...) {
 		items = append(items, contracts.Envelope{Source: "github", SourceEventID: "installation-" + strconv.Itoa(index), Payload: payload})
 	}
+	ends := len(items) - len(grantPayloads)
+	for _, item := range slices.Clone(items) {
+		event, _, err := contracts.DecodeGitHubAuthorityEvent(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if event.Kind != contracts.GitHubAuthorityKindInstallation && event.Kind != contracts.GitHubAuthorityKindInstallationRepositories {
+			continue
+		}
+		for _, app := range []int64{ownAuthorityApp, otherAuthorityApp} {
+			items = append(items, contracts.Envelope{Source: "github", SourceEventID: fmt.Sprintf("%s-app-%d", item.SourceEventID, app), Payload: withAppID(item.Payload, app)})
+			if app == ownAuthorityApp && !event.Grants() {
+				ends++
+			}
+		}
+	}
 	for _, item := range items {
 		if _, failures := in.route(ctx, nil, &item); failures != nil {
 			t.Fatalf("%s: route failed: %v", item.Payload, failures)
@@ -490,10 +511,159 @@ func TestGitHubAuthorityEventsSendNoGitHubRequest(t *testing.T) {
 			t.Fatalf("applying %s sent %d GitHub requests, want none", item.Payload, sent)
 		}
 	}
-	if _, effects, _ := authorityApplicationState(t, ctx, pool); effects != len(items)-len(grantPayloads) {
-		t.Fatalf("the github_authority effect holds %d of the %d deliveries that end authority, want each of them and no grant", effects, len(items)-len(grantPayloads))
+	if _, effects, _ := authorityApplicationState(t, ctx, pool); effects != ends {
+		t.Fatalf("the github_authority effect holds %d of the %d deliveries that end the own App's authority, want each of them and no grant", effects, ends)
 	}
 	if _, err := github.Installation(ctx, "acme", "widgets"); err == nil || requests.Load() == 0 {
 		t.Fatalf("the control request through the intake's client: error %v, %d requests counted; want its refusal, counted", err, requests.Load())
+	}
+}
+
+// The Apps of the tests below: the one the intake's client signs as, and another App whose webhook
+// also reaches the listener.
+const (
+	ownAuthorityApp   int64 = 7001
+	otherAuthorityApp int64 = 7002
+)
+
+// appClientAs is newAppClient for the App appID: the client's AppID() answers appID.
+func appClientAs(t *testing.T, appID int64, spec githubapitest.Spec) *githubapp.Client {
+	t.Helper()
+	key, err := fixtureAppKey()
+	if err != nil {
+		t.Fatalf("generate fixture key: %v", err)
+	}
+	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.testclient", PEM: pemText, ID: appID}, githubapitest.Server(t, spec))
+	if err != nil || client == nil || client.AppID() != appID {
+		t.Fatalf("new client of App %d: %v, %v", appID, client, err)
+	}
+	return client
+}
+
+// withAppID is payload as the listener publishes it for a delivery through App app's webhook.
+func withAppID(payload string, app int64) string {
+	return `{"app_id":"` + strconv.FormatInt(app, 10) + `",` + strings.TrimPrefix(payload, "{")
+}
+
+// An installation or installation_repositories event that came through another App's webhook
+// changes that App's installation: the intake ends no authority, marks no grant and claims no
+// delivery for it, and writes one log line. The same events through the intake's own App's webhook,
+// or naming no App, are applied as before; so is another App's event at an intake whose client
+// names no App.
+func TestGitHubInstallationEventsOfAnotherAppChangeNothing(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	logs := captureIntakeLogs(t)
+	var requests atomic.Int32
+	github := appClientAs(t, ownAuthorityApp, githubapitest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: http.NotFound})
+	imports := &recordingPushes{}
+	in := &Intake{pool: pool, github: github, events: events.NewBroker(), attributor: NewAttributor(), pushes: imports, heldDurable: heldDurable{tuning: tuningFor(t)}}
+	removal := `{"kind":"installation_repositories","action":"removed","installation_id":"2","account":"acme","repository_ids":"3130"}`
+	for index, payload := range append([]string{
+		removal,
+		`{"kind":"installation","action":"deleted","installation_id":"2","account":"acme","repositories_truncated":"true"}`,
+		`{"kind":"installation","action":"suspend","installation_id":"2","account":"acme","repository_ids":""}`,
+	}, grantPayloads...) {
+		item := contracts.Envelope{Source: "github", SourceEventID: "other-app-" + strconv.Itoa(index), Payload: withAppID(payload, otherAuthorityApp)}
+		if handled, failures := in.route(ctx, nil, &item); handled || failures != nil {
+			t.Fatalf("%s: route: handled=%t failures=%v", item.Payload, handled, failures)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 0 || effects != 0 || notices != 0 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want another App's event to change nothing", item.Payload, generation, effects, notices)
+		}
+		var lines []map[string]any
+		for _, record := range logs() {
+			if record["delivery_guid"] == item.SourceEventID {
+				lines = append(lines, record)
+			}
+		}
+		if len(lines) != 1 || lines[0]["msg"] != anotherAppsAuthorityEventLine || lines[0]["app_id"] != float64(otherAuthorityApp) ||
+			lines[0]["own_app_id"] != float64(ownAuthorityApp) || lines[0]["installation_id"] != float64(2) {
+			t.Fatalf("%s: logged %v, want the one line %q naming App %d, the own App %d and installation 2",
+				item.Payload, lines, anotherAppsAuthorityEventLine, otherAuthorityApp, ownAuthorityApp)
+		}
+	}
+	if marks := imports.markAttempts(); marks != 0 {
+		t.Fatalf("another App's grants tried %d marks, want none", marks)
+	}
+
+	grant := contracts.Envelope{Source: "github", SourceEventID: "own-app-grant", Payload: withAppID(grantPayloads[1], ownAuthorityApp)}
+	if _, failures := in.route(ctx, nil, &grant); failures != nil {
+		t.Fatalf("the own App's grant: route: %v", failures)
+	}
+	if marks := imports.markAttempts(); marks != 1 {
+		t.Fatalf("the own App's grant tried %d marks, want 1", marks)
+	}
+	for index, payload := range []string{withAppID(removal, ownAuthorityApp), removal} {
+		item := contracts.Envelope{Source: "github", SourceEventID: "own-app-" + strconv.Itoa(index), Payload: payload}
+		if _, failures := in.route(ctx, nil, &item); failures != nil {
+			t.Fatalf("%s: route: %v", payload, failures)
+		}
+		if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != int64(index+1) || effects != index+2 || notices != index+1 {
+			t.Fatalf("%s: generation=%d effects=%d browser events=%d, want %d, %d and %d", payload, generation, effects, notices, index+1, index+2, index+1)
+		}
+	}
+	if sent := requests.Load(); sent != 0 {
+		t.Fatalf("the intake sent %d GitHub requests, want none", sent)
+	}
+
+	appless := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	item := contracts.Envelope{Source: "github", SourceEventID: "appless", Payload: withAppID(removal, otherAuthorityApp)}
+	if _, failures := appless.route(ctx, nil, &item); failures != nil {
+		t.Fatalf("an intake with no App: route: %v", failures)
+	}
+	if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 3 || effects != 4 || notices != 3 {
+		t.Fatalf("another App's removal at an intake with no App: generation=%d effects=%d browser events=%d, want 3, 4 and 3", generation, effects, notices)
+	}
+}
+
+// A repository made private reaches the listener through the webhook of each App that sees it, with
+// one delivery id. Across an App switch, the intake applies the first copy and no other, whichever
+// App's copy comes first and whichever App the intake's client signs as, and also while only the
+// old App's webhook delivers and the intake already signs as the new App: one generation step and
+// one notice, as with one webhook.
+func TestOnePrivatizationThroughBothAppsIsAppliedOnce(t *testing.T) {
+	t.Parallel()
+	old, next := strconv.FormatInt(otherAuthorityApp, 10), strconv.FormatInt(ownAuthorityApp, 10)
+	for _, tc := range []struct {
+		name    string
+		running int64
+		through []string
+	}{
+		{"the intake on the old App, the old App's copy first", otherAuthorityApp, []string{old, next}},
+		{"the intake on the old App, the new App's copy first", otherAuthorityApp, []string{next, old}},
+		{"the intake on the new App, the old App's copy first", ownAuthorityApp, []string{old, next}},
+		{"the intake on the new App, the new App's copy first", ownAuthorityApp, []string{next, old}},
+		{"the intake on the new App, only the old App's webhook delivering", ownAuthorityApp, []string{old}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+			var requests atomic.Int32
+			github := appClientAs(t, tc.running, githubapitest.Spec{Record: func(*http.Request) { requests.Add(1) }, Handle: http.NotFound})
+			in := &Intake{pool: pool, github: github, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+			for _, app := range tc.through {
+				items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "repository", Delivery: "privatized-once",
+					EventID: "event-" + app, TraceID: "trace-" + app, TargetApp: app, Body: map[string]any{
+						"action": "privatized", "installation": map[string]any{"id": float64(2)},
+						"repository": map[string]any{"id": int64(3130), "full_name": "acme/widgets"},
+					}}, "@legion")
+				if len(items) != 1 {
+					t.Fatalf("App %s's copy: the normalizer published %d authority envelopes, want one", app, len(items))
+				}
+				if handled, failures := in.route(ctx, nil, &items[0]); handled || failures != nil {
+					t.Fatalf("App %s's copy: route: handled=%t failures=%v", app, handled, failures)
+				}
+				if generation, effects, notices := authorityApplicationState(t, ctx, pool); generation != 1 || effects != 1 || notices != 1 {
+					t.Fatalf("after App %s's copy: generation=%d effects=%d browser events=%d, want 1, 1 and 1", app, generation, effects, notices)
+				}
+			}
+			if sent := requests.Load(); sent != 0 {
+				t.Fatalf("the intake sent %d GitHub requests, want none", sent)
+			}
+		})
 	}
 }

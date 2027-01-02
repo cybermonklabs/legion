@@ -137,6 +137,60 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 	})
 }
 
+// A signed installation or installation_repositories delivery names, as app_id, the App whose
+// webhook delivered it, taken from the target headers where the target is an App (integration).
+// A repository webhook's delivery, a delivery with no target headers and a repository event name
+// none, and an unsigned delivery publishes nothing.
+func TestInstallationEnvelopesNameTheAppWhoseWebhookDeliveredThem(t *testing.T) {
+	t.Parallel()
+	removal := []byte(`{"action": "removed", "installation": {"id": 2, "account": {"login": "acme"}},
+		"repositories_removed": [{"id": 3130, "full_name": "acme/widgets"}], "sender": {"id": 1, "login": "octocat", "type": "User"}}`)
+	privatized := []byte(`{"action": "privatized", "installation": {"id": 2},
+		"repository": {"id": 3130, "name": "widgets", "full_name": "acme/widgets", "owner": {"login": "acme"}},
+		"sender": {"id": 1, "login": "octocat", "type": "User"}}`)
+	repositoryHook := map[string]string{"X-GitHub-Hook-Installation-Target-Type": "repository", "X-GitHub-Hook-Installation-Target-ID": "7001"}
+	for index, tc := range []struct {
+		name, event string
+		body        []byte
+		headers     map[string]string
+		want        string
+	}{
+		{"a removal through App 7001's webhook", "installation_repositories", removal, appDelivery("7001"), "7001"},
+		{"a removal through App 7002's webhook", "installation_repositories", removal, appDelivery("7002"), "7002"},
+		{"a removal through a repository webhook", "installation_repositories", removal, repositoryHook, ""},
+		{"a removal with no target headers", "installation_repositories", removal, nil, ""},
+		{"a privatization through App 7001's webhook", "repository", privatized, appDelivery("7001"), ""},
+	} {
+		pub := &mockPublisher{}
+		handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		postDelivery(t, handler, tc.event, "d-app-"+strconv.Itoa(index), tc.body, tc.headers)
+		if len(pub.published) != 1 {
+			t.Fatalf("%s: published %d envelopes, want one", tc.name, len(pub.published))
+		}
+		var payload map[string]string
+		if err := json.Unmarshal([]byte(pub.published[0].Payload), &payload); err != nil {
+			t.Fatalf("%s: payload %s: %v", tc.name, pub.published[0].Payload, err)
+		}
+		if app, named := payload["app_id"]; app != tc.want || named != (tc.want != "") {
+			t.Errorf("%s: payload %s, want app_id %q (empty: no app_id)", tc.name, pub.published[0].Payload, tc.want)
+		}
+	}
+	pub := &mockPublisher{}
+	handler := GitHubHandler("s", "@legion", "", pub, &mockRecorder{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	req := httptest.NewRequest(http.MethodPost, "/webhook/github", bytes.NewReader(removal))
+	req.Header.Set("X-GitHub-Delivery", "d-app-unsigned")
+	req.Header.Set("X-GitHub-Event", "installation_repositories")
+	req.Header.Set("X-Hub-Signature-256", githubSign("another secret", removal))
+	for name, value := range appDelivery("7002") {
+		req.Header.Set(name, value)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || len(pub.published) != 0 {
+		t.Fatalf("a removal signed with another secret answered %d and published %d envelopes, want 401 and none", rec.Code, len(pub.published))
+	}
+}
+
 func githubFixture(t *testing.T, name string) map[string]any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "scripts", "fixtures", "github", name+".json"))

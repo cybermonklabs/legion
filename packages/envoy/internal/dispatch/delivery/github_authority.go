@@ -21,6 +21,8 @@ var errGrantNotMarked = errors.New("the architecture sources a GitHub grant reac
 
 var gitHubAuthorityActor = model.Actor{Kind: "system", ID: "github-events"}
 
+const anotherAppsAuthorityEventLine = "dispatch delivery: a GitHub installation event came through another App's webhook; it changes nothing here"
+
 func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwire.Envelope, repo string) error {
 	event, ok, err := githubauthorityevents.Decode(*envelope)
 	if err != nil {

@@ -50,6 +50,7 @@ type GithubEnvelopeInput struct {
 	SlimBody       string
 	BodyOmitted    string
 	BodyBytes      int
+	TargetApp      string
 }
 
 func GithubEnvelope(input GithubEnvelopeInput) Envelope {
