@@ -2277,7 +2277,7 @@ func treeClose(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	m.askEnd(askedEnd(ev))
-	return m.end(ctx, closeEnd)
+	return m.ended(ctx, closeEnd, stopMade)
 }
 
 func spawnRetire(m *Machine, ctx context.Context, ev Event) error {

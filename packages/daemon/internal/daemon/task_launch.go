@@ -1924,6 +1924,12 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 		return nil, err
 	}
 	for _, launch := range local {
+		if launch.EndedAt == nil && launch.ProcessGeneration != 0 && !isOutsideTaskLaunch(launch) {
+			if err := w.bootStore.RecordTaskProcessExit(ctx, launch); err != nil {
+				return nil, err
+			}
+			continue
+		}
 		if err := w.endReleasedTaskLaunch(ctx, launch); err != nil {
 			return nil, err
 		}
