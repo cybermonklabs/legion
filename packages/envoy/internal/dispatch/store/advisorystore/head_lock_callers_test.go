@@ -256,6 +256,10 @@ func scanHeadLock(files map[string][]byte) (headLockScan, error) {
 			continue
 		}
 		seen[f] = true
+		if f.name == "" {
+			scan.faults = append(scan.faults, fmt.Sprintf("%s takes the pull request head lock outside a function, so the check cannot name its user", f.directory))
+			continue
+		}
 		var callers []headLockFunc
 		if headLockHelper.MatchString(f.name) && !f.method {
 			var err error
@@ -359,7 +363,8 @@ func lastText(expression ast.Expr) string {
 // and PullRequestHeadLockOf), which is the key of the pull-request-link-read row. The row states each
 // form of take that the server takes (a wait in its Modes, a shared try in its key rule), and no
 // form that none takes. A use of those names that the check cannot read as a take fails, and so
-// does a file that spells the key's text itself, so a new form of take cannot go past it unread.
+// does a file that spells the key's text itself, so a new form of take cannot go past it unread. A
+// take or a call of a lock helper outside a function fails too, since it has no user to name.
 //
 // The row's Guards also names, as package.Function or package.Type.Method, each user of the lock:
 // each function that takes it, unless that function is a lock helper (a function whose name starts
@@ -401,13 +406,15 @@ func TestEachTakeOfThePullRequestHeadLockIsAModeOfItsRow(t *testing.T) {
 // that the server uses and one use that is no take the check can read; an exported Lock function of
 // store that takes the lock through a helper, and a method of store that calls that helper; callers
 // of the Lock function in another package through its import and through an alias, and one through
-// another package of the same name; and a file that spells the key's text.
+// another package of the same name; a take in a constant outside any function; and a file that
+// spells the key's text.
 func TestTheHeadLockCheckReadsEachFormOfATake(t *testing.T) {
 	t.Parallel()
 	const (
 		planted   = "packages/envoy/internal/dispatch/planted/planted.go"
 		wrapper   = "packages/envoy/internal/dispatch/store/planted.go"
 		caller    = "packages/envoy/internal/dispatch/other/caller.go"
+		level     = "packages/envoy/internal/dispatch/other/level.go"
 		aliased   = "packages/envoy/internal/dispatch/other/aliased.go"
 		unrelated = "packages/envoy/internal/dispatch/other/unrelated.go"
 		spelled   = "packages/envoy/internal/dispatch/other/spelled.go"
@@ -428,6 +435,7 @@ func TestTheHeadLockCheckReadsEachFormOfATake(t *testing.T) {
 			"\treturn LockAdvisory(ctx, tx, PullRequestHeadLockOf(repo, number))\n}\n\n" +
 			"func (p *Pool) Settle() error { return lockPlantedHead(ctx, tx, repo, 7) }\n"),
 		caller:    []byte("package other\n\nimport " + store + "\n\nfunc (s *S) Retire() { _ = store.LockPlantedHead(ctx, tx, repo, 7) }\n"),
+		level:     []byte("package other\n\nimport " + store + "\n\nconst lockSQL = `select pg_advisory_xact_lock(` + store.PullRequestHeadLockKey + `)`\n"),
 		aliased:   []byte("package other\n\nimport st " + store + "\n\nfunc Aliased() { _ = st.LockPlantedHead(ctx, tx, repo, 7) }\n"),
 		unrelated: []byte("package other\n\nimport store \"example.com/elsewhere/store\"\n\nfunc Unrelated() { _ = store.LockPlantedHead(ctx, tx, repo, 7) }\n"),
 		spelled:   []byte("package other\n\nconst key = `hashtextextended('" + headLockKeyText + "' || $1, 0)`\n"),
@@ -436,16 +444,17 @@ func TestTheHeadLockCheckReadsEachFormOfATake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []headLockTake{{planted + ":3", headLockWait}, {planted + ":4", headLockSharedWait}, {planted + ":5", headLockWait},
-		{planted + ":6", headLockSharedTry}, {planted + ":7", headLockSharedWait}, {wrapper + ":8", headLockWait}}
+	want := []headLockTake{{level + ":5", headLockWait}, {planted + ":3", headLockWait}, {planted + ":4", headLockSharedWait},
+		{planted + ":5", headLockWait}, {planted + ":6", headLockSharedTry}, {planted + ":7", headLockSharedWait}, {wrapper + ":8", headLockWait}}
 	if !slices.Equal(scan.takes, want) {
 		t.Errorf("the check read the takes %v, want %v", scan.takes, want)
 	}
 	if want := []string{"other.Aliased", "other.S.Retire", "planted.a", "planted.b", "planted.c", "planted.d", "planted.e", "store.Pool.Settle"}; !slices.Equal(scan.users, want) {
 		t.Errorf("the check read the users %q, want %q", scan.users, want)
 	}
-	if len(scan.faults) != 2 || !strings.HasPrefix(scan.faults[0], spelled+" spells the key") ||
-		!strings.Contains(scan.faults[1], planted+":8 uses PullRequestHeadLockKey") {
-		t.Errorf("the check found the faults %q, want one for %s and one at %s:8", scan.faults, spelled, planted)
+	if len(scan.faults) != 3 || !strings.HasPrefix(scan.faults[0], spelled+" spells the key") ||
+		!strings.Contains(scan.faults[1], planted+":8 uses PullRequestHeadLockKey") ||
+		scan.faults[2] != path.Dir(level)+" takes the pull request head lock outside a function, so the check cannot name its user" {
+		t.Errorf("the check found the faults %q, want one for %s, one at %s:8 and one for the constant of %s", scan.faults, spelled, planted, level)
 	}
 }
