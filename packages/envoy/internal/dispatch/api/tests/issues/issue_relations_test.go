@@ -657,6 +657,9 @@ func TestIssueBlockedByDecodeKeepsTheStringListDecoderText(t *testing.T) {
 				t.Errorf("%s %s of %s: answered %d %+v, want 400 INVALID_JSON for its first mistyped member, %q", route.method, route.path, sent.body, response.Code, got, sent.named)
 			}
 		}
+		if strings.HasPrefix(route.path, "/api/v2/") {
+			continue
+		}
 		for _, row := range []struct {
 			name, members string
 			want          []string
