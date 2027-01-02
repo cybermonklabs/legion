@@ -24,8 +24,9 @@ Other placements of the termination file may ride in the same Pod as diagnostic 
 each, with the release container's image and securityContext. They are diagnostics: the release
 check reads only the shipping container, and no diagnostic can stand in for it.
 
-The containers carry PROBE_ROLE, PROBE_SHAPE and the two incarnations in their environment, so the
-deleted Pod's own object tells the fixture script which line each container wrote.
+The containers carry PROBE_ROLE, PROBE_SHAPE and the incarnations their writer writes
+(INCARNATIONS, space-separated) in their environment, so the deleted Pod's own object tells the
+fixture script which lines each container wrote.
 
 Usage:
   pod-evidence-pods.py --render gvisor=<file> --render microvm=<file>
@@ -48,11 +49,18 @@ import uuid
 
 WRITER = "/opt/legion/bin/legion-harness executor write-termination-evidence"
 ACTIVE_DEADLINE_SECONDS = 1800
+# The issue pod's executor is a child of the launcher in the roles container, so one termination file
+# collects every executor incarnation of that container's life, and the kubelet reports it only when
+# the container ends. The writer takes at most 26 incarnations in one file; the release container
+# writes all 26, so the run reads the largest file a shipping container can hold.
+RELEASE_INCARNATIONS = 26
+DIAGNOSTIC_INCARNATIONS = 2
 
-# The probe's container script. It runs the real writer twice, prints what the file holds
-# afterwards, and then waits so the pod is deleted while it runs, which is the case a stop has to
-# answer. A failed write is reported and the container stays up, so one run tells both whether the
-# write worked and what the deletion records.
+# The probe's container script. It runs the real writer once for each incarnation, in order, as the
+# executors of one container's life do; prints what the file holds afterwards; and then waits so the
+# pod is deleted while it runs, which is the case a stop has to answer. A failed write is reported
+# and the container stays up, so one run tells both whether the writes worked and what the deletion
+# records.
 SCRIPT = r"""set -u
 echo "probe: start $(date -u +%Y-%m-%dT%H:%M:%SZ) role=$PROBE_ROLE shape=$PROBE_SHAPE"
 id || true
@@ -63,11 +71,11 @@ dmesg 2>&1 | head -8 | sed 's/^/probe: dmesg: /' || true
 ls -ld "$(dirname "$EVIDENCE_PATH")" 2>&1 || true
 ls -l "$EVIDENCE_PATH" || echo "probe: $EVIDENCE_PATH is absent"
 grep -F " $(dirname "$EVIDENCE_PATH")" /proc/self/mounts 2>&1 || true
-rc_a=0; rc_b=0
-$WRITER --incarnation "$INCARNATION_A" --path "$EVIDENCE_PATH" || rc_a=$?
-echo "probe: writer exit for incarnation A: $rc_a"
-$WRITER --incarnation "$INCARNATION_B" --path "$EVIDENCE_PATH" || rc_b=$?
-echo "probe: writer exit for incarnation B: $rc_b"
+for inc in $INCARNATIONS; do
+  rc=0
+  $WRITER --incarnation "$inc" --path "$EVIDENCE_PATH" || rc=$?
+  echo "probe: writer exit for incarnation $inc: $rc"
+done
 echo "probe: the file now reads back as:"
 sed -n l "$EVIDENCE_PATH" 2>&1 || true
 stat -c 'probe: after mode=%a owner=%U:%G size=%s' "$EVIDENCE_PATH" 2>&1 || true
@@ -111,8 +119,7 @@ def probe_env(role, shape, path, incarnations):
         {"name": "PROBE_SHAPE", "value": shape},
         {"name": "WRITER", "value": WRITER},
         {"name": "EVIDENCE_PATH", "value": path},
-        {"name": "INCARNATION_A", "value": incarnations[0]},
-        {"name": "INCARNATION_B", "value": incarnations[1]},
+        {"name": "INCARNATIONS", "value": " ".join(incarnations)},
     ]
 
 
@@ -145,7 +152,7 @@ def derive(leg, render, image, container_name, namespace, class_map, diagnostics
         mounts.append(copy.deepcopy(mount))
         kept_volumes.append(copy.deepcopy(volume))
 
-    incarnations = [str(uuid.uuid4()), str(uuid.uuid4())]
+    incarnations = [str(uuid.uuid4()) for _ in range(RELEASE_INCARNATIONS)]
     release = {
         "name": container_name,
         "image": image,
@@ -177,7 +184,7 @@ def derive(leg, render, image, container_name, namespace, class_map, diagnostics
     if diagnostics:
         for shape, (diag_path, empty_dir) in DIAGNOSTICS.items():
             name = f"diag-{shape}"
-            diag_ids = [str(uuid.uuid4()), str(uuid.uuid4())]
+            diag_ids = [str(uuid.uuid4()) for _ in range(DIAGNOSTIC_INCARNATIONS)]
             diag = {
                 "name": name,
                 "image": image,

@@ -20,10 +20,13 @@ import (
 // runtime the pod ran in? The fixtures come from one run on the production cluster, one bare Pod
 // per runtime, from Pods that scripts/e2e/pod-evidence-pods.py derives from the daemon's own
 // render of the issue pod. The release container keeps the shipping container's termination path,
-// policy, securityContext and the mounts that hold the file's directory; it runs the shipped writer
-// (legion-harness executor write-termination-evidence) twice in one container start, and the Pod is
-// deleted while it runs, under a precondition on its UID. scripts/e2e/pod-evidence-fixture.py turns
-// the run's watch stream into these files.
+// policy, securityContext and the mounts that hold the file's directory. The issue pod's executor is
+// a child of the launcher in that container, so one file collects every executor incarnation of the
+// container's life, and the kubelet reports it only when the container ends: the release container
+// runs the shipped writer (legion-harness executor write-termination-evidence) once for each of the
+// 26 incarnations the writer allows in one file, and the Pod is deleted while it runs, under a
+// precondition on its UID. scripts/e2e/pod-evidence-fixture.py turns the run's watch stream into
+// these files.
 //
 // Each fixture names the venue of the node its pod ran on. c-stop counts no staging pod, so a
 // staging run of the same Pods is a rehearsal: the test judges its bytes and still fails, and the
@@ -80,9 +83,9 @@ func loadSandboxCapture(t *testing.T, runtime string) sandboxCapture {
 		t.Fatalf("%s names the runtime %q", path, capture.Runtime)
 	}
 	r := capture.Release
-	if r.Shape != "shipping" || r.Name == "" || r.Path == "" || len(r.Incarnations) != 2 {
-		t.Fatalf("%s release container is %+v, want the shipping mount with its name, path and the two "+
-			"incarnations its writer wrote in one container start", path, r)
+	if r.Shape != "shipping" || r.Name == "" || r.Path == "" || len(r.Incarnations) != maxIncarnationsPerContainer {
+		t.Fatalf("%s release container is %+v, want the shipping mount with its name, path and the %d "+
+			"incarnations its writer wrote in one container's life", path, r, maxIncarnationsPerContainer)
 	}
 	return capture
 }
@@ -243,7 +246,7 @@ func sandboxPodControls(t *testing.T, pod *corev1.Pod, container sandboxContaine
 }
 
 // sandboxContainerCases drives the gateway's own verify_pod_deleted over one container of the
-// reading: both lines its writer wrote are proved, and the controls about this container refuse.
+// reading: every line its writer wrote is proved, and the controls about this container refuse.
 // neighbour is another container of the same pod, or nil when the pod has one.
 func sandboxContainerCases(t *testing.T, pod *corev1.Pod, container sandboxContainer, neighbour *sandboxContainer) {
 	t.Helper()
@@ -315,6 +318,27 @@ func sandboxContainerCases(t *testing.T, pod *corev1.Pod, container sandboxConta
 			t.Fatalf("a refused reading still fenced %+v", fences)
 		}
 	})
+
+	// The kubelet reports the file only when the container ends. A final object whose container
+	// still runs carries no message for it, so not even the last incarnation may be proved from it.
+	t.Run("control/container_not_ended", func(t *testing.T) {
+		t.Parallel()
+		running := pod.DeepCopy()
+		for i := range running.Status.ContainerStatuses {
+			if running.Status.ContainerStatuses[i].Name == container.Name {
+				running.Status.ContainerStatuses[i].State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+				running.Status.ContainerStatuses[i].LastTerminationState = corev1.ContainerState{}
+			}
+		}
+		p := newPodRig(t)
+		last := container.Incarnations[len(container.Incarnations)-1]
+		inc := p.registerIncarnation(t, last, uid, pod.Namespace, pod.Name, container.Name)
+		p.observe(t, running)
+		wantRefused(t, p, inc, noMessageForIncarnation)
+		if fences := p.fencer.fenced(); len(fences) != 0 {
+			t.Fatalf("a refused reading still fenced %+v", fences)
+		}
+	})
 }
 
 // sandboxEvidence judges the release container alone: the pod controls once, then its own cases.
@@ -354,20 +378,36 @@ func TestTerminationMessageThroughTheSandbox(t *testing.T) {
 	}
 }
 
+// maxIncarnationsPerContainer is the most incarnations the writer puts in one termination file, so
+// the most one container's life reports.
+const maxIncarnationsPerContainer = 26
+
+// writtenLines is what the writer leaves in the file after writing each incarnation in order: an
+// empty line before each incarnation line.
+func writtenLines(incarnations []string) string {
+	var b strings.Builder
+	for _, incarnation := range incarnations {
+		b.WriteString("\n" + incarnation + "\n")
+	}
+	return b.String()
+}
+
 // TestSandboxEvidenceControlsFireOnASyntheticPod runs the same cases over a reading this file
 // builds, a pod of two containers, so the controls are known to fire before any pod runs on the
-// protected cluster. It proves the matrix, not the runtimes: a pass here says nothing about gVisor
-// or a microVM.
+// protected cluster. The release container holds a full container's life of incarnations. It proves
+// the matrix, not the runtimes: a pass here says nothing about gVisor or a microVM.
 func TestSandboxEvidenceControlsFireOnASyntheticPod(t *testing.T) {
 	t.Parallel()
-	lines := []string{uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()}
+	lines := make([]string, maxIncarnationsPerContainer+2)
+	for i := range lines {
+		lines[i] = uuid.NewString()
+	}
+	release, neighbourLines := lines[:maxIncarnationsPerContainer], lines[maxIncarnationsPerContainer:]
 	const neighbour = podContainer + "-neighbour"
-	// The writer puts an empty line before each incarnation line, so the file holds "\n<a>\n\n<b>\n".
-	written := func(a, b string) string { return "\n" + a + "\n\n" + b + "\n" }
-	pod := podWith(podUIDValue, written(lines[0], lines[1]))
+	pod := podWith(podUIDValue, writtenLines(release))
 	pod.Status.ContainerStatuses = append(pod.Status.ContainerStatuses, corev1.ContainerStatus{
 		Name:  neighbour,
-		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: written(lines[2], lines[3])}},
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{Message: writtenLines(neighbourLines)}},
 	})
 	body, err := json.Marshal(pod)
 	if err != nil {
@@ -376,9 +416,9 @@ func TestSandboxEvidenceControlsFireOnASyntheticPod(t *testing.T) {
 	capture := sandboxCapture{
 		Runtime: "synthetic",
 		Release: sandboxContainer{Shape: "shipping", Name: podContainer,
-			Path: "/run/legion-executor/termination-log", Incarnations: lines[:2]},
+			Path: "/run/legion-executor/termination-log", Incarnations: release},
 		Diagnostics: []sandboxContainer{{Shape: "default", Name: neighbour,
-			Path: "/dev/termination-log", Incarnations: lines[2:]}},
+			Path: "/dev/termination-log", Incarnations: neighbourLines}},
 		Pod: body,
 	}
 	carriesNoClusterIdentifier(t, capture)

@@ -8,7 +8,7 @@ object the daemon's own pod watch records (recordPodEvent in
 packages/daemon/internal/agentsession/gateway/podwatch.go), substitutes every identifier of the
 cluster that ran it, and writes packages/daemon/internal/agentsession/gateway/testdata/sandbox-<runtime>.json.
 
-Each probe container names its role, shape, termination path and the two incarnations its writer
+Each probe container names its role, shape, termination path and the incarnations its writer
 wrote in its own environment (scripts/e2e/pod-evidence-pods.py puts them there), so the deleted
 object says which line each container wrote. The fixture lists the one release container, the
 shipping mount, apart from the diagnostic containers: the release check reads only the release
@@ -108,7 +108,7 @@ def probe_containers(pod):
             raise SystemExit(f"container {container.get('name')} is no probe container: no PROBE_ROLE")
         out.append({"role": env["PROBE_ROLE"], "shape": env["PROBE_SHAPE"], "name": container["name"],
                     "path": env["EVIDENCE_PATH"],
-                    "incarnations": [env["INCARNATION_A"], env["INCARNATION_B"]]})
+                    "incarnations": env["INCARNATIONS"].split()})
     return out
 
 
@@ -199,7 +199,7 @@ def main():
         diagnostics = [c for c in containers if c["role"] == "diagnostic"]
         replacements, entries = {}, []
         for index, c in enumerate(releases + diagnostics):
-            wanted = [test_incarnation(leg_index, index, line) for line in (1, 2)]
+            wanted = [test_incarnation(leg_index, index, line) for line in range(1, len(c["incarnations"]) + 1)]
             replacements.update(zip(c["incarnations"], wanted))
             entries.append({"shape": c["shape"], "name": c["name"], "path": c["path"], "incarnations": wanted})
         pod = substitute(obj, replacements)
