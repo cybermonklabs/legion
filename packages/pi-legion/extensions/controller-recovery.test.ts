@@ -145,6 +145,7 @@ test.skipIf(skip).each([
     await session.until("the foreground tool to reach its gate", () =>
       releaseTool.reached() ? true : undefined
     );
+    console.error(`Held tool reached its fixture gate in controller ${before}.`);
     const next = await session.nextTurn("the native deadline result while the tool is still held");
     expect(conversation(next.request)).toContain(
       `did not finish within its deadline of ${HELD_CALL_BOUND_MS} ms`
@@ -163,6 +164,7 @@ test.skipIf(skip).each([
     );
     expect((await session.state()).sessionId).toBe(before);
     expect(writes).toEqual([]);
+    console.error(`Controller ${before} received the deadline result and continued in the same session.`);
   },
   55_000
 );
