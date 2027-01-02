@@ -43,8 +43,13 @@ func (s *Server) ActThroughSession(r *http.Request, session string) error {
 	if !ok {
 		return ErrNoAdmittedCaller
 	}
-	accesslog.NoteActingSession(r.Context(), session)
-	return s.recordNamedSession(r.Context(), caller, session)
+	return s.CallerActsThroughSession(r.Context(), caller, session)
+}
+
+// CallerActsThroughSession is ActThroughSession for a handler that holds its caller and no request.
+func (s *Server) CallerActsThroughSession(ctx context.Context, caller model.Actor, session string) error {
+	accesslog.NoteActingSession(ctx, session)
+	return s.recordNamedSession(ctx, caller, session)
 }
 
 // ReadThroughSession records a read that names session as a use of it: only where a personal token
