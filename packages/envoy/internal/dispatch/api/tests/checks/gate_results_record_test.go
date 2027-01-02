@@ -689,7 +689,7 @@ func TestTheVerificationReadLogsItsRecordReadsUnderItsOwnName(t *testing.T) {
 			deps := *api.ServerDepsForTest(r.served)
 			deps.Logger = slog.New(slog.NewJSONHandler(logs, nil))
 			pr := verification.PR{Repo: r.repo, Number: 70, Head: apitest.HeadCommit}
-			if _, err := apiMoveDelivery.NewVerificationReader(deps).Checks(t.Context(), r.issue, pr); err != nil {
+			if _, err := apidelivery.NewVerificationReader(deps).Checks(t.Context(), r.issue, pr); err != nil {
 				t.Fatalf("the verification reader's checks at %s: %v", apitest.HeadCommit, err)
 			}
 			if held := logs.Lines("dispatch: merge gate:"); held != "" {
