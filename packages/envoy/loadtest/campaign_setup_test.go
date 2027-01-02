@@ -878,6 +878,38 @@ func TestCampaignStartsEachRunWithProductionsSettingsForItsShape(t *testing.T) {
 	}
 }
 
+func TestCampaignGivesEachRunTheServersAndConnectionsOfItsShape(t *testing.T) {
+	t.Parallel()
+	table := testShapeTable()
+	own := testTableShapeAt(table, 2)
+	own["fleet_args"], own["max_connections"] = []any{"--api-replicas", "3", "--api-pools", "DISPATCH_POOL_SIZE_SHARED=48"}, 2400
+	testTableShapeAt(table, 0)["max_connections"] = 2300
+	c := testStoreCampaign(t, table)
+	given := []string{"--flag", "max_locks_per_transaction=1024", "--flag", "max_connections=2600", "--flag-differs", "max_connections=more web servers"}
+	differs := " --flag-differs max_connections=more web servers"
+	for _, tc := range []struct {
+		shape, fleet string
+		upArgs       []string
+		want         string
+	}{
+		{"large-48", "sized", given, "--layout split --api-replicas 4 --flag max_locks_per_transaction=1024 --flag max_connections=2600" + differs},
+		{"alone-32", "sized", given, "--layout split --api-replicas 3 --api-pools DISPATCH_POOL_SIZE_SHARED=48 --flag max_locks_per_transaction=1024 --flag max_connections=2400" + differs},
+		{"alone-32", "larger", given, "--layout split --api-replicas 3 --api-pools DISPATCH_POOL_SIZE_SHARED=48 --flag max_locks_per_transaction=1024 --flag max_connections=2400" + differs},
+		{"prod-32", "sized", nil, "--layout split --api-replicas 4 --flag max_connections=2300"},
+	} {
+		c.st.Config.UpArgs = tc.upArgs
+		shape, _ := c.table.shape(tc.shape)
+		args, _ := c.sizeArgs(shape, campaignPlannedRun{Shape: tc.shape, Kind: shapeKindFirst, Fleet: tc.fleet, Job: "r-" + tc.shape}, nil)
+		got := strings.Join(args, " ")
+		if _, got, _ = strings.Cut(got, "--layout"); !strings.HasPrefix("--layout"+got, tc.want+" --warmup ") {
+			t.Errorf("%s's run on the fleet %s takes the servers and connections --layout%s, want %s", tc.shape, tc.fleet, got, tc.want)
+		}
+	}
+	if want := []string{"--flag", "max_locks_per_transaction=1024", "--flag", "max_connections=2600"}; !slices.Equal(given[:4], want) {
+		t.Errorf("one shape's connections changed the campaign's own up arguments: %v", given)
+	}
+}
+
 func TestCampaignReadsBaseImageTags(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
