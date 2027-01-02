@@ -12,7 +12,10 @@
 -- From the attempt to the queue (attempt_to_delivery_intents). Only an attempt with its key has a row. The build before stores an
 -- attempt without its key first, and then its own row with no "on conflict", in one transaction. A row that the attempt's
 -- insert had made would stop that second insert at the key delivery_intents_attempt, and the person's comment with it. An old
--- attempt that stands as pending for good would get a row too, and be sent. The claim crosses only while the attempt
+-- attempt that stands as pending for good would get a row too, and be sent. A write passes on what it changed and no more: a
+-- statement of the build before can change the attempt and the row together, and this trigger runs before the one that gives the
+-- attempt what the row holds now. The row is found by its key for the same reason, and its time only chooses between two rows with
+-- one key. The claim crosses only while the attempt
 -- and its sending are both open: a relay of the build before ends the row by the claim that it took, also where an
 -- answer has ended the attempt meanwhile.
 -- At the first try the row also gets comment_relay_first_tried_at. Without it that build takes the answer "duplicate" of its
@@ -89,16 +92,20 @@ create function public.attempt_to_delivery_intents() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
-  queued public.delivery_intents.id%type;
+  whole boolean := true;
+  queued public.delivery_intents;
+  wanted public.delivery_intents;
 begin
   if current_setting('dispatch.attempt_followed', true) = 'on' then
     return null;
   end if;
   perform set_config('dispatch.attempt_followed', 'on', true);
-  select i.id into queued from public.delivery_intents i
+  select i.* into queued from public.delivery_intents i
   where i.post_kind in ('comment', 'message', 'broadcast') and i.post_id = new.comment_id and i.target = new.target
-    and i.attempt = new.attempt and i.dedupe_id = new.send_key and i.created_at = new.send_queued_at;
-  if queued is null then
+    and i.attempt = new.attempt and i.dedupe_id = new.send_key
+  order by i.created_at = new.send_queued_at desc, i.created_at limit 1
+  for update;
+  if queued.id is null then
     insert into public.delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason,
       delivery, connected_only, dedupe_id, state, attempt_count, next_attempt_at, claimed_at, first_tried_at,
       comment_relay_first_tried_at, last_error, created_at, settled_at, receipt_event_id, holder_at_send, holder_epoch_at_send)
@@ -108,25 +115,50 @@ begin
       new.send_first_tried_at, new.send_first_tried_at, new.send_last_error, new.send_queued_at, new.send_ended_at,
       new.send_receipt_event_id, new.send_holder, new.send_holder_epoch);
   else
-    update public.delivery_intents i
-    set event_id = new.send_event_id, event_owner = new.send_event_owner, event_seq = new.send_event_seq,
-        state = coalesce(new.send_outcome, 'pending'), attempt_count = new.send_tries, next_attempt_at = new.send_next_try_at,
-        claimed_at = case when new.state = 'pending' and new.send_ended_at is null then new.claimed_at else i.claimed_at end,
-        first_tried_at = new.send_first_tried_at,
-        comment_relay_first_tried_at = case when new.send_first_tried_at is not null
-          then coalesce(i.comment_relay_first_tried_at, new.send_first_tried_at) end,
-        last_error = new.send_last_error, settled_at = new.send_ended_at, receipt_event_id = new.send_receipt_event_id,
-        holder_at_send = new.send_holder, holder_epoch_at_send = new.send_holder_epoch
-    where i.id = queued
-      and (i.event_id, i.event_owner, i.event_seq, i.state, i.attempt_count, i.next_attempt_at, i.claimed_at, i.first_tried_at,
-           i.last_error, i.settled_at, i.receipt_event_id, i.holder_at_send, i.holder_epoch_at_send)
-        is distinct from
-          (new.send_event_id, new.send_event_owner, new.send_event_seq, coalesce(new.send_outcome, 'pending'), new.send_tries,
-           new.send_next_try_at, case when new.state = 'pending' and new.send_ended_at is null then new.claimed_at else i.claimed_at end,
-           new.send_first_tried_at, new.send_last_error, new.send_ended_at, new.send_receipt_event_id, new.send_holder,
-           new.send_holder_epoch);
-    if tg_op = 'UPDATE' and old.send_ended_at is null and new.send_ended_at is not null then
-      perform pg_notify('dispatch_delivery_settled', queued::text);
+    if tg_op = 'UPDATE' then
+      whole := old.send_key is distinct from new.send_key;
+    end if;
+    wanted := queued;
+    select
+      case when whole or new.send_event_id is distinct from old.send_event_id then new.send_event_id else queued.event_id end,
+      case when whole or new.send_event_owner is distinct from old.send_event_owner then new.send_event_owner else queued.event_owner end,
+      case when whole or new.send_event_seq is distinct from old.send_event_seq then new.send_event_seq else queued.event_seq end,
+      case when whole or new.send_queued_at is distinct from old.send_queued_at then new.send_queued_at else queued.created_at end,
+      case when whole or new.send_tries is distinct from old.send_tries then new.send_tries else queued.attempt_count end,
+      case when whole or new.send_first_tried_at is distinct from old.send_first_tried_at then new.send_first_tried_at
+        else queued.first_tried_at end,
+      case when whole or new.send_next_try_at is distinct from old.send_next_try_at then new.send_next_try_at
+        else queued.next_attempt_at end,
+      case when whole or new.send_last_error is distinct from old.send_last_error then new.send_last_error else queued.last_error end,
+      case when whole or new.send_holder is distinct from old.send_holder then new.send_holder else queued.holder_at_send end,
+      case when whole or new.send_holder_epoch is distinct from old.send_holder_epoch then new.send_holder_epoch
+        else queued.holder_epoch_at_send end,
+      case when whole or new.send_ended_at is distinct from old.send_ended_at then new.send_ended_at else queued.settled_at end,
+      case when whole or new.send_outcome is distinct from old.send_outcome then coalesce(new.send_outcome, 'pending')
+        else queued.state end,
+      case when whole or new.send_receipt_event_id is distinct from old.send_receipt_event_id then new.send_receipt_event_id
+        else queued.receipt_event_id end
+    into wanted.event_id, wanted.event_owner, wanted.event_seq, wanted.created_at, wanted.attempt_count, wanted.first_tried_at,
+      wanted.next_attempt_at, wanted.last_error, wanted.holder_at_send, wanted.holder_epoch_at_send, wanted.settled_at, wanted.state,
+      wanted.receipt_event_id;
+    if wanted is distinct from queued then
+      wanted.comment_relay_first_tried_at := case when wanted.first_tried_at is not null
+        then coalesce(queued.comment_relay_first_tried_at, wanted.first_tried_at) end;
+    end if;
+    if new.state = 'pending' and new.send_ended_at is null and (whole or new.claimed_at is distinct from old.claimed_at) then
+      wanted.claimed_at := new.claimed_at;
+    end if;
+    if wanted is distinct from queued then
+      update public.delivery_intents i
+      set event_id = wanted.event_id, event_owner = wanted.event_owner, event_seq = wanted.event_seq, created_at = wanted.created_at,
+          attempt_count = wanted.attempt_count, first_tried_at = wanted.first_tried_at, next_attempt_at = wanted.next_attempt_at,
+          last_error = wanted.last_error, holder_at_send = wanted.holder_at_send, holder_epoch_at_send = wanted.holder_epoch_at_send,
+          settled_at = wanted.settled_at, state = wanted.state, receipt_event_id = wanted.receipt_event_id,
+          comment_relay_first_tried_at = wanted.comment_relay_first_tried_at, claimed_at = wanted.claimed_at
+      where i.id = queued.id;
+    end if;
+    if queued.state = 'pending' and wanted.state <> 'pending' then
+      perform pg_notify('dispatch_delivery_settled', queued.id::text);
     end if;
   end if;
   perform set_config('dispatch.attempt_followed', '', true);

@@ -72,7 +72,7 @@ var entries = map[string]entry{
 		why: "one fixed word, or nothing",
 	},
 	"dispatch_delivery_settled": {
-		sends: []string{"{intent.ID}", "{attempt.Wait()}", "queued::text", "public.delivery_attempt_wait_key(new.post_id, new.target, new.attempt)"},
+		sends: []string{"{attempt.Wait()}", "queued.id::text", "public.delivery_attempt_wait_key(new.post_id, new.target, new.attempt)"},
 		form:  randomID + `(?::[0-9]+:[0-9a-f]{32})?`,
 		why: "the random id of one delivery intent, or of one comment with the number of an attempt and a hash of its addressee, " +
 			"which says nothing to a login that cannot read the comment",
