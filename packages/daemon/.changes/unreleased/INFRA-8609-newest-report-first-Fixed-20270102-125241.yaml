@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  After an outage of Dispatch, the launcher now sends the newest saved report of a launch first, and an
+  older report of that launch only after Dispatch has answered the newer one. Before, it sent the
+  reports in the order in which the agent saved them. Dispatch keeps the first report of a launch that it takes,
+  so the report that the agent had corrected counted, and the correction got a conflict of which the
+  agent heard nothing.
+
+  The agent now also hears that Dispatch refused a report when only an earlier report of its attempt
+  counts, for example a correction that Dispatch refused for what it says. Before, any report of the
+  attempt that counted kept the refusal from the agent, so it took its correction as sent.
+time: 2027-01-02T12:52:41Z
+custom:
+  Issue: INFRA-8609
