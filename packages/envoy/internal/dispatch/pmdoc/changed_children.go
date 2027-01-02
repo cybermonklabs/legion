@@ -2,17 +2,6 @@ package pmdoc
 
 import "slices"
 
-type unitSide int
-
-const (
-	unitTakenOut unitSide = iota
-	unitWritten
-	unitLeftAlone
-)
-
-// changedChildren tells which of the children of a block, or of the blocks of a document, an edit took out and which it
-// wrote. Olds and nexts hold, by its place before and after, the children of a block that stands for the one of its type that
-// stood there, so that only the textblocks that differ count as changed. Reads is what a batch keeps of the children.
 type changedChildren struct {
 	reads         *NodeReads
 	before, after []*Node
@@ -21,7 +10,6 @@ type changedChildren struct {
 	ofDocument    bool
 }
 
-// changesOfBlocks compares the blocks of two documents. A block that only moved counts as left alone.
 func changesOfBlocks(before, after []*Node, reads *NodeReads) *changedChildren {
 	first, end := ChangedBlocks(before, after)
 	old := make(map[*Node]bool, end-first)
@@ -70,8 +58,6 @@ func changesOf(before, after []*Node, moved map[*Node]bool, reads *NodeReads) *c
 	return c
 }
 
-// withKeptAs is before with the child of after in place of each equal one from first on, so that both sides name a child that
-// an edit left alone by one node.
 func withKeptAs(before, after []*Node, first int, stretches []changedWindow) []*Node {
 	kept := before
 	old, next := first, first
@@ -94,23 +80,22 @@ func withKeptAs(before, after []*Node, first int, stretches []changedWindow) []*
 	return kept
 }
 
-// eachUnit visits each unit that differs, and each that an edit left alone in a block that it changed.
-func (c *changedChildren) eachUnit(visit func(unit *Node, side unitSide, reads *NodeReads)) {
+func (c *changedChildren) eachTakenOut(visit func(unit *Node, reads *NodeReads)) {
 	for index, unit := range c.before {
-		switch inside := c.olds[index]; {
-		case inside != nil:
-			inside.eachUnit(visit)
-		case c.out[index]:
-			visit(unit, unitTakenOut, c.reads)
+		if inside := c.olds[index]; inside != nil {
+			inside.eachTakenOut(visit)
+		} else if c.out[index] {
+			visit(unit, c.reads)
 		}
 	}
+}
+
+func (c *changedChildren) eachLeftAlone(visit func(unit *Node, reads *NodeReads)) {
 	for index, unit := range c.after {
-		switch {
-		case c.nexts[index] != nil:
-		case c.written[index]:
-			visit(unit, unitWritten, c.reads)
-		case !c.ofDocument:
-			visit(unit, unitLeftAlone, c.reads)
+		if inside := c.nexts[index]; inside != nil {
+			inside.eachLeftAlone(visit)
+		} else if !c.written[index] && !c.ofDocument {
+			visit(unit, c.reads)
 		}
 	}
 }
@@ -143,7 +128,6 @@ func treeOfChanges(of *Node, children []*Node, differs []bool, beside map[*Node]
 	return tree
 }
 
-// put returns after with what to holds in place of from, which nextTree made of after.
 func (c *changedChildren) put(after *Node, beside map[*Node]bool, from, to *Node) *Node {
 	if from == to {
 		return after
