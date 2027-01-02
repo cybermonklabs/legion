@@ -4,8 +4,8 @@
 
 **Change:**
 
-- The calls that the first pull request left, in 50 test files, go to `/api/v2`.
-- Six helpers each hold one address that will move once more. Five are in `dispatch_lists_test.go`: an issue's documents, events, comments and results, and a document's reviews. The sixth, `stepTasksPath` in `step_records_rig_test.go`, holds an issue's step tasks. 135 calls of a real Dispatch use them, so the next move changes one line for each address.
+- The calls that the first pull request left, in 51 test files, go to `/api/v2`. Two of these files got such calls from `main` while this pull request was open.
+- Six helpers each hold one address that will move once more. Five are in `dispatch_lists_test.go`: an issue's documents, events, comments and results, and a document's reviews. The sixth, `stepTasksPath` in `step_records_rig_test.go`, holds an issue's step tasks. 138 calls of a real Dispatch use them, so the next move changes one line for each address.
 - A call whose `/api/v2` form differs sends and reads the new form. For example, a result is retracted with `PUT /api/v2/results/{id}/state`, and the goal check reads each open question and thread with one `GET /api/v2/me/inbox?waiting_on=anyone`.
 - Two tests that delete a task from a plan (`composed_workflows_cancel_last_task_live_test.go`, `project_release_kind_live_test.go`) read the document's token first and send it, because `/api/v2` refuses such an edit without one.
 - The stand-ins for Dispatch in `dispatch_board_test.go` and `retained_relist_daemon_test.go` no longer answer `/api/v1`.
@@ -42,8 +42,6 @@ It leaves out Kubernetes paths (`/api/v1/namespaces/…`), the Go package `ateap
 
 Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls nothing: recorded answers and log lines with their READMEs, changelog fragments and comments in migrations.
 
-`scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. INFRA-10464 moves that code and deletes those routes, so the three lines move there.
-
 **Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. With both changes joined with `main` `a81f3478b3` (`813d98c1b3`), 187 of 190 targets pass. The head of this pull request differs from that commit only by newer commits of `main`, and none of them changes a file of this change. The table below names each run and its commit, and the list below names what fails.
 
 **Not proven:** `project-release-kind` and `goal-check-live` with a model did not run. The first needs a kind cluster, and the second a model. I compared their calls with the `/api/v2` document and with the calls of the tests that ran. `TestQualifiedReferencesAcrossTwoDispatchBuilds` does not reach the lines that this change moved, as the list below says.
@@ -75,7 +73,5 @@ Each command ran on the remote test runner at a pushed commit. The commits of th
 | `TestComposedWorkflowReturnLifecycleLive` | `38d2c414aa`, merged into `main` `e610be0517`, and `main` `454c76d704` | fails on both, in the same five cases |
 
 Chain: this pull request started from `INFRA-10568/first` (#22551) at `5c1a12f0d4c07b6d27e141a072ca2916c12da006`. #22551 is on `main` as `SQSQSQSQSQ`, and the base is `main` now. `main` `MAINMAINMA` is joined. The one conflict was in `settledFor` of `dispatch_broker_live_test.go`: the address stays `/api/v2`, and the type is the one that #11493 brought.
-
-INFRA-10463's open work changes `issueOfDispatchPath` in `dispatch_board_test.go` too. The two give one small conflict there.
 
 Checks: `dispatch results --issue INFRA-10568` at `HEADHEAD`. The issue has no Verification document, so that command lists no check.

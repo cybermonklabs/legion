@@ -21,4 +21,8 @@ i=s.index("| `goal-context-reader.sh`"); k=s.rindex("| the same | clean |",0,i);
 i=s.index("Chain: this pull request"); j=s.index("\n",i)
 s=s[:i]+"Chain: this pull request started from `INFRA-10568/first` (#22551) at `5c1a12f0d4c07b6d27e141a072ca2916c12da006`. #22551 is on `main` as `"+SQ+"`, and the base is `main` now. `main` `"+M[:10]+"` is joined. The one conflict was in `settledFor` of `dispatch_broker_live_test.go`: the address stays `/api/v2`, and the type is the one that #11493 brought."+s[j:]
 r("at `a9259afe8a700945b769b04cc0c0f5f9f1b679d6`. The issue","at `"+H+"`. The issue")
+r("in 50 test files, go to `/api/v2`.","in 51 test files, go to `/api/v2`. Two of these files got such calls from `main` while this pull request was open.")
+r("135 calls of a real Dispatch use them","138 calls of a real Dispatch use them")
+cut("`scripts/e2e/goal-context-reader.ts`, which","**Proven by:**")
+cut("INFRA-10463's open work changes","Checks: `dispatch results")
 open('last.md','w').write(s)

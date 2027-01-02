@@ -164,3 +164,9 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
   - Runs: group-byname (22 tests by name, bin/byname.sh) and group-taskend (scripts/e2e/task-end-live.sh, bin/taskend.sh).
   - When the group is on main (the architect tells me): base of #22562 to main, join main itself, the same edits again, push once to legion/INFRA-10568. If another tree lands, compare it for the files that we touch.
   - scripts/e2e/task-end-live.sh --target deployed calls /api/v1 in 9 lines (INFRA-9410). Outside packages/daemon, so outside R1; 82 other scripts do so too.
+- 10:43Z: the reviewer and the architect have read both hand edits at 9b2eb5a1dd and have no open point. Vet of it is clean. For the approval the reviewer needs: vet, the tests of native_root_reopen_live_test.go and TestTaskEndLive.
+  - The reviewer's two points for the final join: take scripts/e2e/goal-context-reader.ts from main as it is (INFRA-10463 moved it whole, e96010a7ee), and take the paragraph about its three old addresses out of the description. Both done: c42a9f43da7733fea872b8bf6309664f9f3399d8 on scratch-group, and bin/fill-last.py.
+  - With the group: 51 test files with moved lines, 138 calls of the six helpers, 36 search lines. fill-last.py has these numbers; count again at the final head.
+  - Run group-reader: goal-context-reader.sh at c42a9f43da (the group's script with our lines in goal_context_reader_live_test.go).
+  - The scripts under scripts/ that call /api/v1 are not ours (architect, 10:44Z): INFRA-10590 gives each route's team its own callers.
+- R4 on the group: no new address. Still not served: GET /answers, /comments, /artifacts, /results, /handoffs as collections, POST /asks, GET /projects/{key}; GET /events and GET /asks take no issue=. So R4's first pull request stays as prepared (92571ae954), to be joined with the group (branch final-group in c/final, scratch).
