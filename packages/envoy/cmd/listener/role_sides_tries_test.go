@@ -224,7 +224,8 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 		"the service gives no time of a holder that stopped":            {holder: []registration{publicly}, stops: true, names: []string{"INFRA"}, silent: true, want: registered},
 		"the service gives no time, and another process stopped since":  {holder: []registration{publicly, {"epoch-2", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, want: none},
 		"no process is named, and only the shared bucket has a time":    {holder: []registration{{"", "INFRA"}}, stops: true, names: []string{"INFRA"}, silent: true, bucket: true, want: none},
-		"the service gives no time, and the session list is older":      {holder: []registration{publicly}, stops: true, names: []string{"INFRA"}, silent: true, listed: true, want: registered},
+		"the service gives no time of a holder that came by the list":   {names: []string{"INFRA"}, silent: true, listed: true, want: none},
+		"the service gives no time, and a list stands beside a time":    {holder: []registration{publicly}, stops: true, names: []string{"INFRA"}, silent: true, listed: true, want: registered},
 		"the service gives no time, and no registration is known":       {private: []string{"PRIV"}, names: []string{"INFRA", "PRIV"}, silent: true, want: none},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -254,9 +255,6 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 				ask = ofNoProject
 			}
 			times := map[string]int64{service: rig.harness.sessionClock.Now().Add(-7 * time.Second).UnixMilli()}
-			if row.listed {
-				rig.harness.sessionClock.Advance(time.Minute)
-			}
 			for i, as := range row.holder {
 				rig.harness.sessionClock.Advance(time.Second)
 				token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesHolder, sidesPerson, native.TokenMemberFull, as.project)
@@ -292,9 +290,6 @@ func TestALookupOfARoleOfTheServiceGivesTheServicesTimeOnlyToACallerFromWhomNoth
 					t.Fatal(err)
 				}
 				times["the list entry's"] = stored.Time.UnixMilli()
-				if times["the list entry's"] >= times[registered] {
-					t.Fatalf("UNKNOWN: the list entry is not older than the registration: %v", times)
-				}
 			}
 			if row.stops || len(row.holder) == 0 {
 				putSnapshotRecord(t, rig.privateRig, publicSnapshot(sidesHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli()))
