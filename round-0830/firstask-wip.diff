@@ -1,0 +1,99 @@
+diff --git a/packages/envoy/internal/dispatch/store/advisorystore/take_keys.go b/packages/envoy/internal/dispatch/store/advisorystore/take_keys.go
+index f0f4e28d5ab7..1a17b1ce2172 100644
+--- a/packages/envoy/internal/dispatch/store/advisorystore/take_keys.go
++++ b/packages/envoy/internal/dispatch/store/advisorystore/take_keys.go
+@@ -152,6 +152,23 @@ type KeyStatement struct {
+ 	members []string
+ 	modes   []Mode
+ 	site    takeSite
++	asked   []time.Time
++}
++
++// AskedAt returns s with the time at which its caller first asked for each of its keys, asked[i] for
++// the key at i, as store's turn queue keeps it across the tries of a write: each row of the keys that
++// s grants observes one wait, from the earliest first ask among its granted keys to the grant, and a
++// zero time stands for the statement's own start, so a row first asked for now shows only its own
++// wait. A key that s does not grant, because a try found it busy or the statement failed, observes no
++// wait and counts as cancelled only where the statement's context ended: its caller notes its one
++// wait at its later grant, or from its first ask to when it gives the key up (GaveUp). It panics
++// where asked does not hold one time for each key.
++func (s KeyStatement) AskedAt(asked []time.Time) KeyStatement {
++	if len(asked) != len(s.members) {
++		panic("advisorystore: a statement over keys needs one asked time for each of its keys")
++	}
++	s.asked = slices.Clone(asked)
++	return s
+ }
+ 
+ // SQL returns the statement's text, which is the same for every statement of its row and form
+@@ -642,11 +659,11 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
+ 
+ func (a *KeyAnswer) finish(state *connection) {
+ 	t := &a.attempt
+-	if ended := a.ctx.Err(); ended != nil && errors.Is(a.err, ended) {
++	if ended := a.ctx.Err(); ended != nil && (errors.Is(a.err, ended) || a.statement.asked != nil && a.err != nil) {
+ 		t.cancel(state)
+ 		return
+ 	}
+-	if a.err == nil && a.grant.IsZero() {
++	if a.statement.asked != nil && a.err != nil || a.err == nil && a.grant.IsZero() {
+ 		t.abandon()
+ 		return
+ 	}
+@@ -666,6 +683,16 @@ func (a *KeyAnswer) finish(state *connection) {
+ 			end = base.Add(a.grant.Sub(anchor))
+ 		}
+ 	}
++	if a.statement.asked != nil {
++		t.keyStarts = make(map[string]time.Time, len(a.granted))
++		for _, i := range a.granted {
++			start := a.statement.asked[i]
++			if start.IsZero() {
++				start = t.started
++			}
++			t.keyStarts[a.statement.members[i]] = start
++		}
++	}
+ 	t.finish(a.ctx, a.conn, state, end, a.err, true)
+ }
+ 
+diff --git a/packages/envoy/internal/dispatch/store/advisorystore/timers.go b/packages/envoy/internal/dispatch/store/advisorystore/timers.go
+index 2cf2dcc5686c..0cf0eff21f2b 100644
+--- a/packages/envoy/internal/dispatch/store/advisorystore/timers.go
++++ b/packages/envoy/internal/dispatch/store/advisorystore/timers.go
+@@ -64,6 +64,7 @@ type attempt struct {
+ 	keys                     attemptKeys
+ 	rankGrants               []string
+ 	site                     takeSite
++	keyStarts                map[string]time.Time
+ }
+ 
+ func newAttempt(t Take) *attempt {
+@@ -188,11 +189,26 @@ func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection,
+ 	}
+ 	var waits uint8
+ 	var holds [3]*hold
++	var starts [3]time.Time
++	if a.keyStarts != nil {
++		for idx, id := range a.unheld(state) {
++			if start, granted := a.keyStarts[id.key]; granted && (starts[idx].IsZero() || start.Before(starts[idx])) {
++				starts[idx] = start
++			}
++		}
++	}
+ 	record := newTakeRecord(a, state)
+ 	for idx, id := range a.unheld(state) {
+ 		row, key := id.row, id.key
++		from := waitStart
++		if a.keyStarts != nil {
++			if _, granted := a.keyStarts[key]; !granted {
++				continue
++			}
++			from = starts[idx]
++		}
+ 		if timers != nil && waits&(1<<idx) == 0 {
+-			observe(timers.wait, row, waitEnd.Sub(waitStart))
++			observe(timers.wait, row, waitEnd.Sub(from))
+ 			waits |= 1 << idx
+ 		}
+ 		if state == nil || !ok || !a.keys.grants(key, a.hasGrant(key)) {

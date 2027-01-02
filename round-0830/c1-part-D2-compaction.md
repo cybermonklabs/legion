@@ -1,0 +1,25 @@
+# Part D, second worker: the timed compaction wait
+
+Read `local://c1-part-common.md` first; it applies here. Then `local://c1-part-D-search.md`, the part's brief.
+
+**Where:** part D's worktree `/legion/scratch/tmp/c1-search`, clean at `319baec61d811c5dbcb06b0f97d655f6cdfd4c37` (one commit, C1's search port, on main `fcfeb0d9`), branch `legion/INFRA-7303-c1-search`, scratch branch `legion/INFRA-7303-c1-search-scratch` (holds 319baec6). The first worker stopped at its request budget; its port is done and checked. You add one commit of your own on top of it.
+
+**The decision** (the architect's, dispatch://INFRA-7303/comment/e7f5e0f8-a33f-4388-a0f0-5b32bd75e8a0; read it): `store/search_index_compaction.go:820` holds a raw `pg_advisory_xact_lock_shared($3, hashtext($4))` that main added after C1's base (#21652, #22211) in `endSearchIndexStepQuery`: a shared wait on the search-index-compaction duty lease key, inside a `CASE`, in the same statement as the step's cancel, on purpose. It moves onto the registry and is timed under `DutyLease`'s name: R3's wait is the time of the lock statement, the hold runs from the grant to the transaction's end. Key, mode and the `CASE` condition stay exactly as main has them. The expression form's untimed path (`DeliveryChangeLogCall`) does not fit: R3 leaves untimed only a lock that a migration's function or trigger alone takes.
+
+**The first worker's plan, which you build:**
+- The registry has no take that times a caller's statement embedding a lock only in some cases. `Take.Embed` plus `Scan` sends the caller's statement, and the tracer (`TraceQueryEnd` → `attempt.finish`, `timers.go:541`) records a wait and a hold on any clean answer, since `hasGrant` (`timers.go:225`) is true for every non-try; for a `CASE` that takes no lock it would record a hold that never existed. `LockLegionFenceGateIfWrote`'s answers-a-row-only-where-it-took form is exact only for a take the registry sends itself.
+- A new `Take` flag, set by a new `EmbedIfAnswered(sql, args...)`: the caller's statement answers a row only where it took. The `CASE` moves into the `WHERE`, unchanged, so it still orders the evaluation: `select true from cancel where case when sent then <the registry's DutyLease shared wait expression> is not null else false end`.
+- With the flag, `hasGrant` answers `a.granted`, and `finish` records no wait and no hold when nothing was granted. Two paths reach the tracer and both must see "no row": the traced one (`TraceQueryEnd`: `data.CommandTag.RowsAffected()` is 0) and the untraced one (`a.untraced(err)`, `timers.go:80`: `pgx.ErrNoRows` from `Scan`). `Take.Scan` maps `pgx.ErrNoRows` to "not granted" on the untraced path.
+- The caller at `search_index_compaction.go:899` scans `cancelled`: no row now means `false`.
+- `DutyLease` gains a `Shared`/`Transaction` statement, `select pg_advisory_xact_lock_shared($1, hashtext($2))`, captured at `68343542` (#17469): the line `duty-lease|shared|transaction|lease=ci-reconcile|advisory|1280266064|4247497209|2|ShareLock` under `# captured at 68343542 (internal/dispatch/store/search_index_compaction.go:824)` in `testdata/keys_at_base.txt`, the same capture in `keys_at_base.sql`; `keys_test.go:205`'s `DutyLease` case gains a `Shared` branch in `fixtureTake`; `rows_test.go` (about lines 49-50 and 93-94) gains a `StatementCaptures` entry `{Shared, Transaction, "68343542"}` with `Shared` added to the row's `Modes`. The row's `Guards` and `Why` name the new shared wait and its waiter (`endSearchIndexStepQuery`, after the step is cancelled). Every `advisorystore` production file stays at or under 1,000 lines.
+- A test in `advisorystore_test` that the conditional take records its wait and hold only when the statement took, and a control (a local copy without the flag, not committed) in which the test fails.
+
+**Checks, all on the build cluster at your head:**
+1. `--sh`: `go build` and `go vet` of `./internal/dispatch/... ./cmd/...`, untagged and `-tags testhooks`, in `packages/envoy`.
+2. One `--bazel` Job: `advisorystore_test`, `store_generated_sql_test`, `//:gazelle_test`, both dead-code checks, `store_test_shard_1` filtered with `--test-arg '-test.run=...'` to the compaction tests (every test in `search_index_compaction*_test.go` and the search-index step tests), and the 24 keyed-write parts listed in `/legion/scratch/tmp/keyed-walk-labels.txt`, with no filter.
+3. The control run.
+4. The registry search: `/legion/scratch/tmp/regsearch/remote.sh <full sha> <log>`; at your head only `retired_upkeep.go:86` (a DROP FUNCTION signature, the search's one false positive) may remain in part D's files.
+
+**Push:** the scratch branch with `+HEAD:` through the push lock, once the commit builds and again before you reply. The pod is replaced between 09:00 and 12:00Z: push before 08:45Z whatever the stage.
+
+**Body:** `/legion/scratch/tmp/c1-search-body.md` is current up to the first worker's runs. Add the compaction commit under Change, your runs under Proven by, fill Not proven, and put the body's whole final text in your reply.
