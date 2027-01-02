@@ -345,6 +345,7 @@ func TestRelatedTermsRefreshCountsADocumentOnceAtItsLatestVersion(t *testing.T) 
 		}
 		return versions, versions >= 2
 	})
+	storetest.MakeVersionWords(t, database)
 
 	if items := testserver.RefreshTermStats(t, database, "VERS"); items != 2 {
 		t.Fatalf("items = %d, want 2: the issue and its spec, once", items)
@@ -449,6 +450,7 @@ func TestRelatedTermsTokenizeATextAsADocumentVersionsVectorIsBuilt(t *testing.T)
 	const ask = ":::ask{#x urgency=\"med\" multiple=\"false\"}\nWhich kittiwake?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::"
 	document := testserver.CreateProjectDocument(t, handler, "ORDER", "run-notes.md",
 		strings.Repeat("alpha_", 16)+"beta.example.com\n\n"+ask+"\n")
+	storetest.MakeVersionWords(t, database)
 	var markdown string
 	var stored []string
 	var alphas int
