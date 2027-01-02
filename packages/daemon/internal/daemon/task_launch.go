@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -687,8 +686,7 @@ func taskCheckedWorkLaunch(input dispatch.WorkflowAttempt) (*dispatch.WorkflowLa
 
 func taskSlotName(agent string) string {
 	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) || claim.IsPodPlace(claim.Agent(agent)) {
-		sum := sha256.Sum256([]byte(agent))
-		return fmt.Sprintf("task-%x", sum[:12])
+		return string(claim.TaskSlot(agent))
 	}
 	return agent
 }
@@ -790,8 +788,7 @@ func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowA
 	if key != "" {
 		return key
 	}
-	sum := sha256.Sum256([]byte(attempt.TaskKey))
-	return fmt.Sprintf("task-%x", sum[:12])
+	return string(claim.TaskSlot(attempt.TaskKey))
 }
 
 func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agent) claim.Agent {
@@ -802,8 +799,7 @@ func taskWorkerName(agent, source, task string, outside bool, podSlot claim.Agen
 	if podSlot != "" {
 		return podSlot
 	}
-	sum := sha256.Sum256([]byte(source + "/" + task + "/" + name))
-	return claim.Agent(fmt.Sprintf("task-%x", sum[:12]))
+	return claim.TaskSlot(source + "/" + task + "/" + name)
 }
 
 func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.TaskWorkflowClient, snapshot dispatch.WorkflowSnapshot, slot dispatch.WorkflowTaskSlot, attempt dispatch.WorkflowAttempt) (err error) {

@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  The title of a conversation no longer gives `place-2` or `task-<digest>` as the role of its agent.
+  The daemon records such a conversation at its start for a held session whose claim row is gone.
+  Its title is now `Legion agent · <issue>`, also where an earlier release recorded it.
+time: 2027-01-02T10:05:00Z
+custom:
+  Issue: INFRA-8609
