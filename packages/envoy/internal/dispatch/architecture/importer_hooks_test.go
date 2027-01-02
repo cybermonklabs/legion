@@ -162,6 +162,35 @@ func TestASyncWaitsForABusyProjectWithNoConnection(t *testing.T) {
 	}
 }
 
+func TestAnImportThatMeetsTheEarlierLockOrderLetsTheEarlierBuildFinish(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		broken bool
+	}{{"an import", false}, {"a failure record", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			window := newImportWindow(t, row.broken)
+			earlier := beginHolder(t, window.database)
+			if _, err := earlier.Exec(t.Context(), `select 1 from architecture_sources where project_key = 'CORE' for update`); err != nil {
+				t.Fatalf("lock the source as the earlier build does: %v", err)
+			}
+			answered := window.start(t.Context(), window.sync)
+			testwait.Until(t, "the import to wait for its source", func() (int, bool) {
+				waiting := window.importer.store.Pool.WritersInMemoryForTest()
+				return waiting, waiting == 1
+			})
+			if err := store.LockOwner(t.Context(), earlier, store.ProjectOwner("CORE")); err != nil {
+				t.Fatalf("take CORE as the earlier build does, while the import waits for the source: %v", err)
+			}
+			if err := earlier.Rollback(t.Context()); err != nil {
+				t.Fatalf("end the earlier build's write: %v", err)
+			}
+			window.requireImported(t, testwait.Receive(t, "the import to answer once the earlier build let go", answered))
+		})
+	}
+}
+
 func TestSyncAcrossProcessesSerializesOnTheProject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
