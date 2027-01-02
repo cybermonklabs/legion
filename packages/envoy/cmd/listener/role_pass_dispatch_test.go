@@ -262,6 +262,12 @@ func TestAnAgentThatIsMentionedAndHoldsTheRoleSeesTheMessageOnce(t *testing.T) {
 		if notices := rig.copies(t, bus.KeptExpiredSubject(passRole)); len(notices) != 0 {
 			t.Fatalf("Dispatch was told %+v, want no notice: the agent has the comment", notices)
 		}
+		if parked := rig.copies(t, bus.KeptRoleOrdinarySubject(passRole)); len(parked) != 0 {
+			t.Fatalf("the role's lane for an ordinary holder holds %+v, want nothing: the agent has the comment", parked)
+		}
+		if parked := linesIn(rig.harness.logs.String(), "listener parked a routine role copy for an eligible holder", nil); len(parked) != 0 {
+			t.Fatalf("the walk parked the event %v, want it taken as the comment the agent has", parked)
+		}
 	})
 }
 
