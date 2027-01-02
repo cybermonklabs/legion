@@ -50,7 +50,7 @@ func TestClosingAnIssueWaitsForTheSettlementOfItsDocumentInFlight(t *testing.T) 
 	versions := len(versionHashes(t, database, spec))
 
 	hold.Store(&spec)
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"op": "insert", "after": "end",
@@ -124,7 +124,7 @@ func TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle(t *testing.T) {
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A close its client hangs up on", "Context\n")
 	spec := issue.PrimaryArtifactID
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+spec+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+spec+"/edits", map[string]any{
 		"actor": apitest.SessionActor(),
 		"ops": []map[string]string{{
 			"op": "insert", "after": "end",

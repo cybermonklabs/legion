@@ -2,6 +2,7 @@ import type {
   IssueTimeline,
   TimelineChildIssue,
   TimelineChildStatusSpan,
+  TimelineOutsideWrites,
   TimelineRun,
   TimelineTask,
 } from "@legion/contracts/dispatch-api-v2";
@@ -147,5 +148,21 @@ export function statusSpan(
     ended_at: to === null ? null : hoursFromNow(to),
     started_at: hoursFromNow(from),
     status,
+  };
+}
+
+export function outsideWrite(
+  session: string,
+  from: number,
+  to: number,
+  writes: number,
+  title: string | null = `Agent ${session}`
+): TimelineOutsideWrites {
+  return {
+    from: hoursFromNow(from),
+    session_id: session,
+    title,
+    to: hoursFromNow(to),
+    writes,
   };
 }

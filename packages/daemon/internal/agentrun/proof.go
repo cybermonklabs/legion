@@ -91,6 +91,9 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 			each.shown = true
 		}
 	}
+	if m := r.messages[id]; m != nil && m.steered && !m.turn.runs() && r.program.Keeps() {
+		r.late[id] = true
+	}
 	delete(r.messages, id)
 	delete(r.unshown, id)
 	if first {

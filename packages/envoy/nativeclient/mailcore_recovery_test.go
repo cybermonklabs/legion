@@ -269,7 +269,7 @@ func TestMailCore_FO29_ARestoredTopicItsGapAndTheMarkAreOneSaveBeforeTheSignIn(t
 	w.answer(r)
 	w.hostGives()
 	w.gapIsSaved(gap)
-	if w.save.takenOn[topicA] != changedElsewhere || len(w.save.takenOff) != 0 {
+	if w.save.takenOn[topicA] != ChangedElsewhere || len(w.save.takenOff) != 0 {
 		t.Fatalf("the host hears of %q and %q, want A taken on again", w.save.takenOn, w.save.takenOff)
 	}
 	w.cannotSave()

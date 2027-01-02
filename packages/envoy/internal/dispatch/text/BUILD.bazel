@@ -34,7 +34,10 @@ go_library(
     ],
     embedsrcs = ["dashboard-pages.json"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/text",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/weborigin",
@@ -87,6 +90,7 @@ exports_files(
         "testdata/head-refs.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/record:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",

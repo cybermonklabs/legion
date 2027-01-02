@@ -84,6 +84,7 @@
 # TYPE envoy_session_moves_bucket_missing gauge
 # TYPE envoy_session_moves_last_complete_scan_timestamp_seconds gauge
 # TYPE envoy_session_moves_last_way_back_timestamp_seconds gauge
+# TYPE envoy_session_moves_late_old_path_sessions gauge
 # TYPE envoy_session_moves_listener_start_timestamp_seconds gauge
 # TYPE envoy_session_moves_oldest_unfinished_timestamp_seconds gauge
 # TYPE envoy_session_relay_moves_total counter

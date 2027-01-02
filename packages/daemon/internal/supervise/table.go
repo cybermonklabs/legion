@@ -89,7 +89,10 @@ type StreamPromptResult struct {
 	Generation   uint64
 }
 
-type StreamClosed struct{ Claim claim.Token }
+type StreamClosed struct {
+	Claim      claim.Token
+	Generation uint64
+}
 
 type StreamLateRefusal struct {
 	Claim        claim.Token
@@ -1901,6 +1904,21 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
+	if m.deps.LockedOut != nil {
+		locked, endedAgo, ended := m.deps.LockedOut(m.claim.Token, m.claim.Generation)
+		if locked {
+			m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
+				"generation", m.claim.Generation)
+			m.armRegistration()
+			return nil
+		}
+		if rest := m.registrationWindow() - endedAgo; ended && rest > 0 {
+			m.log.Info("supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing",
+				"generation", m.claim.Generation, "after", rest)
+			m.arm(TimerRegistration, rest, "")
+			return nil
+		}
+	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"

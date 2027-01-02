@@ -42,7 +42,7 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 	}
 	var id string
 	if err := database.Pool.QueryRow(context.Background(), `
-		insert into messages (issue_key, author, body, target) values (null, $1, $2, 'session:s1')
+		insert into comments (direct_session_id, author, body, moved) values ('s1', $1, $2, true)
 		returning id::text
 	`, author, body).Scan(&id); err != nil {
 		t.Fatalf("commit the message: %v", err)
@@ -59,10 +59,13 @@ func commitKeyedMessage(t *testing.T, database *store.Store, key, body, delivery
 
 func strandAttempt(t *testing.T, database *store.Store, messageID, delivery, sessionID string, claimedAgo time.Duration) {
 	t.Helper()
+	apitest.SeedExec(t, database, "the mention of the session by "+messageID, `
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:s1', $2, 's1')
+	`, messageID, delivery)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, $2, $3, 'pending', now() - make_interval(secs => $4),
-		        now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second', '{"kind":"user","id":"alice"}')
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, claimed_at, created_at, requested_by, queues_unknown_session)
+		values ($1, 'session:s1', 1, $2, nullif($3, ''), 'pending', now() - make_interval(secs => $4),
+		        now() - `+model.DeliveryClaimLapseInterval+` - interval '1 second', '{"kind":"user","id":"alice"}', true)
 	`, messageID, delivery, sessionID, claimedAgo.Seconds()); err != nil {
 		t.Fatalf("strand the attempt of %s: %v", messageID, err)
 	}
@@ -558,7 +561,7 @@ func TestARetryOfAStrandedSendResumesItsAttempt(t *testing.T) {
 			}
 
 			if _, err := database.Pool.Exec(context.Background(),
-				`update message_deliveries set claimed_at = now() - make_interval(secs => $2) where message_id = $1`,
+				`update comment_deliveries set claimed_at = now() - make_interval(secs => $2) where comment_id = $1`,
 				id, (lapse + time.Second).Seconds(),
 			); err != nil {
 				t.Fatalf("lapse the claim: %v", err)

@@ -145,6 +145,28 @@ func TestRenameTransform(t *testing.T) {
 		}
 	})
 
+	t.Run("a package that keeps its import path in another module leaves its importers as they are", func(t *testing.T) {
+		t.Parallel()
+		use := "package use\n\nimport `example.com/m/inner/foo`\n\nvar Y = foo.X"
+		r, dir, tree := repo(t, map[string]string{
+			"old/go.mod":           "module example.com/m\n\ngo 1.27\n",
+			"new/go.mod":           "module example.com/m/inner\n\ngo 1.27\n",
+			"old/inner/foo/foo.go": "package foo\n\nconst X = 1\n",
+			"old/use/use.go":       use + "\n",
+		})
+		m := manifest.Manifest{ID: "20261201120000-foo", Kind: manifest.FileRename, Sources: []string{"old/inner/foo"}, Destinations: []string{"new/foo"}, Writes: []string{"old", "new"}}
+		got, err := transform.Apply(ctx, r, tree, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if moved := testrepo.Show(t, dir, got, "new/foo/foo.go"); moved != "package foo\n\nconst X = 1" {
+			t.Fatalf("new/foo/foo.go = %q", moved)
+		}
+		if content := testrepo.Show(t, dir, got, "old/use/use.go"); content != use {
+			t.Fatalf("old/use/use.go =\n%s\nwant it unchanged:\n%s", content, use)
+		}
+	})
+
 	t.Run("an occupied destination is refused", func(t *testing.T) {
 		t.Parallel()
 		occupied := map[string]string{"internal/dispatch/modules/asks/asks.go": "package asks\n\n// Another file at the destination.\n"}

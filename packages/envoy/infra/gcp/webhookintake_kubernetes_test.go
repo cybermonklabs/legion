@@ -2,6 +2,7 @@ package gcp_test
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,7 +11,10 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/internal/intakelogs"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+	"github.com/sjawhar/envoy/internal/intake/delivery"
+	"github.com/sjawhar/envoy/internal/intake/receiver"
 )
 
 const (
@@ -305,26 +309,31 @@ func TestWebhookIntakeKubernetesRefusals(t *testing.T) {
 	m, _, err := constructWebhookIntakeWithInputs(t, webhookIntakeKubernetesInputs())
 	require.NoError(t, err)
 	inputs := webhookIntakeKubernetesInputs()
-	receiver := inputs["kubernetesReceiver"].AsMap().Get("container").AsString()
+	receiverContainer := inputs["kubernetesReceiver"].AsMap().Get("container").AsString()
 	listener := inputs["listenerContainer"].AsString()
 	metric := m.Named(t, webhookIntakeTestMetric, "example-receiver-refusals")
-	refusalScope := rigLogRow(inputs, receiver, "stderr")
-	refusalScope["jsonPayload.msg"] = "intake refused"
-	refusalScope["jsonPayload.reason"] = "store_error"
+	refusalScope := rigLogRow(inputs, receiverContainer, "stderr")
 	refusals := intakeLogPredicate(t, metric.Inputs["filter"].StringValue())
-	for _, route := range []string{"github", "slack"} {
-		row := intakeRowWith(refusalScope, "jsonPayload.route", route)
-		for _, reason := range []string{"no_room", "store_timeout", "store_error"} {
-			require.True(t, refusals(intakeRowWith(row, "jsonPayload.reason", reason)), "%s refusal: %s", route, reason)
+	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
+		payload := func(reason receiver.Reason) map[string]string {
+			row := maps.Clone(refusalScope)
+			for key, value := range intakelogs.Receiver(t, route, reason) {
+				row["jsonPayload."+key] = value
+			}
+			return row
 		}
+		for _, reason := range []receiver.Reason{receiver.NoRoom, receiver.StoreTimeout, receiver.StoreError} {
+			require.True(t, refusals(payload(reason)), "%s refusal: %s", route, reason)
+		}
+		row := payload(receiver.StoreError)
+		require.False(t, refusals(payload(receiver.BadSignature)), "a bad signature does not page (%s)", route)
 		for field, foreign := range rigForeignScope {
 			require.False(t, refusals(intakeRowWith(row, field, foreign)), "refusal from foreign %s (%s)", field, route)
 		}
 		for field, foreign := range map[string]string{
-			"logName":            "projects/example-intake/logs/stdout",
-			"jsonPayload.msg":    "intake stored",
-			"jsonPayload.route":  "health",
-			"jsonPayload.reason": "bad_signature",
+			"logName":           "projects/example-intake/logs/stdout",
+			"jsonPayload.msg":   "intake stored",
+			"jsonPayload.route": "health",
 		} {
 			require.False(t, refusals(intakeRowWith(row, field, foreign)), "non-refusal %s=%q (%s)", field, foreign, route)
 		}

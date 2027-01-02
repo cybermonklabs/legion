@@ -420,18 +420,38 @@ func (w *TaskWorkflow) MergeContributors(source *TaskAttempt) map[string]*TaskAt
 		}
 		contributors[attempt.TaskKey] = attempt
 		for _, edge := range attempt.Inputs {
-			input := w.Attempt(edge.Attempt)
-			if input == nil || input.Delivered {
-				continue
-			}
-			task := w.TaskForAttempt(input)
-			if task.ProducesWork() && !w.SeparatelyMerges(task) {
+			if input := w.Attempt(edge.Attempt); input != nil && w.mergesWithTaker(input, w.TaskForAttempt(input)) {
 				collect(input)
 			}
 		}
 	}
 	collect(source)
 	return contributors
+}
+
+func (w *TaskWorkflow) plannedContributors(task PlanTask, contributors map[string]*TaskAttempt) map[string]*TaskAttempt {
+	contributors[task.TaskKey()] = &TaskAttempt{TaskKey: task.TaskKey()}
+	w.visitLocalTaskInputs(task, func(input *PlanTask, _ bool) bool {
+		switch a := w.TaskResultAttempt(w.Slot(input.TaskKey())); {
+		case contributors[input.TaskKey()] != nil || input.ChildIssue != "":
+		case w.givesResult(a):
+			if w.mergesWithTaker(a, w.TaskForAttempt(a)) {
+				for key, contributor := range w.MergeContributors(a) {
+					if contributors[key] == nil {
+						contributors[key] = contributor
+					}
+				}
+			}
+		case w.mergesWithTaker(a, *input):
+			w.plannedContributors(*input, contributors)
+		}
+		return true
+	})
+	return contributors
+}
+
+func (w *TaskWorkflow) mergesWithTaker(input *TaskAttempt, task PlanTask) bool {
+	return (input == nil || !input.Delivered) && task.ProducesWork() && !w.SeparatelyMerges(task)
 }
 
 func (w *TaskWorkflow) NeedsJoinedCarry(source *TaskAttempt, pull *TaskPull) bool {
@@ -543,18 +563,18 @@ func mergePlanTasks(plan *Plan, source PlanTask) ([]PlanTask, []PlanTask) {
 	included := make(map[string]bool)
 	var add func(PlanTask)
 	add = func(task PlanTask) {
-		if included[task.ID] {
+		if included[task.ID] || task.ID != source.ID && task.ChildIssue != "" {
 			return
 		}
 		included[task.ID] = true
 		for _, input := range plan.sameIssueNeeds(task) {
-			if input.ChildIssue == "" && !workflow.SeparatelyMerges(input) {
+			if !workflow.SeparatelyMerges(input) {
 				add(input)
 			}
 		}
 		if task.HasProducerRole() {
 			for _, id := range task.Attests {
-				if input, ok := byID[id]; ok && input.ChildIssue == "" && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
+				if input, ok := byID[id]; ok && input.HasProducerRole() && !workflow.SeparatelyMerges(input) {
 					add(input)
 				}
 			}

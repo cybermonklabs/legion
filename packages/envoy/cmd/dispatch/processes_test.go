@@ -202,7 +202,7 @@ func (p *dispatchProcess) documentText(t *testing.T, artifactID string) string {
 }
 
 func (p *dispatchProcess) tryDocumentText(ctx context.Context, artifactID string) (string, error) {
-	path := "/api/v1/artifacts/" + artifactID + "/text"
+	path := "/api/v2/artifacts/" + artifactID + "?include=text"
 	answer, err := p.trySendWithin(ctx, http.MethodGet, path, "", asReaderOfAsks(dispatchTestLogin))
 	if err != nil {
 		return "", fmt.Errorf("GET %s: %w", path, err)
