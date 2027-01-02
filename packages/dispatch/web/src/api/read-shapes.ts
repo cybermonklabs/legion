@@ -4,11 +4,9 @@ import type {
   IssueCollaboratorAgent,
   IssueCollaboratorLegion,
 } from "@legion/contracts";
-import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactV2, SignedInUserV2 } from "@legion/contracts/dispatch-api-v2";
 
-export interface DispatchUser {
-  readonly login: string;
-}
+export type DispatchUser = Pick<SignedInUserV2, "login">;
 
 export type ShownArtifact = Artifact | ArtifactV2;
 

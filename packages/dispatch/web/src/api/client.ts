@@ -81,7 +81,7 @@ import type {
   CommentBodyV2,
   MeInbox,
 } from "@legion/contracts/dispatch-api-v2";
-import { everyRow, type ListPage, WHOLE_LIST_PAGE } from "@legion/contracts/whole-list";
+import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import {
   type BrowserRequestTiming,
   type InboxPressRoute,
@@ -1852,18 +1852,11 @@ export class DispatchApiClient {
     await this.remove("/api/v2/tokens/{id}", { id }, bounds);
   }
 
-  async listUsers(): Promise<DispatchUser[]> {
-    const pattern = "/api/v2/people";
-    const same = sameRead();
-    const people: DispatchUser[] = [];
-    let next: string | null = routeUrl(pattern, {}, { limit: WHOLE_LIST_PAGE });
-    while (next !== null) {
-      const address: string = next;
-      const page = await same(() => this.json<Json200<Op<typeof pattern, "get">>>(address));
-      people.push(...page.items.map(({ email }) => ({ login: email })));
-      next = page.next;
-    }
-    return people;
+  listUsers(): Promise<DispatchUser[]> {
+    return everyListRow(
+      (page) => this.read("/api/v2/users", {}, page),
+      (user) => user.login
+    );
   }
 
   async listIssues(
