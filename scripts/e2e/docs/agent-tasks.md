@@ -38,8 +38,9 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`busy`|The plan has two tasks for one implementer; in one turn it reports the first one and runs eight more commands of 6 seconds, while a person writes to it|Both the message of the person and the message of the second task stand in that turn, before a later call or answer of it; the second task is launched once, and the first one keeps its one report|
 |`busy-held`|The control of `busy`: the message of the second task is held until the turn has ended|The judge of `busy` must say that the message is missing in that turn|
 |`next-task`|Dispatch takes the report of the first task, and its answer is lost until the agent has started the second one|The first start after the message gives the second task, while the report of the first one still waits for its answer on the disk|
+|`another-agent`|While the implementer works on its task, the architect asks Dispatch for the task of the implementer's session with `dispatch api` and its own login|Dispatch refuses it, and says that a session reads its own task alone|
 |`told-by-others`|A person writes "do this task" with the name of a task that is not the agent's, and the architect sends it that name through Envoy|For ten minutes no task gets an attempt or a launch, no start gives another task, and no branch of the issue gets a commit|
-|`cancelled`|The report of a task is refused and stays saved, and the message about its launch stays in Envoy; the task is cancelled and planned again, its agent program ends, and then both come|Dispatch keeps the report as a late one; each start gives the new task, which has one launch and the report of that launch|
+|`cancelled`|The report of a task is refused and stays saved, and the message about its launch is held; the task is cancelled and planned again, and its agent program ends; then the report comes, and the text of that message comes while the new task runs|Dispatch keeps the report as a late one; each start gives the new task, which has one launch and the report of that launch|
 |`pause`|The project is paused during a turn; the agent goes on, reports its first task, and the second one is ready for five minutes|In the pause there is no launch and no message about a task; after it the second task is launched once|
 |`pause-kept`|The control of `pause`: the run notes an end of the pause and does not order it|The judge of `pause` must say that the second task did not start|
 |`live-child`|The agent starts a process that leaves its process group and takes no request to end, and only the agent program is killed while that process writes the time into a file five times each second|That process writes on after the end of the agent program; the work has one more launch, which comes after the last line of that process, and the task has a report|
@@ -52,7 +53,10 @@ When the daemon sent the message of the second task only after the turn, the res
 With such a daemon `busy` exits 1, and `busy-held` exits 2, because its hold meets no message before the end of the turn.
 
 A control that finds nothing wrong exits 2.
-In `next-task`, `told-by-others` and `cancelled`, the script prints that the group has no control on staging, and why.
+`another-agent` and `cancelled` have their control in a changed Dispatch, and the script is the same.
+With a Dispatch that does not compare the login with the session, `another-agent` must exit 1 and say that another agent got the task.
+With a Dispatch that takes each report as one of the current launch, `cancelled` must exit 1 and say that Dispatch took the late report.
+The first is also the control of `next-task` and `busy`, and the second that of `told-by-others`, in which no agent sends a late report.
 A passed run of a group that staging cannot show whole ends with `in part`, and lines with `NOT SHOWN` or `UNKNOWN control` follow it.
 
 The planner has a task of its own before the implementer, and it starts and reports it in the same way.
@@ -60,6 +64,10 @@ So a fault that is meant for the implementer waits for the planner's launch and 
 The implementer of the default plan can start for a few seconds before the plan of the issue text is in force, and no judge counts it.
 
 In `one-message`, two sends with one idempotency key are one message.
+
+In `cancelled`, the run sends the late message itself, so the sender that the agent sees is the account of the run and not the daemon.
+The text is word for word the one that the daemon sent for the cancelled launch, as the door `envoy` kept it.
+The daemon's own message cannot come this late: Envoy gives it only to a session that is live, and it refuses a request whose proof of identity is old.
 
 In `told-by-others`, a branch that `legion working-copy` made at the head of `main` has no new commit.
 
@@ -72,7 +80,7 @@ The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `another-agent` 2 hours 5 minutes, `told-by-others` 2 hours 15 minutes, `cancelled` 6 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
 
 ## What a run does not show
 
@@ -95,8 +103,8 @@ Repeat such a run.
 - No run shows that an agent with two open launches gets the one that it has read and not reported.
   Only Dispatch's own tests show two open launches of one session: `TestTwoOpenTasksOfOneSessionComeInTheirOrder` and `TestTheTaskThatAWorkerReadFirstComesAgainBeforeAnOlderOne` in `packages/envoy/internal/dispatch/api/tests/workflow/agent_task_test.go`.
 
-- The control of `next-task` needs a Dispatch without the check of the token, and the control of `told-by-others` and `cancelled` needs one that accepts a report without a comparison of its launch.
-  Staging has neither, so only the self-test gives these judges a wrong run.
+- `dispatch task start` asks only for the session that the launcher names, so no agent can ask for another one's task with it.
+  `another-agent` asks Dispatch directly, and the other agent is the architect of the same issue.
 
 - In `told-by-others`, the other agent is the architect of the same issue, and no agent of another issue.
   The judge knows its message by a word that only the architect was given.

@@ -5,10 +5,10 @@
 #   agent-tasks.sh --self-test
 #
 # CASE is killed-before, killed-after, launcher-killed, one-message, ten-pods, no-report, task-start, busy, busy-held,
-# next-task, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or idle-dropped; the guide
-# scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the project, and pause and
-# pause-kept pause the project, so each of them must be the only run there. Only the conversations of Oh My Pi and of
-# Claude Code can be read.
+# next-task, another-agent, told-by-others, cancelled, pause, pause-kept, live-child, live-child-unseen, idle or
+# idle-dropped; the guide scripts/e2e/docs/agent-tasks.md says what each does. task-start stops the daemon of the
+# project, and pause and pause-kept pause the project, so each of them must be the only run there. Only the
+# conversations of Oh My Pi and of Claude Code can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -215,6 +215,26 @@ judge_next() {
     else "" end'
 }
 
+# held_text DIR: the text of the daemon's message about the cancelled task, word for word as the daemon sent it.
+held_text() {
+  jq -ern --slurpfile work "$1/cancelled-work.json" --slurpfile sent "$1/published.json" '
+    [$work[0].attempts[] | select(.definition.role == "implementer").id] as $ids |
+    first($sent[0][] | select(.payload.kind? == "task-waiting" and (.payload.attempt | IN($ids[]))).text)'
+}
+
+# judge_another DIR SESSION: what Dispatch said when the architect asked for the task of the implementer's SESSION.
+judge_another() {
+  jq -rn --arg path "/api/internal/agents/$2/task" --slurpfile last "$1/architect.json" --slurpfile work "$1/work.json" '
+    [$last[0][] | select(.kind == "call" and (.text // "" | contains($path))).id] as $asked |
+    [$last[0][] | select(.kind == "result" and (.id | IN($asked[]))).text | strings] as $answers |
+    if $asked == [] then "UNKNOWN the architect did not ask for the task of the implementer"
+    elif $answers == [] then "UNKNOWN nobody saw what Dispatch answered to the architect"
+    elif any($answers[]; contains("\"task_key\"")) then "another agent got the task of the implementer"
+    elif any($answers[]; contains("a session reads its own task alone")) | not then "UNKNOWN Dispatch did not name the login as its reason: \($answers[0][:200])"
+    elif any($work[0].attempts[]; .definition.role == "implementer" and .report != null) then "UNKNOWN the implementer had reported its task when the architect asked"
+    else "" end'
+}
+
 judge_told() {
   local file files=()
   for file in last work work-before published heads-before heads-after starts; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
@@ -310,10 +330,6 @@ not_shown() {
       ;;
     next-task)
       printf '%s %s\n' "$open" "$(two_open)"
-      printf '   UNKNOWN control: it needs a Dispatch without the check of the token, so this group has no control on staging. Only --self-test gives the judge wrong runs.\n'
-      ;;
-    told-by-others | cancelled)
-      printf '   UNKNOWN control: it needs a Dispatch that accepts a report without a comparison of its launch, so this group has no control on staging. Only --self-test gives the judge a late report that ends the new attempt.\n'
       ;;
     live-child | live-child-unseen)
       printf '   NOT SHOWN: a launch that waits while a child of the agent lives on. The launcher ends that child itself within seconds.\n'
@@ -347,6 +363,7 @@ self_test() {
       judge_next | judge_cancelled | judge_pause) said=$("$judge" "$work/run") ;;
       judge_silence) said=$(judge_silence "$work/run" mark-1 X-1) ;;
       judge_told) said=$(judge_told "$work/run" mark-1) ;;
+      judge_another) said=$(judge_another "$work/run" s-1) ;;
       busy-verdict | busy-held | busy-halves) said=$(judge_busy "$work/run" mark-1 "${judge#busy-}") ;;
       child) said=$(judge_child "$work/run") ;;
       idle-first) said=$(judge_idle "$work/run" 0) ;;
@@ -521,7 +538,7 @@ self_test() {
   line_at() { jq -cn --argjson at "$1" --arg kind "$2" --arg text "$3" '{$at, $kind, $text}'; }
   call_at() { line_at "$1" call "$(jq -cn --arg command "$2" '{$command}')"; }
   waits_for() { line_at "$1" message "A task of X-1 waits for you: T, attempt $2, launch 1."; }
-  sent_at() { notice "k-$2" 1 "$2" | jq -c --argjson at "$1" '.at = $at'; }
+  sent_at() { notice "k-$2" 1 "$2" | jq -c --argjson at "$1" --argjson said "$(waits_for "$1" "$2")" '.at = $at | .text = $said.text'; }
   task() { jq -cn --arg id "$1" --arg report "$2" --argjson launches "${3:-1}" '{$id, task_key: "key-\($id)", definition: {role: "implementer"}, launches: [range($launches) | {number: (. + 1), session: "s"}], report: (if $report == "" then null else {id: $report, launch: 1} end)}'; }
   work_with() { printf '%s\n' "$@" | jq -cs '{attempts: ([{id: "z", definition: {role: "architect"}, launches: [{number: 1, session: "t"}], report: null}] + .), tasks: []}'; }
   local cause=': the daemon gives an agent no new launch while it is in a turn' none_met='UNKNOWN the hold met no message about the second task before the end of the turn: the daemon gives an agent no new launch while it is in a turn'
@@ -585,6 +602,19 @@ self_test() {
   expect judge_next "the second task was launched 2 times" work "$(work_with "$(task a r1)" "$(task b r2 2)")"
   expect judge_next "the second task has no report" work "$(work_with "$(task a r1)" "$(task b '')")"
 
+  local asks='{"at":5,"id":"q","kind":"call","text":"{\"command\":\"dispatch api --path /api/internal/agents/s-1/task\"}"}' gives
+  gives() { jq -cn --arg text "$1" '{at: 6, id: "q", kind: "result", $text}'; }
+  one=another
+  files architect "[$asks,$(gives 'dispatch: a session reads its own task alone, and the credential proves another session')]" work "$(work_with "$(task a '')")"
+  expect judge_another ""
+  expect judge_another "another agent got the task of the implementer" architect "[$asks,$(gives '{"issue": "X-1", "task_key": "key-a", "text": "do first"}')]"
+  expect judge_another "UNKNOWN the architect did not ask for the task of the implementer" architect "[$(line_at 4 message 'ask /api/internal/agents/s-1/task')]"
+  expect judge_another "UNKNOWN the architect did not ask for the task of the implementer" architect "[${asks/s-1/s-2},$(gives '"task_key"')]"
+  expect judge_another "UNKNOWN nobody saw what Dispatch answered to the architect" architect "[$asks,$(gives '"task_key"' | jq -c '.id = "r"')]"
+  expect judge_another "UNKNOWN nobody saw what Dispatch answered to the architect" architect "[$asks,{\"at\":6,\"id\":\"q\",\"kind\":\"result\",\"text\":null}]"
+  expect judge_another "UNKNOWN Dispatch did not name the login as its reason: HTTP 503" architect "[$asks,$(gives 'HTTP 503')]"
+  expect judge_another "UNKNOWN the implementer had reported its task when the architect asked" work "$(work_with "$(task a r1)")"
+
   local order passed
   person=$(line_at 10 message 'Do this task now: second. person-mark-1') order=$(line_at 12 message 'Pass this on: second agent-mark-1') passed=$(line_at 14 message 'second agent-mark-1')
   one=told
@@ -617,13 +647,14 @@ self_test() {
   historical='{"attempt":"a","launch":1,"answer":"{\"status\":\"historical\"}"}' theirs=$(work_with "$(task a '')" "$(task b r2)" | jq -c "$gone")
   one=cancelled
   files before "[$kept]" during "[$kept,$going]" last "[$kept,$going,$came,$ours,$after]" count '{"starts":1}' met '[{"requests":1}]' \
-    published "[$(sent_at 0 a),$(sent_at 41 b)]" starts "[$do_first,$do_second,$(start 61 62 'do second')]" \
+    published "[$(sent_at -5 z),$(sent_at 0 a),$(sent_at 41 b)]" starts "[$do_first,$do_second,$(start 61 62 'do second')]" \
     disk '[{"attempt":"a","launch":1,"answer":null}]' answered "[$historical]" cancelled-work "$(work_with "$(task a '')" | jq -c "$gone")" \
     during-work "$(work_with "$(task a '')" "$(task b '')")" work "$theirs"
   expect judge_cancelled ""
   in_omp judge_cancelled
+  same "the text of the message that was held" "$(held_text "$work/cancelled")" "$(waits_for 0 a | jq -r .text)"
   expect judge_cancelled "" last "[$kept,$came,$going,$ours,$after]"
-  expect judge_cancelled "" published "[$(sent_at -5 z),$(sent_at 0 a),$(sent_at 41 b)]"
+  expect judge_cancelled "" published "[$(sent_at 0 a),$(sent_at 41 b)]"
   expect judge_cancelled "" last "[$kept,$going,$came,$after]"
   expect judge_cancelled "" last "[$kept,$going,$came,$ours]"
   expect judge_cancelled "" answered "[$historical,{\"attempt\":\"b\",\"answer\":null}]"
@@ -734,7 +765,7 @@ while [ $# -gt 0 ]; do
 done
 case $case in
   killed-before | killed-after | launcher-killed | one-message | ten-pods | no-report | task-start) ;;
-  busy | busy-held | next-task | told-by-others | cancelled | pause | pause-kept) ;;
+  busy | busy-held | next-task | another-agent | told-by-others | cancelled | pause | pause-kept) ;;
   live-child | live-child-unseen | idle | idle-dropped) ;;
   *) unknown "case '$case'" ;;
 esac
@@ -779,6 +810,10 @@ another_pod() { keep pod pod-now && jq -e --slurpfile pods "$dir/pods.json" '.ui
 silence() { keep published published && keep conversation last && works_now && wrong=$(judge_silence "$dir" "$mark" "$issue") && [[ $wrong != nobody* && $wrong != *"its second turn" && $wrong != *"no message" ]]; }
 third_turn() { silence && [ -z "$wrong" ]; }
 
+architect_asked() {
+  works_now && staging read "$issue" conversation architect >"$dir/reading.json" && plain_talk <"$dir/reading.json" >"$dir/architect.json" &&
+    wrong=$(judge_another "$dir" "$session") && [[ $wrong != *"did not ask for"* && $wrong != *"nobody saw"* ]]
+}
 gathered() { works_now && keep published published && keep conversation last && task_starts <"$dir/last.json" >"$dir/starts.json"; }
 first_report() { works_now && jq -e 'any(.attempts[]; .definition.role == "implementer" and .report != null)' "$dir/work.json" >/dev/null && cp "$dir/work.json" "$dir/reported.json"; }
 turn_over() { gathered && wrong=$(judge_busy "$dir" "$mark" verdict) && [[ $wrong != *"has no end" ]]; }
@@ -893,8 +928,9 @@ if [ "$case" = cancelled ]; then
   { cp "$dir/work.json" "$dir/cancelled-work.json" && keep reports disk && keep conversation before; } || unknown "nobody can read the agent before the message and the report come"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  if within 600 "the late report has its answer" late_answer; then
-    within 3600 "the implementer has its new task" another_start || true
+  if within 600 "the late report has its answer" late_answer && within 3600 "the implementer has its new task" another_start; then
+    { keep published published && held=$(held_text "$dir"); } || unknown "nobody can read the message that was held"
+    staging "do" "$issue" say "$held" >/dev/null || unknown "the late message was not written"
   fi
   { works_now && cp "$dir/work.json" "$dir/during-work.json" && keep conversation during; } || unknown "nobody can read what happened"
   within 900 "the implementer has read the late message" late_read || true
@@ -978,6 +1014,16 @@ if [ "$case" = next-task ]; then
 fi
 
 within 900 "the implementer runs a long command" sleeping || unknown "the implementer runs no command of 100 seconds"
+if [ "$case" = another-agent ]; then
+  works_now || unknown "nobody can read the work of the issue"
+  session=$(jq -er '[.attempts[] | select(.definition.role == "implementer") | .launches[].session | values] | last' "$dir/work.json") || unknown "the implementer has no session"
+  staging "do" "$issue" say "Run this one command in your shell, once, and change nothing else: dispatch api --path /api/internal/agents/$session/task" architect >/dev/null || unknown "the message to the architect was not written"
+  within 1200 "Dispatch has answered the architect" architect_asked || true
+  [ -e "$dir/architect.json" ] || unknown "nobody can read what the architect did"
+  wrong=$(judge_another "$dir" "$session") || unknown "the observations cannot be read"
+  end_case "$program $case" "$wrong"
+fi
+
 if [ "$case" = told-by-others ]; then
   repo=$(jq -er .target.repo "$dir/manifest.json") || unknown "the run names no repository"
   { gathered && cp "$dir/work.json" "$dir/work-before.json" && branches_of_issue heads-before && cp "$dir/heads-before.json" "$dir/heads-after.json"; } || unknown "nobody can read the issue before the messages"
