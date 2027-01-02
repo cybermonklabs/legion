@@ -145,7 +145,7 @@ func (r *deliveryRoll) leaveSendsToTheOther(t *testing.T, killed, heir *dispatch
 		return len(r.listener.held), len(r.listener.held) == 2
 	})
 	name := r.buildName(killed)
-	killed.kill(t)
+	r.kill(t, killed)
 	<-r.listener.held
 	<-r.listener.held
 	r.awaitTheRight(t, heir)
