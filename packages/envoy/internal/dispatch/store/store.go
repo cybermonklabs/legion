@@ -19,6 +19,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -243,6 +244,12 @@ func readOptions(opts []OpenOption) (openOptions, effectivePoolSizes, error) {
 	return options, options.hooks.sizes(options.sizes.effective(options.roles)), nil
 }
 
+// MeasureTracer, where set, sees each statement of a store's pool.
+var MeasureTracer pgx.QueryTracer
+
+// MeasureMark, where set, is told each step of a migration run as the step ends.
+var MeasureMark = func(step string) {}
+
 // OpenConfig opens a store from config, which ReadConfig gave for the same opts.
 func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption) (*Store, error) {
 	options, sizes, err := readOptions(opts)
@@ -260,6 +267,9 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)
+	if MeasureTracer != nil {
+		config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer, MeasureTracer)
+	}
 	baseAppName := config.ConnConfig.RuntimeParams["application_name"]
 	if options.identity != uuid.Nil {
 		config.ConnConfig.RuntimeParams["application_name"] = SessionName(baseAppName, options.identity)
@@ -501,6 +511,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	migrations = withVectorUpdate(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
+	MeasureMark("before the baseline")
 	for plan.Baseline != nil {
 		s.beforeBaselineRun(ctx)
 		rewritten, versions, err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
@@ -508,12 +519,15 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
 		applied = append(applied, versions...)
+		MeasureMark("the baseline")
 		if err := s.vacuumRewritten(ctx, run, *plan.Baseline, rewritten); err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", plan.Baseline.Version, err)
 		}
+		MeasureMark("the vacuums after the baseline")
 		if recorded, err = s.prepareVersionTableWith(ctx, run, migrations); err != nil {
 			return applied, err
 		}
+		MeasureMark("the version table after the baseline")
 		plan = pgmigrate.PlanRun(migrations, recorded, selected)
 	}
 	if len(plan.Steps) > 0 && recorded[readRoleMigration] {
@@ -521,6 +535,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, err
 		}
 	}
+	MeasureMark("the read role")
 	step := &runState{builds: indexBuildStep{budget: s.budget}}
 	for _, migration := range plan.Steps {
 		ran, err := s.applyMigrationWith(ctx, run, migrations, migration, step, openRoleServes)
@@ -530,6 +545,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 		if err != nil {
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
+		MeasureMark(strconv.Itoa(migration.Version))
 	}
 	if err := s.grantRunnerTables(ctx, run); err != nil {
 		return applied, err
