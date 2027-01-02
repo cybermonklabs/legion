@@ -914,7 +914,7 @@ func sameCallSinceShown(catalogue *goingapi.Catalogue, row Row, now Observation,
 			return false
 		}
 	}
-	return row.Item == now.Item && !now.Deleted && (sameDocument(row.Document, now.Document) || wroteDocumentBefore(catalogue, row, plan, landings))
+	return row.Item == now.Item && !now.Deleted && (sameDocument(row.Document, now.Document) || wroteDocumentBefore(catalogue, row, plan, landings) && false)
 }
 
 // wroteDocumentBefore says whether a row of plan before row, shown with the document as row shows
