@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -574,6 +575,10 @@ func ClearExcerpts(b *store.WriteBatch, fromID string) {
 
 const staleExcerptsBatch = 100
 
+// staleExcerptsPart is the most references that a batch marks of one document: one document can hold so
+// many that a mark of all of them never fits in the limit of a step.
+const staleExcerptsPart = 10_000
+
 const staleExcerptsWalkStart = "00000000-0000-0000-0000-000000000000"
 
 type StaleExcerptsReport struct {
@@ -650,9 +655,15 @@ var markStaleDocumentStatement = `
 		where latest > greatest(coalesce(freshness, 0), coalesce(owed_version, 0))
 		  and not ` + DocumentRetired("$1::text::uuid") + `
 	),
+	part as (
+		select r.from_kind, r.from_id, r.to_kind, r.to_id from refs r
+		where r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_version < (select latest from stale)
+		limit ` + strconv.Itoa(staleExcerptsPart) + `
+	),
 	owed as (
 		update refs r set excerpt_version = null
-		where r.from_kind = 'artifact' and r.from_id = $1::text and r.excerpt_version < (select latest from stale)
+		from part p
+		where ` + isNamedReference + `
 		returning 1
 	),
 	checked as (
@@ -666,8 +677,9 @@ var markStaleDocumentStatement = `
 	select count(*) from owed`
 
 // markStaleExcerptsBatch answers the documents that it marked, and the document after which the next batch
-// starts, which is empty after the last.
+// starts, which is empty after the last. It starts after the same one where a document has more to mark.
 func markStaleExcerptsBatch(ctx context.Context, steps Background, after string, walkRows, size int, seams staleExcerptsSeams) (documents []string, through string, owed int64, err error) {
+	unfinished := false
 	err = steps.InBackground(ctx, store.BackgroundStep{
 		Name: "stale-excerpts",
 		Opening: func(ctx context.Context, tx pgx.Tx, most int) (err error) {
@@ -707,6 +719,7 @@ func markStaleExcerptsBatch(ctx context.Context, steps Background, after string,
 							return err
 						}
 						owed += marked
+						unfinished = unfinished || marked == staleExcerptsPart
 						return nil
 					})
 				}
@@ -715,6 +728,9 @@ func markStaleExcerptsBatch(ctx context.Context, steps Background, after string,
 			})
 		},
 	})
+	if unfinished {
+		through = after
+	}
 	return documents, through, owed, err
 }
 

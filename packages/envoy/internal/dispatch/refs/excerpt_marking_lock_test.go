@@ -127,3 +127,28 @@ func TestARepairThatGetsHalfOfItsOwnersRepairsThose(t *testing.T) {
 		t.Errorf("the repair owes %v, want %v", got, mentions)
 	}
 }
+
+func TestALongListOfStaleExcerptsIsMarkedInPartsThatStand(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	database := storetest.Open(t)
+	documents, _ := staleDocuments(t, database, 2)
+	const long = staleExcerptsPart + 1
+	if _, err := database.Pool.Exec(ctx, `
+		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
+		select 'artifact', $1, 'issue', 'CORE-' || n, 1 from generate_series(2, $2::integer) n
+	`, documents[0], long); err != nil {
+		t.Fatalf("give the first document %d mentions that are behind: %v", long, err)
+	}
+	var marked []int
+	owed, err := MarkStaleExcerpts(withStaleExcerptsSeams(ctx, staleExcerptsSeams{
+		batch:   staleExcerptsBatch,
+		between: func([]string) { marked = append(marked, len(owedMentions(t, database.Pool))) },
+	}), database.Pool)
+	if err != nil || owed != long+1 {
+		t.Fatalf("the repair owed %d mentions (%v), want the %d of the first document and the one of the second", owed, err, long)
+	}
+	if want := []int{staleExcerptsPart + 1, long + 1}; !slices.Equal(marked, want) {
+		t.Errorf("after each batch %v mentions are owed, want %v: a part of the first document beside the second one, then the rest", marked, want)
+	}
+}
