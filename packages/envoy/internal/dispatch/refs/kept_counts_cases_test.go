@@ -648,8 +648,6 @@ func TestTheGraphTriggersMarkEachColumnAndKindTheCountReads(t *testing.T) {
 			} {
 				w.change(pending, node("comment", p, `made_by = `+store.QuoteLiteral(author)))
 			}
-			w.change(pending, node("block", "KEPT/doc#b2", `state = 'gone'`))
-			w.change(pending, node("block", "KEPT/doc#b2", `state = 'live'`))
 			w.change(pending, node("attribute", "kept-owner", `attributes = '{"name": "owner", "targets": ["nothing"]}'`))
 			w.change(pending, node("attribute", "kept-owner", `state = 'gone'`))
 			w.change(pending, node("attribute", "kept-owner", `state = 'live'`))
@@ -771,7 +769,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 			p := w.ids.private
 			w.replica(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 				values ('block', 'KEPT/doc#b1', 'paragraph', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
-				update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`)
+				update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'KEPT/doc#b2'`)
 			w.settle()
 			type key struct{ kind, id string }
 			for _, move := range []struct{ from, to key }{
@@ -798,7 +796,7 @@ func TestAWriteMarksTheAskWhereverItChangesItsCount(t *testing.T) {
 					values ($1::uuid, 'private', 'Private', 'doc', '{}', 'KEPT/private', 'KEPT')`, private, w.ids.ask)
 			w.settle()
 			for _, found := range []struct{ name, statement string }{
-				{"a pointing block gone", `update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`},
+				{"a pointing block for its author alone", `update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'KEPT/doc#b2'`},
 				{"an author-only node's author changed", keptSQL(`update graph_nodes set made_by = '{"kind":"user","id":"bob"}' where kind = 'comment' and id = $1`, w.ids.private)},
 				{"an artifact's ref_key changed by a new slug", keptSQL(`update artifacts set slug = 'moved' where id = $1::uuid`, private)},
 			} {
