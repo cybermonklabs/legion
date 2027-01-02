@@ -33,6 +33,7 @@ go_library(
         "results_head_bases.go",
         "results_linked.go",
         "results_merge.go",
+        "results_of_check.go",
         "results_pass_stands.go",
         "results_retract.go",
         "results_rows.go",
