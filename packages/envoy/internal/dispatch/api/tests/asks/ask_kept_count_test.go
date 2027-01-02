@@ -341,8 +341,6 @@ func (k *keptServers) restore(path string) time.Time {
 	if _, err := exec.LookPath("pg_restore"); err != nil {
 		testdb.SkipOutsideCI(k.t, "pg_restore is not on PATH, and this test restores the database with it: install PostgreSQL 18's client (postgresql-client-18)")
 	}
-	// The dump creates by_hand and restores both schemas' grants. Its public
-	// schema is implicit, so recreate PostgreSQL's default before loading it.
 	if _, err := k.database.Pool.Exec(k.t.Context(), `
 		drop schema public, by_hand cascade;
 		create schema public authorization pg_database_owner;
