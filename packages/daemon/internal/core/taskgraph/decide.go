@@ -167,7 +167,9 @@ func DefaultGraph(roles []Role, ownerAlone, existingPullRequest bool) []Task {
 		case role.Type == "implementation":
 			implementation = id
 		}
-		group = append(group, id)
+		if !role.Together {
+			group = append(group, id)
+		}
 		tasks = append(tasks, task)
 	}
 	if existingPullRequest {
