@@ -1,8 +1,9 @@
-# Side-by-side runs for project-writes (the plan, not yet run)
+# The side-by-side run for project-writes (prepared, not yet run)
 
-The program compares one address at two commits, so a call that moves needs two runs:
+The kit already serves the four `/api/internal` addresses with the old decoder (since #22132), and `POST /api/v2/projects/{key}/delivery-rank` too. So one run compares Huma with the old decoder at each address: base = the kit's head, head = the writes' head. `build/sbs.cmd` with `BASE` and `HEAD_COMMIT`, which holds the subject (a run with `--route` says of itself that it is no record).
 
-1. base = the kit's head, head = the writes' head, `--route` for the four old `/api/v2` addresses and `POST /api/v2/projects/{key}/delivery-rank`. It shows that the old addresses answer, store and publish as before, and that delivery-rank on Huma equals the old decoder.
-2. base = the writes' head plus one commit that puts the four new addresses on the `Served` lists of `app/modules.go` (the old decoder then reads them), head = the writes' head, `--route` for the four new addresses. It shows Huma against the old decoder at the new address.
+The program sends each write twice under one key by itself (`generate.Variants`, "the same Idempotency-Key twice"). A write sent once at the old and once at the new address is a unit test.
 
-The cases go in a `--steps` file (`testserver.AddTourSteps`): each write twice under one key, and once at the old and once at the new address.
+# The daemon's bodies
+
+On 2 January at 06:26, `git diff legion-v61.0.0 origin/main -- packages/daemon/internal/dispatch/client.go packages/daemon/internal/dispatch/outage.go` changes `messageBody` alone. So the release and `main` build the same controller, outage and repository requests. Check again against the release that the projects move to.
