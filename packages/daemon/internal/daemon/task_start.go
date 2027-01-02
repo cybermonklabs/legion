@@ -699,6 +699,11 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if err := w.bootStore.RecordTaskSession(ctx, s.launch, s.binding.Session); err != nil || step.NoticeOnly {
 		return err
 	}
+	if s.facts.Worker.State == taskgraph.WorkerInTurn {
+		// The agent can begin the task in this turn, and the holds of its pod know a task only from a look after
+		// its bind. A free worker's next turn brings that look.
+		w.readTaskIssueAgain(s.snapshot.Issue)
+	}
 	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 		return err
 	}

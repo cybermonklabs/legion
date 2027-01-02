@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -67,12 +68,12 @@ func TestACheckHeavyIssuesVisitsReadInMemoryThatFollowsTheirSum(t *testing.T) {
 			t.Fatalf("fill HVY: %v", err)
 		}
 	}
-	bounded := func(what, view string, login telemetry.Login, query string, limit int) {
+	bounded := func(what, view string, login eventstoreaccess.Login, query string, limit int) {
 		t.Helper()
 		restore := viewInPlace(t, store, view, checkStepsFormer)
 		memory, err := readUnder(t, store, login, query, limit)
 		t.Logf("control: %s with the former events.%s: %d bytes at its peak, %v", what, view, memory, err)
-		if !telemetry.IsCode(err, 241) {
+		if !eventstoreaccess.IsCode(err, 241) {
 			t.Errorf("control: %s with the former events.%s under max_memory_usage %d answered %v, want its memory limit (code 241)", what, view, limit, err)
 		}
 		restore()
