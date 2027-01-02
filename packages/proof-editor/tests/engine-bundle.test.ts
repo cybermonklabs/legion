@@ -30,6 +30,14 @@ describe("the bundle's entry", () => {
     expect(call({ op: "find places", pieces })).toMatchObject([
       { code: [{ start: 3, end: 6, block: false }] },
     ]);
+    const texts = [{ markdown: "é `a`", mode: "latest" }];
+    const { trees } = call({ op: "display-trees", texts });
+    expect(trees.map((tree: string) => JSON.parse(tree))).toMatchObject([
+      { type: "doc", content: [{ type: "paragraph", content: [{ text: "é " }, { text: "a" }] }] },
+    ]);
+    expect(call({ op: "display-outlines", texts })).toMatchObject({
+      outlines: [{ code: [{ start: 3, end: 6, block: false }] }],
+    });
   });
 
   test("reads pieces, and writes the blocks that it gave", () => {
@@ -138,7 +146,7 @@ describe("the bundle's entry", () => {
 });
 
 describe("the built file", () => {
-  test("edits a block and reads a text in an engine that has no browser's and no Node's globals", async () => {
+  test("edits, reads and shows a text in an engine that has no browser's and no Node's globals", async () => {
     const engine = createContext({ schemaJSON: JSON.stringify(serverBlockSchema) });
     for (const name of ["console", "crypto", "TextEncoder", "TextDecoder", "process", "window"]) {
       expect(runInContext(`delete globalThis.${name}; typeof ${name}`, engine)).toBe("undefined");
@@ -149,14 +157,21 @@ describe("the built file", () => {
     const block = { type: "paragraph", content: [{ type: "text", text: "One & two words" }] };
     const changes = [{ from: 7, to: 10, with: "**2**" }];
     const given = { block, markdown: "One \\& two words", changes };
-    const request = JSON.stringify({ op: "edit blocks", blocks: [given] });
-    const answer = runInContext(`dispatchEngine.call(${JSON.stringify(request)})`, engine);
-    expect(JSON.parse(answer)).toMatchObject({ parts: [{ same: true }] });
+    const answerTo = (request: unknown) => {
+      const json = JSON.stringify(JSON.stringify(request));
+      return JSON.parse(runInContext(`dispatchEngine.call(${json})`, engine));
+    };
+    expect(answerTo({ op: "edit blocks", blocks: [given] })).toMatchObject({
+      parts: [{ same: true }],
+    });
     const pieces = [{ markdown: "- **a**\n", place: "whole", source: "sent", writeBack: true }];
-    const reading = JSON.stringify({ op: "read-pieces", pieces });
-    const readings = runInContext(`dispatchEngine.call(${JSON.stringify(reading)})`, engine);
-    expect(JSON.parse(readings)).toMatchObject({
+    expect(answerTo({ op: "read-pieces", pieces })).toMatchObject({
       readings: [{ kind: "answered", written: { markdown: "- **a**\n", same: true } }],
+    });
+    const markdown = ":::callout{}\nInside.\n:::\n\nBeside.";
+    const { trees } = answerTo({ op: "display-trees", texts: [{ markdown, mode: "latest" }] });
+    expect(JSON.parse(trees[0])).toMatchObject({
+      content: [{ type: "callout" }, { type: "paragraph" }],
     });
   });
 });

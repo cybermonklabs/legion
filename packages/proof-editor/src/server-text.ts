@@ -14,6 +14,8 @@ import { blockIdOf } from "./editor/schema/block-ids.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
 import { labelKey, PieceReader, refusalReason, STAND_IN } from "./piece-reader.js";
 import { firstMisread, withoutUnwrittenMarks } from "./read-back.js";
+import { DisplayReader, type TextForDisplay } from "./server-display.js";
+import { type Outline, withOutlineNotes } from "./server-outline.js";
 import { ServerWriting } from "./server-writing.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 import { withNamedBlocks } from "./written-blocks.js";
@@ -29,6 +31,8 @@ export interface ServerText {
   readPieces(pieces: readonly Piece[]): readonly Reading[];
   writeRuns(runs: readonly Run[]): readonly Writing[];
   countsOf(markdown: string, place: Place): TextCounts;
+  displayTrees(texts: readonly TextForDisplay[]): readonly string[];
+  displayOutlines(texts: readonly TextForDisplay[]): readonly Outline[];
 }
 
 function labelsBeside(blocks: readonly ProseMirrorNode[], labels: readonly string[] = []) {
@@ -114,11 +118,26 @@ class ServerTextEditor implements ServerText {
   readonly editor: HeadlessProofEditor;
   readonly #writing: ServerWriting;
   readonly #reader: PieceReader;
+  readonly #display: DisplayReader;
 
-  constructor(editor: HeadlessProofEditor, writing: ServerWriting, reader: PieceReader) {
+  constructor(
+    editor: HeadlessProofEditor,
+    writing: ServerWriting,
+    reader: PieceReader,
+    display: DisplayReader
+  ) {
     this.editor = editor;
     this.#writing = writing;
     this.#reader = reader;
+    this.#display = display;
+  }
+
+  displayTrees(texts: readonly TextForDisplay[]): readonly string[] {
+    return this.#display.trees(this.editor, texts);
+  }
+
+  displayOutlines(texts: readonly TextForDisplay[]): readonly Outline[] {
+    return this.#display.outlines(this.editor, texts);
   }
 
   readPieces(pieces: readonly Piece[]): readonly Reading[] {
@@ -246,14 +265,18 @@ class ServerTextEditor implements ServerText {
 export async function createServerText(blockSchema: BlockSchema): Promise<ServerText> {
   const writing = new ServerWriting();
   const reader = new PieceReader(blockSchema);
+  const display = new DisplayReader(blockSchema);
   const editor = await createHeadlessProof({
     blockSchema,
     blockId: "as written",
     placedBlocksAtTop: true,
     wrapSpec: (spec) => withNamedBlocks(reader.wrapSpec(spec)),
-    wrapRemark: reader.wrapRemark,
+    wrapRemark: (remark, typedBlocks) =>
+      typedBlocks === "refuse"
+        ? reader.wrapRemark(remark)
+        : display.wrapRemark(reader.withoutRecord(withOutlineNotes(remark))),
     writing: (settings) => writing.settings(settings),
   });
   editor.parseMarkdown("");
-  return new ServerTextEditor(editor, writing, reader);
+  return new ServerTextEditor(editor, writing, reader, display);
 }

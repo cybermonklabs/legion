@@ -39,6 +39,7 @@ export type TypedBlocksPolicy =
       readonly mode: "readOnly";
       readonly blockSchema?: BlockSchema;
       readonly getSchema: () => Schema;
+      readonly keepsServerAttributes?: boolean;
     }
   | {
       readonly mode: "strict";
@@ -147,7 +148,11 @@ function remarkTypedBlocksPolicy(options: TypedBlocksPolicy) {
       };
     }
     case "readOnly":
-      return remarkReadOnlyDirectives(options.blockSchema, options.getSchema());
+      return remarkReadOnlyDirectives(
+        options.blockSchema,
+        options.getSchema(),
+        options.keepsServerAttributes
+      );
     case "live":
       return remarkLiveTypedBlocks(options.blockSchema, options.getSchema, options.written);
     case "none":

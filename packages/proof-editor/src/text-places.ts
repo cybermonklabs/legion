@@ -6,9 +6,9 @@ import { applyParseRemarkPlugins } from "./remark-plugins.js";
 import type { Place } from "./server-text.js";
 import { utf8Offsets } from "./utf8-offsets.js";
 
-type Root = ReturnType<typeof fromMarkdown>;
-type RootContent = Root["children"][number];
-type Nodes = Root | RootContent;
+export type Root = ReturnType<typeof fromMarkdown>;
+export type RootContent = Root["children"][number];
+export type Nodes = Root | RootContent;
 
 interface Span {
   readonly start: number;
@@ -36,7 +36,7 @@ const ANSWERS: ReadonlySet<string> = new Set(["selected", "answer"]);
 
 const LINKS: ReadonlySet<string> = new Set(["link", "image", "linkReference", "imageReference"]);
 
-const wordsEnd = new WeakMap<object, number>();
+export const wordsEnd = new WeakMap<object, number>();
 
 const answersOf = new WeakMap<object, Span[]>();
 
@@ -60,7 +60,7 @@ const notePlaces: Extension = {
   },
 };
 
-function remarkNotePlaces(this: Processor): void {
+export function remarkNotePlaces(this: Processor): void {
   const data = this.data();
   data.fromMarkdownExtensions ??= [];
   data.fromMarkdownExtensions.push(notePlaces);
@@ -79,7 +79,7 @@ function blockType(block: RootContent): string {
   }
 }
 
-function placesInTree(
+export function placesInTree(
   { children }: Root,
   waiting: ReadonlySet<string>,
   at: (offset: number) => number

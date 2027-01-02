@@ -22,6 +22,7 @@ export interface ReadBlock {
 export class BlockRecord {
   #top: OpenedBlock[] = [];
   #within: OpenedBlock[] = [];
+  #records = false;
   readonly #inspect: (tree: MdastNode) => void;
   #given: MdastNode | undefined;
   #remark: RemarkParser | undefined;
@@ -34,7 +35,7 @@ export class BlockRecord {
     const read = (spec as Partial<NodeSchema>).parseMarkdown;
     if (read === undefined) return spec;
     const runner: typeof read.runner = (state, node, type) => {
-      if (!type.isBlock || node.type === "root") {
+      if (!this.#records || !type.isBlock || node.type === "root") {
         read.runner(state, node, type);
         return;
       }
@@ -48,12 +49,22 @@ export class BlockRecord {
   readonly wrapRemark = (remark: RemarkParser): RemarkParser => {
     this.#remark = remark;
     const parse = (markdown: string) => {
+      this.#records = true;
       this.#top = [];
       this.#within = this.#top;
       if (this.#given !== undefined) return this.#given;
       const tree = remark.parse(markdown) as MdastNode;
       this.#inspect(tree);
       return tree;
+    };
+    const runSync = (...args: Parameters<RemarkParser["runSync"]>) => remark.runSync(...args);
+    return { parse, runSync } as unknown as RemarkParser;
+  };
+
+  readonly withoutRecord = (remark: RemarkParser): RemarkParser => {
+    const parse = (markdown: string) => {
+      this.#records = false;
+      return remark.parse(markdown);
     };
     const runSync = (...args: Parameters<RemarkParser["runSync"]>) => remark.runSync(...args);
     return { parse, runSync } as unknown as RemarkParser;
