@@ -55,8 +55,7 @@ func AskScopeJoin(ask, spec string) string {
 }
 
 func issueSpecJoin(join, spec, holder string) string {
-	return join + ` lateral ` + store.KeyOf(spec, store.Key{Column: "id", Value: issueSpecID(holder + `.issue_key`)}) + ` on true
-		` + join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + spec + `_key.id`
+	return join + ` artifacts ` + spec + ` on ` + spec + `.id = ` + issueSpecID(holder+`.issue_key`)
 }
 
 func issueSpecID(issueKey string) string {
