@@ -29,10 +29,6 @@ func (roles dependencyRoles) makesWait(role string) func(far string) {
 	return func(far string) { linking(roles.t, roles.rig.Database)(roles.key(role), far) }
 }
 
-func (roles dependencyRoles) waitedOn(role string) func(far string) {
-	return func(far string) { linking(roles.t, roles.rig.Database)(far, roles.key(role)) }
-}
-
 func linkWhileItWaits(t *testing.T, rig *dependencyRig, project string, link func(far string), added []string, begin func() *writing) *httptest.ResponseRecorder {
 	t.Helper()
 	holder := holdProject(t, rig.Database, project)
@@ -86,42 +82,32 @@ func TestAPriorityWriteBesideANewLinkLosesNoRankRevision(t *testing.T) {
 	for i, write := range []struct {
 		name    string
 		request func(dependencyRoles) *http.Request
-		link    func(dependencyRoles) func(far string)
-		ranked  func(roles dependencyRoles, far string) (project, up, down string)
+		blocker string
 	}{
 		{"an own priority with a higher board rank", requesting(http.MethodPatch, "v2", "issue", "", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"priority": 1, "rank": map[string]string{"before": roles.key("issue root")}}
-		}), func(roles dependencyRoles) func(string) { return roles.makesWait("blocker") }, func(_ dependencyRoles, far string) (string, string, string) {
-			return far, far + "-4", far + "-1"
-		}},
+		}), "blocker"},
 		{"a create", creating("v2", func(roles dependencyRoles) map[string]any {
 			return map[string]any{"needs": []string{roles.key("unranked")}, "priority": 1, "parent": roles.key("issue root")}
-		}), func(roles dependencyRoles) func(string) { return roles.waitedOn("unranked") }, func(roles dependencyRoles, _ string) (string, string, string) {
-			return roles.project, roles.key("unranked"), roles.key("unranked root")
-		}},
+		}), "unranked"},
 	} {
-		requireStored := func(t *testing.T, answer *httptest.ResponseRecorder, roles dependencyRoles, far string) {
-			t.Helper()
-			if answer.Code/100 != 2 {
-				t.Fatalf("the write answered %d %s", answer.Code, answer.Body)
-			}
-			project, up, down := write.ranked(roles, far)
-			orders := rankOrderEventsOf(t, rig.Database, project)
-			if len(orders) != 1 || !slices.Contains(orders[0], up) || slices.Index(orders[0], up) > slices.Index(orders[0], down) {
-				t.Errorf("%s published the orders %v, want one with the issue that the write ranks up, %s, before %s", project, orders, up, down)
-			}
-		}
 		t.Run(write.name, func(t *testing.T) {
 			roles := seed(t, rig, fmt.Sprintf("RANKED%d", i))
 			begin := func() *writing { return start(t, rig.Handler, write.request(roles), nil) }
 			far := "FAR" + roles.project
-			requireStored(t, linkWhileItWaits(t, rig, roles.project, write.link(roles), []string{far}, begin), roles, far)
+			if answer := linkWhileItWaits(t, rig, roles.project, roles.makesWait(write.blocker), []string{far}, begin); answer.Code/100 != 2 {
+				t.Fatalf("the write answered %d %s", answer.Code, answer.Body)
+			}
+			up, down := far+"-4", far+"-1"
+			if orders := rankOrderEventsOf(t, rig.Database, far); len(orders) != 1 || !slices.Contains(orders[0], up) || slices.Index(orders[0], up) > slices.Index(orders[0], down) {
+				t.Errorf("%s published the orders %v, want one with the issue that the write ranks up, %s, before %s", far, orders, up, down)
+			}
 		})
 		t.Run(write.name+" whose projects change at each attempt", func(t *testing.T) {
 			roles := seed(t, rig, fmt.Sprintf("RANKED%d", i+10))
 			request := repeated(t, write.request(roles))
 			events := projectEvents(t, roles)
-			wantConflict(t, movesEachProjectSet(t, rig, roles.project, write.link(roles),
+			wantConflict(t, movesEachProjectSet(t, rig, roles.project, roles.makesWait(write.blocker),
 				func(stale *staleReads) *writing { return start(t, rig.Handler, request(), stale.beforeLocks) }))
 			if now := projectEvents(t, roles); now != events {
 				t.Errorf("the refused write left %d events, want %d", now, events)
