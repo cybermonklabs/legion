@@ -1,0 +1,48 @@
+// TestProbeGapACheckAfterADoBlockInAStatementRefusedForAnotherReason is a scratch probe
+// (INFRA-10310), not for merge. Each case runs check on a migration under no record, reads every
+// "record finding: " line of the refusal, then runs check again under a record that lists each of
+// those findings once, and wants it to pass.
+func TestProbeGapACheckAfterADoBlockInAStatementRefusedForAnotherReason(t *testing.T) {
+	const do = "do $$ begin end $$;"
+	finding := regexp.MustCompile(`(?m)^record finding: (.+)$`)
+	for _, tc := range []struct{ name, sql string }{
+		{"an undecided CHECK after a DO block in a statement refused for another reason",
+			do + "\nalter table issues add column links_seq bigint not null default 0 check (links_seq >= abs(-1)), enable row level security;\n"},
+		{"a CHECK the evaluator passes after a DO block in a statement refused for another reason",
+			do + "\nalter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), enable row level security;\n"},
+		{"control: an undecided CHECK after a DO block in a statement refused for nothing else",
+			do + "\nalter table issues add column links_seq bigint not null default 0 check (links_seq >= abs(-1));\n"},
+		{"control: a statement refused for another reason with no DO block before it",
+			"alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0), enable row level security;\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gitRepository(t, claimsReader, map[string]string{recordedProbe: tc.sql})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			text := out.String()
+			if err != nil {
+				text += "\n" + err.Error()
+			}
+			t.Logf("PROBE under no record: err=%v\noutput: %s", err, out.String())
+			var findings []string
+			for _, m := range finding.FindAllStringSubmatch(text, -1) {
+				if !slices.Contains(findings, m[1]) {
+					findings = append(findings, m[1])
+				}
+			}
+			t.Logf("PROBE findings read: %q", findings)
+			if err == nil {
+				t.Fatalf("check under no record passed, want a refusal")
+			}
+			useRecords(t, acceptedMigration{version: 20990101000000, path: recordedProbe, fileSHA256: fileSum(tc.sql), previous: []string{commitAt(t, "HEAD~1")},
+				findings: findings, reason: "the probe's audit"})
+			out.Reset()
+			if err := check(&out, "HEAD~1", "HEAD", runStandalone); err != nil {
+				t.Errorf("PROBE check under a record of each finding %q = %v with output %q, want no refusal", findings, err, out.String())
+			} else {
+				t.Logf("PROBE check under a record of each finding %q passed; output: %s", findings, out.String())
+			}
+		})
+	}
+}
