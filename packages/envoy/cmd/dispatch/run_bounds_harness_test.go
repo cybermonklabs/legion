@@ -349,6 +349,7 @@ func (s *runServer) launch(t *testing.T, env ...string) {
 		"DISPATCH_DECISION_MODEL_ENDPOINT=" + s.model.url,
 		"DISPATCH_DECISION_MODEL_TOKEN_FILE=" + s.model.tokenFile,
 		"SSL_CERT_FILE=" + s.model.certFile,
+		runBoundsRoomsEnv + "=1",
 	}, env...)
 	server := s.memory.start(t)
 	s.memoryServer = server
@@ -877,6 +878,14 @@ func (s *runServer) rest(t *testing.T) runRest {
 		if err != nil {
 			t.Fatal(err)
 		}
+		if figures.ResidentRooms > 0 {
+			if err := s.closeUnusedRooms(); err != nil {
+				t.Fatal(err)
+			}
+			if figures, err = s.vars(); err != nil {
+				t.Fatal(err)
+			}
+		}
 		return fmt.Sprintf("%d rooms resident", figures.ResidentRooms), figures.ResidentRooms == 0
 	})
 	s.settle(t)
@@ -897,6 +906,21 @@ func (s *runServer) rest(t *testing.T) runRest {
 		testwait.Pause(200 * time.Millisecond)
 	}
 	return least
+}
+
+// closeUnusedRooms runs one pass of the server's closer of unused document rooms (closeRoomsOnAsk):
+// the pass the server's idle timer runs once a room nothing uses has been unused for its idle
+// minute, asked for now so that rest does not wait out that minute and the timer's half-minute pass.
+// A room a socket still uses, or one kept after an edit (keptAfterEdit), stays open as it would.
+func (s *runServer) closeUnusedRooms() error {
+	answer, err := s.trySend(http.MethodPost, runBoundsRoomsPath, "", nil, http.Header{})
+	if err != nil {
+		return err
+	}
+	if answer.status != http.StatusNoContent {
+		return fmt.Errorf("POST %s = %d, want %d: %.300s", runBoundsRoomsPath, answer.status, http.StatusNoContent, answer.body)
+	}
+	return nil
 }
 
 func (s *runServer) liveHeap(t *testing.T) int64 {
