@@ -414,6 +414,10 @@ The six share one module, which pins their dependency versions, and one image; t
   - `rolelease` holds the rules: a claim, a release, a send, who may read and confirm, a wake, a suspended role.
     It gets values and the time, and it returns the next record or a refusal.
 
+    A limited member's session sees a public project only where its login names it (`Caller.Limited`): it holds and reads roles of its own projects alone, gets no message that names another, and holds no role that belongs to no project, since nobody can say what the messages of such a role speak of.
+    Only a session that calls the service itself is judged so: a listener passes no member on, so no agent of a limited member may come through one.
+    The stored lease of such a holder carries the word `limited`, which a build that does not know it cannot read.
+
   - `internal/rolemailbox` keeps the messages of each role, reads them in order, and ends each by a receipt, a refusal or its age.
     It asks the engine who may read and confirm, and what to say of an end, so it knows no lease and no project.
 

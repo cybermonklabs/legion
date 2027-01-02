@@ -196,6 +196,9 @@ func TestWhoSeesACopy(t *testing.T) {
 		{"nobody can say", []string{"ACME", "CORE"}, session("s1", "ACME"), nil, rolelease.Unknown},
 		{"one is private, and nobody can say of the other", []string{"CORE", "ZED"}, session("s1"), map[string]rolelease.Answer{"ZED": rolelease.No}, rolelease.No},
 		{"a service", []string{"CORE", "ZED"}, service, nil, rolelease.Yes},
+		{"a limited member, and the token names each one", []string{"ACME", "CORE"}, limited(session("s1", "ACME", "CORE")), nil, rolelease.Yes},
+		{"a limited member, and the other one is public", []string{"ACME", "CORE"}, limited(session("s1", "ACME")), map[string]rolelease.Answer{"CORE": rolelease.Yes}, rolelease.No},
+		{"a limited member, and nobody can say", []string{"ACME", "CORE"}, limited(session("s1", "ACME")), nil, rolelease.No},
 	} {
 		c := rolelease.Mentions{Projects: row.names, Placed: true}
 		if got := rolelease.MaySee(c, row.by, answers(row.public)); got != row.want {

@@ -124,7 +124,7 @@ func (s *realService) instant() time.Time {
 }
 
 func realScope(projects ...string) native.TokenAnswer {
-	return native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:ada@example.com"}
+	return native.TokenAnswer{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:ada@example.com", Member: native.TokenMemberFull}
 }
 
 func realRights(t testing.TB, session string, projects ...string) nativeclient.Rights {

@@ -287,10 +287,31 @@ func TestWhatACallerHears(t *testing.T) {
 	require.Equal(t, native.RoleChainRefusalUnknownProtocol, refused.Reason)
 }
 
+func TestASessionThatCallsItselfIsLimitedUnlessItsLoginSaysFull(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		subject, kind, member string
+		limited               bool
+	}{
+		{native.RoleCallerSession, native.RoleCallerSession, native.TokenMemberFull, false},
+		{native.RoleCallerSession, native.RoleCallerSession, native.TokenMemberLimited, true},
+		{native.RoleCallerSession, native.RoleCallerSession, "", true},
+		{native.RoleCallerListener, native.RoleCallerSession, "", false},
+		{native.RoleCallerListener, native.RoleCallerUnnamed, "", false},
+		{native.RoleCallerDaemon, native.RoleCallerDaemon, "", false},
+		{native.RoleCallerDispatch, native.RoleCallerDispatch, "", false},
+	} {
+		scope := named("ACME")
+		scope.Member = row.member
+		caller := callerOf(Caller{Subject: native.RoleServiceCaller{Kind: row.subject}, Verified: native.VerifiedDelegatedCaller{Kind: row.kind, Scope: scope}})
+		require.Equal(t, row.limited, caller.Limited, "a %s, called by a %s, whose login says %q", row.kind, row.subject, row.member)
+	}
+}
+
 func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	t.Parallel()
 	principal := func(session string, scope native.CanonicalScope) string {
-		scope.Owner = "owner-1"
+		scope.Owner, scope.Member = "owner-1", native.TokenMemberFull
 		caller := callerOf(Caller{
 			Subject:  native.RoleServiceCaller{Kind: native.RoleCallerSession, Identity: session, ContextID: "context-1"},
 			Verified: native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope},

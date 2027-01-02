@@ -136,18 +136,27 @@ func TestClaimDecisions(t *testing.T) {
 }
 
 func TestAClaimNeedsTheRolesProject(t *testing.T) {
+	won := native.RoleClaimAnswer{Result: "held", HolderEpoch: uint64(now.UnixMicro())}
+	barred := native.RoleClaimAnswer{Result: "refused", Reason: "not_allowed"}
 	for _, row := range []struct {
-		what   string
-		by     rolelease.Caller
-		public rolelease.Public
-		want   native.RoleClaimAnswer
+		what    string
+		project string
+		by      rolelease.Caller
+		public  rolelease.Public
+		want    native.RoleClaimAnswer
 	}{
-		{"the token names it", session("s2", "ACME"), nobodyKnows, native.RoleClaimAnswer{Result: "held", HolderEpoch: uint64(now.UnixMicro())}},
-		{"the project is public", session("s2"), everyoneSees, native.RoleClaimAnswer{Result: "held", HolderEpoch: uint64(now.UnixMicro())}},
-		{"the project is private", session("s2", "CORE"), private, native.RoleClaimAnswer{Result: "refused", Reason: "not_allowed"}},
-		{"nobody can say", session("s2", "CORE"), nobodyKnows, native.RoleClaimAnswer{Result: "unavailable", RetryAfterMs: 5000}},
+		{"the token names it", "ACME", session("s2", "ACME"), nobodyKnows, won},
+		{"the project is public", "ACME", session("s2"), everyoneSees, won},
+		{"the project is private", "ACME", session("s2", "CORE"), private, barred},
+		{"nobody can say", "ACME", session("s2", "CORE"), nobodyKnows, native.RoleClaimAnswer{Result: "unavailable", RetryAfterMs: 5000}},
+		{"the role is of no project", "_", session("s2", "CORE"), private, won},
+		{"the token of a limited member names it", "ACME", limited(session("s2", "ACME")), nobodyKnows, won},
+		{"the project is public, for a limited member", "ACME", limited(session("s2", "CORE")), everyoneSees, barred},
+		{"nobody can say, for a limited member", "ACME", limited(session("s2", "CORE")), nobodyKnows, barred},
+		{"the role is of no project, for a limited member", "_", limited(session("s2", "CORE")), everyoneSees, barred},
 	} {
-		d := rolelease.Claim(rolelease.ClaimInput{Facts: facts(heldBy()), By: row.by, Public: row.public, Ask: native.RoleClaimRequest{ClientInstanceID: "p2", Mode: soft}})
+		lease := heldBy(func(l *rolelease.Lease) { l.Role.Project = row.project })
+		d := rolelease.Claim(rolelease.ClaimInput{Facts: facts(lease), By: row.by, Public: row.public, Ask: native.RoleClaimRequest{ClientInstanceID: "p2", Mode: soft}})
 		if !reflect.DeepEqual(d.Answer, row.want) || (d.Next != nil) != (row.want.Result == "held") {
 			t.Errorf("%s: %+v, writes %+v", row.what, d.Answer, d.Next)
 		}
@@ -295,6 +304,9 @@ func TestTheLeaseHoldsThePrincipalThatItsHolderNamedLast(t *testing.T) {
 	}
 	if d := claim(at(first), as("s1", ""), "p1", soft); d.Answer.HolderEpoch != first.Epoch || d.Next != nil {
 		t.Errorf("a claim that names nobody: %+v, writes %+v", d.Answer, d.Next)
+	}
+	if d := claim(at(named.Next), limited(as("s1", "bob")), "p1", soft); d.Next == nil || d.Next.Epoch != first.Epoch || !d.Next.Holder.Sees.Limited {
+		t.Errorf("once its member is limited, the holder's claim: %+v, writes %+v", d.Answer, d.Next)
 	}
 	for what, f := range map[string]rolelease.Facts{"the lease": facts(*first), "the key of a suspended role": facts(leaseless(), keyOfS1, suspended)} {
 		if d := claim(f, as("s1", ""), "p2", soft); d.Next == nil || d.Next.Holder.Process != "p2" || d.Next.Holder.Principal != "ann" {

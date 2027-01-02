@@ -208,6 +208,9 @@ func TestSlackAndProjectMailWaitForTheListOfPrivateProjects(t *testing.T) {
 		{"Slack for a limited member with an unread list", slackEvent, "slack", visible.ListUnread, limitedTo, 0, 0},
 		{"project mail without synced", issueOfACME, "agent", visible.ListPartial, "full", 0, 1},
 		{"project mail with an unread list", issueOfACME, "agent", visible.ListUnread, "full", 0, 1},
+		{"project mail of a public project that the rights do not name", issueOfACME, "agent", visible.ListWhole, "full", 1, 0},
+		{"the same for a limited member", issueOfACME, "agent", visible.ListWhole, limitedTo, 0, 0},
+		{"project mail of a limited member's own project", "notifications.dispatch.issue.BETA.BETA-1.issue.updated", "agent", visible.ListWhole, limitedTo, 1, 0},
 		{"GitHub for a limited member", "notifications.github.acme.widgets.push", "github", visible.ListWhole, limitedTo, 0, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {

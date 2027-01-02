@@ -292,7 +292,7 @@ func TestASessionIsServedThroughAListenerAsWhenItCallsItself(t *testing.T) {
 		name string
 		as   func(id string, scope native.CanonicalScope) speaker
 	}{
-		{"itself", func(id string, scope native.CanonicalScope) speaker { return s.session(t, id, scope) }},
+		{"itself", func(id string, scope native.CanonicalScope) speaker { return s.session(t, id, fullMember(scope)) }},
 		{"through", hub.forSession},
 	} {
 		t.Run(way.name, func(t *testing.T) {
@@ -507,17 +507,17 @@ func TestAHeldRoleLooksFreeOnlyWhereItsHolderIsPrivate(t *testing.T) {
 		"nobody": hub, "a session of the scope public": hub.forSession("ses_x", public(person)),
 		"a session that nobody verified": hub.forSession("ses_y", public(native.RoleUnverified)),
 		"a session of another project":   hub.forSession("ses_z", named("CORE")),
-		"such a session itself":          s.session(t, "ses_z", named("CORE")),
+		"such a session itself":          s.session(t, "ses_z", fullMember(named("CORE"))),
 	} {
 		read := who.read(t, open)
 		require.Equal(t, native.LeaseResultLease, read.Result, what)
 		require.Equal(t, "ses_acme", read.Holder.Session, what)
 		require.Equal(t, native.LeaseResultNoLease, who.read(t, hidden).Result, what)
 	}
-	refused := s.session(t, "ses_z", named("CORE")).claim(t, open, soft, "")
+	refused := s.session(t, "ses_z", fullMember(named("CORE"))).claim(t, open, soft, "")
 	require.Equal(t, native.RoleClaimRefusalHeldByOther, refused.Reason)
 	require.Equal(t, "ses_acme", refused.Holder.Session)
-	require.Nil(t, s.session(t, "ses_z", named("CORE")).claim(t, hidden, soft, "").Holder)
+	require.Nil(t, s.session(t, "ses_z", fullMember(named("CORE"))).claim(t, hidden, soft, "").Holder)
 }
 
 func TestADaemonBehindAListenerReadsWhoHoldsARoleOfItsProject(t *testing.T) {
@@ -544,7 +544,7 @@ func TestNoDaemonReadsWhoHoldsARoleWithNoProject(t *testing.T) {
 	t.Parallel()
 	s := startGranted(t, served(), served())
 	own, nowhere := acme("reviewer"), rolelease.Role{Project: contracts.NoProject, Name: "reviewer"}
-	scope, holder := behind("daemon:acme", named("ACME")), s.session(t, "ses_a", named("ACME"))
+	scope, holder := behind("daemon:acme", named("ACME")), s.session(t, "ses_a", fullMember(named("ACME")))
 	s.seen(t, "ses_a", "p1")
 	holder.takes(t, own)
 	holder.takes(t, nowhere)

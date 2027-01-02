@@ -31,6 +31,11 @@ func named(projects ...string) native.CanonicalScope {
 	return native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: person}
 }
 
+func fullMember(scope native.CanonicalScope) native.CanonicalScope {
+	scope.Member = native.TokenMemberFull
+	return scope
+}
+
 func everyProject() native.CanonicalScope {
 	return native.CanonicalScope{Scope: native.RoleScopeAll, Projects: []string{}, OnBehalfOf: person}
 }

@@ -73,6 +73,7 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 func TestWhichMessageWakes(t *testing.T) {
 	unknownSight := heldBy(func(l *rolelease.Lease) { l.Holder.Sees = rolelease.Visibility{} })
 	noContext := heldBy(func(l *rolelease.Lease) { l.Holder.Context = "" })
+	ofLimited := heldBy(func(l *rolelease.Lease) { l.Holder.Sees.Limited = true })
 	hidden, shown := unread("hidden", "ACME", "CORE"), unread("shown", "ACME")
 	entry := func(asked native.LoginEntry) rolelease.Unread {
 		u := unread(string(asked), "ACME")
@@ -98,6 +99,9 @@ func TestWhichMessageWakes(t *testing.T) {
 		{"the live holder sees the second one", facts(heldBy(), seen(0)), []rolelease.Unread{hidden, shown}, private, rolelease.NudgePush, ""},
 		{"nobody can say whether the live holder sees it", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, nobodyKnows, rolelease.NudgePush, ""},
 		{"nobody knows what the live holder sees", facts(unknownSight, seen(0)), []rolelease.Unread{hidden}, private, rolelease.NudgePush, ""},
+		{"the live holder sees it, since its other project is public", facts(heldBy(), seen(0)), []rolelease.Unread{hidden}, everyoneSees, rolelease.NudgePush, ""},
+		{"the same, and the live holder's member is limited", facts(ofLimited, seen(0)), []rolelease.Unread{hidden}, everyoneSees, 0, ""},
+		{"the second one names the project of the limited member alone", facts(ofLimited, seen(0)), []rolelease.Unread{hidden, shown}, everyoneSees, rolelease.NudgePush, ""},
 		{"nobody knows the live holder's context", facts(noContext, seen(0)), []rolelease.Unread{shown}, private, 0, ""},
 		{"the holder that is gone does not see it", facts(heldBy()), []rolelease.Unread{hidden}, private, 0, ""},
 		{"the holder that is gone sees the second one", facts(heldBy()), []rolelease.Unread{hidden, shown}, private, rolelease.NudgeRole, "shown"},
