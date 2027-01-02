@@ -351,7 +351,297 @@ func TestWindowReviewPointsPostedProof(t *testing.T) {
 			}
 		})
 	}
+	runWindowReviewProofQueueCases(t)
 	t.Error("proof output requested: deliberately print the remote Bazel test log")
+}
+
+type windowReviewProofPlace uint8
+
+const (
+	proofOutside windowReviewProofPlace = iota
+	proofUnread
+	proofCurrent
+	proofOlder
+)
+
+type windowReviewProofQueueCase struct {
+	scenario, mode        string
+	upper, bottom, middle windowReviewProofPlace
+	declined, failedRead  int
+	refusedUpper          bool
+	heldBy                int
+	possible              string
+	places                []int
+}
+
+func runWindowReviewProofQueueCases(t *testing.T) {
+	t.Helper()
+	for _, row := range []windowReviewProofQueueCase{
+		{scenario: "D", mode: "middle_outside", bottom: proofOlder, declined: 3},
+		{scenario: "D", mode: "middle_at_head", bottom: proofOlder, middle: proofCurrent, declined: 3, heldBy: 3},
+		{scenario: "D", mode: "scenario", bottom: proofOlder, middle: proofUnread, declined: 3, possible: "#3", places: []int{3}},
+		{scenario: "E", mode: "bottom_outside", middle: proofCurrent, declined: 3, possible: "#5", places: []int{5}},
+		{scenario: "E", mode: "both_at_head", bottom: proofCurrent, middle: proofCurrent, declined: 3, heldBy: 2},
+		{scenario: "E", mode: "bottom_unread", bottom: proofUnread, middle: proofCurrent, declined: 3, possible: "#2 or #5", places: []int{3, 5}},
+		{scenario: "E", mode: "scenario", bottom: proofUnread, middle: proofOlder, declined: 3, possible: "#2 or #5", places: []int{3, 4, 5}},
+		{scenario: "F", mode: "upper_at_head", upper: proofCurrent, bottom: proofUnread, middle: proofOlder, declined: 3, failedRead: 4, heldBy: 2},
+		{scenario: "F", mode: "upper_outside", bottom: proofUnread, middle: proofOlder, declined: 3, failedRead: 4, possible: "#2", places: []int{3, 4}},
+		{scenario: "F", mode: "upper_refused_outside", upper: proofOlder, bottom: proofUnread, middle: proofOlder, declined: 3, failedRead: 4, refusedUpper: true, possible: "#2", places: []int{2}},
+		{scenario: "F", mode: "scenario", upper: proofOlder, bottom: proofUnread, middle: proofOlder, declined: 3, failedRead: 4, possible: "#2", places: []int{2, 3, 4}},
+		{scenario: "G", mode: "no_cause", bottom: proofCurrent, middle: proofOlder, possible: "#2", places: []int{4}},
+		{scenario: "G", mode: "scenario", bottom: proofCurrent, middle: proofOlder, failedRead: 4, possible: "#2", places: []int{4}},
+	} {
+		t.Run(row.scenario+"/"+row.mode, func(t *testing.T) {
+			runWindowReviewProofQueueCase(t, row)
+		})
+	}
+}
+
+func runWindowReviewProofQueueCase(t *testing.T, row windowReviewProofQueueCase) {
+	t.Helper()
+	r := factWaitRig(t)
+	h := r.h
+	h.ReadOnClock()
+	issue := func(n int) string { return fmt.Sprintf("ACME-%d", n) }
+	branch := func(n int) string { return fmt.Sprintf("b%d", n) }
+	bottom, middle := 3, 4
+	if row.scenario == "D" {
+		bottom, middle = 4, 3
+	}
+	r.issue(issue(1), "ACME", 1, "M")
+	r.issue(issue(2), "ACME", 1, "A")
+	r.issue(issue(bottom), "ACME", 1, "Y")
+	middleRank := "Z"
+	subjectFiles := []string{"s.txt"}
+	middleFiles := map[string]string{"middle.txt": "middle\n"}
+	if row.scenario == "D" {
+		middleRank = "F"
+		subjectFiles = append(subjectFiles, "t.txt")
+		middleFiles["t.txt"] = "middle conflicts\n"
+	}
+	r.issue(issue(middle), "ACME", 1, middleRank)
+	subject := r.open(1, issue(1), true, subjectFiles...)
+	heads := map[int]string{1: subject}
+	old := make(map[int]string)
+	old[bottom] = h.Commit(r.base, "old bottom", map[string]string{"bottom.txt": "old bottom\n"})
+	heads[bottom] = h.Commit(old[bottom], "bottom", map[string]string{"bottom.txt": "bottom\n"})
+	old[middle] = h.Commit(heads[bottom], "old middle", map[string]string{"middle.txt": "old middle\n"})
+	heads[middle] = h.Commit(old[middle], "middle", middleFiles)
+	old[2] = h.Commit(heads[middle], "old upper", map[string]string{"s.txt": "old upper conflicts\n"})
+	heads[2] = h.Commit(old[2], "upper", map[string]string{"s.txt": "upper conflicts\n"})
+	for _, layer := range []struct {
+		number int
+		base   string
+	}{{bottom, "main"}, {middle, branch(bottom)}, {2, branch(middle)}} {
+		n := layer.number
+		h.OpenLinked(n, issue(n), heads[n], branch(n), layer.base)
+		h.Stack(n, 7, "main")
+		h.Approve(n, heads[n])
+		h.Settle(n, heads[n])
+	}
+	places := map[int]windowReviewProofPlace{2: row.upper, bottom: row.bottom, middle: row.middle}
+	numbers := []int{2, 3, 4}
+	var excluded []int
+	switch row.scenario {
+	case "D":
+		excluded = []int{bottom}
+	case "E":
+		r.issue(issue(5), "ACME", 1, "H")
+		old[5] = h.Commit(r.base, "old peer", map[string]string{"s.txt": "old peer conflicts\n"})
+		heads[5] = h.Commit(old[5], "peer", map[string]string{"s.txt": "peer conflicts\n"})
+		h.OpenLinked(5, issue(5), heads[5], branch(5), "main")
+		h.Approve(5, heads[5])
+		h.Settle(5, heads[5])
+		places[5] = proofOlder
+		numbers = append(numbers, 5)
+		excluded = []int{middle, 5}
+	case "F":
+		excluded = []int{middle}
+	}
+	if row.refusedUpper {
+		h.RequestChanges(2, "alice", heads[2])
+	}
+	h.Reconcile()
+	if row.declined != 0 {
+		r.results.reject(issue(row.declined))
+		if places[row.declined] == proofUnread {
+			h.Evaluator.Bot = windowReviewProofDeclinesBottom{BotView: h.Evaluator.Bot, number: row.declined}
+		}
+	}
+
+	const staging = "11111111-1111-4111-8111-111111111111"
+	if len(excluded) > 0 {
+		h.Exec(`insert into merge_bot_stagings(repo,id,group_id,base_sha,members,commits,verdict,ended_at) values ($1,$2,$2,$3,'[]','[]','leaves',now())`, mergewindowtest.Repo, staging, r.base)
+		for _, n := range excluded {
+			h.Exec(`insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test) values ($1,$2,$3,$4,$5,'own_failure',1,'//pkg:test')`, mergewindowtest.Repo, staging, n, heads[n], issue(n))
+		}
+	}
+
+	seedQueue := func(number int, head string) {
+		tag := h.Exec(`update pull_request_window_facts set queued=true, queue_head=$3 where repo=$1 and number=$2`,
+			mergewindowtest.Repo, number, head)
+		if tag.RowsAffected() != 1 {
+			t.Fatalf("queue fixture changed %d rows for #%d", tag.RowsAffected(), number)
+		}
+	}
+	if row.failedRead != 0 {
+		seedQueue(row.failedRead, old[row.failedRead])
+		h.GitHub.FailQueueReads(1)
+		if err := h.TryReconcile(); err == nil || !strings.Contains(err.Error(), "Something went wrong while executing your query.") {
+			t.Fatalf("expected a refused merge queue read, got %v", err)
+		}
+	}
+	entries := []windowReviewProofQueuePlace{}
+	for _, n := range numbers {
+		switch places[n] {
+		case proofUnread:
+			h.MoveUnread(n, true)
+		case proofCurrent, proofOlder:
+			head := heads[n]
+			if places[n] == proofOlder {
+				head = old[n]
+			}
+			entries = append(entries, windowReviewProofQueuePlace{Number: n, Head: head, Position: len(entries) + 1, State: "QUEUED"})
+			seedQueue(n, head)
+		}
+	}
+	assertWindowReviewProofConflicts(t, r, subject, heads[2], heads[middle], heads[bottom], row.scenario == "D")
+	if peer := heads[5]; peer != "" {
+		ans, err := h.Evaluator.Worker.Conflicts(t.Context(), conflicts.Request{Repo: mergewindowtest.Repo, Base: r.base,
+			Questions: []conflicts.Question{{Head: subject, Protected: peer}}})
+		if err != nil || len(ans.Answers) != 1 || ans.Answers[0].Verdict != conflicts.VerdictConflict {
+			t.Fatalf("the conflict worker must report a conflict with #5: %+v, %v", ans, err)
+		}
+	}
+
+	var lastQueueRead time.Time
+	if err := h.Store.Pool.QueryRow(t.Context(),
+		`select greatest($2::timestamptz, max(read_at)) from merge_bot_queue_reads where repo=$1`,
+		mergewindowtest.Repo, h.Clock.Now()).Scan(&lastQueueRead); err != nil {
+		t.Fatalf("read the last recorded queue observation: %v", err)
+	}
+	h.Clock.Set(lastQueueRead.Add(time.Microsecond))
+	pass := func() {
+		now := h.Clock.Now()
+		h.Exec(`update merge_window_repositories set read_at=$2 where repo=$1`, mergewindowtest.Repo, now)
+		h.Exec(`insert into merge_bot_queue_reads (repo,read_at,groups,entries) values ($1,$2,'[]',$3) on conflict (repo,read_at) do update set entries=excluded.entries`,
+			mergewindowtest.Repo, now, entries)
+		h.ReadGitHubSweep()
+		h.Pass()
+	}
+	pass()
+	h.Clock.Advance(mergewindow.GitHubReadBound + time.Second)
+	pass()
+
+	run, posted := h.GitHub.LatestCheckRun(subject)
+	var line string
+	for _, text := range strings.Split(run.Summary, "\n") {
+		if strings.HasPrefix(text, "#1 (") {
+			line = text
+			break
+		}
+	}
+	t.Logf("POSTED scenario=%s mode=%s found=%t id=%d conclusion=%q title=%q line=%q", row.scenario, row.mode, posted, run.ID, run.Conclusion, run.Title, line)
+	if !posted || run.Name != "merge-window" || run.Head != subject || line == "" {
+		t.Fatalf("expected the subject's posted merge-window check and summary line, got %+v", run)
+	}
+	_, snapshot := r.last(t)
+	if snapshot.Bot == nil || snapshot.Unread != "" || snapshot.GiveWay || snapshot.QueueUnread != "" || len(snapshot.Queue) != len(entries) {
+		t.Fatalf("unexpected repository inputs: unread=%q giveWay=%t queueUnread=%q queue=%+v bot=%+v",
+			snapshot.Unread, snapshot.GiveWay, snapshot.QueueUnread, snapshot.Queue, snapshot.Bot)
+	}
+	pulls := make(map[int]mergewindow.PullRequest)
+	for _, p := range snapshot.PullRequests {
+		pulls[p.Number] = p
+	}
+	queueFact := func(n int) string { return fmt.Sprintf("the queue of #%d", n) }
+	var cause string
+	for _, n := range numbers {
+		p := pulls[n]
+		place := places[n]
+		at := ""
+		if place == proofCurrent {
+			at = heads[n]
+		} else if place == proofOlder {
+			at = old[n]
+		}
+		marked := slices.Contains(p.Unread, mergewindow.UnreadQueue)
+		unread := mergewindow.QueuePlaceUnread(p)
+		isExcluded := slices.Contains(snapshot.Bot.Excluded, mergewindow.HeadRef{Number: n, Head: p.Head})
+		recorded := slices.ContainsFunc(snapshot.Queue, func(q mergewindow.QueueEntry) bool { return q.Number == n && q.Head == at })
+		take, asked := snapshot.Bot.Takes[n]
+		storedCause := p.UnreadCauses[mergewindow.UnreadQueue]
+		t.Logf("INPUTS scenario=%s mode=%s pull=%d queued=%t older_commit=%t unread=%t unread_mark=%t excluded=%t asked=%t take=%t bot_unread=%q cause=%q",
+			row.scenario, row.mode, n, p.Queued, at != "" && at != p.Head, unread, marked, isExcluded, asked, take.Take, take.Unread, storedCause)
+		above := mergewindow.CompareRank(p.Rank, pulls[1].Rank) == mergewindow.Above
+		if p.Head != heads[n] || p.Queued != (at != "") || p.QueueHead != at || recorded != (at != "") ||
+			unread != (place == proofUnread || place == proofOlder) || isExcluded != slices.Contains(excluded, n) ||
+			!p.Rank.Known || above != (n == 2 || n == 5 || n == middle && row.scenario == "D") {
+			t.Fatalf("#%d: wrong head, queue place, exclusion or rank: pull=%+v queue=%+v bot=%+v", n, p, snapshot.Queue, snapshot.Bot)
+		}
+		if n == row.failedRead {
+			if !strings.HasPrefix(storedCause, "the read of the merge queue failed: ") {
+				t.Fatalf("#%d: the loader did not attach the recorded read failure", n)
+			}
+			cause = storedCause
+		} else if storedCause != "" {
+			t.Fatalf("#%d: unexpected queue read cause %q", n, storedCause)
+		}
+		switch {
+		case n == row.declined && place != proofCurrent:
+			if !asked || take.Take || take.Running || take.Unread != "" {
+				t.Fatalf("#%d: expected the bot to decline it, got %+v (asked %t)", n, take, asked)
+			}
+		case n == 2 && row.refusedUpper:
+			if p.GitHubReadiness == nil || p.GitHubReadiness.Review != "CHANGES_REQUESTED" {
+				t.Fatalf("#2: GitHub must refuse its review outside the queue, got %+v", p.GitHubReadiness)
+			}
+		case n == 2 && place == proofOlder, row.scenario == "G" && n == middle:
+			if !asked || take.Take || take.Running || take.Unread != queueFact(n) {
+				t.Fatalf("#%d: expected the real bot to wait on its own queue place, got %+v (asked %t)", n, take, asked)
+			}
+		case n == 2 && place == proofOutside:
+			if !asked || !take.Take || take.Running || take.Unread != "" {
+				t.Fatalf("#2: expected the real bot to take it, got %+v (asked %t)", take, asked)
+			}
+		}
+	}
+	if p, m, b := pulls[2], pulls[middle], pulls[bottom]; p.BaseRef != m.HeadRef || m.BaseRef != b.HeadRef || b.BaseRef != "main" ||
+		p.Stack == nil || m.Stack == nil || b.Stack == nil || p.Stack.Number != 7 || m.Stack.Number != 7 || b.Stack.Number != 7 {
+		t.Fatalf("wrong stack: upper=%+v middle=%+v bottom=%+v", p, m, b)
+	}
+
+	var matches bool
+	switch {
+	case len(row.places) > 0:
+		facts := make([]string, 0, len(row.places))
+		for _, n := range row.places {
+			fact := queueFact(n)
+			if n == row.failedRead {
+				fact += " (" + cause + ")"
+			}
+			facts = append(facts, fact)
+		}
+		_, missing, found := strings.Cut(line, ". Not read: ")
+		matches = run.Conclusion == "action_required" && strings.HasPrefix(run.Title, "Not judged:") &&
+			strings.Contains(line, "the window cannot tell whether "+row.possible+" holds it.") &&
+			found && missing == strings.Join(facts, "; ")+"."
+	case row.heldBy != 0:
+		title := fmt.Sprintf("Held by #%d", row.heldBy)
+		matches = run.Conclusion == "failure" && run.Title == title &&
+			strings.Contains(line, fmt.Sprintf("#%d merges first:", row.heldBy)) && !strings.Contains(line, "Not read")
+	default:
+		matches = run.Conclusion == "success" && run.Title == freeTitle(1) &&
+			strings.Contains(line, "no ready pull request of higher delivery rank conflicts with it.") && !strings.Contains(line, "Not read")
+	}
+	if row.mode == "scenario" {
+		t.Logf("CLAIM scenario=%s supported=%t", row.scenario, matches)
+	} else {
+		t.Logf("CONTROL scenario=%s mode=%s rejected_claim=%t", row.scenario, row.mode, matches)
+	}
+	if !matches {
+		t.Error("posted check did not show the expected outcome for the verified inputs")
+	}
 }
 
 func assertNewWindowReviewProof(t *testing.T, scenario string, control bool, run mergewindowtest.PostedCheckRun, line string,
