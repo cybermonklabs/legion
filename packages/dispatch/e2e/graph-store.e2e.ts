@@ -79,11 +79,11 @@ function writeThroughTheTab(
 }
 
 async function newestStoredMarkdown(artifact: string): Promise<string> {
-  const newest = ((await getArtifact(artifact)).versions ?? []).at(-1);
-  if (newest === undefined) {
+  const { latest_version: newest } = await getArtifact(artifact);
+  if (newest === null) {
     throw new Error(`the document ${artifact} has no settled version`);
   }
-  return (await getArtifactVersion(artifact, newest.number)).markdown;
+  return (await getArtifactVersion(artifact, newest)).markdown;
 }
 
 function presentedSchemas(page: Page, artifact: string): string[] {

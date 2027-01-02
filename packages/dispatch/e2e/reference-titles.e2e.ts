@@ -91,7 +91,7 @@ async function seedTitles(): Promise<Seeded> {
     referenceAgent
   );
   await expect
-    .poll(async () => ((await getArtifact(world.host.primary_artifact_id)).versions ?? []).length)
+    .poll(async () => (await getArtifact(world.host.primary_artifact_id)).version_count)
     .toBeGreaterThan(2);
 
   const body = [

@@ -553,11 +553,10 @@ async function markWhatTheShotPagesRead(
   if (specId === "") {
     throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec view to read`);
   }
-  const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
-  if (numbers.length === 0) {
+  const { latest_version: version } = await getArtifact(specId);
+  if (version === null) {
     throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec view to read`);
   }
-  const version = Math.max(...numbers);
   await putDocumentRead(specId, version);
   return { agents, documents: { [specId]: version } };
 }

@@ -3,6 +3,8 @@ import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_PROTOCOL,
   type AgentStreamFrame,
+  type ArtifactBlock,
+  type ArtifactText,
   DISPATCH_ASKS_HEADER,
   type DispatchEvent,
   type GatedStep,
@@ -1260,7 +1262,7 @@ export function deleteComment(id: string, options: ApiOptions = {}) {
 }
 
 export function deleteArtifact(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/artifacts/{id}", { body: {}, params: { id } }, options);
+  return del("/api/v2/artifacts/{id}", { body: {}, params: { id } }, options);
 }
 
 export async function getCommentHistory(id: string, options: ApiOptions = {}) {
@@ -1368,8 +1370,24 @@ function asTheDashboardReadsIt(options: ApiOptions): ApiOptions {
   return { ...options, headers: { ...options.headers, [DISPATCH_ASKS_HEADER]: "1" } };
 }
 
-export function getArtifactText(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/text", { params: { id } }, asTheDashboardReadsIt(options));
+export async function getArtifactText(id: string, options: ApiOptions = {}): Promise<ArtifactText> {
+  const { asks, delete_count, markdown, markdown_tree, token, unsettled, version } = await get(
+    "/api/v2/artifacts/{id}",
+    { params: { id }, query: { include: ["text"] } },
+    asTheDashboardReadsIt(options)
+  );
+  if (markdown === undefined || token === undefined || unsettled === null) {
+    throw new Error(`document ${id} answers no text`);
+  }
+  return {
+    asks,
+    delete_count,
+    markdown,
+    markdown_tree,
+    token,
+    unsettled,
+    version: version ?? null,
+  };
 }
 
 export async function documentBase(
@@ -1390,8 +1408,26 @@ export function markdownRoundTrip(
   return post("/api/v2/markdown-round-trips", { body: input }, options);
 }
 
-export function getArtifactBlocks(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}/blocks", { params: { id } }, options);
+type DocumentBlock = NonNullable<Result<"/api/v2/artifacts/{id}", "get">["blocks"]>[number];
+
+function isWholeBlock(block: DocumentBlock): block is ArtifactBlock {
+  return block.id !== undefined && block.references !== undefined && block.token !== undefined;
+}
+
+export async function getArtifactBlocks(
+  id: string,
+  options: ApiOptions = {}
+): Promise<ArtifactBlock[]> {
+  const { blocks } = await get(
+    "/api/v2/artifacts/{id}",
+    { params: { id }, query: { include: ["blocks"] } },
+    options
+  );
+  if (blocks === undefined) throw new Error(`document ${id} answers no blocks`);
+  if (!blocks.every(isWholeBlock)) {
+    throw new Error(`document ${id} answers a block without its id, references or token`);
+  }
+  return blocks;
 }
 
 export async function getDocumentQuestions(artifactID: string, options: ApiOptions = {}) {
@@ -1427,20 +1463,27 @@ export async function getIssueArtifactText(issue: string, slug: string, options:
 }
 
 export function getArtifact(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/artifacts/{id}", { params: { id } }, options);
+  return get("/api/v2/artifacts/{id}", { params: { id } }, options);
+}
+
+export function listArtifactVersions(id: string, options: ApiOptions = {}) {
+  return everyRow(
+    (page) => get("/api/v2/artifacts/{id}/versions", { params: { id }, query: page }, options),
+    (version) => String(version.number),
+    `the versions of ${id} kept changing while they were read`
+  );
 }
 
 export function renameArtifact(
   id: string,
-  input: Body<"/api/v1/artifacts/{id}", "patch">,
+  input: Body<"/api/v2/artifacts/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/artifacts/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/artifacts/{id}", { body: input, params: { id } }, options);
 }
 
-export async function latestVersion(id: string): Promise<number> {
-  const artifact = await getArtifact(id);
-  return Math.max(...(artifact.versions ?? []).map((version) => version.number));
+export async function latestVersion(id: string, options: ApiOptions = {}): Promise<number> {
+  return (await getArtifact(id, options)).latest_version ?? 0;
 }
 
 export function requestApproval(
@@ -1486,12 +1529,12 @@ export function reviewArtifact(
 }
 
 export function createNamedVersion(id: string, summary: string, options: ApiOptions = {}) {
-  return post("/api/v1/artifacts/{id}/versions", { body: { summary }, params: { id } }, options);
+  return post("/api/v2/artifacts/{id}/versions", { body: { summary }, params: { id } }, options);
 }
 
 export function getArtifactVersion(id: string, version: number, options: ApiOptions = {}) {
   return get(
-    "/api/v1/artifacts/{id}/versions/{number}",
+    "/api/v2/artifacts/{id}/versions/{number}",
     { params: { id, number: String(version) } },
     options
   );
@@ -1499,18 +1542,18 @@ export function getArtifactVersion(id: string, version: number, options: ApiOpti
 
 export function getArtifactVersionBlocks(id: string, version: number, options: ApiOptions = {}) {
   return get(
-    "/api/v1/artifacts/{id}/versions/{number}",
-    { params: { id, number: String(version) }, query: { blocks: true } },
+    "/api/v2/artifacts/{id}/versions/{number}",
+    { params: { id, number: String(version) }, query: { include: ["blocks"] } },
     options
   );
 }
 
 export function editArtifact(
   id: string,
-  input: Body<"/api/v1/artifacts/{id}/edits", "post">,
+  input: Body<"/api/v2/artifacts/{id}/edits", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/artifacts/{id}/edits", { body: input, params: { id } }, options);
+  return post("/api/v2/artifacts/{id}/edits", { body: input, params: { id } }, options);
 }
 
 export function claimIssue(issue: string, options: ApiOptions = {}) {
