@@ -1125,9 +1125,13 @@ Each presents its platform token for the audience of `BROKER_NATS_K8S_AUDIENCE` 
 | `PUT /v1/nats/sessions/{session}/path` with `{"transfer": "<id>", "from": "legacy", "to": "native", "after": "<link>"}`, or the other way round | Moves the session. `transfer` is the move's id, 32 lower-case hex characters. `after` is the `link` of the stored path, 64 lower-case hex characters, as the move read it at its start. The same request again gets the first change again and changes nothing |
 | The same with `{"from": "any", "to": "<the present path>", "after": "<the present link>"}` | Gives the path a new `link`. Where [the cut](#the-cut-of-a-connection) is on, the connections by the old one end within 10 seconds, but not those on servers [where the broker does not look](#two-sets-of-servers). The operator's alone, and not with `restore`. A session without a path gets `no_path` |
 | The same with `{"from": "none", "to": "legacy"}` | Stores `legacy` for a session that has no path. A session with one keeps it |
+| The same with `{"from": "none", "to": "native"}` | Stores `native` for a session that has neither a path nor any change. Every other session stays as it is, and the answer's `path` is `none` where its last change was to `legacy`. It asks neither whether the stack offers `native` nor what the program can run. The operator's alone, and only once every replica of each listener says which session it serves: until then one could serve the session on `legacy` beside it |
 | The same with `{"from": "any", "to": "<path>", "transfer": "<id>", "place": <number>}`, or without the last two | Sets the path whatever is stored. The operator's alone, and only with `restore` |
 | `GET /v1/nats/sessions/{session}/path` | The path, its `link`, what the program can run (`program_paths`, which holds both for an actor, a session that acts for others), whether the stack offers `native` to this session (`offered`), and each change |
 | `GET /v1/nats/sessions?changed_since=<time>` | Each session with a change since then, in pages |
+
+These requests have a limit of their own for each address and each copy of the broker: 1,000 at once and
+500 a second. One over it gets a 429 with the code `RATE_LIMITED`. Send it again later.
 
 The answer to a move names `from_path_ends`: 12 minutes after the change, no login from before it is
 left. Do not compare that time with another clock. Send the same request again until
@@ -1195,7 +1199,7 @@ and for secrets.
 2. The release that stores the paths has run on every auth pod for at least one token's life
    (`BROKER_ACCESS_TOKEN_SECONDS`). Offer `native` in a later deploy than the one that brings it.
 3. The address of the login's own database is set, where the stack has one, and then every session
-   that the listener knows has a path: send the `"from": "none"` request for each, at the earliest
+   that the listener knows has a path: send `{"from": "none", "to": "legacy"}` for each, at the earliest
    10 minutes after the last older auth pod has ended. An offer that names its sessions does not
    wait for this. The offer to every session does.
 4. The release on every auth pod has the rights for `native`, and today's servers have no layout step that
@@ -1252,7 +1256,9 @@ Right after the offer to every session, move each actor that is stored on `legac
 hub refuses it.
 
 **After a restore of the database that holds the paths**, the login's own or the broker's, the stored
-paths are those of the backup. A session that was moved since reads as `legacy`, and nothing would refuse it, so its unread mail would stay behind:
+paths would be those of the backup. A session that was moved since would read as `legacy`, and nothing
+would refuse it, so its unread mail would stay behind. So the login gets a new, empty database in both
+cases, and the paths are set again:
 
 1. End each run of the tool that moves sessions, since the restore also loses the refusals that the
    broker kept and the new links that it gave. Then set `BROKER_NATS_SESSION_PROFILES=restore` on every
@@ -1264,15 +1270,16 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    broker or auth process starts on it: "After a restore of the broker's database" in
    `docs/site/src/content/docs/broker/operate.md`. The login's own database alone needs no such run.
    Wait until 12 minutes after the last auth pod without that value has ended.
-   The login's own database is restored into a new instance, once the old one is closed. Each pod that
+   Load no backup into the login's new database, and close the old one first. Each pod that
    reaches the hub or gives out tokens gets the new address together with `restore`, never before it. Then set the row of
-   the writer hold by its own log, before any path. If the backup brought the row, the request gets 409
-   `row_exists`, and that row stands. A stop that was held when the backup was taken is
-   `held` again under its own hold id, and ends in the ordinary way
-   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). A pod whose `BROKER_NATS_URLS`
+   the writer hold by its own log, before any path
+   ([Restoring a lost hold row](../README.md#restoring-a-lost-hold-row)). An empty database takes `released`
+   alone as its first row. Where a stop stood when the last older pod ended, set no row: without one, a hub
+   with `BROKER_NATS_HOLD_READ=true` lets in no program, as during the stop. A pod whose `BROKER_NATS_URLS`
    names an address at which nothing listens takes these requests also while no pod reaches the hub.
-3. Set the path of each session that the listener knows, that has a record at the move tool or that
-   has a list in the log. Take the first line that fits:
+3. Set the path of each session that has a change in the move tool's record or a list in the log. Read
+   every record and every list before the first request, and go on only when each could be read: a wrong
+   path can lose mail. Every other session waits for step 6. Take the first line that fits:
 
    | The session | Send |
    | --- | --- |
@@ -1281,15 +1288,30 @@ paths are those of the backup. A session that was moved since reads as `legacy`,
    | The log's last record for it, its list or the list's end by a move back (`left_by`), names a change with a higher `place` than the tool's record | that `place` with a new `transfer`: `native` for a list and for an end that the session wrote itself, `legacy` for an end by a move back |
    | The tool's record has changes that were made | the `transfer`, `place` and path of the newest of them |
    | Its list has not ended, or the session ended it itself | `{"from": "any", "to": "native"}` |
-   | Every other session | nothing if `GET` names its path, else `{"from": "none", "to": "legacy"}` |
 
 4. While each run of the tool is still ended, write the `link` that `GET` now answers for a session into
    the tool's open record of it: as the record's `path_link` and, where a request is open, as that
    request's `after`, in one write. A record that holds two different links there does not decode. A
    path that was set again has another `link` than before the restore, and a request that names the old
    one is refused with `other_path` for good.
-5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` back on each of these copies. The programs ask every
-   30 seconds in that time and come back by themselves.
+5. One minute after the last request, set `BROKER_NATS_SESSION_PROFILES` to `legacy` on each of these
+   copies, and take out `BROKER_NATS_NATIVE_SESSIONS` and `BROKER_NATS_NEW_SESSION_PATH`, since neither goes
+   without the offer. A session that is on `native` stays there. The programs ask every 30 seconds in that
+   time and come back by themselves.
+6. With everybody at work, set the path of each other session that a listener knows, with at most two
+   requests at a time: a sign-in waits for the same connections to the database. First send
+   `{"from": "none", "to": "native"}` for each session that a listener's record of it names as last on
+   `native`. Then send `{"from": "none", "to": "legacy"}` for all the others. Where that record cannot be
+   read, repair it first. Else send `legacy`, and give that agent a new session.
+7. Only then offer `native` again. Before that, a sleeping session without a path would go there without a
+   move. An offer that names its sessions waits only until each of these has a path. A session that began
+   after step 5 is on `legacy`: move each actor among them right after the offer, since the hub refuses it
+   from then on.
+
+One loss stays, and nothing reports it: a session that was last on `native`, that no record of a move
+names, and that was away for more than 72 hours. If it comes back before its request of step 6, it gets
+`legacy`, where no listener knows its topics. After more than 30 days nothing knows it any more, and it
+gets the path of a new session.
 
 A `place` is the broker's own count of the session's changes, from 1 to 9007199254740991, so no
 clock is compared. A request whose `place` is not above the stored one changes nothing and answers

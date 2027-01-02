@@ -449,7 +449,7 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // issuer_unavailable with Retry-After. Where the broker cuts connections, a token of a pod or an
 // account that the operator has ended is 403 service_ended, and 503 try_again with Retry-After while
 // that cannot be read. Every route of the class spends its source address's
-// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
+// DefaultSessionPathLimit bucket first (authenticate). The handler is given the caller's account, which
 // the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
 	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
@@ -1139,14 +1139,16 @@ func routes() []apiRoute {
 		// before any refusal is considered; so a caller without an answer sends it again until it has
 		// one, and one that waits for from_path_ended sends it until that is true. Else the first of
 		// these that fits is the answer:
-		// 403 not_operator for the move tool's from any, 400 invalid for a field that is missing,
-		// unknown or senseless, 404 no_path, 409 other_path, change_open, transfer_used, program_too_old or
-		// not_offered, each with the session's path and its newest change. not_offered refuses no
-		// change to native under the transfer that made the session's change to legacy. from none with
-		// to legacy and no transfer stores a path only where the session has none and its newest change
-		// is not to native, records no change, and answers the path the session then has. from any is
-		// the operator's alone. With an after and the present path as to it gives the path a new link,
-		// which the answer brings, so that each request that is under way for the session is late, and the
+		// 403 not_operator for the move tool's from any and its from none with to native, 400 invalid for
+		// a field that is missing, unknown or senseless, 404 no_path, 409 other_path, change_open,
+		// transfer_used, program_too_old or not_offered, each with the session's path and its newest
+		// change. not_offered refuses no change to native under the transfer that made the session's
+		// change to legacy. from none with to legacy and no transfer stores a path only where the session
+		// has none and its newest change is not to native, records no change, and answers the path the
+		// session then has. from none with to native is the same step, but it is the operator's alone,
+		// and it stores native only where the session has no change either, whatever the stack offers and
+		// the session's program can run. from any is the operator's alone. With an after and the
+		// present path as to it gives the path a new link, which the answer brings, so that each request that is under way for the session is late, and the
 		// connections by the old link are cut where the broker cuts connections; it is 409 other_path, which is not kept, where the path or its link is
 		// another one by now. Without an after it is for the time after a restore of the database that
 		// holds the paths, and is taken only while the broker's setting says that the restore is not
