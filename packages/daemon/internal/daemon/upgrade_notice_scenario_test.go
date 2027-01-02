@@ -39,7 +39,8 @@ func TestAPluginRefreshHeldDuringArchitectFailuresReachesItsRecoveredSession(t *
 
 	noPluginSource := false
 	r.boot(func(o *overrides) { o.pluginRelaunchable = &noPluginSource })
-	r.connect(r.launch(architect, 1), "ses_upgrade_original", api.DaemonAPIVersion())
+	const architectSession = "ses_upgrade_original"
+	r.connect(r.launch(architect, 1), architectSession, api.DaemonAPIVersion())
 	awaitDispatchStatus(t, r.board.base, r.root, "in_progress")
 	if status, body := r.start(claim.RoleImplementer, r.root, ""); status/100 != 2 {
 		t.Fatalf("start the implementer for %s: HTTP %d %s", r.root, status, body)
@@ -162,16 +163,15 @@ func TestAPluginRefreshHeldDuringArchitectFailuresReachesItsRecoveredSession(t *
 		}
 		return false
 	})
-	const recoveredSession = "ses_upgrade_recovered"
 	recovery := replacement.Spec
-	r.connect(recovery, recoveredSession, api.DaemonAPIVersion())
-	if c := r.stored(architect); c.Generation != recovery.Generation || c.Session != recoveredSession || !supervise.HoldsCapability(c.State) {
+	r.connect(recovery, architectSession, api.DaemonAPIVersion())
+	if c := r.stored(architect); c.Generation != recovery.Generation || c.Session != architectSession || !supervise.HoldsCapability(c.State) {
 		t.Fatalf("architect after retry = %+v, want the recovered root session in generation %d", c, recovery.Generation)
 	}
 	isRefresh := func(p listenerPublish) bool { return strings.HasPrefix(p.Message, kind) }
 	var accepted []listenerPublish
 	waitArchitectScenario(t, "the recovered architect's inbox to receive the held refresh", func() bool {
-		accepted = inboxes.of(recoveredSession, isRefresh)
+		accepted = inboxes.of(architectSession, isRefresh)
 		if len(accepted) > 0 {
 			return true
 		}
@@ -200,7 +200,7 @@ func TestAPluginRefreshHeldDuringArchitectFailuresReachesItsRecoveredSession(t *
 		}
 	}
 	key := fmt.Sprintf("legion-outbox:%d:%d", row, createdAt.UnixMicro())
-	accepted = inboxes.of(recoveredSession, isRefresh)
+	accepted = inboxes.of(architectSession, isRefresh)
 	var delivered, refused []listenerPublish
 	for _, p := range allAccepted {
 		if isRefresh(p) {
