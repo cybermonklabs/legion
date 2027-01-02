@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -205,11 +206,15 @@ func corruptTimelineFirstPlanVersion(t *testing.T, tour *testserver.RouteTour, a
 	}
 }
 
+// TestIssueTimelineReadsNoHistoryBeforePlanSelection gives the timeline's optional reads a budget
+// of its own, so that a slow first read does not leave them out, and compares only the statements
+// that read the plan document's versions, which those optional reads never send.
 func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.PoolStatements{}
 	tour := testserver.NewRouteTourTracing(t, trace)
-	measure := func(revisions int) int {
+	tour.Served.Hooks.TimelineOptionalBudget.Store(int64(time.Minute))
+	measure := func(revisions int) []string {
 		t.Helper()
 		issue := tour.Issue(t)
 		const latest = "# Unmarked plan\n"
@@ -229,12 +234,13 @@ func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 		if task := timelineTaskByKey(t, answer, "default"); !task.InPlan {
 			t.Fatalf("the generated task should be in the plan: %+v", task)
 		}
-		var statements, versionText int
+		var versionReads []string
+		var versionText int
 		for _, statement := range trace.Since(before) {
-			if !statement.Marked {
+			if !statement.Marked || !strings.Contains(statement.Sql, "artifact_version") {
 				continue
 			}
-			statements++
+			versionReads = append(versionReads, statement.Sql)
 			if strings.Contains(statement.Sql, "artifact_version_text(") {
 				versionText++
 				if !strings.Contains(statement.Sql, "limit 1") {
@@ -245,10 +251,11 @@ func TestIssueTimelineReadsNoHistoryBeforePlanSelection(t *testing.T) {
 		if versionText != 1 {
 			t.Errorf("%d revisions: want only the newest version text read, got %d reads", revisions, versionText)
 		}
-		t.Logf("%d revisions: %d statements and %d document text reads", revisions, statements, versionText)
-		return statements
+		t.Logf("%d revisions: %d statements read the document's versions, %d of them its text", revisions, len(versionReads), versionText)
+		return versionReads
 	}
-	if short, long := measure(1), measure(400); short != long {
-		t.Errorf("statement count rose from %d to %d", short, long)
+	if short, long := measure(1), measure(400); !slices.Equal(short, long) {
+		t.Errorf("with 400 revisions the timeline read the document's versions in %d statements, against %d with one:\n%s",
+			len(long), len(short), strings.Join(long, "\n"))
 	}
 }
