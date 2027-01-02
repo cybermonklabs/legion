@@ -3,6 +3,7 @@
 package workflow_test
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -31,7 +32,8 @@ func ciResultOf(f testserver.TaskSettlementFixture, verdict string) cidelivery.C
 
 func tellCIResult(t *testing.T, f testserver.TaskSettlementFixture, result cidelivery.CIResult) {
 	t.Helper()
-	if err := apidelivery.NewCIResultTeller(*api.ServerDepsForTest(f.Served)).TellCIResult(testwait.Context(t), result); err != nil {
+	if err := apidelivery.NewCIResultTeller(*api.ServerDepsForTest(f.Served)).TellCIResult(testwait.Context(t), result); err != nil &&
+		!errors.Is(err, cidelivery.ErrNoCIResultRecipient) {
 		t.Fatalf("tell the %s CI result: %v", result.Verdict, err)
 	}
 }

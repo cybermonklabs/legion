@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -54,6 +55,9 @@ func (t *CIResultTeller) TellCIResult(ctx context.Context, result delivery.CIRes
 	err = pool.InBackground(ctx, store.BackgroundStep{
 		Name: "ci-result", Subject: result.Issue,
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+			if err := delivery.LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{{Repository: result.Repo, Number: result.Number}}); err != nil {
+				return err
+			}
 			return store.LockOwner(ctx, tx, store.IssueOwner(result.Issue))
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {

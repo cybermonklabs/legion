@@ -25,7 +25,7 @@ func ciTestCheck(t *testing.T, name string, id int, status, conclusion string) c
 }
 
 func ciTestState(checks ...cistore.Check) cistore.State {
-	st := cistore.State{Owner: "acme", Repo: "tools", Number: "70", SHA: watchH1, Checks: map[string]cistore.Check{}}
+	st := cistore.State{Owner: "acme", Repo: "tools", Number: "70", SHA: watchH1, Checks: map[string]cistore.Check{}, RunsWhole: true}
 	for _, check := range checks {
 		st.Checks[check.Name] = check
 	}
@@ -141,6 +141,9 @@ func TestTheRecordWatchTellsEachHeadsCIVerdictOnceAndAgainWhenItChanges(t *testi
 	}
 	want := func(step string, n int) []CIResult {
 		t.Helper()
+		waitFor(t, func() bool { return len(teller.results()) >= n }, func() string {
+			return fmt.Sprintf("after %s the watch told %d CI results, want %d", step, len(teller.results()), n)
+		})
 		told := teller.results()
 		if len(told) != n {
 			t.Fatalf("after %s the watch told %d CI results %+v, want %d", step, len(told), told, n)
@@ -161,16 +164,15 @@ func TestTheRecordWatchTellsEachHeadsCIVerdictOnceAndAgainWhenItChanges(t *testi
 	want("the other required job passed while the first stays failed", 1)
 	write(watchH1, ciTestCheck(t, "job-a", 901, "completed", "failure"), ciTestCheck(t, "job-b", 902, "completed", "success"))
 	want("the same red record written again", 1)
-	write(watchH1, ciTestCheck(t, "job-a", 903, "completed", "success"), ciTestCheck(t, "job-b", 902, "completed", "success"))
-	if green := want("a rerun of the failed job passed", 2)[1]; green.Verdict != CIGreen || green.Head != watchH1 || len(green.Failed) != 0 {
-		t.Fatalf("the second result is %+v, want green at %.7s", green, watchH1)
-	}
 	write(watchH2, ciTestCheck(t, "job-a", 904, "completed", "failure"))
-	want("a failure at a head that is not the pull request's head", 2)
 	if _, err := r.listener.Record(r.ctx, contracts.CIObservation{Owner: "other", Repo: "repo", Number: strconv.Itoa(unheldPull),
 		SHA: watchH1, CheckName: "job-a", CheckRunID: 801, Status: "completed", Conclusion: "failure", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
 		t.Fatalf("record a run of other/repo#%d: %v", unheldPull, err)
 	}
 	r.barrier()
-	want("a failure of a pull request no issue holds", 2)
+	write(watchH1, ciTestCheck(t, "job-a", 903, "completed", "success"), ciTestCheck(t, "job-b", 902, "completed", "success"))
+	if green := want("a failure at another head, a failure of a pull request no issue holds and a passed rerun", 2)[1]; green.Verdict != CIGreen ||
+		green.Head != watchH1 || green.Number != watchedPull || len(green.Failed) != 0 {
+		t.Fatalf("the second result is %+v, want green for #%d at %.7s", green, watchedPull, watchH1)
+	}
 }
