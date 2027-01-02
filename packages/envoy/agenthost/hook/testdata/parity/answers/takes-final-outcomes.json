@@ -1,0 +1,238 @@
+{
+  "name": "takes-final-outcomes",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 4,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "notice",
+            "at": "2026-12-31T11:53:00.000Z",
+            "text": "notice",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "not_known"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "final-not_sent",
+            "at": "2026-12-31T11:52:00.000Z",
+            "text": "final-not_sent",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "not_sent"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "final-refused",
+            "at": "2026-12-31T11:51:00.000Z",
+            "text": "final-refused",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "refused"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "final-ran",
+            "at": "2026-12-31T11:50:00.000Z",
+            "text": "final-ran",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "ran"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 4,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "notice",
+            "at": "2026-12-31T11:53:00.000Z",
+            "text": "notice",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "not_known"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "final-not_sent",
+            "at": "2026-12-31T11:52:00.000Z",
+            "text": "final-not_sent",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "not_sent"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "final-refused",
+            "at": "2026-12-31T11:51:00.000Z",
+            "text": "final-refused",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "refused"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "final-ran",
+            "at": "2026-12-31T11:50:00.000Z",
+            "text": "final-ran",
+            "author": {
+              "kind": "user",
+              "id": "person@example.com"
+            },
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live",
+            "targeted": true,
+            "command_outcome": "ran"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    }
+  ],
+  "note": "G6; AHT:811: ran, refused and not_sent are final and print; not_known is a candidate, held back with no plugin data.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\n\\n2026-12-31T11:52:00.000Z · user person@example.com · sent a command\\nCommand history final-not_sent, on no issue · outcome: not sent\\nCommand line:\\n    final-not_sent\\n\\n2026-12-31T11:51:00.000Z · user person@example.com · sent a command\\nCommand history final-refused, on no issue · outcome: refused\\nCommand line:\\n    final-refused\\n\\n2026-12-31T11:50:00.000Z · user person@example.com · sent a command\\nCommand history final-ran, on no issue · outcome: ran\\nCommand line:\\n    final-ran\"}}",
+    "stderr": "envoy: could not read message takes; targeted messages without a final command outcome left out — the plugin's state directory is unset\n",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555/answers.json": {
+        "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"READ_AT\",\"total\":4,\"items\":[{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"notice\",\"at\":\"2026-12-31T11:53:00.000Z\",\"text\":\"notice\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true,\"command_outcome\":\"not_known\"},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"final-not_sent\",\"at\":\"2026-12-31T11:52:00.000Z\",\"text\":\"final-not_sent\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true,\"command_outcome\":\"not_sent\"},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"final-refused\",\"at\":\"2026-12-31T11:51:00.000Z\",\"text\":\"final-refused\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true,\"command_outcome\":\"refused\"},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"final-ran\",\"at\":\"2026-12-31T11:50:00.000Z\",\"text\":\"final-ran\",\"author\":{\"kind\":\"user\",\"id\":\"person@example.com\"},\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\",\"targeted\":true,\"command_outcome\":\"ran\"}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

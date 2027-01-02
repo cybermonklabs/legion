@@ -1,0 +1,678 @@
+{
+  "name": "answers-render-kinds",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "dispatch": [
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 14,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "cmd-1",
+            "at": "2026-12-31T11:59:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "carol@example.com"
+            },
+            "text": "dispatch answers --all\n\nsecond line",
+            "command_outcome": "not_known",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "cmd-2",
+            "at": "2026-12-31T11:58:30.000Z",
+            "author": {
+              "kind": "user",
+              "id": "carol@example.com",
+              "act": {
+                "agent": "command-bar",
+                "token_name": "cli-token"
+              }
+            },
+            "text": "legion stop",
+            "command_outcome": "not_sent",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "cmd-3",
+            "at": "2026-12-31T11:58:10.000Z",
+            "author": {
+              "kind": "user",
+              "id": "carol@example.com",
+              "act": {
+                "agent": "command-bar"
+              }
+            },
+            "text": "",
+            "command_outcome": "refused",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "comment",
+            "relation": "commented_on_an_issue",
+            "id": "c-1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "dave@example.com",
+              "act": {
+                "session": "sess-9"
+              }
+            },
+            "text": "Edited, then deleted.",
+            "edited_at": "2026-12-31T11:57:30.000Z",
+            "deleted_at": "2026-12-31T11:58:00.000Z",
+            "deleted_by": {
+              "kind": "session",
+              "id": "sess-7",
+              "service": "system:serviceaccount:legion:daemon"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/comment/c-1",
+            "href": "/issues/CORE-7#comment-c-1"
+          },
+          {
+            "kind": "comment",
+            "relation": "replied_in_a_comment_thread",
+            "id": "c-2",
+            "at": "2026-12-31T11:56:30.000Z",
+            "author": {
+              "kind": "user",
+              "id": "dave@example.com"
+            },
+            "text": "",
+            "deleted_at": "2026-12-31T11:56:40.000Z",
+            "deleted_by": null,
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/comment/c-2",
+            "href": "/issues/CORE-7#comment-c-2"
+          },
+          {
+            "kind": "answer",
+            "relation": "answered_an_ask",
+            "replaced": true,
+            "id": "ask-9",
+            "at": "2026-12-31T11:56:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "erin@example.com",
+              "act": {
+                "token_name": "ci-token"
+              }
+            },
+            "text": "Changed my mind.",
+            "selected": [],
+            "ask": {
+              "id": "ask-9",
+              "question": "Pick one?"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-8",
+                "title": "Other <work> & \"quotes\""
+              }
+            },
+            "ref": "dispatch://CORE-8/ask/ask-9",
+            "href": "/issues/CORE-8#ask-ask-9"
+          },
+          {
+            "kind": "message",
+            "relation": "replied_to_your_message",
+            "id": "m-1",
+            "at": "2026-12-31T11:55:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "frank@example.com"
+            },
+            "text": "Direct words.\u2028Line\u2029end",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "comment",
+            "relation": "commented_on_a_document",
+            "id": "c-3",
+            "at": "2026-12-31T11:54:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "gina@example.com"
+            },
+            "text": "On the doc.",
+            "owner": {
+              "document": {
+                "project": "CORE",
+                "name": "Design notes"
+              }
+            },
+            "ref": "dispatch://CORE/design-notes#b-1",
+            "href": "/documents/CORE/design-notes"
+          },
+          {
+            "kind": "answer",
+            "relation": "declined_your_ask",
+            "id": "ask-10",
+            "at": "2026-12-31T11:53:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "gina@example.com"
+            },
+            "text": "",
+            "selected": [],
+            "ask": {
+              "id": "ask-10",
+              "question": "Ship it?"
+            },
+            "dispatch_words": "The person declined to answer.",
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/ask/ask-10",
+            "href": "/issues/CORE-7#ask-ask-10"
+          },
+          {
+            "kind": "comment",
+            "relation": "waved_at_you",
+            "id": "c-4",
+            "at": "2026-12-31T11:52:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "hank@example.com"
+            },
+            "text": "Hello.",
+            "owner": {},
+            "ref": "dispatch://CORE-9/comment/c-4",
+            "href": "/issues/CORE-9"
+          },
+          {
+            "kind": "comment",
+            "relation": "replied_on_your_ask",
+            "id": "c-5",
+            "at": "2026-12-31T11:51:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "hank@example.com"
+            },
+            "text": "About the long one.",
+            "ask": {
+              "id": "ask-11",
+              "question": "Should\tthe fix\ngo the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache or not?"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/ask/ask-11",
+            "href": "/issues/CORE-7#ask-ask-11"
+          },
+          {
+            "kind": "answer",
+            "relation": "answered_your_ask",
+            "id": "ask-12",
+            "at": "2026-12-31T11:50:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "ivy@example.com"
+            },
+            "text": "Yes.",
+            "selected": [
+              "A",
+              "B"
+            ],
+            "ask": {
+              "id": "ask-12"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/ask/ask-12",
+            "href": "/issues/CORE-7#ask-ask-12"
+          },
+          {
+            "kind": "comment",
+            "relation": "mentioned_you",
+            "id": "c-6",
+            "at": "2026-12-31T11:49:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "ivy@example.com"
+            },
+            "text": "tab\there, emoji 🙂, nul-free",
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/comment/c-6",
+            "href": "/issues/CORE-7#comment-c-6"
+          },
+          {
+            "kind": "comment",
+            "relation": "mentioned_you",
+            "id": "c-old",
+            "at": "2026-12-28T11:59:59.999Z",
+            "author": {
+              "kind": "user",
+              "id": "ivy@example.com"
+            },
+            "text": "OUTSIDE-THE-WINDOW",
+            "owner": null,
+            "ref": null,
+            "href": "/x"
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+      "status": 200,
+      "headers": {
+        "Dispatch-As-Of": "2026-12-31T12:00:00.000000Z"
+      },
+      "body": {
+        "session_id": "11111111-2222-4333-8444-555555555555",
+        "since": "2026-12-28T12:00:00.000Z",
+        "total": 14,
+        "items": [
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "cmd-1",
+            "at": "2026-12-31T11:59:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "carol@example.com"
+            },
+            "text": "dispatch answers --all\n\nsecond line",
+            "command_outcome": "not_known",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "cmd-2",
+            "at": "2026-12-31T11:58:30.000Z",
+            "author": {
+              "kind": "user",
+              "id": "carol@example.com",
+              "act": {
+                "agent": "command-bar",
+                "token_name": "cli-token"
+              }
+            },
+            "text": "legion stop",
+            "command_outcome": "not_sent",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "message",
+            "relation": "sent_you_a_message",
+            "id": "cmd-3",
+            "at": "2026-12-31T11:58:10.000Z",
+            "author": {
+              "kind": "user",
+              "id": "carol@example.com",
+              "act": {
+                "agent": "command-bar"
+              }
+            },
+            "text": "",
+            "command_outcome": "refused",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "comment",
+            "relation": "commented_on_an_issue",
+            "id": "c-1",
+            "at": "2026-12-31T11:57:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "dave@example.com",
+              "act": {
+                "session": "sess-9"
+              }
+            },
+            "text": "Edited, then deleted.",
+            "edited_at": "2026-12-31T11:57:30.000Z",
+            "deleted_at": "2026-12-31T11:58:00.000Z",
+            "deleted_by": {
+              "kind": "session",
+              "id": "sess-7",
+              "service": "system:serviceaccount:legion:daemon"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/comment/c-1",
+            "href": "/issues/CORE-7#comment-c-1"
+          },
+          {
+            "kind": "comment",
+            "relation": "replied_in_a_comment_thread",
+            "id": "c-2",
+            "at": "2026-12-31T11:56:30.000Z",
+            "author": {
+              "kind": "user",
+              "id": "dave@example.com"
+            },
+            "text": "",
+            "deleted_at": "2026-12-31T11:56:40.000Z",
+            "deleted_by": null,
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/comment/c-2",
+            "href": "/issues/CORE-7#comment-c-2"
+          },
+          {
+            "kind": "answer",
+            "relation": "answered_an_ask",
+            "replaced": true,
+            "id": "ask-9",
+            "at": "2026-12-31T11:56:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "erin@example.com",
+              "act": {
+                "token_name": "ci-token"
+              }
+            },
+            "text": "Changed my mind.",
+            "selected": [],
+            "ask": {
+              "id": "ask-9",
+              "question": "Pick one?"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-8",
+                "title": "Other <work> & \"quotes\""
+              }
+            },
+            "ref": "dispatch://CORE-8/ask/ask-9",
+            "href": "/issues/CORE-8#ask-ask-9"
+          },
+          {
+            "kind": "message",
+            "relation": "replied_to_your_message",
+            "id": "m-1",
+            "at": "2026-12-31T11:55:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "frank@example.com"
+            },
+            "text": "Direct words.\u2028Line\u2029end",
+            "owner": null,
+            "ref": null,
+            "href": "/agents/11111111-2222-4333-8444-555555555555/live"
+          },
+          {
+            "kind": "comment",
+            "relation": "commented_on_a_document",
+            "id": "c-3",
+            "at": "2026-12-31T11:54:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "gina@example.com"
+            },
+            "text": "On the doc.",
+            "owner": {
+              "document": {
+                "project": "CORE",
+                "name": "Design notes"
+              }
+            },
+            "ref": "dispatch://CORE/design-notes#b-1",
+            "href": "/documents/CORE/design-notes"
+          },
+          {
+            "kind": "answer",
+            "relation": "declined_your_ask",
+            "id": "ask-10",
+            "at": "2026-12-31T11:53:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "gina@example.com"
+            },
+            "text": "",
+            "selected": [],
+            "ask": {
+              "id": "ask-10",
+              "question": "Ship it?"
+            },
+            "dispatch_words": "The person declined to answer.",
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/ask/ask-10",
+            "href": "/issues/CORE-7#ask-ask-10"
+          },
+          {
+            "kind": "comment",
+            "relation": "waved_at_you",
+            "id": "c-4",
+            "at": "2026-12-31T11:52:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "hank@example.com"
+            },
+            "text": "Hello.",
+            "owner": {},
+            "ref": "dispatch://CORE-9/comment/c-4",
+            "href": "/issues/CORE-9"
+          },
+          {
+            "kind": "comment",
+            "relation": "replied_on_your_ask",
+            "id": "c-5",
+            "at": "2026-12-31T11:51:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "hank@example.com"
+            },
+            "text": "About the long one.",
+            "ask": {
+              "id": "ask-11",
+              "question": "Should\tthe fix\ngo the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache or not?"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/ask/ask-11",
+            "href": "/issues/CORE-7#ask-ask-11"
+          },
+          {
+            "kind": "answer",
+            "relation": "answered_your_ask",
+            "id": "ask-12",
+            "at": "2026-12-31T11:50:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "ivy@example.com"
+            },
+            "text": "Yes.",
+            "selected": [
+              "A",
+              "B"
+            ],
+            "ask": {
+              "id": "ask-12"
+            },
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/ask/ask-12",
+            "href": "/issues/CORE-7#ask-ask-12"
+          },
+          {
+            "kind": "comment",
+            "relation": "mentioned_you",
+            "id": "c-6",
+            "at": "2026-12-31T11:49:00.000Z",
+            "author": {
+              "kind": "user",
+              "id": "ivy@example.com"
+            },
+            "text": "tab\there, emoji 🙂, nul-free",
+            "owner": {
+              "issue": {
+                "key": "CORE-7",
+                "title": "The work"
+              }
+            },
+            "ref": "dispatch://CORE-7/comment/c-6",
+            "href": "/issues/CORE-7#comment-c-6"
+          },
+          {
+            "kind": "comment",
+            "relation": "mentioned_you",
+            "id": "c-old",
+            "at": "2026-12-28T11:59:59.999Z",
+            "author": {
+              "kind": "user",
+              "id": "ivy@example.com"
+            },
+            "text": "OUTSIDE-THE-WINDOW",
+            "owner": null,
+            "ref": null,
+            "href": "/x"
+          }
+        ]
+      }
+    }
+  ],
+  "requestHeaders": [
+    "Accept",
+    "User-Agent"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:since=\\d{4}-\\d{2}-\\d{2}T\\d{2}%3A\\d{2}%3A\\d{2}\\.\\d{3}Z",
+      "replace": "since=SINCE"
+    },
+    {
+      "pattern": "re:\"read_at\":\"\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z\"",
+      "replace": "\"read_at\":\"READ_AT\""
+    }
+  ],
+  "note": "B7; render rules of spec 2.8 (session-answers.test.ts covers each): command items (not_known, not_sent with command-bar token, refused with command bar, empty text), edited and deleted comments (deleted_by a session with a service, and null), a replaced answer with selected [], a DM, a document owner, dispatch_words, act session and token_name, an unknown relation with owner {}, a 200+ character question with a tab and a newline, an ask with no question (left out at the cut), U+2028/U+2029, HTML characters, an astral emoji, and an item 1 ms before the window.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\n\\n2026-12-31T11:59:00.000Z · user carol@example.com · sent a command\\nCommand history cmd-1, on no issue · outcome: not known (the session recorded no outcome)\\nCommand line:\\n    dispatch answers --all\\n    \\n    second line\\n\\n2026-12-31T11:58:30.000Z · user carol@example.com, through the command bar with token cli-token · sent a command\\nCommand history cmd-2, on no issue · outcome: not sent\\nCommand line:\\n    legion stop\\n\\n2026-12-31T11:58:10.000Z · user carol@example.com, through the command bar · sent a command\\nCommand history cmd-3, on no issue · outcome: refused\\nCommand line:\\n    \\n\\n2026-12-31T11:57:00.000Z · user dave@example.com, acting through session sess-9 · commented on an issue · edited 2026-12-31T11:57:30.000Z · Deleted by session sess-7 (as legion/daemon) at 2026-12-31T11:58:00.000Z\\ndispatch://CORE-7/comment/c-1 · CORE-7: The work\\nEdited, then deleted.\\n\\n2026-12-31T11:56:30.000Z · user dave@example.com · replied in a comment thread · Deleted by its author at 2026-12-31T11:56:40.000Z\\ndispatch://CORE-7/comment/c-2 · CORE-7: The work\\n\\n2026-12-31T11:56:00.000Z · user erin@example.com, acting through token ci-token · answered an ask (replaces an earlier answer)\\ndispatch://CORE-8/ask/ask-9 · CORE-8: Other <work> & \\\"quotes\\\"\\nQuestion: Pick one?\\nSelected: none\\nChanged my mind.\\n\\n2026-12-31T11:55:00.000Z · user frank@example.com · replied to your message\\nDirect message m-1, on no issue\\nDirect words.\u2028Line\u2029end\\n\\n2026-12-31T11:54:00.000Z · user gina@example.com · commented on a document\\ndispatch://CORE/design-notes#b-1 · CORE / Design notes\\nOn the doc.\\n\\n2026-12-31T11:53:00.000Z · user gina@example.com · declined to answer your ask\\ndispatch://CORE-7/ask/ask-10 · CORE-7: The work\\nQuestion: Ship it?\\nSelected: none\\nDispatch's words: The person declined to answer.\\n\\n2026-12-31T11:52:00.000Z · user hank@example.com · waved_at_you\\ndispatch://CORE-9/comment/c-4 · \\nHello.\\n\\n2026-12-31T11:51:00.000Z · user hank@example.com · replied on your ask\\ndispatch://CORE-7/ask/ask-11 · CORE-7: The work\\nQuestion: Should the fix go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache …\\nAbout the long one.\\n\\n2026-12-31T11:50:00.000Z · user ivy@example.com · answered your ask\\ndispatch://CORE-7/ask/ask-12 · CORE-7: The work\\nQuestion: left out at 2026-12-31T12:00:00.000000Z\\nSelected: A, B\\nYes.\\n\\n2026-12-31T11:49:00.000Z · user ivy@example.com · mentioned you\\ndispatch://CORE-7/comment/c-6 · CORE-7: The work\\ntab\\there, emoji 🙂, nul-free\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555": {
+        "mode": "0700",
+        "dir": true
+      },
+      "state/sessions/11111111-2222-4333-8444-555555555555/answers.json": {
+        "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"READ_AT\",\"total\":14,\"items\":[{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"cmd-1\",\"at\":\"2026-12-31T11:59:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"carol@example.com\"},\"text\":\"dispatch answers --all\\n\\nsecond line\",\"command_outcome\":\"not_known\",\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\"},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"cmd-2\",\"at\":\"2026-12-31T11:58:30.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"carol@example.com\",\"act\":{\"agent\":\"command-bar\",\"token_name\":\"cli-token\"}},\"text\":\"legion stop\",\"command_outcome\":\"not_sent\",\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\"},{\"kind\":\"message\",\"relation\":\"sent_you_a_message\",\"id\":\"cmd-3\",\"at\":\"2026-12-31T11:58:10.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"carol@example.com\",\"act\":{\"agent\":\"command-bar\"}},\"text\":\"\",\"command_outcome\":\"refused\",\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\"},{\"kind\":\"comment\",\"relation\":\"commented_on_an_issue\",\"id\":\"c-1\",\"at\":\"2026-12-31T11:57:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"dave@example.com\",\"act\":{\"session\":\"sess-9\"}},\"text\":\"Edited, then deleted.\",\"edited_at\":\"2026-12-31T11:57:30.000Z\",\"deleted_at\":\"2026-12-31T11:58:00.000Z\",\"deleted_by\":{\"kind\":\"session\",\"id\":\"sess-7\",\"service\":\"system:serviceaccount:legion:daemon\"},\"owner\":{\"issue\":{\"key\":\"CORE-7\",\"title\":\"The work\"}},\"ref\":\"dispatch://CORE-7/comment/c-1\",\"href\":\"/issues/CORE-7#comment-c-1\"},{\"kind\":\"comment\",\"relation\":\"replied_in_a_comment_thread\",\"id\":\"c-2\",\"at\":\"2026-12-31T11:56:30.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"dave@example.com\"},\"text\":\"\",\"deleted_at\":\"2026-12-31T11:56:40.000Z\",\"deleted_by\":null,\"owner\":{\"issue\":{\"key\":\"CORE-7\",\"title\":\"The work\"}},\"ref\":\"dispatch://CORE-7/comment/c-2\",\"href\":\"/issues/CORE-7#comment-c-2\"},{\"kind\":\"answer\",\"relation\":\"answered_an_ask\",\"replaced\":true,\"id\":\"ask-9\",\"at\":\"2026-12-31T11:56:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"erin@example.com\",\"act\":{\"token_name\":\"ci-token\"}},\"text\":\"Changed my mind.\",\"selected\":[],\"ask\":{\"id\":\"ask-9\",\"question\":\"Pick one?\"},\"owner\":{\"issue\":{\"key\":\"CORE-8\",\"title\":\"Other <work> & \\\"quotes\\\"\"}},\"ref\":\"dispatch://CORE-8/ask/ask-9\",\"href\":\"/issues/CORE-8#ask-ask-9\"},{\"kind\":\"message\",\"relation\":\"replied_to_your_message\",\"id\":\"m-1\",\"at\":\"2026-12-31T11:55:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"frank@example.com\"},\"text\":\"Direct words.\u2028Line\u2029end\",\"owner\":null,\"ref\":null,\"href\":\"/agents/11111111-2222-4333-8444-555555555555/live\"},{\"kind\":\"comment\",\"relation\":\"commented_on_a_document\",\"id\":\"c-3\",\"at\":\"2026-12-31T11:54:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"gina@example.com\"},\"text\":\"On the doc.\",\"owner\":{\"document\":{\"project\":\"CORE\",\"name\":\"Design notes\"}},\"ref\":\"dispatch://CORE/design-notes#b-1\",\"href\":\"/documents/CORE/design-notes\"},{\"kind\":\"answer\",\"relation\":\"declined_your_ask\",\"id\":\"ask-10\",\"at\":\"2026-12-31T11:53:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"gina@example.com\"},\"text\":\"\",\"selected\":[],\"ask\":{\"id\":\"ask-10\",\"question\":\"Ship it?\"},\"dispatch_words\":\"The person declined to answer.\",\"owner\":{\"issue\":{\"key\":\"CORE-7\",\"title\":\"The work\"}},\"ref\":\"dispatch://CORE-7/ask/ask-10\",\"href\":\"/issues/CORE-7#ask-ask-10\"},{\"kind\":\"comment\",\"relation\":\"waved_at_you\",\"id\":\"c-4\",\"at\":\"2026-12-31T11:52:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"hank@example.com\"},\"text\":\"Hello.\",\"owner\":{},\"ref\":\"dispatch://CORE-9/comment/c-4\",\"href\":\"/issues/CORE-9\"},{\"kind\":\"comment\",\"relation\":\"replied_on_your_ask\",\"id\":\"c-5\",\"at\":\"2026-12-31T11:51:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"hank@example.com\"},\"text\":\"About the long one.\",\"ask\":{\"id\":\"ask-11\",\"question\":\"Should\\tthe fix\\ngo the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache go the long way around the old cache or not?\"},\"owner\":{\"issue\":{\"key\":\"CORE-7\",\"title\":\"The work\"}},\"ref\":\"dispatch://CORE-7/ask/ask-11\",\"href\":\"/issues/CORE-7#ask-ask-11\"},{\"kind\":\"answer\",\"relation\":\"answered_your_ask\",\"id\":\"ask-12\",\"at\":\"2026-12-31T11:50:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"ivy@example.com\"},\"text\":\"Yes.\",\"selected\":[\"A\",\"B\"],\"ask\":{\"id\":\"ask-12\"},\"owner\":{\"issue\":{\"key\":\"CORE-7\",\"title\":\"The work\"}},\"ref\":\"dispatch://CORE-7/ask/ask-12\",\"href\":\"/issues/CORE-7#ask-ask-12\"},{\"kind\":\"comment\",\"relation\":\"mentioned_you\",\"id\":\"c-6\",\"at\":\"2026-12-31T11:49:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"ivy@example.com\"},\"text\":\"tab\\there, emoji 🙂, nul-free\",\"owner\":{\"issue\":{\"key\":\"CORE-7\",\"title\":\"The work\"}},\"ref\":\"dispatch://CORE-7/comment/c-6\",\"href\":\"/issues/CORE-7#comment-c-6\"},{\"kind\":\"comment\",\"relation\":\"mentioned_you\",\"id\":\"c-old\",\"at\":\"2026-12-28T11:59:59.999Z\",\"author\":{\"kind\":\"user\",\"id\":\"ivy@example.com\"},\"text\":\"OUTSIDE-THE-WINDOW\",\"owner\":null,\"ref\":null,\"href\":\"/x\"}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+        "mode": "0600"
+      }
+    },
+    "requests": [
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      },
+      {
+        "method": "GET",
+        "path": "/api/v1/agents/11111111-2222-4333-8444-555555555555/answers",
+        "query": "since=SINCE&max_chars=8000&command_outcomes=true&targeted_comments=true",
+        "headers": {
+          "Accept": "application/json",
+          "Authorization": "Bearer dsp_parity_token_0123456789",
+          "User-Agent": "claude-envoy-hooks/1.0.0"
+        },
+        "matched": true
+      }
+    ]
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "name": "answers-input-empty-session",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\":\"\",\"hook_event_name\":\"SessionStart\"}",
+  "env": {
+    "DISPATCH_STATE_DIR": "${ROOT}/state",
+    "DISPATCH_TOKEN": "dsp_parity_token_0123456789",
+    "DISPATCH_URL": "${DISPATCH_URL}"
+  },
+  "note": "A6; spec 1.4 session_id \"\", zod too_small (probed).",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: people's answers were not added — [\n  {\n    \"origin\": \"string\",\n    \"code\": \"too_small\",\n    \"minimum\": 1,\n    \"inclusive\": true,\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Too small: expected string to have >=1 characters\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

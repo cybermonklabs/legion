@@ -1,0 +1,58 @@
+{
+  "name": "refresher-no-dispatch-cached",
+  "hook": "answers",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "answers"
+  ],
+  "stdin": "{\"session_id\": \"11111111-2222-4333-8444-555555555555\", \"cwd\": \"${ROOT}/work\", \"hook_event_name\": \"SessionStart\", \"source\": \"resume\"}",
+  "env": {
+    "CLAUDE_CONFIG_DIR": "${ROOT}/config",
+    "DISPATCH_STATE_DIR": "${ROOT}/state"
+  },
+  "files": [
+    {
+      "path": "config/envoy.json",
+      "text": "{\"dispatch\": {\"serverUrl\": \"${DISPATCH_URL}\", \"token\": \"!exit 3\"}}"
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.json",
+      "text": "{\"finished_at\":${MS:+5m},\"dispatch_url\":null,\"text\":\"[Dispatch: people's answers from the last 72 hours could not be read (earlier); run `dispatch answers`.]\",\"snapshot\":null,\"reason\":null}",
+      "mode": "0600"
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555",
+      "mode": "0700",
+      "dir": true
+    },
+    {
+      "path": "state/sessions/11111111-2222-4333-8444-555555555555/answers.json",
+      "text": "{\"dispatch_url\":\"${DISPATCH_URL}\",\"read_at\":\"2026-12-31T11:58:00.000Z\",\"total\":1,\"items\":[{\"kind\":\"answer\",\"relation\":\"answered_your_ask\",\"id\":\"ask-1\",\"at\":\"2026-12-31T11:55:00.000Z\",\"author\":{\"kind\":\"user\",\"id\":\"alice@example.com\"},\"text\":\"DISTINCTIVE-ANSWER-7141\",\"selected\":[\"The second way\"],\"ask\":{\"id\":\"ask-1\",\"question\":\"Which way should the fix go?\"},\"owner\":{\"issue\":{\"key\":\"LEGION-1\",\"title\":\"The work\"}},\"ref\":\"dispatch://LEGION-1/ask/ask-1\",\"href\":\"/issues/LEGION-1#ask-ask-1\"}],\"as_of\":\"2026-12-31T12:00:00.000000Z\"}",
+      "mode": "0600"
+    }
+  ],
+  "settleMs": 2000,
+  "awaitGone": [
+    "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.lock"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:\"finished_at\":\\d+",
+      "replace": "\"finished_at\":FINISHED_AT"
+    }
+  ],
+  "note": "H8b; AHT \"a list read for the Dispatch envoy.json names stands in even when a refresher read none\" (answers-hook.test.ts:668): an outcome with dispatch_url null is refused, and the saved list is carried with that reason.",
+  "recorded": {
+    "stdout": "{\"hookSpecificOutput\":{\"hookEventName\":\"SessionStart\",\"additionalContext\":\"[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\\nAs read at 2026-12-31T11:58:00.000Z; this read failed: the refresher read no Dispatch, not the Dispatch envoy.json names now.\\n\\n2026-12-31T11:55:00.000Z · user alice@example.com · answered your ask\\ndispatch://LEGION-1/ask/ask-1 · LEGION-1: The work\\nQuestion: Which way should the fix go?\\nSelected: The second way\\nDISTINCTIVE-ANSWER-7141\"}}",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "state/sessions/11111111-2222-4333-8444-555555555555/answers-refresh.json": {
+        "text": "{\"finished_at\":FINISHED_AT,\"dispatch_url\":\"${DISPATCH_URL}\",\"text\":\"[Dispatch: people's answers from the last 72 hours could not be read (${ROOT}/config/envoy.json: dispatch.token's command exited with status 3); run `dispatch answers`.]\",\"notice\":null,\"snapshot\":null,\"reason\":\"${ROOT}/config/envoy.json: dispatch.token's command exited with status 3\",\"open_asks\":null}",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}
