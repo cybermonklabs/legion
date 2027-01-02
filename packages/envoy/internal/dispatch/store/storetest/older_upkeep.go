@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,6 +15,7 @@ const olderUpkeepRemovalMigration = 20270101203000
 
 // FinishOlderUpkeepRemoval leaves the empty database that an earlier build migrated as that build's server leaves it: search
 // upkeep is active and the older one is gone. This build refuses to migrate such a database once it holds content before that.
+// That build's server may serve the database meanwhile: a step that meets one of its locks runs again.
 func FinishOlderUpkeepRemoval(t testing.TB, emptyOfEarlierBuild string) {
 	t.Helper()
 	if err := removeOlderUpkeep(t.Context(), emptyOfEarlierBuild); err != nil {
@@ -35,7 +37,11 @@ func removeOlderUpkeep(ctx context.Context, emptyOfEarlierBuild string) error {
 		if m.Version < olderUpkeepRemovalMigration || m.Version > 20270101203006 {
 			continue
 		}
-		if _, err := conn.Exec(ctx, m.SQL); err != nil {
+		_, err := conn.Exec(ctx, m.SQL)
+		for store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected) && ctx.Err() == nil {
+			_, err = conn.Exec(ctx, m.SQL)
+		}
+		if err != nil {
 			return fmt.Errorf("leave the earlier build's empty database as its removal of the older search upkeep does (%s): %w", m.Name, err)
 		}
 	}
