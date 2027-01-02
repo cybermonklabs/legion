@@ -52,7 +52,7 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 func controllerOrder(use, short string, wait *time.Duration, declare func(c *controllerCall) clicmd.Action, stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{Use: use, Short: short, Args: clicmd.NoArguments}
 	call := &controllerCall{newOperatorCall(cmd, "", stdout, stderr)}
-	call.stateRead = "`legion controller state --json`"
+	call.stateRead, call.words = "`legion controller state --json`", legionclaim.CommandWords
 	call.withWait(wait, "how long to wait for the daemon's answer; the daemon goes on with the order after it")
 	cmd.RunE = clicmd.Runs(declare(call))
 	return cmd

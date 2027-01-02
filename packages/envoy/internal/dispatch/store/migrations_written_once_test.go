@@ -113,6 +113,8 @@ var writtenAgain = map[string]string{
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",
 	"view workflow_review_checks_owed":                               "a view holds no row, so nothing keeps what the first one answered",
+	"function document_block_versions_owe":                           "the later one only also writes when a document's texts were written, into a column that its own file adds, and the pass over the whole table reads each document without it",
+	"view document_block_history":                                    "a view holds no row, and the later one gives the same answer for each row that holds its text",
 	"view workflow_task_issue_lifecycle":                             "a view holds no row, so nothing keeps what the first one answered",
 	"trigger zz_row_security_stamp_unfilled on document_blocks":      "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
 	"trigger zz_row_security_stamp_unfilled on document_block_texts": "the later one only leaves a row without keys to the fill until that begins, and both call one function, so the keys that the first one gave are right",
