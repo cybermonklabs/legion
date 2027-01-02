@@ -3426,6 +3426,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The service links two sessions of one principal alone, so its word is enough for a session that has never registered with a listener and has no known-session record; a record that names another principal still takes a session out.
   A listener of some projects alone does not ask, since a chain can name sessions of other projects, and Dispatch asks no such listener.
 
+- The role service knows which projects a role's holder may read from the holder's claim alone, and it leaves the holder without word of a waiting message that names another project.
+  A session claims its role once and can run for days, so when a registration brings other projects, the listener claims each role that the service holds for the session again, for the same epoch.
+  It claims with the rights of the registration's own caller: a caller that the listener makes up has another principal, the service would write that one over the holder's, and the session's next one would no longer count as the same person's.
+  A claim that fails is tried again for ten minutes, and it stops where the session's entry names other projects or another process by then, since the later registration brings its own.
+
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 
 - No log line of Dispatch's server holds a name that a person or an agent gave to a document.

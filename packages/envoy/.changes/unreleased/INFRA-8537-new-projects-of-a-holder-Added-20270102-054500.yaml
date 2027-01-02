@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  When a session registers with other projects than before, the listener tells the role service for each
+  role that the service holds for it. The service then tells the session of a waiting message that names
+  a project which the session could not read when it claimed the role. Nothing changes for a role that a
+  listener serves.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-8537

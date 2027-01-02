@@ -4032,6 +4032,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			answerFailure(err)
 			return
 		}
+		d.passProjects(r, body.SessionID, strings.TrimSpace(body.ClientInstanceID), registered, logger)
 		d.admitStored(r, body.SessionID)
 		if d.afterRegistrationUnlock != nil {
 			d.afterRegistrationUnlock(body.SessionID)
