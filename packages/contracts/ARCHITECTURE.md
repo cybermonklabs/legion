@@ -106,6 +106,9 @@ The side that defines a shape holds its source; the other side is generated from
 - Which `PUT` and `DELETE` routes of `/api/v2` read no `Idempotency-Key` is decided by the route rows of the Dispatch server; `UNKEYED_V2_ROUTES` in `src/dispatch-api-constants.ts` copies them by hand, so that a client promises no single write where the server drops the key.
   `src/request-keys.test.ts` holds the copy to the server's OpenAPI document.
 
+- Where a stored delivery cause calls the agent a session, `CAUSE_SESSION_PATTERN` in `src/dispatch-api-constants.ts` gives a reader the agent: the page and the `dispatch` command read a cause through `deliveryCauseText`, and the Dispatch server, by the same pattern in its generated Go, through `rolesend.ReaderWords`.
+  The stored causes keep the word session, because servers and clients of other releases compare them.
+
 - The name of a kind, a state or a property that more than one file of the web app or of the `dispatch` command shows is in `src/dispatch-names.ts`, so that both show one name for one thing.
   The module holds no sentence, and no name that one file alone shows.
   No Go is generated from it: the Dispatch server, whose refusals print one of these names, "statement", keeps that word in `graphstore/reasoning.go`, and `scripts/gen-go.ts` writes a copy of the module once a Go `dispatch` shows the others.

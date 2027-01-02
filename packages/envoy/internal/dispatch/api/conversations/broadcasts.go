@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -280,7 +281,7 @@ func excludedSummary(excluded []core.BroadcastExclusion) string {
 		if name == "" {
 			name = item.SessionID
 		}
-		reasons = append(reasons, name+" "+item.Reason)
+		reasons = append(reasons, name+" "+rolesend.ReaderWords(item.Reason))
 	}
 	return strings.Join(reasons, "; ")
 }

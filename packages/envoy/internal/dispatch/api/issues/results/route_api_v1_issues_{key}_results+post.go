@@ -44,7 +44,7 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"for its negative_control. A row stored with an empty negative_control reads back as it was stored.\n\n" +
 		"For a fresh result, Dispatch reads the CI evidence before it opens the transaction. Inside the transaction, " +
 		"it confirms the check still has the same words and attributes before it records a result.\n\n" +
-		"The write reads the stored role in the transaction that records the result. A session that records a " +
+		"The write reads the stored role in the transaction that records the result. An agent that records a " +
 		"parent's check uses its role on the child, not the parent's role. A project that records proven " +
 		"sessions accepts the role only when the credential proves the session and the daemon published the holder " +
 		"with its own proof. An unproved session, a session with no eligible holder, and a person each record " +
@@ -84,7 +84,7 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"repository is stored.\n\n" +
 		"Dispatch appends result.recorded to the check's own issue. The event identifies the recording issue." +
 		"\n\n" +
-		"The role_notice field explains why a session recorded without a role. It says whether the " +
+		"The role_notice field explains why an agent recorded without a role. It says whether the " +
 		"caller must prove its session, the daemon must republish the holder with proof, or the daemon has not listed the session.\n\n" +
 		"Project <P> records proven sessions, and the credential of this call does not prove session <s>, " +
 		"so Dispatch took no role of <key> for this call. A credential that proves the session, such as its " +

@@ -73,7 +73,7 @@ var IssueTimelineText = fmt.Sprintf(" include=timeline adds timeline: the issue'
 	"fails or runs out of the budget, such a child keeps its first %[3]d in plan order and signs_incomplete is true. "+
 	"outside_writes tells when sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one "+
 	"session's writes on one issue join into one span while each comes less than %[7]g hours after the one before, and a "+
-	"span tells that the session wrote, not how long it worked. The events that one request appends share its time and count "+
+	"span tells that the agent wrote, not how long it worked. The events that one request appends share its time and count "+
 	"as one write. No span comes from a write of a person or any other actor that "+
 	"is not a session, of Legion's daemon, or of a session that ran a run in this answer, holds a role of one of its issues or "+
 	"has a title in Legion's form, nor from an event that Dispatch adds for a write after it or on another issue (an anchor "+

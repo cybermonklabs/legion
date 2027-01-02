@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -264,17 +265,13 @@ type Account struct {
 	Own bool
 }
 
-// agentWords turns Dispatch's own sentences into the words of a reader. The sentences themselves stay as they are
-// stored, since Tell compares them with the Failure that an earlier release kept.
-var agentWords = strings.NewReplacer(
-	"no running session holds this role", "no running agent holds this role",
-	"no session holds this role", "no agent holds this role",
-	"the session that holds this role", "the agent that holds this role",
-	"the session that held the role", "the agent that held the role",
-	"no session took it", "no agent took it",
-	"no session confirmed it in time", "no agent confirmed it in time",
-	holderEnded, "the agent that it went to has stopped",
-)
+var causeSession = regexp.MustCompile(contracts.CauseSessionPattern)
+
+// ReaderWords is a stored cause in the words of whoever reads it, for whom an agent is no session. The cause
+// itself stays as it is stored, since Tell compares it with the Failure that an earlier release kept.
+func ReaderWords(cause string) string {
+	return causeSession.ReplaceAllString(cause, "${1} agent")
+}
 
 // ReaderReason is Why in the words of whoever reads the comment, or empty where Why is no sentence of Dispatch's
 // own (Own).
@@ -282,7 +279,7 @@ func (a Account) ReaderReason() string {
 	if !a.Own {
 		return ""
 	}
-	return agentWords.Replace(a.Why)
+	return ReaderWords(a.Why)
 }
 
 // End is a send that ended undelivered, for the comment that tells of it. It names an event's copy by

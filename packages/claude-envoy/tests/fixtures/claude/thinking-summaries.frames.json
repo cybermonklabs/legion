@@ -3,7 +3,7 @@
     {
       "running": false,
       "stoppable": false,
-      "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
+      "reason": "this Claude Code agent has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000003,
       "v": 1,
@@ -387,7 +387,7 @@
       "running": true,
       "turnId": "a5d64e4b-408e-48cd-a811-75b0d12dbeab",
       "stoppable": false,
-      "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
+      "reason": "this Claude Code agent has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000007,
       "v": 1,
@@ -739,7 +739,7 @@
       "running": false,
       "idle": true,
       "stoppable": false,
-      "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
+      "reason": "this Claude Code agent has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000023,
       "v": 1,
@@ -751,7 +751,7 @@
     {
       "running": false,
       "stoppable": false,
-      "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
+      "reason": "this Claude Code agent has no verified tmux pane and is not behind the Legion bridge",
       "kind": "turn",
       "seq": 1794614360000024,
       "v": 1,
@@ -895,7 +895,7 @@
       {
         "running": false,
         "stoppable": false,
-        "reason": "this Claude Code session has no verified tmux pane and is not behind the Legion bridge",
+        "reason": "this Claude Code agent has no verified tmux pane and is not behind the Legion bridge",
         "kind": "turn",
         "seq": 1794614360000024,
         "v": 1

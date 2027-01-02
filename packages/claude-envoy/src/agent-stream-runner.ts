@@ -537,14 +537,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const capability = turnStop?.capability
     if (!isPane && !link.connected()) {
       turn = undefined
-      if (capability?.stoppable === true) return "this session has no reachable Claude Code mod"
+      if (capability?.stoppable === true) return "this agent has no reachable Claude Code mod"
     }
     if (capability === undefined) return NO_CLAUDE_STOP_PATH
     if (!capability.stoppable) return stopReason(capability.reason)
     if (turn !== undefined) return undefined
     return isPane
-      ? "this session has no current turn state from the Legion bridge"
-      : "this session has no current turn state from the Claude Code mod"
+      ? "this agent has no current turn state from the Legion bridge"
+      : "this agent has no current turn state from the Claude Code mod"
   }
 
   function publishTurn(): void {

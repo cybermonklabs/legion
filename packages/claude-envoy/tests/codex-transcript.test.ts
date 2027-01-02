@@ -293,7 +293,7 @@ describe("transcriptReader", () => {
       unrecorded(
         "queued",
         "Words with no record.",
-        "sender not recorded: a person, another session, Dispatch or a notice",
+        "sender not recorded: a person, another agent, Dispatch or a notice",
       ),
     )
     expect(transcriptEvents(userMessage("8b73ada1-99dd-4315-9f41-a8da79cae2a5"))).toMatchObject([
@@ -305,7 +305,7 @@ describe("transcriptReader", () => {
       unrecorded(
         "long",
         "Hook words.",
-        "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+        "senders not recorded: a hook, a person, another agent, Dispatch or a notice",
       ),
     )
     for (const kinds of [undefined, ["unknown"]]) {
@@ -313,7 +313,7 @@ describe("transcriptReader", () => {
         unrecorded(
           "long",
           "Unclassified words.",
-          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+          "senders not recorded: Codex, a hook, a person, another agent, Dispatch or a notice",
         ),
       )
     }
@@ -632,7 +632,7 @@ describe("transcriptReader", () => {
         content: context,
         id: "long",
         kind: "event",
-        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+        origin: "senders not recorded: a hook, a person, another agent, Dispatch or a notice",
       },
     ])
     expect(took).toBeLessThan(1_000)
@@ -826,7 +826,7 @@ describe("the sender of a row this plugin delivered", () => {
         content: context,
         id: "hook",
         kind: "event",
-        origin: "senders not recorded: a hook, a person, another session, Dispatch or a notice",
+        origin: "senders not recorded: a hook, a person, another agent, Dispatch or a notice",
       },
     ])
   })
@@ -846,7 +846,7 @@ describe("the sender of a row this plugin delivered", () => {
         id: "hook",
         kind: "event",
         origin:
-          "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+          "senders not recorded: Codex, a hook, a person, another agent, Dispatch or a notice",
       },
     ])
   })
@@ -885,7 +885,7 @@ describe("the sender of a row this plugin delivered", () => {
           id: "hook",
           kind: "event",
           origin:
-            "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice",
+            "senders not recorded: Codex, a hook, a person, another agent, Dispatch or a notice",
         },
       ])
     },
@@ -918,8 +918,7 @@ describe("the sender of a row this plugin delivered", () => {
     expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
   })
 
-  const QUEUED_WITH_NO_RECORD =
-    "sender not recorded: a person, another session, Dispatch or a notice"
+  const QUEUED_WITH_NO_RECORD = "sender not recorded: a person, another agent, Dispatch or a notice"
   const sendersOf = (deliveries: CodexDeliveries, ...clientIds: string[]): unknown[] =>
     clientIds
       .flatMap((clientId) =>
@@ -1322,7 +1321,7 @@ describe("the sender of a row this plugin delivered", () => {
       "of a sender not recorded, handed to codex queue with no record",
       "vscode",
       queueClientId(QUEUED_AT),
-      "sender not recorded: a person, another session, Dispatch or a notice",
+      "sender not recorded: a person, another agent, Dispatch or a notice",
     ],
     ["of no recorded sender in a session codex exec started", "exec", undefined, unrecorded],
     ["of no recorded sender where no session_meta was read", undefined, undefined, unrecorded],

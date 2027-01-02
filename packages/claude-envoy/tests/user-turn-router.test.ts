@@ -1044,7 +1044,7 @@ test("a disconnected Claude Code session refuses the slash Send without running 
 
     expect(mod.madeOf("command.run")).toEqual([])
     expect(session.replies[0]).toMatchObject({
-      body: "/compact was not run: this session has no link to Claude Code",
+      body: "/compact was not run: this agent has no link to Claude Code",
       command_outcome: "refused",
       followUp: false,
     })
@@ -1112,15 +1112,15 @@ test("a refused pick names the model, Claude Code's reason and the models offere
       "anthropic/opus",
     ]),
   ).toBe(
-    "Claude Code did not set the model anthropic/foo (API error: 403 not served). The models this session offers: anthropic/haiku, anthropic/opus.",
+    "Claude Code did not set the model anthropic/foo (API error: 403 not served). The models this agent offers: anthropic/haiku, anthropic/opus.",
   )
   expect(modelNotSet("anthropic/foo", "  ", [])).toBe(
-    "Claude Code did not set the model anthropic/foo (it printed nothing). This session lists no model to pick.",
+    "Claude Code did not set the model anthropic/foo (it printed nothing). This agent lists no model to pick.",
   )
   expect(
     modelNotSet("anthropic/foo", "takes one of: haiku", { error: "the mod did not answer" }),
   ).toBe(
-    "Claude Code did not set the model anthropic/foo (takes one of: haiku). The models this session offers could not be read (the mod did not answer).",
+    "Claude Code did not set the model anthropic/foo (takes one of: haiku). The models this agent offers could not be read (the mod did not answer).",
   )
 })
 
@@ -1820,7 +1820,7 @@ test("the kept text of a waiting post goes when a Stop withdraws it before its r
         stop: { token: "stop", withdrawn: [MESSAGE] },
       })
     } else {
-      answer = { as: "prompt", deny: "This session already holds 100 queued messages." }
+      answer = { as: "prompt", deny: "This agent already holds 100 queued messages." }
       await resumed.router.route(post())
     }
     await resumed.close()
@@ -1901,7 +1901,7 @@ test("one post more than the session can hold ends none of those that wait", asy
     "session.message": () =>
       held++ < WITHDRAWABLE_MESSAGE_LIMIT
         ? { as: "prompt", waits: true }
-        : { as: "prompt", deny: "This session already holds 100 queued messages." },
+        : { as: "prompt", deny: "This agent already holds 100 queued messages." },
   })
   const session = await harness({
     link: mod.link,

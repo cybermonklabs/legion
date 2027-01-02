@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +
 			"naming its session in actor. The retraction is a record of its own: the result is neither updated nor " +
 			"deleted, and both stay readable. Three callers are admitted and every other is 403 RETRACTION_FORBIDDEN: " +
-			"the session that recorded the result, a session holding the Dispatch claim of the issue it was recorded " +
+			"the agent that recorded the result, an agent holding the Dispatch claim of the issue it was recorded " +
 			"on, and a caller whose credential carries a person. A closed issue and a check of any when are retracted " +
 			"here. Answers the result with retracted, without a supersession of a result that the caller does not see, and appends result.retracted on the " +
 			"check's issue; the same retraction by the caller who made it answers the result and writes nothing, and " +

@@ -24,7 +24,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"message by an agent that the caller may not see; a message to such an agent shows its first attempt as it was " +
 			"stored, whatever became of it. Every other credential reads as the session it proves, or as the one named in session= where it proves none (400 " +
 			"SESSION_REQUIRED where it names none), and reads only one whose root targets that session or " +
-			"that it replied in (403 THREAD_FORBIDDEN), a guard against reading another session's " +
+			"that it replied in (403 THREAD_FORBIDDEN), a guard against reading another agent's " +
 			"conversation by mistake. A credential that names a person, a personal token, is refused a session that now acts for another person, and every Legion daemon's session, known or not (403 ACTOR_SESSION_MISMATCH); the deployment's shared " +
 			"token and a service-account token name no person and are not judged so. An id written short - 8 characters or more of the " +
 			"hex digits and hyphens an id starts with - names the one message that carries it (409 ID_AMBIGUOUS where two " +

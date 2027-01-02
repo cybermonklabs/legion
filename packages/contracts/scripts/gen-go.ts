@@ -22,6 +22,7 @@ import {
 } from "../src/assignee-acceptance";
 import {
   BROKER_REQUEST_REASON_MAX,
+  CAUSE_SESSION_PATTERN,
   CHECK_CI_CASES_ENDED,
   CHECK_CI_CASES_NOT_ENDED,
   CHECK_STATES_UNSETTLED,
@@ -640,6 +641,11 @@ const ReceiptTimeoutCause = ${JSON.stringify(RECEIPT_TIMEOUT_CAUSE)}
 // session itself. Generated from NO_LIVE_SESSION in packages/contracts so the listener, Dispatch
 // and every reader that keys on the words spell them once.
 const NoLiveSession = ${JSON.stringify(NO_LIVE_SESSION)}
+
+// CauseSessionPattern matches where a stored delivery cause calls the agent a session: "${"$"}{1} agent"
+// in place of a match gives the words of a reader. Generated from CAUSE_SESSION_PATTERN in
+// packages/contracts so that the page, the dispatch command and the server read a cause alike.
+const CauseSessionPattern = ${JSON.stringify(CAUSE_SESSION_PATTERN)}
 
 // NoRequirementsGap is what a spec's coverage answers for a spec that marks no statement.
 // Generated from NO_REQUIREMENTS_GAP in packages/contracts, which the dispatch command compares with.

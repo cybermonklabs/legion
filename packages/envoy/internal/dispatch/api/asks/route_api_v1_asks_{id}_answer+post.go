@@ -43,7 +43,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"each session:<id> or role:<token> once and is absent when none qualifies. Unroutable references are " +
 		"ignored. The route does not limit the number of named parties or refuse an answer because of them. " +
 		"The outbox sends the event to each named session’s topic and forwards role copies to the role " +
-		"holder. A session that also asked or follows receives one copy. The outbox records publication in " +
+		"holder. An agent that also asked or follows receives one copy. The outbox records publication in " +
 		"published_destinations and retries failed sends with backoff. The outbox can keep a role copy for " +
 		fmt.Sprintf("the next session to claim an unheld role. It can keep it for %s at a time, at most %s, ",
 			core.CountInWords(core.WholeDurationUnits(roleholder.KeptRoleWindow, time.Hour), "hour"), core.CountInWords(roleholder.MaxRoleKeeps, "time")) +

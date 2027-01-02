@@ -392,7 +392,7 @@ test("leaves a socket that a live link answers to that link, says so once, and t
     `no link to this session's Claude Code mod; the session runs on without one, and tries again every 5 s — another claude-envoy server already serves this session at ${path}`,
   ])
   expect(await rejection(second.request("session.model", undefined))).toBe(
-    "this session has no link to Claude Code",
+    "this agent has no link to Claude Code",
   )
   await first.close()
   passes(MOD_POLL_HOLD_MS)

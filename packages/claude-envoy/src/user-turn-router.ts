@@ -92,10 +92,10 @@ export function modelNotSet(
   const why = said.trim().replace(/[.!?\u2026]+$/u, "")
   const models =
     "error" in offered
-      ? `The models this session offers could not be read (${offered.error}).`
+      ? `The models this agent offers could not be read (${offered.error}).`
       : offered.length === 0
-        ? "This session lists no model to pick."
-        : `The models this session offers: ${offered.join(", ")}.`
+        ? "This agent lists no model to pick."
+        : `The models this agent offers: ${offered.join(", ")}.`
   return `Claude Code did not set the model ${model} (${why === "" ? "it printed nothing" : why}). ${models}`
 }
 
@@ -658,7 +658,7 @@ export function createModUserTurnRouter<Effort>(
     if (!mod.connected()) {
       await answer(
         delivery,
-        typedInputReply(body, { error: "this session has no link to Claude Code" }),
+        typedInputReply(body, { error: "this agent has no link to Claude Code" }),
         { acceptingSessionId, outcome: "refused" },
       )
       return
@@ -705,7 +705,7 @@ export function createModUserTurnRouter<Effort>(
     answerBtw(
       delivery,
       async (question) => {
-        if (!mod.connected()) throw new Error("this session has no link to Claude Code")
+        if (!mod.connected()) throw new Error("this agent has no link to Claude Code")
         return mod.fork(question)
       },
       (target, result) =>

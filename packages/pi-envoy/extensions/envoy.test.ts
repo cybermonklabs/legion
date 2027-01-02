@@ -2891,7 +2891,7 @@ const refusedForProjects = (root: string) =>
   [root, `${root}.>`].map((topic) => ({ topic, reason: "repository_not_in_project" }));
 
 const UNASKED_WAIT_NUDGE =
-  "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
+  "You just said you are waiting on a person for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a person can do, naming exactly what you need and from whom.";
 
 const ASK_REMINDER_TYPE = "dispatch-ask-reminder";
 
@@ -18942,7 +18942,7 @@ describe("envoy OMP extension", () => {
           "a host mode that cannot run it",
           "/new",
           { handled: "unavailable" },
-          "/new was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "/new was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.",
           "refused",
         ],
         [
@@ -18984,14 +18984,14 @@ describe("envoy OMP extension", () => {
           "a bare slash",
           "/",
           { handled: "unavailable" },
-          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "This message was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.",
           undefined,
         ],
         [
           "a blank bang line",
           "! \t",
           { handled: "unavailable" },
-          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "This message was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.",
           undefined,
         ],
         [
@@ -21289,7 +21289,7 @@ describe("envoy OMP extension", () => {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: expect.stringMatching(
-            /^\/compact was not run: this session's agent, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
+            /^\/compact was not run: this agent's program, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
           ),
           command_outcome: "refused",
         },

@@ -154,6 +154,11 @@ const ReceiptTimeoutCause = "The listener didn't answer within the send window; 
 // and every reader that keys on the words spell them once.
 const NoLiveSession = "no live session"
 
+// CauseSessionPattern matches where a stored delivery cause calls the agent a session: "${1} agent"
+// in place of a match gives the words of a reader. Generated from CAUSE_SESSION_PATTERN in
+// packages/contracts so that the page, the dispatch command and the server read a cause alike.
+const CauseSessionPattern = "\\b(no|no live|no running|the|This) session\\b"
+
 // NoRequirementsGap is what a spec's coverage answers for a spec that marks no statement.
 // Generated from NO_REQUIREMENTS_GAP in packages/contracts, which the dispatch command compares with.
 const NoRequirementsGap = "the spec marks no requirements"

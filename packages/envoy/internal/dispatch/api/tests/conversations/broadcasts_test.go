@@ -309,7 +309,7 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	if body := response.Body.String(); !strings.Contains(body, "Reviewer does not advertise steer") ||
-		!strings.Contains(body, "ghost "+contracts.NoLiveSession) {
+		!strings.Contains(body, "ghost no live agent") {
 		t.Fatalf("the refusal must name each reason: %s", body)
 	}
 	if got := sends.Targets(); len(got) != 0 {

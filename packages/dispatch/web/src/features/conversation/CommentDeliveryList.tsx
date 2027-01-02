@@ -151,7 +151,7 @@ export function CommentDeliveryList({
               {failure === undefined
                 ? ""
                 : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
-              {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
+              {delivery.error == null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!retries ? null : line ? (
               <>

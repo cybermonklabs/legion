@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/agents/{session_id}/comments", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightFilteredForAPI,
-		Description: "Post to one session's direct conversation, which needs the person scope: a comment the session " +
+		Description: "Post to one agent's direct conversation, which needs the person scope: a comment the agent " +
 			"owns, whose direct_session_id names it, and, with reply_to, the person's next post in that conversation, " +
 			"which keeps the thread's head in reply_to and the post it answers in answers. delivery is btw, aside or " +
 			"steer (default steer), urgency low, med, high or blocking, and connected_only asks for a session running " +

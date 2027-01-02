@@ -24,7 +24,7 @@ type CheckInView struct {
 	ThreadID      string            `json:"thread_id" description:"The first comment of the thread the check-in is in."`
 	Owner         string            `json:"owner" description:"The login of the person who turned the check-in on."`
 	SessionID     string            `json:"session_id"`
-	SessionTitle  string            `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
+	SessionTitle  string            `json:"session_title" description:"The newest title the agent stamped; empty where it stamped none and where the reader may not see the session."`
 	State         string            `json:"state" enum:"active,paused"`
 	IntervalHours int               `json:"interval_hours" enum:"1,2,4,12,24"`
 	Prompt        string            `json:"prompt"`
@@ -39,7 +39,7 @@ type CheckInReminderView struct {
 	ID           string    `json:"id" description:"The ID of the check_in.reminded event as decimal text."`
 	ThreadID     string    `json:"thread_id" description:"The first comment of the thread the reminder is in: its check-in's thread, which a move does not change."`
 	SessionID    string    `json:"session_id"`
-	SessionTitle string    `json:"session_title" description:"The newest title the session stamped; empty where it stamped none and where the reader may not see the session."`
+	SessionTitle string    `json:"session_title" description:"The newest title the agent stamped; empty where it stamped none and where the reader may not see the session."`
 	DueAt        time.Time `json:"due_at"`
 	RecordedAt   time.Time `json:"recorded_at"`
 	Text         string    `json:"text" description:"The check-in's prompt when Dispatch recorded the reminder."`

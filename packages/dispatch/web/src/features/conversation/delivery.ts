@@ -4,6 +4,7 @@ import {
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type DeliveryAttemptState,
+  deliveryCauseText,
   failedSendText,
   sendNeverTried,
 } from "@legion/contracts/dispatch-api-constants";
@@ -299,7 +300,7 @@ export function takenFailureText(attempt: {
 }): string | undefined {
   if (attempt.answeredWithError === true) return answeredErrorText(attempt.error);
   if (attempt.acceptedAs !== "user_turn") return undefined;
-  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${attempt.error}`}`;
+  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${deliveryCauseText(attempt.error)}`}`;
 }
 
 export function acceptedAttemptFailure(row: {

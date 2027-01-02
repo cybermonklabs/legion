@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/messages/{id}/replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden}, Versions: core.OnlyV2ForAPI,
 		Sight: core.SightPathForAPI,
-		Description: "The targeted session's answer to one delivery attempt of a message, " +
+		Description: "The targeted agent's answer to one delivery attempt of a message, " +
 			"under a bearer credential: the session names itself in actor, and the attempt must be " +
 			"its own; a cookie caller, an attempt that is not its own and a body naming neither or both of body and " +
 			"error are 403 REPLY_FORBIDDEN. For an attempt sent for a route to a role (role:<name>), the role's live " +
@@ -24,23 +24,23 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"may a session the listener names as having replaced the attempt's session, which it handed that " +
 			"session's unread messages. A listener that does not answer is 503 ENVOY_UNAVAILABLE, and a failed read " +
 			"of the attempt is 500, never a refusal. A body is posted as the " +
-			"session's reply in the message's " +
+			"agent's reply in the message's " +
 			"conversation, its in_reply_to_block naming one block of the message it answers, and marks the attempt sent; " +
 			"answers 201 the reply and appends comment.answered. Once the attempt is answered, follow_up=true posts other " +
-			"text as the session's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
-			"with text the session already posted there, nothing is posted and the stored message answers 200 marked " +
+			"text as the agent's follow-up, threaded under its first reply (201); with follow_up=false (the default), or " +
+			"with text the agent already posted there, nothing is posted and the stored message answers 200 marked " +
 			"duplicate. An error on an attempt not yet answered marks it failed and answers 200 the attempt; one in the exact " +
 			"words that Dispatch writes for an attempt a Retry in another mode replaced is 400 INVALID_MESSAGE; an error on " +
 			"an answered attempt posts nothing and answers 200 the stored reply marked duplicate. An answer to a direct " +
 			"message goes to its conversation alone: one that names mentions is 400 MESSAGE_INPUT and stores nothing. " +
-			"{id} may also be the id of a definition whose side question went to the session. Nothing is posted then, and " +
+			"{id} may also be the id of a definition whose side question went to the agent. Nothing is posted then, and " +
 			"the answer is 202 with the definition's id, a state and a body. The first body sent within " +
 			fmt.Sprintf("%d seconds ", core.WholeDurationUnits(core.SideQuestionWait, time.Second)) +
 			"of the definition's creation is kept with the definition, and it and every call after it answer state " +
 			"answered and that kept body. An error in that time, with no body kept, keeps nothing and answers state waiting " +
 			"and an empty body. Once that time has passed with no body kept, a body or an error is 409 " +
 			"DEFINITION_ANSWER_LATE. 404 MESSAGE_NOT_FOUND " +
-			"for an id that names neither a message nor a definition whose side question went to the session, or an " +
+			"for an id that names neither a message nor a definition whose side question went to the agent, or an " +
 			"attempt of 1 or more the message does not have; an attempt below 1 is 403 " +
 			"REPLY_FORBIDDEN. " + core.ReplyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  (&Server{Server: s}).replyMessageV2,

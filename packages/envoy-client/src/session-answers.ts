@@ -31,19 +31,19 @@ const EARLIER_SESSION_ANSWERS_MARKER =
 
 interface ListWords {
   readonly marker: string;
-  readonly author: (text: string) => string;
+  readonly agent: "agent" | "session";
   readonly noOutcome: string;
 }
 
 const LIST_WORDS: ListWords = {
   marker: SESSION_ANSWERS_MARKER,
-  author: (text) => text,
+  agent: "agent",
   noOutcome: "not known (the agent recorded no outcome)",
 };
 
 const EARLIER_LIST_WORDS: ListWords = {
   marker: EARLIER_SESSION_ANSWERS_MARKER,
-  author: (text) => text.replace(/(, acting through )agent (?=\S+(?: at \S+)?$)/, "$1session "),
+  agent: "session",
   noOutcome: "not known (the session recorded no outcome)",
 };
 
@@ -51,12 +51,8 @@ const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could
 
 export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route";
 
-function listWords(text: string): ListWords | undefined {
-  return [LIST_WORDS, EARLIER_LIST_WORDS].find(({ marker }) => text.startsWith(marker));
-}
-
 export function isSessionAnswersList(text: string): boolean {
-  return listWords(text) !== undefined;
+  return [LIST_WORDS, EARLIER_LIST_WORDS].some(({ marker }) => text.startsWith(marker));
 }
 
 export function isSessionAnswersText(text: string): boolean {
@@ -72,7 +68,7 @@ function renderSessionAnswerItemAt(
   asOf: string | undefined,
   words: ListWords
 ): string {
-  const author = words.author(actorActText(`user ${item.author.id}`, item.author.act));
+  const author = actorActText(`user ${item.author.id}`, item.author.act, words.agent);
   if (item.command_outcome !== undefined) {
     return [
       `${item.at} · ${author} · sent a command`,
@@ -91,7 +87,7 @@ function renderSessionAnswerItemAt(
   const head = [item.at, author, relation];
   if (item.edited_at !== undefined) head.push(editedMark(item.edited_at));
   if (item.deleted_at !== undefined) {
-    head.push(words.author(deletedMark(item.deleted_at, item.deleted_by)));
+    head.push(deletedMark(item.deleted_at, item.deleted_by, words.agent));
   }
   const owner = item.owner === null ? undefined : ownerTitle(item.owner);
   const where =
@@ -472,8 +468,7 @@ export function recoverSessionAnswersSnapshot(
   options: RecoverSessionAnswersOptions
 ): SessionAnswersSnapshot | undefined {
   const { session, url, reason } = options;
-  const words = listWords(text);
-  if (words === undefined) return undefined;
+  if (!text.startsWith(EARLIER_LIST_WORDS.marker)) return undefined;
   const recover = (cache: SessionAnswersCache | undefined): SessionAnswersSnapshot | undefined => {
     if (cache === undefined) return undefined;
     try {
@@ -485,7 +480,7 @@ export function recoverSessionAnswersSnapshot(
         withoutCommand:
           reason === NO_ANSWERS_ROUTE_REASON || reason === `${NO_ANSWERS_ROUTE_REASON}.`,
       };
-      if (renderSessionAnswersIn(cache.items, renderOptions, words).text === text) {
+      if (renderSessionAnswersIn(cache.items, renderOptions, EARLIER_LIST_WORDS).text === text) {
         const { shown } = renderSessionAnswers(cache.items, renderOptions);
         return { items: cache.items, options: renderOptions, shown };
       }

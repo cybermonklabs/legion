@@ -64,7 +64,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. " +
 			"Dispatch returns 201 with the stored result and its line. It appends result.recorded on the check's issue. " +
-			"The role_notice field explains why a session recorded without a role. " +
+			"The role_notice field explains why an agent recorded without a role. " +
 			"The caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
 			"has not listed the session. " +
 			checkkit.ResultLineText + " 404 ISSUE_NOT_FOUND.",

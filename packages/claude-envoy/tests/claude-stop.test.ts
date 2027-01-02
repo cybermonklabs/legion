@@ -943,7 +943,7 @@ test("a tmux stop of a session its mod reports not interactive sends no Esc and 
   await settled()
   expect(await terminal.stop.stopTurn(TURN)).toEqual({
     outcome: "cannot_stop",
-    reason: "the Claude Code session is not interactive",
+    reason: "the Claude Code agent is not interactive",
   })
   expect(terminal.keys).toEqual([])
   expect(terminal.arms).toEqual([])
@@ -1652,7 +1652,7 @@ test.each([
       {
         id: messageId(1),
         error:
-          "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it.",
+          "Claude Code did not run this message: the agent did not report its waiting messages for over a minute. Send it again to run it.",
       },
     ],
   ],
@@ -1833,7 +1833,7 @@ test.each([
       {
         id: messageId(101),
         error:
-          "This session already holds 100 queued messages. Send again after the queue has space.",
+          "This agent already holds 100 queued messages. Send again after the queue has space.",
       },
     ],
   ],
@@ -1882,7 +1882,7 @@ test("a Send whose state reads the mod never answers is refused after the longes
       {
         id: messageId(1),
         error:
-          "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it.",
+          "Claude Code did not run this message: the agent did not report its waiting messages for over a minute. Send it again to run it.",
       },
     ])
     jest.advanceTimersByTime(120_000)

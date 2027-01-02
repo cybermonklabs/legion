@@ -39,7 +39,7 @@ type sessionCheckInView struct {
 	ID            string     `json:"id"`
 	IssueKey      string     `json:"issue_key"`
 	ThreadID      string     `json:"thread_id" description:"The first comment of the thread."`
-	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the session answers in."`
+	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the agent answers in."`
 	State         string     `json:"state" enum:"active,paused"`
 	IssueOpen     bool       `json:"issue_open"`
 	IntervalHours int        `json:"interval_hours" enum:"1,2,4,12,24"`

@@ -78,7 +78,7 @@ const (
 		" a non-negative integer"
 	inboxDismissSeenTakesAgent = "takes newest_reply and unread_replies: an " +
 		inboxDismissAgentPrefix + "<id> row has no user_threads row and so no version, and what" +
-		" the page drew in it is the newest session reply it showed and the ids it drew as unread"
+		" the page drew in it is the agent's newest reply it showed and the ids it drew as unread"
 )
 
 func readInboxDismissSeen(rows *inboxDismissRows, seen map[string]json.RawMessage) error {
