@@ -136,7 +136,17 @@ func (e *Engine) itemLeft(ctx context.Context, tx pgx.Tx, root record.Issue, bef
 		return err
 	}
 	onSubject := root.Awaiting.Ask == before.Ask || isRequest && root.Awaiting.GateVersion != 0
-	if next, ok := waitSubject(asks[root.Key], e.cfg.Steps, gates, root.Awaiting.Since); ok {
+	next, ok := waitSubject(asks[root.Key], e.cfg.Steps, gates, root.Awaiting.Since)
+	if questions, _ := withHuman(asks[root.Key], nil); !ok && len(questions) > 0 {
+		handed := questions[0].WaitingOnSeq
+		if handed == 0 {
+			handed = questions[0].Seq
+		}
+		if handed <= max(root.DeclaredSeq, root.Awaiting.Since.Seq) {
+			next, ok = record.Awaiting{Ask: questions[0].Ask, Since: root.Awaiting.Since}, true
+		}
+	}
+	if ok {
 		if !onSubject {
 			return nil
 		}
