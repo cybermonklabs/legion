@@ -793,7 +793,7 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): ", unstatedKeptAnswers(routes))
 	statingWhatNoneCan, leavingOut := s.rowRulesNotStated()
 	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes which no operation can state, so the row must stay: ", statingWhatNoneCan)
-	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes, and its binding gives no hook for that rule: ", leavingOut)
+	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes, and leaves that rule out: ", leavingOut)
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
 }
