@@ -77,10 +77,7 @@ func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migratio
 				return err
 			}
 		}
-		ended := markRunning(session.conn.Conn().PgConn(), migration.Name)
-		_, err = tx.Exec(ctx, migration.SQL)
-		ended()
-		if err != nil {
+		if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 			return err
 		}
 		if migration.Version > math.MaxInt32 || migration.SatisfiesVersion > math.MaxInt32 {

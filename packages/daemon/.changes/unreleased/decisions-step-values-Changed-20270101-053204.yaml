@@ -1,11 +1,8 @@
 kind: Changed
 body: |-
-  The daemon no longer stores or reads the design-gate step `decisions`. Migration
-  `20270101112417` deletes the step's rows of `design_gates` and `readmitted_approvals`, takes
-  the step out of each queued publication of an issue's design gates, and clears it from
-  `issues.ready_pending_step`. It logs how many rows it changed and which approved document each
-  deleted gate named. Dispatch keeps those documents and their reviews. The daemon log now carries
-  each warning that a migration raises, with the name of the migration.
+  `decisions` is no longer a value of `gatedSteps[].step` in the daemon API, in the answers of
+  `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record`. No daemon that can run beside
+  this release sends it, so a client reads each answer as before.
 time: 2027-01-01T05:32:04Z
 custom:
   Issue: INFRA-10507

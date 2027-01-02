@@ -84,6 +84,10 @@ func (s *Postgres) GatesOf(ctx context.Context, tx pgx.Tx, issue string) (map[De
 		if err != nil {
 			return nil, fmt.Errorf("read design gates for %s: %w", issue, err)
 		}
+		// kept for one release: design-gate-rows
+		if !gate.Step.Valid() {
+			continue
+		}
 		gates[gate.Step] = gate
 	}
 	if err := rows.Err(); err != nil {
@@ -106,6 +110,10 @@ func (s *Postgres) Gates(ctx context.Context, tx pgx.Tx, issues []string) (map[s
 		gate, err := scanGate(rows)
 		if err != nil {
 			return nil, fmt.Errorf("read the design gates of %d issues: %w", len(issues), err)
+		}
+		// kept for one release: design-gate-rows
+		if !gate.Step.Valid() {
+			continue
 		}
 		if gates[gate.Issue] == nil {
 			gates[gate.Issue] = map[DesignStep]DesignGate{}
@@ -217,6 +225,10 @@ func gatesWhere(ctx context.Context, tx pgx.Tx, condition string, arg any, what 
 		gate, err := scanGate(rows)
 		if err != nil {
 			return nil, fmt.Errorf("scan design gate %s: %w", what, err)
+		}
+		// kept for one release: design-gate-rows
+		if !gate.Step.Valid() {
+			continue
 		}
 		gates = append(gates, gate)
 	}
@@ -353,6 +365,9 @@ func lockedGate(ctx context.Context, tx pgx.Tx, issue string, step DesignStep) (
 }
 
 func gateChange(step DesignStep, before, after *DesignGate) []StateFieldChange {
+	if !step.Valid() {
+		return nil
+	}
 	old, answer := gateAnswer(before), gateAnswer(after)
 	if bytes.Equal(old, answer) {
 		return nil

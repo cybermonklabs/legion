@@ -94,11 +94,9 @@ func wrap(pool *pgxpool.Pool, o options) *Pool {
 		wroteNothing: refusalSites{seen: map[[refusalDepth]uintptr]struct{}{}}}
 }
 
-func (p *Pool) logger() *slog.Logger { return loggerOr(p.log) }
-
-func loggerOr(log *slog.Logger) *slog.Logger {
-	if log != nil {
-		return log
+func (p *Pool) logger() *slog.Logger {
+	if p.log != nil {
+		return p.log
 	}
 	return slog.Default()
 }
