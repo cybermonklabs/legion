@@ -376,6 +376,10 @@ func JudgeRefusal() *apicode.Refused {
 	return sightkit.JudgeRefusal()
 }
 
+func LeaveOwnStepOut(ctx context.Context) {
+	sightkit.LeaveOwnStepOut(ctx)
+}
+
 func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, waits []*legion.WaitDetail) (func(*legion.WaitDetail) bool, error) {
 	return sightkit.LegionWaitsSeen(ctx, q, reader, waits)
 }
