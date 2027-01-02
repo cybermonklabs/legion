@@ -4,19 +4,14 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T) {
+func TestTwoBuildsLeaveNoDocumentNodeTheCensusNames(t *testing.T) {
 	t.Parallel()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
@@ -36,30 +31,16 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 				builds.previousName())
 		}
 	}
-	writesNodes := removal != removalWritesNoNode
-	var forTheTick []string
 
 	t.Run("this build makes a document and the previous build removes it", func(t *testing.T) {
 		skipBesideADelete(t)
 		document := makeTypedDocument(t, current, builds.currentName(), issue, "Removed by the previous build.md")
 		requireDocumentNodeState(t, builds, document.ref, graphstore.StateLive)
 		removeTypedDocument(t, previous, builds.previousName(), document)
-		if writesNodes {
-			requireDocumentNodeState(t, builds, document.ref, graphstore.StateGone)
-			census := runTwoBuildStoreCensus(t, builds)
-			requireProjectLine(t, census, "artifact", "orphaned=0")
-			requireIncompleteLinesNaming(t, census, document.ref)
-			return
-		}
-		orphaned := "artifact " + document.ref + ": orphaned; no in-band cure, unless an older build's removal made it during a two-build roll: this build's object pass then states that node gone"
+		requireDocumentNodeState(t, builds, document.ref, graphstore.StateGone)
 		census := runTwoBuildStoreCensus(t, builds)
-		requireProjectLine(t, census, "artifact", "orphaned=1")
-		if !requireIncompleteLinesNaming(t, census, document.ref, orphaned) {
-			t.FailNow()
-		}
-		runCurrentCommand(t, builds, []int{0}, "backfill-graph-store")
-		requireDocumentNodeState(t, builds, document.ref, graphstore.StateLive)
-		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), document.ref, orphaned)
+		requireProjectLine(t, census, "artifact", "orphaned=0")
+		requireIncompleteLinesNaming(t, census, document.ref)
 	})
 
 	t.Run("this build removes an untouched document, its row goes and its node is stated gone", func(t *testing.T) {
@@ -101,18 +82,11 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 			t.Fatalf("the %s made the document at %s, want the removed one's address %s, so this row proves nothing",
 				builds.previousName(), again.ref, document.ref)
 		}
-		if writesNodes {
-			requireDocumentNodeState(t, builds, again.ref, graphstore.StateLive)
-			requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), again.ref)
-			return
-		}
-		forTheTick = append(forTheTick, again.ref)
+		requireDocumentNodeState(t, builds, again.ref, graphstore.StateLive)
+		requireIncompleteLinesNaming(t, runTwoBuildStoreCensus(t, builds), again.ref)
 	})
 
-	t.Run("the previous build stops and this build cures what it left", func(t *testing.T) {
-		if !writesNodes && len(forTheTick) != 1 {
-			t.Fatalf("the orders left %d row(s) for this build to cure, want 1", len(forTheTick))
-		}
+	t.Run("the previous build stops and the census names nothing", func(t *testing.T) {
 		t.Logf("before the previous build stops, the census names %q", incompleteLines(runTwoBuildStoreCensus(t, builds)))
 		var commits []string
 		if err := builds.database.Pool.QueryRow(context.Background(), `
@@ -123,41 +97,16 @@ func TestTwoBuildsLeaveADocumentsNodeTheCensusNamesAndItsCureClears(t *testing.T
 		}
 		t.Logf("the registry holds %q", commits)
 		stop(t, previous)
-		if writesNodes {
-			if lines := incompleteLines(runTwoBuildStoreCensus(t, builds)); len(lines) > 0 {
-				t.Errorf("once the %s, which writes document nodes, stopped, the census names %q, want nothing: no order beside it leaves this build a row to cure",
-					builds.previousName(), lines)
-			}
-			return
+		if lines := incompleteLines(runTwoBuildStoreCensus(t, builds)); len(lines) > 0 {
+			t.Errorf("once the %s stopped, the census names %q, want nothing: each build states the node of every document it makes or removes",
+				builds.previousName(), lines)
 		}
-		for _, ref := range forTheTick {
-			awaitThisBuildsCure(t, builds, ref)
-		}
-		logged := testwait.Until(t, fmt.Sprintf("this build's object passes (object_nodes=) to log at least the %d node(s) the orders left: no envoy-dispatch backfill-graph-store ran after those rows were made, so this build's own passes have to be what cured them",
-			len(forTheTick)), func() (withOutput[string], bool) {
-			var passes []string
-			written := 0
-			for _, line := range current.serverLines() {
-				if line.Message != "dispatch: object pass" {
-					continue
-				}
-				passes = append(passes, line.Raw)
-				count, _ := line.Field("object_nodes")
-				if nodes, err := strconv.Atoi(count); err == nil {
-					written += nodes
-				}
-			}
-			return readWith(fmt.Sprintf("%d node(s), by the object passes %q", written, passes),
-				current.Output), written >= len(forTheTick)
-		}).read
-		t.Logf("this build logged %s", logged)
 	})
 }
 
 type documentRemoval string
 
 const (
-	removalWritesNoNode   documentRemoval = "removes the row and states no node"
 	removalStatesNodeGone documentRemoval = "removes the row and states its node gone"
 	deleteKeepsTheRow     documentRemoval = "keeps the row, marks it deleted and leaves its node live"
 )
@@ -174,15 +123,12 @@ func previousDocumentRemoval(t *testing.T, builds *twoBuilds) documentRemoval {
 	left := documentNodeState(t, builds, probe.ref)
 	stands, marked := documentRow(t, builds, probe.id)
 	switch {
-	case !stands && made == noDocumentNode && left == noDocumentNode:
-		runCurrentCommand(t, builds, []int{0}, "backfill-graph-store")
-		return removalWritesNoNode
 	case !stands && made == graphstore.StateLive && left == graphstore.StateGone:
 		return removalStatesNodeGone
 	case marked && made == graphstore.StateLive && left == graphstore.StateLive:
 		return deleteKeepsTheRow
 	}
-	t.Fatalf("the %s left the node of a document it made %s, and %s once it deleted the document, its row standing %t and marked deleted %t; want no node both times and no row, from a build before document nodes, the node live then gone and no row, from one that writes them before the deleted mark, or the node live both times and the row marked deleted, from one of the deleted mark",
+	t.Fatalf("the %s left the node of a document it made %s, and %s once it deleted the document, its row standing %t and marked deleted %t; want the node live then gone and no row, from one that writes them before the deleted mark, or the node live both times and the row marked deleted, from one of the deleted mark",
 		builds.previousName(), made, left, stands, marked)
 	return ""
 }
@@ -216,19 +162,6 @@ func requireDocumentNodeState(t *testing.T, builds *twoBuilds, ref, state string
 	if held := documentNodeState(t, builds, ref); held != state {
 		t.Errorf("the node of %s is %s, want %s", ref, held, state)
 	}
-}
-
-func awaitThisBuildsCure(t *testing.T, builds *twoBuilds, ref string) {
-	t.Helper()
-	const within = 3*docs.BlockIndexReconcileInterval + 30*time.Second
-	untilWithin(t, within, time.Second, fmt.Sprintf("this build's object pass to cure the node of %s, with no backfill run", ref), func() (string, bool) {
-		held := documentNodeState(t, builds, ref)
-		if held != graphstore.StateLive {
-			return "the node is " + held, false
-		}
-		incomplete := incompleteLines(runTwoBuildStoreCensus(t, builds))
-		return fmt.Sprintf("the node is %s and the census names %q", held, incomplete), len(incomplete) == 0
-	})
 }
 
 func incompleteLinesNaming(census, ref string) []string {

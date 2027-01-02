@@ -101,3 +101,12 @@ func writeOwedShapes(t *testing.T, database *store.Store, document string) {
 		t.Fatalf("write the row of the removed decision of %s: %v", address, err)
 	}
 }
+
+func refKeyOf(t *testing.T, database *store.Store, id string) string {
+	t.Helper()
+	var ref string
+	if err := database.Pool.QueryRow(context.Background(), `select ref_key from artifacts where id = $1::uuid`, id).Scan(&ref); err != nil {
+		t.Fatalf("read the address of artifact %s: %v", id, err)
+	}
+	return ref
+}

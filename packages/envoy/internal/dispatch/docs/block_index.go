@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
@@ -31,8 +32,8 @@ import (
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
 // blockIndexStep is the default wait before the next tick while any batch was full,
-// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation,
-// RunRefsFormsReconciliation and RunObjectNodes use these with a zero interval. A nonzero interval, which only a
+// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation
+// and RunRefsFormsReconciliation use these with a zero interval. A nonzero interval, which only a
 // test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
 // after an attempt that did not run. The owed reads go through partial indexes
 // (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
@@ -96,7 +97,6 @@ type BlockIndexTick struct {
 	Events               int
 	Marked               int
 	Comments             int
-	AnotherBuild         bool
 	OwedDocuments        int
 	OwedTexts            int
 	OwedItems            int
@@ -121,7 +121,7 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // owed a block index (document_block_versions.version null) - each one at migration 0121, each
 // version any build writes (migration 0122's trigger) that its own writer did not index, and each
 // rebuild-refs marks - every document holding this build's own mark (store_owed_at, migration
-// 20261116221539), which the backfill and every debt this build owes beside the null version set,
+// 20261116221539), which every debt this build owes beside the null version sets,
 // whose blocks' nodes, part_of tuples and parent_block_id are this release's to state and which
 // the release before this one never clears - every comment, ask and issue message whose text
 // holds `#b-`, owed an
@@ -191,15 +191,14 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
+		tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
 		!tick.OldestOwedDocumentAt.Equal(logged.OldestOwedDocumentAt) {
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
-			"comments", tick.Comments,
-			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
+			"comments", tick.Comments, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
 			"oldest_owed_at", refs.OwedTimeText(tick.OldestOwedDocumentAt),
@@ -213,22 +212,43 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 }
 
 func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
-	owed, err := s.ReconcileMovedPosts(ctx)
-	switch {
-	case ctx.Err() != nil:
-	case err != nil:
-		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
-	case owed > 0:
-		s.log().Info("dispatch: moved posts", "windows_owed", owed)
+	tick, err := s.ReconcileMovedPosts(ctx)
+	if ctx.Err() != nil {
+		return BlockIndexReconcileInterval
+	}
+	if err != nil {
+		s.log().Error("dispatch: moved posts could not write all that they owe", "error", err)
+	}
+	if tick.CommentNodes > 0 || tick.WindowsOwed > 0 {
+		s.log().Info("dispatch: moved posts", "comment_nodes", tick.CommentNodes, "windows_owed", tick.WindowsOwed)
+	}
+	if tick.More {
+		return blockIndexStep
 	}
 	return BlockIndexReconcileInterval
 }
 
-// ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
-// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
-// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
-func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
-	return s.oweMovedWindows(ctx)
+// MovedPostsTick is what one moved posts' tick did (ReconcileMovedPosts). More is true where it left
+// a comment that the next tick can give its node.
+type MovedPostsTick struct {
+	CommentNodes int64
+	WindowsOwed  int
+	More         bool
+}
+
+const movedPostsCommentBatches = 4
+
+// ReconcileMovedPosts runs one moved posts' tick. It gives the comments that name no node their
+// nodes, and the direct posts their parties (graphcensus.WriteOwedCommentNodes): the copy of the
+// messages and the bridge of an older build's messages both make a comment's row alone. It also
+// marks one group of the copied posts owed their embedding windows, while no embedding waits
+// (oweMovedWindows). A failure of one holds back nothing of the other.
+func (s *Service) ReconcileMovedPosts(ctx context.Context) (MovedPostsTick, error) {
+	var tick MovedPostsTick
+	var nodesErr, windowsErr error
+	tick.CommentNodes, tick.More, nodesErr = graphcensus.WriteOwedCommentNodes(ctx, s.store, movedPostsCommentBatches)
+	tick.WindowsOwed, windowsErr = s.oweMovedWindows(ctx)
+	return tick, errors.Join(nodesErr, windowsErr)
 }
 
 type owedDocument struct {
@@ -241,11 +261,9 @@ type liveAheadDocuments map[string]owedDocument
 
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
 // marks owed every document they name that this build's store has not stated at its version and
-// gives every comment they name whose row names no node its node (readEventsAfterCursor), and
-// records there that this build owes the object pass, which another loop runs under a lease of its
-// own (RunObjectNodes); then one batch of the documents owed a block index past cursors.Documents
-// (a document id; empty is the start), after those whose pass the tick before left unfinished
-// (cursors.Unfinished), one batch of the items owed an index with the block grammar, oldest first
+// gives every comment they name whose row names no node its node (readEventsAfterCursor); then one
+// batch of the documents owed a block index past cursors.Documents (a document id; empty is the
+// start), after those whose pass the tick before left unfinished (cursors.Unfinished), one batch of the items owed an index with the block grammar, oldest first
 // (refs.ReindexOwed), one batch of the comments and asks owed a block index of their own blocks,
 // oldest owed_at first (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the
 // whole grammar, oldest first (reindexOwedText), each in its own transaction and each under the

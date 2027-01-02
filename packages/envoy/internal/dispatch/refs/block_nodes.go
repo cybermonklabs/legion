@@ -74,18 +74,6 @@ func unwritten(nodes, written []graphstore.Node) []graphstore.Node {
 	return kept
 }
 
-func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event int64) (node graphstore.Node, member graphstore.Tuple, fits bool) {
-	if !blockIDFits(record.RefKey, blockID) {
-		return graphstore.Node{}, graphstore.Tuple{}, false
-	}
-	address := blockNodeAddress(record.RefKey, blockID)
-	node = blockNode(address, record, at, graphstore.StateLive, graphstore.TypeBlock, false)
-	node.SourceEvent = event
-	member = membership(address, record.RefKey, at, record.Writer).Tuple
-	member.SourceEvent = event
-	return node, member, true
-}
-
 func ReadIndexedVersion(ctx context.Context, q store.Queryer, artifactID string, version int) (IndexedVersion, error) {
 	var record IndexedVersion
 	var project, session, issue *string

@@ -19,7 +19,6 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -546,13 +545,11 @@ func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *
 			marked = append(marked, document.id)
 		}
 	}
-	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, marked, service.markingRule); err != nil {
-		t.Fatalf("mark the documents owed a block index: %v", err)
-	}
+	markOwed(t, database, service.markingRule, marked...)
 	for _, document := range documents {
 		document.stand = blockRowOf(t, database, document.id)
 		if document.marked && !document.stand.marked {
-			t.Fatalf("the census's mark left %s with no owed mark: this test proves nothing", document.name)
+			t.Fatalf("the mark left %s with no owed mark: this test proves nothing", document.name)
 		}
 	}
 

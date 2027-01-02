@@ -31,10 +31,6 @@ internal/dispatch/docs.(*Service).windowItem
 internal/dispatch/docs.(*roomLockWaits).tryUnderLock
 internal/dispatch/docs.(*settlement).run
 internal/dispatch/docs.drainCopiedBatch
-internal/dispatch/graphcensus.StateOrphanedGone
-internal/dispatch/graphcensus.StateStaleLensesGone
-internal/dispatch/graphcensus.writeObjectBatch
-internal/dispatch/graphcensus.writeScopeBatch
 internal/dispatch/mergebot/mergebotstore.(*Store).transition
 internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite
 internal/dispatch/refs.IndexOwedItemBlocks

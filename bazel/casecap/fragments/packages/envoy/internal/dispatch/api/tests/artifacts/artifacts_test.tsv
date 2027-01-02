@@ -270,15 +270,12 @@
 ["TestTheDrainNamesTheSessionThatWroteTheFirstVersionHoldingTheBlock"]	300
 ["TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent"]	300
 ["TestTheMeaningDocumentArmAnswersMainsRowsAndDates"]	300
-["TestTheOrphanSweepTakesEveryLensOnItsDocumentGone"]	300
 ["TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints"]	300
 ["TestTheReviewSequenceTriggerTakesNoEventOfATransactionStartedAtTheSameMoment"]	300
 ["TestTheReviewSequenceTriggerTouchesOnlyItsOwnTransactionsReview"]	300
 ["TestTheStoredVersionHookIsMountedOnlyUnderTestHooks"]	300
 ["TestTheSuggestionSweepMakesNoStatementWithNoEvents"]	300
 ["TestTheSuggestionSweepTrailsTheSafeHorizon"]	300
-["TestTheSweepStatesAnEarlierBuildsOrphanGoneAndLeavesADeletedDocumentsNode"]	300
-["TestTheSweepTakesTheLensesOnADocumentAnotherBuildStatedGone"]	300
 ["TestTheTextReadsAnswerTheDocumentsCountOfDeletes"]	300
 ["TestTheV2ChangeSetIsTheV1ChangeSetUnderItsOwnKeys"]	300
 ["TestTurningARowIntoADeltaKeepsItsSearchVector"]	300

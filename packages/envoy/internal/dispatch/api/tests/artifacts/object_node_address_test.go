@@ -5,7 +5,6 @@ package artifacts_test
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -106,37 +105,10 @@ func markNodeState(t *testing.T, database *store.Store, kind, id, state string) 
 func TestADocumentALaterReleaseMarkedWhileItStandsIsComplete(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	ctx := context.Background()
 	issue := apitest.CreateInteractionIssue(t, handler, "MRK", "A document a later release marked", "The spec.\n")
 	document := apitest.EmptyDocument(t, handler, issue.Key, "Scratch.md")
 	markNodeState(t, database, graphstore.KindArtifact, document.RefKey, laterNodeState)
 	requireProjectsComplete(t, database)
-
-	report, err := graphcensus.Backfill(ctx, database, io.Discard)
-	if err != nil {
-		t.Fatalf("run the backfill: %v", err)
-	}
-	for _, kind := range report.Kinds {
-		if kind.Kind == graphstore.KindArtifact && kind.Nodes != 0 {
-			t.Errorf("the backfill reports %+v for documents, want no node: the marked document's node is its row's own", kind)
-		}
-	}
-	requireProjectsComplete(t, database)
-	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, document.RefKey)
-	if err != nil || !held || node.State != laterNodeState {
-		t.Errorf("after the backfill the node of %s is %+v (held %t, %v), want it %s", document.RefKey, node, held, err, laterNodeState)
-	}
-	history, err := graphstore.History(ctx, database.Pool, graphstore.KindArtifact, document.RefKey, graphstore.AttributeState)
-	if err != nil {
-		t.Fatalf("read the state history of %s: %v", document.RefKey, err)
-	}
-	var stated []string
-	for _, tuple := range history {
-		stated = append(stated, tuple.ToID)
-	}
-	if want := []string{graphstore.StateLive, laterNodeState}; !apitest.EqualStrings(stated, want) {
-		t.Errorf("the node of %s states %v over its life, want %v", document.RefKey, stated, want)
-	}
 }
 
 func TestACreateThatWaitedOnARemovalDatesItsDocumentAfterIt(t *testing.T) {

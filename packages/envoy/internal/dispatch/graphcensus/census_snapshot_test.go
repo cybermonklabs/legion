@@ -2,12 +2,12 @@ package graphcensus
 
 import (
 	"context"
-	"io"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -25,7 +25,7 @@ const (
 	agreeingRole    = "census-agreeing-role"
 )
 
-var censusWriter = backfillActor
+var censusWriter = model.Actor{Kind: "system", ID: "dispatch-census-test"}
 
 func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	t.Helper()
@@ -60,9 +60,8 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	if _, err := database.Pool.Exec(ctx, `update issues set route = 'role:' || $1 where key = 'CORE-1'`, agreeingRole); err != nil {
 		t.Fatalf("route the issue to role %s: %v", agreeingRole, err)
 	}
-	if _, err := Backfill(ctx, database, io.Discard); err != nil {
-		t.Fatalf("backfill the store: %v", err)
-	}
+	writeBlockNodes(t, database, document)
+	writeCommentNodes(t, database)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the parents' write: %v", err)
@@ -75,11 +74,31 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 			ToKind: toKind, ToID: toID, At: now, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
 		}
 	}
-	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{
+	mention := graphstore.Tuple{
+		FromKind: refs.BlockNodeKind, FromID: seeded.inner, Kind: graphstore.LinkMentions,
+		ToKind: graphstore.KindIssue, ToID: "CORE-1", Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
+	}
+	if err := tx.QueryRow(ctx, `
+		update block_refs set node_kind = $2, node_address = from_node where artifact_id = $1::uuid returning created_at
+	`, document.artifactID, refs.BlockNodeKind).Scan(&mention.At); err != nil {
+		t.Fatalf("name the node of the inner block's reference to CORE-1: %v", err)
+	}
+	page := graphstore.RolePageID(agreeingRole)
+	if err := graphstore.Write(ctx, tx, []graphstore.Node{
+		graphstore.IssueNode("CORE-1", "CORE", censusWriter, now),
+		graphstore.ArtifactNode(document.refKey, "CORE", "", censusWriter, now),
+		graphstore.RoleNode(agreeingRole, censusWriter, now, graphstore.NoEvent),
+		graphstore.PageNode(page, censusWriter, now, graphstore.NoEvent),
+	}, []graphstore.Tuple{
+		mention,
+		{
+			FromKind: graphstore.KindPage, FromID: page, Kind: graphstore.LinkPartOf,
+			ToKind: graphstore.KindRole, ToID: agreeingRole, At: now, Who: censusWriter, SourceEvent: graphstore.NoEvent, Asserted: true,
+		},
 		parent(seeded.outer, "artifact", document.refKey),
 		parent(seeded.inner, refs.BlockNodeKind, seeded.outer),
 	}); err != nil {
-		t.Fatalf("state the blocks' parents: %v", err)
+		t.Fatalf("write the nodes of the issue, the document, the role and its page, the reference and the blocks' parents: %v", err)
 	}
 	if tag, err := tx.Exec(ctx, `
 		update document_blocks set parent_block_id = 'outer' where artifact_id = $1::uuid and block_id = 'inner'
