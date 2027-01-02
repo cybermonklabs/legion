@@ -8,10 +8,11 @@ body: |-
   conversation's log, so a message that may wake starts a turn in an idle conversation and a message
   sent again adds nothing. It keeps a message that the gateway cannot take now without holding up
   later ones: a conversation the harness set aside, `forbidden` (which the gateway also answers while
-  the conversation's tree has no free slot), and a call that gets no answer in 30 seconds. When the
-  gateway refuses a message's pictures, the message goes again once with a line of text for each
-  picture. It gives up a message that the gateway refuses for good, and it ends when the gateway says
-  the conversation has ended or does not exist.
+  the conversation's tree has no free slot), and a call that gets no answer in 30 seconds. A message
+  that stalls the gateway, or whose submit loses the connection a second time, goes behind the
+  others. When the gateway refuses a message's pictures, as invalid or too large, the message goes
+  again once with a line of text for each picture. It gives up a message that the gateway refuses for
+  good, and it ends when the gateway says the conversation has ended or does not exist.
 time: 2027-01-02T05:29:45Z
 custom:
     Issue: INFRA-9191

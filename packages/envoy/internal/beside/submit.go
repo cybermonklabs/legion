@@ -33,8 +33,9 @@ var finalRefusals = []string{
 //
 // A message that the gateway does not take now waits and goes again, without holding up the later ones: a
 // conversation set aside, a refusal that the gateway does not call final, a call that gets no answer in time, and
-// forbidden, which the gateway also answers while the conversation's tree has no free slot for a waking input.
-// A message whose pictures the gateway refuses goes again once, with each picture replaced by a line of text.
+// forbidden, which the gateway also answers while the conversation's tree has no free slot for a waking input. A
+// message that stalls the gateway, or whose submit loses the connection a second time, goes behind the others. A
+// message whose pictures the gateway refuses, as invalid or too large, goes again once with a line of text for each.
 type Submitter struct {
 	dial    func(context.Context) (io.ReadWriteCloser, error)
 	token   string
@@ -52,6 +53,7 @@ type submission struct {
 	sending     bool
 	sent        bool
 	picturesOut bool
+	failures    int
 	after       time.Time
 }
 
@@ -221,7 +223,7 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 	if err != nil {
 		code, answered := refusalCode(err)
 		switch {
-		case code == legionacp.ErrInvalidParams && s.leavePicturesOut(one):
+		case (code == legionacp.ErrInvalidParams || code == legionacp.ErrPromptTooLarge) && s.leavePicturesOut(one):
 			s.log.Warn("the harness refuses a message's pictures, and the message goes again without them", "session", s.session, "message", one.ID, "error", err)
 			s.later(one, 0)
 			return nil
@@ -241,10 +243,10 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 			s.log.Warn("the harness does not take a message now", "session", s.session, "message", one.ID, "code", code, "error", err)
 			return nil
 		case errors.Is(err, errGatewayStalled):
-			s.later(one, stallWait)
+			s.failed(one, stallWait, true)
 			return err
 		}
-		s.later(one, 0)
+		s.failed(one, 0, false)
 		return err
 	}
 	var result legionacp.SubmitResult
@@ -326,6 +328,19 @@ func (s *Submitter) next() (*submission, time.Duration) {
 		return one, 0
 	}
 	return nil, soonest
+}
+
+func (s *Submitter) failed(one *submission, wait time.Duration, back bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	one.sending = false
+	one.after = time.Now().Add(wait)
+	one.failures++
+	if !back && one.failures < 2 {
+		return
+	}
+	s.open = slices.DeleteFunc(s.open, func(each *submission) bool { return each == one })
+	s.open = append(s.open, one)
 }
 
 func (s *Submitter) tried(one *submission) {

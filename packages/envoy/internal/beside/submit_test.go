@@ -38,7 +38,8 @@ type gateway struct {
 	dropAnswer map[string]bool
 	hold       map[string]bool
 	stall      map[string]bool
-	noPictures bool
+	cutEvery   map[string]bool
+	noPictures string
 	empty      map[string]bool
 	bare       map[string]int
 	appends    int
@@ -47,7 +48,7 @@ type gateway struct {
 func startGateway(t testing.TB) *gateway {
 	return &gateway{
 		t: t, seqs: map[string]int64{}, refuse: map[string]string{}, quarantine: map[string]int{}, cut: map[string]bool{},
-		dropAnswer: map[string]bool{}, hold: map[string]bool{}, stall: map[string]bool{}, empty: map[string]bool{}, bare: map[string]int{},
+		dropAnswer: map[string]bool{}, hold: map[string]bool{}, stall: map[string]bool{}, cutEvery: map[string]bool{}, empty: map[string]bool{}, bare: map[string]int{},
 	}
 }
 
@@ -130,6 +131,9 @@ func (g *gateway) submit(p legionacp.SubmitParams) (*legionacp.SubmitResult, *ac
 		g.down = g.stayDown
 		return nil, nil, true
 	}
+	if g.cutEvery[p.DeliveryID] {
+		return nil, nil, true
+	}
 	if code := g.refuse[p.DeliveryID]; code != "" {
 		return nil, acp.NewRequestError(-32600, code, legionacp.ErrorData{Code: code, SessionID: p.SessionID}), false
 	}
@@ -143,8 +147,8 @@ func (g *gateway) submit(p legionacp.SubmitParams) (*legionacp.SubmitResult, *ac
 	if g.stall[p.DeliveryID] {
 		return nil, nil, false
 	}
-	if g.noPictures && slices.ContainsFunc(p.Prompt, func(b acp.ContentBlock) bool { return b.Image != nil }) {
-		return nil, acp.NewRequestError(-32602, "Invalid params", legionacp.ErrorData{Code: legionacp.ErrInvalidParams, Detail: "png image is 8001×100 pixels"}), false
+	if g.noPictures != "" && slices.ContainsFunc(p.Prompt, func(b acp.ContentBlock) bool { return b.Image != nil }) {
+		return nil, acp.NewRequestError(-32602, "Invalid params", legionacp.ErrorData{Code: g.noPictures, Detail: "the pictures do not fit"}), false
 	}
 	if g.empty[p.DeliveryID] {
 		delete(g.empty, p.DeliveryID)
@@ -324,7 +328,7 @@ func TestAMessageThatStallsTheGatewayHoldsUpNoOther(t *testing.T) {
 	was := gatewayCallWait
 	gatewayCallWait = 200 * time.Millisecond
 	stalled := stallWait
-	stallWait = 300 * time.Millisecond
+	stallWait = 0
 	t.Cleanup(func() { gatewayCallWait, stallWait = was, stalled })
 	g := startGateway(t)
 	g.stall["m1"] = true
@@ -341,23 +345,58 @@ func TestAMessageThatStallsTheGatewayHoldsUpNoOther(t *testing.T) {
 }
 
 func TestAMessageWhosePicturesTheGatewayRefusesGoesAsText(t *testing.T) {
+	for _, code := range []string{legionacp.ErrInvalidParams, legionacp.ErrPromptTooLarge} {
+		t.Run(code, func(t *testing.T) {
+			g := startGateway(t)
+			g.noPictures = code
+			s, o := runSubmitter(t, g, relayToken)
+			picture := acp.ImageBlock("aGVsbG8=", "image/png")
+			s.Put(Message{ID: "m1", Blocks: append(textBlocks("look ![wide](dispatch://SMOKE-1/artifact/wide@v1)"), picture)}, o.record("m1"))
+			waitFor(t, func() bool {
+				_, ok := o.get("m1")
+				return ok
+			})
+			if refused, _ := o.get("m1"); refused != "" {
+				t.Fatalf("m1 was refused: %s", refused)
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			last := g.submits[len(g.submits)-1]
+			if len(g.submits) != 2 || last.DeliveryID != "m1" || len(last.Prompt) != 2 || last.Prompt[1].Text == nil || last.Prompt[0].Text.Text != "look ![wide](dispatch://SMOKE-1/artifact/wide@v1)" {
+				t.Fatalf("the gateway had submits %+v, want m1 again with its words and a line for the picture", g.submits)
+			}
+		})
+	}
+}
+
+func TestAMessageThatCutsEveryConnectionHoldsUpNoOther(t *testing.T) {
 	g := startGateway(t)
-	g.noPictures = true
+	g.cutEvery["m1"] = true
 	s, o := runSubmitter(t, g, relayToken)
-	picture := acp.ImageBlock("aGVsbG8=", "image/png")
-	s.Put(Message{ID: "m1", Blocks: append(textBlocks("look ![wide](dispatch://SMOKE-1/artifact/wide@v1)"), picture)}, o.record("m1"))
+	s.Put(Message{ID: "m1", Blocks: textBlocks("first")}, o.record("m1"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("second")}, o.record("m2"))
 	waitFor(t, func() bool {
-		_, ok := o.get("m1")
+		_, ok := o.get("m2")
 		return ok
 	})
-	if refused, _ := o.get("m1"); refused != "" {
-		t.Fatalf("m1 was refused: %s", refused)
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("the message that cuts every connection was settled")
 	}
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	last := g.submits[len(g.submits)-1]
-	if len(g.submits) != 2 || last.DeliveryID != "m1" || len(last.Prompt) != 2 || last.Prompt[1].Text == nil || last.Prompt[0].Text.Text != "look ![wide](dispatch://SMOKE-1/artifact/wide@v1)" {
-		t.Fatalf("the gateway had submits %+v, want m1 again with its words and a line for the picture", g.submits)
+}
+
+func TestAMessageWhoseFirstSubmitLosesTheConnectionKeepsItsPlace(t *testing.T) {
+	g := startGateway(t)
+	g.cut["m1"] = true
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("first")}, o.record("m1"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("second")}, o.record("m2"))
+	waitFor(t, func() bool {
+		_, ok1 := o.get("m1")
+		_, ok2 := o.get("m2")
+		return ok1 && ok2
+	})
+	if got := g.delivered(); !slices.Equal(got, []string{"m1", "m1", "m2"}) {
+		t.Fatalf("the gateway had submits %v, want m1, m1, m2", got)
 	}
 }
 
