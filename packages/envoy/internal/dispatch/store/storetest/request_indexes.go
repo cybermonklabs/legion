@@ -250,7 +250,7 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
-	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.(*Reads).saidBy":                       {"artifacts", "asks", "issues", "projects"},
 	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
 	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
 	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
