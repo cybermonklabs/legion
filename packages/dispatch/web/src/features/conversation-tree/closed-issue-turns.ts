@@ -59,7 +59,8 @@ export function closedIssueTurns(
     return sent.keys;
   };
 
-  const pauseLeft = ({ key, typedAt = 0 }: Line) => {
+  const pauseLeft = ({ key, typed }: Line) => {
+    const typedAt = typed === undefined || typed.left === true ? 0 : typed.at;
     const { opened } = page.current;
     const at = opened.key === key ? Math.max(typedAt, opened.at) : typedAt;
     return Math.min(NEW_POST_PAUSE_MS, at + NEW_POST_PAUSE_MS - Date.now());

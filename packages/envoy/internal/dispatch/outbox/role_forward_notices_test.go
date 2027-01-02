@@ -353,8 +353,8 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 							receipt.ID, columnText(receipt.IssueKey), receipt.Actor, receipt.Notify, receipt.Payload, graphWriter, wantPayload)
 					}
 				}
-				if published := publishedReceipts(subscription, receiptTypeOf(post)); !slices.Equal(published, receiptIDs(receipts)) {
-					t.Fatalf("the pass published %s receipts %v, want the ones it appended, %v", receiptTypeOf(post), published, receiptIDs(receipts))
+				if published := publishedReceipts(subscription, receiptType); !slices.Equal(published, receiptIDs(receipts)) {
+					t.Fatalf("the pass published %s receipts %v, want the ones it appended, %v", receiptType, published, receiptIDs(receipts))
 				}
 				if nodes := sessionNodes(t, rig.database, holder); nodes != 1 {
 					t.Fatalf("the graph store holds %d nodes of session %s, want the one a sent attempt reached", nodes, holder)
@@ -420,84 +420,6 @@ func TestAKeptDeliverysForwardNoticeSettlesItsAttemptsDelivered(t *testing.T) {
 				t.Fatalf("a notice of a copy no attempt carries appended %d receipts, want none", len(receipts))
 			}
 		})
-	}
-}
-
-// TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts holds the settle of a forward notice
-// (settleKeptForward) to the rule the settle of an expiry notice keeps (settleKeptDelivery): on a
-// post the later release wrote (model.LaterReleasePostSQL), this build records the forward, settles
-// no attempt and appends no receipt, and the record outlives the retention by which the prune
-// deletes every other post's, so the release that wrote the post reads it and settles its own
-// attempts (internal/dispatch/api, keptDeliveryEnded). The settle reads the flag before it asks
-// for the post's owner lock, which a direct post of that release has none to give (LockOwners
-// refuses a post that names no issue and no artifact), and every role's forward notices share one
-// cursor: a notice that cannot be settled would hold all of them where they stand.
-func TestAKeptDeliverysForwardNoticeLeavesALaterReleasesAttempts(t *testing.T) {
-	t.Parallel()
-	const laterRole, ownRole, directRole = "kept-forward-later-release", "kept-forward-this-release", "kept-forward-later-direct"
-	const holder = "ses_kept_forward_later_holder"
-	rig := newRoleRig(t)
-	seedIssue(t, rig.database, "T-1", nil)
-	later := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, laterRole)
-	laterExec(t, rig.database, "the post the later release carried into comments", `
-		insert into messages (id, issue_key, author, body, target)
-		select id, issue_key, author, body, $2 from comments where id = $1
-	`, later.ID, "role:"+laterRole)
-	own := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, ownRole)
-	direct := seedRolePost(t, rig.database, listenerwire.DispatchPostComment, directRole)
-	laterExec(t, rig.database, "the drop of comments_one_owner_or_session, as this package's release-1 tests drop it",
-		`alter table comments drop constraint comments_one_owner_or_session`)
-	laterExec(t, rig.database, "the later release's direct post, which names no issue and no artifact",
-		`update comments set issue_key = null, artifact_id = null where id = $1`, direct.ID)
-
-	laterKept, ownKept := keepDelivery(t, rig, laterRole, later), keepDelivery(t, rig, ownRole, own)
-	directKept := keepDelivery(t, rig, directRole, direct)
-	laterQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, laterKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-	ownQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, ownKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-	directQueued := roleAttempt{attempt: 1, delivery: "aside", session: sqlNull, envelope: envelopeOf(t, directKept).EventID, state: model.DeliveryStateQueued, failure: sqlNull, expiryEnvelope: sqlNull}
-	seedRoleAttempts(t, rig.database, later, laterRole, laterQueued)
-	seedRoleAttempts(t, rig.database, own, ownRole, ownQueued)
-	seedRoleAttempts(t, rig.database, direct, directRole, directQueued)
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
-	forward(t, rig.client, laterRole, holder, laterKept)
-	forward(t, rig.client, directRole, holder, directKept)
-	forward(t, rig.client, ownRole, holder, ownKept)
-	last := lastNotice(t, rig, envoybustest.KeptForwardedSubject(ownRole))
-	passExpiries(t, outbox)
-
-	if cursor := forwardCursor(t, rig.database); cursor != int64(last) {
-		t.Fatalf("the forward notices' cursor is %d, want it past every notice, to %d", cursor, last)
-	}
-	if got := roleAttempts(t, rig.database, direct); !slices.Equal(got, []roleAttempt{directQueued}) {
-		t.Errorf("the later release's direct post has the attempts %+v after its forward notice, want its queued one as it stood, %+v", got, directQueued)
-	}
-	if got := roleAttempts(t, rig.database, later); !slices.Equal(got, []roleAttempt{laterQueued}) {
-		t.Errorf("the later release's post has the attempts %+v after its forward notice, want its queued one as it stood, %+v", got, laterQueued)
-	}
-	if receipts := deliveryReceipts(t, rig.database, direct); len(receipts) != 0 {
-		t.Errorf("the later release's direct post took %d receipts from its forward notice, want none", len(receipts))
-	}
-	if receipts := deliveryReceipts(t, rig.database, later); len(receipts) != 0 {
-		t.Errorf("the later release's post took %d receipts from its forward notice, want none", len(receipts))
-	}
-	settled := ownQueued
-	settled.state, settled.session, settled.failure = model.DeliveryStateSent, holder, sqlNull
-	if got := roleAttempts(t, rig.database, own); !slices.Equal(got, []roleAttempt{settled}) {
-		t.Errorf("this build's own post has the attempts %+v after its forward notice, want its queued one sent to %s", got, holder)
-	}
-	records := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, ownKept).EventID: holder, envelopeOf(t, directKept).EventID: holder}
-	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, records) {
-		t.Fatalf("the forward records are %v, want each copy recorded reaching %s: %v", got, holder, records)
-	}
-
-	laterExec(t, rig.database, "the 74 hours since each forward was recorded",
-		`update kept_delivery_forwards set recorded_at = recorded_at - interval '74 hours'`)
-	if _, err := deleteKeptDeliveryForwards(context.Background(), rig.database.Pool, outbox.instance); err != nil {
-		t.Fatalf("prune the records of forwarded kept deliveries: %v", err)
-	}
-	want := map[string]string{envelopeOf(t, laterKept).EventID: holder, envelopeOf(t, directKept).EventID: holder}
-	if got := forwardRecords(t, rig.database); !reflect.DeepEqual(got, want) {
-		t.Errorf("the forward records past their retention are %v, want the later release's posts' alone, %v", got, want)
 	}
 }
 

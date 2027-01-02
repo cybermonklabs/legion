@@ -108,15 +108,6 @@ func settleKeptForward(ctx context.Context, deps Deps, tx pgx.Tx, post listenerw
 	if err != nil || !held {
 		return nil, false, err
 	}
-	if attempts.laterRelease {
-		if err := recordKeptDeliveryForward(ctx, tx, post, notice); err != nil {
-			return nil, false, err
-		}
-		slog.Info("dispatch outbox: a copy the listener kept of a delivery for a role reached the role's session; the later release wrote the post, so its forward is recorded and its attempts are left to that release",
-			"kind", post.Kind, "post", post.ID, "role", notice.Role, "session", notice.Session, "envelope_id", notice.EventID,
-			"copy_sequence", notice.Sequence)
-		return nil, true, nil
-	}
 	if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
 		return nil, false, err
 	}

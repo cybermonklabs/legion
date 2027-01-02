@@ -57,7 +57,7 @@ test("a person's message to a role no session has held, of a project that answer
     const published = await getPublishedMessages();
     expect(published).toHaveLength(1);
     expect(published[0]).toMatchObject({
-      dispatch_post: { id: message.id, kind: "message" },
+      dispatch_post: { id: message.id, kind: "comment" },
       keep: true,
       message: body,
       source: "dispatch",

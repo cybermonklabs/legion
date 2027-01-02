@@ -20,10 +20,11 @@ import {
   useDelayedFocus,
 } from "../../../components/reader-acts";
 import { takeRoutePress } from "../../../lib/browser-timings";
+import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../../lib/roving";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ArtifactDocument } from "../../artifacts/ArtifactDocument";
+import { ItemMatchList } from "../../issue/ItemMatchList";
 import { buildIssuePath } from "../../refs/page-routes";
-import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
@@ -114,6 +115,7 @@ export function StageSlot({
               commentId={
                 address.documentItem?.kind === "comment" ? address.documentItem.id : undefined
               }
+              ItemMatches={ItemMatchList}
               isClosed={props.issue.closed_at !== null}
               onVersionChange={(version) =>
                 void navigate(

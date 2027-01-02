@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The worker image has the adapter through which a pod's launcher can run Codex: `@agentclientprotocol/codex-acp` 2.18.0, in `/opt/legion/codex-acp`.
+  No role starts it yet.
+time: 2027-01-02T03:13:30Z
+custom:
+  Issue: INFRA-8609

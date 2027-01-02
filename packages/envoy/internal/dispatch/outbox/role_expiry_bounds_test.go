@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -124,7 +123,7 @@ func TestANoticeOfALongRoleIsHandledWhereItsRowsFitAndHoldsNoOtherBack(t *testin
 	}{
 		{"a name of 2600 bytes", 2600, true},
 		{"a name of 2601 bytes", 2601, true},
-		{"a name whose subject is the longest published_destinations takes", model.MaxRecordedSubjectBytes - len(subjectnamestest.RoleTopic("")), false},
+		{"a name of 3,000 bytes", 3000, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()

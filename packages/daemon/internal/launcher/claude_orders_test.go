@@ -794,15 +794,12 @@ func (w *keeperOrderWalk) fails(node int, step, text string) {
 
 var keeperOrderRows = []keeperOrderRow{
 	{name: "a conversation with an unsaved line on the disk", lines: 2, starts: 2, cuts: true, unsaved: true},
-	{name: "a conversation that Claude Code rewrites", lines: 3, rewrites: 1, starts: 1, cuts: true},
 	{name: "a conversation that Claude Code shortens", lines: 2, rewrites: 1, starts: 1, cuts: true, shortens: true},
-	{name: "a conversation that Claude Code rewrites and then writes back", lines: 2, rewrites: 2, starts: 2, returns: true},
 	{name: "a row without a time that differs from the file", lines: 1, starts: 1, untimed: true},
 	{name: "an older launcher beside the new one", lines: 2, starts: 1, older: true},
 	{name: "a record of handled messages that was not saved", lines: 2, starts: 2, unsaved: true, records: true},
 	{name: "a conversation and the record of its messages", lines: 2, starts: 1, pair: true},
 	{name: "a first source list through cut lost answer and takeover", lines: 1, starts: 1, fresh: true, sources: true},
-	{name: "a whole source list through a transcript rewrite without takeover", lines: 2, rewrites: 1, sources: true},
 }
 
 var wideKeeperOrderRows = []keeperOrderRow{
@@ -820,13 +817,36 @@ var wideKeeperOrderRows = []keeperOrderRow{
 
 func TestNoOrderOfEventsLosesASavedLine(t *testing.T) {
 	t.Parallel()
-	rows, most := keeperOrderRows, keeperOrderStates
+	rows := keeperOrderRows
+	if os.Getenv(keeperOrderStatesEnv) != "" {
+		rows = slices.Concat(keeperOrderRows, wideKeeperOrderRows)
+	}
+	wantNoOrderLosesALine(t, rows...)
+}
+
+func TestNoOrderAroundARewriteLosesASavedLine(t *testing.T) {
+	t.Parallel()
+	wantNoOrderLosesALine(t, keeperOrderRow{name: "a conversation that Claude Code rewrites", lines: 3, rewrites: 1, starts: 1, cuts: true})
+}
+
+func TestNoOrderAroundARewriteThatIsTakenBackLosesASavedLine(t *testing.T) {
+	t.Parallel()
+	wantNoOrderLosesALine(t, keeperOrderRow{name: "a conversation that Claude Code rewrites and then writes back", lines: 2, rewrites: 2, starts: 2, returns: true})
+}
+
+func TestNoOrderAroundARewriteLosesASourceOfAWholeList(t *testing.T) {
+	t.Parallel()
+	wantNoOrderLosesALine(t, keeperOrderRow{name: "a whole source list through a transcript rewrite without takeover", lines: 2, rewrites: 1, sources: true})
+}
+
+func wantNoOrderLosesALine(t *testing.T, rows ...keeperOrderRow) {
+	t.Helper()
+	most := keeperOrderStates
 	if states := os.Getenv(keeperOrderStatesEnv); states != "" {
 		var err error
 		if most, err = strconv.Atoi(states); err != nil {
 			t.Fatalf("%s holds %q, want a number of states", keeperOrderStatesEnv, states)
 		}
-		rows = slices.Concat(keeperOrderRows, wideKeeperOrderRows)
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

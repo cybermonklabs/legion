@@ -1,6 +1,5 @@
+import type { Version } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
-
-import type { Version } from "../../api/types";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { MultiSelect } from "../../components/MultiSelect";
 

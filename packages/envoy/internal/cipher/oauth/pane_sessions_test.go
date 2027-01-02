@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
 const (
@@ -35,12 +36,12 @@ func TestAPaneRegistrarWhoseEntryNamesNoPersonIsRefused(t *testing.T) {
 	jkt := thumbprint(t, newKey(t))
 
 	personless := kubernetes.Principal(personlessAccount)
-	_, err := f.provider.RegisterPaneSession(context.Background(), personless, "pane-of-no-person", jkt, 1)
+	_, err := f.provider.RegisterPaneSession(context.Background(), personless, serviceends.Origin{}, "pane-of-no-person", jkt, 1)
 	if !errors.Is(err, oauth.ErrMachineRefused) || !strings.Contains(err.Error(), personless) {
 		t.Fatalf("the registration of a machine whose entry names no person = %v, want oauth.ErrMachineRefused naming %s", err, personless)
 	}
 
-	stored, err := f.provider.RegisterPaneSession(context.Background(), kubernetes.Principal(daemonAccount), "pane-of-ada", jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(context.Background(), kubernetes.Principal(daemonAccount), serviceends.Origin{}, "pane-of-ada", jkt, 1)
 	if err != nil || !stored.Applied || stored.JKT != jkt || stored.Generation != 1 {
 		t.Fatalf("the registration of a machine whose entry names a person = %+v, %v, want it applied, bound to %s at generation 1", stored, err, jkt)
 	}
@@ -63,7 +64,7 @@ func (f *exchangeFixture) paneReplica(t *testing.T, changes ...func(*identities)
 
 func (f *exchangeFixture) registersPane(t *testing.T, machine, session string, key *ecdsa.PrivateKey, generation int64) {
 	t.Helper()
-	if _, err := f.provider.RegisterPaneSession(t.Context(), machine, session, thumbprint(t, key), generation); err != nil {
+	if _, err := f.provider.RegisterPaneSession(t.Context(), machine, serviceends.Origin{}, session, thumbprint(t, key), generation); err != nil {
 		t.Fatalf("%s's registration of %s at generation %d: %v", machine, session, generation, err)
 	}
 }
@@ -175,7 +176,7 @@ func TestAPaneHeldNameStaysItsPersonsOnceItsHolderActsForAnother(t *testing.T) {
 				t.Fatalf("once the first machine's pane traded under %s, its binding reads %s, want %s", session, got, want)
 			}
 			var held *oauthstore.PaneSessionHeldError
-			if _, err := restarted.provider.RegisterPaneSession(t.Context(), moved, session, thumbprint(t, movedKey), 2); !errors.As(err, &held) {
+			if _, err := restarted.provider.RegisterPaneSession(t.Context(), moved, serviceends.Origin{}, session, thumbprint(t, movedKey), 2); !errors.As(err, &held) {
 				t.Fatalf("the moved machine's registration of %s = %v, want *oauthstore.PaneSessionHeldError", session, err)
 			}
 		})
@@ -199,7 +200,7 @@ func TestAPaneRegistrarCannotRegisterASessionAnEntryFixes(t *testing.T) {
 	f := fixedPaneFixture(t)
 	jkt := thumbprint(t, newKey(t))
 	daemon := kubernetes.Principal(daemonAccount)
-	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, fixedSession, jkt, 1)
+	stored, err := f.provider.RegisterPaneSession(t.Context(), daemon, serviceends.Origin{}, fixedSession, jkt, 1)
 	if !errors.Is(err, exchange.ErrSessionInvalid) {
 		t.Errorf("the ordinary registrar's pane registration of %s = %+v, %v; want exchange.ErrSessionInvalid", fixedSession, stored, err)
 	}

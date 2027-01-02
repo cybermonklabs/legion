@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/roleresolution"
 )
@@ -39,10 +40,85 @@ func (o *Outbox) passKeptExpiries(ctx context.Context, hold fence) (full, failed
 	ctx = store.WithBackgroundPass(ctx)
 	readFull, readFailed := o.readKeptExpiries(ctx, hold)
 	forwardFull, forwardFailed := o.readKeptForwards(ctx, hold)
+	endsFull, endsFailed := o.settleRecordedKeptEnds(ctx, hold)
 	keepFull, keepFailed := o.keepExpiredCopiesAgain(ctx, hold)
 	postFull, postFailed := o.postUndeliveredNotes(ctx, hold)
 	pruneFailed := o.pruneKeptDeliveryRecords(ctx, hold)
-	return readFull || forwardFull || keepFull || postFull, readFailed || forwardFailed || keepFailed || postFailed || pruneFailed
+	return readFull || forwardFull || endsFull || keepFull || postFull, readFailed || forwardFailed || endsFailed || keepFailed || postFailed || pruneFailed
+}
+
+const recordedKeptEndsQuery = `
+	select k.envelope_id, k.role, k.post_kind, k.post_id::text from kept_delivery_expiries k
+	where exists (select 1 from comment_deliveries d where ` + store.KeptAttemptQueuedSQL + `)
+	order by k.recorded_at, k.envelope_id, k.role, k.post_id
+	limit $1`
+
+func (o *Outbox) settleRecordedKeptEnds(ctx context.Context, hold fence) (full, failed bool) {
+	if o.deps.KeptLanes == nil || ctx.Err() != nil || o.pastDeadline(hold) {
+		return false, false
+	}
+	read, cancel := context.WithTimeout(ctx, recordTimeout)
+	rows, err := o.deps.Store.Pool.Query(read, recordedKeptEndsQuery, batchSize)
+	var ends []store.KeptDeliveryCopy
+	if err == nil {
+		ends, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (store.KeptDeliveryCopy, error) {
+			var end store.KeptDeliveryCopy
+			return end, row.Scan(&end.EnvelopeID, &end.Role, &end.PostKind, &end.PostID)
+		})
+	}
+	cancel()
+	if err != nil {
+		if !lostToContextEnd(ctx, err) {
+			slog.Error("dispatch outbox: read the ends of kept copies an earlier build recorded and left", "error", err)
+		}
+		return false, true
+	}
+	for _, end := range ends {
+		if ctx.Err() != nil || o.pastDeadline(hold) {
+			return false, false
+		}
+		if err := settleRecordedKeptEnd(ctx, o.deps, o.instance, end); err != nil {
+			if errors.Is(err, errNotTheHolder) {
+				slog.Warn("dispatch outbox: the publisher hold is no longer this process's, so the ends of kept copies an earlier build recorded are left to the hold's next pass",
+					"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID)
+				return false, false
+			}
+			if !lostToContextEnd(ctx, err) {
+				slog.Error("dispatch outbox: settle the attempts under the end of a kept copy an earlier build recorded",
+					"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "error", err)
+			}
+			return false, true
+		}
+	}
+	return len(ends) == batchSize, false
+}
+
+func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, end store.KeptDeliveryCopy) error {
+	ctx, cancel := context.WithTimeout(ctx, recordTimeout)
+	defer cancel()
+	post := listenerwire.DispatchPost{Kind: end.PostKind, ID: end.PostID}
+	var settled int
+	var recorded store.KeptDeliveryEnd
+	if err := inHolderTransaction(ctx, deps, instance, "end of kept copy "+end.EnvelopeID, func(ctx context.Context, tx pgx.Tx) (written holderWrite, err error) {
+		attempts, held, err := keptDeliveryAttemptsOf(ctx, tx, post, "role:"+end.Role)
+		if err != nil || !held {
+			return holderWrite{}, err
+		}
+		if err := deps.Broker.LockOwners(ctx, tx, attempts.owner); err != nil {
+			return holderWrite{}, err
+		}
+		var found bool
+		if recorded, found, err = store.ReadKeptDeliveryExpiry(ctx, tx, end); err != nil || !found {
+			return holderWrite{}, err
+		}
+		settled, written, err = attempts.failCarried(ctx, deps, tx, end, recorded, false)
+		return written, err
+	}); err != nil {
+		return err
+	}
+	slog.Info("dispatch outbox: the end of a kept copy an earlier build recorded and left is settled; its unanswered attempts are settled undelivered",
+		"post", end.PostID, "role", end.Role, "envelope_id", end.EnvelopeID, "forward_unconfirmed", recorded.ForwardUnconfirmed, "settled", settled)
+	return nil
 }
 
 func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (failed bool) {
@@ -54,7 +130,7 @@ func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (fail
 	}
 	prune, cancel := context.WithTimeout(ctx, recordTimeout)
 	defer cancel()
-	expired, err := deleteKeptDeliveryExpiries(prune, o.deps.Store.Pool, o.instance)
+	expired, err := store.PruneKeptDeliveryExpiries(prune, o.deps.Store.Pool, publisherHold, o.instance)
 	if err != nil {
 		if !lostToContextEnd(ctx, err) {
 			slog.Error("dispatch outbox: prune the records of ended kept deliveries", "error", err)
@@ -76,21 +152,11 @@ func (o *Outbox) pruneKeptDeliveryRecords(ctx context.Context, hold fence) (fail
 	return false
 }
 
-func deleteKeptDeliveryExpiries(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
-	tag, err := pool.Exec(ctx, `
-		delete from kept_delivery_expiries
-		where recorded_at < now() - make_interval(secs => $1)
-		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_expiries.post_id")+`)
-		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
-	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
-	return tag.RowsAffected(), err
-}
-
 func deleteKeptDeliveryForwards(ctx context.Context, pool *store.Pool, holder uuid.UUID) (int64, error) {
 	tag, err := pool.Exec(ctx, `
-		delete from kept_delivery_forwards
-		where recorded_at < now() - make_interval(secs => $1)
-		  and not (post_kind = 'comment' and `+model.LaterReleasePostSQL("kept_delivery_forwards.post_id")+`)
+		delete from kept_delivery_forwards k
+		where k.recorded_at < now() - make_interval(secs => $1)
+		  and not exists (select 1 from comment_deliveries d where `+store.KeptAttemptQueuedSQL+`)
 		  and exists (select 1 from duty_holds where name = $2 and holder = $3 and expires_at > now())
 	`, store.KeptDeliveryExpiryRetention.Seconds(), publisherHold, holder)
 	return tag.RowsAffected(), err

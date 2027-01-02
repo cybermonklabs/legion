@@ -30,11 +30,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-func keptReceipts(kind, state, failure string) string {
-	if kind == listenerwire.DispatchPostComment {
-		return state + "/" + failure + "//"
-	}
-	return state + "/" + failure
+func keptReceipts(state, failure string) string {
+	return state + "/" + failure + "//"
 }
 
 // The outbox settles the attempts of a kept delivery's copy that are queued when the listener's
@@ -59,7 +56,8 @@ func keptReceipts(kind, state, failure string) string {
 // attempt that no record names stays sent. With the check taken away, every row ends as the send
 // reported, queued or sent, and every row that expects the attempt failed fails; with the
 // keep time taken away, every error of a copy no session took names one hour, and the rows of the
-// other keep times fail.
+// other keep times fail. The kind that the end was recorded under decides nothing: an end can name
+// the post as a message where its attempt is a comment's.
 func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -76,6 +74,10 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 		another  = "legion-kept-other"
 		envelope = "kept-copy-envelope"
 	)
+	otherKind := map[string]string{
+		listenerwire.DispatchPostComment: listenerwire.DispatchPostMessage,
+		listenerwire.DispatchPostMessage: listenerwire.DispatchPostComment,
+	}
 	keptFor := func(words string) string {
 		return "The listener deferred the message for " + words + ", and no live session was the holder of role:" + role + " in that time."
 	}
@@ -100,61 +102,64 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 			for _, tc := range []struct {
 				name                       string
 				recordRole, recordEnvelope string
+				recordKind                 string
 				end                        store.KeptDeliveryEnd
 				beforeKeepTimes            bool
 				want                       string
 			}{
-				{"the outbox has read no notice", "", "", store.KeptDeliveryEnd{}, false, ""},
-				{"the outbox read a notice that names no keep time, which it records as the listener's hour", role, envelope,
+				{"the outbox has read no notice", "", "", "", store.KeptDeliveryEnd{}, false, ""},
+				{"the outbox read a notice that names no keep time, which it records as the listener's hour", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: "1h0m0s"}, false, hourEnded},
-				{"the outbox read a notice of an earlier listener, with no cause", role, envelope,
+				{"the outbox read a notice of an earlier listener, with no cause", role, envelope, kind,
 					store.KeptDeliveryEnd{KeepFor: "1h0m0s"}, false, hourEnded},
-				{"the outbox read the notice that the two hours its copy was kept for ended", role, envelope,
+				{"the outbox read the notice that the two hours its copy was kept for ended", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: "2h0m0s"}, false, keptFor("two hours")},
-				{"the outbox read the notice that the three hours its copy was kept for ended", role, envelope,
+				{"the outbox read the notice that the three hours its copy was kept for ended", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: "3h0m0s"}, false, keptFor("three hours")},
-				{"the outbox read the notice that the one minute its copy was kept for ended", role, envelope,
+				{"the outbox read the notice that the one minute its copy was kept for ended", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: "1m0s"}, false, keptFor("one minute")},
-				{"the outbox read the notice that the thirteen minutes its copy was kept for ended", role, envelope,
+				{"the outbox read the notice that the thirteen minutes its copy was kept for ended", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: "13m0s"}, false, keptFor("thirteen minutes")},
-				{"the outbox read the notice that the 90 minutes its copy was kept for ended", role, envelope,
+				{"the outbox read the notice that the 90 minutes its copy was kept for ended", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: "1h30m0s"}, false, keptFor("90 minutes")},
-				{"the outbox read a notice that names a keep time no read takes", role, envelope,
+				{"the outbox read a notice that names a keep time no read takes", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired", KeepFor: store.KeptDeliveryUnknown}, false, unknownKeep},
-				{"the outbox read a notice that names a cause this release does not know", role, envelope,
+				{"the outbox read a notice that names a cause this release does not know", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: store.KeptDeliveryUnknown, KeepFor: "2h0m0s"}, false, keptFor("two hours")},
-				{"the outbox recorded the copy's end before Dispatch recorded keep times", role, envelope,
+				{"the outbox recorded the copy's end before Dispatch recorded keep times", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "expired"}, true, unknownKeep},
-				{"the outbox recorded the end of an earlier listener's copy, with no cause, before Dispatch recorded keep times", role, envelope,
+				{"the outbox recorded the end of an earlier listener's copy, with no cause, before Dispatch recorded keep times", role, envelope, kind,
 					store.KeptDeliveryEnd{}, true, unknownKeep},
-				{"the outbox read the notice that the holder does not advertise the mode", role, envelope,
+				{"the outbox read the notice that the holder does not advertise the mode", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "aside"}, false, deliveryMode("aside")},
-				{"the outbox read a delivery mode notice that names no mode", role, envelope,
+				{"the outbox read a delivery mode notice that names no mode", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "delivery_mode"}, false, deliveryMode("steer")},
-				{"the outbox read the notice that the holder does not advertise the mode of a copy kept for two hours", role, envelope,
+				{"the outbox read the notice that the holder does not advertise the mode of a copy kept for two hours", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "aside", KeepFor: "2h0m0s"}, false, deliveryMode("aside")},
-				{"the outbox recorded that the holder does not advertise the mode before Dispatch recorded keep times", role, envelope,
+				{"the outbox recorded that the holder does not advertise the mode before Dispatch recorded keep times", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "delivery_mode", Mode: "aside"}, true, deliveryMode("aside")},
-				{"the outbox read the notice of a key conflict", role, envelope,
+				{"the outbox read the notice of a key conflict", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "key_conflict"}, false, keyConflict},
-				{"the outbox read the notice of a key conflict of a copy kept for three hours", role, envelope,
+				{"the outbox read the notice of a key conflict of a copy kept for three hours", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "key_conflict", KeepFor: "3h0m0s"}, false, keyConflict},
-				{"the outbox recorded a key conflict before Dispatch recorded keep times", role, envelope,
+				{"the outbox recorded a key conflict before Dispatch recorded keep times", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "key_conflict"}, true, keyConflict},
-				{"the outbox read the notice that the copy is too large for the bus", role, envelope,
+				{"the outbox read the notice that the copy is too large for the bus", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "too_large"}, false, tooLarge},
-				{"the outbox read the notice that a copy kept for 90 minutes is too large for the bus", role, envelope,
+				{"the outbox read the notice that a copy kept for 90 minutes is too large for the bus", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "too_large", KeepFor: "1h30m0s"}, false, tooLarge},
-				{"the outbox recorded that the copy is too large for the bus before Dispatch recorded keep times", role, envelope,
+				{"the outbox recorded that the copy is too large for the bus before Dispatch recorded keep times", role, envelope, kind,
 					store.KeptDeliveryEnd{Cause: "too_large"}, true, tooLarge},
-				{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope,
+				{"the outbox read the notice that the copy's forward may have reached the holder", role, envelope, kind,
 					store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"}, false, unconfirmed},
-				{"the outbox read the notice that the forward of a copy kept for two hours may have reached the holder", role, envelope,
+				{"the outbox read the notice that the forward of a copy kept for two hours may have reached the holder", role, envelope, kind,
 					store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired", KeepFor: "2h0m0s"}, false, unconfirmed},
-				{"the outbox recorded that the copy's forward may have reached the holder before Dispatch recorded keep times", role, envelope,
+				{"the outbox recorded that the copy's forward may have reached the holder before Dispatch recorded keep times", role, envelope, kind,
 					store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"}, true, unconfirmed},
-				{"the notice is another role's", another, envelope, store.KeptDeliveryEnd{ForwardUnconfirmed: true}, false, ""},
-				{"the notice is another copy's", role, "another-envelope", store.KeptDeliveryEnd{ForwardUnconfirmed: true}, false, ""},
+				{"the outbox recorded the end under the post's other kind", role, envelope, otherKind[kind],
+					store.KeptDeliveryEnd{ForwardUnconfirmed: true, Cause: "expired"}, false, unconfirmed},
+				{"the notice is another role's", another, envelope, kind, store.KeptDeliveryEnd{ForwardUnconfirmed: true}, false, ""},
+				{"the notice is another copy's", role, "another-envelope", kind, store.KeptDeliveryEnd{ForwardUnconfirmed: true}, false, ""},
 			} {
 				t.Run(kind+", "+outcome.name+", "+tc.name, func(t *testing.T) {
 					ctx := context.Background()
@@ -165,7 +170,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 							t.Fatalf("begin the outbox's record: %v", err)
 						}
 						defer tx.Rollback(ctx)
-						end := store.KeptDeliveryCopy{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: kind, PostID: attempt.Post.ID}
+						end := store.KeptDeliveryCopy{EnvelopeID: tc.recordEnvelope, Role: tc.recordRole, PostKind: tc.recordKind, PostID: attempt.Post.ID}
 						if _, err := store.RecordKeptDeliveryExpiry(ctx, tx, end, tc.end); err != nil {
 							t.Fatalf("record the end of the copy: %v", err)
 						}
@@ -201,16 +206,13 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 							want = rolesend.UnreadCause
 						}
 						if settledAs != model.IntentFailed || state != model.DeliveryStateFailed || failure == nil || *failure != want ||
-							kept != nil || receipts != keptReceipts(kind, model.DeliveryStateFailed, want) {
+							kept != nil || receipts != keptReceipts(model.DeliveryStateFailed, want) {
 							t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it failed with %q, no envelope and a receipt that says so",
 								settledAs, state, failure, kept, receipts, want)
 						}
 						forwardExpiredKeptAttempt(t, deps, copies, attempt.Post, attempt.Read, role, envelope)
 						state, failure, kept, receipts = attempt.Read()
-						wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, want) + " | " + keptReceipts(kind, model.DeliveryStateSent, "")
-						if kind == listenerwire.DispatchPostComment {
-							wantReceipts += "ses_later_confirmed_holder"
-						}
+						wantReceipts := keptReceipts(model.DeliveryStateFailed, want) + " | " + keptReceipts(model.DeliveryStateSent, "") + "ses_later_confirmed_holder"
 						if state != model.DeliveryStateSent || failure != nil || kept == nil || *kept != envelope ||
 							keptAttemptSession(t, database, attempt.Post) != "ses_later_confirmed_holder" || receipts != wantReceipts {
 							t.Fatalf("after confirmation the attempt is %q with error %v and envelope %v, receipts %q; want sent to the confirmed holder under %q, receipts %q",
@@ -222,7 +224,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 						return
 					}
 					if settledAs != outcome.intent || state != outcome.state || failure != nil ||
-						kept == nil || *kept != envelope || receipts != keptReceipts(kind, outcome.state, "") {
+						kept == nil || *kept != envelope || receipts != keptReceipts(outcome.state, "") {
 						t.Fatalf("the attempt settled %q, is %q with error %v and envelope %v, receipts %q; want it %s under %q",
 							settledAs, state, failure, kept, receipts, outcome.state, envelope)
 					}
@@ -235,9 +237,6 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 func keptAttemptSession(t *testing.T, database *store.Store, post listenerwire.DispatchPost) string {
 	t.Helper()
 	query := `select coalesce(session_id, '') from comment_deliveries where comment_id = $1 and attempt = 1`
-	if post.Kind == listenerwire.DispatchPostMessage {
-		query = `select session_id from message_deliveries where message_id = $1 and attempt = 1`
-	}
 	var session string
 	if err := database.Pool.QueryRow(context.Background(), query, post.ID).Scan(&session); err != nil {
 		t.Fatalf("read %s %s's attempt's session: %v", post.Kind, post.ID, err)
@@ -248,9 +247,6 @@ func keptAttemptSession(t *testing.T, database *store.Store, post listenerwire.D
 func keptAttemptExpiryEnvelope(t *testing.T, database *store.Store, post listenerwire.DispatchPost) *string {
 	t.Helper()
 	query := `select kept_expiry_envelope_id from comment_deliveries where comment_id = $1 and attempt = 1`
-	if post.Kind == listenerwire.DispatchPostMessage {
-		query = `select kept_expiry_envelope_id from message_deliveries where message_id = $1 and attempt = 1`
-	}
 	var envelope *string
 	if err := database.Pool.QueryRow(context.Background(), query, post.ID).Scan(&envelope); err != nil {
 		t.Fatalf("read %s %s's private expiry copy: %v", post.Kind, post.ID, err)
@@ -476,14 +472,14 @@ func TestARepeatedNoticeOfAKeptDeliveryIsWordedByItsFirstRecordedEndInEitherOrde
 							t.Fatalf("after the repeat the copy's end holds the keep time %q, want %q", recorded, tc.recorded)
 						}
 					}
-					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, tc.want)
+					wantReceipts := keptReceipts(model.DeliveryStateFailed, tc.want)
 					if order == "the send reports first" {
 						if settledAs := settle(); settledAs != model.IntentQueued {
 							t.Fatalf("the send's report settled the attempt %q, want it queued before the notices", settledAs)
 						}
 						recordFirst()
 						repeat()
-						wantReceipts = keptReceipts(kind, model.DeliveryStateQueued, "") + " | " + wantReceipts
+						wantReceipts = keptReceipts(model.DeliveryStateQueued, "") + " | " + wantReceipts
 					} else {
 						recordFirst()
 						repeat()
@@ -572,14 +568,14 @@ func TestARepeatedNoticeOfALongRolesKeptDeliveryKeepsTheEndRecordedUnderTheWhole
 						t.Helper()
 						recorded = expireKeptAttemptThroughTheOutbox(t, deps, s, copies, database, attempt.Post, role, envelope, tc.repeat)
 					}
-					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, tc.want)
+					wantReceipts := keptReceipts(model.DeliveryStateFailed, tc.want)
 					if order == "the send reports first" {
 						if settledAs := settle(); settledAs != model.IntentQueued {
 							t.Fatalf("the send's report settled the attempt %q, want it queued before the notices", settledAs)
 						}
 						recordFirst()
 						repeat()
-						wantReceipts = keptReceipts(kind, model.DeliveryStateQueued, "") + " | " + wantReceipts
+						wantReceipts = keptReceipts(model.DeliveryStateQueued, "") + " | " + wantReceipts
 					} else {
 						recordFirst()
 						repeat()
@@ -688,13 +684,13 @@ func TestAKeptDeliverysErrorNamesTheNoticesKeepTimeInEitherOrder(t *testing.T) {
 							t.Fatalf("the outbox recorded the keep time %q with the copy's end, want %q", recorded, tc.recorded)
 						}
 					}
-					wantReceipts := keptReceipts(kind, model.DeliveryStateFailed, tc.want)
+					wantReceipts := keptReceipts(model.DeliveryStateFailed, tc.want)
 					if order == "the send reports first" {
 						if settledAs := settle(); settledAs != model.IntentQueued {
 							t.Fatalf("the send's report settled the attempt %q, want it queued before the notice", settledAs)
 						}
 						expire()
-						wantReceipts = keptReceipts(kind, model.DeliveryStateQueued, "") + " | " + wantReceipts
+						wantReceipts = keptReceipts(model.DeliveryStateQueued, "") + " | " + wantReceipts
 					} else {
 						expire()
 						if state, failure, kept, receipts := attempt.Read(); state != model.DeliveryStatePending || failure != nil || kept != nil || receipts != "" {
@@ -796,16 +792,13 @@ func TestAKeptDeliverysAttemptSettledAfterItsForwardNoticeWasReadEndsSent(t *tes
 					session := keptAttemptSession(t, database, attempt.Post)
 					if !tc.sent || !outcome.queued {
 						if settledAs != outcome.state || state != outcome.state || session != "" || failure != nil ||
-							kept == nil || *kept != envelope || receipts != keptReceipts(kind, outcome.state, "") {
+							kept == nil || *kept != envelope || receipts != keptReceipts(outcome.state, "") {
 							t.Fatalf("the attempt settled %q, is %q for session %q with error %v and envelope %v, receipts %q; want it %s under %q for no session",
 								settledAs, state, session, failure, kept, receipts, outcome.state, envelope)
 						}
 						return
 					}
-					wantReceipts := keptReceipts(kind, model.DeliveryStateSent, "")
-					if kind == listenerwire.DispatchPostComment {
-						wantReceipts += holder
-					}
+					wantReceipts := keptReceipts(model.DeliveryStateSent, "") + holder
 					if settledAs != model.DeliveryStateSent || state != model.DeliveryStateSent || session != holder || failure != nil ||
 						kept == nil || *kept != envelope || receipts != wantReceipts {
 						t.Fatalf("the attempt settled %q, is %q for session %q with error %v and envelope %v, receipts %q; want it sent to %s under %q, receipts %q",

@@ -95,24 +95,24 @@ func SeedKeptAttempt(t *testing.T, s *api.ServerForTest, database *store.Store, 
 	`, id).Scan(&claimed); err != nil {
 		t.Fatalf("claim attempt 1 of message %s: %v", id, err)
 	}
-	message, err := api.ServerLoadMessageForTest(s, ctx, database.Pool, "", id)
+	comment, err := api.ServerLoadCommentForTest(s, ctx, database.Pool, id)
 	if err != nil {
-		t.Fatalf("load message %s: %v", id, err)
+		t.Fatalf("load the comment of message %s: %v", id, err)
 	}
 	return keptAttempt{
 		Post: listenerwire.DispatchPost{Kind: kind, ID: id},
 		Settle: relayed(model.IntentPostMessage, model.IntentReasonDirect, func(intent model.DeliveryIntent) conversations.RelayedAttemptForTest {
-			return api.NewMessageRelayForTest(api.MessageRelayFieldsForTest{S: s, Intent: intent, Message: message, Actor: actor})
+			return api.NewCommentRelayForTest(api.CommentRelayFieldsForTest{S: s, Intent: intent, Comment: comment, Actor: actor})
 		}),
 		Read: func() (string, *string, *string, string) {
 			var state string
 			var failure, envelope *string
 			if err := database.Pool.QueryRow(ctx, `
-				select state, error, envelope_id from message_deliveries where message_id = $1 and attempt = 1
-			`, id).Scan(&state, &failure, &envelope); err != nil {
+				select state, error, envelope_id from comment_deliveries where comment_id = $1 and target = $2 and attempt = 1
+			`, id, target).Scan(&state, &failure, &envelope); err != nil {
 				t.Fatalf("read message %s's attempt: %v", id, err)
 			}
-			return state, failure, envelope, apitest.MessageDeliveryReceipts(t, database, id, 1)
+			return state, failure, envelope, apitest.CommentDeliveryReceipts(t, database, id, target, 1)
 		},
 	}
 }

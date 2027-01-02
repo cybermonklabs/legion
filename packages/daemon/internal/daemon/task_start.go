@@ -69,6 +69,9 @@ type taskStart struct {
 	reuseRoleType   string
 	// session is the session that the launch holds, in the daemon's record or in Dispatch's.
 	session string
+	// otherReservation says that Dispatch bound the number of the launch to another reservation than the daemon's,
+	// so it will refuse to confirm this one.
+	otherReservation bool
 	// seen is the process of the live session that a confirmation names, read before Dispatch confirms it. An
 	// end that clears the claim's locator while Dispatch answers leaves the launch this process to end it by.
 	seen          *runtime.Locator
@@ -222,8 +225,10 @@ func (s *taskStart) readDispatchLaunch() {
 		if prior.Number != s.launch.Launch || prior.Retired {
 			continue
 		}
+		reportRoute := prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute
 		s.facts.Dispatch = taskgraph.DispatchLaunch{Session: prior.Session, Open: dispatchOpenTaskBinding(prior, s.launch),
-			ReportRoute: prior.Placement != nil && prior.ReportWriteRoute == report.DurableWriteRoute}
+			ReportRoute: reportRoute, KeyBound: reportRoute && prior.WorkerKeyBound}
+		s.otherReservation = prior.BindingID != "" && prior.BindingID != s.launch.BindingID
 		s.session = cmp.Or(prior.Session, s.session)
 		return
 	}
@@ -234,15 +239,19 @@ func (s *taskStart) readWorker() {
 	c, launch, f := s.c, s.launch, &s.facts
 	f.Worker = taskgraph.StartWorker{State: startWorkerState(c.State), Process: startProcess(c), Session: c.Session,
 		OwnsLaunch:   taskSessionOwnsLaunch(c, launch, s.attempt.TeamRun),
-		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound()}
+		HoldsSession: s.session != "" && c.HoldsSession(s.session), InPodRound: c.InOpenPodRound() && !s.w.taskEnds.waitsForOthers(c.Issue),
+		Generation: c.Generation, KeyRegistered: s.m.TaskWorkerKey(c) != ""}
 	f.Launch = taskgraph.StartLaunch{Number: launch.Launch, Outside: isOutsideTaskLaunch(launch), Ended: launch.EndedAt != nil,
 		Session: launch.Session, Generation: launch.ProcessGeneration, Process: launch.ProcessLocator != nil,
 		Prepared:      launch.PreparedPod != nil,
 		NoticeDiffers: launch.RecoveryNotice != "" && c.Pending != nil && launch.RecoveryNotice != c.Pending.ID}
 	serving := s.serving()
 	f.RunsByCommand = s.w.agentRunOrdered(c.Token, c.Generation)
+	registers := s.w.outbox.supervisor.deps.Registrar != nil
+	f.RunsWithKey = registers && f.RunsByCommand && c.Locator != nil && c.Locator.Sandbox != nil
 	serving.Locator = nil
 	f.StartsByCommand = supervise.TaskByCommand(serving, s.way.program != "", false)
+	f.StartsWithKey = registers && f.StartsByCommand && s.podRuntime
 	f.StartsForMessage = configuredByCommand(s.w.agentProgramOf, c)
 	f.NeedsNewProcess = s.needsNewProcess()
 	switch p := c.Pending; {
@@ -407,8 +416,12 @@ func (s *taskStart) readSessionFit(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	otherAgent, err := s.w.podPlaceSessionMismatch(ctx, s.snapshot, s.launch, s.agent)
+	if err != nil {
+		return err
+	}
 	s.reuseRoleType = roleType
-	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: mismatch}
+	s.facts.Fit = taskgraph.SessionFit{Read: true, Mismatch: cmp.Or(otherAgent, mismatch)}
 	s.facts.NeedsNewProcess = s.needsNewProcess()
 	return nil
 }
@@ -439,6 +452,10 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon = func() { w.taskIssues.readSoon(s.hint()) }
 	}
 	switch step.Missing {
+	case taskgraph.MissingTurnEnd:
+		if s.turnEndsUnreported() {
+			later()
+		}
 	case taskgraph.MissingPodRound:
 		if s.facts.Failure == taskgraph.FailureNone && !s.facts.AwaitsPod {
 			return nil
@@ -465,6 +482,11 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 		soon()
 	case taskgraph.MissingCheckout:
 		w.deferTaskLaunch(launch, s.snapshot.Revision, "its working copy lacks the commit that it starts at", s.failed)
+	case taskgraph.MissingKey:
+		// Its registration asks for this task again. The later look is for a registration that went unheard.
+		later()
+		w.log.Info("a task waits until the broker confirms the key of its agent", "issue", launch.Issue, "task", launch.Task,
+			"attempt", launch.Attempt, "launch", launch.Launch, "worker", s.c.Token, "generation", s.c.Generation)
 	case taskgraph.MissingMessageEnd:
 		if step.Reason != "" {
 			s.m.TaskMessageBlocked(step.Reason)
@@ -497,6 +519,12 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 			record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, Reason: reason.Error()})
 	}
 	return nil
+}
+
+func (s *taskStart) turnEndsUnreported() bool {
+	f := s.facts
+	return f.Worker.State == taskgraph.WorkerInTurn && !f.RunsByCommand &&
+		(f.Message == taskgraph.MessageNone || f.Message == taskgraph.MessageOther || f.Message == taskgraph.MessageImported)
 }
 
 func (s *taskStart) startForMessage(ctx context.Context) error {
@@ -534,8 +562,17 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	switch step.Way {
 	case taskgraph.AttachProcess:
 		s.binding.Session, s.seen = s.c.Session, s.c.Locator
+		if step.Keyed {
+			key := s.m.TaskWorkerKey(s.c)
+			if key == "" {
+				return true, nil
+			}
+			s.binding.WorkerKey = &key
+		}
 	case taskgraph.ResumeSession:
-		s.binding.Session = s.session
+		if !step.SessionUntold {
+			s.binding.Session = s.session
+		}
 	}
 	if free := s.facts.Worker.Process == taskgraph.ProcessRuns && s.facts.Worker.State == taskgraph.WorkerFree; step.Way == taskgraph.AttachProcess ||
 		step.Way == taskgraph.AwaitSession && free && s.facts.Place == taskgraph.PlaceMatches {
@@ -551,6 +588,11 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	if earlier.Receipt != nil {
 		s.w.readTaskIssueAgain(s.snapshot.Issue)
 		return true, nil
+	}
+	if err == nil && step.Keyed && !s.otherReservation {
+		if holds, err := s.holdKeyedProcess(ctx); !holds || err != nil {
+			return true, err
+		}
 	}
 	if err == nil {
 		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
@@ -570,6 +612,18 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 	pull := s.reviewPull()
 	s.facts.Confirmed, s.facts.PullClosed = true, pull != nil && pull.State == "closed"
 	return false, nil
+}
+
+// holdKeyedProcess records the process of the key in the launch before Dispatch hears of the key. An answer
+// that gets lost then leaves the launch a process to end it by. It answers false when the key is no longer that
+// process's.
+func (s *taskStart) holdKeyedProcess(ctx context.Context) (bool, error) {
+	if s.launch.ProcessLocator == nil {
+		if err := s.w.bootStore.BindTaskProcessBeforeBrief(ctx, s.launch, *s.c.Locator); err != nil {
+			return false, err
+		}
+	}
+	return s.m.TaskWorkerKey(s.c) == *s.binding.WorkerKey, nil
 }
 
 func (s *taskStart) checkConfirmed(ctx context.Context) error {
@@ -632,11 +686,16 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 		roleType = string(s.served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(s.snapshot, s.attempt, launch, s.confirmed,
-		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Branch: branch})
+		taskTextOptions{CommentReviews: w.outbox.supervisor.deps.CommentReviews, TaskByCommand: step.ByCommand, ServesAs: s.served.typeServes, RoleType: roleType, Runs: s.role, Branch: branch})
 	if err != nil {
 		return delivery, false, err
 	}
 	if step.ByCommand {
+		if step.Do == taskgraph.AttachProcess || step.Do == taskgraph.AwaitSession {
+			if err := w.taskTreeHold(ctx, s.issue, s.m.View().Claim); err != nil {
+				return delivery, false, err
+			}
+		}
 		saved, err := w.bindTaskText(ctx, s.client, launch, s.binding, s.snapshot, s.confirmed, text)
 		if taskCustodyRefusal(err) {
 			w.custodyRefusals.note(w.log, launch.TaskLaunch, err)
@@ -688,8 +747,10 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 			}
 		}
 	}
-	if err := w.bootStore.BindTaskProcessSeen(ctx, s.launch, c.Generation, s.seen); err != nil {
-		return err
+	if !step.Keyed {
+		if err := w.bootStore.BindTaskProcessSeen(ctx, s.launch, c.Generation, s.seen); err != nil {
+			return err
+		}
 	}
 	// The recorded session opens the send of the kept message, so its text is written first.
 	adopted, err := s.adopt(ctx, step, delivery)
@@ -735,13 +796,20 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		return true, err
 	}
 	if step.Do == taskgraph.ReplaceSession || step.Do == taskgraph.RestartProcess {
+		if free, err := s.stillFree(ctx); !free || err != nil {
+			return true, err
+		}
 		if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
 			return true, err
 		}
 		if step.Do == taskgraph.RestartProcess {
 			err = m.StopReadyTaskProcess(ctx, s.c)
 		} else {
-			err = m.EndIncompatibleTaskSession(ctx, s.c, s.kind, s.role, step.Reason)
+			expected := s.c
+			if !step.Adopt {
+				expected.Pending = nil
+			}
+			err = m.EndIncompatibleTaskSession(ctx, expected, s.kind, s.role, step.Reason)
 		}
 		if err != nil {
 			return true, err
@@ -781,8 +849,12 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	if !step.Notice {
+		role := s.role
+		if step.Do == taskgraph.ResumeSession {
+			role = ""
+		}
 		return s.started(ctx, spec,
-			m.StartTaskProcess(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, prepare))
+			m.StartTaskProcessInRole(withTaskLaunch(ctx, spec), role, s.launch.BindingID, nativeInPod, s.kind, prepare))
 	}
 	if notice := s.c.Pending.ID; s.launch.RecoveryNotice != notice {
 		if err := w.bootStore.MarkTaskRecoveryNotice(ctx, s.launch, notice); err != nil {
@@ -803,7 +875,26 @@ func (s *taskStart) start(ctx context.Context, step taskgraph.StartStep) (over b
 		}
 	}
 	return s.started(ctx, spec,
-		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+		m.StartTaskProcessWithRecoveryNotice(withTaskLaunch(ctx, spec), s.role, s.launch.BindingID, nativeInPod, s.kind, s.recoverNotice, s.confirmAgain, prepare))
+}
+
+func (s *taskStart) stillFree(ctx context.Context) (bool, error) {
+	decided, err := s.w.outbox.inboxDecided(ctx, s.c.Token)
+	if err != nil {
+		return false, err
+	}
+	state := s.m.View().Claim.State
+	if !decided {
+		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and still has events to decide",
+			fmt.Errorf("%s is %s, and it has not decided the events in its inbox within %s", s.c.Token, state, inboxBound))
+		return false, nil
+	}
+	if state == supervise.StateWorking {
+		s.w.deferTaskLaunch(s.launch, s.snapshot.Revision, "its worker has to be replaced and began a turn",
+			fmt.Errorf("%s is %s", s.c.Token, state))
+		return false, nil
+	}
+	return true, nil
 }
 
 // launchSpec is what the start of the process is built from, with the placement that Dispatch confirmed.

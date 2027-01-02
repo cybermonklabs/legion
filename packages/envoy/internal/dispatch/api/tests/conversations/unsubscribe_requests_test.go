@@ -286,7 +286,7 @@ func TestReportUnsubscribeRequestIsIdempotentAndSingleEventUnderConcurrency(t *t
 			responses <- rig.Serve(r)
 		}(req)
 	}
-	storetest.WaitForLockWaiters(t, holder, 2)
+	apitest.AwaitMarkTurnPlaces(t, rig.Database, holder, 1, 1, responses)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release owner lock: %v", err)
 	}
