@@ -118,7 +118,7 @@ var nodeIssuesSQL = `
 	from graph_tuples o
 	join issues i on i.key = o.to_id
 	where o.to_kind = '` + graphstore.KindIssue + `' and o.kind = '` + graphstore.TupleOfIssue + `'
-	  and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+	  and o.from_kind in (` + specKindsSQL() + `)
 	order by 1`
 
 // Reconcile brings the head of each issue that holds a requirement or a check to the issue's

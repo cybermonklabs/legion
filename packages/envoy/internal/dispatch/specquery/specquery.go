@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -86,12 +87,31 @@ type Query struct {
 	Checks       []Held
 }
 
+type specKind struct {
+	kind  string
+	held  func(query *Query) *[]Held
+	order func(held, requirements []Held)
+}
+
+var specKinds = []specKind{
+	{kind: graphstore.KindRequirement, held: func(query *Query) *[]Held { return &query.Requirements }, order: sortUnderParents},
+	{kind: graphstore.KindCheck, held: func(query *Query) *[]Held { return &query.Checks }, order: sortChecks},
+}
+
+func specKindsSQL() string {
+	quoted := make([]string, len(specKinds))
+	for index, each := range specKinds {
+		quoted[index] = "'" + each.kind + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
 var nodesSQL = `
 	with members as (
 		select o.from_kind as kind, o.from_id as id, min(o.at) as created
 		from graph_tuples o
 		where o.to_kind = '` + graphstore.KindIssue + `' and o.to_id = $1 and o.kind = '` + graphstore.TupleOfIssue + `'
-		  and o.from_kind in ('` + graphstore.KindRequirement + `', '` + graphstore.KindCheck + `')
+		  and o.from_kind in (` + specKindsSQL() + `)
 		group by o.from_kind, o.from_id
 		having (array_agg(o.asserted order by o.seq desc))[1]
 	)
@@ -182,15 +202,16 @@ func Read(ctx context.Context, q store.Queryer, issue string) (Query, error) {
 		return query, fmt.Errorf("read the parents of the requirements and checks of %s: %w", issue, err)
 	}
 	for _, node := range held {
-		switch node.Kind {
-		case graphstore.KindRequirement:
-			query.Requirements = append(query.Requirements, node)
-		case graphstore.KindCheck:
-			query.Checks = append(query.Checks, node)
+		for _, each := range specKinds {
+			if each.kind == node.Kind {
+				list := each.held(&query)
+				*list = append(*list, node)
+			}
 		}
 	}
-	slices.SortFunc(query.Requirements, compareRequirements)
-	sortChecks(query.Checks, query.Requirements)
+	for _, each := range specKinds {
+		each.order(*each.held(&query), query.Requirements)
+	}
 	return query, nil
 }
 
@@ -204,8 +225,8 @@ func inForce(_ context.Context, _ store.Queryer, stored []Node) ([]Held, error) 
 
 func valueKinds() []string {
 	kinds := []string{graphstore.AttributeText, graphstore.AttributePlace}
-	for _, kind := range []string{graphstore.KindRequirement, graphstore.KindCheck} {
-		attributes, _ := pmdoc.BlockTypeAttributes(kind)
+	for _, each := range specKinds {
+		attributes, _ := pmdoc.BlockTypeAttributes(each.kind)
 		for _, attribute := range attributes {
 			if attribute.Name != graphstore.TupleServes && !slices.Contains(kinds, attribute.Name) {
 				kinds = append(kinds, attribute.Name)
@@ -260,6 +281,8 @@ func readParentsMade(ctx context.Context, q store.Queryer, held []Held) error {
 	}
 	return nil
 }
+
+func sortUnderParents(held, _ []Held) { slices.SortFunc(held, compareRequirements) }
 
 func compareRequirements(a, b Held) int {
 	switch {
@@ -320,22 +343,21 @@ func sortChecks(checks, requirements []Held) {
 // its bytes.
 func Record(query Query) []byte {
 	record := appendField(nil, Definition)
-	var settled []Held
-	for _, requirement := range query.Requirements {
-		if requirement.Settled() {
-			record = appendNode(record, requirement.Node)
-			settled = append(settled, requirement)
+	var requirements []Held
+	for _, each := range specKinds {
+		var settled []Held
+		for _, node := range *each.held(&query) {
+			if node.Settled() {
+				settled = append(settled, node)
+			}
 		}
-	}
-	var checks []Held
-	for _, check := range query.Checks {
-		if check.Settled() {
-			checks = append(checks, check)
+		each.order(settled, requirements)
+		if each.kind == graphstore.KindRequirement {
+			requirements = settled
 		}
-	}
-	sortChecks(checks, settled)
-	for _, check := range checks {
-		record = appendNode(record, check.Node)
+		for _, node := range settled {
+			record = appendNode(record, node.Node)
+		}
 	}
 	return record
 }
