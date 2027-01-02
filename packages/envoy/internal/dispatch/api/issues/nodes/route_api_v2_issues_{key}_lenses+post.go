@@ -15,7 +15,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Description: "Invoke a lens on one visible node under its canonical owning issue: " +
 			"{on, kind, verdict?, findings?, triggered_by?, visibility?}. The kind is an id from lens_kinds of GET /api/v2/schema. " +
-			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result. " +
+			"on is a dispatch:// address or a store address, including result/<uuid> for a recorded result, and " +
+			"dispatch://requirement/<uuid> or dispatch://check/<uuid> for a requirement or a check of the issue's conversation tree. " +
 			"A child issue and another issue's node use their own issue's key. A result uses its check's issue. " +
 			"The answer carries the invocation, its findings and its author. An omitted visibility inherits the target's. " +
 			"An unreadable target or trigger is 404 NOT_FOUND; a gone target is 409 NODE_GONE. " +

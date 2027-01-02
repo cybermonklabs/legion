@@ -60,6 +60,10 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	if err := addFailedMentions(ctx, tx, page.Nodes); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
+	reasoning, err := s.addConversationReasoning(r, tx, key, page.Nodes, after == nil)
+	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
 	for index := range page.Nodes {
 		node := &page.Nodes[index]
@@ -85,12 +89,14 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 			reader.TextOf(&answer.TextTree, answer.Text)
 		}
 	}
+	shapeConversationReasoning(reader, page.Nodes, reasoning)
 	reader.Resolve()
 	answer := displaymodel.IssueTreeRead{
 		Issue: key, View: requestkit.ConversationView, Nodes: []displaymodel.IssueTreeNode{},
 		DocumentNodes: []displaymodel.IssueTreeDocumentNode{}, Tuples: []displaymodel.IssueTreeTuple{},
 		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
+	answer.Lenses = reasoning.issueLenses
 	continuation := func(node displaymodel.IssueTreeNode) *string {
 		return (apiissues.TreeCursor{Issue: key, View: requestkit.ConversationView, Reader: query.Reader, Placement: page.Placement,
 			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode(nil)

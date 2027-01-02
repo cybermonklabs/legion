@@ -23,6 +23,7 @@ go_library(
         "graph_excerpt_comments.go",
         "handler_errors.go",
         "lens_read.go",
+        "lenses_on_nodes.go",
         "markdown_round_trip.go",
         "near_copy_checks.go",
         "person_nodes.go",

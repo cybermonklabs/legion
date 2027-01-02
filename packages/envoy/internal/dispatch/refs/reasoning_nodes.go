@@ -147,12 +147,19 @@ func issueOfSQL(kindExpr, idExpr string, documentIssue func(address string) stri
 	}
 	return `(case ` + kindExpr + `
 			when '` + graphstore.KindIssue + `' then ` + idExpr + `
+			when '` + graphstore.KindRequirement + `' then ` + conversationNodeIssueSQL(kindExpr, idExpr) + `
+			when '` + graphstore.KindCheck + `' then ` + conversationNodeIssueSQL(kindExpr, idExpr) + `
 			when '` + graphstore.KindArtifact + `' then ` + documentIssue(idExpr) + `
 			when '` + ResultNodeKind + `' then (select owner_result.check_issue_key from check_results owner_result where owner_result.id::text = ` + idExpr + resultRead + `)` +
 		items.String() + `
 			else case when ` + kindExpr + ` in ` + blockNodeKinds + ` then case` + blocks.String() + `
 				else ` + documentIssue(owner) + ` end end
 		end)`
+}
+
+func conversationNodeIssueSQL(kindExpr, idExpr string) string {
+	return `(select held_issue.to_id from (` + CurrentFarEndSQL(kindExpr, idExpr, graphstore.TupleOfIssue) + `) held_issue
+				where held_issue.to_kind = '` + graphstore.KindIssue + `')`
 }
 
 func documentIssueSQL(address string) string {
@@ -384,7 +391,7 @@ func loadReasoningNodes(read *nodeRead, kind string, _ bool, ids []string, nodes
 			switch {
 			case pin != nil:
 				node.Parent, node.ParentVersion = pin, &version
-			case slices.Contains(standingKinds, placedKind):
+			case slices.Contains(standingKinds, placedKind), placedKind == graphstore.KindRequirement, placedKind == graphstore.KindCheck:
 				node.Parent = &model.NodeParent{Kind: placedKind, ID: *parentID, Ref: StoreRef(placedKind, *parentID)}
 			default:
 				node.Parent = current.parent(*parentID)

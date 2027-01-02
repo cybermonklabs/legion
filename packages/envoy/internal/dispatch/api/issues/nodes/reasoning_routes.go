@@ -175,8 +175,25 @@ type lensInvocation struct {
 	FarEnds      []issuekit.NamedEnd      `json:"-" dispatch:"private"`
 }
 
+func findLensTarget(ctx context.Context, q store.Queryer, who model.Actor, key, address string) (model.GraphNode, graphkit.StoredEnd, error) {
+	kind, id, conversation := graphkit.ConversationNodeAddress(address)
+	if !conversation {
+		return findWrittenNode(ctx, q, who, key, address)
+	}
+	node, found, err := graphkit.ConversationNode(ctx, q, who, kind, id)
+	switch {
+	case err != nil:
+		return model.GraphNode{}, graphkit.StoredEnd{}, err
+	case !found || node.IssueKey == nil || *node.IssueKey != key:
+		return model.GraphNode{}, graphkit.StoredEnd{}, graphkit.NodeNotFound(key, address)
+	case node.State == graphstore.StateGone:
+		return model.GraphNode{}, graphkit.StoredEnd{}, graphkit.NodeGone(kind, address)
+	}
+	return node, graphkit.StoredEnd{Kind: kind, Id: id}, nil
+}
+
 func ReadLensInvocation(ctx context.Context, q store.Queryer, reader model.Actor, key string, input LensInvocationInput) (lensInvocation, error) {
-	on, onEnd, err := findWrittenNode(ctx, q, reader, key, input.On)
+	on, onEnd, err := findLensTarget(ctx, q, reader, key, input.On)
 	if err != nil {
 		return lensInvocation{}, err
 	}
@@ -382,7 +399,7 @@ func (s *Server) writeRiskFrom(w http.ResponseWriter, r *http.Request, input ris
 		PreventedBy: preventedBy, Author: writtenAuthor(node),
 		CreatedAt: node.MadeAt, State: node.State, Visibility: node.Visibility,
 	}
-	texttrees.ShapeBuilt(texttrees.Wanted(r), answer.Shape)
+	texttrees.ShapeBuilt(texttrees.Wanted(r), func(reader *texttrees.Reader) { answer.Texts(reader.Text) })
 	graphkit.Of(s.Server).StoreDisplayTrees(ctx, id, graphkit.WalkedTexts(answer.Texts)...)
 	routing.WriteJSON(w, http.StatusCreated, answer)
 }

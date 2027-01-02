@@ -52,6 +52,10 @@ import (
 // IndexOwed names the documents of the page whose newest text the block index does not hold yet: the
 // blocks of each, their order and their counts are of an earlier version. It is absent where none is,
 // and on a read of the exchange.
+//
+// Lenses is on the first page of a read of the exchange and on the first page of the tree read with
+// no branch, cursor or comments_before: each lens on the issue itself, with the lenses under it, as a
+// node's Lenses lists them (IssueTreeNode). It is absent where none is.
 type IssueTreeRead struct {
 	Issue          string                  `json:"issue"`
 	View           string                  `json:"view,omitempty" enum:"plan,conversation"`
@@ -66,6 +70,7 @@ type IssueTreeRead struct {
 	MayWrite       *bool                   `json:"may_write,omitempty"`
 	MaySettle      *bool                   `json:"may_settle,omitempty"`
 	IndexOwed      *IndexOwed              `json:"index_owed,omitempty"`
+	Lenses         []LensRead              `json:"lenses,omitempty"`
 }
 
 // IssueTreeDocuments is an issue's role documents by artifact id, each null where the issue holds
@@ -168,6 +173,14 @@ type IssueTreeDocumentNode struct {
 // the nearest that waits. The row's own members say what they say without a mark: a requirement with
 // Superseded settled is not in the spec, and one with Superseded proposed waits for the person.
 // SupersededAnswers is each answer of an ask that has a mark, oldest first, the current one included.
+//
+// Lenses is in the tree read and in the conversation view, and Readings in the conversation view
+// alone, each absent where it holds none. Lenses is each lens whose part_of names the node and that
+// the reader may see, and, in the same list, each lens on one of those lenses or on one of their
+// findings or risks, and so on, to eight lenses deep, each as GET /api/v2/lenses lists it
+// (LensRead), in the order they were invoked. A child issue's node holds none: its lenses are on
+// that issue's own read. Readings is on an answered ask: each reading the reader may see whose
+// part_of names the ask, at any state but gone, in the order they were made (IssueTreeReading).
 type IssueTreeNode struct {
 	ChildCount       int                     `json:"child_count"`
 	ChildrenCursor   *string                 `json:"children_cursor,omitempty"`
@@ -218,6 +231,22 @@ type IssueTreeNode struct {
 	Supersession      *IssueTreeSupersession      `json:"supersession,omitempty"`
 	Superseded        *IssueTreeSuperseded        `json:"superseded,omitempty"`
 	SupersededAnswers []IssueTreeSupersededAnswer `json:"superseded_answers,omitempty"`
+
+	Lenses   []LensRead         `json:"lenses,omitempty"`
+	Readings []IssueTreeReading `json:"readings,omitempty"`
+}
+
+// IssueTreeReading is a reading of an answered ask, the words an agent wrote of how it reads the
+// answer: the reading's block address, its words, the author its authored_by tuple names (null where
+// it names none), when it was made, and its state. Under `Dispatch-Trees: 1`, TextTree is its words'
+// display tree.
+type IssueTreeReading struct {
+	Address   string           `json:"address"`
+	Text      string           `json:"text"`
+	TextTree  DisplayTree      `json:"text_tree,omitempty"`
+	Author    *ReasoningAuthor `json:"author"`
+	CreatedAt time.Time        `json:"created_at"`
+	State     string           `json:"state" enum:"live,proposed,settled,overtaken"`
 }
 
 // IssueTreeSupersession is the mark that supersedes a branch: its id (its address is

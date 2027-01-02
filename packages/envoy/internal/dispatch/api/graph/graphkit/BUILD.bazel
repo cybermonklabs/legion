@@ -15,6 +15,7 @@ go_library(
         "bridge_routes_testhooks.go",
         "bridge_search_testhooks.go",
         "bridge_shared_testhooks.go",
+        "conversation_nodes.go",
         "definition_run.go",
         "definitions.go",
         "duplicates.go",

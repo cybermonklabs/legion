@@ -38,6 +38,12 @@
     "issue": {
       "type": "string"
     },
+    "lenses": {
+      "items": {
+        "$ref": "#/components/schemas/LensRead"
+      },
+      "type": "array"
+    },
     "may_settle": {
       "type": "boolean"
     },

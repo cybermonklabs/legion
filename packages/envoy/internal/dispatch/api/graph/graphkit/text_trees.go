@@ -13,7 +13,7 @@ func (s *Server) StoreDisplayTrees(ctx context.Context, subject string, texts ..
 	conversationkit.Of(s.Server).StoreDisplayTreesIn(ctx, pmdoc.DisplayLatest, subject, texts...)
 }
 
-type TextVisit func(tree *displaymodel.DisplayTree, text string)
+type TextVisit = displaymodel.TextVisit
 
 func VisitTreeText(visit TextVisit, tree *displaymodel.DisplayTree, text string) {
 	if text != "" {
