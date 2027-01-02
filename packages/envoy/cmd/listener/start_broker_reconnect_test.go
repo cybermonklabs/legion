@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestBrokerTokensAreCheckedOnAReplacedConnection(t *testing.T) {
@@ -272,7 +273,7 @@ func TestBrokerTokensAreServedAfterTheServerRefusedTheListenersCredential(t *tes
 		servedWithin = 15 * time.Second
 	)
 	seed, public := testnats.User(t)
-	user := testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)}
+	user := testnats.GrantedUser{Public: public, Grant: entryGrant(t, natsgrant.KindListener, machineID)}
 	_, sparePublic := testnats.User(t)
 	spare := testnats.GrantedUser{Public: sparePublic, Grant: user.Grant}
 	granted := testnats.StartGranted(t, user, spare)

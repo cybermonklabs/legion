@@ -270,10 +270,8 @@ func TestDispatchsFirstRecordGivesEachStackTheGrantOfItsEntry(t *testing.T) {
 func TestEachEntryOfDispatchsRecordBecomesTheSameOneOfAnotherStack(t *testing.T) {
 	t.Parallel()
 	code := dispatchEntryOf(t, natsgrant.DispatchRecordMachineID)
-	inKeys := func(machineID string) string { return strings.TrimPrefix(bus.ListenerLeaseKey(machineID), "lease.") }
 	for _, machineID := range []string{"dispatch-stg", "zz-example", "example.dispatch"} {
 		back := strings.NewReplacer(
-			inKeys(machineID), inKeys(natsgrant.DispatchRecordMachineID),
 			strings.ReplaceAll(machineID, ".", "%2E"), natsgrant.DispatchRecordMachineID,
 			machineID, natsgrant.DispatchRecordMachineID,
 		)

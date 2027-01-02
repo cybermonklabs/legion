@@ -318,11 +318,8 @@ type Stored = { subject: string; text: string };
 /** The last sequence of each stream. */
 type Mark = Map<string, number>;
 
-/** The log, and the streams of role mail (packages/envoy/topology/role_mail.go). */
-const streams = [
-  logStream,
-  ...Array.from({ length: 4 }, (_, number) => `ENVOY_ROLE_MAILBOXES_${number}`),
-];
+/** The log, and the stream of role mail. */
+const streams = [logStream, "ENVOY_ROLE_MAILBOXES"];
 
 async function streamCall(call: string, stream: string, request: Json): Promise<Json> {
   const answer = await nats.request(`$JS.API.STREAM.${call}.${stream}`, JSON.stringify(request), {
@@ -592,15 +589,14 @@ void (async () => {
 // --- the third session of a case ----------------------------------------------------------------
 
 type Standing = { topics?: string[]; projects?: string[]; capabilities?: string[] };
+const sessionCommand = [sessionBin, "-url", natsUrl];
 let caseSession: Bun.Subprocess | undefined;
 
 async function startSession(session: string, standing: Standing = {}): Promise<void> {
   const { capabilities = [], projects = [], topics = [] } = standing;
   const started = Bun.spawn(
     [
-      sessionBin,
-      "-url",
-      natsUrl,
+      ...sessionCommand,
       ...(projects.length > 0 ? ["-projects", projects.join(",")] : []),
       ...(capabilities.length > 0 ? ["-capabilities", capabilities.join(",")] : []),
       "-session",

@@ -158,7 +158,10 @@ func startStackWithoutReadService(t *testing.T, name string, trades func(w http.
 	s.brokerURL = brokerBeside(t, s.broker, s.session, trades)
 	machine := "probe-" + name
 	listenerSeed, listenerKey := testnats.User(t)
-	grant := natsgrant.Listener(machine, natslayout.StoreAccountWords())
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindListener, machine, natslayout.StoreAccountWords(), true)
+	if err != nil {
+		t.Fatalf("the grant of the listener %s: %v", machine, err)
+	}
 	s.brokerHub = startBrokerHub(t, machine, s.admits(), testnats.StaticUser{NKey: listenerKey, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	bustest.ProvisionURL(t, s.natsURL, 1, bus.WithEnvironment(testnats.SeedOnly(s.adminSeed)))
 	s.listener = listenertest.Start(t, listenertest.Options{NATSURL: s.natsURL, MachineID: machine, Token: id.New(), PublicURL: true, Unprovisioned: true, Env: []string{

@@ -104,9 +104,28 @@ func (l *sessionLists) holds(t *testing.T, when string, want ...Interest) {
 	if err != nil {
 		t.Fatalf("%s: list the followers: %v", when, err)
 	}
-	if !reflect.DeepEqual(got, want) {
+	if !reflect.DeepEqual(l.undated(t, got), want) {
 		t.Fatalf("%s: the sessions follow %+v, want %+v", when, got, want)
 	}
+}
+
+func (l *sessionLists) undated(t *testing.T, rows []Interest) []Interest {
+	t.Helper()
+	log, err := l.js.Stream(testwait.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, row := range rows {
+		stored, err := log.GetLastMsgForSubject(testwait.Context(t), native.SessionListPrefix+row.SessionID)
+		if err != nil {
+			t.Fatalf("read the newest list of %s: %v", row.SessionID, err)
+		}
+		if row.UpdatedAt != stored.Time.UnixMilli() {
+			t.Fatalf("%s has a list of %d, want %d", row.SessionID, row.UpdatedAt, stored.Time.UnixMilli())
+		}
+		rows[i].UpdatedAt = 0
+	}
+	return rows
 }
 
 func (l *sessionLists) follows(t *testing.T, when string, want bool, subjects ...string) {
@@ -143,7 +162,7 @@ func TestTheNewestListOfASessionSaysWhatItFollows(t *testing.T) {
 		{[]string{renamed}, nil},
 	} {
 		got, err := lists.known.Following(t.Context(), asked.subjects...)
-		if err != nil || !reflect.DeepEqual(got, asked.want) {
+		if err != nil || !reflect.DeepEqual(lists.undated(t, got), asked.want) {
 			t.Fatalf("%v is followed by %+v, %v, want %+v", asked.subjects, got, err, asked.want)
 		}
 	}
@@ -169,10 +188,11 @@ func TestTheProgramCallIndexKeepsTopicsOutsideCIAndPullRequests(t *testing.T) {
 		slog.New(slog.NewTextHandler(&lists.said, nil)), WithAllListTopics())
 	lists.holds(t, "topics from before the start", following("ses_team", topic, widgetsCI))
 	got, err := lists.known.Following(t.Context(), topic)
-	if err != nil || !reflect.DeepEqual(got, []Interest{following("ses_team", topic, widgetsCI)}) {
+	if err != nil || !reflect.DeepEqual(lists.undated(t, got), []Interest{following("ses_team", topic, widgetsCI)}) {
 		t.Fatalf("team followers = %+v, %v", got, err)
 	}
 	lists.store(t, "ses_team", listentry.List{Topics: []string{"notifications.team.gadgets.>"}})
+	lists.holds(t, "a changed list", following("ses_team", "notifications.team.gadgets.>"))
 	lists.follows(t, "a changed list drops its former topic", false, topic)
 	lists.follows(t, "a changed list keeps a wildcard", true, "notifications.team.gadgets.all")
 	lists.store(t, "ses_team", listentry.List{Ended: "session"})

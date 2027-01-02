@@ -43,7 +43,7 @@ func startClusterInMemory(t *testing.T, config string) *testnats.Cluster {
 }
 
 func TestTopologyRefusedRequestReturnsDuringOtherServerReconnect(t *testing.T) {
-	const refusedSubject = "$JS.API.STREAM.INFO.ENVOY_MEASURE"
+	const refusedSubject = "$JS.API.STREAM.INFO.KV_legion_tasks"
 	token := rand.Text()
 	config := fmt.Sprintf(`authorization {
   users = [
@@ -119,7 +119,7 @@ no_auth_user: "admin"
 	close(stderr.resume)
 	answer := testwait.Receive(t, "the refused topology apply to retain its completed changes", returned)
 	assert.ErrorIs(t, answer.err, nats.ErrPermissionViolation)
-	assert.Equal(t, []reconcile.Change{{Stream: "KV_envoy_listener"}}, answer.changes)
+	assert.Equal(t, []reconcile.Change{{Stream: "ENVOY_MEASURE"}}, answer.changes)
 	assert.Contains(t, stderr.String(), "refused: "+refusedSubject)
 	assert.NotContains(t, stderr.String(), token)
 	assert.Nil(t, wait.held)

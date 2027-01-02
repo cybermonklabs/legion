@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func TestSpentProofsRefuseAProofTheBucketAlreadyHolds(t *testing.T) {
@@ -235,7 +236,7 @@ func startSpentProofRefusedListener(t *testing.T, machineID, sessionID, token st
 	stream := "KV_" + bus.DPoPProofBucket
 	rig := &spentProofRefusedListener{lookup: "$JS.API.STREAM.INFO." + stream}
 	seed, public := testnats.User(t)
-	grant := testnats.ListenerGrant(t, machineID)
+	grant := entryGrant(t, natsgrant.KindListener, machineID)
 	if !slices.Contains(grant.Publish.Allow, rig.lookup) {
 		t.Fatalf("the listener's grant does not carry %s: %q", rig.lookup, grant.Publish.Allow)
 	}

@@ -1801,9 +1801,9 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub without accounts reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
-The release that adds the `session-move` kind gives two rights on `envoy_transfers`: its two leader reads, and the addresses of the server's answers to them (`bus.TransferReplyPrefix`).
-`ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` get both, `EdgePermissions` gets the reads alone, and `HostPermissions`, `SessionPermissions` and `DaemonPermissions` get neither.
-It changes the rendered users of every hub with a `listener`, a `listenerMachineId` or a `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
+The release that adds the listeners' reads of `envoy_transfers` gives two rights on it: its two leader reads, and the addresses of the server's answers to them (`bus.TransferReplyPrefix`).
+`ListenerPermissions` and `WebhookListenerPermissions` get both, and `DispatchPermissions`, `HostPermissions`, `SessionPermissions` and `DaemonPermissions` get neither.
+It changes the rendered users of every hub with a `listener` or a `listenerMachineId` user and replaces such a hub's VM once, with the outage below.
 A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 
 The release that removes `envoy_waiting_items` takes the calls on that store, the addresses of the server's answers to them and the subjects of the edge hand-over out of `ListenerPermissions`, and so out of `ListenerHostPermissions` and `WebhookListenerHostPermissions`, and the edge's own two hand-over subjects out of `EdgePermissions`.
@@ -2695,7 +2695,7 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports nothing of the role service's stores: a listener asks the role service by request and reads none of them.
 
-The records of session moves, `KV_envoy_transfers`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where no call on them crosses into `CLIENTS`.
+The records of session moves, `KV_envoy_transfers`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, where `CLIENTS` imports the listeners' two reads of them (`natsgrant.TransferReads`) and no other call on them.
 At the first hold `CLIENTS`' whole JetStream imports from `JETSTREAM` reach them, as they reach every store there.
 The calls of catch-up's storage input may read the records, and the declaration refuses every other call of it on them.
 At the containment cut nothing but the operator while the writer hold is held can put anything into the records:

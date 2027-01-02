@@ -254,12 +254,12 @@ func TestARoleMessageSaysWhoSentIt(t *testing.T) {
 	h.roles.answers(native.RoleSendAnswer{Outcome: native.RoleSendOutcomeStored, EventID: "event-1"})
 	h.open()
 	require.Equal(t, []string{"ses_a"}, listed(t, h.get(script, sessionsRoute)))
-	publish := func(caller Caller, message string) answer {
-		return h.publish(caller, fields{"source": "agent", "source_session": caller.Token.Session, "topic": coreTriage, "message": message})
+	publish := func(caller Caller, payload string) answer {
+		return h.publish(caller, fields{"source": "agent", "source_session": caller.Token.Session, "topic": coreTriage, "message": "hello", "payload": payload})
 	}
 
-	publish(agent("ses_a", "CORE"), "hello").says(t, http.StatusAccepted)
-	publish(agent("ses_hidden", "VAULT", "CORE"), "hello").says(t, http.StatusAccepted)
+	publish(agent("ses_a", "CORE"), "a").says(t, http.StatusAccepted)
+	publish(agent("ses_hidden", "CORE", "VAULT"), "a").says(t, http.StatusAccepted)
 	took := h.roles.took()
 	require.Len(t, took, 2)
 	var shown, hidden contracts.Envelope
@@ -271,7 +271,8 @@ func TestARoleMessageSaysWhoSentIt(t *testing.T) {
 	shown.Sender = nil
 	size, _, err := copyrules.FinishedBody(shown)
 	require.NoError(t, err)
-	fits := strings.Repeat("a", int(copyrules.MaxFinishedBody-size))
+	const clockDigits = 20
+	fits := strings.Repeat("a", int(copyrules.MaxFinishedBody-size-clockDigits))
 	require.Contains(t, publish(agent("ses_a", "CORE"), fits).says(t, http.StatusRequestEntityTooLarge).Error, "finished body")
 	require.Len(t, h.roles.took(), 2)
 }

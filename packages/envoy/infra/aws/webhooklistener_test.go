@@ -793,7 +793,7 @@ func TestWebhookListenerConstructTakesUnknownInputFieldsUnderPreview(t *testing.
 		require.True(t, v.ContainsUnknowns(), "%s's %s from an unknown input is unknown, not %s",
 			unknown.child, unknown.input, v.TypeString())
 	}
-	for _, name := range []string{"example-listener-log-group", "example-listener-publish-failure-filter"} {
+	for _, name := range []string{"example-listener-log-group", "example-listener-webhook-publish-failure-filter"} {
 		require.Equal(t, want[name].inputs, children[name].Inputs.Mappable(), "%s's inputs", name)
 	}
 }

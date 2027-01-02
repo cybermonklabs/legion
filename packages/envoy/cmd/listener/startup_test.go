@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // A listener started before its NATS answers waits for it, however long that takes: the process
@@ -611,7 +612,7 @@ func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	const machineID = "own-grant"
 	seed, public := testnats.User(t)
-	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.ListenerGrant(t, machineID)})
+	granted := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: entryGrant(t, natsgrant.KindListener, machineID)})
 	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	listener := startListenerProcessAsIs(t, cmdtest.Build(t, "envoy-listener"), granted.URL(), machineID, bus.NkeySeedEnvVar+"="+seed)
 	listener.waitHealthy(t)

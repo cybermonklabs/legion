@@ -160,7 +160,7 @@ A request on `/v1` that the sign-in does not admit is answered before its route 
 
 | Endpoint | Method | Description |
 |----------|--------|-------------|
-| `/v1/sessions` | GET | Lists the `live` sessions, and the `unresponsive` ones too with `include=unresponsive` ("Session state", below), sorted by id. Each row joins the session's presence (host, directory, title, capabilities, plugin) with the topics of its list and the roles that the role service says it holds. `ids`, `exclude_ids`, `dir`, `title`, `machine`, `subagents` and `untitled` select rows; `limit` cuts the list, and then the header `Envoy-Total` holds the number of rows before the cut. Dispatch's principal gets no roles here, since it asks the role service itself. A session whose list cannot be decoded is left out for a caller from whom a private project can be hidden. |
+| `/v1/sessions` | GET | Lists the `live` sessions, and the `unresponsive` ones too with `include=unresponsive` ("Session state", below), sorted by id. Each row joins the session's presence (host, directory, title, capabilities, plugin) with the topics of its list and the roles that the role service says it holds. `ids`, `exclude_ids`, `dir`, `title`, `machine`, `subagents` and `untitled` select rows; `limit` cuts the list, and then the header `Envoy-Total` holds the number of rows before the cut. Dispatch's principal gets no roles here, since it asks the role service itself. A session whose list cannot be decoded is left out for a caller from whom a private project can be hidden. While the service that reads the presences was away too lately to know who stopped, the whole list is a `503` with code `bus_unanswered`, and a request with `ids` is answered where each session that it names is found. |
 | `/v1/registry/{session_id}` | GET | One running session, in the form of a row of `/v1/sessions`. `include=unresponsive` also answers a session that reads `unresponsive`, and `include=stopped` one that runs nowhere and has a list in the log (`state` `stopped`, `from_record` true). `view=registration` answers only its state, its process and when its presence was last stored. Any other session is the `404` `no live session <id>`, with its `state` and its `last_seen` where one is known. A session whose absence cannot be told from an absence of the read service is a `503`. |
 | `/v1/roles/{role}` | GET | Who holds a role, as the role service answers it: `200` with the holder, its process, its holder epoch and its presence, or `404` with `reason` `unclaimed` or `holder_lapsed`. While the role service does not answer, `503` with `Retry-After` and nothing about the holder. Dispatch's principal always gets that `503`, since it asks the role service itself. A token that the role service does not let read the role gets `403`. |
 | `/v1/legion/agents/sessions/{session_id}` | PUT | The daemon's registry entry for one Legion session. A write moving a recorded session to another issue or role is a 409, concurrent writes included: a write claims `session.<id>` by compare-and-swap before it writes the index keys. A session's secrets-broker access token is refused the PUT with the 403 the project route below names, written out there, and a Legion daemon's own broker token an entry of another project than its own. All three registry routes answer `503` with code `legion_registry_unavailable`, naming the cause, while the listener holds no open `legion_agents` bucket; every other route serves. A write the bucket did not answer is a 503 with `Retry-After: 1`. A stored entry that does not decode (`legionagents.ErrMalformedRecord`) is a 500 (`listenerwire.FaultStatus`) with no `Retry-After` and `code: "malformed_record"` (`listenerwire.CodeMalformedRecord`), `envoy: the legion agent registry holds a record it cannot decode: …` naming the session or the key, since asking again reads the same record: both entry PUTs read the session's stored entry before they write. The project PUT reads nothing first, so the next PUT of the project replaces an answering record that does not decode |
@@ -235,6 +235,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 
 | Code | Status | Cause |
 | --- | --- | --- |
+| `DELEGATION_ONLY_TOKEN` | 403 | A Legion daemon's token for one session asked for more than a direct message of that session (`DelegationOnly`) |
 | `service_starting` | 503 | The `/v1` gate is still closed, or the broker token check is still opening |
 | `refilling` | 503 | The listener has not read the topics of all sessions from the log yet |
 | `broker_unreachable` | 503 | The secrets broker gave no usable answer to a token's introspection: none, a status other than `200` (its own `503` among them), or a `200` the listener cannot use |
@@ -286,9 +287,10 @@ The routes that only read have 3.5 s (`requestBudget`).
 | --- | --- |
 | The target's presence reads `live` | `200`, `state` `connected`, `recipient_state` `live` and its `last_seen`; the message is stored on the session's own subject |
 | The target does not read `live` and has a list in the log, or a presence that is not yet `gone` | `200`, `state` `stopped`, `recipient_state` `gone` and its `last_seen`; the message is stored, and the session reads it when it runs again |
-| The target has no list in the log and reads `gone`, its list says that the session moved away, or the caller may not see it | `404` with an `error` that begins `no live session <id>`, and nothing is stored |
+| The target has no list in the log and reads `gone`, and the login service's record of its moves (`KV_envoy_transfers`) says that the log serves it: the log drops a list three days after its last renewal | `200`, `state` `stopped`; the message is stored, and the session reads it when it runs again |
+| The target has no list in the log, reads `gone` and has no such record, its list or its record says that the session moved away, or the caller may not see it | `404` with an `error` that begins `no live session <id>`, and nothing is stored |
 | The target is not `live`, and the request set `connected_only` or names a task subagent's address | `409 {"error":"the session is stopped"}`, recorded `session_stopped`, and nothing is stored |
-| Nobody can say whether the target runs (its presence cannot be read, or the read service was away), and it has no list in the log, or the row above would need to know it | `503` with code `not_sent` and `Retry-After: 1` |
+| Nobody can say whether the target runs (its presence cannot be read, or the read service was away) or which path serves it (its record cannot be read), and it has no list in the log, or the row above would need to know it | `503` with code `not_sent` and `Retry-After: 1` |
 | The target's list cannot be read, or cannot be decoded | `503` with `Retry-After: 1`, with code `not_sent` or `malformed_record` |
 | The target's presence lists capabilities without the message's `delivery.mode`, or that mode cannot be read unambiguously | `403`, recorded `capability_refused`. A session with no known capabilities takes any mode |
 | The message is a post of Dispatch's that no login of the target may read | `403`, recorded `capability_refused` |
@@ -336,7 +338,7 @@ The listener gives it the message within the same 4 s (`messageBudget`) and answ
 | What the role service says | Answer |
 | --- | --- |
 | A live session holds the role, and the message is stored for it | `200` with `holder` and `holder_state` |
-| The message is kept for the role's next holder | `202` with `kept: true` |
+| The message is kept for the role's next holder | `202` with `kept: true`; `200` without `kept` for a Legion daemon's message with `keep: false` |
 | Nobody holds the role, or its holder no longer runs, and the message is not kept | `404` with `reason` `unclaimed` or `holder_lapsed`. For an unclaimed bare name, the error names the same name held for a project, where the caller may know of it |
 | The message names no `source_session`, and no live session holds the role | `404` as above, with an `error` that says that nothing was kept, recorded `role_no_source_session` |
 | `connected_only` is set, and no live session holds the role | `409`, recorded `session_stopped` |
@@ -475,10 +477,31 @@ and `role_unclaimed`, `role_lapsed`, `role_no_source_session`, `forward_key_conf
 A kept role message records `accepted` because the listener answers 202.
 
 Only requests for the send and publish routes get caller records.
-A request that the starting gate or the sign-in refuses gets none.
+A request that the starting gate or the sign-in refuses gets one too (`RecordRefusals`), with the outcome `auth_unavailable` for a `503`, `auth_refused` for a `401` or a `403`, `auth_rate_limited` for a `429`, `invalid_request` for a `400`, a `415` or a `421`, and `pre_handler_response` for any other status.
 
 The line of a message the sender limit refused, and of each message that cost its sender one, also carries `sender`, the session the limit counted.
 No other line of the listener carries that field.
+
+## Dispatch's requests over NATS
+
+With `ENVOY_DISPATCH_ENDPOINTS=on` (off by default), the listener beside Dispatch answers five NATS request subjects (`cmd/listener/dispatch_endpoints.go`, `programcalls.Front.AnswerDispatch`).
+It answers for every session and project, because only Dispatch's login may send on them.
+It reads the same lists, presences and roles as the `/v1` routes:
+
+| Request | Answer |
+| --- | --- |
+| `interests_list` | Each session whose newest list follows the subject, with the topics that match, the time of the list and the last sign of life |
+| `interests_unfollow` | `removed` with no topic: only the read service writes a session's list, and Dispatch asks the session itself to unfollow |
+| `sends_resolve`, to send | Where a message goes that Dispatch then stores itself: `connected`, `stopped`, `unknown`, `outside_projects` or `refused`. What `POST /v1/messages/send` refuses before it reads the target is `bad_request` in the same words |
+| `sends_resolve`, to read | What is known of a session, or of the move of its id to another sandbox. No store holds the key with which a session registered, so `live_move` and `stopped_move_registration` answer `not_found` |
+| `sessions_successors` | The sessions that replaced this one in turn, as long as each acts for the same principal |
+| `sessions_roles` | Each live and each unresponsive session, in `unregistered`, with the roles that the role service names for it: Dispatch lists the unresponsive ones too, and without a row it would show them with no role. `registered` is empty |
+
+While the lists or the role service are not read yet, the answer is `unavailable` with the reason `refilling`, and where nobody can say whether a session runs it is `unavailable` with the reason `failed`.
+A request to send whose message an earlier try may have stored is `unavailable` with the reason `maybe_stored`, before any other refusal, because Dispatch takes each other one as the last word on the message.
+A read of who may move a stopped session names its owner only for a service, or for a person whose token carries all their rights; for each other token it says that a move does not support it.
+The listener takes at most 256 requests at once and answers each further one `busy`.
+It drops a request whose reply subject is not under Dispatch's own prefix.
 
 ## Delivery and traffic series
 

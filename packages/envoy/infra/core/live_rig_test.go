@@ -333,7 +333,7 @@ func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, service
 		args = append(args, "-hold-phase", phase)
 	}
 	if slices.ContainsFunc(services, func(s rigServiceEntry) bool { return s.kind == natsgrant.KindWakeAdvisories && s.entry != "" }) {
-		args = append(args, "-wake-readers", strings.Join(rigWakeReaders, " "))
+		args = append(args, "-legion-projects", "P1", "-wake-readers", strings.Join(rigWakeReaders, " "))
 	}
 	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), calloutdBinary(t), args...))
 	process.WaitForOutput(t, "calloutd: ready")

@@ -9,10 +9,10 @@ import (
 
 // Of is the protected-consumer inventory of a test's auth service that lists services. daemonProjects
 // is that service's natscallout.Deps.DaemonProjects, asked with the unnamed issuer, or nil: a
-// deployment's inventory names those projects too. A list left empty holds one fixture entry, since
-// the service refuses an empty one.
-func Of(services []config.NATSService, daemonProjects func(account, issuer string) ([]string, bool)) (*natsgrant.ProtectedConsumers, error) {
-	var projects, machines []string
+// deployment's inventory names those projects too. legionProjects are the hub's Legion projects that no
+// entry names. A list left empty holds one fixture entry, since the service refuses an empty one.
+func Of(services []config.NATSService, daemonProjects func(account, issuer string) ([]string, bool), legionProjects ...string) (*natsgrant.ProtectedConsumers, error) {
+	projects, machines := slices.Clone(legionProjects), []string(nil)
 	for _, entry := range services {
 		projects = append(projects, entry.Projects...)
 		if daemonProjects != nil {

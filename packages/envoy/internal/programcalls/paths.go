@@ -22,9 +22,8 @@ func (f *Front) onRecord(ctx context.Context, sessionID string) (bool, error) {
 	defer cancel()
 	const bucket = native.TransfersBucket
 	stored, err := bus.LastValue(ctx, bus.TransferReads(f.client), "KV_"+bucket, "$KV."+bucket+"."+sessionID, "session-path")
-	var missing *jetstream.APIError
 	switch {
-	case errors.As(err, &missing) && missing.ErrorCode == jetstream.JSErrCodeStreamNotFound:
+	case errors.Is(err, jetstream.ErrStreamNotFound):
 		return false, nil
 	case err != nil:
 		return false, f.pathUnread(sessionID, err)

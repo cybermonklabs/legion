@@ -289,7 +289,7 @@ func TestTopologyAdmittedApplyOutlivesAcquisitionBound(t *testing.T) {
 		t.Run(fmt.Sprintf("retry=%t", retry), func(t *testing.T) {
 			c := newGrantCase(t)
 			grant := natsgrant.Topology()
-			stream := "KV_envoy_listener"
+			stream := "ENVOY_MEASURE"
 			if retry {
 				grant, stream = c.short, c.last
 			}

@@ -25,12 +25,10 @@ func (h *hub) dispatchRequest(request fields) []byte {
 	return body
 }
 
-// dispatchAsks gives the answer as Dispatch's own decoder reads it, which refuses any answer that the contract
-// does not declare.
 func dispatchAsks[A any](h *hub, decode func([]byte) (A, error), endpoint string, request fields) A {
 	h.t.Helper()
-	outcome, answered, err := h.front.AnswerDispatch(h.t.Context(), endpoint, h.dispatchRequest(request))
-	require.NoError(h.t, err)
+	outcome, answered, refusal := h.front.AnswerDispatch(h.t.Context(), endpoint, h.dispatchRequest(request))
+	require.Nil(h.t, refusal)
 	body, err := json.Marshal(answered)
 	require.NoError(h.t, err)
 	answer, err := decode(body)
@@ -47,12 +45,11 @@ func dispatchAsks[A any](h *hub, decode func([]byte) (A, error), endpoint string
 
 func (h *hub) dispatchIsRefused(endpoint string, request fields, reason, words string) {
 	h.t.Helper()
-	_, answered, err := h.front.AnswerDispatch(h.t.Context(), endpoint, h.dispatchRequest(request))
+	_, answered, refusal := h.front.AnswerDispatch(h.t.Context(), endpoint, h.dispatchRequest(request))
 	require.Nil(h.t, answered)
-	var refusal *DispatchRefusal
-	require.ErrorAs(h.t, err, &refusal)
-	require.Equal(h.t, reason, refusal.Reason, err.Error())
-	require.ErrorContains(h.t, err, words)
+	require.NotNil(h.t, refusal)
+	require.Equal(h.t, reason, refusal.Reason, refusal.Error())
+	require.ErrorContains(h.t, refusal, words)
 }
 
 func (h *hub) followersOf(subject string) []listenerwire.InterestRow {

@@ -15,6 +15,8 @@
       "$JS.API.STREAM.INFO.KV_envoy_presence",
       "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
       "$JS.API.DIRECT.GET.KV_envoy_presence",
+      "$JS.API.STREAM.INFO.KV_envoy_transfers",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
       "$JS.API.STREAM.INFO.KV_legion_agents",
       "$JS.API.STREAM.CREATE.KV_legion_agents",
       "$JS.API.STREAM.UPDATE.KV_legion_agents",
@@ -73,6 +75,7 @@
   "subscribe": {
     "allow": [
       "_INBOX.>",
+      "_INBOX_envoy._transfers.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.notifications.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.mailboxes.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.legacy.>",

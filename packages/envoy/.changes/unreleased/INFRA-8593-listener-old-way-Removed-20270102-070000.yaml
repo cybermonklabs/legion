@@ -16,6 +16,7 @@ body: |-
   - Every session and every group of roles there is on the new path. An agent that still registers at the listener gets a refusal that says what to install.
   - Dispatch there asks the listener over NATS alone (`DISPATCH_SESSION_DELIVERY=envoy`) and sends to roles through the role service (`DISPATCH_ROLE_DELIVERY=service`), on a release that reads none of the stores that step 4 deletes.
   - Where the broker sent its wakes through the listener (`BROKER_ENVOY_URL` was set), `BROKER_ENVOY_WAKE_LANE=brokerwake` has been set for 72 hours, so that no older wake is lost.
+  - The auth service there lets a listener call the role service and read the records of the sessions' paths (`envoy_transfers`). The new listener needs both before step 3.
   - Nothing sets `ENVOY_LISTENER_ROLE` or `ENVOY_EDGE_PROJECTS` on a listener: one that is given either refuses to start.
 
   The order on a stack:
@@ -23,6 +24,12 @@ body: |-
   2. Take the `session-move` and `edge-listener` entries out of `BROKER_NATS_SERVICES`, and `BROKER_ENVOY_URL`, `BROKER_ENVOY_ACCOUNT_TOKEN_FILE`, `BROKER_PROJECT_REPOSITORIES_URL` and `BROKER_PROJECT_REPOSITORIES_TOKEN_FILE` out of the broker's settings.
   3. Move the auth service and the broker. An older listener cannot run beside them.
   4. When the new listener is healthy, take the alarms on the missing old stores away, and then run `envoy-infra buckets retire --apply`. It deletes the stores and the consumers that only the old way used. Without `--apply` it only says what it would delete.
+
+  For programs that use the Pulumi components:
+  - `gcp:Dispatch` requires `natsAudience`, also beside `natsSeedSecret`: the app goes on signing in with the seed, and the listener beside it with a token of its own. First add the entry `dispatch-listener/<hostname>/*` for the ServiceAccount `<hostname>-listener` to `BROKER_NATS_SERVICES`. The input `consumerNames` and the output `listenerServiceAccountUid` are gone.
+  - `gcp:ClusteredNatsHub` no longer takes `accountLayoutEdgeMachines`, or `consumerNames` in `listener` and `tailnet.listener`.
+  - `aws:WebhookListener` no longer takes `consumerNames`, and `authorization` of the hub on Amazon no longer takes `accountLayoutEdgeMachines`.
+  - `host:Listener` no longer takes `hostUser`.
 
   After step 3, an older listener cannot come back. After step 4, neither can an older Dispatch that reads those stores.
 time: 2027-01-02T07:00:00Z

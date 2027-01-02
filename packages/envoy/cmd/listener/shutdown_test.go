@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/listenertest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -73,6 +75,40 @@ func TestTheListenerShutdownEndsItsBucketWatcherOnTheServer(t *testing.T) {
 	listener.WaitExit(t, "SIGTERM")
 	if left := watchers(); left != 0 {
 		t.Fatalf("the stop left %d consumers on the CI bucket, want none:\n%s", left, listener.Output.String())
+	}
+}
+
+// The connection's own drain deletes a watcher's consumer too, but waits for no answer to the delete. So
+// this test looks at the server from a drain hook, which holds that drain back.
+func TestTheStopEndsItsBucketWatcherBeforeTheConnectionDrains(t *testing.T) {
+	t.Parallel()
+	client := setupTestNATS(t)
+	caches := listenerCaches(openReadyCIStore(t, client), nil)
+	hookListenerKVWatchers(client, caches)
+	js, err := testnats.Connect(t, client.Conn.ConnectedUrl()).JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	watchers := func() (int, error) {
+		info, err := js.StreamInfo("KV_" + bus.CIStateBucket)
+		if err != nil {
+			return 0, err
+		}
+		return info.State.Consumers, nil
+	}
+	if held, err := watchers(); err != nil || held == 0 {
+		t.Fatalf("consumers on the CI bucket before the stop = %d (%v), want the watcher's", held, err)
+	}
+	ended := false
+	client.AddDrainHook(func(context.Context) {
+		ended = testwait.Holds(stopClientDrain/2, 10*time.Millisecond, func() bool {
+			left, err := watchers()
+			return err == nil && left == 0
+		})
+	})
+	stopListener(logging.NewWithWriter("test", io.Discard), listenerParts{server: &http.Server{}, client: client, caches: caches})
+	if !ended {
+		t.Fatal("the connection began its own drain with the watcher's consumer still on the CI bucket")
 	}
 }
 

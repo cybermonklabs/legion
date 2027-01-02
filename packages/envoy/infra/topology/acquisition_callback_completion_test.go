@@ -39,7 +39,7 @@ func TestTopologyTerminalCloseClassifiesQueuedPermissionsBeforeGrantDecision(t *
 	for _, mode := range []string{"refused", "plain-close", "caller-canceled"} {
 		t.Run(mode, func(t *testing.T) {
 			const gateSubject = "topology.callback-gate"
-			const refusedSubject = "$JS.API.STREAM.INFO.ENVOY_MEASURE"
+			const refusedSubject = "$JS.API.STREAM.INFO.KV_legion_tasks"
 			token := rand.Text()
 			config := fmt.Sprintf(`authorization {
   users = [
@@ -127,7 +127,7 @@ no_auth_user: "admin"
 				answer := testwait.Receive(t, "caller cancellation to end classification without waiting for callbacks", returned)
 				assert.ErrorIs(t, answer.err, context.Canceled)
 				assert.NotErrorIs(t, answer.err, nats.ErrPermissionViolation)
-				assert.Equal(t, []reconcile.Change{{Stream: "KV_envoy_listener"}}, answer.changes)
+				assert.Equal(t, []reconcile.Change{{Stream: "ENVOY_MEASURE"}}, answer.changes)
 				assert.Equal(t, 1, admissions)
 				assert.Empty(t, wait.lastSubject)
 				assert.Empty(t, stderr.String())
@@ -136,7 +136,7 @@ no_auth_user: "admin"
 			}
 			release()
 			answer := testwait.Receive(t, "the closed request to classify after callback completion", returned)
-			assert.Equal(t, []reconcile.Change{{Stream: "KV_envoy_listener"}}, answer.changes)
+			assert.Equal(t, []reconcile.Change{{Stream: "ENVOY_MEASURE"}}, answer.changes)
 			if mode == "refused" {
 				assert.ErrorIs(t, answer.err, nats.ErrPermissionViolation)
 				assert.Equal(t, 2, admissions)

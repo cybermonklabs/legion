@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -260,9 +261,10 @@ func TestTheFirstReadsAreAwaited(t *testing.T) {
 
 	require.NoError(t, h.js.DeleteKeyValue(native.PresenceBucket))
 	h.open()
-	soon, stop := context.WithTimeout(t.Context(), time.Second)
+	untilMissing, stop := context.WithTimeout(t.Context(), 10*time.Second)
 	defer stop()
-	require.Error(t, h.front.AwaitFirstReads(soon), "the presence of the sessions cannot be read")
+	require.ErrorIs(t, h.front.AwaitFirstReads(untilMissing), jetstream.ErrStreamNotFound)
+	require.NoError(t, untilMissing.Err(), "a stream that the hub does not have was waited for")
 }
 
 func TestASessionThatWentQuietIsShownOnlyToThoseWhoAsk(t *testing.T) {

@@ -1,8 +1,0 @@
-kind: Fixed
-body: |-
-  A listener could go on serving a session that another message path serves, where its last look at the
-  records of moves had failed when another listener marked the session's registration entry. It now stops at
-  its next look that succeeds.
-time: 2027-01-01T11:01:00Z
-custom:
-    Issue: INFRA-8537

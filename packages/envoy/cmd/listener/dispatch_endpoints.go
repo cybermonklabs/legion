@@ -90,7 +90,7 @@ func endpointLabels(endpoint, outcome string) [][2]string {
 }
 
 type dispatchAnswers interface {
-	AnswerDispatch(ctx context.Context, endpoint string, request []byte) (outcome string, answer any, err error)
+	AnswerDispatch(ctx context.Context, endpoint string, request []byte) (outcome string, answer any, refusal *programcalls.DispatchRefusal)
 }
 
 type dispatchEndpoints struct {
@@ -220,12 +220,13 @@ func (e *dispatchEndpoints) serve(msg *nats.Msg, received time.Time, endpoint st
 			e.answer(msg, received, call.failed(errEndpointPanicked))
 		}
 	}()
-	outcome, answer, err := e.answers.AnswerDispatch(context.Background(), endpoint, msg.Data)
-	e.answer(msg, received, call.settle(outcome, answer, err))
+	outcome, answer, refusal := e.answers.AnswerDispatch(context.Background(), endpoint, msg.Data)
+	e.answer(msg, received, call.settle(outcome, answer, refusal))
 }
 
 var (
 	errEndpointsBusy       = errors.New("this listener serves as many requests as it takes at once")
+	errListenerStopping    = errors.New("this listener is stopping")
 	errEndpointPanicked    = errors.New("the listener failed on this request")
 	errAnswerTooLarge      = errors.New("the answer is larger than a NATS message may be")
 	errUnreadableRequestID = errors.New("the request holds no request_id that reads")
@@ -288,18 +289,14 @@ func (c endpointCall) with(outcome string, body any) endpointCall {
 	return c
 }
 
-func (c endpointCall) settle(outcome string, answer any, err error) endpointCall {
-	if err == nil {
-		return c.with(outcome, answer)
-	}
-	refusal, ok := errors.AsType[*programcalls.DispatchRefusal](err)
+func (c endpointCall) settle(outcome string, answer any, refusal *programcalls.DispatchRefusal) endpointCall {
 	switch {
-	case !ok:
-		return c.failed(err)
+	case refusal == nil:
+		return c.with(outcome, answer)
 	case refusal.Reason == "":
-		return c.badRequest(err)
+		return c.badRequest(refusal)
 	}
-	return c.unavailable(refusal.Reason, err)
+	return c.unavailable(refusal.Reason, refusal)
 }
 
 func (c endpointCall) badRequest(err error) endpointCall {

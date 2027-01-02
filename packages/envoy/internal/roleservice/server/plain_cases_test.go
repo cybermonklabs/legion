@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolecaller"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -129,9 +130,8 @@ func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string
 	p.stream, err = admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	require.NoError(t, bustest.ProvisionPrivateProjects(p.stream, copies))
-	log, err := p.stream.StreamInfo(bus.Stream)
-	require.NoError(t, err)
-	bustest.SetStreamSubjects(t, p.stream, append(log.Config.Subjects, native.SessionListPrefix+">"))
+	log := bustest.ProvisionStream(t, servers, testnatsstream.Settings{Replicas: copies, Environment: testnats.SeedOnly(adminSeed)})
+	bustest.SetStreamSubjects(t, p.stream, append(log.Subjects, native.SessionListPrefix+">"))
 	rolestoretest.ProvisionMissing(t, cluster, admin)
 	rolestoretest.Serve(t, admin, roles.Group{Side: roles.GroupService}, roles.Group{Side: roles.GroupService})
 

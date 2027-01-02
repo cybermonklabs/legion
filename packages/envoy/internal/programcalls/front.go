@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nats-io/nats.go/jetstream"
+
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -129,14 +131,15 @@ func New(ctx context.Context, config Config) (*Front, error) {
 }
 
 // AwaitFirstReads waits until the lists and the presence of the sessions were read once, so that the first
-// requests are not refused for want of them. Where ctx ends first, it says what could not be read.
+// requests are not refused for want of them. Where ctx ends first, or the hub has no such stream, it says
+// what could not be read.
 func (f *Front) AwaitFirstReads(ctx context.Context) error {
 	for {
 		_, err := f.followers.Lists(ctx)
 		if err == nil {
 			_, err = f.running.get(ctx)
 		}
-		if err == nil || f.clock.Sleep(ctx, firstReadsPause) != nil {
+		if err == nil || errors.Is(err, jetstream.ErrStreamNotFound) || f.clock.Sleep(ctx, firstReadsPause) != nil {
 			return err
 		}
 	}

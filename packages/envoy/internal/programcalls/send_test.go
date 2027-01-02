@@ -371,6 +371,8 @@ func TestASessionWhoseListTheLogDroppedIsKnownByItsRecord(t *testing.T) {
 	h := newHub(t)
 	h.heard()
 	h.privateProjects()
+	h.open()
+	h.send(script, fields{"target_session": "ses_new", "message": "hello"}).says(t, http.StatusNotFound)
 	testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: native.TransfersBucket})
 	moved := func(session string, side native.Side) []byte {
 		move, longAgo := strings.Repeat("a", 32), time.Now().Add(-96*time.Hour).UTC().Truncate(time.Millisecond)
@@ -386,7 +388,6 @@ func TestASessionWhoseListTheLogDroppedIsKnownByItsRecord(t *testing.T) {
 	h.moves("ses_back", moved("ses_back", native.SideLegacy))
 	h.moves("ses_garbled", []byte("no record"))
 	h.moves("ses_other", moved("ses_new", native.SideNative))
-	h.open()
 	send := func(target string) answer {
 		return h.send(script, fields{"target_session": target, "message": "hello"})
 	}
