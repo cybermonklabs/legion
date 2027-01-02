@@ -19,7 +19,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   While a message waits for that, the server reads its own session every 250 ms.
   After those 10 s the message waits for the mod's next connection or the next of the reads every 5 s.
   A mod that is gone for two looks in a row is given up, and each message that it took and did not answer goes back; a command or a side question ends without an answer.
-  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests has 15 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
+  Each question of the mod to its server has 10 s for an answer, and the poll that waits for the server's requests also has 10 s, since the server holds it for up to 5 s (`exchange` in `hooks/mod.ts`).
   Events without an answer go again under the same number, and the server takes a number of one mod once (`takenBatches` in `src/mod-link.ts`).
   It answers a repeat as taken before it asks whether it still serves that mod, since a refused batch goes again under a new number.
   One batch is out at a time, also when the mod looks for its server again, since the server drops a number below the last one that it took.
@@ -330,6 +330,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
 - One place holds a person's message at each moment, and a Stop asks each place that can: the plugin's own queues, the mod or the bridge, and never Envoy.
   Its answer passes through the records last, so no place can name a message as withdrawn that the records do not hold as withdrawn.
   Dispatch marks the newest attempt that it made before the Stop, so the answer names a message only where the attempt taken back is that one and the session shows no copy of it.
+  No other attempt of it may have an unknown end at that Stop on the native path, such as a side question that still runs (`namedByStop` in pi-shared's `src/stop-told.ts`).
   A Retry made after that Stop does not change which earlier attempt the answer can name.
   In a pod, the first copy of a message has an input UUID on record before it is sent, also as a card, and each later copy of the same words names it.
   Corrected words are a message of their own, with an input UUID of their own.
