@@ -1404,13 +1404,13 @@ func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, 
 	return queueExecutionEnds(ctx, tx, rows, err, ended)
 }
 
-func recordBoundExecutionEnd(ctx context.Context, tx pgx.Tx, binding string, ended time.Time) error {
+func recordBoundExecutionEnd(ctx context.Context, tx pgx.Tx, issue, binding string, ended time.Time) error {
 	ended = ended.UTC().Truncate(time.Microsecond)
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $2
-		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue
+		from task_issue_custody t where l.team_run = t.team_run and t.issue = l.issue and l.issue = $3
 		  and l.binding_id = $1::uuid and l.session = '' and l.ended_at is not null and l.execution_ended_at is null and l.scope_end is null
 		returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
-		binding, ended)
+		binding, ended, issue)
 	return queueExecutionEnds(ctx, tx, rows, err, ended)
 }
 
@@ -1514,7 +1514,7 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err := recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, loc.Incarnation, observed.At); err != nil {
 			return err
 		}
-		return recordBoundExecutionEnd(ctx, tx, saved.BindingID, observed.At)
+		return recordBoundExecutionEnd(ctx, tx, saved.Issue, saved.BindingID, observed.At)
 	})
 }
 
@@ -1564,7 +1564,7 @@ func (s *Store) recordObservedTaskExit(ctx context.Context, saved SavedTaskLaunc
 			if err := recordTaskExecutionEnd(ctx, tx, saved.Claim, session, saved.ProcessGeneration, observed.Locator.Incarnation, observed.At); err != nil {
 				return err
 			}
-			return recordBoundExecutionEnd(ctx, tx, saved.BindingID, observed.At)
+			return recordBoundExecutionEnd(ctx, tx, saved.Issue, saved.BindingID, observed.At)
 		}
 		return nil
 	})
