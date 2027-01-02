@@ -1457,3 +1457,22 @@ test("a read asked afresh is judged by the answer of a read that started after i
   }
   expect(await readAfresh(client, queryKey)).toBe(false);
 });
+
+test("two asks to read afresh while a read is out share the one read that starts after them", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const server = heldServer("asked before");
+  const queryKey = ["afresh"];
+  const stop = new QueryObserver(client, { queryFn: server.queryFn, queryKey }).subscribe(() => {});
+  try {
+    const judged = Promise.all([readAfresh(client, queryKey), readAfresh(client, queryKey)]);
+    server.answer();
+    await settle();
+    expect(server.requests()).toBe(2);
+    server.answer();
+    expect(await judged).toEqual([true, true]);
+    await settle();
+    expect(server.requests()).toBe(2);
+  } finally {
+    stop();
+  }
+});

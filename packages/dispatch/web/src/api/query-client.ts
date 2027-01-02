@@ -571,7 +571,8 @@ export async function readAfresh(client: QueryClient, queryKey: QueryKey): Promi
     () => undefined
   );
   const answer = nextAnswer(client, query);
-  void client.invalidateQueries({ exact: true, queryKey });
+  if (fetchOut(query) === undefined) void client.invalidateQueries({ exact: true, queryKey });
+  else promote(readContexts.get(query));
   return answer;
 }
 

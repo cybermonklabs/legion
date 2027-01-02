@@ -4,7 +4,7 @@ import { tick } from "../../__tests__/fake-clock";
 import { keptLinesEntry } from "./kept-lines";
 import { KEY } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";
-import { editRequest, type LineKind, rowLine, storedRowId } from "./tree-lines";
+import { editRequest, type LineKind, noteOf, rowLine, storedRowId } from "./tree-lines";
 import {
   beginNew,
   KINDS,
@@ -139,7 +139,7 @@ for (const kind of WORDED) {
       expect(Object.keys(bodyOf(server, 0))).toEqual([kind === "post" ? "body" : "question"]);
     }, kind));
 
-  test(`an edit of a saved ${kind} kept from an earlier build, which names no revision, goes out over other words when the server gives no words revision`, () =>
+  test(`an edit of a saved ${kind} kept from an earlier build, which names no revision and whose key tells no age, is not sent over other words, also when the server gives no words revision: its words stay with the note`, () =>
     onIssue(async (server, tab) => {
       server.state.words = false;
       const stored = { id: SAVED, kind: STORED[kind] } as const;
@@ -154,8 +154,13 @@ for (const kind of WORDED) {
       const only = tab();
       only.read();
       await settleAll(server, [only]);
-      expect(storedText(server)).toEqual([MINE]);
-      expect(Object.keys(bodyOf(server, 0))).toEqual([kind === "post" ? "body" : "question"]);
+      expect(server.sent).toHaveLength(0);
+      expect(storedText(server)).toEqual([OLD]);
+      const shown = only.line(line.key);
+      expect(shown === undefined ? undefined : [shown.text, noteOf(shown)]).toEqual([
+        MINE,
+        TREE_WORDS.notes.changeMaybeSaved,
+      ]);
     }, kind));
 
   test(`a second edit of a saved ${kind} names the number of its words that the answer to the first gave, before any read`, () =>

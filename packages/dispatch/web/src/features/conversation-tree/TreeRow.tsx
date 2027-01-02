@@ -1,6 +1,6 @@
 import type { Actor } from "@legion/contracts";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { InlineTextarea } from "@legion/design/ui";
+import { Button, InlineTextarea } from "@legion/design/ui";
 import {
   type ComponentPropsWithRef,
   type CSSProperties,
@@ -47,6 +47,7 @@ export interface RowHands {
   draft(id: string, text: string): void;
   holdDatePicker(id: string, open: boolean): void;
   leave(id: string): void;
+  saveAnyway(id: string): void;
   stopAnswer(id: string): void;
 }
 
@@ -85,6 +86,7 @@ export interface TreeRowProps {
   readonly pending: boolean;
   readonly unsaved?: boolean;
   readonly note: string | undefined;
+  readonly savesAnyway: boolean;
   readonly editing: boolean;
   readonly draft: string;
   readonly serves: readonly ServedRow[];
@@ -486,6 +488,7 @@ function TreeRowView({
   pending,
   unsaved = false,
   note,
+  savesAnyway,
   editing,
   draft,
   serves,
@@ -669,6 +672,13 @@ function TreeRowView({
               data-tree-refusal=""
             >
               {note}
+              {!savesAnyway || editing || !mayWrite ? null : (
+                <span className="block pt-1">
+                  <Button onClick={() => hands.saveAnyway(row.id)} variant="ghost">
+                    {TREE_WORDS.saveAnyway}
+                  </Button>
+                </span>
+              )}
             </span>
           )}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (

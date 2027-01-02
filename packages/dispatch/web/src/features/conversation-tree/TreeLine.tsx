@@ -14,6 +14,7 @@ import {
   kindsTyped,
   type Line,
   type LineKind,
+  noteOf,
   saysNeedsFailsWhen,
 } from "./tree-lines";
 import { type PointMark, pointLook } from "./tree-point";
@@ -49,6 +50,7 @@ export interface LineHands {
   typeNegative(key: string, text: string): void;
   keyDown(key: string, event: KeyboardEvent<HTMLTextAreaElement>): void;
   leave(key: string): void;
+  saveAnyway(key: string): void;
   pickKind(key: string, kind: LineKind): void;
 }
 
@@ -63,6 +65,7 @@ export interface TreeLineProps {
   readonly here: PointMark | undefined;
   readonly live: boolean;
   readonly maySettle: boolean;
+  readonly mayWrite: boolean;
   readonly kinds: readonly LineKind[];
   readonly issueKey: string;
   readonly hands: LineHands;
@@ -80,6 +83,7 @@ function TreeLineView({
   here,
   live: chosen,
   maySettle,
+  mayWrite,
   kinds,
   issueKey,
   hands,
@@ -114,6 +118,7 @@ function TreeLineView({
     box.scrollIntoView({ block: "nearest" });
   }, [live]);
   const point = pointLook(here);
+  const note = noteOf(line);
   const typed = live && line.stored === undefined ? kindsTyped(line.text, kinds) : [];
   return (
     <div
@@ -237,13 +242,20 @@ function TreeLineView({
             {TREE_WORDS.needsFailsWhen}
           </span>
         )}
-        {line.failed === undefined ? null : (
+        {note === undefined ? null : (
           <span
             className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >
-            {line.failed}
+            {note}
+          </span>
+        )}
+        {line.unsure !== true || line.stored === undefined || live || !mayWrite ? null : (
+          <span className="basis-full pt-1">
+            <Button onClick={() => hands.saveAnyway(line.key)} variant="ghost">
+              {TREE_WORDS.saveAnyway}
+            </Button>
           </span>
         )}
       </div>

@@ -755,7 +755,7 @@ for (const [what, stored, request] of [
     },
   ],
 ] as const) {
-  test(`an edit of the reader's own ${what} that got no answer, found over newer words when the tree opens, is not sent: her words stand in the row's place and say the words changed meanwhile, also when she leaves the tree and opens it again, until she empties them and the newer words show`, async () => {
+  test(`an edit of the reader's own ${what} that got no answer, found over newer words when the tree opens, is not sent: her words stand in the row's place and say the change may have been saved before, also when she leaves the tree and opens it again, until she empties them and the newer words show`, async () => {
     keepLines(READER.id, KEY, [
       {
         after: null,
@@ -779,7 +779,7 @@ for (const [what, stored, request] of [
     const standing = async (row: (id: string) => HTMLElement) => {
       await waitFor(() =>
         expect(row("line:edit-1").querySelector("[data-tree-unsaved]")?.textContent).toBe(
-          TREE_WORDS.notes.textChanged
+          TREE_WORDS.notes.changeMaybeSaved
         )
       );
       expect(row("line:edit-1").textContent).toContain("Alice's other words.");

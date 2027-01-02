@@ -83,6 +83,7 @@ import {
   type LineKind,
   type LineWords,
   nodeRowOf,
+  noteOf,
   placeAmong,
   placeOfKind,
   readKindTag,
@@ -170,7 +171,14 @@ function ReadersTree({
     treeNow,
   });
   const lines = useClosedIssueLines(issueKey, keptLines, isClosed, read);
-  const { drop, holdDatePicker, leave: leaveLine, reopen: reopenLine, write: writeLine } = lines;
+  const {
+    drop,
+    holdDatePicker,
+    leave: leaveLine,
+    reopen: reopenLine,
+    saveAnyway,
+    write: writeLine,
+  } = lines;
   const forget = useCallback((key: string) => drop([key]), [drop]);
   const [cameBack, setCameBack] = useState<string | null>(null);
   const wroteBack = useRef<(row: string, text: string) => boolean>(() => false);
@@ -972,6 +980,7 @@ function ReadersTree({
       },
       holdDatePicker: (id: string, open: boolean) => holdDatePicker(rowLineKey(id), open),
       leave: leaveRow,
+      saveAnyway: (id: string) => saveAnyway(rowLineKey(id)),
       closeMenu: (id: string) => {
         setMenuRow((now) => (now === id ? null : now));
         if (document.activeElement?.id !== rowDomId(id)) focusRowSoon(id);
@@ -1032,6 +1041,7 @@ function ReadersTree({
       moveRow,
       openBeside,
       openUnder,
+      saveAnyway,
       select,
       startEdit,
       toggleFold,
@@ -1147,6 +1157,7 @@ function ReadersTree({
         }
       },
       leave: (key: string) => linesNow.current.lines.leave(key),
+      saveAnyway: (key: string) => linesNow.current.lines.saveAnyway(key),
       holdDatePicker: (key, open) => linesNow.current.lines.holdDatePicker(key, open),
       typeNegative: (key: string, text: string) => linesNow.current.lines.setNegative(key, text),
       pickKind: (key: string, kind: LineKind) => pick(key, kind, ""),
@@ -1451,6 +1462,7 @@ function ReadersTree({
                               line={line}
                               live={lines.live === item.id}
                               maySettle={maySettle}
+                              mayWrite={mayWrite}
                               parent={parentNode}
                               pickRows={pickRows}
                               position={position}
@@ -1484,7 +1496,7 @@ function ReadersTree({
                             maySettle={maySettle}
                             mayWrite={mayWrite}
                             near={near}
-                            note={edit?.failed ?? acts.notes.get(item.id)}
+                            note={(edit && noteOf(edit)) ?? acts.notes.get(item.id)}
                             parentNode={parentNode}
                             pending={
                               acts.pending.has(item.id) ||
@@ -1492,6 +1504,7 @@ function ReadersTree({
                             }
                             position={position}
                             row={kept && !editing ? keptRow(row, edit.text) : row}
+                            savesAnyway={edit?.unsure === true}
                             selected={selected === item.id}
                             serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}

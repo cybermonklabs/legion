@@ -2,7 +2,7 @@ import { ApiError, apiErrorMessage } from "../../api/client";
 import type { Line } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
-const { issueClosed, maybeSaved, savedElsewhere, textUnsaved } = TREE_WORDS.notes;
+const { issueClosed, savedElsewhere, textUnsaved } = TREE_WORDS.notes;
 
 export function refusalWords(error: unknown, fallback: string): string {
   if (error instanceof ApiError && error.code === "ISSUE_CLOSED") return issueClosed;
@@ -14,7 +14,7 @@ export function refusedByClosing({ failed }: Line): boolean {
 }
 
 export function mayBeAnotherRow({ failed }: Line): boolean {
-  return failed === savedElsewhere || failed === maybeSaved;
+  return failed === savedElsewhere;
 }
 
 export function mayGoAgain(line: Line): boolean {

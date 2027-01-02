@@ -32,6 +32,12 @@ export const TREE_WORDS = {
       "Your first words are saved as another row; what stands here and under it is not.",
     maybeSaved:
       "Not confirmed: this may be saved as another row already; what stands under it is not. Delete it here if you find that row. If you change it, it is saved as a new row.",
+    firstMaybeSaved:
+      "Not confirmed: your first words may be saved as another row already; what stands here and under it is not. Delete it here if you need only that row.",
+    changeMaybeSaved:
+      "Not confirmed: this change may have been saved before. It stays here and is not sent again by itself.",
+    firstChangeMaybeSaved:
+      "Not confirmed: your first change may have been saved before. What stands here was never sent, and it is not sent by itself.",
     textChanged: "Not saved: these words changed meanwhile.",
     undoChanged: "Changed since; not undone.",
     textUnsaved: (why: string) => `${why.replace(/[\s.]+$/u, "")}; yours stay here, not saved.`,
@@ -45,6 +51,7 @@ export const TREE_WORDS = {
     `Show the ${count} ${count === 1 ? "level" : "levels"} in between`,
   failsWhen: "Fails when",
   needsFailsWhen: "needs Fails when",
+  saveAnyway: "Save it",
   noFailsWhen: "not written yet: e adds it",
   wholeTree: "Whole tree",
   menu: {

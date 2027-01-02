@@ -1,13 +1,20 @@
 import type { WriteRequest } from "../../api/client";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
 import { asFirstSent, movedUnderKey } from "../writes/moved-address";
-import { type AssembledTree, isRemoved, type TreeRow } from "./assemble";
+import { type AssembledTree, isRemoved, type TreeRow, wroteBy } from "./assemble";
 import { type NodeOperation, nodeAddress, nodeOperationsRequest } from "./conversation-wire";
 import { keptLinesEntry, LINE_PREFIX, ROW_LINE_PREFIX, rowLineKey } from "./kept-lines";
 import { rowIdOf } from "./row-id";
 import { TREE_WORDS } from "./tree-words";
 
-const { maybeSaved, savedElsewhere } = TREE_WORDS.notes;
+const {
+  changeMaybeSaved,
+  firstChangeMaybeSaved,
+  firstMaybeSaved,
+  maybeSaved,
+  savedElsewhere,
+  textChanged,
+} = TREE_WORDS.notes;
 
 export type LineKind = "post" | "question" | "requirement" | "check";
 
@@ -24,6 +31,7 @@ export interface FrozenWrite {
   readonly text: string;
   readonly negative?: string;
   readonly request: WriteRequest;
+  readonly reused?: true;
   readonly triedAt?: number;
 }
 
@@ -69,6 +77,8 @@ export interface Line {
   readonly respondsTo?: string;
   readonly refusedOver?: readonly LineWords[];
   readonly secondTry?: true;
+  readonly unsure?: true;
+  readonly doubted?: FrozenWrite;
 }
 
 export function isLineKey(id: string): boolean {
@@ -95,6 +105,33 @@ export function editedRow(line: Line): string | undefined {
 
 export function revisionOf({ node }: TreeRow): string | undefined {
   return node.kind === "comment" || node.kind === "ask" ? node.words_revision : node.revision;
+}
+
+export function isOlder(row: TreeRow, revision: string | undefined): boolean {
+  const read = revisionOf(row);
+  if (read === undefined || revision === undefined) return false;
+  return Number(read) < Number(revision);
+}
+
+export function isPosted(stored: StoredNode): boolean {
+  return stored.kind === "comment" || stored.kind === "ask";
+}
+
+const KIND_STORED_AS = {
+  ask: "question",
+  check: "check",
+  comment: "post",
+  requirement: "requirement",
+} as const satisfies Record<StoredNode["kind"], LineKind>;
+
+export function kindStoredAs({ kind }: StoredNode): LineKind {
+  return KIND_STORED_AS[kind];
+}
+
+export function kindSentIn({ body, path }: WriteRequest): LineKind {
+  const ops: unknown = Reflect.get(Object(body), "ops");
+  if (Array.isArray(ops)) return ops[0]?.kind === "check" ? "check" : "requirement";
+  return path.endsWith("/asks") ? "question" : "post";
 }
 
 export function rowLine(row: TreeRow): Line | undefined {
@@ -268,16 +305,23 @@ export function rowHolds(
 export function firstTryRead(
   { rows }: AssembledTree,
   login: string,
-  kind: LineKind,
-  create: FrozenWrite
+  create: FrozenWrite,
+  now: number
 ): number {
+  const kind = kindSentIn(create.request);
+  const words = kind === "check" ? create : { text: create.text };
   const made = [...rows.values()]
-    .filter(
-      (row) =>
-        row.kind === kind && row.node.author.some(({ id }) => id === login) && rowHolds(row, create)
-    )
+    .filter((row) => row.kind === kind && wroteBy(row, login) && rowHolds(row, words))
     .map(({ at }) => Date.parse(at ?? "") || 0);
-  return Math.min(Date.now(), ...made);
+  return Math.min(now, ...made);
+}
+
+export function noteOf({ failed, refused, stored, unsure, ...line }: Line): string | undefined {
+  const isStored = stored !== undefined;
+  if (unsure !== true || failed !== (isStored ? textChanged : savedElsewhere)) return failed;
+  const standsAsSent = refused?.some((words) => sameWords(line, words)) === true;
+  if (isStored) return standsAsSent ? changeMaybeSaved : firstChangeMaybeSaved;
+  return standsAsSent ? maybeSaved : firstMaybeSaved;
 }
 
 export function unsaved(line: Line): boolean {
@@ -375,7 +419,7 @@ export function asStoredRow(line: Line, { id, kind }: StoredNode, guess: LineWor
     after,
     guess: wordsOf(guess),
     key,
-    kind: line.kind,
+    kind: KIND_STORED_AS[kind],
     negative,
     parent,
     savedNegative,
@@ -599,7 +643,7 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   };
 }
 
-type KeptLine = Line & { readonly typedAt?: unknown; readonly unsure?: unknown };
+type KeptLine = Line & { readonly typedAt?: unknown };
 
 export function namelessTab(key: string, at: number): string {
   return `${key} ${at}`;
@@ -622,14 +666,6 @@ function withTypedAt(line: Line): KeptLine {
   return { ...line, typed: isNameless(line) ? undefined : typed, typedAt: typed.at };
 }
 
-function withUnsure(line: KeptLine): KeptLine {
-  return line.failed === maybeSaved ? { ...line, failed: savedElsewhere, unsure: true } : line;
-}
-
-function withDoubt({ unsure, ...line }: KeptLine): KeptLine {
-  return unsure === true && line.failed === savedElsewhere ? { ...line, failed: maybeSaved } : line;
-}
-
 type InForm = (request: WriteRequest, key: string) => WriteRequest;
 
 const inForm = <W extends FrozenWrite>(frozen: W, form: InForm): W => ({
@@ -643,7 +679,7 @@ const requestsInForm = ({ create, edit, ...line }: KeptLine, form: InForm): Kept
   ...(edit === undefined ? {} : { edit: inForm(edit, form) }),
 });
 
-const lineToKeep = (line: Line) => requestsInForm(withUnsure(withTypedAt(line)), asFirstSent);
+const lineToKeep = (line: Line) => requestsInForm(withTypedAt(line), asFirstSent);
 
 export function keptText(lines: readonly Line[]): string {
   return JSON.stringify(lines.map(lineToKeep));
@@ -663,9 +699,7 @@ export function linesOfKept(raw: string | null): readonly Line[] {
     const held: unknown = JSON.parse(raw);
     if (!Array.isArray(held)) return [];
     const kept = (held as KeptLine[]).filter((line) => isLineKey(line.key));
-    return withoutRested(
-      kept.map((line) => requestsInForm(withTyped(withDoubt(line)), movedUnderKey))
-    );
+    return withoutRested(kept.map((line) => requestsInForm(withTyped(line), movedUnderKey)));
   } catch {
     return [];
   }

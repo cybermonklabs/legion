@@ -51,6 +51,7 @@ export interface TreeLines {
   move(key: string, place: LinePlace): void;
   leave(key: string): void;
   remove(key: string): void;
+  saveAnyway(key: string): void;
   drop(keys: readonly string[]): void;
 }
 
@@ -180,6 +181,7 @@ export function useTreeLines({
       open,
       remove,
       reopen,
+      saveAnyway: store.saveAnyway,
       sending: shown.sending,
       setKind: store.setKind,
       setNegative: store.setNegative,

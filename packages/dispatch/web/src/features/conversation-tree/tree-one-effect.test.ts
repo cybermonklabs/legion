@@ -19,7 +19,14 @@ import {
   resetTreeLineStores,
   treeLineStore,
 } from "./tree-line-store";
-import { type Line, type LineKind, rowLine, type StoredNode, storedRowId } from "./tree-lines";
+import {
+  type Line,
+  type LineKind,
+  noteOf,
+  rowLine,
+  type StoredNode,
+  storedRowId,
+} from "./tree-lines";
 import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
 import { TREE_WORDS } from "./tree-words";
 
@@ -113,7 +120,10 @@ function dispatchOf(kind: LineKind) {
   const isNode = isNodeKind(kind);
   const parent = treeNode({ id: IDS.r1, kind: "requirement", text: "The log keeps its order." });
   const rows = new Map([[FIRST_ROW, { at: Date.now(), revision: 1, text: "Stored" }]]);
-  const kept = new Map<string, { readonly answer: unknown; readonly body: string }>();
+  const kept = new Map<
+    string,
+    { readonly answer: unknown; readonly at: number; readonly body: string }
+  >();
   const effects: Effect[] = [];
   const sent: Sent[] = [];
   const flights: Flight[] = [];
@@ -140,7 +150,7 @@ function dispatchOf(kind: LineKind) {
   const apply = ({ key, request }: Flight): unknown => {
     const body = JSON.stringify(request.body);
     const held = kept.get(key);
-    if (held !== undefined) {
+    if (held !== undefined && Date.now() - held.at < IDEMPOTENCY_KEY_TTL_MS) {
       if (held.body !== body) throw keyReused();
       return held.answer;
     }
@@ -167,7 +177,7 @@ function dispatchOf(kind: LineKind) {
     const answer = isNode
       ? { nodes: [{ address, revision: String(revision) }] }
       : { id, ...(target === "new" ? {} : { words_revision: String(revision) }) };
-    kept.set(key, { answer, body });
+    kept.set(key, { answer, at: Date.now(), body });
     return answer;
   };
 
@@ -258,7 +268,7 @@ function dispatchOf(kind: LineKind) {
       notes: () =>
         lines
           .snapshot()
-          .lines.flatMap(({ failed, text }) => (failed === undefined ? [] : [[text, failed]])),
+          .lines.flatMap((line) => (noteOf(line) === undefined ? [] : [[line.text, noteOf(line)]])),
       read: async () => {
         await client.refetchQueries({ queryKey: treeKey });
         await pass(1);
@@ -470,7 +480,7 @@ for (const kind of KINDS) {
     }
   });
 
-  test(`a saved ${kind} whose key is taken while the tree still has the words from before goes out once more, under a key of its own`, async () => {
+  test(`a saved ${kind} whose key is taken while the tree still has the words from before is not sent again: it keeps its words and says that they may be saved`, async () => {
     jest.useFakeTimers();
     const dispatch = dispatchOf(kind);
     try {
@@ -480,10 +490,9 @@ for (const kind of KINDS) {
       await pass(31_000);
       expect(dispatch.flights).toHaveLength(0);
       await dispatch.settleAll([tab]);
-      expect(dispatch.sent).toHaveLength(2);
-      expect(new Set(dispatch.sent.map(({ key }) => key)).size).toBe(2);
-      expect(dispatch.effects.map(({ words }) => words)).toEqual(["Written once."]);
-      expect(tab.notes()).toEqual([]);
+      expect(dispatch.sent).toHaveLength(1);
+      expect(dispatch.effects).toEqual([]);
+      expect(tab.notes()).toEqual([["Written once.", TREE_WORDS.notes.changeMaybeSaved]]);
     } finally {
       dispatch.end();
       jest.useRealTimers();
@@ -550,9 +559,9 @@ for (const kind of KINDS) {
             Array.from({ length: effects }, () => "Written once.")
           );
           if (outcome === "lose" && others === undefined) expect(dispatch.sent).toHaveLength(1);
-          expect(again.notes()).toEqual(
-            others === undefined ? [] : [["Written once.", TREE_WORDS.notes.textChanged]]
-          );
+          const { changeMaybeSaved, textChanged } = TREE_WORDS.notes;
+          const note = earlier && !isNodeKind(kind) ? changeMaybeSaved : textChanged;
+          expect(again.notes()).toEqual(others === undefined ? [] : [["Written once.", note]]);
         } finally {
           dispatch.end();
           jest.useRealTimers();
