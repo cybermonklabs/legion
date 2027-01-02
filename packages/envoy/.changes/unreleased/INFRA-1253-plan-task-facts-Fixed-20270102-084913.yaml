@@ -1,0 +1,6 @@
+component: dispatch
+kind: Fixed
+body: On the new issue page, a plan task that takes the focus in the Plan tab's Timeline shows its facts in Details, as a focused row of the Conversation tree does, and Details gives them back when the focus leaves the chart
+time: 2027-01-02T08:49:13Z
+custom:
+  Issue: INFRA-1253

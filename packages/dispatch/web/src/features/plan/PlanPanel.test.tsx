@@ -1,13 +1,13 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { ApiError, api } from "../../api/client";
 import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../api/types";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymapScope } from "../../hooks/keymap";
+import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
 import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { EMPTY_STATE_LINES, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../issue-page/page-words";
 import { FollowingReaderActsProvider } from "../issue-page/reader-acts";
@@ -16,6 +16,7 @@ import { TIMELINE_WORDS } from "../issue-page/timeline/timeline-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import PlanPanel from "./PlanPanel";
+import * as planSteps from "./plan-steps";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -96,6 +97,15 @@ function Address() {
   return <output data-testid="address">{`${pathname}${search}${hash}`}</output>;
 }
 
+function Facts() {
+  const node = useFocusedNode();
+  return (
+    <output data-reference={node?.reference ?? ""} data-testid="facts" data-type={node?.type ?? ""}>
+      {node?.id ?? ""}
+    </output>
+  );
+}
+
 let restore: (() => void) | undefined;
 afterEach(() => {
   restore?.();
@@ -134,7 +144,10 @@ function renderPanel({
           <FollowingReaderActsProvider>
             <IssueScope />
             <Address />
-            <PlanPanel active issue={issue} />
+            <FocusedNodeProvider>
+              <Facts />
+              <PlanPanel active issue={issue} />
+            </FocusedNodeProvider>
           </FollowingReaderActsProvider>
         </KeymapProvider>
       </QueryClientProvider>
@@ -206,6 +219,36 @@ test("a bare /plan draws the chart under one switch named Plan, and Tasks draws 
     "false"
   );
   expect(screen.queryByRole("table")).toBeNull();
+});
+
+test("a focused chart row sends its plan task to Details, arrows move it without drawing the plan again, and leaving the chart takes it back", async () => {
+  const user = userEvent.setup();
+  renderPanel();
+  const chart = await screen.findByRole("region", { name: TIMELINE_WORDS.chart });
+  const row = (key: string) => {
+    const found = chart.querySelector<HTMLElement>(`[data-timeline-task="${key}"]`);
+    if (found === null) throw new Error(`the chart draws no row for ${key}`);
+    return found;
+  };
+  await waitFor(() => expect(row("t1").getAttribute("data-node-id")).toBe("plan-md#b-t1"));
+  const facts = screen.getByTestId("facts");
+  expect(facts.textContent).toBe("");
+  act(() => row("t0").focus());
+  expect(facts.textContent).toBe("plan-md#b-t0");
+  expect(facts.getAttribute("data-type")).toBe("plan_task");
+  expect(facts.getAttribute("data-reference")).toBe("dispatch://CORE-1/artifact/plan-md#b-t0");
+  const draws = spyOn(planSteps, "usePlanSteps");
+  try {
+    await user.keyboard("{ArrowDown}");
+    expect(document.activeElement).toBe(row("t1"));
+    expect(facts.textContent).toBe("plan-md#b-t1");
+    expect(facts.getAttribute("data-reference")).toBe("dispatch://CORE-1/artifact/plan-md#b-t1");
+    expect(draws).not.toHaveBeenCalled();
+  } finally {
+    draws.mockRestore();
+  }
+  act(() => screen.getByRole("button", { name: PLAN_WORDS.tasks }).focus());
+  expect(facts.textContent).toBe("");
 });
 
 test("?task= opens the steps with the addressed task's runs open and the others shut", async () => {

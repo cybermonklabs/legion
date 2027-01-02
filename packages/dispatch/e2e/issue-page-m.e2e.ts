@@ -75,7 +75,7 @@ import {
   withOpenedAsk,
 } from "./api";
 import { coveredPresses, pressFaults, wordsUnder } from "./design-audits";
-import { holdFirstRequest } from "./editor";
+import { documentEditor, holdFirstRequest } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { tabWalk } from "./focus";
 import {
@@ -119,7 +119,6 @@ import {
   nodeRow,
   PHONE,
   parentOfRow,
-  rowWords,
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
@@ -134,6 +133,7 @@ import {
   showAllName,
 } from "./issue-page-h";
 import { focusedNodeId, focusInside } from "./issue-page-i";
+import { planBody } from "./issue-page-k";
 import {
   clearOfBox,
   composer,
@@ -1252,8 +1252,7 @@ test("the history has one line per recorded handoff version", async ({ browser }
   }
 });
 
-// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one load of
-// the issue page, which the press squares are read from
+// SLOW(>=2s): a sign-in on a touch screen, two handoffs and a comment written, and one issue page load
 test("on a touch screen the history's Reply and Hide fields are the shared button, and their press squares keep off the controls around them", async ({
   browser,
 }) => {
@@ -5098,7 +5097,23 @@ test("what references the focused row names a code block that quotes it by the f
       };
     },
     async (page, seeded) => {
-      const facts = await rowFacts(page, seeded.key, seeded.task);
+      await gotoIssue(page, `/issues/${seeded.key}/artifacts/${seeded.task.split("#")[0]}`);
+      const spanned = documentEditor(page).locator("code").first();
+      await expect(spanned, "the plan document draws no code span of the task's words").toHaveCount(
+        1
+      );
+      const span = await spanned.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return { family: style.fontFamily, weight: style.fontWeight };
+      });
+      await gotoIssue(page, `/issues/${seeded.key}/plan`);
+      const row = planBody(page).locator(`[data-node-row][data-node-id="${seeded.task}"]`);
+      await expect(row, `${seeded.task} is never drawn as a row of the Plan tab`).toBeAttached();
+      await row.focus();
+      await expect(row, `${seeded.task} did not take the focus`).toBeFocused();
+      await openDetails(page);
+      const facts = focusedNodeFacts(page);
+      await expect(facts).toHaveAttribute("data-focused-node", seeded.task);
       const references = facts.locator("[data-node-references]");
       await references
         .getByRole("button", { exact: true, name: NODE_REFERENCES_WORDS.what_references })
@@ -5115,11 +5130,9 @@ test("what references the focused row names a code block that quotes it by the f
         "the code block's row is no link named by its code's first line"
       ).toHaveCount(1);
       await expect(code.locator("a"), "an address in the code is drawn as a link").toHaveCount(0);
-      const spanned = rowWords(nodeRow(page, seeded.task)).locator("code").first();
-      await expect(spanned, "the task's row draws no code span of its words").toHaveCount(1);
       const link = quoting.getByRole("link", { exact: true, name: seeded.line });
-      const [drawn, span, ink] = await Promise.all(
-        [code, spanned, link].map((element) =>
+      const [drawn, ink] = await Promise.all(
+        [code, link].map((element) =>
           element.evaluate((node) => {
             const style = getComputedStyle(node);
             return { color: style.color, family: style.fontFamily, weight: style.fontWeight };
