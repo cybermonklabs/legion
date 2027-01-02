@@ -3,7 +3,6 @@ package workspace
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -773,7 +772,8 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 				runSetup(t, copy.Clone, "git", "update-ref", held, merge)
 				if row.scan == "ambiguous" {
 					tree := strings.TrimSpace(runSetup(t, copy.Clone, "git", "rev-parse", merge+"^{tree}"))
-					duplicate = strings.TrimSpace(runSetup(t, copy.Clone, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+					early := []string{"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE=2000-01-01T00:00:00Z"}
+					duplicate = strings.TrimSpace(runSetupWith(t, copy.Clone, early, "git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
 						"commit-tree", tree, "-p", left, "-p", base, "-m", "other merge with the same tree and first parent"))
 					runSetup(t, copy.Clone, "git", "update-ref", held+"-duplicate", duplicate)
 				}
@@ -844,12 +844,6 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 				}
 				return result, true
 			}}
-			if row.scan == "ambiguous" {
-				assertAmbiguousCollectedMergeRefused(t, copy, recorded, []string{merge, duplicate}, func() (Workspace, error) {
-					return Provision(t.Context(), runner, req)
-				})
-				return
-			}
 			if _, err := Provision(t.Context(), runner, req); err != nil {
 				t.Fatalf("reopen the merge after collecting its operation: %v", err)
 			}
@@ -861,7 +855,7 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 			}
 			parents := strings.Fields(runSetup(t, copy.Dir, "jj", "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", `parents.map(|p| p.commit_id()).join(" ")`))
 			want := []string{left, right}
-			foundMerge := row.scan == "" || row.scan == "find" || row.scan == "conflict" || row.scan == "large"
+			foundMerge := row.scan == "" || row.scan == "find" || row.scan == "conflict" || row.scan == "large" || row.scan == "ambiguous"
 			if !foundMerge {
 				want = []string{left}
 			}
@@ -877,6 +871,9 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 				}
 			}
 			assertRecoveredFiles(t, copy.Dir, files)
+			if row.scan == "ambiguous" {
+				assertRetainedMergeCandidate(t, keeper, duplicate, merge, logged)
+			}
 		})
 	}
 }
@@ -1017,7 +1014,7 @@ func workspaceParents(t *testing.T, dir, pin string) []string {
 	return strings.Fields(runSetup(t, dir, pin, "--ignore-working-copy", "log", "--no-graph", "-r", "@", "-T", `parents.map(|p| p.commit_id()).join(" ")`))
 }
 
-func TestProvisionOpensACollectedMergeOnlyWhenItCanIdentifyTheCommit(t *testing.T) {
+func TestProvisionReopensCollectedMergeCandidates(t *testing.T) {
 	for _, name := range []string{"one match", "multiple matches"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1059,126 +1056,167 @@ func TestProvisionOpensACollectedMergeOnlyWhenItCanIdentifyTheCommit(t *testing.
 					t.Fatalf("merge %s after collection has type %q, want commit", revision, kind)
 				}
 			}
+			wantParents, wantRevision := []string{first, second}, before
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
 			if name == "multiple matches" {
+				if at, err := copy.read("log", "--no-graph", "-r", "present(@)", "-T", "commit_id"); err != nil || at != rewritten {
+					t.Fatalf("current Jujutsu revision = %q (%v), want rewritten merge %s", at, err, rewritten)
+				}
+				wantParents = strings.Fields(runSetup(t, working.Clone, "git", "show", "--no-patch", "--format=%P", rewritten))
+				if slices.Equal(wantParents, []string{first, second}) {
+					t.Fatal("the later parents must differ")
+				}
+				wantRevision = rewritten
 				writeFiles(t, working.Dir, map[string]string{
 					"original.txt": "edited after the operation was collected\n",
 					"added.txt":    "added after the operation was collected\n",
 				})
-				assertAmbiguousCollectedMergeRefused(t, working, recorded, []string{before, rewritten}, func() (Workspace, error) {
-					return Provision(t.Context(), run, req)
-				})
-				return
 			}
 			files := readRecoveredFiles(t, working.Dir)
 			if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != working.Dir {
-				t.Fatalf("open the uniquely identifiable merge = %q (%v), want %s", opened.Dir, err, working.Dir)
+				t.Fatalf("open the collected merge = %q (%v), want %s", opened.Dir, err, working.Dir)
 			}
-			if got := commitOf(t, working.Dir, "@"); got != before {
-				t.Errorf("the reopened revision is %s, want the original merge %s", got, before)
-			}
-			if parents := workspaceParents(t, working.Dir, pin); !slices.Equal(parents, []string{first, second}) {
-				t.Errorf("the reopened parents are %q, want %s and %s", parents, first, second)
+			if parents := workspaceParents(t, working.Dir, pin); !slices.Equal(parents, wantParents) {
+				t.Errorf("the reopened parents are %q, want %q", parents, wantParents)
 			}
 			assertRecoveredFiles(t, working.Dir, files)
+			if name == "multiple matches" {
+				if revisions := strings.Fields(runSetup(t, working.Dir, pin, "--ignore-working-copy", "evolog", "--no-graph", "-r", "@", "-T", `commit.commit_id() ++ "\n"`)); !slices.Contains(revisions, wantRevision) {
+					t.Errorf("the recovered merge's evolution %v lacks the current revision %s", revisions, wantRevision)
+				}
+				assertRetainedMergeCandidate(t, copy, before, rewritten, logged)
+			} else if got := commitOf(t, working.Dir, "@"); got != wantRevision {
+				t.Errorf("the reopened revision is %s, want the original merge %s", got, wantRevision)
+			}
 			runSetup(t, working.Dir, pin, "status")
 		})
 	}
 }
 
-func assertAmbiguousCollectedMergeRefused(t *testing.T, working Workspace, operation string, candidates []string, open func() (Workspace, error)) {
+func assertRetainedMergeCandidate(t *testing.T, copy staleWorkspace, other, selected string, logged []string) {
 	t.Helper()
-	files := readRecoveredFiles(t, working.Dir)
-	readState := func(path string) string {
-		t.Helper()
-		body, err := os.ReadFile(filepath.Join(working.Dir, ".jj", "working_copy", path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(body)
+	ref, err := copy.keepRef()
+	if err != nil {
+		t.Fatal(err)
 	}
-	checkout, tree := readState("checkout"), readState("tree_state")
-	head := runSetup(t, working.Dir, "git", "rev-parse", "HEAD")
-	opened, err := open()
-	if opened.Dir != "" || err == nil || !taskCheckoutLayoutMismatch(err) || !strings.Contains(err.Error(), "checkout mismatch") {
-		t.Errorf("open ambiguous recorded merge = %q (%v), want a typed checkout mismatch", opened.Dir, err)
+	candidateRef := ref + ".candidate-" + other
+	for _, ref := range strings.Fields(runSetup(t, copy.ws.Clone, "git", "for-each-ref", "--points-at="+other, "--format=%(refname)", "refs/jj", "refs/test")) {
+		runSetup(t, copy.ws.Clone, "git", "update-ref", "-d", ref)
 	}
-	for _, detail := range append([]string{working.Dir, operation}, candidates...) {
-		if err == nil || !strings.Contains(err.Error(), detail) {
-			t.Errorf("checkout mismatch %v does not name %q", err, detail)
-		}
+	runSetup(t, copy.ws.Clone, "git", "reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all")
+	runSetup(t, copy.ws.Clone, "git", "gc", "--prune=now")
+	if got := runSetup(t, copy.ws.Clone, "git", "rev-parse", "--verify", candidateRef+"^{commit}"); got != other {
+		t.Errorf("candidate ref after Git GC names %q, want %s", got, other)
 	}
-	assertRecoveredFiles(t, working.Dir, files)
-	if readState("checkout") != checkout || readState("tree_state") != tree {
-		t.Error("the refused launch changed the Jujutsu working-copy state")
-	}
-	if got := runSetup(t, working.Dir, "git", "rev-parse", "HEAD"); got != head {
-		t.Errorf("Git HEAD after the refused launch = %q, want %q", got, head)
-	}
-	if _, err := os.Lstat(filepath.Join(working.Dir, ".jj", copyRecoveryFile)); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("recovery checkpoint after the refused launch: %v, want it absent", err)
+	if !slices.ContainsFunc(logged, func(line string) bool {
+		return strings.Contains(line, selected) && strings.Contains(line, candidateRef)
+	}) {
+		t.Errorf("no log line names selected commit %s and retained ref %s: %q", selected, candidateRef, logged)
 	}
 }
 
-func TestCollectedMergeMismatchKeepsCandidateSummaryInThePaneError(t *testing.T) {
-	for _, count := range []int{2, 400} {
-		t.Run(fmt.Sprint(count), func(t *testing.T) {
+func TestProvisionReopensACollectedMergeAfterTheRoleNamesIt(t *testing.T) {
+	for _, pinned := range []bool{true, false} {
+		name := "without a launch before describe"
+		if pinned {
+			name = "with a launch before describe"
+		}
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			const head = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-			const tree = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-			recorded := strings.Repeat("c", 128)
-			dir := t.TempDir()
-			var inventory, commits strings.Builder
-			var candidates []string
-			for i := 1; i <= count; i++ {
-				id := fmt.Sprintf("%012x%028x", i, i)
-				candidates = append(candidates, id)
-				fmt.Fprintf(&inventory, "commit %s\n", id)
-				fmt.Fprintf(&commits, "%s %s %s %s\n", id, tree, head, strings.Repeat("d", 40))
+			run, req := newLocalRunner(t), provisionRequest(t)
+			pin := fixturegit.PinnedJJ(t)
+			run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+			working, writer, first, second, unnamed := mergedTaskFixture(t, run, req, pin)
+			copy := staleWorkspace{t.Context(), run, working}
+			if pinned {
+				if _, err := Provision(t.Context(), run, req); err != nil {
+					t.Fatal(err)
+				}
+				ref, err := copy.keepRef()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := runSetup(t, working.Clone, "git", "rev-parse", "--verify", ref); got != unnamed {
+					t.Fatalf("the first launch pinned %s, want %s", got, unnamed)
+				}
 			}
-			run := answeringRunner{Runner: NewRunner(procgroup.NoReaper, testTimeout, nil), answer: func(command Command) (Result, bool) {
-				switch {
-				case slices.Contains(command.Argv, "working-copy"):
-					return Result{Stdout: fmt.Sprintf("Current operation: OperationId(%q)\nCurrent tree: MergedTree { tree_ids: Resolved(TreeId(%q)), labels: Unlabeled, .. }\n", recorded, tree)}, true
-				case command.readStdout != nil:
-					if err := command.readStdout(strings.NewReader(inventory.String())); err != nil {
-						t.Fatal(err)
-					}
-					return Result{}, true
-				case slices.Contains(command.Argv, "rev-list"):
-					return Result{stdoutBytes: []byte(commits.String())}, true
-				default:
-					t.Fatalf("unexpected merge scan command %q", command.Argv)
-					return Result{}, false
+			runSetup(t, working.Dir, pin, "describe", "-m", "merge the base")
+			named := commitOf(t, working.Dir, "@")
+			recorded, err := copy.checkoutOperation()
+			if err != nil {
+				t.Fatal(err)
+			}
+			runSetup(t, writer, pin, "describe", "-m", "unrelated work of the other copy")
+			runSetup(t, writer, pin, "op", "abandon", "..@-")
+			runSetup(t, writer, pin, "util", "gc", "--expire=now")
+			if _, err := copy.commitAt(recorded); err == nil || !operationWasCollected(err, recorded) {
+				t.Fatalf("the fixture must collect operation %s, got %v", recorded, err)
+			}
+			for launch := 1; launch <= 2; launch++ {
+				if opened, err := Provision(t.Context(), run, req); err != nil || opened.Dir != working.Dir {
+					t.Fatalf("launch %d opened %q (%v), want %s", launch, opened.Dir, err, working.Dir)
 				}
-			}}
-			copy := staleWorkspace{t.Context(), run, Workspace{Dir: dir, Clone: dir, TaskCopy: true}}
-			if _, err := copy.findCollectedMerge(recorded, head); err == nil || !taskCheckoutLayoutMismatch(err) {
-				t.Fatalf("merge scan with %d candidates = %v, want a typed checkout mismatch", count, err)
-			} else {
-				full := err.Error()
-				capped := shimwire.CutAnswerError(full)
-				summary := []string{"checkout mismatch in " + dir, "operation " + recorded[:12] + " was collected", fmt.Sprintf("%d merges match", count)}
-				if count == 2 {
-					summary = append(summary, candidates[0][:12], candidates[1][:12])
-				} else {
-					if len(capped) >= len(full) {
-						t.Fatal("the large fixture must exercise the actual error cap")
-					}
-					summary = append(summary, candidates[0][:12], " more")
+				if got := commitOf(t, working.Dir, "@"); got != named {
+					t.Errorf("launch %d opened revision %s, want the named merge %s", launch, got, named)
 				}
-				for _, want := range summary {
-					if !strings.Contains(capped, want) {
-						t.Errorf("capped error does not contain %q", want)
-					}
-				}
-				for _, id := range candidates {
-					if !strings.Contains(full, id) {
-						t.Errorf("full error does not name %s", id)
-					}
+				if parents := workspaceParents(t, working.Dir, pin); !slices.Equal(parents, []string{first, second}) {
+					t.Errorf("launch %d opened parents %q, want %s and %s", launch, parents, first, second)
 				}
 			}
 		})
 	}
+}
+
+func TestProvisionRefusesACollectedCheckoutWithoutAReadableGitRevision(t *testing.T) {
+	t.Parallel()
+	run, req := newLocalRunner(t), provisionRequest(t)
+	pin := fixturegit.PinnedJJ(t)
+	run.tools["jj"] = fileTransportWrapper(t, t.TempDir(), "jj", pin)
+	working, writer, _, _, _ := mergedTaskFixture(t, run, req, pin)
+	copy := staleWorkspace{t.Context(), run, working}
+	recorded, err := copy.checkoutOperation()
+	if err != nil {
+		t.Fatal(err)
+	}
+	runSetup(t, writer, pin, "describe", "-m", "unrelated work")
+	runSetup(t, writer, pin, "op", "abandon", "..@-")
+	runSetup(t, writer, pin, "util", "gc", "--expire=now")
+	if _, err := copy.commitAt(recorded); err == nil || !operationWasCollected(err, recorded) {
+		t.Fatalf("the fixture must collect operation %s, got %v", recorded, err)
+	}
+	admin, _, present, err := taskGitWorktreeTarget(working)
+	if err != nil || !present {
+		t.Fatalf("open the fixture's Git worktree: present=%v, err=%v", present, err)
+	}
+	missing := strings.Repeat("f", 40)
+	if err := os.WriteFile(filepath.Join(admin, "HEAD"), []byte(missing+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, working.Dir, map[string]string{"added.txt": "work after collection\n"})
+	files := readRecoveredFiles(t, working.Dir)
+	checkoutPath := filepath.Join(working.Dir, ".jj", "working_copy", "checkout")
+	checkout, err := os.ReadFile(checkoutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened, err := Provision(t.Context(), run, req)
+	if opened.Dir != "" || err == nil || !taskCheckoutLayoutMismatch(err) {
+		t.Fatalf("open the collected checkout without a readable Git revision = %q (%v), want a typed checkout mismatch", opened.Dir, err)
+	}
+	capped := shimwire.CutAnswerError(err.Error())
+	for _, want := range []string{working.Dir, recorded[:12], missing, "checkout mismatch"} {
+		if !strings.Contains(capped, want) {
+			t.Errorf("checkout mismatch %q does not name %q", capped, want)
+		}
+	}
+	if got, err := os.ReadFile(checkoutPath); err != nil || string(got) != string(checkout) {
+		t.Errorf("refusal changed the checkout metadata: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(working.Dir, ".jj", copyRecoveryFile)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("recovery checkpoint after the refusal: %v, want it absent", err)
+	}
+	assertRecoveredFiles(t, working.Dir, files)
 }
 
 func TestProvisionReopensACopyBesideTheOperationLog(t *testing.T) {
