@@ -47,6 +47,12 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 	}
 	passthrough(cfg.WorkerStreamHost, tlsPort)
 	for _, endpoint := range cfg.Egress.Passthrough() {
+		if endpoint.Host == cfg.Egress.ModelGateway.Host {
+			add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)},
+				Headers: []substrate.CredentialHeader{{Header: tokenHeader, Prefix: tokenPrefix,
+					ActorJWTAudiences: []string{config.ModelGatewayAudience}, ActorJWTSeconds: tokenSeconds}}})
+			continue
+		}
 		passthrough(endpoint.Host, endpoint.Port)
 	}
 	for _, route := range []struct {
