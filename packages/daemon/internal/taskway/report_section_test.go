@@ -182,6 +182,38 @@ func TestACheckOfSeveralTasksIsAskedWhichOfThemFailed(t *testing.T) {
 	}
 }
 
+// v-own-work: a tester judges the implementer's results as their author left them. Its report says that a pass
+// whose negative control its author did not run and capture is rejected even when the tester's own run passes,
+// and the shown judgment verifies results only on what their negative control printed.
+func TestATestersOwnRunClosesNoGapInTheImplementersResults(t *testing.T) {
+	t.Parallel()
+	const head = "0123456789abcdef0123456789abcdef01234567"
+	facts, _, prose := shownReport(t, Task{Role: "tester", Revision: head, Repository: "acme/gears", PullRequest: 31, Judges: []string{"retry"}}.ReportSection())
+	for _, sentence := range []string{
+		"They never count as your result.",
+		"A result with a gap that its author could close, such as a pass whose negative control its author did not run and capture, is `rejected`, even when your own run of that check passes.",
+	} {
+		if !strings.Contains(prose, sentence) {
+			t.Errorf("the tester's report section does not say %q:\n%s", sentence, prose)
+		}
+	}
+	var body struct {
+		ImplementerProof struct {
+			Verdict string `json:"verdict"`
+			How     string `json:"how"`
+		} `json:"implementerProof"`
+	}
+	if err := json.Unmarshal([]byte(facts.Body), &body); err != nil {
+		t.Fatalf("the shown body is no test handoff: %v\n%s", err, facts.Body)
+	}
+	switch proof := body.ImplementerProof; {
+	case proof.Verdict != "verified" && proof.Verdict != "rejected", strings.TrimSpace(proof.How) == "":
+		t.Errorf("the shown implementerProof is %+v, want the verdict verified or rejected and the reason in how", proof)
+	case proof.Verdict == "verified" && !(strings.Contains(proof.How, "negative control") && strings.Contains(proof.How, "printed")):
+		t.Errorf("the shown report verifies the implementer's results because %q, which names nothing that their negative control printed", proof.How)
+	}
+}
+
 // Dispatch has no type for a task of a role that the repository defines. It takes a body from no such role,
 // and from one that checks another task it takes only the commit of its launch, with a verdict.
 func TestARepositorysRoleIsAskedForWhatDispatchTakesFromATaskWithoutAType(t *testing.T) {
