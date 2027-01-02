@@ -91,7 +91,6 @@ func (t *ticketCloses) takeAttempt(session, attempt uuid.UUID) (ticketClose, boo
 			} else {
 				t.pending[session] = owed
 			}
-			t.beginLocked(c)
 			return c, true
 		}
 	}
