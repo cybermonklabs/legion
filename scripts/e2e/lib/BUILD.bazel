@@ -302,7 +302,8 @@ bun_test(
 
 bun_test(
     name = "bun_test_agent_system_harness",
-    size = "medium",
+    size = "small",
+    timeout = "short",
     srcs = ["agent-system/harness.test.ts"],
     bun_args = ["scripts/e2e/lib/agent-system/harness.test.ts"],
     data = [

@@ -1,4 +1,4 @@
-import { closeSync, openSync } from "node:fs";
+import { closeSync, openSync, renameSync, rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
@@ -6,7 +6,7 @@ export type Account = { namespace: string; account: string };
 
 export type Token = Account & { audience: string; file: string; pod: boolean };
 
-export type BrokerSettings<Caller extends string = never> = {
+export type BrokerSettings<Caller extends KnownCaller = never> = {
   binary: string;
   databaseUrl: string;
   issuer: string;
@@ -28,6 +28,36 @@ const exchangeAudience = "legion-broker-exchange";
 
 const subject = (of: Account) => `system:serviceaccount:${of.namespace}:${of.account}`;
 
+/** The API callers the broker knows: it refuses any other BROKER_API_ACCOUNTS name at boot
+ * (packages/envoy/internal/cipher/api/routes_table.go, accountPowers). A service that only logs in
+ * belongs in `logins`, not here. */
+export const knownCallers = [
+  "access-review",
+  "dispatch",
+  "group-sync",
+  "legion-daemond",
+  "listener",
+  "token-reader",
+] as const;
+export type KnownCaller = (typeof knownCallers)[number];
+
+/** Writes a fresh token for each token the copy mints itself (not a pod's own, not one `skip`
+ * names), replacing each file whole so that a reader never sees half a token. */
+export async function refreshTokens(
+  tokens: readonly Token[],
+  ask: (token: Token) => Promise<string>,
+  skip: (token: Token) => boolean = () => false,
+  aborted: () => boolean = () => false
+) {
+  for (const token of tokens) {
+    if (token.pod || skip(token)) continue;
+    const value = await ask(token);
+    if (aborted()) return;
+    await writeFile(`${token.file}.new`, value, { mode: 0o600 });
+    renameSync(`${token.file}.new`, token.file);
+  }
+}
+
 function freePort(): number {
   const held = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {} } });
   const { port } = held;
@@ -35,11 +65,18 @@ function freePort(): number {
   return port;
 }
 
-export async function startBroker<Caller extends string = never>(settings: BrokerSettings<Caller>) {
+export async function startBroker<Caller extends KnownCaller = never>(
+  settings: BrokerSettings<Caller>
+) {
   const { project, person } = settings;
+  for (const name of Object.keys(settings.callers ?? {}))
+    if (!(knownCallers as readonly string[]).includes(name))
+      throw new Error(
+        `the broker knows no API caller ${JSON.stringify(name)}; its callers are ${knownCallers.join(", ")}`
+      );
   const extraLogins = Object.entries(settings.logins ?? {});
   for (const [name, of] of extraLogins) {
-    if (!name || /[\s\p{White_Space}=\0]/u.test(name) || name === "legion-daemon")
+    if (!name || /[\s\p{White_Space}=\0/]/u.test(name) || name === "legion-daemon")
       throw new Error(`invalid additional broker service login name ${JSON.stringify(name)}`);
     if (
       !of ||
@@ -68,6 +105,9 @@ export async function startBroker<Caller extends string = never>(settings: Broke
   const callers = Object.fromEntries(
     Object.entries(parties).map(([name, of]) => [name, token(of, podAudience, name)])
   ) as Record<Caller | "dispatch" | "listener", Token>;
+  const loginTokens: Record<string, Token> = Object.fromEntries(
+    extraLogins.map(([name, of]) => [name, token(of, podAudience, `${name}-login`)])
+  );
   // The listener takes the source "dispatch" from Dispatch's own verified identity alone, so that
   // a person's message reaches an agent; the cluster is the issuer the listener verifies.
   const listenerAudience = "envoy-listener";
@@ -111,13 +151,17 @@ export async function startBroker<Caller extends string = never>(settings: Broke
     ].join(" "),
     BROKER_EXCHANGE_ISSUE_CREATE_PODS: `${workers}=${controller}`,
   };
+  const tokens = [
+    login,
+    identity,
+    dispatchAtListener,
+    ...Object.values<Token>(callers),
+    ...Object.values(loginTokens),
+  ];
 
   let running: Bun.Subprocess | undefined;
 
-  async function stop() {
-    const ending = running;
-    running = undefined;
-    if (!ending) return;
+  async function end(ending: Bun.Subprocess) {
     for (const signal of ["SIGTERM", "SIGTERM", "SIGKILL"] as const) {
       ending.kill(signal);
       const elapsed = Promise.withResolvers<boolean>();
@@ -129,6 +173,17 @@ export async function startBroker<Caller extends string = never>(settings: Broke
       }
     }
     throw new Error(`the broker, process ${ending.pid}, outlives SIGKILL`);
+  }
+
+  async function stop() {
+    const ending = running;
+    running = undefined;
+    try {
+      if (ending) await end(ending);
+    } finally {
+      for (const { file } of tokens)
+        for (const each of [file, `${file}.new`]) rmSync(each, { force: true });
+    }
   }
 
   async function start() {
@@ -169,8 +224,9 @@ export async function startBroker<Caller extends string = never>(settings: Broke
     url,
     log,
     audience: podAudience,
-    tokens: [login, identity, dispatchAtListener, ...Object.values(callers)],
+    tokens,
     callers,
+    logins: loginTokens,
     dispatchEnv: {
       DISPATCH_AGENT_SECRETS_URL: url,
       DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: callers.dispatch.file,

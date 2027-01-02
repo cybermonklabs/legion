@@ -11,7 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import { startBroker } from "./lib/agent-broker";
+import { refreshTokens, startBroker } from "./lib/agent-broker";
 import { type Cluster, startCluster } from "./lib/agent-system/cluster";
 import { daemonConfig, daemonName, namespace, startDaemon } from "./lib/agent-system/daemon";
 import { doorsOver, planDoors, startDoors } from "./lib/agent-system/doors";
@@ -155,21 +155,19 @@ const imageEnv = {
 
 type Broker = Awaited<ReturnType<typeof startBroker>>;
 async function writeTokens({ api }: Cluster, broker: Broker) {
-  for (const { namespace: at, account, audience, file, pod } of broker.tokens) {
-    if (pod || (at === namespace && account === daemonName)) continue;
-    const asked = await api.call(
-      "POST",
-      `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`,
-      {
-        apiVersion: "authentication.k8s.io/v1",
-        kind: "TokenRequest",
-        spec: { audiences: [audience], expirationSeconds: 3600 },
-      }
-    );
-    if (shutdown.signal.aborted) return;
-    keep(`${file}.new`, asked.status.token);
-    renameSync(`${file}.new`, file);
-  }
+  await refreshTokens(
+    broker.tokens,
+    async ({ namespace: at, account, audience }) =>
+      (
+        await api.call("POST", `/api/v1/namespaces/${at}/serviceaccounts/${account}/token`, {
+          apiVersion: "authentication.k8s.io/v1",
+          kind: "TokenRequest",
+          spec: { audiences: [audience], expirationSeconds: 3600 },
+        })
+      ).status.token,
+    ({ namespace: at, account }) => at === namespace && account === daemonName,
+    () => shutdown.signal.aborted
+  );
 }
 
 async function start() {
@@ -293,9 +291,7 @@ async function start() {
     workers: party("legion-worker", namespace),
     dispatch: party("dispatch"),
     listener: party("envoy-listener"),
-    ...(values.harness
-      ? { callers: { harness: harnessAccount }, logins: { [harnessService]: harnessAccount } }
-      : {}),
+    ...(values.harness ? { logins: { [harnessService]: harnessAccount } } : {}),
   });
   ends.add("broker", () => broker.stop());
   shutdown.signal.throwIfAborted();
@@ -366,7 +362,7 @@ async function start() {
           namespace,
           broker: {
             url: broker.url,
-            tokenFile: broker.callers.harness.file,
+            tokenFile: broker.logins[harnessService].file,
             audience: broker.audience,
           },
           tls: harnessTls,

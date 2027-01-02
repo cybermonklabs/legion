@@ -1,4 +1,4 @@
-import { afterAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 import {
   chmodSync,
   existsSync,
@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { startBroker } from "../agent-broker";
+import { knownCallers, refreshTokens, startBroker, type Token } from "../agent-broker";
 import { type ConfigSettings, daemonConfig } from "./daemon";
 import { Ends } from "./ends";
 import { trustBundle } from "./github";
@@ -45,8 +45,6 @@ import {
   subjectOf,
   testCertificates,
 } from "./harness";
-
-setDefaultTimeout(30_000);
 
 const tcp = [
   "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode",
@@ -728,7 +726,7 @@ describe("the role form", () => {
   });
 });
 
-describe("the harness's login at the copy's broker", () => {
+describe("the copy's broker environment for the harness's login (fixtures read from a stand-in broker, not a running broker)", () => {
   type Party = { namespace: string; account: string };
   const fields = (value: string | undefined) => (value ?? "").split(/\s+/).filter(Boolean);
   const login = (env: Record<string, string>, token: Party & { audience: string }) => {
@@ -741,8 +739,11 @@ describe("the harness's login at the copy's broker", () => {
       return `refused: BROKER_HARNESS_ENROLLMENT_VERIFIERS does not name ${who}`;
     return "admitted";
   };
-  const copyBroker = async (harness: Party) => {
-    const root = scratch();
+  const copyBrokerAt = async (
+    harness: Party,
+    callers: Record<string, Party> = {},
+    root = scratch()
+  ) => {
     const script = join(root, "broker.ts");
     writeFileSync(
       script,
@@ -774,18 +775,21 @@ process.on("SIGTERM", () => {
       workers: { namespace: "legion", account: "legion-worker" },
       dispatch: { namespace: "services", account: "dispatch" },
       listener: { namespace: "services", account: "envoy-listener" },
-      callers: { harness },
       logins: { [brokerService]: harness },
+      ...(Object.keys(callers).length > 0 && { callers: callers as never }),
     });
-    try {
-      const env: Record<string, string> = JSON.parse(
-        readFileSync(join(directory, "env.json"), "utf8")
-      );
-      return { broker, env };
-    } finally {
-      await broker.stop();
-    }
+    const env: Record<string, string> = JSON.parse(
+      readFileSync(join(directory, "env.json"), "utf8")
+    );
+    return { broker, env };
   };
+  const copyBroker = async (harness: Party) => {
+    const { broker, env } = await copyBrokerAt(harness);
+    await broker.stop();
+    return { broker, env };
+  };
+  const callerNames = (env: Record<string, string>) =>
+    fields(env.BROKER_API_ACCOUNTS).map((entry) => entry.split("=")[0]);
 
   test("the broker logs the harness in as legion/central-harness, for the one audience of every token of the copy", async () => {
     const { broker, env } = await copyBroker(account);
@@ -801,7 +805,15 @@ process.on("SIGTERM", () => {
     expect(broker.audience).toBe("agent-secrets");
     expect(fields(env.BROKER_K8S_OIDC_AUDIENCE)).toEqual([broker.audience]);
     expect(broker.daemonConfig.runtime.kubernetes.agent_secrets.audience).toBe(broker.audience);
-    expect(broker.callers.harness).toMatchObject({ ...account, audience: broker.audience });
+    expect(broker.logins[brokerService]).toMatchObject({
+      ...account,
+      audience: broker.audience,
+      pod: false,
+    });
+    expect(callerNames(env)).toEqual(["dispatch", "listener"]);
+    expect(
+      callerNames(env).every((name) => (knownCallers as readonly string[]).includes(name))
+    ).toBe(true);
     expect(boundTokenRequest(broker.audience, { name: "n", uid: "u" }).spec.audiences).toEqual(
       fields(env.BROKER_K8S_OIDC_AUDIENCE)
     );
@@ -835,6 +847,51 @@ process.on("SIGTERM", () => {
     expect(
       login({ ...env, BROKER_K8S_OIDC_AUDIENCE: "cipher" }, { ...account, audience: "cipher" })
     ).toBe("admitted");
+  });
+
+  test("the old config, with the harness as an API caller, fails before any broker starts", async () => {
+    const root = scratch();
+    await expect(copyBrokerAt(account, { harness: account }, root)).rejects.toThrow(
+      'the broker knows no API caller "harness"; its callers are access-review, dispatch, group-sync, legion-daemond, listener, token-reader'
+    );
+    expect(existsSync(join(root, "broker-dir", "env.json"))).toBe(false);
+  });
+
+  test("a caller the broker knows is listed as before (control)", async () => {
+    const reader = { namespace: "services", account: "token-reader" };
+    const { broker, env } = await copyBrokerAt(account, { "token-reader": reader });
+    await broker.stop();
+    expect(callerNames(env)).toEqual(["token-reader", "dispatch", "listener"]);
+    expect(fields(env.BROKER_API_ACCOUNTS)).toContain(
+      "token-reader=system:serviceaccount:services:token-reader"
+    );
+  });
+
+  test("the harness's login token is minted by the copy, replaced whole at each refresh, and removed when the broker stops", async () => {
+    const { broker } = await copyBrokerAt(account);
+    const harnessLogin = broker.logins[brokerService];
+    try {
+      expect(broker.tokens).toContain(harnessLogin);
+      const asked: string[] = [];
+      let round = 0;
+      const ask = async (token: Token) => {
+        asked.push(`${token.namespace}/${token.account}:${token.audience}`);
+        return `token-${round}-${token.account}`;
+      };
+      await refreshTokens(broker.tokens, ask, undefined, () => true);
+      expect(existsSync(harnessLogin.file)).toBe(false);
+      for (round = 1; round <= 2; round++) {
+        await refreshTokens(broker.tokens, ask);
+        expect(readFileSync(harnessLogin.file, "utf8")).toBe(`token-${round}-central-harness`);
+        expect(statSync(harnessLogin.file).mode & 0o777).toBe(0o600);
+        expect(existsSync(`${harnessLogin.file}.new`)).toBe(false);
+      }
+      expect(asked).toContain("legion/central-harness:agent-secrets");
+      expect(asked.some((each) => each.endsWith(":legion-broker-exchange"))).toBe(false);
+    } finally {
+      await broker.stop();
+    }
+    expect(existsSync(harnessLogin.file)).toBe(false);
   });
 });
 

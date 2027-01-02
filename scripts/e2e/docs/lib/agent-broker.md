@@ -43,10 +43,15 @@ So `DISPATCH_PROOF_ORIGINS` holds each address at which pods and the daemon reac
 `controllerPod` is the name of the pod whose agent can open issues (`BROKER_EXCHANGE_ISSUE_CREATE_PODS`), `legion-<project>-controller` when it is not given.
 
 `callers: { NAME: { namespace, account } }` adds services that ask the broker under a name of their own in `BROKER_API_ACCOUNTS`, as Dispatch and the listener do.
+The broker knows a fixed set of names (`knownCallers`) and refuses any other at boot, so `startBroker` refuses an unknown name before it starts the broker.
 The result's `callers.NAME` is the token of each, which is in `tokens` too.
 What a name can do is written in the broker.
 
 `logins: { NAME: { namespace, account } }` adds services that log in to the broker under a name of their own in `BROKER_SERVICE_LOGINS`, beside the daemon's `legion-daemon`: `agent-secrets enroll --pod --service NAME` with a token of that account bound to a pod.
+The result's `logins.NAME` is that account's login token for `audience`, which is in `tokens` too; a service that only logs in is no API caller.
 With at least one additional login, `BROKER_HARNESS_ENROLLMENT_VERIFIERS` lists the daemon and the additional ServiceAccounts.
 The broker leaves this setting unset when `logins` is absent or empty.
 No login may take the name `legion-daemon`, the daemon's own: the type of `logins` refuses it, and `startBroker` refuses it at start.
+
+`refreshTokens(tokens, ask, skip, aborted)` writes each token that is not a pod's own and that `skip` does not name, with a new file renamed over the old one, so a reader never sees half a token; the copy asks the cluster for each one, an hour long, every 20 minutes.
+`stop` removes every token file of `tokens` once the broker has ended.
