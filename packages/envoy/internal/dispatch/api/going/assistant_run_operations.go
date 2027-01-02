@@ -27,10 +27,7 @@ func AssistantRunOperations(server func() *core.Server) []routing.Binding {
 	return []routing.Binding{
 		routing.Bind(assistantruns.Create, handle.create, routing.Hooks{}),
 		routing.Bind(assistantruns.Read, handle.read, routing.Hooks{}),
-		routing.Bind(assistantruns.Change, handle.change, routing.Hooks{
-			AuthorizeRequestKey:    handle.authorizeChange,
-			AuthorizeStoredSuccess: handle.keptChange,
-		}),
+		routing.Bind(assistantruns.Change, handle.change, routing.Hooks{AuthorizeStoredSuccess: handle.keptChange}),
 		routing.Bind(assistantruns.ReviewPlan, handle.reviewPlan, routing.Hooks{
 			AuthorizeRequestKey:    handle.authorizeReview,
 			AuthorizeStoredSuccess: handle.keptReview,
@@ -291,9 +288,6 @@ func (h assistantRuns) change(ctx context.Context, in *assistantruns.ChangeInput
 	if in.Body.Reason != "" {
 		return nil, core.Errorf(apicode.InvalidBody, "reason is for the state withdrawn: a run that is stopped has none")
 	}
-	if err := refuseTiedStop(call); err != nil {
-		return nil, err
-	}
 	id, person, err := call.ownRun(in.ID)
 	if err != nil {
 		return nil, err
@@ -321,30 +315,6 @@ func (h assistantRuns) withdraw(ctx context.Context, call assistantCall, named, 
 		return assistantruns.AssistantRun{}, err
 	}
 	return h.withReadWords(ctx, call, questionAnswer(question, &withdrawn)), nil
-}
-
-// refuseTiedStop keeps a credential that is tied to a project from a run, which belongs to no project. The scope of
-// the operation does not, since a question is withdrawn with the same credential that asked it, a tied one too.
-func refuseTiedStop(call assistantCall) error {
-	caller, err := call.admitted()
-	if err != nil {
-		return err
-	}
-	if tie := core.ProjectOfCaller(call.sent, caller); tie.Tied() {
-		return core.Errorf(apicode.ProjectScopeDeployment, "this request's credential names %s, and a run belongs to its person rather than to a project", tie.Named())
-	}
-	return nil
-}
-
-func (h assistantRuns) authorizeChange(ctx context.Context, request *routing.Request) error {
-	var change assistantruns.AssistantRunChange
-	if err := json.Unmarshal(request.Raw, &change); err != nil {
-		return fmt.Errorf("decode the change of a question or a run: %w", err)
-	}
-	if change.State != assistantruns.StateStopped {
-		return nil
-	}
-	return refuseTiedStop(callOf(ctx, request))
 }
 
 // keptChange holds the repeat of a stop to who may read the run now. Its kept answer holds the run's plan, with the

@@ -33,9 +33,9 @@ type orderInput struct {
 type orderOutput struct{ Body scratchOrder }
 
 // TestAValueOfTheBodyHasACallerRuleOfItsOwn serves a write that each signed-in caller makes, and whose kind
-// mural only a person's own sign-in or personal token makes. A session's mural is refused with that rule's
-// code before its handler runs and before its key is claimed, and a body that names the kind twice is none
-// of the two.
+// mural only a person's own sign-in or personal token makes, for the deployment. A session's mural is refused
+// with that rule's code, and that of a session of one project with the code of the scope, before its handler
+// runs and before its key is claimed. A body that names the kind twice is none of the two.
 func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 	t.Parallel()
 	set := routing.NewSet("orders", routing.Policy{Resource: "scratch-orders", Key: "{id}", Versions: routing.OnlyV2})
@@ -44,7 +44,8 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 		Policy: routing.Policy{
 			Kind: routing.KindCollection, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightOwn, Scope: routing.ScopeSession,
 			Authorities: []routing.AuthorityRule{
-				{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "kind"}, Value: "mural", Caller: routing.Caller{Kind: routing.CallerPersonalCredential}},
+				{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "kind"}, Value: "mural",
+					Caller: routing.Caller{Kind: routing.CallerPersonalCredential}, Scope: routing.ScopeDeployment},
 			},
 			Refusals: []apicode.Refusal{
 				{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown},
@@ -70,7 +71,7 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 	}
 
 	const sketch, mural = `{"kind":"sketch"}`, `{"kind":"mural"}`
-	person, session := scratchRequest{person: "alice"}, scratchRequest{token: ofACME}
+	person, session, bound := scratchRequest{person: "alice"}, scratchRequest{token: ofEveryProject}, scratchRequest{token: ofACME}
 	for _, order := range []struct {
 		name   string
 		caller scratchRequest
@@ -82,6 +83,8 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 		{"a person's mural", person, mural, http.StatusCreated, ""},
 		{"a session's sketch", session, sketch, http.StatusCreated, ""},
 		{"a session's mural", session, mural, http.StatusForbidden, "RUN_NEEDS_PERSON_CREDENTIAL"},
+		{"a bound session's sketch", bound, sketch, http.StatusCreated, ""},
+		{"a bound session's mural", bound, mural, http.StatusForbidden, "PROJECT_SCOPE_DEPLOYMENT"},
 		{"a session's sketch and mural", session, `{"kind":"sketch","kind":"mural"}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"a session's mural and sketch", session, `{"kind":"mural","kind":"sketch"}`, http.StatusBadRequest, "INVALID_INPUT"},
 		{"a session's mural beside a member that differs in case", session, `{"kind":"mural","Kind":"sketch"}`, http.StatusForbidden, "RUN_NEEDS_PERSON_CREDENTIAL"},
@@ -125,7 +128,7 @@ func TestAValueOfTheBodyHasACallerRuleOfItsOwn(t *testing.T) {
 	if err := json.Unmarshal(served.Body.Bytes(), &document); err != nil {
 		t.Fatalf("read the served document: %v", err)
 	}
-	want := []map[string]any{{"in": "body", "name": "kind", "value": "mural", "scopes": []any{}, "caller": "callerPersonalCredential"}}
+	want := []map[string]any{{"in": "body", "name": "kind", "value": "mural", "scopes": []any{}, "caller": "callerPersonalCredential", "write_scope": "deployment"}}
 	if stated := document.Paths["/api/v2/scratch-orders"]["post"].Authorities; !reflect.DeepEqual(stated, want) {
 		t.Errorf("the served document states the authorities %v of the order, want %v", stated, want)
 	}

@@ -50,9 +50,10 @@ func scratchRows() app.Module {
 }
 
 const (
-	scratchOrigin = "https://dispatch.test"
-	ofACME        = "a-session-of-acme"
-	readOnly      = "a-reader"
+	scratchOrigin  = "https://dispatch.test"
+	ofACME         = "a-session-of-acme"
+	ofEveryProject = "a-session-of-every-project"
+	readOnly       = "a-reader"
 )
 
 type scratchForms struct {
@@ -72,6 +73,8 @@ func newScratchForms(t *testing.T, more ...apptest.Option) scratchForms {
 	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", ciphertoken.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
 	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
 	broker.Says(ofACME, writer)
+	writer.ProjectScope, writer.Projects = ciphertoken.ProjectScopePerson, nil
+	broker.Says(ofEveryProject, writer)
 	broker.Says(readOnly, reader)
 	account := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {

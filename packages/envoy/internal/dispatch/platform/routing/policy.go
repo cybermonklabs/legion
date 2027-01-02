@@ -86,8 +86,8 @@ const (
 	KeptReminder
 	// KeptAssistantStart is a question, judged as KeptQuestion, or a run, judged as KeptRun. The stored answer says which.
 	KeptAssistantStart
-	// KeptAssistantEnd is a withdrawn question, which goes to its writer while they see its project, or a stopped run,
-	// which the hook of the route judges.
+	// KeptAssistantEnd is a withdrawn question, whose words go to its writer while they see its project, or a stopped
+	// run, which the hook of the route judges.
 	KeptAssistantEnd
 )
 
@@ -313,7 +313,9 @@ func (rule ScopeRule) String() string {
 
 // AuthorityRule is the right that a request needs which sends the member or the query key Where, with
 // Value where the rule names one. It states one of Scopes, Caller and Anyone. Caller is a caller rule for
-// such a request beside the route's own, and its kind is one that a late gate alone decides.
+// such a request beside the route's own, and its kind is one that a late gate alone decides. Scope is
+// ScopeDeployment where such a request belongs to the deployment and the route's others do not: a credential
+// that names a project is then refused before the right is read.
 type AuthorityRule struct {
 	Where       AuthorityWhere
 	Value       string
@@ -322,6 +324,7 @@ type AuthorityRule struct {
 	Scopes      Scopes
 	Alternative ScopeRule
 	Caller      Caller
+	Scope       WriteScope
 }
 
 // AnyoneChanges states of each field of a body that a caller whom the row admits may change it,

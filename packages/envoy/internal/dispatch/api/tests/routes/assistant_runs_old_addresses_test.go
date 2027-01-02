@@ -163,7 +163,6 @@ func TestEachCallerAsksEndsAndReadsTheAssistantAsAtTheOldAddresses(t *testing.T)
 			send:  creates(oldQuestions, "question", map[string]any{"words": "What stands there?", "project": assistantProject}),
 			taken: []string{"cookie"}, refused: []string{"none", "outsider"}},
 		{name: "a run", done: http.StatusCreated, send: creates(oldRuns, "run", question),
-			moved: map[string]string{"403 PROJECT_SCOPE_DEPLOYMENT": "403 RUN_NEEDS_PERSON_CREDENTIAL"},
 			taken: []string{"personal-person"}, refused: []string{"session-own", "personal-noscope", "session-tied-with-person"}},
 		{name: "the withdrawal of an own question", done: http.StatusOK, send: withdrawal(true),
 			taken: []string{"cookie", "session-own", "personal-noscope"}},

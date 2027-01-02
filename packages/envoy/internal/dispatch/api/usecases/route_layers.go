@@ -115,6 +115,15 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		request.SetPathValue(name, step.Path.PathValue(name))
 	}
+	for _, rule := range step.Route.Authorities {
+		if rule.Scope == "" || !requestkit.HoldsFor(rule, step.Decoded) {
+			continue
+		}
+		scoped := scopedBy(rule, *step.Route)
+		if err := s.projectScopeRefusal(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, &scoped, step.Path); err != nil {
+			return requestkit.LayerJudgement{Refusal: err}, nil
+		}
+	}
 	if _, err = s.authorityRefusal(ctx, q, caller.Actor, caller.Session, step.Route, request, step.Decoded); err != nil {
 		return requestkit.LayerJudgement{Refusal: err}, nil
 	}

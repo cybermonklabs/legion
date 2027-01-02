@@ -898,6 +898,7 @@ func v2Extensions(p routing.Policy, facts RouteFacts) map[string]any {
 			if rule.Caller.Kind != routing.CallerUndeclared {
 				extension.Caller = requestkit.CallerKindName(rule.Caller.Kind)
 			}
+			extension.WriteScope = string(rule.Scope)
 			authorities = append(authorities, extension)
 		}
 		members["x-authorities"] = authorities
@@ -913,6 +914,7 @@ type authorityExtension struct {
 	Scopes      []string `json:"scopes"`
 	Alternative string   `json:"alternative,omitempty"`
 	Caller      string   `json:"caller,omitempty"`
+	WriteScope  string   `json:"write_scope,omitempty"`
 }
 
 func CallerCodes() []apicode.Code {
@@ -1021,6 +1023,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 		case routing.ScopeProject:
 			codes = append(codes, apicode.ProjectScope)
 		case routing.ScopeDeployment:
+			codes = append(codes, apicode.ProjectScopeDeployment)
+		}
+		if slices.ContainsFunc(p.Authorities, func(rule routing.AuthorityRule) bool { return rule.Scope == routing.ScopeDeployment }) {
 			codes = append(codes, apicode.ProjectScopeDeployment)
 		}
 		if !tooLarge.IsZero() {

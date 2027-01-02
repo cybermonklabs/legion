@@ -28,25 +28,26 @@ var Create = routing.Declare(Operations, routing.Operation[CreateInput, Answer]{
 		DefaultStatus: http.StatusCreated,
 		Description: fmt.Sprintf("Ask the assistant. kind question records a question of what Dispatch holds and answers it behind this answer, within %s. "+
 			"It belongs to the credential that asked it, so a credential that names nobody gets 403 %s. "+
-			"kind run queues a run of the caller's person, which can work for minutes and propose a plan of changes. Only the person's own sign-in or personal token starts one (403 %s). "+
+			"kind run queues a run of the caller's person, which can work for minutes and propose a plan of changes. Only the person's own sign-in or personal token starts one (403 %s), and no credential that names a project (403 %s). "+
 			"words are at most %d characters without the space around them, and words of space alone are 400 %s, as is a member of the other kind. "+
 			"GET /api/v2/assistant-runs/{id} gives the answer as it is written. "+
 			"Once a project is private, a project or an issue that the caller doesn't see is 404 PROJECT_NOT_FOUND or ISSUE_NOT_FOUND, as is one that doesn't exist, and nothing is recorded. "+
 			"A limited member is held to this while every project is public too.",
-			contracts.GoingRunWindow, apicode.GoingAskerNamesNobody.Name(), apicode.RunNeedsPersonCredential.Name(), contracts.GoingWordsMax, apicode.GoingInput.Name()),
+			contracts.GoingRunWindow, apicode.GoingAskerNamesNobody.Name(), apicode.RunNeedsPersonCredential.Name(), apicode.ProjectScopeDeployment.Name(), contracts.GoingWordsMax, apicode.GoingInput.Name()),
 	},
 	Policy: routing.Policy{
 		Kind:   routing.KindCollection,
 		Caller: routing.Caller{Kind: routing.CallerAuthor},
 		Authorities: []routing.AuthorityRule{
-			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "kind"}, Value: KindRun, Caller: routing.Caller{Kind: routing.CallerPersonalCredential}},
+			{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "kind"}, Value: KindRun,
+				Caller: routing.Caller{Kind: routing.CallerPersonalCredential}, Scope: routing.ScopeDeployment},
 		},
 		Sight:      routing.SightFiltered,
 		Scope:      routing.ScopeProjectInBody,
 		OwnerRules: []ownerrule.Rule{ownerrule.ChecksRunLimits, ownerrule.RecordsRunGrant},
 		KeptAnswer: routing.KeptAssistantStart,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, runMissing,
+			undeclaredKey, valueMalformed, runMissing,
 			{Condition: apicode.CredentialNamesNobody, Code: apicode.GoingAskerNamesNobody},
 			{Condition: apicode.RunCredentialNotPersonal, Code: apicode.RunNeedsPersonCredential},
 			{Condition: apicode.RunStartWithoutPersonScope, Code: apicode.OAuthScopeRequired},
@@ -86,7 +87,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, routing.JSON
 			WriteNote: "Writes nothing for a run or for a read-only or delegated credential. The stream of a question that has no ending stores one in going_events, unless another writer did: " +
 				"the error of its deadline once it is a second past its ends_at, and the error of its withdrawal once a comment or a message that its answer was made from is deleted or the caller no longer sees what it was made from."},
 		Refusals: []apicode.Refusal{
-			undeclaredKey, runMissing,
+			undeclaredKey, valueMalformed, runMissing,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull},
 		},
 	},
@@ -105,7 +106,8 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		Kind:   routing.KindItem,
 		Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Authorities: append(routing.AnyoneChanges("reason"),
-			routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: StateStopped, Scopes: routing.Scopes{model.ScopePerson}},
+			routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: StateStopped,
+				Scopes: routing.Scopes{model.ScopePerson}, Scope: routing.ScopeDeployment},
 			routing.AuthorityRule{Where: routing.AuthorityWhere{In: routing.PartBody, Name: "state"}, Value: StateWithdrawn, Anyone: true},
 		),
 		Sight:      routing.SightOwn,
@@ -113,8 +115,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, Answer]{
 		Scope:      routing.ScopeSession,
 		KeptAnswer: routing.KeptAssistantEnd,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, runMissing,
-			{Condition: apicode.GoingRunStopByProjectCredential, Code: apicode.ProjectScopeDeployment},
+			undeclaredKey, valueMalformed, runMissing,
 			{Condition: apicode.GoingCancelReasonInvalid, Code: apicode.InvalidBody},
 		},
 	},
@@ -137,7 +138,7 @@ var ReviewPlan = routing.Declare(Operations, routing.Operation[ReviewPlanInput, 
 		Scope:      routing.ScopeDeployment,
 		OwnerRules: []ownerrule.Rule{ownerrule.ReadsRunGrant},
 		Refusals: []apicode.Refusal{
-			undeclaredKey, runMissing, planMalformed, planChanged, signInRequired,
+			undeclaredKey, valueMalformed, runMissing, planMalformed, planChanged, signInRequired,
 			{Condition: apicode.GoingPlanMissing, Code: apicode.GoingPlanNotFound},
 			{Condition: apicode.EnvoyUnreachable, Code: apicode.EnvoyUnavailable},
 			{Condition: apicode.TransactionPastBound, Code: apicode.TransactionTimeout},
@@ -167,7 +168,7 @@ var Reverse = routing.Declare(Operations, routing.Operation[ReverseInput, Revers
 		Scope:    routing.ScopeDeployment,
 		Resumes:  true,
 		Refusals: []apicode.Refusal{
-			undeclaredKey, runMissing, planMalformed, planChanged, signInRequired, documentServiceDown,
+			undeclaredKey, valueMalformed, runMissing, planMalformed, planChanged, signInRequired, documentServiceDown,
 			{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull},
 			{Condition: apicode.GoingReversalBeforeEnd, Code: apicode.GoingRunNotEnded},
 			{Condition: apicode.GoingReversalMetAnotherWrite, Code: apicode.WriteConflict},
@@ -180,6 +181,7 @@ var (
 	ownID = &routing.IDRoute{Reason: "a whole id alone, which the handler reads only for the caller whose it is"}
 
 	undeclaredKey       = apicode.Refusal{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}
+	valueMalformed      = apicode.Refusal{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput}
 	runMissing          = apicode.Refusal{Condition: apicode.GoingRunMissing, Code: apicode.GoingRunNotFound}
 	planMalformed       = apicode.Refusal{Condition: apicode.GoingPlanReviewMalformed, Code: apicode.GoingPlanReviewInput}
 	planChanged         = apicode.Refusal{Condition: apicode.GoingPlanReviewChanged, Code: apicode.GoingPlanChanged}

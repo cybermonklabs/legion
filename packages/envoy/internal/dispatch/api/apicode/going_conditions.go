@@ -29,8 +29,6 @@ var (
 	GoingRunPredecessorNotLatest = Condition{"going run predecessor not latest"}
 	// GoingRunPredecessorNotEnded is a follow-up whose predecessor has not ended.
 	GoingRunPredecessorNotEnded = Condition{"going run predecessor not ended"}
-	// GoingRunStopByProjectCredential is a stop of a run by a credential that is tied to a project.
-	GoingRunStopByProjectCredential = Condition{"going run stop by a project credential"}
 	// GoingRunQueueAtLimit is a start after the person filled their queue.
 	GoingRunQueueAtLimit = Condition{"going run queue at limit"}
 )
