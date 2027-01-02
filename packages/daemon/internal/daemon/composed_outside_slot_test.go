@@ -6,12 +6,15 @@ import (
 )
 
 type composedOutsideSlot struct {
-	ID                string `json:"id"`
-	TeamRun           string `json:"team_run"`
-	Key               string `json:"key"`
-	ReadinessRevision int64  `json:"readiness_revision"`
-	Attempt           string `json:"attempt"`
-	Ready             bool   `json:"ready"`
+	ID                string  `json:"id"`
+	TeamRun           string  `json:"team_run"`
+	Key               string  `json:"key"`
+	ReadinessRevision int64   `json:"readiness_revision"`
+	Attempt           string  `json:"attempt"`
+	Ready             bool    `json:"ready"`
+	Role              string  `json:"role"`
+	Serves            *string `json:"serves"`
+	MergeOccurrence   *string `json:"merge_occurrence"`
 }
 
 func (seen composedOutsideSlot) movedSince(now composedOutsideSlot) string {

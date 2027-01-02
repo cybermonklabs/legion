@@ -191,10 +191,11 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         )
 
 def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
+    operator = case == "operator-scenario"
     go_test_part(
         name = "composed_" + name + "_test",
         size = "small",
-        timeout = "short",
+        timeout = "moderate" if operator else "short",
         of = "step_records_writer_live_test",
         args = [
             "-test.run",
@@ -202,7 +203,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "-test.v",
         ],
         data = daemon_test_data,
-        deadline = 60,
+        deadline = 180 if operator else 60,
         env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
         images = [],
         services = ["postgres_dispatch"],
@@ -212,7 +213,7 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
             "git",
             "jj",
             "tmux",
-        ],
+        ] + (["bubblewrap"] if operator else []),
     )
 
 def daemon_test_parts(daemon_test_env):

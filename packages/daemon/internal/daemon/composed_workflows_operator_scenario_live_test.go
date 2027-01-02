@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -45,6 +46,11 @@ func TestComposedOperatorScenarioLive(t *testing.T) {
 			composedOperatorScenario(t, order.early, order.late)
 		})
 	}
+	for _, order := range []string{"signed-event-first", "report-first"} {
+		t.Run(order, func(t *testing.T) {
+			composedOperatorReportOrder(t, order)
+		})
+	}
 }
 
 type operatorTransition struct {
@@ -64,6 +70,8 @@ type operatorScenario struct {
 	first  string
 	form   operatorMergeForm
 	extra  []string
+	tasks  []string
+	writes *operatorWrites
 }
 
 func composedOperatorScenario(t *testing.T, early, late string) {
@@ -71,17 +79,10 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 	if os.Getenv("LEGION_E2E_OPERATOR_MERGE_FORM") == "named" {
 		form.mergeOf = "a"
 	}
-	r := &operatorScenario{t: t, form: form, stage: "boot the isolated Dispatch and daemon rig"}
-	defer r.timeline(early, late)
-	f := newComposedOutsideOn(t, t.Name()[strings.LastIndex(t.Name(), "/")+1:], nil, true,
-		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
-	r.f = f
-	conn, err := pgx.Connect(t.Context(), f.board.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r.board = conn
-	t.Cleanup(func() { _ = conn.Close(t.Context()) })
+	r := &operatorScenario{t: t, form: form, tasks: operatorScenarioTasks, stage: "boot the isolated Dispatch and daemon rig"}
+	defer r.timeline(early+"-needs-a", fmt.Sprintf("%s depends on A's report and %s depends on M's protected delivery.", early, late))
+	r.bootRig("DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
+	f := r.f
 	if form.mergeOf != "" {
 		r.activateNamedMerges()
 	}
@@ -100,23 +101,22 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 	var markdown strings.Builder
 	var tasks []map[string]any
 	for _, id := range []string{"a", "m", "c1", "c2"} {
-		attributes := ""
+		attributes := ` role="implementer"`
 		task := composedOutsideTask(id)
 		switch id {
 		case "m":
 			task["needs"] = []string{"review-a"}
 			if form.mergeOf == "" {
-				attributes = ` merges="true"`
+				attributes += ` needs="review-a" merges="true"`
 				task["merges"] = true
 			} else {
-				attributes = fmt.Sprintf(" merge_of=%q", form.mergeOf)
-				task = composedTaskAs(id, "merger", "review-a")
-				task["merge_of"] = form.mergeOf
+				attributes = fmt.Sprintf(` role="merger" needs="review-a" merge_of=%q`, form.mergeOf)
 			}
 		default:
-			attributes = ` workspace="worktree"`
+			attributes += ` workspace="worktree"`
 			task["workspace"] = "worktree"
 			if need := needs[id]; need != "" {
+				attributes += fmt.Sprintf(" needs=%q", need)
 				task["needs"] = []string{need}
 			}
 		}
@@ -129,7 +129,7 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 		r.extra = append(r.extra, "review-m")
 	}
 	for _, id := range reviews {
-		fmt.Fprintf(&markdown, ":::plan_task{#review-%s}\nReview %s independently.\n:::\n\n", id, id)
+		fmt.Fprintf(&markdown, ":::plan_task{#review-%s role=\"reviewer\" attests=%q}\nReview %s independently.\n:::\n\n", id, id, id)
 		review := composedTaskAs("review-"+id, "reviewer")
 		review["attests"] = []string{id}
 		tasks = append(tasks, review)
@@ -138,6 +138,8 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 	planID := uuid.NewString()
 	plan := composedPlanBody("owner", doc, 1, tasks...)
 	if form.mergeOf != "" {
+		delete(plan, "tasks")
+		plan["tasks_from_document"] = true
 		plan["merge_mode"] = "explicit"
 	}
 	team := composedTeam{rig: f.home, issue: issue.Key}
@@ -201,6 +203,9 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 	workA := r.report(a, "a", report.Facts{Summary: "A reports its own pull", Commit: pullA.head, Body: `{}`, PullRequest: pullA.result()})
 	direct := r.start(early, claim.RoleImplementer, pullA.head, nil)
 	r.input(direct, workA, false)
+	if form.mergeOf != "" {
+		r.requireDependency(direct, "a", workA.Run, workA.Commit, workA.ID)
+	}
 	stale := r.held(late, "after A reports").ReadinessRevision
 	r.held("m", "before A's independent review")
 	r.review("a", workA, pullA, oldA)
@@ -228,7 +233,6 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 		r.extra = append(r.extra, mergerID)
 	}
 	merger := r.start(mergerID, claim.RoleMerger, mergePull.head, &mergePull)
-	staleMerge := r.snapshot("before-intermediate").slot(t, mergerID).ReadinessRevision
 
 	r.stage = "hold the late consumer through an intermediate merge"
 	f.gitHome.Commit(t, "integration", map[string]string{"integration.txt": "intermediate\n"}, "Create intermediate branch")
@@ -239,7 +243,7 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 	r.awaitPull(intermediate)
 	r.merge(f.landDeliveryPull(listener, "intermediate", intermediate, false))
 	r.held(late, "after the intermediate merge")
-	r.refuseStale(merger, staleMerge-1)
+	r.refuseStale(merger)
 	r.held(late, "after the stale confirmation")
 
 	r.stage = "record the protected finalization of M's assigned pull"
@@ -247,13 +251,28 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 	protectedAt := r.merge(landed)
 	protected := *mergePull.result()
 	protected.MergeCommit = landed.Merge
-	r.report(merger, mergerID, report.Facts{Summary: "The assigned pull is delivered into main", Commit: mergePull.head, Body: `{}`, PullRequest: &protected})
+	receipt := r.report(merger, mergerID, report.Facts{
+		Summary: fmt.Sprintf("Merged %s#%d into %s at %s", landed.Repository, landed.Number, landed.Base, landed.Merge),
+		Commit:  landed.Head, PullRequest: &protected,
+	})
+	if receipt.HandoffID != "" {
+		r.fail("The bound merger's report unexpectedly created handoff document `%s`.", receipt.HandoffID)
+	}
+	source := mergeInput.Run
+	if form.mergeOf != "" {
+		source = workA.Run
+	}
+	retro := r.startRetro(source, landed, protectedAt)
 	delivered := r.start(late, claim.RoleImplementer, landed.Merge, nil)
 	if started := r.launchTime(delivered); started.Before(protectedAt) || !r.launchTime(direct).Before(protectedAt) {
 		r.fail("The launches did not straddle protected delivery at %s. %s launched at %s and %s at %s.",
 			protectedAt.UTC(), early, r.launchTime(direct).UTC(), late, started.UTC())
 	}
-	r.input(delivered, mergeInput, false)
+	if form.mergeOf != "" {
+		r.requireDependency(delivered, "m", source, landed.Merge, landed.Evidence)
+	} else {
+		r.input(delivered, mergeInput, false)
+	}
 	if now := r.snapshot("late-reads-protected").slot(t, late).ReadinessRevision; stale <= 0 || now == stale {
 		r.fail("%s kept pre-delivery readiness revision %d after the protected merge.", late, stale)
 	}
@@ -281,17 +300,14 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 		r.review(id, results[id], pulls[id], "")
 	}
 
-	r.stage = "observe exactly one verified Close from the running daemon"
-	var closed composedCloseState
-	testwait.WithinPolling(t, 15*time.Second, testwait.Poll, r.stage, func() bool {
-		closed = f.readClose("operator-auto-close", issue.Key)
-		return closed.State == "closed"
-	})
-	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil || closed.Request.Outcome != "closed" {
-		r.fail("Close did not keep a verified receipt. Observed `%+v`.", closed)
-	}
-	closeID := f.verifiedCloseEvent(issue.Key, closed.Request.RequestID, scratchActor{Kind: "session", ID: dispatch.DaemonSession(f.home.cfg.Project)})
-	r.note(closed.Request.AnsweredAt, "Dispatch Close receipt", "Verified Close `%s`, event `%s`", closed.Request.RequestID, closeID)
+	r.closeAndReplay(retro, source, landed)
+}
+
+func (r *operatorScenario) closeAndReplay(retro composedOutsideSlot, source string, landed composedFinalization) {
+	r.t.Helper()
+	t, f := r.t, r.f
+	closed := r.verifiedClose()
+	r.requireRetro(retro, source, landed)
 	before := r.counts()
 	r.requireCounts(before)
 
@@ -323,9 +339,99 @@ func composedOperatorScenario(t *testing.T, early, late string) {
 		r.fail("Replay or restart changed the daemon launch counts from `%v` to `%v`.", before, after)
 	}
 	r.requireCounts(after)
-	if reopened := f.readClose("operator-after-replay", issue.Key); reopened.Request == nil || reopened.Request.RequestID != closed.Request.RequestID {
+	r.requireRetro(retro, source, landed)
+	if reopened := f.readClose("operator-after-replay", r.issue); reopened.Request == nil || reopened.Request.RequestID != closed.Request.RequestID {
 		r.fail("Replay or restart changed the original verified Close: `%+v`.", reopened)
 	}
+}
+
+func (r *operatorScenario) bootRig(dispatchEnv ...string) {
+	r.t.Helper()
+	t := r.t
+	r.f = newComposedOutsideOn(t, t.Name()[strings.LastIndex(t.Name(), "/")+1:], nil, true, dispatchEnv...)
+	r.writes = recordOperatorWrites(t, r.f)
+	conn, err := pgx.Connect(t.Context(), r.f.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.board = conn
+	t.Cleanup(func() { _ = conn.Close(t.Context()) })
+}
+
+func (r *operatorScenario) verifiedClose() composedCloseState {
+	r.t.Helper()
+	r.stage = "observe exactly one verified Close from the running daemon"
+	var closed composedCloseState
+	testwait.WithinPolling(r.t, 25*time.Second, testwait.Poll, r.stage, func() bool {
+		closed = r.f.readClose("operator-auto-close", r.issue)
+		return closed.State == "closed"
+	})
+	if closed.Disposition == nil || *closed.Disposition != "verified" || closed.Request == nil || closed.Request.Outcome != "closed" {
+		r.fail("Close did not keep a verified receipt. Observed `%+v`.", closed)
+	}
+	closeID := r.f.verifiedCloseEvent(r.issue, closed.Request.RequestID, scratchActor{Kind: "session", ID: dispatch.DaemonSession(r.f.home.cfg.Project)})
+	r.note(closed.Request.AnsweredAt, "Dispatch Close receipt", "Verified Close `%s`, event `%s`", closed.Request.RequestID, closeID)
+	return closed
+}
+
+func (r *operatorScenario) retroSlot(view composedOutsideWorkflow, source string) composedOutsideSlot {
+	r.t.Helper()
+	producer := r.attempt(view, source)
+	var found []composedOutsideSlot
+	for _, slot := range view.Tasks {
+		if slot.Role == string(claim.RoleRetro) {
+			found = append(found, slot)
+		}
+	}
+	if !producer.Delivered || len(found) != 1 || found[0].Serves == nil || *found[0].Serves != producer.TaskKey ||
+		found[0].MergeOccurrence == nil || *found[0].MergeOccurrence == "" {
+		r.fail("Delivered source `%s` (%s, delivered %t) has retrospective slots `%+v`. Expected one slot serving the source merge.", source, producer.TaskKey, producer.Delivered, found)
+	}
+	return found[0]
+}
+
+func (r *operatorScenario) startRetro(source string, landed composedFinalization, protectedAt time.Time) composedOutsideSlot {
+	r.t.Helper()
+	r.stage = "start the retrospective for the original protected merge"
+	slot := r.retroSlot(r.snapshot("retro-for-delivery"), source)
+	worker := r.f.workerFor(r.f.home, r.issue, claim.RoleRetro, slot.Key)
+	slot = r.retroSlot(r.snapshot("retro-started"), source)
+	r.extra = append(r.extra, slot.ID)
+	r.requireRetro(slot, source, landed)
+	started := r.launchTime(worker)
+	if started.Before(protectedAt) {
+		r.fail("Retrospective `%s` launched at %s before its protected finalization at %s.", slot.Key, started, protectedAt)
+	}
+	r.note(started, "Daemon retrospective launch", "Retrospective `%s`, attempt `%s`, launch %d, occurrence `%s`, original finalization `%s`",
+		slot.Key, worker.start.Attempt, worker.start.Launch, *slot.MergeOccurrence, landed.Evidence)
+	return slot
+}
+
+func (r *operatorScenario) requireRetro(original composedOutsideSlot, source string, landed composedFinalization) {
+	r.t.Helper()
+	view := r.snapshot("retro-custody")
+	slot := r.retroSlot(view, source)
+	producer := r.attempt(view, source)
+	if producer.Report == nil || producer.Report.Commit != landed.Head || producer.Report.PullRequest == nil ||
+		producer.Report.PullRequest.Repository != landed.Repository || producer.Report.PullRequest.Number != landed.Number {
+		r.fail("The retrospective's source report `%+v` is for a different pull than protected finalization `%+v`.", producer.Report, landed)
+	}
+	if slot.Key != original.Key || *slot.MergeOccurrence != *original.MergeOccurrence || slot.Attempt != original.Attempt || slot.Attempt == "" {
+		r.fail("Retrospective custody changed for finalization `%s`: original `%+v`, current `%+v`.", landed.Evidence, original, slot)
+	}
+	var attempts int
+	if err := r.board.QueryRow(r.t.Context(), `select count(*) from workflow_task_attempts where issue_key = $1 and task_key = $2`, r.issue, slot.Key).Scan(&attempts); err != nil {
+		r.t.Fatal(err)
+	}
+	a := r.attempt(view, slot.Attempt)
+	if attempts != 1 || len(a.Launches) != 1 || a.Report != nil ||
+		len(a.Inputs) != 1 || a.Inputs[0].Attempt != source {
+		r.fail("Retrospective for `%s` has %d attempts, launches `%+v`, report `%+v` and inputs `%+v`. Expected one unfinished launch serving `%s`.",
+			landed.Evidence, attempts, a.Launches, a.Report, a.Inputs, source)
+	}
+	composedCapture(r.t, r.f.name+"-retro-custody.json", map[string]any{
+		"slot": slot, "source_attempt": source, "finalization": landed, "attempt_count": attempts,
+	})
 }
 
 func (r *operatorScenario) activateNamedMerges() {
@@ -373,20 +479,23 @@ func (r *operatorScenario) snapshot(label string) composedOutsideWorkflow {
 	return r.f.workflow(label, r.issue)
 }
 
-func (r *operatorScenario) awaitPull(pull composedPull) {
+func (r *operatorScenario) awaitPull(pull composedPull) time.Time {
 	r.t.Helper()
 	want := swapPullIdentity(r.t, pull)
+	var observed time.Time
 	testwait.WithinPolling(r.t, 12*time.Second, testwait.Poll, fmt.Sprintf("the signed Dispatch observation of pull #%d", want.Number), func() bool {
 		var at time.Time
 		err := r.board.QueryRow(r.t.Context(), `select created_at from events where issue_key = $1 and type = $4
 			and payload->>'repo' = $2 and payload->>'number' = $3 order by id limit 1`, r.issue, want.Repository, fmt.Sprint(want.Number), swapPullAttribution).Scan(&at)
 		if err == nil {
+			observed = at
 			r.note(at, "Dispatch pull attribution", "Pull `%s#%d` (repository ID `%d`, pull ID `%d`, head `%s`)", want.Repository, want.Number, want.RepositoryID, want.PullID, want.Head)
 		} else if err != pgx.ErrNoRows {
 			r.t.Fatal(err)
 		}
 		return err == nil
 	})
+	return observed
 }
 
 func (r *operatorScenario) merge(landed composedFinalization) time.Time {
@@ -474,6 +583,20 @@ func (r *operatorScenario) input(worker composedWorker, result report.Receipt, a
 	}
 }
 
+func (r *operatorScenario) requireDependency(worker composedWorker, task, source, revision, evidence string) {
+	r.t.Helper()
+	view := r.snapshot("dependency-" + worker.start.Attempt)
+	a := r.attempt(view, worker.start.Attempt)
+	key := view.slot(r.t, task).Key
+	deps := a.Definition.DependencyInputs
+	if len(deps) != 1 || deps[0].TaskKey != key || deps[0].Issue != r.issue || deps[0].Attempt != source ||
+		deps[0].Repository != composedSourceRepo || deps[0].Revision != revision || deps[0].Evidence != evidence {
+		r.fail("Attempt `%s` kept dependency evidence `%+v`. Expected task `%s`, source `%s`, revision `%s` and evidence `%s`.",
+			a.ID, deps, key, source, revision, evidence)
+	}
+	r.note(r.now(), "Dispatch dependency evidence", "Attempt `%s` consumed `%s` at `%s` with evidence `%s`", a.ID, key, revision, evidence)
+}
+
 func (r *operatorScenario) report(worker composedWorker, id string, facts report.Facts) report.Receipt {
 	r.t.Helper()
 	r.stage = "record the report for " + id
@@ -522,25 +645,45 @@ func (r *operatorScenario) review(id string, result report.Receipt, pull compose
 	}
 }
 
-func (r *operatorScenario) refuseStale(worker composedWorker, stale int64) {
+func (r *operatorScenario) refuseStale(worker composedWorker) {
 	r.t.Helper()
 	r.stage = "refuse M's stale launch confirmation"
-	view := r.snapshot("before-stale-confirmation")
-	a := r.attempt(view, worker.start.Attempt)
-	launch := a.Launches[0]
-	p := launch.Placement
-	path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d?report_write_route=reports", r.issue, a.ID, launch.Number)
-	binding := report.Binding{TeamRun: a.TeamRun, Session: launch.Session, BindingID: launch.BindingID, AgentKey: launch.Agent,
-		RoleType: launch.RoleType, Repository: p.Repository, Revision: p.Revision, ReadinessRevision: stale}
+	start := worker.start
+	path := fmt.Sprintf("/api/v2/issues/%s/runs/%s/launches/%d", start.Issue, start.Attempt, start.Launch)
+	writes := r.writes.since(0)
+	var original operatorWrite
+	var binding report.Binding
+	for _, write := range writes {
+		if strings.SplitN(write.Route, "?", 2)[0] == path &&
+			write.Status == http.StatusOK && json.Unmarshal(write.Body, &binding) == nil &&
+			binding.Session == start.Session && binding.BindingID == start.BindingID {
+			original = write
+			break
+		}
+	}
+	if original.Route == "" || binding.ReadinessRevision < 2 {
+		r.fail("No accepted daemon confirmation captured for the exact merger launch `%s/%d`.", start.Attempt, start.Launch)
+	}
+	stale := binding.ReadinessRevision - 1
+	field := []byte(fmt.Sprintf(`"readiness_revision":%d`, binding.ReadinessRevision))
+	if bytes.Count(original.Body, field) != 1 {
+		r.fail("The captured daemon confirmation has no unique readiness revision field.")
+	}
+	body := json.RawMessage(bytes.Replace(original.Body, field, []byte(fmt.Sprintf(`"readiness_revision":%d`, stale)), 1))
 	client := r.f.clients[r.f.home]
-	answer := r.f.callWith(client, "stale-confirmation", http.MethodPut, path, binding, http.StatusConflict, http.StatusOK)
+	status, answer := dispatchAnswerWithClient(r.t, client, r.f.origin, http.MethodPut, original.Route, body, func(*http.Request) {})
 	var refused struct {
 		Code string `json:"code"`
 	}
-	if err := json.Unmarshal(answer, &refused); err != nil || refused.Code != "RUN_REPORT_CONFLICT" {
-		r.fail("Stale confirmation at readiness revision %d returned `%s`. Expected HTTP 409 RUN_REPORT_CONFLICT.", stale, answer)
+	if err := json.Unmarshal(answer, &refused); err != nil || status != http.StatusConflict || refused.Code != "RUN_REPORT_CONFLICT" {
+		r.fail("Stale confirmation at readiness revision %d returned HTTP %d `%s`. Expected HTTP 409 RUN_REPORT_CONFLICT.", stale, status, answer)
 	}
 	r.note(r.now(), "Dispatch response", "Refused M's launch confirmation at stale readiness `%d` with HTTP 409 `%s`", stale, refused.Code)
+	status, answer = dispatchAnswerWithClient(r.t, client, r.f.origin, http.MethodPut, original.Route, original.Body, func(*http.Request) {})
+	if status != http.StatusOK {
+		r.fail("The original confirmation at readiness %d returned HTTP %d `%s`. Expected HTTP 200.", binding.ReadinessRevision, status, answer)
+	}
+	r.note(r.now(), "Dispatch response", "Replayed the unmodified merger confirmation at readiness `%d` with HTTP 200", binding.ReadinessRevision)
 }
 
 func (r *operatorScenario) replay(landed composedFinalization) {
@@ -607,7 +750,7 @@ func (r *operatorScenario) requireCounts(counts map[string]int) {
 	counts = maps.Clone(counts)
 	delete(counts, "unassigned architect")
 	view := r.snapshot("count-launches")
-	for _, id := range slices.Concat(operatorScenarioTasks, r.extra) {
+	for _, id := range slices.Concat(r.tasks, r.extra) {
 		key := view.slot(r.t, id).Key
 		if counts[key] != 1 {
 			r.fail("%s launched %d times. Expected exactly one launch.", id, counts[key])
@@ -622,7 +765,7 @@ func (r *operatorScenario) requireCounts(counts map[string]int) {
 	}
 }
 
-func (r *operatorScenario) timeline(early, late string) {
+func (r *operatorScenario) timeline(leaf, description string) {
 	r.t.Helper()
 	subject := os.Getenv("LEGION_E2E_OPERATOR_SUBJECT")
 	dir := os.Getenv("LEGION_E2E_OPERATOR_TIMELINES")
@@ -637,7 +780,7 @@ func (r *operatorScenario) timeline(early, late string) {
 		}
 	}
 	var out strings.Builder
-	fmt.Fprintf(&out, "# %s · %s needs A · %s\n\n- Subject revision `%s`\n- Dispatch issue `%s`\n- %s depends on A's report and %s depends on M's protected delivery.\n\n", subject, early, status, os.Getenv("LEGION_E2E_OPERATOR_REVISION"), r.issue, early, late)
+	fmt.Fprintf(&out, "# %s · %s · %s\n\n- Subject revision `%s`\n- Dispatch issue `%s`\n- %s\n\n", subject, leaf, status, os.Getenv("LEGION_E2E_OPERATOR_REVISION"), r.issue, description)
 	slices.SortStableFunc(r.rows, func(a, b operatorTransition) int { return a.at.Compare(b.at) })
 	for _, row := range r.rows {
 		fmt.Fprintf(&out, "- `%s` (%s) %s\n", row.at.UTC().Format(time.RFC3339Nano), row.source, row.detail)
@@ -659,11 +802,11 @@ func (r *operatorScenario) timeline(early, late string) {
 		}
 		_ = r.board.QueryRow(r.t.Context(), `select count(*) from events where issue_key = $1 and type = 'issue.closed'`, r.issue).Scan(&r.closes)
 	}
-	for _, id := range slices.Concat(operatorScenarioTasks, r.extra) {
+	for _, id := range slices.Concat(r.tasks, r.extra) {
 		fmt.Fprintf(&out, "| %s | %d |\n", id, counts[id])
 	}
 	fmt.Fprintf(&out, "| Tester launches | %d |\n| Close events | %d |\n", counts["testers"], r.closes)
-	if err := os.WriteFile(filepath.Join(dir, subject+"-"+early+"-needs-a.md"), []byte(out.String()), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, subject+"-"+leaf+".md"), []byte(out.String()), 0o644); err != nil {
 		r.t.Error(err)
 	}
 }

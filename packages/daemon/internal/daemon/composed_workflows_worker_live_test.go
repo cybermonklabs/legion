@@ -75,6 +75,7 @@ type composedWorker struct {
 	logPath string
 	reused  bool
 	brief   string
+	role    *rigRole
 }
 
 type composedWorkerOutput struct {
@@ -98,6 +99,7 @@ type composedWorkerReportInput struct {
 	WaitForStop                             bool
 	OtherSession, OtherSubject, OtherKeyDir string
 	Review                                  *composedWorkerReviewInput
+	LauncherSavedDir                        string
 }
 
 type composedWorkerReviewInput struct {
@@ -568,7 +570,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	stream := f.streams[r].address
 	launchStore := f.streams[r].store
 	f.streams[r].mu.Unlock()
-	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
+	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath, role: role}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
 		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
@@ -873,6 +875,38 @@ func composedWorkerProcess(t *testing.T, output *json.Encoder) error {
 			if err := output.Encode(composedWorkerMessage{Review: &review}); err != nil {
 				return err
 			}
+		}
+		if submission.LauncherSavedDir != "" {
+			key, err := saveOperatorLauncherReport(submission.LauncherSavedDir, start, submission.Facts)
+			if err != nil {
+				return err
+			}
+			if err := output.Encode(composedWorkerMessage{ReportKey: key}); err != nil {
+				return err
+			}
+			var collect struct{}
+			if err := input.Decode(&collect); errors.Is(err, io.EOF) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+			answer, err := readOperatorLauncherAnswer(submission.LauncherSavedDir, key)
+			if err != nil {
+				return err
+			}
+			var receipt report.Receipt
+			if err := json.Unmarshal([]byte(answer.Body), &receipt); err != nil {
+				return err
+			}
+			if err := stream.writer.WriteFrame(shimwire.AgentEnd{}); err != nil {
+				return err
+			}
+			if err := stream.writer.WriteFrame(shimwire.PromptResult{
+				ID: prompt.ID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted,
+			}); err != nil {
+				return err
+			}
+			return output.Encode(composedWorkerMessage{Receipt: &receipt, ReportKey: key})
 		}
 		runPath := "/api/v2/issues/" + start.Issue + "/runs/" + start.Attempt
 		path := runPath + "/reports"

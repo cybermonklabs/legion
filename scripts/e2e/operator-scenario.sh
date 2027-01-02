@@ -40,7 +40,13 @@ from pathlib import Path
 
 source, target, output = map(Path, sys.argv[1:])
 tests = Path('packages/daemon/internal/daemon')
-names = ('composed_workflows_operator_scenario_live_test.go', 'composed_workflows_worker_live_test.go')
+names = (
+    'composed_outside_slot_test.go',
+    'composed_workflows_delivery_live_test.go',
+    'composed_workflows_operator_report_order_live_test.go',
+    'composed_workflows_operator_scenario_live_test.go',
+    'composed_workflows_worker_live_test.go',
+)
 output.write_text(json.dumps({'Replace': {str(target / tests / name): str(source / tests / name) for name in names}}))
 PY
   overlay=(-overlay "$overlay_path")
@@ -57,10 +63,11 @@ env -u LEGION_TEST_NATS_URLS -u LEGION_TEST_NATS_MONITOR_URLS \
   DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   GOFLAGS="${GOFLAGS:-} -p=4" \
-  go -C "$root/packages/daemon" test "${overlay[@]}" -tags e2e "${stamp[@]}" -count=1 -timeout=8m -v \
+  GOMAXPROCS=4 \
+  go -C "$root/packages/daemon" test "${overlay[@]}" -tags e2e "${stamp[@]}" -count=1 -timeout=15m -v \
     -run '^TestComposedOperatorScenarioLive$' ./internal/daemon 2>&1 | tee "$run_dir/test.log" || status=$?
 
-for order in c1-needs-a c2-needs-a; do
+for order in c1-needs-a c2-needs-a signed-event-first report-first; do
   name="$subject-$order.md"
   if [[ ! -s "$run_dir/$name" ]]; then
     printf '# %s · %s · NOT RUN\n\nSubject revision %s.\n\nThe live test did not emit a timeline. [Runner log](%s).\n' \
