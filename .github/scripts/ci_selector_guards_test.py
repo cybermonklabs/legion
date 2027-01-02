@@ -403,15 +403,16 @@ class RequiredTest(RequiredFixture):
     def test_a_change_of_the_rust_rules_or_the_recorder_selects_the_packages_built_on_them(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         (self.root / 'bazel').unlink()  # the fixture's stand-in for Bazel, which this selection does not run
-        observer, engine = 'tools/incremental/observer', 'tools/incremental/engine'
-        for path in ('bazel/rust/BUILD.bazel', f'{observer}/BUILD.bazel', f'{engine}/BUILD.bazel'):
+        observer, engine, lean = (f'tools/incremental/{name}' for name in ('observer', 'engine', 'lean'))
+        for path in ('bazel/rust/BUILD.bazel', *(f'{package}/BUILD.bazel' for package in (observer, engine, lean))):
             self.write(path)
         cases = (
-            ('bazel/rust/rust.MODULE.bazel', {'bazel/rust', observer, engine}),
-            ('bazel/rust/Cargo.lock', {'bazel/rust', observer, engine}),
-            ('bazel/rust/defs.bzl', {'bazel/rust', observer, engine}),
-            (f'{observer}/src/lib.rs', {observer, engine}),
-            (f'{engine}/src/lib.rs', {engine}),
+            ('bazel/rust/rust.MODULE.bazel', {'bazel/rust', observer, engine, lean}),
+            ('bazel/rust/Cargo.lock', {'bazel/rust', observer, engine, lean}),
+            ('bazel/rust/defs.bzl', {'bazel/rust', observer, engine, lean}),
+            (f'{observer}/src/lib.rs', {observer, engine, lean}),
+            (f'{engine}/src/lib.rs', {engine, lean}),
+            (f'{lean}/src/lib.rs', {lean}),
         )
         for path, selected in cases:
             with self.subTest(path=path):

@@ -1,0 +1,64 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library")
+load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/rust:defs.bzl", "program_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The package's filegroups, which //:gazelle_test and //:tree read for every package.
+all_files()
+
+DEPS = [
+    "//tools/incremental/engine:incremental",
+    "@rust_crates//:sha2",
+]
+
+LIBRARY = glob(["src/**/*.rs"])
+
+rust_library(
+    name = "leanplug",
+    srcs = LIBRARY,
+    crate_name = "leanplug",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    deps = DEPS,
+)
+
+# The tests. As in //tools/incremental/engine, each test program is a rust_binary that rustc builds with --test, and a
+# program_test runs it (bazel/rust/defs.bzl). They run where the tests of the other two packages run, on the runner
+# (no-remote).
+
+# The library's unit tests.
+rust_binary(
+    name = "unit_tests",
+    testonly = True,
+    srcs = LIBRARY,
+    crate_name = "leanplug",
+    crate_root = "src/lib.rs",
+    edition = "2024",
+    rustc_flags = ["--test"],
+    deps = DEPS,
+)
+
+program_test(
+    name = "leanplug_test",
+    size = "small",
+    program = ":unit_tests",
+    tags = ["no-remote"],
+)
+
+rust_binary(
+    name = "rule_tests",
+    testonly = True,
+    srcs = ["tests/rule.rs"] + glob(["tests/records/**/*.rs"]),
+    crate_root = "tests/rule.rs",
+    edition = "2024",
+    rustc_flags = ["--test"],
+    deps = DEPS + [":leanplug"],
+)
+
+program_test(
+    name = "rule_test",
+    size = "small",
+    program = ":rule_tests",
+    tags = ["no-remote"],
+)

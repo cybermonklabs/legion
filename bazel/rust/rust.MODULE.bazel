@@ -1,5 +1,5 @@
-# Rust: the rules, the toolchain and the crates of tools/incremental/observer and tools/incremental/engine. A change here
-# selects the tests of both packages (.github/scripts/ci-required.py).
+# Rust: the rules, the toolchain and the crates of tools/incremental/observer, engine and lean. A change here selects the
+# tests of these packages (.github/scripts/ci-required.py).
 
 # rules_rust holds each archive of Rust 1.98.0 to the sha256 in its rust/private/known_shas.bzl, and the registry holds
 # rules_rust to its integrity.
@@ -13,7 +13,7 @@ rust.toolchain(
 )
 use_repo(rust, "rust_toolchains")
 
-# One set of crates for both packages: the crates that their Cargo.toml files name, with the features that they ask for.
+# One set of crates for all of them: the crates that their Cargo.toml files name, with the features that they ask for.
 # They are named here, as crate_universe cannot read the engine's Cargo.toml: it names the recorder by the path
 # ../observer, which its copy of a package does not have. Cargo.lock beside this file holds each crate at the version and
 # checksum of the packages' own Cargo.lock files, and is held to its own checksums.

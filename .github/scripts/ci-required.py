@@ -622,9 +622,11 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 (path.startswith('scripts/biome-design/') and path.endswith('.grit'))):
             script_tests.add('check_biome_design_test')
         if path.startswith('bazel/rust/'):  # the Rust rules, the crates of tools/incremental and the test rule
-            packages.update(('tools/incremental/observer', 'tools/incremental/engine'))
+            packages.update(('tools/incremental/observer', 'tools/incremental/engine', 'tools/incremental/lean'))
         if path.startswith('tools/incremental/observer/'):  # the engine is built on the recorder
-            packages.add('tools/incremental/engine')
+            packages.update(('tools/incremental/engine', 'tools/incremental/lean'))
+        if path.startswith('tools/incremental/engine/'):  # the Lean plug-in is built on the engine
+            packages.add('tools/incremental/lean')
         for tree in ([after] if status == 'A' and not boundary else [before, after]):
             package = next((parent for parent in parents if parent in tree), None)
             if package is None or tree[package] not in ('100644', '100755'):
