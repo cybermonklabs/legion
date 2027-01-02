@@ -159,7 +159,7 @@ func (f *composedOutside) observeReadbackClose(eventID string, afterCheck int, r
 	})
 	before := f.readClose("before-close-notice-duplicate", issue)
 	receipts := func() map[string]bool {
-		return map[string]bool{"dispatch": f.home.processed("dispatch", factID), "dispatch-notice": f.home.processed("dispatch-notice", factID)}
+		return map[string]bool{"dispatch": f.home.processed("dispatch", factID), "dispatch-notice": f.home.processed(dispatchNoticeSource, issue+"/"+factID)}
 	}
 	processedBefore := receipts()
 	mark := f.proxy.count()
