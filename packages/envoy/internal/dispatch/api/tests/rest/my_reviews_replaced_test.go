@@ -55,14 +55,14 @@ func replacedMyReviews(t *testing.T, served *api.ServerForTest, login string, fi
 	if err != nil {
 		t.Fatalf("read the replaced statement: %v", err)
 	}
-	reviews, err := documents.CollectMyReviewsForTest(rows, limit, offset)
+	reviews, err := documents.CollectMyReviewsForTest(rows)
 	if err != nil {
 		t.Fatalf("collect the replaced statement's rows: %v", err)
 	}
 	return reviews
 }
 
-func requireReplacedMyReviews(t *testing.T, handler http.Handler, route, login, filters string, read func(limit, offset int) (answer any, total int)) int {
+func requireReplacedMyReviews(t *testing.T, handler http.Handler, login, filters string, read func(limit, offset int) (answer any, total int)) int {
 	t.Helper()
 	_, total := read(1, 0)
 	pages := [][2]int{{200, 0}, {3, 2}, {50, max(total-1, 0)}, {50, total}, {50, total + 1}}
@@ -75,7 +75,7 @@ func requireReplacedMyReviews(t *testing.T, handler http.Handler, route, login, 
 		answer, _ := read(page[0], page[1])
 		want := httptest.NewRecorder()
 		core.WriteJSON(want, http.StatusOK, answer)
-		path := fmt.Sprintf("%s?limit=%d&offset=%d&%s", route, page[0], page[1], filters)
+		path := fmt.Sprintf("/api/v2/me/reviews?limit=%d&offset=%d&%s", page[0], page[1], filters)
 		got := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, login)
 		if got.Code != http.StatusOK || !bytes.Equal(got.Body.Bytes(), want.Body.Bytes()) {
 			t.Errorf("%s: GET %s: status=%d\ngot  %s\nwant %s", login, path, got.Code, got.Body, want.Body)
@@ -170,52 +170,6 @@ func seedReplacedReviews(t *testing.T) replacedReviewsSeed {
 	return replacedReviewsSeed{handler: handler, served: served, root: root.Key, child: child.Key}
 }
 
-func TestMyReviewsAnswerWhatTheReplacedStatementAnswers(t *testing.T) {
-	t.Parallel()
-	seed := seedReplacedReviews(t)
-	bound := func(name string, seconds int) string {
-		return name + "=" + url.QueryEscape(replacedReviewsFrom.Add(time.Duration(seconds)*time.Second).Format(time.RFC3339Nano))
-	}
-	for _, reader := range []struct {
-		login   string
-		filters string
-		total   int
-	}{
-		{"alice", "", 38},
-		{"alice", "project=TEST", 22},
-		{"alice", "project=OTHER", 16},
-		{"alice", "project=TEST&project=OTHER", 38},
-		{"alice", "project=NONE", 0},
-		{"alice", "root=" + seed.root, 22},
-		{"alice", "root=" + seed.child, 14},
-		{"alice", "root=TEST-999999", 0},
-		{"alice", "through_token=yes", 19},
-		{"alice", "through_token=no", 19},
-		{"alice", "through_token=laptop", 9},
-		{"alice", "through_token=absent", 0},
-		{"alice", bound("since", 3), 23},
-		{"alice", bound("until", 3), 21},
-		{"alice", "project=TEST&" + bound("until", 3), 12},
-		{"alice", "project=TEST&root=" + seed.child + "&through_token=yes&" + bound("since", 0) + "&" + bound("until", 2), 4},
-		{"bob", "", 7},
-		{"bob", "root=" + seed.child, 4},
-	} {
-		t.Run(reader.login+"?"+reader.filters, func(t *testing.T) {
-			filters, err := ownhistory.Parse(httptest.NewRequest(http.MethodGet, "/api/v1/me/reviews?"+reader.filters, nil))
-			if err != nil {
-				t.Fatalf("read the filters: %v", err)
-			}
-			total := requireReplacedMyReviews(t, seed.handler, "/api/v1/me/reviews", reader.login, reader.filters, func(limit, offset int) (any, int) {
-				reviews := replacedMyReviews(t, seed.served, reader.login, filters, limit, offset)
-				return reviews, reviews.Total
-			})
-			if total != reader.total {
-				t.Errorf("the replaced statement lists %d rows, want %d", total, reader.total)
-			}
-		})
-	}
-}
-
 func TestMyReviewsOnV2AnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 	t.Parallel()
 	seed := seedReplacedReviews(t)
@@ -252,7 +206,7 @@ func TestMyReviewsOnV2AnswerWhatTheReplacedStatementAnswers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the filters: %v", err)
 			}
-			total := requireReplacedMyReviews(t, seed.handler, "/api/v2/me/reviews", reader.login, historyQuery(reader.query), func(limit, offset int) (any, int) {
+			total := requireReplacedMyReviews(t, seed.handler, reader.login, historyQuery(reader.query), func(limit, offset int) (any, int) {
 				reviews, all := replacedMyReviews(t, seed.served, reader.login, filters, limit, offset), replacedMyReviews(t, seed.served, reader.login, filters, 1, 0).Total
 				page := reader.query.PageQuery
 				page.Limit, page.Offset = limit, offset
