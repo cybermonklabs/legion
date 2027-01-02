@@ -536,6 +536,9 @@ func (c *Conn) request(ctx context.Context, frame shimwire.Frame, id, deliveryID
 	if err := c.writeWithin(ctx, frame); err != nil {
 		return nil, err
 	}
+	if cancel, ok := ctx.Value(shimwire.ModelTotals{}).(context.CancelFunc); ok {
+		cancel()
+	}
 	select {
 	case got := <-answer:
 		return got, nil
