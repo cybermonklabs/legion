@@ -439,13 +439,15 @@ The key fill ends such a row again wherever a restore has opened it (`endStepsOf
 It does the same for a table that `RetireSearchUpkeep` dropped.
 When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
 The migration that drops it leaves the table's row in `key_fills` as it is, because an older server would add a missing one again.
-Name the table in `droppedKeyFillTables` in that release, so that the key fill still ends the row behind a restore (`endStepsOfLeavingTables`) and takes each line about a row of the table out of `waits_for` in `key_fill_control`.
+Name the table in `droppedKeyFillTables` (`key_fill.go`) in that release, so that the key fill still ends the row behind a restore (`endStepsOfLeavingTables`) and takes each line about a row of the table out of `waits_for` in `key_fill_control`.
 That release moves the table's entry to `droppedTables` with the form that the `init` functions gave it, and keeps `Leaving` in it, so the migration of the release before still renders as it did.
 It also takes the table out of `contentRelations`.
 The stamp of a table in `droppedKeyFillTables` leaves `onePlanFunctions` and stays in `firstOnePlanFunctions`.
 An `init` function that names the table writes an entry for it again, so its name leaves those functions too, and each other list of the code, such as `tablesOfOneComment`.
 In the tests, `generatedStatements` leaves those stamps out, because no trigger can stand on a table that is gone.
-Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list. Its entry in `droppedTables` keeps it there, as long as that entry has the surface `content`.
+Where the table holds direct posts, the files `direct_post_columns_other`, `direct_post_policy_other` and `direct_post_stamps` name it in a list.
+Its entry in `droppedTables` keeps it there, as long as that entry has the surface `content`.
+If the table had another entry before those files, put that one in `entriesBeforeDirectPosts`.
 Two migrations with which tables leave can write one function again, and the later one leaves out the tables of both.
 So give yours the highest number, and after each merge of `main` render it again with `go test -tags testhooks ./internal/dispatch/store -run '^TestContentRowSecurityMigrationMatchesRegistry$' -update-content-row-security`.
 

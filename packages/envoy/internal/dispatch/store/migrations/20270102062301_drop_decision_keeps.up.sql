@@ -7,6 +7,7 @@
 set local lock_timeout = '500ms';
 lock table public.artifacts in access exclusive mode;
 lock table public.decision_keeps in access exclusive mode nowait;
--- legion-envoy-v102.7.0 stopped reading and writing decision_keeps, and the key fill leaves it out since cybermonklabs/legion#22250.
+-- legion-envoy-v107.3.0 stopped using decision_keeps: its key fill leaves the table alone. No server since legion-envoy-v102.7.0
+-- reads or writes it otherwise.
 -- squawk-ignore ban-drop-table
 drop table public.decision_keeps;

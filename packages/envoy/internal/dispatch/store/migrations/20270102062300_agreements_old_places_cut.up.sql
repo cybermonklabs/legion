@@ -1,9 +1,10 @@
 -- 20270102062300_agreements_old_places_cut.up.sql: nothing keeps the old places of an agreement in step with agreements any more.
 --
--- legion-envoy-v102.7.0 and the releases after it read and write agreements alone. For the release before it, triggers kept
--- the row of decision_keeps, its links and its values as agreements has them, and a view showed the answers under the name
--- answer_agreements. This file takes those triggers, their functions and the view away. 20270102062301_drop_decision_keeps then
--- drops the table, and 20270102062302_graph_tuples_old_agreements deletes the links and the values.
+-- Since legion-envoy-v102.7.0 the server answers from agreements alone, and since legion-envoy-v107.3.0 its key fill leaves
+-- decision_keeps out. For the release before legion-envoy-v102.7.0, triggers kept the row of decision_keeps, its links and its
+-- values as agreements has them, and a view showed the answers under the name answer_agreements. This file takes those
+-- triggers, their functions and the view away. 20270102062301_drop_decision_keeps then drops the table, and
+-- 20270102062302_graph_tuples_old_agreements deletes the links and the values.
 --
 -- It stops where the two do not say the same, because a row of decision_keeps that no agreement explains would be lost. The
 -- row of a decision is its newest agreement with the words of that row.

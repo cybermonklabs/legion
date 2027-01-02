@@ -7,9 +7,9 @@ A row of Dispatch belongs to a project or to an owner, which its key columns nam
 A migration adds those columns empty, with a trigger that sets them on each later insert, and one background job of the server fills the rows stored before it (`store.FillKeysInBackground`).
 The job starts after boot and holds the lease `key-fill`, so one process fills at a time.
 On a database that already held rows when the job's control row was made, the job starts paused, and an operator starts it with one statement; on a new database it runs at once.
-Before this version, run `legion-envoy-v107.3.0` or a later release on every server: this version removes the view `answer_agreements` and the table `decision_keeps`.
+Before this version, run `legion-envoy-v107.3.1` or a later release on every server: this version removes the view `answer_agreements` and the table `decision_keeps`.
 Once this version has run on a database, return to no release before that one.
-On the way to `legion-envoy-v107.3.0`, two limits hold for the operator, and both have ended once every server runs this version.
+On the way to `legion-envoy-v107.3.1`, two limits hold for the operator, and both have ended once every server runs this version.
 Start or continue no key fill until you will not return to a release before the one that brings the table `agreements`; it is not enough that every server runs it.
 If your key fill has begun, let the servers of the release before end its steps `artifact_versions`, `artifacts`, `asks`, `answer_agreements` and `decision_keeps`, and then upgrade: `envoy-dispatch migrate` refuses while one of these five has not ended, and those servers can go on with their fill.
 Other steps may still be open.

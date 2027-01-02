@@ -2725,7 +2725,53 @@ Do not roll Dispatch back past `legion-envoy-v107.3.1` (`3dcf7b911259`), the rol
 A build without cybermonklabs/legion#21934 and cybermonklabs/legion#22160 writes or walks `comment_thread_follows`, and this version drops that table.
 
 The migration `20270102062300_agreements_old_places_cut` removes the view `answer_agreements`, and the one after it the table `decision_keeps`.
-Where a stored agreement does not say who agreed, it fails with `decision_keeps and agreements differ for <n> decisions` and changes nothing: the warnings `decision_keeps <document>/<block>: no link and no event says who agreed` before it name the rows.
+Where `decision_keeps` and `agreements` do not say the same, it fails with `decision_keeps and agreements differ for <n> decisions` and changes nothing.
+This query names each of those decisions and says in `what` how the two differ:
+
+```sql
+select thing.artifact_id, thing.block_id,
+  case when k.block_id is null then 'no row in decision_keeps' when newest.login is null then 'no agreement' else 'both, but not the same' end as what,
+  k.kept_by, k.kept_at, newest.login, newest.agreed_at
+from (select artifact_id, block_id from decision_keeps
+      union select artifact_id, block_id from agreements where artifact_id is not null) thing
+left join decision_keeps k using (artifact_id, block_id)
+left join lateral (
+  select g.text_sha256, g.changed_version, g.login, g.agreed_at from agreements g
+  where g.artifact_id = thing.artifact_id and g.block_id = thing.block_id
+  order by g.text_sha256 is not distinct from k.text_sha256 desc, g.agreed_at desc, g.id desc limit 1) newest on true
+where (k.text_sha256, k.changed_version, k.kept_by, k.kept_at)
+  is distinct from (newest.text_sha256, newest.changed_version, newest.login, newest.agreed_at);
+```
+
+Repair each decision, and run `migrate` again.
+
+A decision with `no agreement` has a row in `decision_keeps` alone.
+This is the known cause: nothing recorded whether the person or an agent of theirs agreed, so `20270101183002_agreements_decisions` left the row out and logged a warning.
+Store these rows as agreements of the people that they name:
+
+```sql
+insert into agreements (login, artifact_id, block_id, text_sha256, changed_version, agreed_at)
+select k.kept_by, k.artifact_id, k.block_id, k.text_sha256, k.changed_version, k.kept_at from decision_keeps k
+where not exists (select from agreements g where g.artifact_id = k.artifact_id and g.block_id = k.block_id);
+```
+
+Each then counts as the person's own agreement.
+If you do not want that, delete the row of `decision_keeps` instead.
+
+A decision with `no row in decision_keeps` has an agreement alone.
+This writes the missing rows, and changes no agreement:
+
+```sql
+insert into decision_keeps (artifact_id, block_id, text_sha256, changed_version, kept_by, kept_at)
+select distinct on (g.artifact_id, g.block_id) g.artifact_id, g.block_id, g.text_sha256, g.changed_version, g.login, g.agreed_at
+from agreements g
+where g.artifact_id is not null and not exists (select from decision_keeps k where k.artifact_id = g.artifact_id and k.block_id = g.block_id)
+order by g.artifact_id, g.block_id, g.agreed_at desc, g.id desc;
+```
+
+It can log the warning `no link and no event says who agreed` for a row, which you can ignore here.
+
+Where a decision has `both, but not the same`, compare the two rows by hand, and correct the wrong one.
 
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
