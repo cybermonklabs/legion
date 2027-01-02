@@ -1695,3 +1695,66 @@ func TestTheMergeBotAndTheWindowShareTheBotsRefusals(t *testing.T) {
 		})
 	}
 }
+
+func TestFollowupProbe(t *testing.T) {
+	t.Parallel()
+	older := func(p *mergewindow.PullRequest) {
+		p.Queued, p.QueueHead = true, "older"
+		p.Unread = append(p.Unread, mergewindow.UnreadQueue)
+	}
+	for _, row := range []struct {
+		name              string
+		backlog, excluded bool
+		known             bool
+	}{
+		{"p1 exact", true, true, false},
+		{"p1 not backlog", false, true, false},
+		{"p1 backlog not excluded", true, false, false},
+		{"p1 backlog rank known", true, true, true},
+		{"p1 not backlog rank known", false, true, true},
+	} {
+		rank := issueAt("ACME", 5)
+		if !row.known {
+			rank.Known, rank.Unread = false, "the delivery rank of #2"
+		}
+		two := pull(2, rank, layerOf(7, "b3"), older)
+		two.IssueBacklog = row.backlog
+		s := window(pull(1, issueAt("ACME", 50)), pull(3, issueAt("ACME", 60), layerOf(7, "main"), older), two)
+		take2 := mergewindow.BotTake{Unread: "the delivery rank of #2"}
+		if row.known {
+			take2 = mergewindow.BotTake{Unread: "the queue of #2"}
+		}
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: take2}}
+		if row.excluded {
+			s.Bot.Excluded = []mergewindow.HeadRef{{Number: 3, Head: headOf(3)}}
+		}
+		h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(1), headOf(2))...)).Heads, 1)
+		t.Errorf("PROBE %s #1: kind=%v title=%q unread=%q asked=%v line=%q", row.name, v.Kind, h.Title, v.Unread, v.Asked, v.Line)
+	}
+	for _, row := range []struct {
+		name string
+		rank mergewindow.DeliveryRank
+		cap  int
+	}{
+		{"p2 exact", mergewindow.DeliveryRank{}, 2},
+		{"p2 rank below", issueAt("ACME", 50), 2},
+		{"p2 rank above", issueAt("ACME", 20), 2},
+		{"p2 cap0", mergewindow.DeliveryRank{}, 0},
+		{"p2 cap0 rank below", issueAt("ACME", 50), 0},
+	} {
+		s := window(
+			pull(1, issueAt("ACME", 40), layerOf(7, "b4"), older),
+			pull(2, row.rank, layerOf(8, "main")),
+			pull(3, issueAt("ACME", 70), layerOf(8, "b2"), queued),
+			pull(4, issueAt("ACME", 60), layerOf(7, "main")))
+		s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: {Take: true}, 3: {Unread: "the issue results of #3", ResultsUnread: true}}}
+		s.RunningHolderLimit = 90 * time.Minute
+		s.QueueCap = row.cap
+		edges := slices.Concat(conflictEdges(headOf(1), headOf(2)), conflictEdges(headOf(1), headOf(3)), conflictEdges(headOf(1), headOf(4)), conflictEdges(headOf(2), headOf(4)), conflictEdges(headOf(3), headOf(4)))
+		a := answer(s, edges...)
+		for _, n := range []int{2} {
+			h, v := verdictOf(t, mergewindow.Evaluate(s, a).Heads, n)
+			t.Errorf("PROBE %s #%d: kind=%v title=%q unread=%q asked=%v line=%q replayed=%q", row.name, n, v.Kind, h.Title, v.Unread, v.Asked, v.Line, mergewindow.ReplayedFacts(s, a, n))
+		}
+	}
+}
