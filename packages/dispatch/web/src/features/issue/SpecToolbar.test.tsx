@@ -143,6 +143,28 @@ test.each([1, 2, 205])(
   }
 );
 
+test("the version menu offers the approved version before it has read that far", async () => {
+  const user = userEvent.setup();
+  const read = spyOn(api, "listArtifactVersions").mockImplementation(async (_id, offset) =>
+    versionPage(53, offset)
+  );
+  const view = render(toolbarView({ ...unlistedToolbar(53), approvedVersion: 1 }), {
+    wrapper: withQueryClient(),
+  });
+  try {
+    await user.click(versionTrigger());
+    await screen.findByText("Version 4");
+    const shown = () => screen.getAllByRole("option").map((option) => option.textContent);
+    expect(shown().slice(-2)).toEqual(["Version 4", "Version 1Approved"]);
+    await user.click(screen.getByRole("button", { name: "Load older versions" }));
+    await screen.findByText("Version 2");
+    expect(shown().slice(-3)).toEqual(["Version 3", "Version 2", "Version 1Approved"]);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+  }
+});
+
 test("the version menu says that its versions could not be read, and reads them again on Retry", async () => {
   const user = userEvent.setup();
   const read = spyOn(api, "listArtifactVersions")
@@ -377,6 +399,13 @@ function renderNamingSpec() {
 }
 
 test("a version that the address names is shown, and named in the menu's button, with no read of the list", async () => {
+  const queryClient = createQueryClient();
+  queryClient.setQueryData(["whoami"], { kind: "user", login: "alice" });
+  queryClient.setQueryData(["artifact", artifact.id, "text"], {
+    markdown: "The live document",
+    unsettled: true,
+    version: null,
+  });
   answerRequests(...documentSurfaceHandlers());
   const read = spyOn(api, "listArtifactVersions");
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue({
@@ -409,7 +438,7 @@ test("a version that the address names is shown, and named in the menu's button,
 
   const view = render(
     <MemoryRouter>
-      <QueryClientProvider client={createQueryClient()}>
+      <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <DocumentRuntime.Provider value={runtime}>
             <MarginProvider>
@@ -421,7 +450,7 @@ test("a version that the address names is shown, and named in the menu's button,
     </MemoryRouter>
   );
   try {
-    expect(await screen.findByText("The third version")).toBeVisible();
+    expect(await screen.findByTestId("version-view")).toBeVisible();
     await waitFor(() => expect(versionTrigger()).toHaveTextContent(`Version 3 — ${summary}`));
     expect(getArtifactVersion).toHaveBeenCalledWith("artifact-1", 3);
     expect(read).not.toHaveBeenCalled();

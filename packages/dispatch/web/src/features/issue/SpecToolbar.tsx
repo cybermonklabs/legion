@@ -40,6 +40,10 @@ export function SpecToolbar({
     toolbar.versions,
     versionsOpen
   );
+  const approved = toolbar.approvedVersion;
+  const numbers = versions.map((item) => item.number);
+  const listed =
+    approved === undefined || numbers.includes(approved) ? numbers : [...numbers, approved];
   const versionLabels = new Map(
     versions.map((item) => [
       String(item.number),
@@ -66,14 +70,12 @@ export function SpecToolbar({
           onScrollEnd={onScrollEnd}
           open={versionsOpen}
           optionDetail={(value) =>
-            toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
-              ? "Approved"
-              : undefined
+            approved !== undefined && value === String(approved) ? "Approved" : undefined
           }
           optionLabel={(value) =>
             value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
           }
-          options={["", ...versions.map((item) => String(item.number))]}
+          options={["", ...listed.map(String)]}
           searchLabel="Search versions"
           value={shown}
         />

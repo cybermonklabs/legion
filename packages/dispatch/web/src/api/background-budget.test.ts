@@ -9,6 +9,8 @@ import { MemoryRouter } from "react-router-dom";
 import { quietConsoleError } from "../__tests__/act-warnings";
 import { referencedByPageAt } from "../__tests__/graph-fixture";
 import { installIntersectionObserver } from "../__tests__/intersection-observer";
+import { details } from "../__tests__/issue-picks";
+import { issueRead as issueAnswer } from "../__tests__/issue-read";
 import { installFakeLiveSockets } from "../__tests__/live-socket-harness";
 import { restorePageVisibility, setPageHidden } from "../__tests__/page-visibility";
 import { useSubagentTranscript } from "../features/agent-view/useSubagentTranscript";
@@ -84,7 +86,7 @@ beforeEach(() => {
   ) => {
     const read = new Headers(init?.headers).get("Dispatch-Web-Read");
     sent.push({ at: Date.now(), path: path.split("?")[0] ?? "", read });
-    return Response.json({});
+    return Response.json(path.startsWith("/api/v2/issues/CORE-1?") ? issueAnswer(details) : {});
   }) as typeof fetch);
 });
 

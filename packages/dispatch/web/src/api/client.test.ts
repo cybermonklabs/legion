@@ -184,7 +184,8 @@ test.each(["artifacts", "children", "open_asks", "progress", "reach"] as const)(
 );
 
 test("an open ask that comes without its question is refused", async () => {
-  const read = { ...issueRead(details), open_asks: [{ id: "ask-1", state: "open" }] };
+  const openAsk = { id: "ask-1", multiple: false, options: [], state: "open", urgency: "med" };
+  const read = { ...issueRead(details), open_asks: [openAsk] };
   const { fetch } = scriptedFetch([() => Response.json(read)]);
 
   await expect(createApiClient(fetch).getIssue("CORE-1")).rejects.toThrow(
