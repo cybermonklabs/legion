@@ -1,0 +1,5 @@
+set -u; export GOFLAGS=-buildvcs=false; cd packages/envoy/infra; go test ./gcp -run 'Connection|DispatchRole|Dispatch.*Pool|Role' -timeout 40m 2>&1 | grep -v '^=== ' | tail -40; echo '== inf end'; cd ..
+go test -tags testhooks ./internal/dispatch/processes/... ./internal/dispatch/upkeep ./internal/dispatch/embedqueue ./internal/dispatch/testlimits ./internal/dispatch/keywordfill -timeout 40m 2>&1 | grep -v '^=== \|^\s*--- PASS\|^time=\|^{' | tail -120; echo '== registry end'
+go test -tags testhooks ./internal/dispatch/store -run 'FunctionList|Parallel|Pool|Connection|Trigger|KeyFill|Statement|Standing|RowSecurity|Migrat|LeasesOf|Readers|Floor' -timeout 60m 2>&1 | grep -v '^=== \|^\s*--- PASS\|^time=\|^{' | tail -150; echo '== store end'
+go test -tags testhooks ./internal/dispatch/api/tests/search -run 'TestAListForEachKind|KeywordList' -timeout 30m 2>&1 | grep -v '^=== \|^\s*--- PASS\|^time=\|^{' | tail -60; echo '== search end'
+go test -tags testhooks ./cmd/dispatch -run 'Registration|CoverageCount|Role|Lease|BootRepair|Healthz|Dropped|Prune|Retire' -timeout 60m 2>&1 | grep -v '^=== \|^\s*--- PASS\|^time=\|^{' | tail -150; echo '== cmd end'

@@ -1,0 +1,5 @@
+//packages/envoy:go_vet_linux
+//packages/envoy:go_vet_darwin
+//packages/envoy/infra:go_vet_live
+//packages/envoy/infra:go_vet_darwin
+//:gazelle_test
