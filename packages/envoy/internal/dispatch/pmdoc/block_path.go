@@ -65,7 +65,7 @@ func tablePosition(doc, table *Node, id string, below []int) *TablePosition {
 	return position
 }
 
-func headerAbove(spans *renderer, table *Node, row, column int) (string, bool) {
+func headerAbove(spans *gridBudget, table *Node, row, column int) (string, bool) {
 	header := layoutTable(spans, table).cellHeaders(table, row)[column]
 	if header < 0 {
 		return "", false
@@ -73,14 +73,14 @@ func headerAbove(spans *renderer, table *Node, row, column int) (string, bool) {
 	return oneLineText(table.Children[0].Children[header]), true
 }
 
-func spansBefore(doc, table *Node) *renderer {
-	spans := &renderer{spanBudget: maxSpanCells}
+func spansBefore(doc, table *Node) *gridBudget {
+	spans := newGridBudget()
 	Walk(doc, func(node *Node) bool {
 		if node == table {
 			return false
 		}
-		if node.Type == "table" && spans.spanBudget > 0 {
-			spans.tableGrid(node)
+		if node.Type == "table" && spans.left > 0 {
+			tableGrid(node, spans)
 		}
 		return true
 	})
@@ -100,8 +100,8 @@ type tableLayout struct {
 	covering []int
 }
 
-func layoutTable(spans *renderer, table *Node) tableLayout {
-	grid, headerCells := spans.tableGrid(table)
+func layoutTable(spans *gridBudget, table *Node) tableLayout {
+	grid, headerCells := tableGrid(table, spans)
 	headerRow := table.Children[0].Children
 	layout := tableLayout{grid: grid, covering: make([]int, headerCells)}
 	next := 0
@@ -151,15 +151,15 @@ func (d ValidDocument) TableRows() (map[string][]TableRow, error) {
 	}
 	doc := d.doc
 	rows := map[string][]TableRow{}
-	spans := &renderer{spanBudget: maxSpanCells}
+	spans := newGridBudget()
 	Walk(doc, func(node *Node) bool {
 		if node.Type != "table" {
 			return true
 		}
 		id := node.ID()
 		if _, earlier := rows[id]; id == "" || earlier {
-			if spans.spanBudget > 0 {
-				spans.tableGrid(node)
+			if spans.left > 0 {
+				tableGrid(node, spans)
 			}
 			return true
 		}
@@ -178,7 +178,7 @@ func (d ValidDocument) BlockPathsAndTableRows() (map[string]BlockPath, map[strin
 	if d.doc == nil {
 		return nil, nil, wantsDocument("BlockPathsAndTableRows")
 	}
-	walker := blockPathWalker{paths: map[string]BlockPath{}, rows: map[string][]TableRow{}, spans: &renderer{spanBudget: maxSpanCells}}
+	walker := blockPathWalker{paths: map[string]BlockPath{}, rows: map[string][]TableRow{}, spans: newGridBudget()}
 	walker.children(d.doc, nil)
 	return walker.paths, walker.rows, nil
 }
@@ -204,7 +204,7 @@ type blockPathWalker struct {
 	paths map[string]BlockPath
 	rows  map[string][]TableRow
 	stack []BlockPathEntry
-	spans *renderer
+	spans *gridBudget
 }
 
 func (w *blockPathWalker) children(parent *Node, table *TablePosition) {

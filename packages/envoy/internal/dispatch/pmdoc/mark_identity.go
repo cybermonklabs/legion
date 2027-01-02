@@ -65,16 +65,10 @@ func (b *identityWriter) flag(set bool) {
 	}
 }
 
-// coreField is a typed field of a mark's core: writeIdentity writes it as equalAttr compares it,
-// whether it is held and its value, and reports whether it differs from an absent field.
+// coreField is a typed field of a mark's core. What equalAttr compares of it is whether it is held
+// and its value.
 type coreField interface {
-	writeIdentity(*identityWriter) bool
-}
-
-func (a Attr[T]) writeIdentity(b *identityWriter) bool {
-	b.flag(a.state == attrHeld)
-	b.strict(a.value)
-	return a.state == attrHeld || !reflect.ValueOf(&a.value).Elem().IsZero()
+	Raw() (value any, held, zero bool)
 }
 
 // core writes a mark's typed fields, each as equalAttr compares it, as its type's equalMark does:
@@ -96,7 +90,10 @@ func (b *identityWriter) core(typ string, core CoreMarkAttrs) {
 	b.tag('c')
 	set := false
 	for field := range value.NumField() {
-		set = value.Field(field).Interface().(coreField).writeIdentity(b) || set
+		raw, held, zero := value.Field(field).Interface().(coreField).Raw()
+		b.flag(held)
+		b.strict(raw)
+		set = set || held || !zero
 	}
 	if !set {
 		b.buf = append(b.buf[:start], '0')

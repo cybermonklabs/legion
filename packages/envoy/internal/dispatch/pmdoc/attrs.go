@@ -8,8 +8,6 @@ import (
 	"slices"
 	"strings"
 	"unsafe"
-
-	"github.com/reearth/ygo/crdt"
 )
 
 type attrState uint8
@@ -35,6 +33,11 @@ func (a Attr[T]) Or(def T) T {
 		return a.value
 	}
 	return def
+}
+
+// Raw is the value as it stands, whether it is held, and whether it is its type's zero value.
+func (a Attr[T]) Raw() (value any, held, zero bool) {
+	return a.value, a.state == attrHeld, reflect.ValueOf(&a.value).Elem().IsZero()
 }
 
 func IntOr(a Attr[float64], def int) int {
@@ -267,8 +270,10 @@ func boxedWeight(value any) int64 {
 		return treeListBoxed + int64(cap(value))
 	case map[string]any:
 		return attrsWeight(value)
-	case crdt.Attributes:
-		return attrsWeight(value)
+	default:
+		if attrs, _, ok := namedAttrMap(value); ok {
+			return attrsWeight(attrs)
+		}
 	}
 	return 0
 }
@@ -1089,10 +1094,11 @@ func sameRawAttrValue(a, b any) bool {
 	case map[string]any:
 		bv, ok := b.(map[string]any)
 		return ok && sameRawAttrMap(av, bv)
-	case crdt.Attributes:
-		bv, ok := b.(crdt.Attributes)
-		return ok && sameRawAttrMap(av, bv)
 	default:
+		if av, named, ok := namedAttrMap(a); ok {
+			bv, other, ok := namedAttrMap(b)
+			return ok && named == other && sameRawAttrMap(av, bv)
+		}
 		return reflect.DeepEqual(a, b)
 	}
 }

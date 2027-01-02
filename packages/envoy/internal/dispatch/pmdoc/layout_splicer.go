@@ -118,7 +118,7 @@ func (s *splicer) rerender(old int) bool {
 	if err != nil || node == nil {
 		return false
 	}
-	s.r.spanBudget += s.charge(old)
+	s.r.spans.left += s.charge(old)
 	written := asWritten(node)
 	return s.render(touchedBlock{node: node, written: written, labels: definitionLabels(written)}, old)
 }
@@ -133,7 +133,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 		}
 	}
 	other := s.markers.next(markerClass(written))
-	spans := r.spanBudget
+	spans := r.spans.left
 	r.rowLines = nil
 	if old >= 0 && s.was != nil && node.Type == "table" {
 		before, err := s.was(old)
@@ -148,7 +148,7 @@ func (s *splicer) render(block touchedBlock, old int) bool {
 	if len(block.labels) > 0 && !s.keptLabels {
 		s.next.labels = append(s.next.labels, blockLabels{block: int32(index), labels: block.labels})
 	}
-	s.next.appendRendered(renderedFlags(written, other), r.b.Len(), spans-r.spanBudget)
+	s.next.appendRendered(renderedFlags(written, other), r.b.Len(), spans-r.spans.left)
 	return true
 }
 
@@ -160,7 +160,7 @@ func (r *renderer) blockAtItsPlace(node, written *Node, index int, otherMarker b
 	start := r.b.Len()
 	r.block(written, "")
 	r.countRendered(r.b.Len() - start)
-	return r.err == nil && r.carriesNothingPastABlock() && uint64(r.b.Len()) <= math.MaxUint32 && !r.wroteBlankEmptyCode && !r.spansCutShort
+	return r.err == nil && r.carriesNothingPastABlock() && uint64(r.b.Len()) <= math.MaxUint32 && !r.wroteBlankEmptyCode && !r.spans.cutShort
 }
 
 func (s *splicer) carry(old int) {

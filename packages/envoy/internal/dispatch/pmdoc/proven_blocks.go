@@ -294,7 +294,7 @@ func renderPart(doc *Node, blocks blockSpan, markers listMarkers, labels footnot
 	if len(doc.Children) < 2 {
 		return "", nil
 	}
-	r := &renderer{footnoteLabels: labels, spanBudget: maxSpanCells}
+	r := &renderer{footnoteLabels: labels, spans: gridBudget{left: maxSpanCells}}
 	if blocks.first > 0 {
 		r.b.WriteString("\n\n")
 	}
@@ -307,7 +307,7 @@ func renderPart(doc *Node, blocks blockSpan, markers listMarkers, labels footnot
 		node := doc.Children[index]
 		written := asWritten(node)
 		class := markerClass(written)
-		if !r.blockAtItsPlace(node, written, index, markers.next(class)) || r.spanBudget != maxSpanCells {
+		if !r.blockAtItsPlace(node, written, index, markers.next(class)) || r.spans.left != maxSpanCells {
 			return "", nil
 		}
 		writes = writes || class != blockEmptyParagraph

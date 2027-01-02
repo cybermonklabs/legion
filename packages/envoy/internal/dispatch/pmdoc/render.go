@@ -38,8 +38,7 @@ type renderer struct {
 	otherListMarker                    bool
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
-	spanBudget                         int
-	spansCutShort                      bool
+	spans                              gridBudget
 	err                                error
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
@@ -81,7 +80,7 @@ func (b *SpanBudget) Render(doc *Node) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	b.cells = r.spanBudget
+	b.cells = r.spans.left
 	return r.b.String(), nil
 }
 
@@ -122,7 +121,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells, written: written}
+		r = &renderer{spans: gridBudget{left: spanCells}, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
@@ -145,7 +144,7 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 }
 
 func renderBlocks(doc *Node, labels footnoteLabelSet, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spans: gridBudget{left: spanCells}}
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
 	}
@@ -232,7 +231,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 			r.writeSyntax("\n" + strings.TrimRight(prefix, " ") + "\n")
 		}
 		r.otherListMarker = otherMarkers[i]
-		spans := r.spanBudget
+		spans := r.spans.left
 		r.block(n, prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)

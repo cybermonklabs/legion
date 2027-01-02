@@ -11,7 +11,7 @@ func (r *renderer) table(table *Node, prefix string) {
 		r.err = fmt.Errorf("%w: table requires a header row", ErrSchema)
 		return
 	}
-	grid, _ := r.tableGrid(table)
+	grid, _ := tableGrid(table, &r.spans)
 	r.tableRow(table.Children[0], grid[0], true, prefix)
 	r.writeSyntax("\n" + prefix + "| ")
 	for i, cell := range grid[0] {
@@ -181,7 +181,7 @@ func (cell TableCodePipe) Error() string {
 	where := fmt.Sprintf("row %d, column %d", cell.Row, cell.Column)
 	if cell.Row == 0 {
 		where += " (the header row)"
-	} else if header, found := headerAbove(&renderer{spanBudget: maxSpanCells}, cell.Table, cell.Row, cell.Column); found {
+	} else if header, found := headerAbove(newGridBudget(), cell.Table, cell.Row, cell.Column); found {
 		where += fmt.Sprintf(" (under the header \"%s\")", header)
 	}
 	return fmt.Sprintf("%s holds code in %s whose text has a | right after a backslash, \"%s\", which a table cell's markdown cannot write: "+
@@ -190,91 +190,6 @@ func (cell TableCodePipe) Error() string {
 }
 
 func (TableCodePipe) Unwrap() error { return ErrSchema }
-
-func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
-	covered := map[[2]int]*Node{}
-	lastCovered := make([]int, len(table.Children))
-	limit := maxColspan
-	for index, row := range table.Children {
-		lastCovered[index] = -1
-		limit = max(limit, len(row.Children))
-	}
-	grid = make([][]*Node, len(table.Children))
-	width := 0
-	for rowIndex, row := range table.Children {
-		kind := "table_cell"
-		if row.Type == "table_header_row" {
-			kind = "table_header"
-		}
-		var cells []*Node
-		fill := func(until int) {
-			for {
-				spanning, spanned := covered[[2]int{rowIndex, len(cells)}]
-				if !spanned && (len(cells) >= until || r.spanBudget == 0) {
-					r.spansCutShort = r.spansCutShort || len(cells) < until
-					return
-				}
-				if !spanned {
-					r.spanBudget--
-				}
-				cells = append(cells, emptyTableCell(kind, spanning))
-			}
-		}
-		for _, cell := range row.Children {
-			fill(0)
-			column := len(cells)
-			spans := attrsOf[TableCellAttrs](cell.Attrs.Core)
-			columns := max(1, min(IntOr(spans.Colspan, 1), maxColspan, limit-column))
-			rows := min(max(1, IntOr(spans.Rowspan, 1)), len(table.Children)-rowIndex)
-			cells = append(cells, cell)
-			tail := min(columns-1, r.spanBudget)
-			r.spansCutShort = r.spansCutShort || tail < columns-1
-			r.spanBudget -= tail
-			for range tail {
-				cells = append(cells, emptyTableCell(kind, cell))
-			}
-			for below := 1; below < rows; below++ {
-				covers := min(1+tail, r.spanBudget)
-				r.spansCutShort = r.spansCutShort || covers < 1+tail
-				if covers == 0 {
-					break
-				}
-				r.spanBudget -= covers
-				for offset := range covers {
-					covered[[2]int{rowIndex + below, column + offset}] = cell
-				}
-				lastCovered[rowIndex+below] = max(lastCovered[rowIndex+below], column+covers-1)
-			}
-		}
-		fill(lastCovered[rowIndex] + 1)
-		grid[rowIndex] = cells
-		width = max(width, len(cells))
-	}
-	headerCells = len(grid[0])
-	for column := headerCells; column < width; column++ {
-		var under *Node
-		for _, row := range grid[1:] {
-			if column < len(row) {
-				under = row[column]
-				break
-			}
-		}
-		grid[0] = append(grid[0], emptyTableCell("table_header", under))
-	}
-	return grid, headerCells
-}
-
-const maxColspan = 1000
-
-const maxSpanCells = 100_000
-
-func emptyTableCell(kind string, like *Node) *Node {
-	return &Node{
-		Type:     kind,
-		Attrs:    paddedCellAttrs(like),
-		Children: []*Node{{Type: "paragraph"}},
-	}
-}
 
 func tableAlignment(alignment string) string {
 	switch alignment {

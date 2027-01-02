@@ -133,6 +133,49 @@ func TestAServerWriteKeepsEveryAttributeTheEditorWrote(t *testing.T) {
 	}
 }
 
+func TestANestedValueKeepsItsTypeBetweenYjsAndATree(t *testing.T) {
+	t.Parallel()
+	const integer = int64(1)<<60 + 1
+	object := map[string]any{"integer": integer, "list": []any{integer, "a"}}
+	inMark := map[string]any{"futureInteger": integer, "futureObject": object, "futureList": []any{integer, object}}
+	inBlock := maps.Clone(inMark)
+	inBlock["futureNamed"], inBlock["futureNamedList"] = crdt.Attributes(object), []any{crdt.Attributes(object)}
+	link := maps.Clone(inMark)
+	link["href"] = "https://example.com/"
+
+	paragraph := crdt.NewYXmlElement("paragraph")
+	for name, value := range inBlock {
+		paragraph.SetAttributeValue(nil, name, value)
+	}
+	text := crdt.NewYXmlText()
+	text.Insert(nil, 0, "link", crdt.Attributes{"link": link})
+	paragraph.InsertText(nil, 0, text)
+	editor, server := crdt.New(crdt.WithClientID(2)), crdt.New(crdt.WithClientID(3))
+	fragment := editor.GetXmlFragment("prosemirror")
+	editor.Transact(func(txn *crdt.Transaction) { fragment.InsertElement(txn, 0, paragraph) })
+	tree := readAttributeTree(t, editor)
+	writeAttributeTree(t, server, tree)
+
+	written := yChildElement(t, server.GetXmlFragment("prosemirror"), 0)
+	mark, ok := yOnlyTextRun(t, written).Attributes["link"].(map[string]any)
+	if !ok {
+		t.Fatalf("the written link is a %T, want a map[string]any", yOnlyTextRun(t, written).Attributes["link"])
+	}
+	for _, place := range []struct {
+		name      string
+		got, want map[string]any
+	}{{"block", written.GetAttributeValues(), inBlock}, {"mark", mark, inMark}} {
+		for name, want := range place.want {
+			if got := place.got[name]; !reflect.DeepEqual(got, want) {
+				t.Errorf("the %s holds %s = %#v, want %#v", place.name, name, got, want)
+			}
+		}
+	}
+	if read := readAttributeTree(t, server); !reflect.DeepEqual(read, tree) {
+		t.Errorf("the written document reads as %#v, want the tree that was written, %#v", read.Children[0], tree.Children[0])
+	}
+}
+
 func TestEveryAttributeHasTheEditorsNameAndItsOwnField(t *testing.T) {
 	t.Parallel()
 	nodes, marks := readEditorAttributes(t)

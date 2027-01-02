@@ -63,7 +63,7 @@ func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int)
 			l.labels = append(l.labels, blockLabels{block: int32(len(l.ends)), labels: labels})
 		}
 	}
-	l.appendRendered(flags, end, spans-r.spanBudget)
+	l.appendRendered(flags, end, spans-r.spans.left)
 }
 
 func renderedFlags(written *Node, other bool) blockFlags {
@@ -87,7 +87,7 @@ func (l *Layout) appendRendered(flags blockFlags, end, charged int) {
 
 func (l *Layout) finish(written *Node, spanCells int, r *renderer, blankEmptyCode bool) {
 	l.incremental = l.incremental && len(written.Children) >= 2 && written.Children[0].Type != "hr" &&
-		!blankEmptyCode && spanCells == maxSpanCells && !r.spansCutShort
+		!blankEmptyCode && spanCells == maxSpanCells && !r.spans.cutShort
 	l.footnotes = r.footnoteLabels
 	l.compactStructure()
 }

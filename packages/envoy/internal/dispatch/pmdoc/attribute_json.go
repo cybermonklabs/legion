@@ -3,9 +3,8 @@ package pmdoc
 import (
 	"maps"
 	"math"
+	"reflect"
 	"slices"
-
-	"github.com/reearth/ygo/crdt"
 )
 
 func nonfiniteAttrNumber(n float64) bool { return math.IsNaN(n) || math.IsInf(n, 0) }
@@ -54,13 +53,15 @@ func jsonAttrValue(value any) (replacement any, changed bool) {
 		if out := jsonAttrObject(v); out != nil {
 			return out, true
 		}
-	case crdt.Attributes:
-		if out := jsonAttrObject(v); out != nil {
-			return out, true
-		}
 	case BlockValues:
 		if out := jsonAttrObject(v); out != nil {
 			return out, true
+		}
+	default:
+		if attrs, named, ok := namedAttrMap(value); ok {
+			if out := jsonAttrObject(attrs); out != nil {
+				return attrMapAs(out, named), true
+			}
 		}
 	}
 	return nil, false
@@ -77,4 +78,24 @@ func jsonAttrObject[M ~map[string]any](attrs M) M {
 		}
 	}
 	return out
+}
+
+var (
+	plainAttrMap  = reflect.TypeFor[map[string]any]()
+	blockValueMap = reflect.TypeFor[BlockValues]()
+)
+
+// namedAttrMap reads a map of attributes whose type has a name of its own, as each map that Yjs
+// hands over has, and gives that type. BlockValues is none of these: what reads a value decides by
+// itself what it does with one.
+func namedAttrMap(value any) (attrs map[string]any, named reflect.Type, ok bool) {
+	named = reflect.TypeOf(value)
+	if named == nil || named.Kind() != reflect.Map || named == blockValueMap || !named.ConvertibleTo(plainAttrMap) {
+		return nil, nil, false
+	}
+	return reflect.ValueOf(value).Convert(plainAttrMap).Interface().(map[string]any), named, true
+}
+
+func attrMapAs(attrs map[string]any, named reflect.Type) any {
+	return reflect.ValueOf(attrs).Convert(named).Interface()
 }

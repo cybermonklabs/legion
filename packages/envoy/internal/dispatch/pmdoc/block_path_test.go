@@ -152,7 +152,7 @@ func TestBlockPathOfNamesTheHeaderTheRendererDrawsOverAWideTable(t *testing.T) {
 	}}
 	doc := &Node{Type: "doc", Children: []*Node{table}}
 	EnsureBlockIDs(doc)
-	grid, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(table)
+	grid, _ := tableGrid(table, newGridBudget())
 	if grid[0][1] != table.Children[0].Children[1] || len(grid[0]) < 1_001 || grid[1][1_000] != body[1_000] {
 		t.Fatalf("the renderer writes the header %d cells wide, %q at column 1, want Span at column 1 spanning past column 1,000", len(grid[0]), oneLineText(grid[0][1]))
 	}
@@ -357,7 +357,7 @@ func TestTableRowsColumnIsTheIndexDeleteTableColumnTakes(t *testing.T) {
 	if due.ID == "" || due.Row != 0 || due.Column != 1 || due.Header != "Due" {
 		t.Fatalf("Due = %#v, want row 0, column 1 headed Due", due)
 	}
-	grid, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(table)
+	grid, _ := tableGrid(table, newGridBudget())
 	if written := slices.Index(grid[0], table.Children[0].Children[1]); written == due.Column {
 		t.Fatalf("control: the markdown writes Due at column %d too, so this table cannot tell the two indexes apart", written)
 	}
@@ -475,10 +475,10 @@ func TestBlockPathOfHeadersOfTheFixturesAreThoseOfTheRowsAboveThem(t *testing.T)
 }
 
 func prefixColumnHeader(table *Node, row, column int) string {
-	rows, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:row+1]})
+	rows, _ := tableGrid(&Node{Type: table.Type, Children: table.Children[:row+1]}, newGridBudget())
 	at := slices.Index(rows[row], table.Children[row].Children[column])
 	headers := table.Children[0].Children
-	header, _ := (&renderer{spanBudget: maxSpanCells}).tableGrid(&Node{Type: table.Type, Children: table.Children[:1]})
+	header, _ := tableGrid(&Node{Type: table.Type, Children: table.Children[:1]}, newGridBudget())
 	grid := header[0]
 	if at >= len(grid) {
 		return ""

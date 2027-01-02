@@ -6,8 +6,6 @@ import (
 	"math"
 	"strconv"
 	"unicode/utf8"
-
-	"github.com/reearth/ygo/crdt"
 )
 
 // DisplayJSONBounded returns the complete display JSON when it fits maxBytes.
@@ -300,8 +298,6 @@ func (b *displayJSONBudget) value(value any) bool {
 		return true
 	case map[string]any:
 		return displayJSONMap(b, v)
-	case crdt.Attributes:
-		return displayJSONMap(b, v)
 	case BlockValues:
 		return displayJSONMap(b, v)
 	case json.Number:
@@ -310,6 +306,9 @@ func (b *displayJSONBudget) value(value any) bool {
 		}
 		return b.take(len(v))
 	default:
+		if attrs, _, ok := namedAttrMap(v); ok {
+			return displayJSONMap(b, attrs)
+		}
 		b.left = -1
 		return false
 	}

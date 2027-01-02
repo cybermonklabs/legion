@@ -340,10 +340,9 @@ func rawMarkAttrs(raw any) (map[string]any, bool) {
 		return nil, true
 	case map[string]any:
 		return attrs, true
-	case crdt.Attributes:
-		return attrs, true
 	default:
-		return nil, false
+		mapped, _, ok := namedAttrMap(raw)
+		return mapped, ok
 	}
 }
 
@@ -351,12 +350,6 @@ func ownedValue(value any) any {
 	switch value := value.(type) {
 	case map[string]any:
 		owned := make(map[string]any, len(value))
-		for name, item := range value {
-			owned[name] = ownedValue(item)
-		}
-		return owned
-	case crdt.Attributes:
-		owned := make(crdt.Attributes, len(value))
 		for name, item := range value {
 			owned[name] = ownedValue(item)
 		}
@@ -372,6 +365,13 @@ func ownedValue(value any) any {
 	case []string:
 		return slices.Clone(value)
 	default:
+		if attrs, named, ok := namedAttrMap(value); ok {
+			owned := make(map[string]any, len(attrs))
+			for name, item := range attrs {
+				owned[name] = ownedValue(item)
+			}
+			return attrMapAs(owned, named)
+		}
 		return value
 	}
 }

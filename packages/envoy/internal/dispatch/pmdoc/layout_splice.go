@@ -108,7 +108,7 @@ func (l *Layout) splice(markdown string, offsets []BlockOffset, runs []BlockRun,
 	}
 	s := &splicer{
 		l: l, markdown: markdown, offsets: offsets, read: read, was: was, next: next,
-		r:       &renderer{footnoteLabels: footnotes, spanBudget: maxSpanCells - keptCells},
+		r:       &renderer{footnoteLabels: footnotes, spans: gridBudget{left: maxSpanCells - keptCells}},
 		touched: change.touched, keptLabels: keptLabels,
 	}
 	slack := min(len(markdown)/16, max(2048, len(change.touched)*2048))
