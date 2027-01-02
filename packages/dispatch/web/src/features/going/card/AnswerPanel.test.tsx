@@ -4,6 +4,7 @@ import {
   GOING_ERROR_ANSWER_FAILED,
   GOING_ERROR_NO_MODEL_CONFIGURED,
   GOING_ERROR_SEARCH_FAILED,
+  GOING_EVENT_CHANGED,
   GOING_EVENT_END,
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
@@ -11,7 +12,7 @@ import {
   GOING_EVENT_TEXT,
   GOING_EVENT_WAIT,
 } from "@legion/contracts";
-import { screen, waitFor, within } from "@testing-library/react";
+import { cleanup, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -267,6 +268,20 @@ test("an answer the server replaced shows only the answer that took its place, a
   );
 });
 
+test("an answer whose links the server took out keeps their words and says that the answer changed", () => {
+  draw(
+    answerOf([
+      text("DEMO\\-7 is blocked by DEMO\\-3."),
+      { data: { dropped: 1 }, event: GOING_EVENT_CHANGED },
+      end(0),
+    ])
+  );
+  expect(screen.getByTestId("going-answer-text").textContent).toBe("DEMO-7 is blocked by DEMO-3.");
+  expect(screen.getByTestId("going-answer-changed").textContent).toBe(
+    "the answer changed: a link was dropped"
+  );
+});
+
 test("an answer the person stopped keeps what it drew, settled, and says they stopped it", () => {
   const stopped: GoingAnswer = { ...answerOf([text("Part of"), plan]), state: "stopped" };
   const card = draw(stopped);
@@ -390,6 +405,30 @@ test("an answer that ended citing nothing and drawing no block says it rests on 
   expect(screen.getByTestId("going-answer-no-source").textContent).toBe(
     "This answer rests on no source."
   );
+});
+
+test("an ended short answer says in its foot how many items it was given, whatever it linked", () => {
+  const given = (count: number | undefined, items: number): ShortGoingEvent => ({
+    data: count === undefined ? { items, words: 4 } : { given: count, items, words: 4 },
+    event: GOING_EVENT_END,
+  });
+  const foot = () => screen.queryByTestId("going-answer-foot")?.textContent;
+  draw(answerOf([text("Two are open."), given(12, 2)]), {
+    onOpenInPanel: () => undefined,
+  });
+  expect(foot()).toBe("Short answer · read 12 items");
+  cleanup();
+  draw(answerOf([text("One is open."), given(1, 0)]));
+  expect(foot()).toBe("Short answer · read 1 item");
+  cleanup();
+  draw(answerOf([text("None is open."), given(0, 0)]));
+  expect(foot()).toBe("Short answer");
+  cleanup();
+  draw(answerOf([text("Three are open."), given(undefined, 3)]));
+  expect(foot()).toBe("Short answer");
+  cleanup();
+  draw(answerOf([text("Two are open.")]), { onStop: () => undefined });
+  expect(foot()).toBeUndefined();
 });
 
 test("an answer waiting on the model service says until when, and its next text ends the wait", () => {
