@@ -201,7 +201,7 @@ func expectedEarlyRunRefusal(action string, prev modelState, cmd command) error 
 	cancelled := slices.ContainsFunc(prev.Log, func(e entry) bool {
 		return e.Kind == "cancel_applied" && e.Turn == plannedTurn
 	})
-	if action != "exRunOpensOnly" && (action != "exRun" || !cancelled) {
+	if action != "exRun" && action != "exRunOpensOnly" {
 		return nil
 	}
 	if !prev.LeaseLive || prev.LeaseEpoch != cmd.Epoch {
@@ -217,7 +217,7 @@ func expectedEarlyRunRefusal(action string, prev modelState, cmd command) error 
 		return sessionlog.ErrStarted
 	case cancelled:
 		return sessionlog.ErrCancelled
-	case slices.ContainsFunc(prev.ReservedLaunch, func(t process) bool {
+	case action == "exRunOpensOnly" && slices.ContainsFunc(prev.ReservedLaunch, func(t process) bool {
 		return t.Call == cmd.Call && !slices.Contains(prev.ClosedLaunch, t)
 	}):
 		return sessionlog.ErrAttemptOpen
@@ -806,6 +806,14 @@ func TestReplayRejectsWrongEarlyRunRefusal(t *testing.T) {
 	open := cancelled
 	open.Log = cancelled.Log[:1]
 	open.ReservedLaunch = []process{{Call: "c1", Inc: 1, Generation: 1, Instance: 1}}
+	planned := open
+	planned.ReservedLaunch = nil
+	plannedExpired := planned
+	plannedExpired.LeaseLive = false
+	plannedFinished := planned
+	plannedFinished.Log = slices.Concat(planned.Log, []entry{{Kind: "tool_result", Call: "c1"}})
+	plannedStopping := planned
+	plannedStopping.StopPending = true
 	for _, tc := range []struct {
 		name, action string
 		before       modelState
@@ -831,6 +839,12 @@ func TestReplayRejectsWrongEarlyRunRefusal(t *testing.T) {
 		{"cancellation cannot replace result refusal", "exRunOpensOnly", finished, "", sessionlog.ErrCancelled, true},
 		{"earlier open attempt after opening", "exRunOpensOnly", open, "", sessionlog.ErrAttemptOpen, false},
 		{"uncancelled exRun before the barrier", "exRun", open, "", sessionlog.ErrAttemptOpen, true},
+		{"uncancelled Run under an expired lease", "exRun", plannedExpired, "", fmt.Errorf("reserve: %w", sessionlog.ErrFenced), false},
+		{"uncancelled Run with a result", "exRun", plannedFinished, "", sessionlog.ErrResultExists, false},
+		{"uncancelled Run under a stop", "exRun", plannedStopping, "", sessionlog.ErrStopping, false},
+		{"lease refusal cannot replace an uncancelled result refusal", "exRun", plannedFinished, "", sessionlog.ErrFenced, true},
+		{"result refusal joined to an uncancelled lease refusal", "exRun", plannedExpired, "", errors.Join(sessionlog.ErrResultExists, sessionlog.ErrFenced), true},
+		{"uncancelled Run the log has no reason to refuse", "exRun", planned, "", sessionlog.ErrFenced, true},
 		{"admitted Run expected to reach the barrier", "exRun", cancelled, "c1", sessionlog.ErrCancelled, true},
 		{"admitted crash expected to reach the barrier", "exRunCrash", cancelled, "", sessionlog.ErrCancelled, true},
 	} {
