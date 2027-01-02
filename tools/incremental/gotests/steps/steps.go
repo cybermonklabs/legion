@@ -135,10 +135,10 @@ type reader struct {
 	content map[string]string
 	whole   map[*action]string
 	ways    map[*action]string
-	// read are the files of the repository whose content the whole line of a step holds, and repos the repositories outside this one that the
-	// step comes from or holds files of.
-	read  map[*action][]string
-	repos map[*action][]string
+	// readFiles are the files of the repository whose content the whole line of a step holds, and repos the repositories outside this one that
+	// the step comes from or holds files of.
+	readFiles map[*action][]string
+	repos     map[*action][]string
 }
 
 // Read reads a list for the target of this label.
@@ -153,7 +153,7 @@ func Read(from io.Reader, label string, tree Tree) (*Answer, error) {
 // ReadAll reads one list for the targets of these labels. A target that it can give no answer for is missing among the answers, and the error says
 // of each such one why. Where the list itself can't be read, there is no answer at all.
 func ReadAll(from io.Reader, labels []string, tree Tree) (map[string]*Answer, error) {
-	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}, read: map[*action][]string{}, repos: map[*action][]string{}}
+	r := &reader{tree: tree, names: map[uint64]string{}, sets: map[uint64]int{}, list: &list{}, makes: map[uint64]*action{}, content: map[string]string{}, whole: map[*action]string{}, ways: map[*action]string{}, readFiles: map[*action][]string{}, repos: map[*action][]string{}}
 	if err := json.NewDecoder(from).Decode(r.list); err != nil {
 		return nil, fmt.Errorf("bazel's list of steps: %w", err)
 	}
@@ -412,7 +412,7 @@ func (r *reader) answer(start, program *action) (*Answer, error) {
 			line, err = once(r.ways, a, r.way)
 		} else {
 			line, err = once(r.whole, a, r.all)
-			for _, file := range r.read[a] {
+			for _, file := range r.readFiles[a] {
 				read[file] = true
 			}
 		}
@@ -471,7 +471,7 @@ func (r *reader) made(a *action, files []string) (Made, error) {
 			return Made{}, err
 		}
 		by = append(by, line)
-		for _, file := range r.read[a] {
+		for _, file := range r.readFiles[a] {
 			read[file] = true
 		}
 		for _, repo := range r.repos[a] {
@@ -503,7 +503,7 @@ func once(kept map[*action]string, a *action, say func(*action) (string, error))
 // all is all that a step is. What it read of the repository stays beside it.
 func (r *reader) all(a *action) (string, error) {
 	line, read, err := r.line(a, nil)
-	r.read[a] = read
+	r.readFiles[a] = read
 	return line, err
 }
 
