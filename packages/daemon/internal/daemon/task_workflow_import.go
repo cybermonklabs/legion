@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -334,7 +335,8 @@ type legacyTaskWorkflow struct {
 		TaskBlock  string `json:"task_block_id"`
 		CheckBlock string `json:"attester_block_id"`
 	} `json:"attestations"`
-	PullRequests    []legacyPullRequest `json:"pull_requests"`
+	PullRequests    []legacyPullRequest      `json:"pull_requests"`
+	Finalizations   []legacyTaskFinalization `json:"finalizations"`
 	importResultGap func(task string, place int, role, run, reason string)
 }
 
@@ -349,6 +351,13 @@ type legacyPullRequest struct {
 	HeadUpdatedAt *time.Time `json:"head_updated_at"`
 	State         string     `json:"state"`
 	MergedAsOwn   bool       `json:"merged_as_own"`
+}
+
+type legacyTaskFinalization struct {
+	Task     string `json:"task"`
+	Repo     string `json:"repo"`
+	Number   int    `json:"number"`
+	MergeSHA string `json:"merge_sha"`
 }
 
 type legacyTaskDefinition struct {
@@ -588,7 +597,8 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		if attempt.Current && attempt.Report == nil && row.run.Generation == stage.Generation && row.run.CompletionRefusal == "" {
 			source.keepCompletedPlanner(issue, plan.Version, row, attempt, bindings)
 		}
-		if attempt.Decision == "pass" && (row.task.Stopped || stopped[row.task.LegacyTask] ||
+		stoppedTask := row.task.Stopped || stopped[row.task.LegacyTask]
+		if attempt.Decision == "pass" && (stoppedTask && !source.acceptedBeforeStop(generation, row, *attempt) ||
 			slices.ContainsFunc(source.Tasks, func(task store.LegacyTaskState) bool {
 				return task.Generation == generation && task.Task == row.task.LegacyTask &&
 					task.State == "passed" && task.StepWait == "verifying"
@@ -654,6 +664,39 @@ func convertTaskWorkflowReadingSteps(issue string, stage store.TaskWorkflowImpor
 		input.Plan = nil
 	}
 	return input, nil
+}
+
+// acceptedBeforeStop keeps the selected result that an exact release can retain when the task reopens.
+// A submitted report, a report on a replaced head, or a stop of the producing step supplies no result.
+func (s legacyTaskWorkflow) acceptedBeforeStop(generation int64, row importedTaskRun, attempt dispatch.TaskImportAttempt) bool {
+	run, receipt := row.run, attempt.Report
+	if row.historical || !attempt.Current || run.Generation != generation || !run.CountedWorkStep() ||
+		(!run.PublishedCompletion && !run.QueuedCompletion) || run.ReturnedCompletion || receipt == nil ||
+		receipt.HandoffID == "" || receipt.ReturnTo != nil || receipt.PullRequest == nil ||
+		!commitid.Valid(receipt.Commit) || commitid.Zero(receipt.Commit) ||
+		slices.ContainsFunc(attempt.Launches, func(l dispatch.TaskImportLaunch) bool { return !l.Retired }) {
+		return false
+	}
+	task := slices.IndexFunc(s.Tasks, func(task store.LegacyTaskState) bool {
+		return task.Generation == generation && task.MatchesWorkBlock(run.Task, run.BlockID) &&
+			task.State == "stopped" && task.PastStep(run.Place) && task.PassedHead == receipt.Commit
+	})
+	if task < 0 {
+		return false
+	}
+	pull := receipt.PullRequest
+	matches := 0
+	for _, p := range s.PullRequests {
+		if p.Generation != generation || p.Number != pull.Number || !strings.EqualFold(p.Repo, pull.Repository) {
+			continue
+		}
+		if p.Branch != cmp.Or(s.Tasks[task].Branch, claim.IssueBranch(receipt.Issue)) || p.HeadSHA != receipt.Commit ||
+			(p.State != "open" && p.State != "merged") {
+			return false
+		}
+		matches++
+	}
+	return matches == 1
 }
 
 func (s legacyTaskWorkflow) latestTaskWork(generation int64, selected func(task, block string) string) map[string]int64 {
@@ -1023,7 +1066,7 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 		place                   int
 	}
 	var gaps map[string]resultGap
-	var delivered map[string]bool
+	var deliveredSteps map[string]bool
 	var stale []int
 	stop := func(step legacyTaskDefinition, index int, reason string) {
 		run := ""
@@ -1050,7 +1093,7 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 		}
 		branch := cmp.Or(task.Branch, claim.IssueBranch(issue))
 		repo := cmp.Or(s.Issue.GitHubRepo, s.Issue.Repo)
-		merged := slices.ContainsFunc(s.PullRequests, func(p legacyPullRequest) bool {
+		merged := s.retainedFinalPull(issue, task) != nil || slices.ContainsFunc(s.PullRequests, func(p legacyPullRequest) bool {
 			return p.Generation == generation && p.State == "merged" && p.Branch == branch &&
 				strings.EqualFold(p.Repo, repo) && (p.MergedAsOwn || task.PassedHead != "" && strings.EqualFold(p.HeadSHA, task.PassedHead)) &&
 				commitid.Valid(p.HeadSHA) && !commitid.Zero(p.HeadSHA) && commitid.Valid(p.MergeSHA) && !commitid.Zero(p.MergeSHA)
@@ -1068,14 +1111,14 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 		if !merged {
 			continue
 		}
-		if delivered == nil {
-			delivered = make(map[string]bool)
-		}
-		delivered[task.Task] = true
 		for _, step := range steps {
 			if step.Generation != generation || step.LegacyTask != task.Task || step.Stopped || !task.PastStep(step.Place) {
 				continue
 			}
+			if deliveredSteps == nil {
+				deliveredSteps = make(map[string]bool)
+			}
+			deliveredSteps[step.ID] = true
 			i := slices.IndexFunc(input.Attempts, func(a dispatch.TaskImportAttempt) bool {
 				return a.Task == step.ID && (a.Current || a.Result)
 			})
@@ -1123,7 +1166,7 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 		return nil
 	}
 	for _, step := range steps {
-		if step.Generation != generation || delivered[step.LegacyTask] || slices.Contains(input.Stopped, step.ID) ||
+		if step.Generation != generation || deliveredSteps[step.ID] || slices.Contains(input.Stopped, step.ID) ||
 			slices.Contains(input.CompletedWithoutCommit, step.ID) {
 			continue
 		}
@@ -1139,6 +1182,116 @@ func (s legacyTaskWorkflow) stopDeliveredResultGaps(issue string, generation int
 			if gap, found := gaps[id]; found {
 				s.importResultGap(gap.task, gap.place, gap.role, gap.run, gap.reason)
 			}
+		}
+	}
+	return nil
+}
+
+func (s legacyTaskWorkflow) retainedFinalPull(issue string, task store.LegacyTaskState) *legacyPullRequest {
+	if task.State != "done" || task.EndedUnmerged {
+		return nil
+	}
+	branch := cmp.Or(task.Branch, claim.IssueBranch(issue))
+	if slices.ContainsFunc(s.Tasks, func(other store.LegacyTaskState) bool {
+		return other.Generation == task.Generation && other.Task != task.Task &&
+			cmp.Or(other.Branch, claim.IssueBranch(issue)) == branch
+	}) {
+		return nil
+	}
+	var pull *legacyPullRequest
+	for i := range s.PullRequests {
+		p := &s.PullRequests[i]
+		if p.Generation != task.Generation || p.Branch != branch || p.State != "merged" || !p.MergedAsOwn {
+			continue
+		}
+		if pull != nil || p.Repo == "" || p.Number <= 0 ||
+			!commitid.Valid(p.HeadSHA) || commitid.Zero(p.HeadSHA) ||
+			!commitid.Valid(p.MergeSHA) || commitid.Zero(p.MergeSHA) {
+			return nil
+		}
+		pull = p
+	}
+	return pull
+}
+
+func stoppedImportGap(slot dispatch.WorkflowTaskSlot) bool {
+	return slot.Key != "" && slot.ReleaseID != "" && slot.ClosedAt != nil && slot.Attempt == "" &&
+		slot.TeamRun == "" && !slot.ReleaseRequired && !slot.Ready && !slot.LaunchReady && !slot.Cancelled && slot.Child == nil
+}
+
+func (w *workflowRuntime) settleImportedGapsForClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot, facts *taskgraph.Issue) error {
+	if !facts.Runnable || !facts.Selected || snapshot.Plan == nil ||
+		!slices.ContainsFunc(snapshot.Tasks, stoppedImportGap) ||
+		!slices.ContainsFunc(snapshot.PullRequests, func(p dispatch.WorkflowPull) bool { return p.Protected }) {
+		return nil
+	}
+	plan := snapshot.Plan
+	basis, err := store.ReadImportedTaskCloseBasis(ctx, w.pool, snapshot.Issue, plan.ID, plan.Generation, plan.Version)
+	if err != nil || len(basis.StoppedReleases) == 0 {
+		return err
+	}
+	var steps []legacyTaskDefinition
+	if err := json.Unmarshal(basis.Tasks, &steps); err != nil {
+		return err
+	}
+	var source legacyTaskWorkflow
+	if err := json.Unmarshal(basis.Legacy, &source); err != nil {
+		return err
+	}
+	i := -1
+	for _, task := range plan.Tasks {
+		if task.Role == "retro" {
+			continue
+		}
+		i++
+		if facts.SelectedWork[i].Finished || facts.SelectedWork[i].Cancelled || task.ChildIssue != "" {
+			continue
+		}
+		key := importedTaskKey(task)
+		if !slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+			return slot.ID == task.ID && slot.Key == key && slot.Role == task.Role &&
+				stoppedImportGap(slot) && basis.StoppedReleases[key] == slot.ReleaseID
+		}) {
+			continue
+		}
+		n := slices.IndexFunc(steps, func(step legacyTaskDefinition) bool {
+			return step.Generation == plan.Generation && step.ID == task.ID &&
+				step.BlockID == task.BlockID && step.Role == task.Role && !step.Stopped
+		})
+		if n < 0 {
+			continue
+		}
+		step := steps[n]
+		original := slices.IndexFunc(steps, func(base legacyTaskDefinition) bool {
+			return base.Generation == plan.Generation && base.ID == step.LegacyTask && base.LegacyTask == step.LegacyTask
+		})
+		if original < 0 {
+			continue
+		}
+		previous := slices.IndexFunc(source.Tasks, func(old store.LegacyTaskState) bool {
+			return old.Generation == plan.Generation && old.Task == step.LegacyTask && old.BlockID == steps[original].BlockID &&
+				old.PastStep(step.Place)
+		})
+		if previous < 0 || slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.TaskKey == key && a.Current
+		}) {
+			continue
+		}
+		old := source.retainedFinalPull(snapshot.Issue, source.Tasks[previous])
+		if old == nil {
+			continue
+		}
+		if n == original && !slices.ContainsFunc(source.Finalizations, func(final legacyTaskFinalization) bool {
+			return (final.Task == step.LegacyTask || final.Task == "" && step.LegacyTask == stepplan.DefaultTask) &&
+				strings.EqualFold(final.Repo, old.Repo) && final.Number == old.Number && final.MergeSHA == old.MergeSHA
+		}) {
+			continue
+		}
+		if slices.ContainsFunc(snapshot.PullRequests, func(p dispatch.WorkflowPull) bool {
+			return p.Protected && p.State == "merged" && p.RepositoryID > 0 && p.PullID > 0 && p.Number == old.Number &&
+				strings.EqualFold(p.Repository, old.Repo) && p.Head == old.HeadSHA && p.Merge == old.MergeSHA
+		}) {
+			facts.SelectedWork[i].Finished = true
 		}
 	}
 	return nil

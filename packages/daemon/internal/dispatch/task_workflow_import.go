@@ -87,8 +87,9 @@ type TaskImportPersonWait struct {
 }
 
 type TaskWorkflowImportReceipt struct {
-	ID   string `json:"import_id"`
-	Plan string `json:"plan_id"`
+	ID              string            `json:"import_id"`
+	Plan            string            `json:"plan_id"`
+	StoppedReleases map[string]string `json:"stopped_releases,omitempty"`
 }
 
 func (c *HTTPClient) ImportTaskWorkflow(ctx context.Context, issue string, input json.RawMessage) (TaskWorkflowImportReceipt, error) {

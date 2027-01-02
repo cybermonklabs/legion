@@ -1129,6 +1129,32 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 	})
 }
 
+type ImportedTaskCloseBasis struct {
+	Tasks, Legacy   json.RawMessage
+	StoppedReleases map[string]string
+}
+
+// ReadImportedTaskCloseBasis reads the original import rather than a later task continuation.
+func ReadImportedTaskCloseBasis(ctx context.Context, pool TxPool, issue, plan string, generation int64, version *int) (ImportedTaskCloseBasis, error) {
+	return ReadOnly(ctx, pool, "read the staged delivery for Close", func(ctx context.Context, tx pgx.Tx) (ImportedTaskCloseBasis, error) {
+		var basis ImportedTaskCloseBasis
+		err := tx.QueryRow(ctx, `select i.tasks, jsonb_build_object('tasks', i.legacy->'tasks',
+			'pull_requests', i.legacy->'pull_requests', 'finalizations', (
+				select jsonb_agg(jsonb_build_object('task', c.task, 'repo', c.repo, 'number', c.pr_number, 'merge_sha', c.merge_sha))
+				from production_checks c where c.issue = i.issue and c.generation = i.generation
+				  and coalesce(c.opened_generation, c.generation) = i.generation)),
+			i.receipt->'stopped_releases' from task_workflow_imports i
+			where i.issue = $1 and i.generation = $3 and i.imported_at is not null
+			  and i.receipt->>'plan_id' = $2 and i.receipt->>'import_id' = i.import_id::text
+			  and i.receipt ? 'stopped_releases' and (i.payload->'plan'->>'version')::int is not distinct from $4::int`,
+			issue, plan, generation, version).Scan(&basis.Tasks, &basis.Legacy, &basis.StoppedReleases)
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = nil
+		}
+		return basis, err
+	})
+}
+
 func (s *Store) PendingTaskWorkflowImports(ctx context.Context, project string) ([]string, error) {
 	return ReadOnly(ctx, s.pool, "read issues still owing task import or a report receipt", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select issue from task_workflow_imports i where project = $1 and

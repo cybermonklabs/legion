@@ -3659,6 +3659,9 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 		}) {
 		failures = append(failures, w.tellPassedOverPlans(ctx, snapshot.Issue, *held))
 	}
+	if err := w.settleImportedGapsForClose(ctx, snapshot, &facts); err != nil {
+		return errors.Join(outsideErr, err)
+	}
 	closed := false
 	actions := taskgraph.Decide(facts)
 	for _, action := range actions {

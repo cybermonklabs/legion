@@ -112,13 +112,17 @@ _TASK_IMPORT_RESULTS = [
     "TestImportKeepsAcceptedInputsAcrossIntermediateCommits",
     "TestImportKeepsDeliveredDependentsOfMissingResultsInEitherTaskOrder",
     "TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass",
+    "TestImportKeepsOnlyAnAcceptedUnchangedResultBeforeAStop",
     "TestImportKeepsTheQueuedCompletionOfTheDefaultPlanner",
     "TestImportKeepsTheRecordedBindingOfAnUnmergedLegacyResult",
+    "TestImportRefusesARequiredGapBeforeAnUnfinishedStepOfAMergedTask",
     "TestImportRejectsDeliveredResultsWithStaleTransitiveInputsInEitherTaskOrder",
 ]
 
 _TASK_IMPORT_FAILED_HISTORY = [
     "TestImportKeepsCountedFailedEarlierWorkAsHistory",
+    "TestImportKeepsTheResultOfAnEarlierPassedJoiner",
+    "TestImportedHistoricalGapRequestsCloseWithoutGivingTheGapAResult",
 ]
 
 _RETRO_WAIT = [

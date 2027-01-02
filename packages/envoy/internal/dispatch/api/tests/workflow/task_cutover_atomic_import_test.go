@@ -4,8 +4,10 @@ package workflow_test
 
 import (
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -61,6 +63,75 @@ func TestTaskCutoverCannotIntroduceAnUncertifiedQualifiedNeed(t *testing.T) {
 	apitest.ActivateQualifiedNeedFixture(t, rig.Database)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 1)
 	apitest.CheckImportReceipt(t, rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), importID, planID, 0)
+}
+
+func TestImportedStopReplaysItsReleaseAndKeepsAcceptedWorkAfterReopen(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskWorkflowRig(t)
+	importID, planID, work, team, id, handoff := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
+	worker := rig.Worker(t, "session-before-the-stop")
+	apitest.SeedExec(t, rig.Database, "retain the producer's original handoff", `
+		insert into handoffs (id, issue_key, phase, version, body, author, step_session)
+		values ($1, $2, 'implementation', 1, '{}', jsonb_build_object('kind', 'session', 'id', $3::text), $3)`,
+		handoff, rig.Issue.Key, worker.Token)
+	body := map[string]any{
+		"import_id": importID,
+		"plan": map[string]any{"id": planID, "source": "default", "generation": 1, "tasks": []map[string]any{
+			{"id": "work", "role": "implementer", "merges": false},
+			{"id": "check", "role": "tester", "needs": []string{"work"}, "merges": false},
+		}},
+		"stopped_tasks": []string{"work", "check"},
+		"attempts": []map[string]any{
+			{"id": work, "task": "work", "team_run": team, "current": true, "decision": "pass",
+				"launches": []map[string]any{{"number": 1, "session": worker.Token, "binding_id": uuid.NewString(), "retired": true,
+					"placement": map[string]any{"workspace": "issue", "place_key": "default/work"}}},
+				"report": map[string]any{"id": id, "issue": rig.Issue.Key, "run": work, "launch": 1, "session": worker.Token,
+					"status": "applied", "verdict": "pass", "commit": apitest.TaskWorkflowHead, "handoff_id": handoff, "handoff_version": 1}},
+		},
+	}
+	importPlan := func() workflowstore.TaskWorkflowImportReceipt {
+		return apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, apitest.WantStatus(t, "import the stopped workflow",
+			rig.Call(t, http.MethodPut, "/workflow/import", rig.Daemon, body), http.StatusOK))
+	}
+	read := func() workflowstore.TaskWorkflow {
+		return apitest.DecodeBody[workflowstore.TaskWorkflow](t, apitest.WantStatus(t, "read the selected workflow",
+			rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
+	}
+	saved := importPlan()
+	before := read()
+	for _, slug := range []string{"work", "check"} {
+		slot := apitest.TaskSlotIn(t, before, slug)
+		if slot.ClosedAt == nil || slot.LaunchReady || slot.ReleaseID == "" || saved.StoppedReleases[slot.Key] != slot.ReleaseID {
+			t.Fatalf("import did not report the original release for %s: %+v, %+v", slug, slot, saved)
+		}
+		path := "/tasks/" + url.PathEscape(slot.Key) + "/release/open"
+		proof := map[string]any{"release_id": slot.ReleaseID, "ended": []any{}}
+		if slug == "work" {
+			proof["team_run"] = team
+		}
+		apitest.WantStatus(t, "open the exact stopped slot", rig.Call(t, http.MethodPost, path, rig.Daemon, proof), http.StatusOK)
+	}
+	after := read()
+	if got := apitest.TaskAttemptIn(t, after, work); got.Current || !got.PassStands || got.Report == nil ||
+		got.Report.ID != id || got.Report.HandoffID != handoff {
+		t.Fatalf("authorized reopen lost the original accepted result: %+v", got)
+	}
+	if slot := apitest.TaskSlotIn(t, after, "work"); slot.Ready || slot.ClosedAt != nil || slot.Attempt != "" {
+		t.Fatalf("authorized reopen tried to repeat the completed work: %+v", slot)
+	}
+	check := apitest.TaskSlotIn(t, after, "check")
+	if !check.Ready || check.Attempt != "" {
+		t.Fatalf("the stopped check did not reopen for a fresh attempt: %+v", check)
+	}
+	path := "/tasks/" + url.PathEscape(check.Key) + "/release/close"
+	later := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "stop the reopened check again",
+		rig.Call(t, http.MethodPost, path, rig.Daemon, map[string]any{}), http.StatusOK))
+	if later.ReleaseID == "" || later.ReleaseID == saved.StoppedReleases[check.Key] {
+		t.Fatalf("a later stop did not get a distinct release: %+v", later)
+	}
+	if repeated := importPlan(); !maps.Equal(repeated.StoppedReleases, saved.StoppedReleases) {
+		t.Fatalf("replay answered the later stop instead of the original import: %+v, want %+v", repeated, saved)
+	}
 }
 
 func TestTaskCutoverReplaysAnImportWithARetiredPlanRole(t *testing.T) {

@@ -823,6 +823,26 @@ func TestImportKeepsDeliveredDependentsOfMissingResultsInEitherTaskOrder(t *test
 	}
 }
 
+func TestImportRefusesARequiredGapBeforeAnUnfinishedStepOfAMergedTask(t *testing.T) {
+	t.Parallel()
+	const issue, repo = "LEGION-72", "example/work"
+	const head, merge = "e322e40000000000000000000000000000000000", "e322e40000000000000000000000000000000001"
+	const id = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"
+	stage := store.TaskWorkflowImportStage{ID: id, Generation: 7, Tasks: json.RawMessage(`[
+		{"id":"check","legacy_task":"default","role":"tester","generation":7,"legacy_place":3},
+		{"id":"accept","legacy_task":"default","role":"acceptance","agent":"owner","generation":7,"legacy_place":5,"needs":["check"]}
+	]`)}
+	source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{Tasks: []store.LegacyTaskState{
+		{Task: "default", Generation: 7, State: "running", RunningKind: "step", Position: 5, Branch: "work", PassedHead: head},
+	}}, PullRequests: []legacyPullRequest{{Repo: repo, Generation: 7, Number: 41, Branch: "work", HeadSHA: head, MergeSHA: merge,
+		State: "merged", MergedAsOwn: true}}}
+	source.Issue.Repo = repo
+	_, err := convertTaskWorkflowReadingSteps(issue, stage, id, source, nil, func() ([]report.StepRecord, error) { return nil, nil }, nil)
+	if !errors.Is(err, store.ErrRetainedTaskInput) || !strings.Contains(err.Error(), "accept needs historical step check") {
+		t.Fatalf("the import sealed a still-owed acceptance behind a missing result: %v", err)
+	}
+}
+
 func TestImportDoesNotRestartDeliveredStepsWithoutResults(t *testing.T) {
 	t.Parallel()
 	const issue, repo = "LEGION-72", "example/work"
@@ -933,11 +953,79 @@ func TestImportDoesNotRestartDeliveredStepsWithoutResults(t *testing.T) {
 	}
 }
 
+func TestImportKeepsOnlyAnAcceptedUnchangedResultBeforeAStop(t *testing.T) {
+	t.Parallel()
+	const issue, repo = "LEGION-74", "example/work"
+	const head, changed = "e322e40000000000000000000000000000000000", "e322e40000000000000000000000000000000001"
+	const handoff = "cd7e6d35-1dcb-445d-be79-92ab71953de7"
+	stage := store.TaskWorkflowImportStage{ID: "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab", Generation: 1,
+		Tasks: json.RawMessage(`[
+			{"id":"a","block_id":"original-block","role":"implementer","generation":1,"legacy_task":"a","legacy_place":1,"merges":true},
+			{"id":"check","role":"tester","generation":1,"legacy_task":"a","legacy_place":2,"attests":["a"]}
+		]`)}
+	for _, name := range []string{"accepted earlier", "only submitted", "moved pull", "other work block"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			at := time.Unix(600, 0).UTC()
+			built, checked, stopped := at.Add(time.Second), at.Add(2*time.Second), at.Add(3*time.Second)
+			work := store.LegacyTaskRun{Task: "a", BlockID: "original-block", Generation: 1, Kind: "step", Place: 1,
+				Role: "implementer", Claim: "original-implementer", Starts: 1, State: "ended", StartedAt: &at,
+				EndCommit: head, PRRepo: repo, PRNumber: 41}
+			check := store.LegacyTaskRun{Task: "a", BlockID: work.BlockID, Generation: 1, Kind: "step", Place: 2,
+				Role: "tester", Claim: "original-tester", Starts: 1, State: "ended", StartedAt: &checked, EndCommit: head}
+			oldTask := store.LegacyTaskState{Task: "a", BlockID: work.BlockID, Generation: 1, State: "stopped",
+				Position: 2, RunningKind: "step", Branch: "work-a", PassedHead: head}
+			pull := legacyPullRequest{Repo: repo, Number: 41, Generation: 1, Branch: oldTask.Branch, HeadSHA: head, State: "open"}
+			steps := []report.StepRecord{
+				{ID: work.ID(issue), Issue: issue, Task: "a", Generation: 1, Kind: "step", Step: 1,
+					Role: work.Role, Agent: work.Claim, Session: "original-writer", StartedAt: &at, EndedAt: &built,
+					Result: "passed", EndCommit: new(head), Report: new(handoff), Repo: new(repo), PullRequest: new(41)},
+				{ID: check.ID(issue), Issue: issue, Task: "a", Generation: 1, Kind: "step", Step: 2,
+					Role: check.Role, Agent: check.Claim, Session: "stopped-tester", StartedAt: &checked, EndedAt: &stopped,
+					Result: "stopped", EndCommit: new(head)},
+			}
+			switch name {
+			case "only submitted":
+				steps[0].Result, steps[0].EndedAt = "", nil
+			case "moved pull":
+				pull.HeadSHA = changed
+			case "other work block":
+				oldTask.BlockID = "replacement-block"
+			}
+			source := legacyTaskWorkflow{LegacyTaskSource: store.LegacyTaskSource{
+				Runs: []store.LegacyTaskRun{work, check}, Tasks: []store.LegacyTaskState{oldTask},
+			}, PullRequests: []legacyPullRequest{pull}}
+			source.Issue.Repo = repo
+			imported, err := convertTaskWorkflowReadingSteps(issue, stage, stage.ID, source, nil,
+				func() ([]report.StepRecord, error) { return steps, nil }, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			producer := findImportAttempt(imported.Attempts, work.ID(issue))
+			if name == "accepted earlier" {
+				if producer == nil || producer.Decision != "pass" || producer.Report == nil ||
+					producer.Report.HandoffID != handoff || producer.Report.Commit != head {
+					t.Fatalf("the stop lost the accepted result that reopening must retain: %+v", producer)
+				}
+			} else if producer != nil && (producer.Result || producer.Decision == "pass") {
+				t.Fatalf("the stop granted credit for changed or unaccepted work: %+v", producer)
+			}
+			if !slices.Contains(imported.Stopped, "a") || !slices.Contains(imported.Stopped, "check") {
+				t.Fatalf("the import reopened the stopped work: %v", imported.Stopped)
+			}
+			if tester := findImportAttempt(imported.Attempts, check.ID(issue)); tester == nil || tester.Report != nil ||
+				tester.Decision != "" || tester.Result || len(tester.Launches) != 0 {
+				t.Fatalf("the stopped tester gained a launch or result: %+v", tester)
+			}
+		})
+	}
+}
+
 func TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass(t *testing.T) {
 	t.Parallel()
 	const issue, head = "LEGION-73", "d522e40000000000000000000000000000000000"
 	const handoff, session = "cd7e6d35-1dcb-445d-be79-92ab71953de7", "original-writer"
-	for _, evidence := range []string{"exact", "exact retained claim", "exact published handoff", "invalid ID",
+	for _, evidence := range []string{"exact", "exact with pending duties", "exact retained claim", "exact published handoff", "invalid ID",
 		"wrong session", "two launch numbers", "two phase rows", "running", "earlier generation"} {
 		t.Run(evidence, func(t *testing.T) {
 			t.Parallel()
@@ -964,6 +1052,15 @@ func TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass(t *testing.T) {
 			source := legacyTaskWorkflow{}
 			source.Tasks = []store.LegacyTaskState{{Task: "default", Generation: 2, State: "running", RunningKind: "merge"}}
 			source.Runs, source.Phases = []store.LegacyTaskRun{run}, []store.LegacyTaskPhaseReport{row}
+			withDuties := evidence == "exact with pending duties"
+			if withDuties {
+				entered := at.Add(2 * time.Second)
+				source.Runs = append(source.Runs,
+					store.LegacyTaskRun{Task: "default", Generation: 2, Kind: "merge", Role: "merger",
+						State: "open", StartedAt: &entered, Entry: 3, Starts: 1, PRRepo: "acme/widgets", PRNumber: 42},
+					store.LegacyTaskRun{Task: "default", Generation: 2, Kind: "retro", Role: "retro",
+						State: "open", StartedAt: &entered, Entry: 3, Starts: 1})
+			}
 			bindings := []store.LegacyTaskBinding{{ID: "a583dc74-5650-4b9d-8dbf-ac33a64464d3",
 				Run: run.ID(issue), Claim: run.Claim, Number: 2, Session: session, Given: true, Retired: true}}
 			if evidence == "wrong session" {
@@ -996,7 +1093,7 @@ func TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass(t *testing.T) {
 				t.Fatal(err)
 			}
 			attempt := findImportAttempt(got.Attempts, run.ID(issue))
-			if evidence != "exact" && evidence != "exact retained claim" && evidence != "exact published handoff" {
+			if evidence != "exact" && !withDuties && evidence != "exact retained claim" && evidence != "exact published handoff" {
 				if attempt != nil && (attempt.Report != nil || attempt.Decision != "" || attempt.Result) {
 					t.Fatalf("an ambiguous or unauthorized handoff gained standing: %+v", attempt)
 				}
@@ -1008,8 +1105,26 @@ func TestImportKeepsExactUnmergedHandoffWithoutGivingItAPass(t *testing.T) {
 				attempt.Report.Commit != head || attempt.Report.Launch != 2 {
 				t.Fatalf("the original handoff or its neutral decision changed: %+v", attempt)
 			}
-			if len(attempt.Launches) != 1 || !attempt.Launches[0].Retired || len(got.Plan.Tasks) != 1 {
-				t.Fatalf("the unmerged report created work rather than retaining its launch: %+v", got)
+			if len(attempt.Launches) != 1 || !attempt.Launches[0].Retired {
+				t.Fatalf("the handoff changed its original launch: %+v", attempt.Launches)
+			}
+			if !withDuties {
+				if len(got.Plan.Tasks) != 1 {
+					t.Fatalf("the unmerged handoff created work: %+v", got.Plan.Tasks)
+				}
+				return
+			}
+			for _, pending := range source.Runs[1:] {
+				saved := findImportAttempt(got.Attempts, pending.ID(issue))
+				if saved == nil || !saved.Current || saved.Result || saved.Report != nil || len(saved.Launches) != 0 || saved.LegacyTask != "default" ||
+					saved.TeamRun != attempt.TeamRun {
+					t.Fatalf("the pending %s was lost or given a launch or result: %+v", pending.Role, saved)
+				}
+				i := slices.IndexFunc(got.Plan.Tasks, func(task dispatch.TaskImportPlanTask) bool { return task.ID == saved.Task })
+				if i < 0 || got.Plan.Tasks[i].Role != pending.Role ||
+					got.Plan.Tasks[i].Repository != pending.PRRepo || got.Plan.Tasks[i].PullRequest != pending.PRNumber {
+					t.Fatalf("the pending %s changed its task or pull: %s", pending.Role, saved.Task)
+				}
 			}
 		})
 	}

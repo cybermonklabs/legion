@@ -3,6 +3,7 @@
 package dependencies_test
 
 import (
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -49,7 +50,7 @@ func TestAnImportSentAgainReadsItsReceiptFirst(t *testing.T) {
 	answer := start(t, rig.Handler, request(), nil).answers(t)
 	holder.release(t)
 	apitest.WantStatus(t, "the import sent again", answer, http.StatusOK)
-	if again := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, answer); again != saved {
+	if again := apitest.DecodeBody[workflowstore.TaskWorkflowImportReceipt](t, answer); again.ID != saved.ID || again.Plan != saved.Plan || !maps.Equal(again.StoppedReleases, saved.StoppedReleases) {
 		t.Errorf("the import sent again answered %+v, want %+v", again, saved)
 	}
 }

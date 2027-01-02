@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  Upgrading Legion keeps delivered work finished even if an earlier phase has no usable result. The daemon logs the gap without recording a pass or restarting the phase. An accepted handoff for unmerged work keeps its original attempt and launch without counting that work as delivered.
+  Upgrading Legion keeps delivered work finished even if an earlier phase has no usable result. The daemon logs the gap and requests verified Close without recording a pass or restarting the phase. A task that was already stopped stays stopped until someone authorizes a reopen, which reuses any accepted, unchanged producer result. An accepted handoff for unmerged work keeps its original attempt and launch without counting that work as delivered.
 time: 2027-01-02T12:18:10Z
 custom:
   Issue: INFRA-3570
