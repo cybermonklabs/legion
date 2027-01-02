@@ -56,10 +56,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
 			"recorded default branch. A merge that the close needs and that came more than an hour after Dispatch's last read of that branch " +
 			"waits for a read, where Dispatch's refresh of default branches reads that repository. The close needs, each in its own repository, " +
-			"the merge of each task that merges separately, of each planned step, and of each task that fixes a defect, whether that task merges " +
-			"separately or not. A needed merge does not wait where a delivered merge of the same commit into the same repository does not wait, " +
-			"and where the close needs none, one delivered merge that does not wait is enough. A close without a reason that no other rule refuses " +
-			"reads the branch from GitHub itself before it reads its checks, " +
+			"the merge of each task that merges separately, the merge that delivers each task of a positional plan, and the merge of each task " +
+			"that fixes a defect, whether that task merges separately or not. A needed merge does not wait where a delivered merge of the same " +
+			"commit into the same repository does not wait, and where the close needs none, one delivered merge that does not wait is enough. " +
+			"Where no rule but the wait refuses a close without a reason before it reads its checks, the close reads the branch from GitHub itself first, " +
 			"no sooner than an hour after the repository's last read and an hour after the retry time of its last failed read, so it judges them once. " +
 			"Where a merge comes to wait after that read and nothing else refuses the close, it reads the branch in the same way and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
 			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +

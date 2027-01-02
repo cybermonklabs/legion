@@ -27,6 +27,7 @@ type closeCensus struct {
 	judgments  int32
 	branchRead bool
 	code       int
+	inclusions int
 }
 
 type closeCredential struct {
@@ -158,6 +159,10 @@ func TestACloseSoonAfterItsMergeSendsNoMoreRequestsThanMains(t *testing.T) {
 				if waits.branchRead != credential.pass {
 					t.Errorf("the close whose merge waits read the default branch: %t, want %t", waits.branchRead, credential.pass)
 				}
+				if credential.pass && waits.requests.Repository != 1 {
+					t.Errorf("the close whose merge waits read the repository %d times, want once: the read of its branch, whose answer its checks take",
+						waits.requests.Repository)
+				}
 				var owed int64
 				if credential.pass && tc.verification == "" {
 					owed = 1
@@ -209,10 +214,10 @@ func taskPlannedClose(t *testing.T, credential closeCredential, readAgo time.Dur
 		`update pull_request_heads set merged_at = now() - interval '90 minutes' where repo = $1 and number = 71`, apitest.CloseRepo)
 	var judged atomic.Int32
 	*api.ServerAfterCloseWorkflowReadForTest(rig.Served) = func(context.Context, string) { judged.Add(1) }
-	before, read := github.Requests(), lastBranchRead(t, rig.Database)
+	before, read, proved := github.Requests(), lastBranchRead(t, rig.Database), github.ComparesOf(h2, r2)
 	response := rig.Close(t, rig.Daemon, uuid.NewString(), rig.Revision(t))
 	return closeCensus{requests: github.Requests().Since(before), judgments: judged.Load(), branchRead: lastBranchRead(t, rig.Database).After(read),
-		code: response.Code}
+		code: response.Code, inclusions: github.ComparesOf(h2, r2) - proved}
 }
 
 // A task-planned close whose second task reported a commit before its pull request's head learns
@@ -228,14 +233,23 @@ func TestATaskPlannedCloseCountsTheMergeItProvesBeforeItReadsItsChecks(t *testin
 			waits := taskPlannedClose(t, credential, 3*time.Hour)
 			mains := taskPlannedClose(t, credential, 10*time.Minute)
 			logCensus(t, credential.name+" | a task-planned close that proves its merge", waits, mains)
-			if mains.branchRead || mains.requests.Checks == 0 {
-				t.Fatalf("UNKNOWN: the close on main's path read the branch: %t, and sent %d check reads; want no read and some", mains.branchRead, mains.requests.Checks)
+			if waits.inclusions != 1 || mains.inclusions != 1 {
+				t.Fatalf("UNKNOWN: the close proved that the second merge includes the reported commit %d times where its merge waits and %d times on "+
+					"main's path, want once each, so that each close learns that merge only as it closes", waits.inclusions, mains.inclusions)
+			}
+			if mains.branchRead || mains.requests.Checks <= int64(mains.inclusions) {
+				t.Fatalf("UNKNOWN: the close on main's path read the branch: %t, and sent %d check reads besides its proof of the merge; want no read and some",
+					mains.branchRead, mains.requests.Checks-int64(mains.inclusions))
 			}
 			if waits.code != http.StatusOK || mains.code != http.StatusOK {
 				t.Fatalf("the close answered %d where its merge waits and %d on main's path, want 200", waits.code, mains.code)
 			}
 			if waits.branchRead != credential.pass {
 				t.Errorf("the close whose merge waits read the default branch: %t, want %t", waits.branchRead, credential.pass)
+			}
+			if credential.pass && waits.requests.Repository != 1 {
+				t.Errorf("the close whose merge waits read the repository %d times, want once: the read of its branch, whose answer its checks take",
+					waits.requests.Repository)
 			}
 			if waits.requests.Repository > mains.requests.Repository || waits.requests.Checks > mains.requests.Checks ||
 				waits.requests.Credential > mains.requests.Credential || waits.requests.All() > mains.requests.All() {

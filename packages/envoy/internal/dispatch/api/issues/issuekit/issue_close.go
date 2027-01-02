@@ -475,7 +475,9 @@ func closeNeededMerges(workflow *workflowstore.TaskWorkflow, planned []closeChec
 	for _, defect := range defects {
 		fixes, _ := closeDefectFixes(workflow, defect.Key)
 		for _, fix := range fixes {
-			add(slotCloseMerge(workflow, fix, workflow.TaskCloseMerge(fix), ""))
+			if commit := workflow.TaskCloseMerge(fix); commit != "" {
+				add(slotCloseMerge(workflow, fix, commit, ""))
+			}
 		}
 	}
 	return needed

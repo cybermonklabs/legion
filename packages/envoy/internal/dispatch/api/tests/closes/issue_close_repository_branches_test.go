@@ -645,25 +645,30 @@ func TestACloseReadsTheBranchOfAMergeThatComesToWaitAfterItsFirstRead(t *testing
 
 // A close that is refused before it reads its checks reads no default branch, though its merge waits
 // for a read: not when the close is stale, not when another rule holds the issue, and not when a
-// repeat of the refused close finds that refusal stored.
+// repeat of that refused close finds the refusal stored, after the rule that refused it has cleared.
 func TestACloseThatAnotherRuleRefusesReadsNoBranch(t *testing.T) {
 	t.Parallel()
 	r := newBranchWaitRig(t, false)
 	r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
-	child := apitest.CreateChildIssue(t, r.Handler, "REPO", r.Issue, "A child that is not done.")
 	before := r.reads.Load()
-	if response := r.Close(t, testserver.TourPerson("alice"), uuid.NewString(), r.Revision(t)-1); response.Code == http.StatusOK {
-		t.Fatalf("the close at an old revision was taken: %s", response.Body.String())
-	}
+	testserver.WantCloseRefused(t, r.Close(t, testserver.TourPerson("alice"), uuid.NewString(), r.Revision(t)-1), apicode.CloseRevisionStale)
 	if got := r.reads.Load() - before; got != 0 {
 		t.Fatalf("the close at an old revision read %s %d times, want none", r.repo, got)
 	}
-	request := uuid.NewString()
-	testserver.WantCloseRefused(t, r.closeReading(t, 0), apicode.CloseChildOpen)
+	child := apitest.CreateChildIssue(t, r.Handler, "REPO", r.Issue, "A child that is not done.")
+	request, revision := uuid.NewString(), r.Revision(t)
 	before = r.reads.Load()
-	testserver.WantCloseRefused(t, r.close(t, request), apicode.CloseChildOpen)
-	testserver.WantCloseRefused(t, r.close(t, request), apicode.CloseChildOpen)
+	testserver.WantCloseRefused(t, r.Close(t, testserver.TourPerson("alice"), request, revision), apicode.CloseChildOpen)
 	if got := r.reads.Load() - before; got != 0 {
-		t.Fatalf("the close that %s holds and its repeat read %s %d times, want none", child.Key, r.repo, got)
+		t.Fatalf("the close that %s holds read %s %d times, want none", child.Key, r.repo, got)
+	}
+	r.PatchDone(t, child.Key)
+	if now := r.Revision(t); now != revision {
+		t.Fatalf("UNKNOWN: the child's close moved the issue from revision %d to %d, so a repeat is stale and tests no stored refusal", revision, now)
+	}
+	before = r.reads.Load()
+	testserver.WantCloseRefused(t, r.Close(t, testserver.TourPerson("alice"), request, revision), apicode.CloseChildOpen)
+	if got := r.reads.Load() - before; got != 0 {
+		t.Fatalf("the repeat of the refused close, with nothing left but the wait, read %s %d times, want none", r.repo, got)
 	}
 }

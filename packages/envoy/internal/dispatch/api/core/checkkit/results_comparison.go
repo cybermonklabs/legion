@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -428,7 +429,13 @@ func (c *ComparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 	}
 	var branch string
 	var read delivery.RepositoryRead
-	if c.ReadOnly {
+	if now, shared := c.RepositoriesNow[strings.ToLower(repo)]; shared {
+		var carry *delivery.BranchCarry
+		if c.ReadOnly {
+			carry = &c.Carried
+		}
+		branch, read, _ = c.server.Branches.KeepRepositoryNow(carry, repo, now, Of(c.server).ResultsNow())
+	} else if c.ReadOnly {
 		branch, read = c.server.Branches.ReadDefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), &c.Carried, repo, Of(c.server).ResultsNow())
 	} else {
 		branch, read = c.server.Branches.DefaultBranchOf(ctx, c.server.Deps.ResultsGitHubForAPI(), Of(c.server).BranchWrite(), repo, Of(c.server).ResultsNow())
