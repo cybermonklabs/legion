@@ -267,9 +267,8 @@ func TestTheNextGenerationNumberComesFromTheLog(t *testing.T) {
 }
 
 // A call's generation is released only once every launch right of the generation is closed. The
-// test seeds one more right of the generation, so the refusal does not depend on whether the
-// executor has closed the call's own right yet, and releases it only once both are closed: the
-// seeded one as an abort, the call's as the handoff the executor will make once it closes it.
+// executor closes the call's own right as a handoff before it answers the call, so nothing in the
+// test closes that right; a seeded right of the same generation holds the release until it closes.
 func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	t.Parallel()
 	r := newIdleRig(t, nil)
@@ -283,6 +282,9 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 	if res := r.result("one"); res.Status != event.StatusOK {
 		t.Fatalf("the tool did not run: %+v", res)
 	}
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, "one"); !slices.Equal(rights, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v; want its consumed right closed as a handoff", rights)
+	}
 	started, ok := r.log.started(t, r.sid, "one")
 	if !ok || started.Generation != 1 {
 		t.Fatalf("the call started in %+v; want generation 1", started)
@@ -294,7 +296,6 @@ func TestARunsGenerationIsReleasedOnlyOnceItsLaunchRightsClose(t *testing.T) {
 		t.Fatal("the generation was released while a launch right of it was open")
 	}
 	closeSeeded()
-	r.closeRight(t, r.sid, gen, "call", "one", sessionlog.Forker{PID: started.PID})
 	testwait.Eventually(t, "the generation to be released once its rights closed", func() bool { return r.released(t, r.sid, gen, dir) })
 	r.run("two", "true")
 	if res := r.result("two"); res.Status != event.StatusOK {
