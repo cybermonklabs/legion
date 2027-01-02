@@ -354,7 +354,7 @@ func turnError(failure error, work work) journal.TurnError {
 	}
 	_ = json.Unmarshal(refused.Data, &data)
 	read := journal.TurnError{
-		Code: cmp.Or(data.Code, strconv.Itoa(refused.Code)), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Retryable,
+		Code: cmp.Or(data.Code, journal.ProtocolCode(refused.Code)), Message: cmp.Or(data.Message, refused.Message), Retryable: data.Retryable,
 	}
 	if data.RetryAt > 0 {
 		read.RetryAt = time.UnixMilli(data.RetryAt).UTC()

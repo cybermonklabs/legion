@@ -39,6 +39,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -183,6 +184,15 @@ func Retryable(status int) *bool {
 	default:
 		return new(false)
 	}
+}
+
+// ProtocolCode names an error code of the Agent Client Protocol. A code that could be an HTTP status gets the prefix
+// acp_, so that no reader takes it for the status of the model's API, which the code of a turn's error also carries.
+func ProtocolCode(code int) string {
+	if code >= http.StatusContinue && code < 600 {
+		return "acp_" + strconv.Itoa(code)
+	}
+	return strconv.Itoa(code)
 }
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
