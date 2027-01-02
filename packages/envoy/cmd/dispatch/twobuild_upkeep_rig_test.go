@@ -55,7 +55,7 @@ func requireSwitchVector(t *testing.T, database *store.Store, kind, id, text, id
 	var vector, queued bool
 	upkeepRequire(t, database.Pool.QueryRow(testwait.Context(t), `select e.text_snapshot, e.content_hash,
 		coalesce(e.embedded_hash, ''), coalesce(e.model, ''), coalesce(e.project_key, ''), e.covers,
-		e.embedding is not null, exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
+		e.embedded_hash is not null, exists (select from embedding_queue q where (q.kind,q.id) = (e.kind,e.id))
 		from embeddings e where e.kind = $1 and e.id = $2`, kind, id).
 		Scan(&snapshot, &contentHash, &embeddedHash, &storedModel, &project, &storedCovers, &vector, &queued))
 	wantHash := switchTextHash(text)
@@ -159,7 +159,7 @@ func recordUpkeepSwitchModelWrites(t *testing.T, database *store.Store) {
 	create trigger test_record_upkeep_switch_queue after insert or update on embedding_queue
 	for each row execute function test_record_upkeep_switch_queue();
 	create function test_record_upkeep_switch_store() returns trigger language plpgsql as $$ begin
-		if new.embedding is not null and (tg_op = 'INSERT' or new.embedded_at is distinct from old.embedded_at) then
+		if new.embedded_hash is not null and (tg_op = 'INSERT' or new.embedded_at is distinct from old.embedded_at) then
 			insert into test_upkeep_switch_model_writes values ('stored', new.kind, new.id, new.text_snapshot, new.embedded_hash, new.model);
 		end if;
 		return null;
@@ -184,7 +184,7 @@ func changeEarlierSwitchModel(t *testing.T, run *upkeepRemovalBuilds) string {
 func waitForSwitchModelVector(t *testing.T, run *upkeepRemovalBuilds, kind, id, text, identity string, covers []string) {
 	t.Helper()
 	upkeepWaitFor(t, run.database, "the earlier build to store only the returned alpha text under its new model", `select
-		exists (select from embeddings where kind = $1 and id = $2 and embedding is not null and model = $3
+		exists (select from embeddings where kind = $1 and id = $2 and embedded_hash is not null and model = $3
 		  and text_snapshot = $4 and content_hash = $5 and embedded_hash = $5)
 		and not exists (select from embedding_queue where kind = $1 and id = $2)`, kind, id, identity, text, switchTextHash(text))
 	waitForNoUpkeepMarks(t, run.database)

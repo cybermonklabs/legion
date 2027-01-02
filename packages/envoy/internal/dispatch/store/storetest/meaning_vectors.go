@@ -9,10 +9,7 @@ import (
 )
 
 var meaningVectorWriteTriggers = []struct{ table, trigger string }{
-	{"embeddings", "meaning_vectors_insert"},
-	{"embeddings", "meaning_vectors_update"},
 	{"embeddings", "meaning_vectors_clear"},
-	{"embeddings", "meaning_vectors_relabel"},
 	{"embeddings", "meaning_vectors_delete"},
 	{"issues", "meaning_vectors_issue_changed"},
 	{"issues", "meaning_vectors_issue_insert"},

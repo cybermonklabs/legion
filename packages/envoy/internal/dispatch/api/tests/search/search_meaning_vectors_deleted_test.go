@@ -47,7 +47,8 @@ func TestMeaningVectorSearchRejectsADeletedOwnersLeftoverCopy(t *testing.T) {
 			}
 			testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
 			apitest.ProcessAllPending(t, w.database, w.embedder)
-			apitest.SeedExec(t, w.database, "embed the selected owner's windows", `update embeddings set embedding = $3::vector, embedded_hash = content_hash,
+			giveEmbeddings(t, w.database)
+			apitest.SeedExec(t, w.database, "embed the selected owner's windows", `update embeddings_with_vectors set embedding = $3::vector, embedded_hash = content_hash,
 				model = $4, embedded_at = now() where kind = $1 and (case when kind = 'issue' then id else split_part(id, '#', 1) end) = $2`,
 				windowKind, owner, embed.Literal(apitest.AngledVector(0.99, 2)), w.embedder.Identity())
 			graphs(t, w.database)

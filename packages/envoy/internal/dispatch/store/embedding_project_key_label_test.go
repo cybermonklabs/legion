@@ -11,6 +11,7 @@ func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	database := openMigratedTestStore(t, latestVersion)
 	facts.LoadHandWrittenRows(t, database.Pool)
+	facts.GiveEmbeddings(t, database.Pool)
 	return seedLabelProject(t, database)
 }
 

@@ -99,35 +99,45 @@ $$;
 -- owner's key. The vector comes from where it stands now. A text with no vector of its model anywhere goes back to
 -- the queue, and the worker embeds it again.
 --
--- It passes a text that another transaction holds: a store of that text waits for the owner's key with the row in
--- its hands, and writes the vector itself once it has the key.
+-- The copy takes no lock on the text's row: a store that holds the row waits for the owner's key, and writes the new
+-- vector over this copy. The way back to the queue needs the row. It fails at once where another transaction holds
+-- it, because that one can wait for the owner's key, and the repair tries the text again.
 create or replace function public.meaning_vectors_owner_copy(p_kind text, p_owner text, p_id text) returns void
   language plpgsql
 as $$
 declare
   v_owner record;
   v_text record;
+  v_stands boolean;
 begin
   select * into v_owner from public.meaning_vectors_owner(p_kind, p_owner);
   if not found then
     return;
   end if;
-  select e.text_snapshot, e.content_hash, e.covers, e.project_key, e.model into v_text
-    from public.embeddings e
-   where e.kind = p_kind and e.id = p_id and e.embedded_hash is not null
-     for update skip locked;
-  if not found then
+  with source as materialized (
+    select v.model, v.embedding
+      from public.embeddings e
+      join public.meaning_vectors v on v.kind = e.kind and v.id = e.id and v.model = e.model
+     where e.kind = p_kind and e.id = p_id and e.embedded_hash is not null
+     order by v.project_key = v_owner.project_key desc
+     limit 1
+  ), written as (
+    insert into public.meaning_vectors as m (project_key, kind, id, owner_id, author_kind, model, embedding)
+    select v_owner.project_key, p_kind, p_id, v_owner.owner_id, v_owner.author_kind, s.model, s.embedding from source s
+    on conflict (project_key, kind, id) do update
+       set model = excluded.model, embedding = excluded.embedding, owner_id = excluded.owner_id, author_kind = excluded.author_kind
+     where (m.model, m.embedding, m.owner_id, m.author_kind)
+           is distinct from (excluded.model, excluded.embedding, excluded.owner_id, excluded.author_kind)
+  )
+  select exists (select from source) into v_stands;
+  if v_stands then
     return;
   end if;
-  insert into public.meaning_vectors as m (project_key, kind, id, owner_id, author_kind, model, embedding)
-  select v_owner.project_key, v.kind, v.id, v_owner.owner_id, v_owner.author_kind, v.model, v.embedding
-    from public.meaning_vectors v
-   where v.kind = p_kind and v.id = p_id and v.model = v_text.model
-   order by v.project_key = v_owner.project_key desc
-   limit 1
-  on conflict (project_key, kind, id) do update
-     set model = excluded.model, embedding = excluded.embedding, owner_id = excluded.owner_id, author_kind = excluded.author_kind;
-  if found then
+  select e.text_snapshot, e.content_hash, e.covers, e.project_key into v_text
+    from public.embeddings e
+   where e.kind = p_kind and e.id = p_id and e.embedded_hash is not null
+     for update nowait;
+  if not found then
     return;
   end if;
   insert into public.embedding_queue (kind, id, text_snapshot, content_hash, covers, project_key)

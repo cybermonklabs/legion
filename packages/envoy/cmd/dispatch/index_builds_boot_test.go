@@ -179,7 +179,7 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetRetires(t *testing.T) {
 		t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
 	}
 	rows, err := database.Pool.Query(ctx, `select index_name from index_build_declarations
-		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "graph_tuples_current_in", "issues_in_flight"})
+		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded_since", "embeddings_window_unembedded_since", "graph_tuples_current_in", "issues_in_flight"})
 	if err != nil {
 		t.Fatalf("read index_build_declarations: %v", err)
 	}

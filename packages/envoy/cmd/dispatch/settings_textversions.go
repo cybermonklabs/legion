@@ -1,10 +1,13 @@
 package main
 
 import (
+	"math"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 )
+
+var walBytesPerSecond = &integerRule{Min: 1, Max: math.MaxInt64, Expected: "a positive whole number of bytes, such as 2097152"}
 
 var _ = declareSettingGroup(settingGroup{
 	Order: 94,

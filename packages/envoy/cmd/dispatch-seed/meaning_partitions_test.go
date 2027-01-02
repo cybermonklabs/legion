@@ -17,7 +17,7 @@ func TestSeedPlacesMeaningVectorsBeforeTheFirstAttach(t *testing.T) {
 	}
 	var sources, copies, defaults int
 	if err := database.Pool.QueryRow(ctx, `select
-		(select count(*) from embeddings where embedding is not null),
+		(select count(*) from embeddings where embedded_hash is not null),
 		(select count(*) from meaning_vectors),
 		(select count(*) from meaning_vectors_default)`).Scan(&sources, &copies, &defaults); err != nil {
 		t.Fatal(err)

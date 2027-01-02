@@ -20,10 +20,9 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 			if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			insert := `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-				values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`
+			first := storedVectors("issue", "0.01", "test", "LABL-1")
 			if replacement {
-				if _, err := db.Pool.Exec(ctx, insert); err != nil {
+				if _, err := db.Pool.Exec(ctx, first); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -45,12 +44,9 @@ func TestMeaningVectorProjectMoveRepairsConcurrentCopy(t *testing.T) {
 				t.Fatal(err)
 			}
 			if replacement {
-				_, err = writer.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding=('[' || array_to_string(array_fill(0.02::real,array[1536]),',') || ']')::vector, model='new' where kind='issue' and id='LABL-1'`)
+				readerSQL(t, writer, storedVectors("issue", "0.02", "new", "LABL-1"))
 			} else {
-				_, err = writer.Exec(ctx, insert)
-			}
-			if err != nil {
-				t.Fatal(err)
+				readerSQL(t, writer, first)
 			}
 			moved := make(chan error, 1)
 			go func() {
@@ -124,8 +120,7 @@ func TestMeaningVectorIssueEditDoesNotDeadlockEmbeddingWrite(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
 	ctx := testwait.Context(t)
-	if _, err := db.Pool.Exec(ctx, `insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
-		values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'test',now())`); err != nil {
+	if _, err := db.Pool.Exec(ctx, storedVectors("issue", "0.01", "test", "LABL-1")); err != nil {
 		t.Fatal(err)
 	}
 	owner, err := db.Pool.Begin(ctx)
@@ -150,7 +145,7 @@ func TestMeaningVectorIssueEditDoesNotDeadlockEmbeddingWrite(t *testing.T) {
 	}
 	written := make(chan error, 1)
 	go func() {
-		_, err := writer.Exec(ctx, `update embeddings set model='second' where kind='issue' and id='LABL-1'`)
+		_, err := writer.Exec(ctx, storedVectors("issue", "0.01", "second", "LABL-1"))
 		written <- err
 	}()
 	writeReceived, editStarted, editReceived := false, false, false

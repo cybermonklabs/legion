@@ -211,7 +211,7 @@ func requireWaitingTextsStored(t *testing.T, db *store.Store, issue, issueText s
 		var stored bool
 		if err := db.Pool.QueryRow(t.Context(), `select coalesce((select embedded_hash = content_hash
 				and content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')
-			from embeddings where kind = $1 and id = $2 and embedding is not null), false)`,
+			from embeddings where kind = $1 and id = $2), false)`,
 			waited.kind, waited.id, waited.text).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
@@ -332,22 +332,23 @@ func TestADumpFromBeforeTheSwitchPreparationKeepsItsTextsAndVectors(t *testing.T
 				exec(`update search_upkeep_state set marking = true, activated_at = now(), ages_filled_at = now() where id`)
 			}
 			exec(`update issues set title = 'A renamed older title' where key = $1`, waiting)
-			vectors := func(db *store.Store) []string {
+			vectors := func(db *store.Store, of string) []string {
 				t.Helper()
 				var rows []string
 				if err := db.Pool.QueryRow(t.Context(), `select array_agg(concat_ws(' ', id, model, embedded_hash,
-						content_hash, embedded_at at time zone 'UTC', embedding, text_snapshot) order by id)
-					from embeddings where kind = 'issue' and id <> $1`, waiting).Scan(&rows); err != nil {
+						content_hash, embedded_at at time zone 'UTC', `+of+`, text_snapshot) order by id)
+					from embeddings e where kind = 'issue' and id <> $1`, waiting).Scan(&rows); err != nil {
 					t.Fatal(err)
 				}
 				return rows
 			}
-			want := vectors(source)
+			want := vectors(source, "embedding::halfvec(1536)")
 			var renamed string
 			if err := source.Pool.QueryRow(t.Context(), `select issue_embedding_text(title, issue_embedding_spec(key))
 				from issues where key = $1`, waiting).Scan(&renamed); err != nil {
 				t.Fatal(err)
 			}
+			exec(`update meaning_vectors_fill set done = true`)
 			restored := restoreDumpOf(t, source)
 			if err := restored.Migrate(t.Context()); err != nil {
 				t.Fatalf("migrate the restored copy: %v", err)
@@ -361,7 +362,7 @@ func TestADumpFromBeforeTheSwitchPreparationKeepsItsTextsAndVectors(t *testing.T
 				}
 				requireOlderTextsWaiting(t, restored, waiting, renamed)
 			}
-			if got := vectors(restored); len(want) != 2 || !slices.Equal(got, want) {
+			if got := vectors(restored, "(select v.embedding from meaning_vectors v where v.kind = e.kind and v.id = e.id)"); len(want) != 2 || !slices.Equal(got, want) {
 				t.Errorf("the restored vectors are %.200q, want the source's %.200q", got, want)
 			}
 		})

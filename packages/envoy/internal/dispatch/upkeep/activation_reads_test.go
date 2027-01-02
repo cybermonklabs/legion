@@ -28,12 +28,12 @@ func TestNoBatchOfTheActivationReadsAWholeTable(t *testing.T) {
 	const batches = 8
 	seed := begin(t, f, pgx.ReadCommitted)
 	exec(t, seed, `set local session_replication_role = replica`)
-	exec(t, seed, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-		select 'comment_block', 'READ-' || n || '#b1', 'Text ' || n, 'h', case when n % 2 = 0 then 'h' end, 'm',
-			case when n % 2 = 0 then ('[1' || repeat(',0', 1535) || ']')::vector end
+	exec(t, seed, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+		select 'comment_block', 'READ-' || n || '#b1', 'Text ' || n, 'h', case when n % 2 = 0 then 'h' end,
+			case when n % 2 = 0 then 'm' end, case when n % 2 = 0 then now() end
 		from generate_series(1, $1::int) n`, 2*batches*upkeep.BatchSize)
 	exec(t, seed, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
-		select kind, id, text_snapshot, content_hash from embeddings where embedding is null`)
+		select kind, id, text_snapshot, content_hash from embeddings where embedded_hash is null`)
 	exec(t, seed, `analyze embeddings`)
 	exec(t, seed, `alter table search_upkeep_window_ages set (autovacuum_enabled = false)`)
 	must(t, seed.Commit(t.Context()))
@@ -89,8 +89,8 @@ func TestTheAgeFillComesBackToTheWindowAnotherWriterHolds(t *testing.T) {
 			}
 			for _, issue := range []model.Issue{busy, free} {
 				saveVector(t, f, issue.Key, currentText(t, f, issue.Key))
-				exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding)
-					values ('document_block', $1 || '#b1', 'A window', $2, $2, 'test-model', $3::text::vector)`, issue.PrimaryArtifactID, hash("A window"), vector)
+				exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+					values ('document_block', $1 || '#b1', 'A window', $2, $2, 'test-model', now())`, issue.PrimaryArtifactID, hash("A window"))
 			}
 			exec(t, f.Pool, `delete from search_upkeep_window_ages`)
 			writer := begin(t, f, pgx.ReadCommitted)

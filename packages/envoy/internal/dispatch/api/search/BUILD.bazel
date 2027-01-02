@@ -11,7 +11,6 @@ go_library(
         "embeddings_write_counts_triggers.go",
         "key_fill.go",
         "leased_fill.go",
-        "meaning_vectors_fill.go",
         "meaning_vectors_indexes.go",
         "read_classes.go",
         "related_routes.go",

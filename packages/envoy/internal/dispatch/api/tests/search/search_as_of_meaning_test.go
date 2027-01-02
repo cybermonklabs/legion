@@ -71,6 +71,7 @@ func (m mainMeaningStatements) statementAt(t *testing.T, name string, cut asof.C
 	if !strings.Contains(text, m.Cut) {
 		t.Fatalf("main's statement %q does not hold the cut %s it was printed with", name, m.Cut)
 	}
+	text = strings.ReplaceAll(text, "from embeddings x\n", "from mains.embeddings x\n")
 	bound, err := asof.Bind(strings.ReplaceAll(text, m.Cut, cut.Literal()), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement %q to the cut: %v", name, err)
@@ -121,13 +122,14 @@ func (r asOfMeaningRows) write(t *testing.T, database *store.Store) {
 	vector := apitest.PairVectorSQL("1", r.axis, similarity)
 	identity := walkTwinEmbedder{}.Identity()
 	apitest.SeedExec(t, database, "the vectors of "+r.project+"'s issues", `
-		update embeddings e set embedded_hash = e.content_hash, model = $2, embedded_at = now(), embedding = `+vector+`
-		  from issues i cross join (values (1)) as one(w)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, covers, project_key, pending_since, embedding)
+		select e.kind, e.id, e.text_snapshot, e.content_hash, e.content_hash, $2, now(), e.covers, e.project_key, e.pending_since, `+vector+`
+		  from embeddings e cross join issues i cross join (values (1)) as one(w)
 		 where i.project_key = $1 and i.number between $3::int and $7::int and e.kind = 'issue' and e.id = i.key`,
 		r.project, identity, r.first, 1, r.nearest, r.spread, r.last)
 	for _, post := range []struct{ kind, owner, table string }{{"ask_part", "ask", "asks"}, {"message_block", "message", "messages"}} {
 		apitest.SeedExec(t, database, "the "+post.kind+" windows of "+r.project, `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 			select '`+post.kind+`', '`+post.owner+`/' || p.id || '#b' || w, 'a window', md5(p.id::text || w), md5(p.id::text || w), $2,
 			       `+vector+`, now(), array['b' || w]
 			  from `+post.table+` p join issues i on i.key = p.issue_key cross join generate_series(1, $4::int) w
@@ -140,7 +142,7 @@ func (r asOfMeaningRows) write(t *testing.T, database *store.Store) {
 func asOfMeaningFilled(t *testing.T) storetest.Filled {
 	t.Helper()
 	return storetest.Filled{
-		Key: "a large, a small and a hidden project whose nearest readable windows no walk of embeddings reaches",
+		Key: "a large, a small and a hidden project whose nearest readable windows no walk of main's graphs reaches",
 		Fill: func(ctx context.Context, database *store.Store) error {
 			options := hiddenRowsServerOptions(t, database)
 			options.Embedder, options.SearchItemsWorkerRuns = walkTwinEmbedder{}, false
@@ -150,20 +152,17 @@ func asOfMeaningFilled(t *testing.T) storetest.Filled {
 				(*api.ServerReadWorkersForTest(served)).Wait()
 			}()
 			apitest.CreateTestProject(t, handler, asOfMeaningLarge, asOfMeaningSmall, asOfMeaningHidden)
-			setTableTriggers(t, ctx, database, "embeddings", "disable", "meaning_vectors_insert", "meaning_vectors_update")
-			withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
-				for _, rows := range []asOfMeaningRows{
-					{asOfMeaningLarge, 1, 120, 10, asOfMeaningArc, 0.60, 0.30},
-					{asOfMeaningSmall, 1, 20, 1, asOfMeaningArc, 0.5907, 0.30},
-					{asOfMeaningHidden, 1, 40, 1, asOfMeaningArc, 0.99, 0.38},
-					{asOfMeaningHidden, 41, 120, 1, "500 + i.number", 0.90, 0.10},
-					{asOfMeaningLarge, asOfMeaningUnreached + 1, asOfMeaningUnreached + 4, 1, "i.number - 800", 0.80, 0.02},
-					{asOfMeaningSmall, asOfMeaningUnreached + 1, asOfMeaningUnreached + 2, 1, "i.number - 700", 0.79, 0.02},
-				} {
-					rows.write(t, database)
-				}
-			})
-			setTableTriggers(t, ctx, database, "embeddings", "enable", "meaning_vectors_insert", "meaning_vectors_update")
+			giveEmbeddings(t, database)
+			for _, rows := range []asOfMeaningRows{
+				{asOfMeaningLarge, 1, 120, 10, asOfMeaningArc, 0.60, 0.30},
+				{asOfMeaningSmall, 1, 20, 1, asOfMeaningArc, 0.5907, 0.30},
+				{asOfMeaningHidden, 1, 40, 1, asOfMeaningArc, 0.99, 0.38},
+				{asOfMeaningHidden, 41, 120, 1, "500 + i.number", 0.90, 0.10},
+				{asOfMeaningLarge, asOfMeaningUnreached + 1, asOfMeaningUnreached + 4, 1, "i.number - 800", 0.80, 0.02},
+				{asOfMeaningSmall, asOfMeaningUnreached + 1, asOfMeaningUnreached + 2, 1, "i.number - 700", 0.79, 0.02},
+			} {
+				rows.write(t, database)
+			}
 			apitest.SeedExec(t, database, "each ask a question", `update asks set kind = 'question'`)
 			apitest.SeedExec(t, database, "each question answered", `select by_hand.settle(id, 'answered', '{"text":"Settled."}') from asks`)
 			apitest.SeedExec(t, database, "a few comments", `insert into comments (issue_key, author, body)
@@ -173,7 +172,7 @@ func asOfMeaningFilled(t *testing.T) storetest.Filled {
 			apitest.SeedExec(t, database, "the documents' text", `insert into artifact_versions (artifact_id, number, markdown, authors)
 				select id, 1, '# Chart' || E'\n\nMeridian chart of ' || issue_key || E'.\n', '[]' from artifacts where slug like 'chart-%'`)
 			apitest.SeedExec(t, database, "the comments' and documents' windows", `
-				insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+				insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
 				select w.kind, w.id, 'a window', md5(w.id), md5(w.id), $1, `+apitest.PairVectorSQL("1", "3 + w.n::int", "0.4 + 0.001 * w.n")+`, now(), array['b1']
 				  from (select o.*, row_number() over (order by o.id) as n from (
 				          select 'comment_block' as kind, 'comment/' || id || '#b1' as id from comments
@@ -190,6 +189,7 @@ func asOfMeaningFilled(t *testing.T) storetest.Filled {
 			testserver.SeedMember(t, database, deps, walkTwinReader, "full", "")
 			testserver.SeedMember(t, database, deps, asOfMeaningSmallAlone, "restricted", asOfMeaningSmall)
 			testserver.AwaitBackgroundWrites(t, served)
+			fillMainsEmbeddings(t, ctx, database)
 			apitest.DrainThenAnalyze(t, ctx, database, "analyze")
 			return nil
 		},
@@ -423,7 +423,7 @@ func asOfMeaningForms() []asOfMeaningForm {
 // searches, with the values the server bound, and answers are compared whole, rows, order, total and
 // reachable. The answer does not ask whether the fill of meaning_vectors is done.
 //
-// In each kind's graph of embeddings, the readable windows nearest the query are out of a walk's
+// In each of main's graphs (fillMainsEmbeddings), the readable windows nearest the query are out of a walk's
 // reach: each lies on an axis of its own, and every node near one keeps its links for the 80 windows
 // of the hidden project nearer to it, so no node links to it. Every other readable window lies on
 // one arc that a walk follows whole. So main's walk, which fills its depth from the arc, leaves the
@@ -470,7 +470,7 @@ func asOfMeaningShape(t *testing.T, database *store.Store, body string) string {
 }
 
 // TestASearchByMeaningAtAPastTimeNamesNoHiddenRow: windows of the hidden project are nearer the query than
-// every readable one and lie in the same graphs of embeddings. None of them is returned or counted.
+// every readable one and lie in the same graphs as they do. None of them is returned or counted.
 //
 // The reader of the small project alone is answered items of it and no other, with a total of that many;
 // the control is the owner of the hidden project, whom the same requests answer more than those, a hidden

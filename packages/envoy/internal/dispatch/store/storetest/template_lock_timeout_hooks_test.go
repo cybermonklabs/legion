@@ -18,9 +18,8 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 	database, bounds := traceIndexBounds(t, Open(t))
 	end := time.Now().Add(2 * pgmigrate.IndexBuildLockTimeout)
 	for _, mode := range []string{"template", "unbounded template", "production"} {
-		if _, err := database.Pool.Exec(ctx, `create index concurrently embeddings_cosine on public.embeddings
-			using hnsw (embedding vector_cosine_ops) where embedding is not null`); err != nil {
-			t.Fatalf("%s: rebuild the retired graph: %v", mode, err)
+		if _, err := database.Pool.Exec(ctx, `create index concurrently delivery_run_jobs_failed on public.delivery_run_jobs (repo, run_id) where conclusion = 'failure'`); err != nil {
+			t.Fatalf("%s: rebuild the retired index: %v", mode, err)
 		}
 		bounds.rows, bounds.err = nil, nil
 		lockTimeout, statementTimeout := pgmigrate.IndexBuildLockTimeout, pgmigrate.IndexBuildStatementTimeout
@@ -37,8 +36,8 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 			}
 			dropped, err = underLocking(t, database, locking).RetireIndexes(ctx)
 		}
-		if err != nil || !slices.Equal(dropped, []string{"public.embeddings_cosine"}) {
-			t.Fatalf("%s: retirement dropped %q, %v; want [public.embeddings_cosine] and no error", mode, dropped, err)
+		if err != nil || !slices.Equal(dropped, []string{"public.delivery_run_jobs_failed"}) {
+			t.Fatalf("%s: retirement dropped %q, %v; want [public.delivery_run_jobs_failed] and no error", mode, dropped, err)
 		}
 		if bounds.err != nil || len(bounds.rows) != 1 {
 			t.Fatalf("%s: read the retirement DROP: rows=%+v, read error %v; want one drop", mode, bounds.rows, bounds.err)
@@ -49,8 +48,8 @@ func TestATemplateRetirementUsesItsBoundsWithoutChangingProduction(t *testing.T)
 				mode, row, lockTimeout.Milliseconds(), statementTimeout.Milliseconds())
 		}
 		var remaining *string
-		if err := database.Pool.QueryRow(ctx, "select to_regclass('public.embeddings_cosine')::text").Scan(&remaining); err != nil || remaining != nil {
-			t.Errorf("%s: public.embeddings_cosine still resolves to %v, %v", mode, remaining, err)
+		if err := database.Pool.QueryRow(ctx, "select to_regclass('public.delivery_run_jobs_failed')::text").Scan(&remaining); err != nil || remaining != nil {
+			t.Errorf("%s: public.delivery_run_jobs_failed still resolves to %v, %v", mode, remaining, err)
 		}
 		t.Logf("%s: retirement read %+v", mode, row)
 	}

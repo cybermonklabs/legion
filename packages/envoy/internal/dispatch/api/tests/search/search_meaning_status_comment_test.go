@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,7 +50,7 @@ func TestAStatusCommentFoundByItsWordsNamesNoPassage(t *testing.T) {
 	if hit := found("with no copy"); hit.BlockID != nil || !strings.Contains(hit.Snippet, word) {
 		t.Errorf("with no copy the status comment names a passage: %t, and has the excerpt %q; want no passage and an excerpt with %q", hit.BlockID != nil, hit.Snippet, word)
 	}
-	plantStatusCopy(t, rig.Database, status)
+	plantStatusCopy(t, rig.Database, embedder, status)
 	if hit := found("control: beside a copy"); hit.BlockID == nil {
 		t.Errorf("control: beside a copy the status comment names no passage, so the check cannot see one")
 	}
@@ -59,7 +60,7 @@ func TestAStatusCommentFoundByItsWordsNamesNoPassage(t *testing.T) {
 // Dispatch's status rule wrote (meaning_vectors_owner): its vector is made from its whole text, and a
 // reader is shown the text without the issues it may not read, so a copy could answer for words the
 // reader is not shown, and in the partition's graph it could change which other comments that
-// reader's walk finds. Its window keeps its vector in embeddings. A person's comment of the same
+// reader's walk finds. Its window counts as embedded. A person's comment of the same
 // text has its copy, and a search by meaning finds it alone, for a reader of its project and for a
 // person who sees every project.
 func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
@@ -79,26 +80,22 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 		apitest.EmbedWindowsAs(t, rig.Database, embedder, "comment_block", "comment/"+id, apitest.AngledVector(0.95, 3))
 	}
 	apitest.ProcessAllPending(t, rig.Database, embedder)
-	owners := func(from string) []string {
+	owners := func(from, which string) []string {
 		t.Helper()
 		var ids []string
 		if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(distinct split_part(split_part(id, '#', 1), '/', 2) order by split_part(split_part(id, '#', 1), '/', 2)), '{}')
-			from `+from+` where kind = 'comment_block' and embedding is not null`).Scan(&ids); err != nil {
+			from `+from+` where kind = 'comment_block' and `+which).Scan(&ids); err != nil {
 			t.Fatalf("read the comments with a vector in %s: %v", from, err)
 		}
 		return ids
 	}
 	both := []string{status, person}
 	slices.Sort(both)
-	if got := owners("embeddings"); !slices.Equal(got, both) {
-		t.Fatalf("control: embeddings holds vectors of %v, want both comments %v", got, both)
+	if got := owners("embeddings", "embedded_hash = content_hash"); !slices.Equal(got, both) {
+		t.Fatalf("control: embeddings holds as embedded the windows of %v, want both comments %v", got, both)
 	}
-	if got := owners("meaning_vectors"); !slices.Equal(got, []string{person}) {
-		t.Errorf("meaning_vectors holds copies of %v as they are written, want the person's comment %s alone", got, person)
-	}
-	apitest.FillMeaningVectors(t, t.Context(), rig.Database)
-	if got := owners("meaning_vectors"); !slices.Equal(got, []string{person}) {
-		t.Errorf("the fill leaves meaning_vectors with copies of %v, want the person's comment %s alone", got, person)
+	if got := owners("meaning_vectors", "true"); !slices.Equal(got, []string{person}) {
+		t.Errorf("meaning_vectors holds vectors of %v, want the person's comment %s alone", got, person)
 	}
 	graphs(t, rig.Database)
 	apitest.DrainSearchItems(t, t.Context(), rig.Database)
@@ -121,14 +118,28 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 	finds("a reader of "+apitest.BrokerTestProject+" alone", rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil))
 }
 
-func plantStatusCopy(t *testing.T, database *store.Store, status string) {
+func plantStatusCopy(t *testing.T, database *store.Store, embedder embed.Embedder, status string) {
 	t.Helper()
+	var ids, texts []string
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(id order by id), '{}'), coalesce(array_agg(text_snapshot order by id), '{}')
+		from embeddings where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1 and embedded_hash is not null`, status).Scan(&ids, &texts); err != nil {
+		t.Fatalf("read the windows of the status comment %s: %v", status, err)
+	}
+	vectors, err := embedder.Embed(t.Context(), texts, embed.InputDocument)
+	if err != nil {
+		t.Fatal(err)
+	}
+	literals := make([]string, len(vectors))
+	for at, vector := range vectors {
+		literals[at] = embed.Literal(vector)
+	}
 	apitest.SeedExec(t, database, "the release before's copy of the status comment", `insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select i.project_key, e.kind, e.id, c.id::text, c.author ->> 'kind', e.model, e.embedding::halfvec(1536)
+		select i.project_key, e.kind, e.id, c.id::text, c.author ->> 'kind', e.model, of_text.vector::vector::halfvec(1536)
 		  from comments c
 		  join issues i on i.key = c.issue_key
-		  join embeddings e on e.kind = 'comment_block' and split_part(e.id, '#', 1) = 'comment/' || c.id::text and e.embedding is not null
-		 where c.id = $1::uuid`, status)
+		  cross join unnest($2::text[], $3::text[]) as of_text(id, vector)
+		  join embeddings e on e.kind = 'comment_block' and e.id = of_text.id
+		 where c.id = $1::uuid`, status, ids, literals)
 	var copies int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from meaning_vectors where kind = 'comment_block' and owner_id = $1`, status).Scan(&copies); err != nil || copies == 0 {
 		t.Fatalf("meaning_vectors holds %d copies of the status comment (%v), so this reads nothing", copies, err)
@@ -181,7 +192,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 			apitest.EmbedWindowsAs(t, rig.Database, embedder, "comment_block", "comment/"+person, apitest.AngledVector(0.9, 4))
 			apitest.ProcessAllPending(t, rig.Database, embedder)
 			graphs(t, rig.Database)
-			plantStatusCopy(t, rig.Database, status)
+			plantStatusCopy(t, rig.Database, embedder, status)
 			markMeaningVectorGraphsResident(t, rig.Database)
 			apitest.DrainSearchItems(t, t.Context(), rig.Database)
 
@@ -253,7 +264,7 @@ func TestAStatusCommentFoundByItsWordsKeepsItsPlaceBesideItsOldCopy(t *testing.T
 		}
 	}
 	namesABlock("with no copy", false)
-	plantStatusCopy(t, rig.Database, status)
+	plantStatusCopy(t, rig.Database, embedder, status)
 	namesABlock("beside the release before's copy", true)
 }
 

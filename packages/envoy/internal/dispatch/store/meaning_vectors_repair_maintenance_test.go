@@ -258,7 +258,7 @@ func commentWithAWindow(t *testing.T, db *Store, first string) (comment, window 
 	}
 	window = "comment/" + comment + "#b1"
 	execFixture(t, ctx, db, "take away the windows the comment's triggers owed", `delete from embeddings where kind = 'comment_block'`)
-	execFixture(t, ctx, db, "embed the comment's window", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	execFixture(t, ctx, db, "embed the comment's window", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('comment_block', $1, 'text', 'h', 'h', ('[`+first+`,' || array_to_string(array_fill(0::real, array[1535]), ',') || ']')::vector, 'model', now())`, window)
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)

@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 
 	"github.com/jackc/pgerrcode"
@@ -11,27 +10,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type searchBootConfig struct {
-	MeaningSlots             int
-	SearchAddedIssues        bool
-	FileSearch               store.FileSearch
-	SearchOneKeywordList     bool
-	SearchOneListRestricted  bool
-	SearchIndexJoinsInSteps  bool
-	SearchLiveMean           bool
-	SearchPagesWarmBytes     int64
-	MeaningVectorsFillPacing duty.FillPacing
-	MeaningGraphBuild        store.GraphBuildBudget
-	MeaningVectorPrewarm     searchkit.MeaningVectorPrewarm
-	SearchCoverageWindow     embedqueue.CoverageWindow
-	Reranker                 core.SearchReranking
+	MeaningSlots            int
+	SearchAddedIssues       bool
+	FileSearch              store.FileSearch
+	SearchOneKeywordList    bool
+	SearchOneListRestricted bool
+	SearchIndexJoinsInSteps bool
+	SearchLiveMean          bool
+	SearchPagesWarmBytes    int64
+	MeaningGraphBuild       store.GraphBuildBudget
+	MeaningVectorPrewarm    searchkit.MeaningVectorPrewarm
+	SearchCoverageWindow    embedqueue.CoverageWindow
+	Reranker                core.SearchReranking
 }
 
 func collectBootSearchMeaning(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -58,7 +54,6 @@ func collectBootSearchCore(env settingValues, boot bootConfig, problems *setting
 	problems.invalid(searchKeywordMeanSetting, err)
 	boot.SearchPagesWarmBytes, _, err = integerSetting(env, searchPagesWarmBytesSetting)
 	problems.invalid(searchPagesWarmBytesSetting, err)
-	boot.MeaningVectorsFillPacing = meaningVectorsFillPacing(env, problems)
 	boot.MeaningGraphBuild = meaningGraphBuildBudget(env, problems)
 	boot.MeaningVectorPrewarm = meaningVectorPrewarm(env, problems)
 	boot.SearchCoverageWindow = searchCoverageWindow(env, problems)
@@ -81,24 +76,6 @@ func fileSearch(env settingValues) (store.FileSearch, error) {
 	default:
 		return store.FileSearchOff, fmt.Errorf("DISPATCH_FILE_SEARCH=%q (expected off, uploads or all)", value)
 	}
-}
-
-func meaningVectorsFillPacing(env settingValues, problems *settingProblems) duty.FillPacing {
-	pacing := search.DefaultMeaningVectorsPacing
-	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_DUTY")); raw != "" {
-		duty, err := strconv.ParseFloat(raw, 64)
-		if err != nil || !(duty >= search.FillMinDuty && duty <= 1) {
-			problems.invalid("DISPATCH_MEANING_FILL_DUTY", fmt.Errorf("DISPATCH_MEANING_FILL_DUTY=%q (expected a number from 0.001 to 1, such as 0.25)", raw))
-		} else {
-			pacing.Duty = duty
-		}
-	}
-	rate, set, err := integerSetting(env, "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND")
-	problems.invalid("DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", err)
-	if set {
-		pacing.WALBytesPerSecond = rate
-	}
-	return pacing
 }
 
 func meaningGraphBuildBudget(env settingValues, problems *settingProblems) store.GraphBuildBudget {

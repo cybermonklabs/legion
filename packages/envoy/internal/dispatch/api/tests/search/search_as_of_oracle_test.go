@@ -159,7 +159,7 @@ func cutMainWindows(kind, cut, item string, scope searchkit.MeaningProjectScopeF
                    limit 1) as kept
             from (
               select x.id, x.covers, x.embedding <=> $9::vector as distance
-                from embeddings x
+                from mains.embeddings x
                where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
                order by x.embedding <=> $9::vector
               offset 0
@@ -229,6 +229,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	t.Parallel()
 	built := newCutReadsCorpus(t, cutScenarioCounts, cutReadsCorpusOptions{unindexed: true})
 	database, cut := built.database, built.cut
+	fillMainsEmbeddings(t, t.Context(), database)
 	args := searchMeaningArgumentsAtACut(t, database, cut, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: searchAtCutQuery, Project: built.project, Limit: searchkit.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}), true, (&apitest.FakeEmbedder{}).Identity())
 	liveSQL, err := asof.Bind(searchkit.SearchAsOfMeaningScopedQueryForTest(store.TextVersions{Cut: cut.Time()}, true, 0), cut)
@@ -362,7 +363,7 @@ func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
 // it requires that the ask arm keeps the ask of no issue on both sides (cutKeepsDocumentAsk) and
 // plants the two controls of rule 6 on the search of the project searched
 // (cutControlReadsMainAsHead, cutControlReadsExtraScan). In one_message_crosses_cap, one extra
-// scan of embeddings leaves the head's ask and message arms below main's read count, so that
+// scan of meaning_vectors leaves the head's ask and message arms below main's read count, so that
 // control plants three scans in each of the two. In original it also requires that each side keeps
 // of the eventless issues' posts what main's test keeps (cutKeepsEventlessIssuePosts),
 // and plants the control of the ask and message arms' test that a post's issue exists at the cut
@@ -422,6 +423,7 @@ func holdCrossingCut(t *testing.T, every int) {
 		counts.projects = cutScenarioCounts.projects
 		database := newCutReadsCorpus(t, counts, cutReadsCorpusOptions{ties: true, compact: true}).database
 		written := fillCutScenario(t, database, true, every)
+		fillMainsEmbeddings(t, t.Context(), database)
 		if every > 0 {
 			cutReadsChangeEvery(t, database, every, written.crossingMessage)
 		}
@@ -587,9 +589,9 @@ func cutScenarioFilled(t *testing.T) storetest.Filled {
 				return err
 			}
 			fillCutScenario(t, database, false, 0)
-			asOfSyntheticFinish(t, database, "128MB", 0)
+			fillMainsEmbeddings(t, ctx, database)
 			if apitest.RetiredGraphStands(t, database) {
-				t.Fatal("the historical corpus rebuilt the retired embeddings_cosine index")
+				t.Fatal("the historical corpus built the retired graph of a partition of meaning_vectors")
 			}
 			return nil
 		}}
@@ -1199,7 +1201,7 @@ func cutWalkRawCounts(t *testing.T, database *store.Store, cut asof.Cut, stateme
 		windowKinds = append(windowKinds, window)
 	}
 	rows, err := database.Pool.Query(t.Context(), `select kind, (embedding <=> $1::vector)::text, count(*)
-		from public.embeddings
+		from mains.embeddings
 		where kind = any($2) and embedding is not null and model = $3 and embedded_at <= $4 and ($5 = '' or project_key = $5)
 		group by 1, 2`,
 		statement.Args[cutArgVector], windowKinds, statement.Args[cutArgModel], cut.Time(), statement.Args[cutArgProject])
@@ -1621,7 +1623,7 @@ func seedCutIssueWalk(t *testing.T, database *store.Store, embedder *apitest.Fak
 	if err := database.Pool.QueryRow(t.Context(), `select
 		(select max(number) from public.issues where project_key = $1),
 		(select count(*) from public.embeddings where kind = 'issue' and project_key = $1
-		   and model = $2 and embedding is not null and embedded_at is not null)`, project, embedder.Identity()).Scan(&last, &windows); err != nil {
+		   and model = $2 and embedded_hash is not null)`, project, embedder.Identity()).Scan(&last, &windows); err != nil {
 		t.Fatalf("read the issue walk's input in %s: %v", project, err)
 	}
 	added := cutWalkLimit("issue") + 1 - windows
@@ -1650,13 +1652,9 @@ func seedCutIssueWalk(t *testing.T, database *store.Store, embedder *apitest.Fak
 		vectors[at] = embed.Literal(apitest.AngledVector(0.1+0.1*float64(at)/float64(added), 2))
 	}
 	apitest.SeedExec(t, database, "extra issue windows for the cut walk", `
-		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, project_key)
+		insert into public.embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, project_key)
 		select 'issue', $1 || '-' || ($2::int + n), $3, md5($3), md5($3), $4, v::vector, now(), $1
-		  from unnest($5::text[]) with ordinality as windows(v, n)
-		on conflict (kind, id) do update set
-			text_snapshot = excluded.text_snapshot, content_hash = excluded.content_hash,
-			embedded_hash = excluded.embedded_hash, model = excluded.model, embedding = excluded.embedding,
-			embedded_at = excluded.embedded_at, project_key = excluded.project_key`,
+		  from unnest($5::text[]) with ordinality as windows(v, n)`,
 		project, last, title, embedder.Identity(), vectors)
 	t.Logf("seeded %d issue windows above the existing %d", added, windows)
 }
@@ -1666,13 +1664,13 @@ func seedCutAskWalk(t *testing.T, database *store.Store, embedder *apitest.FakeE
 	owner := refs.ItemAsk.WindowOwnerKey(ask)
 	var windows int
 	if err := database.Pool.QueryRow(t.Context(), `select count(*) from public.embeddings
-		where kind = 'ask_part' and project_key = $1 and model = $2 and embedding is not null and embedded_at is not null`,
+		where kind = 'ask_part' and project_key = $1 and model = $2 and embedded_hash is not null`,
 		project, embedder.Identity()).Scan(&windows); err != nil {
 		t.Fatalf("read the ask walk's input in %s: %v", project, err)
 	}
 	added := cutWalkLimit("ask") + 1 - windows
 	apitest.SeedExec(t, database, "extra ask windows for the cut walk", `
-		insert into public.embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		insert into public.embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		select src.kind, $1 || '#tail' || n, src.text_snapshot, src.content_hash, src.embedded_hash, src.model,
 		       $2::vector, now(), src.covers, src.project_key
 		  from public.embeddings src cross join generate_series(1, $3::int) n
@@ -1747,7 +1745,7 @@ func seedCutMessageWindows(t *testing.T, database *store.Store, embedder *apites
 	owner := refs.ItemMessage.WindowOwnerKey(message)
 	if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		_, err := tx.Exec(t.Context(), `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+			insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 			select 'message_block', $1 || '#c' || n, 'another window of one item',
 			       md5(n::text), md5(n::text), $2, $3::vector, now(), array[($4::text[])[1 + n % cardinality($4::text[])]], $5
 			  from generate_series(1, $6) n`, owner, embedder.Identity(), embed.Literal(apitest.AngledVector(similarity, 2)), blocks, project, count)
@@ -1769,7 +1767,7 @@ func cutReadsDocumentAsk(t *testing.T, database *store.Store, handler http.Handl
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.SafeHorizon(t, served)
 	if _, err := database.Pool.Exec(t.Context(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 		values ('ask_part', $1, 'the window of an ask of no issue', md5($1), md5($1), $2, $3::vector, now(), array['b1'], $4)`,
 		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", embedder.Identity(), embed.Literal(apitest.AngledVector(0.98, 2)), project); err != nil {
 		t.Fatalf("write the window of the ask %s on the document %s: %v", ask, document.ID, err)
@@ -1876,13 +1874,14 @@ func cutReadsEventlessIssue(t *testing.T, database *store.Store, handler http.Ha
 
 func cutWriteLabelledWindow(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder, kind, owner, snapshot string, cosine float64, project, what string) {
 	t.Helper()
+	apitest.SeedExec(t, database, "the window of "+what, `
+		insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+		values ($1, $2, $3, md5($2), md5($2), $4, $5::vector, now(), array['b1'])`,
+		kind, owner+"#c1", snapshot, embedder.Identity(), embed.Literal(apitest.AngledVector(cosine, 2)))
 	var labelled string
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		values ($1, $2, $3, md5($2), md5($2), $4, $5::vector, now(), array['b1'])
-		returning coalesce(project_key, '')`,
-		kind, owner+"#c1", snapshot, embedder.Identity(), embed.Literal(apitest.AngledVector(cosine, 2))).Scan(&labelled); err != nil {
-		t.Fatalf("write the window of %s: %v", what, err)
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(project_key, '') from embeddings where kind = $1 and id = $2`,
+		kind, owner+"#c1").Scan(&labelled); err != nil {
+		t.Fatalf("read the window of %s: %v", what, err)
 	}
 	if labelled != project {
 		t.Fatalf("the window of %s took the project %q from embeddings_project_key_label, want %s, its issue's", what, labelled, project)
@@ -2124,11 +2123,11 @@ func cutControlReadsPlantedRead(t *testing.T, sampler cutReadsSampler, main expl
 	}
 }
 
-const cutReadsPlantedScan = "select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0"
+const cutReadsPlantedScan = "select count(*) from public.meaning_vectors planted where vector_dims(planted.embedding) > 0"
 
 func cutControlReadsExtraScan(t *testing.T, sampler cutReadsSampler, head explaintest.Statement, mainReads map[string]cutReadsArm, label string, crossing bool) {
 	t.Helper()
-	label += " control of rule 6 with extra scans of embeddings in the head's walks"
+	label += " control of rule 6 with extra scans of meaning_vectors in the head's walks"
 	scans := func(kind string) int {
 		if crossing && kind != "issue" {
 			return 3

@@ -31,8 +31,8 @@ const requestWriterSeed = `
 		('e0000000-0000-4000-8000-000000000001', 'd0000000-0000-4000-8000-000000000001', 1, 'Seen text.'),
 		('e0000000-0000-4000-8000-000000000002', 'd0000000-0000-4000-8000-000000000002', 1, 'Hidden text.')`
 
-const storeAWindowsVector = `insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedding)
-	values ('comment_block', 'comment/one#b1', 'Stored text.', $1, '{b1}', 'SEEN', $1, 'test-model', $2::text::vector)`
+const storeAWindowsVector = `insert into embeddings (kind, id, text_snapshot, content_hash, covers, project_key, embedded_hash, model, embedded_at)
+	values ('comment_block', 'comment/one#b1', 'Stored text.', $1, '{b1}', 'SEEN', $1, 'test-model', now())`
 
 func upkeepWithItsCallersRights(t *testing.T, pool *store.Pool) string {
 	t.Helper()
@@ -61,7 +61,7 @@ func openRequestWriter(t *testing.T) (*fixture, *upkeep.TestWorker, *store.Pool,
 	t.Helper()
 	f := openFixture(t, true)
 	exec(t, f.Pool, requestWriterSeed)
-	exec(t, f.Pool, storeAWindowsVector, hash("Stored text."), vector)
+	exec(t, f.Pool, storeAWindowsVector, hash("Stored text."))
 	w, _ := f.worker(t)
 	must(t, w.Activate(t.Context()))
 	drain(t, w, f)

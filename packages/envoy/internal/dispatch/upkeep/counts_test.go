@@ -329,9 +329,9 @@ func TestTruncateReclassifiesIssuesFromSourceText(t *testing.T) {
 	issue := f.create(t, "Surviving title", "This spec will be truncated.")
 	drain(t, w, f)
 	exec(t, f.Pool, `update issues set created_at = '2020-01-01' where key = $1`, issue.Key)
-	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, pending_since)
-		values ('issue', $1, 'Stored text is stale', 'stale', $2, 'model-from-vector', $3::text::vector, '2021-02-03')`,
-		issue.Key, hash("Surviving title"), vector)
+	exec(t, f.Pool, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at, pending_since)
+		values ('issue', $1, 'Stored text is stale', 'stale', $2, 'model-from-vector', now(), '2021-02-03')`,
+		issue.Key, hash("Surviving title"))
 	exec(t, f.Pool, `update embedding_queue set dead = true, pending_since = '2022-03-04' where kind = 'issue' and id = $1`, issue.Key)
 	exec(t, f.Pool, `truncate artifact_versions cascade`)
 	var hasText, matched, dead bool
@@ -359,12 +359,12 @@ func headCountDifferences(t *testing.T, f *fixture) int {
 	), issue_rows as (
 		select key, encode(sha256(convert_to(body, 'UTF8')), 'hex') as hash from input where body ~ '[^[:space:]]'
 	), embeddings_items as (
-		select 'issue'::text as kind, e.model, coalesce(e.embedding is not null and e.embedded_hash = i.hash, false) as matched,
+		select 'issue'::text as kind, e.model, coalesce(e.embedded_hash = i.hash, false) as matched,
 			coalesce(q.dead, false) as dead
 		from issue_rows i left join embeddings e on e.kind = 'issue' and e.id = i.key
 		left join embedding_queue q on q.kind = 'issue' and q.id = i.key and q.content_hash = i.hash
 		union all select coalesce(e.kind, q.kind), e.model,
-			coalesce(e.embedding is not null and e.embedded_hash = coalesce(q.content_hash, e.content_hash), false), coalesce(q.dead, false)
+			coalesce(e.embedded_hash = coalesce(q.content_hash, e.content_hash), false), coalesce(q.dead, false)
 		from embeddings e full join embedding_queue q using (kind, id)
 		where coalesce(e.kind, q.kind) in ('comment_block', 'message_block', 'ask_part', 'document_block')
 		and coalesce(q.text_snapshot, e.text_snapshot) ~ '[^[:space:]]'
