@@ -1,8 +1,7 @@
+import type { RecordResponse } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
 import { Checkbox } from "@legion/design/ui";
 import type { ReactNode } from "react";
-
-import type { RecordResponse } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
   ACT_AS_YOU,

@@ -260,13 +260,14 @@ func (q *quietActors) agent(issue, uid string) quiet.Agent {
 }
 
 // connect connects the actor's PID 1 and the tester's launcher to the runtime, as the launchers in the actor do, in
-// the activation that the actor's resume answered.
+// the activation that the actor's resume answered. PID 1 names the issue that adopted the actor (the launcher pool's
+// provisionedIssue), so the runtime admits the tester's hello on its link at once.
 func (q *quietActors) connect(actor substrate.Actor) {
 	q.mu.Lock()
 	issue := q.issues[actor.UID]
 	q.mu.Unlock()
 	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
-		ActivationUID: actor.ActivationUID}, "")
+		ActivationUID: actor.ActivationUID, AdoptedIssue: issue}, "")
 	q.serve(shimwire.LauncherHello{Token: actor.UID, Sandbox: actor.Name, PodUID: actor.UID, Role: string(claim.RoleTester),
 		LauncherID: "role-tester-" + actor.UID, ActivationUID: actor.ActivationUID, Orders: []string{shimwire.LauncherOrderAdmission, shimwire.LauncherOrderRelease},
 		AgentPrograms: []string{"/opt/omp/bin/omp"}}, q.tester(issue))

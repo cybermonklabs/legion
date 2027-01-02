@@ -1114,7 +1114,7 @@ func (m *manager) state() error {
 	writer := m.writer
 	m.mu.Unlock()
 	if login != nil {
-		state.Child.AgentSecrets = login.Identity()
+		state.Child.AgentSecrets, state.Child.ProcessKey = login.Identity(), login.ProcessKey()
 	}
 	if state.Child != nil {
 		state.Child.LauncherWork = m.commandWork()
@@ -1211,7 +1211,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		return uncertain(err.Error())
 	}
 	if command.Agent != nil {
-		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv); err != nil {
+		if err := m.agentFilesOfTheImage(*command.Agent, command.Argv, command.Generation); err != nil {
 			return refuse(err)
 		}
 	}

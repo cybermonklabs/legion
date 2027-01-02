@@ -219,10 +219,11 @@ var (
 
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
-// viewerProjectsAsInstalled takes the place of dispatch_viewer_projects while another function is proved. The real one reads
-// every project to say whether the viewer sees them all, and a counter does not tell that read from one of the function that
-// asks for the list.
-const viewerProjectsAsInstalled = `create or replace function public.dispatch_viewer_projects() returns text[]
+// viewerProjectsUnread takes the place of dispatch_viewer_projects while another function is proved, or a statement runs that
+// calls one. The real one reads every project to say whether the viewer sees them all, and a counter does not tell that read
+// from one of the function that asks for the list. It gives the mark for readers of every project to each viewer, a limited
+// one too, so it says how a function reads and not what it answers.
+const viewerProjectsUnread = `create or replace function public.dispatch_viewer_projects() returns text[]
 	language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
 	as $$ select string_to_array(current_setting('dispatch.viewer_sees', true), ',') || '*'::text $$`
 
@@ -1118,8 +1119,8 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 		}
 	}
 	if !slices.Contains(viewerFunctions, name) {
-		if _, err := fnTx.Exec(ctx, viewerProjectsAsInstalled); err != nil {
-			return nil, fmt.Errorf("give %s the viewer's projects as installed: %w", name, err)
+		if _, err := fnTx.Exec(ctx, viewerProjectsUnread); err != nil {
+			return nil, fmt.Errorf("give %s the viewer's projects without a read: %w", name, err)
 		}
 	}
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {

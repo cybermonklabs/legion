@@ -1169,6 +1169,10 @@ func (r verdictRow) legacyGiveWay() bool {
 	return r.conclusion == "success" && strings.HasPrefix(r.title, legacyGiveWayPrefix)
 }
 
+func (r verdictRow) gaveWay() bool {
+	return r.confirmed && r.conclusion == unreadConclusion && strings.HasPrefix(r.title, gaveWayPrefix)
+}
+
 type change struct {
 	verdict  HeadVerdict
 	summary  string
@@ -1289,7 +1293,8 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 		numbers := stays[v.Head]
 		retain := v.Kept || len(numbers) > 0
 		legacy := row.legacyGiveWay()
-		if retain && !legacy {
+		stale := legacy || row.gaveWay()
+		if retain && !stale {
 			if !ok {
 				withheld++
 				continue
@@ -1304,7 +1309,7 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			continue
 		}
-		if retain && legacy && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
+		if retain && stale && v.Conclusion == "success" && !slices.ContainsFunc(v.PullRequests, func(r PullRequestVerdict) bool {
 			return r.Kind == Queued || r.Kind == MergeGroup
 		}) {
 			v.Conclusion = unreadConclusion
@@ -1316,8 +1321,11 @@ func planPosts(verdicts []HeadVerdict, posted map[string]verdictRow, unread map[
 			}
 			v.Title = fmt.Sprintf("%s#%d waits for its place in the merge queue", notJudgedPrefix, n)
 			v.Summary = settlementNotice + "The previous check passed while the window could not judge this commit. The current queue place has not been confirmed."
+			if !legacy {
+				v.Summary = settlementNotice + "The previous check could not judge this commit while GitHub was not read. The current queue place has not been confirmed."
+			}
 		}
-		if len(v.waitsFor) > 0 && !legacy {
+		if len(v.waitsFor) > 0 && !stale {
 			waiting++
 			continue
 		}

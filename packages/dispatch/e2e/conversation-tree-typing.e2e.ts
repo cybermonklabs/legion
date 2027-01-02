@@ -5,13 +5,11 @@
  *  pressed while it composes, undo and redo, the caret after a letter typed between two words, a
  *  picked mention, a draft kept over a reload, words the server refused, three lines and a paste */
 
-import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
-import { sessionIds } from "./session-ids";
+import { baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
+import { comment, requirement } from "./tree-arrivals";
 
 const PROJECT = "TYPING";
-
-const SESSION = { id: sessionIds.planner, kind: "session" as const };
 
 const PEOPLE = ["alice", "bob", "carol"] as const;
 
@@ -73,31 +71,6 @@ async function newIssue(title: string): Promise<string> {
   return (await createIssue({ force: true, project: PROJECT, title })).key;
 }
 
-async function comment(key: string, under: string, body: string, login = "alice"): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
-    body: JSON.stringify({ body, under }),
-    headers: { ...(await userHeaders(login)), "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.ok, `a comment under ${under}: ${await response.clone().text()}`).toBe(true);
-  const written: { readonly id: string } = await response.json();
-  return written.id;
-}
-
-async function requirement(key: string, under: string, text: string): Promise<string> {
-  const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
-    body: JSON.stringify({
-      actor: SESSION,
-      ops: [{ kind: "requirement", op: "create", text, under }],
-    }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
-    method: "POST",
-  });
-  expect(response.status, `a requirement: ${await response.clone().text()}`).toBe(200);
-  const answer: { readonly nodes: readonly { readonly address: string }[] } = await response.json();
-  return (answer.nodes[0]?.address ?? "").replace(/^dispatch:\/\//u, "");
-}
-
 interface StoredNode {
   readonly attributes?: { readonly negative_control?: string };
   readonly kind: string;
@@ -133,7 +106,7 @@ async function seededTree(title: string, count: number): Promise<string> {
       const at = start + offset;
       const back = earlier[earlier.length - 1 - (at % Math.max(1, Math.min(7, earlier.length)))];
       const under = at % 3 === 0 || back === undefined ? top : `${top}/comment/${back}`;
-      return comment(key, under, BODIES[at % BODIES.length], PEOPLE[at % PEOPLE.length]);
+      return comment(key, under, BODIES[at % BODIES.length], false, PEOPLE[at % PEOPLE.length]);
     });
     ids.push(...(await Promise.all(batch)));
   }
@@ -232,8 +205,8 @@ async function keyTimes(page: Page, key: string, rows: number): Promise<readonly
 
 async function openIn(page: Page, place: Place, title: string): Promise<Opened> {
   const key = await newIssue(title);
-  await comment(key, `dispatch://${key}`, "A post somebody else wrote.", "bob");
-  const own = await comment(key, `dispatch://${key}`, OWN);
+  await comment(key, `dispatch://${key}`, "A post somebody else wrote.", false, "bob");
+  const own = await comment(key, `dispatch://${key}`, OWN, false);
   await page.goto(`/issues/${key}/conversation?conversation=tree`);
   const row = page.locator(`[data-tree-row="comment/${own}"]`);
   await expect(row).toBeVisible();
@@ -252,7 +225,7 @@ async function openIn(page: Page, place: Place, title: string): Promise<Opened> 
 
 async function openFailsWhen(page: Page, title: string): Promise<{ field: Locator; key: string }> {
   const key = await newIssue(title);
-  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.");
+  const post = await comment(key, `dispatch://${key}`, "A store whose readers agree.", false);
   const rule = await requirement(
     key,
     `dispatch://${key}/comment/${post}`,

@@ -23,7 +23,7 @@ func (s *session) dial(ctx context.Context, rights nativeclient.Rights, events n
 		s.hears(time.Now(), "connection lost", err.Error())
 		lost(err)
 	}
-	servers := natsurl.Named(s.d.cfg.Servers)
+	servers := s.d.cfg.Servers
 	server := servers[s.dials.Add(1)%uint64(len(servers))]
 	rights.NATS = append(slices.Clone(rights.NATS), nats.IgnoreDiscoveredServers())
 	if slices.ContainsFunc(servers, natsurl.AsksForTLS) {

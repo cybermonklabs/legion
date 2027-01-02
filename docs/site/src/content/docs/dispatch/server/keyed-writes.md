@@ -201,8 +201,9 @@ Any step whose own write is committed, and that keeps no recovery point or only 
 Set `DISPATCH_INVOCATIONS=on` only once every replica handles invocations, because a replica that ignores the headers runs each step as a plain key.
 The setting changes only what the served OpenAPI document declares: this build handles the headers while it is off.
 A client reads that declaration before its first write and keeps the mode it chose for the whole call, retries included, because a plain key and a step key with the same text are two requests.
-Once clients send invocations, the rollback floor must leave out every build that ignores the headers.
-It must also leave out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
+Once clients send invocations, do not roll Dispatch back past `legion-envoy-v91.0.0` (`9e0815693078`), the [rollback floor](/legion/dispatch/server/processes/#two-builds-at-once).
+It leaves out every build that ignores the headers.
+It also leaves out each build that handles invocations and does not know the recovery point of a step that writes outside the database, such as `legion-envoy-v63.6.0`.
 Such a build takes the point for a committed write and answers `409 KEY_COMMITTED` for a step that may not have landed.
 So let clients send invocations only once every replica, and the oldest release that a rollback would bring back, knows that point.
 

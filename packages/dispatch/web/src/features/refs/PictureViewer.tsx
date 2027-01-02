@@ -27,6 +27,8 @@ export function openPictureLightbox(src: string, caption: string): PictureLightb
   return picture;
 }
 
+const closePicture = () => shown.set(undefined);
+
 function PictureViewer({ caption, close, src }: ShownPicture): ReactNode {
   return (
     <AppDialog
@@ -44,9 +46,9 @@ function PictureViewer({ caption, close, src }: ShownPicture): ReactNode {
 
 export function PictureViewerHost(): ReactNode {
   const picture = useSyncExternalStore(shown.subscribe, shown.get);
-  useEffect(() => () => shown.set(undefined), []);
+  useEffect(() => closePicture, []);
   return (
-    <ErrorBoundary onDismiss={picture?.close} region="the picture" resetKey={picture}>
+    <ErrorBoundary onDismiss={closePicture} region="the picture" resetKey={picture}>
       {picture === undefined ? null : <PictureViewer {...picture} />}
     </ErrorBoundary>
   );

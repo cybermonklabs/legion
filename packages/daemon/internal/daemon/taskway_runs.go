@@ -82,6 +82,8 @@ type taskwayRuns struct {
 	opening       agentOpening
 	quiet         *quiet.Decider
 	quietOwe      quietOwe
+
+	controllerOpened chan struct{}
 }
 
 // agentOpening is what follows when the daemon registers the conversation of an agent and says that it is
@@ -113,7 +115,9 @@ type agentStateOfPod struct {
 	state  taskway.AgentState
 }
 
-func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyRefusals{}} }
+func newTaskwayRuns() *taskwayRuns {
+	return &taskwayRuns{refusals: &taskCustodyRefusals{}, controllerOpened: make(chan struct{}, 1)}
+}
 
 type taskCustodyRefusals struct {
 	mu       sync.Mutex
@@ -314,7 +318,7 @@ func (t *taskwayRuns) keep(token claim.Token, podUID string, state taskway.Agent
 // AgentStateTold reads the agent of a run from the state its launcher sent, and gives the claim's
 // machine the events a shim makes on its own connection.
 func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild) {
-	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
+	state := taskway.AgentState{Connection: connection, Generation: child.Generation, Thumbprint: child.ProcessKey}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
@@ -805,18 +809,13 @@ func (t *taskwayRuns) unfinishedTask(c supervise.Claim, ends *taskEnds) bool {
 type agentWay struct{ program, oldPod string }
 
 // agentPrograms gives the program that the launcher runs for a role that moves to the way of agent programs, and none
-// for a role that keeps its start. The controller runs a program only on Oh My Pi: Claude Code does not run it
-// (runtime.Backends), and its program reads no task, so it takes its start message over Envoy from its keeper.
+// for a role that keeps its start.
 func agentPrograms(moves func(claim.Role) bool, backendFor func(claim.Role) runtime.Backend) func(claim.Role) string {
 	return func(role claim.Role) string {
 		if moves == nil || !moves(role) {
 			return ""
 		}
-		backend := runtime.Of(backendFor(role))
-		if role == claim.RoleController && backend != runtime.BackendOmp {
-			return ""
-		}
-		return runtime.Backends[backend].AgentProgram
+		return runtime.Backends[runtime.Of(backendFor(role))].AgentProgram
 	}
 }
 
@@ -834,47 +833,6 @@ func nextAgentWay(programOf func(claim.Role) string, rt runtime.Runtime, token c
 		}
 	}
 	return agentWay{program: program}
-}
-
-// agentReady follows the ready of an agent program. The controller's goes to the daemon's keeper of the controller,
-// which confirms its launch and gives it its start message, as the ready of the controller's plugin does
-// (claimReadyHook). An issue agent's goes to the workflow.
-func (w *workflowRuntime) agentReady(c supervise.Claim) {
-	if c.Role != claim.RoleController {
-		w.claimReady(c)
-		return
-	}
-	w.controllerReady.follow(c)
-}
-
-// controllerReadiness hands the ready of the controller's agent program to the keeper of the controller, which the
-// API's boot builds after the agent runs: a ready that comes before it waits for it.
-type controllerReadiness struct {
-	mu      sync.Mutex
-	ready   func(supervise.Claim)
-	pending *supervise.Claim
-}
-
-func (r *controllerReadiness) set(ready func(supervise.Claim)) {
-	r.mu.Lock()
-	pending := r.pending
-	r.ready, r.pending = ready, nil
-	r.mu.Unlock()
-	if pending != nil {
-		ready(*pending)
-	}
-}
-
-func (r *controllerReadiness) follow(c supervise.Claim) {
-	r.mu.Lock()
-	ready := r.ready
-	if ready == nil {
-		r.pending = &c
-	}
-	r.mu.Unlock()
-	if ready != nil {
-		ready(c)
-	}
 }
 
 func taskByCommand(programOf func(claim.Role) string, rt runtime.Runtime, runs *taskwayRuns) func(supervise.Claim) bool {
@@ -927,9 +885,15 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		}()
 	})
 	p.agentRuns.decide(st)
-	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) { w.agentReady(c) }}
-	if w.taskIssues == nil {
-		opening.registered = func(_ context.Context, c supervise.Claim) { w.prepareReport(c) }
+	opening := agentOpening{publish: w.roleHoldersChanged, ready: func(_ context.Context, c supervise.Claim) {
+		w.claimReady(c)
+		p.agentRuns.opensController(c)
+	}}
+	opening.registered = func(_ context.Context, c supervise.Claim) {
+		if w.taskIssues == nil {
+			w.prepareReport(c)
+		}
+		p.agentRuns.opensController(c)
 	}
 	p.agentRuns.opens(opening)
 	_, registry, _ := p.agentRuns.held()

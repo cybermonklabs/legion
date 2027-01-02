@@ -8,11 +8,9 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
-	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
-	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -46,9 +44,7 @@ type controllerKeeper struct {
 	ticks                  <-chan time.Time
 	reads                  *appauth.LaunchReads
 	queued                 bool
-	// sendStart sends the start message to the session of a controller whose launcher runs its program: the
-	// supervisor delivers nothing to such a program (supervise.ErrTaskByCommand), so it goes over Envoy.
-	sendStart func(ctx context.Context, c supervise.Claim) error
+	byCommand              *controllerByCommand
 }
 
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst time.Duration, log *slog.Logger) *controllerKeeper {
@@ -88,15 +84,28 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
 		}
+		var opened <-chan struct{}
+		var again <-chan time.Time
+		if k.byCommand != nil {
+			opened = k.byCommand.opened
+			if k.byCommand.again > 0 {
+				again = time.After(k.byCommand.again)
+			}
+		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticks:
+		case <-opened:
+		case <-again:
 		}
 	}
 }
 
 func (k *controllerKeeper) keep() error {
+	if k.byCommand != nil {
+		k.byCommand.again = 0
+	}
 	if k.release.held() {
 		return nil
 	}
@@ -111,6 +120,9 @@ func (k *controllerKeeper) keep() error {
 	defer release()
 	if created {
 		k.log.Info("controller: the daemon launches this project's controller", "claim", token)
+	}
+	if k.byCommand != nil {
+		k.byCommand.look(m.Claim())
 	}
 	var request supervise.Event
 	state := m.Claim().State
@@ -151,7 +163,7 @@ func (k *controllerKeeper) keep() error {
 	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
 		k.retryAt, k.backoff = time.Time{}, 0
 		k.reads.Running()
-		return k.compareProfile(ctx, m)
+		return errors.Join(k.openByCommand(ctx, m), k.compareProfile(ctx, m))
 	default:
 		return nil
 	}
@@ -198,14 +210,10 @@ func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 func (k *controllerKeeper) ready(c supervise.Claim) {
 	m, ok := k.supervisor.Machine(c.Token)
-	if !ok {
+	if !ok || m.TakesTasksByCommand() {
 		return
 	}
 	k.confirmLaunch(c)
-	if m.TakesTasksByCommand() {
-		k.startOverEnvoy(m, c)
-		return
-	}
 	err := m.Handle(pg.Worker(k.ctx, pg.ClassSupervise), supervise.RequestDeliver{Claim: c.Token, ClaimGeneration: c.Generation,
 		Task: ControllerStartMessage})
 	var refused *supervise.RefusedError
@@ -219,50 +227,6 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 		k.log.Info(startMessageRefusedLine, "claim", c.Token, "reason", err)
 	default:
 		k.log.Error("controller: hand the daemon's controller its start message", "claim", c.Token, "error", err)
-	}
-}
-
-// controllerStartRetry is the first wait before a start message that Envoy did not take is tried again; each later
-// wait doubles (backoff.Wait).
-const controllerStartRetry = 5 * time.Second
-
-// startOverEnvoy gives a controller whose launcher runs its program the start message in its session over Envoy, as
-// the daemon gives an issue agent's start its words (outbox.agentMessage). It tries again until Envoy takes it, or
-// until the claim leaves the ready of that generation. Each try names the same idempotency key (sendStart).
-func (k *controllerKeeper) startOverEnvoy(m *supervise.Machine, c supervise.Claim) {
-	if k.sendStart == nil {
-		k.log.Error("controller: the daemon has no Envoy sender for the start message of the controller's program", "claim", c.Token)
-		return
-	}
-	go func() {
-		for failures := 0; ; failures++ {
-			if failures > 0 && backoff.Sleep(k.ctx, backoff.Wait(controllerStartRetry, failures)) != nil {
-				return
-			}
-			held := m.Claim()
-			if held.Generation != c.Generation || !supervise.SaidReady(held.State) || held.Session == "" {
-				k.log.Info("controller: the claim left the ready of its start message, or names no session, so the message went nowhere",
-					"claim", c.Token, "generation", c.Generation)
-				return
-			}
-			err := k.sendStart(pg.Worker(k.ctx, pg.ClassSupervise), held)
-			if err == nil {
-				return
-			}
-			k.log.Warn("controller: Envoy did not take the start message of the controller's program; trying again", "claim", c.Token, "error", err)
-		}
-	}()
-}
-
-// controllerStartSender sends the start message to the controller's session with the workflow's Envoy sender, as
-// the daemon's session, under one idempotency key for each generation of the controller.
-func controllerStartSender(w *workflowRuntime, dispatchProject string) func(context.Context, supervise.Claim) error {
-	return func(ctx context.Context, c supervise.Claim) error {
-		if w.outbox == nil || w.outbox.reportSender == nil {
-			return errors.New("the workflow has no Envoy sender")
-		}
-		return w.outbox.reportSender(ctx, notify.Message{Target: c.Session, SourceSession: dispatch.DaemonSession(dispatchProject),
-			Text: ControllerStartMessage, IdempotencyKey: fmt.Sprintf("controller-start:%s:%d", c.Token, c.Generation), LiveOnly: true})
 	}
 }
 

@@ -544,6 +544,11 @@ import {
   type TaskHandle,
 } from "../src/registration-state";
 import {
+  REPLACED_SESSIONS_ENTRY,
+  type ReplacedSessions,
+  replacedSessionsIn,
+} from "../src/replaced-sessions";
+import {
   createRoleTopicFollows,
   ROLE_TOPICS_VAR,
   type RoleTopicFollows,
@@ -6190,7 +6195,7 @@ function installDelivery(
     logger.warn(`envoy: ${notice.message}`);
     const outcome = sendNotice(
       gapNoticeText(notice),
-      notice.key === undefined ? undefined : gapEvent(notice.key)
+      notice.key === undefined ? notice.id : gapEvent(notice.key)
     );
     return outcome === "stored" ? outcome : undefined;
   };
@@ -6849,12 +6854,12 @@ function installDelivery(
       },
       persist: (snapshot) => {
         if (vars.relay?.delivery !== delivery || transcriptSessionID() !== id) return false;
-        records.savePosition(snapshot);
+        const saved = records.savePosition(snapshot);
         if (gapRegistrationPending) {
           gapRegistrationPending = false;
           void registerSession().catch(() => undefined);
         }
-        return true;
+        return snapshot.waiting_gap === undefined ? true : saved;
       },
     });
     if (scope.admission.closed) delivery.hold();
@@ -9877,6 +9882,7 @@ function installSessionWays(
       log: (level, text) => logger[level](`envoy: ${text}`),
       startsFirst,
       recordOf: (other) => recordBeside(manager.getSessionFile(), other),
+      replacedBefore: async () => replacedSessionsIn(manager.getEntries(), sessionID),
       ...(takesPlaceOf === undefined
         ? {}
         : {
@@ -12143,6 +12149,7 @@ function installSessionLifecycle(
     askNudgeEnvironmentError,
     active,
     lacksRelay,
+    brokerServers,
     leaveWay,
     closeWays,
     recordOwner,
@@ -12411,9 +12418,26 @@ function installSessionLifecycle(
     }
     await rebind(reason, context, subagent);
   };
+  let replacing: readonly string[] = [];
+  const noteReplaced = ({ sessionManager }: SessionContext): void => {
+    const note = { session_id: sessionManager.getSessionId(), replaced: [...replacing] };
+    replacing = [];
+    if (note.replaced.length === 0) return;
+    try {
+      pi.appendEntry(REPLACED_SESSIONS_ENTRY, note satisfies ReplacedSessions);
+    } catch (error) {
+      logger.warn("envoy: the new session does not name the one that it replaces", {
+        error: messageFor(error),
+        sessionID: note.session_id,
+      });
+    }
+  };
   pi.on("session_switch", (event, context) => {
     later.admission.switched(context);
-    if (event.reason === "new") transcriptSources.began(context.sessionManager);
+    if (event.reason === "new") {
+      transcriptSources.began(context.sessionManager);
+      noteReplaced(context);
+    }
     cardWake.noteIfIdle(context);
     return rebindDispatch(event.reason, context);
   });
@@ -12445,6 +12469,12 @@ function installSessionLifecycle(
   }: Partial<ReturnType<EnvoyExtensionLater["pendingFollowSubjects"]>> = {}): Promise<void> =>
     settledWithin(Promise.resolve(later.ledger?.leave(undone, owed)), SHUTDOWN_SETTLE_MS);
   pi.on("session_before_switch", async (event, context) => {
+    const { sessionManager } = context;
+    const from = sessionManager.getSessionId();
+    replacing =
+      event.reason === "new" && brokerServers !== undefined && from !== ""
+        ? [from, ...replacedSessionsIn(sessionManager.getEntries(), from)]
+        : [];
     const saved = lastFollowsSaved(later.pendingFollowSubjects());
     announce(event.reason, context);
     await Promise.all([saved, leaveWay()]);

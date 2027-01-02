@@ -270,6 +270,9 @@ func (d *apiDocument) sample(schema *apiSchema, inside ...string) (value any, ok
 	case "uuid":
 		return callUUID, true
 	}
+	if s.Pattern == "^[A-Za-z0-9_-]{43}$" {
+		return strings.Repeat("A", 43), true
+	}
 	return "sample", true
 }
 

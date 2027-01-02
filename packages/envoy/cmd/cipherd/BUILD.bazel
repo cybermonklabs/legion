@@ -314,6 +314,7 @@ _SESSION_MOVE_TESTS = [
     "TestACommandEndsOnTheOldPathWithTheRealSignIn",
     "TestACommandKilledAtARequestMovesASessionWithTheRealSignIn",
     "TestACommandMovesASessionWithTheRealSignIn",
+    "TestASessionWithoutAPathIsServedByOneSide",
 ]
 
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
@@ -599,6 +600,7 @@ go_test(
         "session_paths_typescript_live_test.go",
         "session_reread_test.go",
         "session_wake_test.go",
+        "session_without_a_path_live_test.go",
         "sign_ins_together_live_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
@@ -1494,6 +1496,7 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
             "cipherd_session_move_back_test",
             "cipherd_session_move_requests_test",
             "cipherd_session_move_test",
+            "cipherd_session_without_a_path_test",
         ],
         _SESSION_MOVE_TESTS,
     )

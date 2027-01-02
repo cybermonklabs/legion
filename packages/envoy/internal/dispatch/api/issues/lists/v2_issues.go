@@ -83,7 +83,7 @@ func (s *Server) listProjectIssuesV2(w http.ResponseWriter, r *http.Request) {
 
 func IssueListRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return core.ListRefusals(slices.Concat(core.EnvoyListenerRefusals(
-		apiissues.PriorityInvalidRefusal, apiissues.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
+		apiissues.PriorityInvalidRefusal, core.LabelsInvalidRefusal, core.ActingSessionMismatchRefusal,
 		apicode.Refusal{Condition: apicode.AdvancesFilterInvalid, Code: apicode.InvalidAdvances},
 		apicode.Refusal{Condition: apicode.ClosedWindowInverted, Code: apicode.InvalidClosedWindow},
 		apicode.Refusal{Condition: apicode.IssueListTextTooLong, Code: apicode.InvalidQuery},
@@ -338,15 +338,12 @@ func (s *Server) AnswerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		return
 	}
 	apiform.WarnLoneCR(r.Context(), "label", filters.Label...)
-	labels, err := issuekit.NormalizeLabels(filters.Label, LabelFilterLimit)
+	picks, err := core.LabelFilter(filters.Label)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKey(label)
-	}
-	labelsFrom, labelsTo := LabelFoldMap(labels)
+	labels, labelsFrom, labelsTo := picks.Keys, picks.From, picks.To
 	if filters.UpdatedFrom != nil && filters.UpdatedTo != nil && !filters.UpdatedFrom.Before(*filters.UpdatedTo) {
 		core.WriteError(w, r, apicode.InvalidQuery, "updated_from must be before updated_to")
 		return

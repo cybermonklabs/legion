@@ -377,7 +377,7 @@ func (c *HTTPClient) PutDesignGates(ctx context.Context, key string, gates []Des
 	if gates == nil {
 		gates = []DesignGateDocument{}
 	}
-	return c.request(ctx, http.MethodPut, "/api/v1/issues/"+url.PathEscape(key)+"/design-gates", designGatesWrite{
+	return c.request(ctx, http.MethodPatch, "/api/v2/issues/"+url.PathEscape(key), designGatesWrite{
 		Gates: gates,
 		Open:  open,
 		Actor: c.actor(key),

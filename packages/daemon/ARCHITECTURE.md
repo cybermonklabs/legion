@@ -277,6 +277,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 - An issue that goes to `todo` while the owed pass waits for the order loses no slot to that pass.
   The listing that records the issue is a pass of its own, and it gives or reserves a free slot; the owed pass is then out of date and gives nothing.
   Where no other pass ran meanwhile, the owed pass stops at the first issue in the line that it has not read, gives nothing below it, and wakes a listing of that issue.
+  So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
 - Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
 
@@ -502,12 +503,22 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
 
+- An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
+  The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
+  Every other task waits for the end of the turn: one in another checkout, for another model or role type, at a commit that only a new process checks out, or for an agent whose tasks are typed to it.
+  No decision about an agent in its turn starts, stops or replaces a process.
+  After the task is bound, the daemon reads the issue once more, because nothing else in the turn tells the holds of the pod that the agent can have begun it.
+
 - When Dispatch shows an issue done, its task reconcile releases each task the issue's team holds, and so stops the process the task's launch runs.
   It keeps a retro's task.
   It also keeps a task whose current attempt's launch the agent of an open retro after the close ran (`record.LingerRetroAgents`), until that retro ends, because the retro still uses that session (workflow's close spares that agent in `keptRetroAgents`); it starts nothing again for that retro.
   It also keeps a legacy production check's task (`legacyProductionTask`, a key under `generated/production/`) whose current attempt has no report yet (`taskgraph.Slot.ContinueAfterClose`), and may launch that task again after a verified close.
   A stop of the issue, a cancel of the task or a release under way still releases each of these; a person's removal of the done root's legion label also releases the retro worker's task.
-  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`): that claim runs no process, and its retro may never end.
+  It keeps no retro worker's task whose claim failed or ran out of tries (`supervise.IsGone`), or is over: queued on the done issue while its role holds no open production check, as a stop of the agent, its own exit, the death of its process or the daemon's end of its session leaves it; that claim runs no process, and its retro may never end.
+  The keep reads the open production checks of the issue for that rule, not the claim's stored over mark (`supervise.ClaimOver`): the store moves the mark only with a write of the claim or a move of its issue's status, so the mark stays unset after the last open check of the claim's role closes.
+  A stop, an own exit or the daemon's end of the session reports the claim's durable state where its write leaves the claim over (`endReportsOver` in `internal/supervise/end.go`, for a worker's or an architect's claim, since an architect's claim can hold an owner's task), and on an open issue reports nothing; the death of the process reports that state too.
+  The claim's task observation of that state wakes the issue's task reconcile, which releases the task.
+  A check's close reports no state of the claim and wakes no reconcile, so the task that the check kept stays held until the issue's next reconcile; only a check that an earlier release opened can keep a claim so, since the daemon opens no production check now and each boot closes the open ones.
   When a retro after the close ends and its agent works no other open retro, workflow ends that agent with an `issue_close` row (`stopIssueAfterRetro`); the outbox then wakes the task reconcile of the issue whose task that agent holds, because nothing else reads a done issue again, and that reconcile releases the task.
   Each decision that names a task logs one info line, `task release: …`, that names the tasks it released and the tasks it kept, each with why (`internal/daemon/task_closed_retro_workers.go`); while it keeps a task, a decision that repeats the last one logs nothing.
 
@@ -541,6 +552,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
+  A project that may turn private needs a database of its own: in a database that the daemons of two projects share, the row of a hidden child stays for its own project's daemon, so a parent in the other project still waits for that child.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
@@ -1145,7 +1157,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The actor runtime implements it; the Agent Sandbox runtime does not, since it deletes a pod at a suspend, so a Legion v2 pod on it never sleeps.
   The decision keys each actor by `runtime.QuietKey`: the issue of an issue role's claim, or the controller's claim token for the project's controller actor, whose owner record the project keys.
   It keeps no scan and reads no actor state: each actor has at most one quiet timer, which an agent's state report of the run that the daemon ordered, a change of the daemon's one own-job read (`ownJobPods.onChange`, by the issue whose actor serves the wait's launch), a wake, or one new try after a called-off suspend arms or stops.
-  An agent in a turn or a compaction, with an end of a turn, a declared wait or a report still to send, or whose launcher takes no release order (`admission-release`) or reports a run the daemon did not order, keeps the actor awake; so does an agent that waits for its own job. The controller's actor sleeps and wakes in the same way only where `acp_roles` names the controller (under `runtime.actors`, with `controller: daemon`): its launcher then runs Oh My Pi as the controller's agent program in the tree root (`actorstart` `agentOrder`), which reads no task, and the controller's keeper gives it its start message over Envoy. A controller that runs its plugin start runs no program that the daemon orders, so it stays awake.
+  An agent in a turn or a compaction, with an end of a turn, a declared wait or a report still to send, or whose launcher takes no release order (`admission-release`) or reports a run the daemon did not order, keeps the actor awake; so does an agent that waits for its own job. The controller's actor sleeps and wakes in the same way only where `acp_roles` names the controller (under `runtime.actors`, with `controller: daemon`): its launcher then runs Oh My Pi as the controller's agent program in the tree root (`actorstart` `agentOrder`), which reads no task, and the controller's keeper gives it its start message once for each generation (`startByCommand` in `internal/daemon/controller_by_command.go`). A controller that runs its plugin start runs no program that the daemon orders, so it stays awake.
   When the timer fires, the runtime carries out one order under the actor's lock (`SleepIssue`), and the owner record holds each phase before it starts: `closing` closes each agent's admission and releases each agent's roles and registration; the runtime reads the record again (a wake written since then changed its revision and calls the suspend off) and asks every configured slot of the actor for its status; the decision then calls the suspend off on a launcher hold (`turnOpen`, `jobsRunning`, `resultWaiting`, `workOwed`, `endsUnsent`, `waitsUnsent`, `reportsUnsent`, `ownJobWait`, `launcherWork`, `inputSinceClose`), a status that is not closed and released, an agent of another generation or connection than it reported, a wake, a report of work, a hold, or an earliest deadline (`earliestDeadline`) that leaves less than 5 minutes of sleep before the resume ahead of it.
   Otherwise the record takes `suspending`, with the earliest deadline (`EarliestTimerAt`), at the revision that the close read, so a wake written in between still calls the suspend off; then `SuspendActor` with the actor's UID goes until Agent Substrate answers (`substrate.Answered`), and the record holds the actor suspended with the opens that its agents owe.
   A suspend that is called off or refused ends in `opening`: the runtime sends each agent that it closed an open until the agent's launcher confirms it, and then records the actor running.
@@ -1443,6 +1455,7 @@ So the check first copies the dump into a directory that only it can write to, h
 It reads the list of the copy, and refuses an object that no migration of the build makes.
 A user without special rights then restores the definitions alone, without a row, into a database of their own.
 They must be exactly those that the build's migrations make for the versions that the dump holds.
+An index of `claims` that the daemon builds while it serves (`Store.BuildClaimIndexes`) may be in the dump too, with exactly the daemon's definition.
 The functions come first and are compared before a table is made, because PostgreSQL works out the constant part of a generated column while it makes the table.
 Only then does the check restore a row or run the build on one: where one of these first steps does not finish, or one definition differs, the run ends with exit 2.
 It then prints one line for each definition that differs, `definition KIND NAME: only in the store`, `only in the build` or `differs`: the name alone, never the text, and at most twenty of them.

@@ -30,7 +30,7 @@ It does this in order:
 
 1. The sessions sign in for the first time, and get mail. Meanwhile the test plays a made day of one second, in which ten sessions named `ends-…` end and ten named `comes-…` come. So 21,690 are here from then on.
 2. They leave, get mail, and come back over a while. Each must then have all its mail, with a receipt.
-3. They leave, get mail, and come back while the read service is stopped. The record must then lack exactly that mail.
+3. They leave and get mail. Once all of it waits in their mailboxes, the read service is stopped, and they come back. The record must then lack exactly that mail.
 4. They leave, get mail, and come back all at once. The record must name exactly those that still lack mail at the end.
 
 | Setting | Default | What it sets |
@@ -40,7 +40,7 @@ It does this in order:
 | `DRIVER_TEST_READ_SERVICES` | 1 | How many replicas of the read service run |
 | `DRIVER_TEST_START_SECONDS` | 0 | Over how long the sessions come the first time. 0 is all at once |
 | `DRIVER_TEST_RETURN_SECONDS` | 1 | Over how long they come back in step 2 |
-| `DRIVER_TEST_LOOK_SECONDS` | 0 | After how long step 4 ends. 0 waits until every session has its mail |
+| `DRIVER_TEST_LOOK_SECONDS` | 0 | After how long step 4 ends where sessions still lack mail. It ends sooner once every session has its mail. 0 waits for that as long as the test may run |
 | `DRIVER_TEST_OUT` | None | The full path of a directory that keeps each driver's [record](#read-its-record), as `record-0`, `record-1` and so on. Name a new one for each run. Without it the records are gone when the test ends |
 
 The test brings its own NATS servers. With 21,700 sessions, give it 30 processors and 100 GiB of memory, and allow two open files for each session (`ulimit -n`).
@@ -58,7 +58,7 @@ The driver can use any servers on which fan-out and the read service run already
 
 [`rig_live_test.go`](../cmd/driver/rig_live_test.go) of the driver's test sets up all of this, and [`login_live_test.go`](../cmd/driver/login_live_test.go) the auth service.
 
-Build it in a clean checkout, from `packages/envoy`. Each connection's name then holds the commit, by which an operator finds the driver.
+Nobody releases the driver, so build it yourself: in a clean checkout, from `packages/envoy`. It then carries its commit, which stands in each connection's name too, by which an operator finds the driver.
 
 ```bash
 CGO_ENABLED=0 go build -trimpath -o driver ./internal/fanout/fanouttest/cmd/driver
@@ -72,6 +72,7 @@ export PACE_WORD=<a secret that you choose>
   -servers=nats://n1:4222,nats://n2:4222,nats://n3:4222 -sessions=21700 -share=0/3
 ```
 
+- Its first line says which commit it carries, or that it carries none, as after a build from changed files. `build.txt` in its record says the same.
 - It is ready once it has printed `commands at <address>`.
 - `-share=0/3` holds every third session. Two more drivers hold `1/3` and `2/3`. Without it one driver holds all.
 - The sessions are called `driver-0`, `driver-1` and so on, and follow no topic. They get the mail that is addressed to them.
@@ -147,7 +148,7 @@ The answer has these numbers:
 | `sessions` | The driver's sessions |
 | `here` | Those that are signed in or trying to be |
 | `signed_in` | How often the read service has stored the first list of a session. One that ends on the day and comes again counts once more. It falls only with `forget`, so it tells you about the first `come` only |
-| `returning` | Those that began to come back and do not have all their waiting mail with its receipt yet |
+| `returning` | Those that began to come back and do not have all their waiting mail with its receipt yet. It goes by what the read service says is waiting, and leaves out mail that fan-out has not copied yet |
 | `got` | How often a session got a message |
 
 Where the answer also has `failed`, the driver could not write its record or read a clock, or the auth service refused a session that `play` let come. Its value says why. Do not trust the record then.
@@ -179,7 +180,7 @@ Three servers, fan-out, three replicas of the read service and one driver gave t
 | New | at once | all signed in after 2 minutes 10 seconds |
 | New | 200 a second | all signed in 22 seconds after the last had started |
 | New | 98 a second | all signed in 9 seconds after the last had started |
-| Back | at once | each had its waiting mail after 1 minute 30 seconds |
+| Back | at once | `returning` was 0 after 1 minute 30 seconds |
 
 Servers on machines of their own can need longer.
 
@@ -199,13 +200,14 @@ A length of time is in nanoseconds too.
 | --- | --- | --- |
 | `messages.tsv` | each time that a session got a message | the session, the message's number, when the session got it, when the receipt for it was answered, the message's id, and its number in the mailbox |
 | `sent.tsv` | each message of `send` | the session, the message's number, when the log had answered, and the message's id |
-| `returns.tsv` | each return of a session | the session, when it started to come back, which is before its sign-in, when it had all the mail that waited, and when its last receipt was answered, which is empty where no mail waited |
+| `returns.tsv` | each return of a session | the session, when it started to come back, which is before its sign-in, when it had all the mail that waited by the word of the read service, and when its last receipt was answered, which is empty where no mail waited |
 | `sign-ins.tsv` | each connection of a session | the session, when it was made, and the name of the session's rights, which its mailbox's subject holds too |
 | `words.tsv` | each event of a session beside its mail, such as a lost connection, a refused topic, [a sign-in that fails](#sign-in-at-the-auth-service) or `not ended` | the session, when, what, and about what |
 | `late.tsv` | each second | the end of the second, and the longest time by which the driver woke up too late in it |
 | `clocks.jsonl` | each comparison of clocks, every ten seconds | for each address of `-clocks`, in `ahead` the seconds by which its clock was ahead of the driver's (negative where it was behind), and in `unknown` how wrong that can be |
 | `machine.json` | the whole run | how busy the driver's container and its machine were |
 | `library.jsonl` | each warning of the library | |
+| `build.txt` | the whole run | which commit the driver carries, or that it carries none |
 
 **Who lacks a message?**
 Each line of `sent.tsv` whose session and number are in no line of `messages.tsv` is a message that the session never got.
@@ -215,6 +217,15 @@ For other mail, such as that of a topic, the record cannot say who should have g
 `returns.tsv` is a quicker look at the last return: where the third column of a session's last line is empty, the session did not have all its waiting mail when it left again or when the driver ended.
 It goes by what the read service said was waiting. So it does not show mail that fan-out lost, nor mail that came later.
 `words.tsv` can hold the cause: a topic that the read service refused brings no mail.
+
+**How long did a return take?**
+Three files tell it for each session:
+
+1. The second column of its line in `returns.tsv` is when it started to come back.
+2. Its lines in `sent.tsv` with an earlier time are the messages sent to it before.
+3. `messages.tsv` has when it got the last of these. Where mail waited, the return took from the first time until then.
+
+The third and fourth column of `returns.tsv` can be too early for this. While fan-out is behind, the read service does not know of all the mail yet. In one run with 21,700 sessions they were too early by up to 1 minute 46 seconds.
 
 **Is a message that stands twice a fault?**
 After a recovery of the log a message can have another number there. So compare the ids, which stay the same.

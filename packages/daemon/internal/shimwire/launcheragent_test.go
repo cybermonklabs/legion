@@ -71,6 +71,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			AgentSecretsEnrollment{ID: "enr-1", EnrollmentID: "pod-7"}},
 		{"a token request of one run", `{"type":"agent-secrets-token","id":"tok-1","generation":9}`, AgentSecretsToken{ID: "tok-1", Generation: 9}},
 		{"a token request of a shim", `{"type":"agent-secrets-token","id":"tok-1"}`, AgentSecretsToken{ID: "tok-1"}},
+		{"a state of a pane's agent with its key", `{"type":"launcher_state","child":{"generation":9,"pid":42,"processKey":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}}`,
+			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, ProcessKey: strings.Repeat("A", 43)}}},
 		{"a state with an open turn", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-1"}}}`,
 			LauncherState{Child: &LauncherChild{Generation: 9, PID: 42, Agent: &LauncherAgent{Session: "ses_1", Conversation: "row-17", Turn: "turn-1"}}}},
 		{"a state whose agent is compacted", `{"type":"launcher_state","child":{"generation":9,"pid":42,"agent":{"session":"ses_1","conversation":"row-17","turn":"turn-2","compacting":true}}}`,

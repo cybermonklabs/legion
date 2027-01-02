@@ -419,6 +419,7 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 		return subjectKey(msg.Subject, tokens), nil, true
 	}
 	var event struct {
+		Kind  string `json:"kind"`
 		Repo  string `json:"repo"`
 		RunID string `json:"run_id"`
 	}
@@ -426,6 +427,12 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 		return subjectKey(msg.Subject, tokens), &decoded, true
 	}
 	if !subjectNamesRepo(tokens, event.Repo) {
+		return "", nil, false
+	}
+	// While the listener copies CI events, it sends one of these for each check run and commit status,
+	// well over a thousand a minute for one repository. Applied one after another under that
+	// repository's key, they fill every place of the durable, and its pull requests wait behind them.
+	if readiness && readinessOfACheck(event.Kind) {
 		return "", nil, false
 	}
 	if workflow {

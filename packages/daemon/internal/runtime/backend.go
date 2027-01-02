@@ -34,7 +34,8 @@ var Backends = map[Backend]BackendInfo{
 		Name:  "Claude Code",
 		Roles: []claim.Role{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger},
 		Why: "the architect's loop and the controller's are proven only on Oh My Pi; " +
-			"Legion's live proofs cover the phase workers' loops on Claude Code",
+			"Legion's live proofs cover the phase workers' loops on Claude Code. " +
+			"The architect and the controller run on it where acp_roles names them",
 		Runtimes:   []string{"tmux", "kubernetes"},
 		PromptPart: "claude-mechanics.md",
 
@@ -81,6 +82,11 @@ func LookupBackend(backend Backend) (BackendInfo, error) {
 
 func (b BackendInfo) Runs(role claim.Role) bool {
 	return b.Roles == nil || slices.Contains(b.Roles, role)
+}
+
+// RunsOrdered says that b runs role where the pod's launcher starts its program.
+func (b BackendInfo) RunsOrdered(role claim.Role) bool {
+	return b.Runs(role) || b.AgentProgram != "" && claim.ByCommand(role)
 }
 
 func (b BackendInfo) RunsWhat() string {

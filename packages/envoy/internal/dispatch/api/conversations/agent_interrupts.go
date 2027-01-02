@@ -258,6 +258,13 @@ func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message
 	})
 }
 
+func agentWriter(actor model.Actor) string {
+	if actor.Act != nil {
+		return "agent:" + actor.Act.Session
+	}
+	return "person:" + actor.ID
+}
+
 func (s *Server) WaitForAgentStop(ctx context.Context, actor model.Actor, sessionID, turnID string, started, deadline time.Time, press *PressTime) (agentstream.Frame, error) {
 	collecting, admitted := s.Detached.Reserve()
 	if !admitted {
@@ -315,7 +322,7 @@ func (s *Server) WaitForAgentStop(ctx context.Context, actor model.Actor, sessio
 		}
 	})
 	interrupting.Go(func() {
-		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID)
+		frame, err := s.Deps.AgentStream.Interrupt(wait, reply, sessionID, turnID, agentWriter(actor))
 		transport <- result{frame, err}
 	})
 	select {

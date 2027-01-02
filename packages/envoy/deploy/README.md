@@ -8,7 +8,7 @@ with Google directly, and the native Dispatch API.
 
 [Session mail](session-mail.md) gives the operator's report, give-again and set-place commands, the response to each session-mail alarm and the steps after a restore.
 
-[Session move](session-move.md) gives the operator's command that moves a session to the native path, each way it can end and what to do then.
+[Session move](session-move.md) gives the operator's command that moves a session to the native path and back, each way it can end and what to do then.
 
 ## Host configuration lives in `compose/.env`
 

@@ -1,7 +1,6 @@
+import type { Artifact } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
-
 import { artifactReviewsQuery, inboxKey } from "../../api/queries";
-import type { Artifact } from "../../api/types";
 
 type ReviewDocument = Pick<Artifact, "id" | "issue_key" | "project"> & { readonly slug?: string };
 

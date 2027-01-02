@@ -21,7 +21,7 @@ const controllerSessionFile = "/sessions/controller.jsonl"
 
 const (
 	agedOutLine = "supervise: the controller's session is older than controller_session_max_age_hours; this relaunch starts a fresh session in its place"
-	unagedLine  = "supervise: the controller's session id is no UUIDv7, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
+	unagedLine  = "supervise: the controller's session id is no UUIDv7 and no start of it is recorded, so controller_session_max_age_hours cannot read its age and its relaunches resume it"
 )
 
 func sessionAged(now time.Time, age time.Duration) string {

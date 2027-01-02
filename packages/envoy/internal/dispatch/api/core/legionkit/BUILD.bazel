@@ -18,6 +18,7 @@ go_library(
         "task_take_authority.go",
         "workflow_people.go",
         "workflow_people_asks.go",
+        "workflow_report_notices.go",
         "workflow_reports.go",
         "workflow_snapshot_facts.go",
         "workflow_tasks.go",

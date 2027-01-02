@@ -87,7 +87,6 @@ type workflowRuntime struct {
 	dispatchProject                                         string
 	agentRuns                                               *taskwayRuns
 	agentProgramOf                                          func(claim.Role) string
-	controllerReady                                         controllerReadiness
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
 	ownJobPods                                              *ownJobPods

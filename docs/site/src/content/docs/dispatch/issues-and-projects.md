@@ -653,12 +653,17 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
 
 The issue's own address, `/issues/<key>`, opens the Spec tab. Where the Conversation draws the
 issue's conversation tree and neither the spec nor the Verification document holds words yet, it
-opens Conversation instead. A link to a comment, an ask or a block of the spec still opens the Spec
-tab.
+opens Conversation instead. A link to a block of the spec opens the Spec tab, and so does a link to
+a comment or an ask of the spec on an issue that has no **Threads** tab.
 
 Where the Conversation draws the conversation tree, **Spec**, **Verification** and **Decisions**
 list the requirements, checks and answered questions of the tree first. A written document stands
 below them, and the open questions stand below the answered ones.
+The link of a question, a comment or a message that stands in the tree opens the Conversation at
+its row; the link of any other opens its thread in **Threads**, and so does **Open the whole
+thread** on the **Dashboard**. A second at the end of the tree marks the issue read, as the newest
+thread on screen in **Threads** does. A thread, a question or an issue behind an open dialog is not
+marked.
 
 An issue with no Verification document, or no plan document, shows on that tab the
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the

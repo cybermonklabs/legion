@@ -23,6 +23,7 @@ They can park it in `backlog` while it is active and resume it after their own p
 
 When the managing architect asks you to end your issue, preserve the work and tell them what remains.
 If the local team needs to stop, ask the managing architect to move the issue to `backlog` in Dispatch.
-Use `close_root` to request verified close when the work is complete.
+Use `close_root` to request verified close when the work is complete. <!-- task_by_command: no -->
+Use `dispatch issue close` to request verified close when the work is complete. <!-- task_by_command: yes -->
 If the remaining work is no longer needed, give the managing architect the reason so they can request cancellation in Dispatch.
 For other status changes, send the reason to the managing architect.

@@ -356,6 +356,38 @@ func TestCleanupClosesTheRecordOfARefusedCreate(t *testing.T) {
 	}
 }
 
+// A record with no UID and no request ID is one that only a daemon before migration 20270102030745
+// can leave, and none writes an actor owner record; the table takes one, so that a daemon rolled back
+// to the release before still writes its records. Cleanup sends no create for it: the actor client
+// refuses a create with no request ID and sends nothing, so the create is aborted, and the record is
+// closed with no actor. Control: TestCleanupSendsTheRecordedCreateAgainAndDeletesTheActorItBinds,
+// whose record holds its request ID, binds and deletes the actor its create made.
+func TestCleanupClosesARecordWithNoRequestIDAndSendsNoCreate(t *testing.T) {
+	t.Parallel()
+	g := newRig(t)
+	reserved, _, err := g.owners.Reserve(g.ctx, Owner{Atespace: atespaceOf(testProject), Name: "legion-208-abcdefgh", RequestID: uuid.NewString(),
+		Kind: OwnerIssue, Key: testIssue, Template: issueTemplate})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.owners.mu.Lock()
+	g.owners.byName(reserved.Atespace, reserved.Name).RequestID = ""
+	g.owners.mu.Unlock()
+	before := g.reads.Load()
+	if err := g.r.CleanupTree(g.ctx, testTree); err != nil {
+		t.Fatalf("CleanupTree of a record with no request ID = %v, want the record closed", err)
+	}
+	if record, ok := g.owners.record(reserved.Name); !ok || !record.closed || record.UID != "" {
+		t.Fatalf("the record is %+v (found %t), want it closed with no UID", record, ok)
+	}
+	if _, err := g.client.GetActor(g.ctx, substrate.Ref{Atespace: reserved.Atespace, Name: reserved.Name}); !errors.Is(err, substrate.ErrGone) {
+		t.Fatalf("GetActor of %s: %v, want ErrGone: no create was sent", reserved.Name, err)
+	}
+	if reads := g.reads.Load() - before; reads != 0 {
+		t.Fatalf("the cleanup read actor state %d times, want none", reads)
+	}
+}
+
 // A role of a slot that a later adoption added to the actor's launcher, a plan agent's, holds the
 // delete of its actor while it runs, as a role of the issue does. The control is the delete once it
 // stopped.
