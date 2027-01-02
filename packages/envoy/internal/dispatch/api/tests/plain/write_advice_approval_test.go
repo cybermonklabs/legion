@@ -181,7 +181,7 @@ func TestProjectDocumentEditAdviceCarriesTheApprovalItSuperseded(t *testing.T) {
 	}](t, upload)
 	approved := apitest.ApproveAdviceDocument(t, handler, document.Artifact.ID)
 
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.Artifact.ID+"/edits", map[string]any{
 		"actor": apitest.AdviceSessionActor("session-editor"),
 		"ops":   []map[string]any{{"op": "insert", "markdown": "A line.", "after": "end"}},
 	})
