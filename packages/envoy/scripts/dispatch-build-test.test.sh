@@ -16,6 +16,7 @@ cat > "$work/wrapper" <<'EOF'
   printf '%s\n' "$@"
 } > "$RECORD"
 printf '%s\n' "${LEGION_GO_TARGET_ARG_COUNT-unset}" > "$RECORD.count"
+printf '%s\n' "${LEGION_GO_SHARD_INVENTORIES-unset}" > "$RECORD.inventories"
 EOF
 cat > "$work/inner" <<'EOF'
 #!/usr/bin/env bash
@@ -47,7 +48,7 @@ run() {
     environment+=("$1")
     shift
   done
-  rm -f "$record" "$record.count"
+  rm -f "$record" "$record.count" "$record.inventories"
   env -i PATH="$PATH" RECORD="$record" TEST_SRCDIR="$work/srcdir" TEST_TMPDIR="$work/tmpdir" \
     LEGION_GO_TARGET_ARG_COUNT="${#inner_args[@]}" ${environment[@]+"${environment[@]}"} \
     bash "$script" --wrapper "$work/wrapper" "$@" "$work/inner" "${inner_args[@]}" "${caller_args[@]}" -test.v > "$work/out" 2>&1
@@ -146,6 +147,18 @@ for filter in '-test.run=^(TestDedicated|TestOther)$' '--test.run ^(TestDedicate
     -test.skip '^(TestDedicated|TestSkipped)$' "${caller_args[@]}"
 done
 caller_args=()
+code=0
+sharded TestDedicated 2 3 DISPATCH_RELEASE_ONE_BASE_BUILD="$work/release-one" || code=$?
+expect_run release-one-pool-preserves-its-inventory "total=2 index=1" "$code" -test.skip '^(TestDedicated|TestSkipped)$'
+if [[ ! -f $record.inventories || $(<"$record.inventories") != 1 ]]; then
+  fail release-one-pool-preserves-its-inventory "the wrapper did not receive a request for the two shard inventories"
+fi
+code=0
+sharded TestDedicated 0 3 DISPATCH_RELEASE_ONE_BASE_BUILD="$work/release-one" || code=$?
+expect_run release-one-dedicated-shard-needs-no-inventory "total=unset index=unset" "$code" -test.run '^(TestDedicated)$'
+if [[ ! -f $record.inventories || $(<"$record.inventories") != unset ]]; then
+  fail release-one-dedicated-shard-needs-no-inventory "the dedicated shard requested an inventory"
+fi
 
 code=0
 inner_args=()
