@@ -1077,7 +1077,7 @@ test("on a phone at 390 and 320 px a run's name on focus stays whole inside its 
 });
 
 // SLOW(>=2s): seeds six unsized tasks with runs weeks apart and a due date, and reads the rows at many phone widths.
-test("on a phone each row of time choices stands on one line after its label, no head of dates is drawn, and each row's due date stands whole inside its track @phone", async ({
+test("on a phone each row of time choices stands on one line after its label, no head of dates is drawn, and the issue's due date stands once, whole inside the track at the top @phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLA", name: "Timeline axis" });
@@ -1114,31 +1114,42 @@ test("on a phone each row of time choices stands on one line after its label, no
     await expect
       .poll(async () => (await choiceRows()).map((row) => row.label), { message: "at 320 px" })
       .toEqual(["Time shown", "Changed"]);
-    const rowsAt = () =>
-      taskRows(page).evaluateAll((all) =>
-        all.map((one) => {
-          const [track, label] = [
-            one.querySelector("[data-plan-track]")?.getBoundingClientRect(),
-            one.querySelector("[data-plan-due-label]"),
-          ];
-          const words = label?.getBoundingClientRect();
-          return {
-            key: one.getAttribute("data-timeline-task"),
-            whole:
-              track !== undefined &&
-              words !== undefined &&
-              words.width > 0 &&
-              words.height > 0 &&
-              words.left >= track.left &&
-              words.right <= track.right &&
-              words.top >= track.top &&
-              words.bottom <= track.bottom,
-            words: label?.textContent ?? null,
-          };
-        })
-      );
+    const rowKeys = () =>
+      taskRows(page).evaluateAll((all) => all.map((one) => one.getAttribute("data-timeline-task")));
+    const dueLabels = () =>
+      timeline(page)
+        .locator("[data-plan-strip], [data-timeline-task]")
+        .evaluateAll((all) =>
+          all.flatMap((one, index) => {
+            const label = one.querySelector("[data-plan-due-label]");
+            if (label === null) return [];
+            const track = (
+              one.hasAttribute("data-plan-strip")
+                ? one.children[1]
+                : one.querySelector("[data-plan-track]")
+            )?.getBoundingClientRect();
+            const words = label.getBoundingClientRect();
+            return [
+              {
+                index,
+                whole:
+                  track !== undefined &&
+                  words.width > 0 &&
+                  words.height > 0 &&
+                  words.left >= track.left &&
+                  words.right <= track.right &&
+                  words.top >= track.top &&
+                  words.bottom <= track.bottom,
+                words: label.textContent,
+              },
+            ];
+          })
+        );
     const broken: { label: string | null; width: number }[] = [];
-    const outside: { key: string | null; width: number; words: string | null }[] = [];
+    const outside: {
+      labels: { index: number; whole: boolean; words: string | null }[];
+      width: number;
+    }[] = [];
     const counted = new Set<string>();
     for (let width = 320; width <= 430; width += 2) {
       await page.setViewportSize({ height: PHONE.height, width });
@@ -1148,17 +1159,21 @@ test("on a phone each row of time choices stands on one line after its label, no
       for (const row of await choiceRows()) {
         if (!row.oneLine) broken.push({ label: row.label, width });
       }
-      const rows = await rowsAt();
-      counted.add(rows.map((one) => one.key).join(" "));
-      for (const one of rows) {
-        if (!one.whole || one.words !== TIMELINE_WORDS.due(day(11))) {
-          outside.push({ key: one.key, width, words: one.words });
-        }
+      counted.add((await rowKeys()).join(" "));
+      const labels = await dueLabels();
+      const [only] = labels;
+      if (
+        labels.length !== 1 ||
+        only?.index !== 0 ||
+        !only.whole ||
+        only.words !== TIMELINE_WORDS.due(day(11))
+      ) {
+        outside.push({ labels, width });
       }
     }
     expect([...counted], "the rows read at each width").toEqual(["t1 t2 t3 t4 t5 t6"]);
     expect(broken, "a row of time choices leaves its label's line").toEqual([]);
-    expect(outside, "a row's due date is missing or leaves its track").toEqual([]);
+    expect(outside, "the issue's due date is not drawn once, whole, at the top").toEqual([]);
   } finally {
     await context.close();
   }
@@ -1793,11 +1808,6 @@ test("in Portuguese and German, which write long dates, no date of the head row 
 
 function cardFaults(page: Page): Promise<string[]> {
   return timeline(page).evaluate((section) => {
-    const probe = document.createElement("span");
-    probe.className = "text-page-step";
-    section.append(probe);
-    const step = getComputedStyle(probe).color;
-    probe.remove();
     const inside = (box: DOMRect, held: DOMRect) =>
       box.height > 0 &&
       box.left >= held.left - 0.5 &&
@@ -1809,16 +1819,18 @@ function cardFaults(page: Page): Promise<string[]> {
       const track = card.querySelector("[data-plan-track]");
       const facts = card.querySelector("[data-plan-facts]");
       if (track === null || facts === null) return [`${key} draws no track or no facts`];
-      const { borderLeftColor, borderLeftWidth } = getComputedStyle(card);
+      const { borderLeftColor, borderLeftWidth, borderTopColor, borderTopWidth } =
+        getComputedStyle(card);
       const held = track.getBoundingClientRect();
       const shapes = card.hasAttribute("data-timeline-outputs")
         ? ["data-plan-now", "data-plan-due"]
         : ["data-plan-bar", "data-plan-now", "data-plan-due"];
       return [
-        ...(borderLeftWidth === "4px" ? [] : [`${key}'s left edge is ${borderLeftWidth}`]),
-        ...(borderLeftColor === step
+        ...(borderLeftWidth === borderTopWidth && borderLeftColor === borderTopColor
           ? []
-          : [`${key}'s left edge is ${borderLeftColor}, not the step's ${step}`]),
+          : [
+              `${key}'s left edge is ${borderLeftWidth} ${borderLeftColor}, not its top edge's ${borderTopWidth} ${borderTopColor}`,
+            ]),
         ...(held.height >= 28 ? [] : [`${key}'s track is ${held.height} px high`]),
         ...shapes.flatMap((mark) => {
           const shape = track.querySelector(`[${mark}]`);
@@ -1835,7 +1847,7 @@ function cardFaults(page: Page): Promise<string[]> {
 }
 
 // SLOW(>=2s): seeds three sized tasks and a due date, and reads the cards at 390 and 320 px.
-test("on a phone at 390 and 320 px each row is a card with a 4 px left edge in the step's colour and a track of 28 px or more that holds its forecast bar, the now line and the due mark, with its facts below the track, and the page fits @phone", async ({
+test("on a phone at 390 and 320 px each row is a card whose left edge is drawn like its top edge, with a track of 28 px or more that holds its forecast bar, the now line and the due mark, with its facts below the track, and the page fits @phone", async ({
   browser,
 }) => {
   await createProject({ key: "TLT", name: "Timeline cards" });
