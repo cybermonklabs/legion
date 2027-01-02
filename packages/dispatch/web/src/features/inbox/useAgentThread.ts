@@ -18,11 +18,6 @@ interface AgentThread {
   readonly reads: readonly QueryKey[];
 }
 
-/**
- * The conversation that an Agent row of the Inbox opens. The list of its session's conversations
- * holds the newest ones and the unread ones, so one that the list lacks is read by the id of its
- * first message, and the page shows the last copy it drew until that read lands.
- */
 export function useAgentThread({ session, thread_id: id }: MyReplyAgentRow): AgentThread {
   const list = agentCommentsQuery(session.id);
   const listTiming = useInboxOpenRead(list.queryKey, DISPATCH_TIMING_GET_ROUTES.live);
@@ -45,22 +40,33 @@ export function useAgentThread({ session, thread_id: id }: MyReplyAgentRow): Age
     queryFn: ({ signal }) => ownTiming.read((press) => api.getComment(id, press, signal)),
     queryKey: ownKey,
   });
-  const alone = lacked ? own.data : undefined;
+  const failed = useFailedRead(ownKey);
+  const refusal = lacked && failed?.gone === true ? failed : undefined;
+  const alone = lacked && refusal === undefined ? own.data : undefined;
 
   const answered: AgentCommentRow | undefined =
     alone === undefined ? listed : { ...alone.comment, replies: alone.replies, unread: false };
   const drawn = useRef<AgentCommentRow | undefined>(undefined);
-  if (answered !== undefined) drawn.current = answered;
+  if (refusal !== undefined) drawn.current = undefined;
+  else if (answered !== undefined) drawn.current = answered;
   const read = answered ?? (drawn.current?.id === id ? drawn.current : undefined);
 
   const listedAnswer =
     listed !== undefined && conversations.isSuccess ? conversations.data : undefined;
   useInboxOpenResult(listTiming.open, alone ?? listedAnswer, id);
   const listGone = useFailedRead(list.queryKey)?.gone === true;
-  const ownGone = useFailedRead(ownKey)?.gone === true;
+  const ownOpening =
+    refusal === undefined
+      ? firstRead(own)
+      : {
+          error: refusal.error,
+          failed: true,
+          retry: () => own.refetch(),
+          retrying: own.isFetching,
+        };
   return {
-    gone: listGone || ownGone,
-    opening: read === undefined ? (listOpening ?? firstRead(own)) : undefined,
+    gone: listGone || refusal !== undefined,
+    opening: read === undefined ? (listOpening ?? ownOpening) : undefined,
     read,
     reads: [list.queryKey, ownKey],
   };

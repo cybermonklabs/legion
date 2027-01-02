@@ -2184,6 +2184,37 @@ test("an agent conversation's reply box drawn on a cached list goes when the lis
   expect(document.activeElement).toBe(body.querySelector("[data-inbox-thread-turn]"));
 });
 
+test("an agent conversation that its session's list drops and whose own read is refused keeps the row's subject alone, and comes back with its reply box when the list holds it again", async () => {
+  listed([session]);
+  const own = spyOn(api, "getComment").mockRejectedValue(new ApiError(404, {}));
+  const list = spyOn(api, "listAgentComments").mockResolvedValue([NEWER_READ]);
+  restores.push(own, list);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  renderCard(plannerAgentRow(), client);
+  const body = await screen.findByTestId("inbox-thread-agent");
+  const shown = () => ({
+    box: body.querySelector("[data-inbox-agent-composer] textarea") !== null,
+    turns: body.querySelectorAll("[data-inbox-thread-turn]").length,
+  });
+  await waitFor(() => expect(shown()).toEqual({ box: true, turns: 2 }));
+  const readAgain = (rows: AgentCommentRow[]) =>
+    act(async () => {
+      list.mockResolvedValue(rows);
+      await client.refetchQueries({ queryKey: agentCommentsQuery("planner").queryKey });
+    });
+
+  await readAgain([EARLIER_READ]);
+  const failure = await within(body).findByRole("alert");
+  expect(within(failure).getByRole("button", { name: "Retry" })).toBeVisible();
+  expect(shown()).toEqual({ box: false, turns: 1 });
+  expect(body.textContent).not.toContain("Looked at it.");
+
+  await readAgain([NEWER_READ]);
+  await waitFor(() => expect(shown()).toEqual({ box: true, turns: 2 }));
+  expect(body.textContent).toContain("Looked at it.");
+  expect(within(body).queryByRole("alert")).toBeNull();
+});
+
 test("an agent conversation's reply box drawn on a cached list goes when the list is refused with 403, and gives the focus to the first turn", async () => {
   const { body, list } = await lettersOnWarmList();
   await act(async () => list.reject(new ApiError(403, {})));
