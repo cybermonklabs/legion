@@ -345,6 +345,8 @@ type mixSetup struct {
 	issueRead        *mixHoleDraw
 	issueItems       *mixItemDraw
 	referenced       []mixReferenced
+	sized            map[string]*mixSizedDraw
+	sizedDraws       []sizedReadDraw
 	itemDraws        []routeItemDraw
 	writtenIssues    []string
 	createTargets    map[string][]copyWriteTarget

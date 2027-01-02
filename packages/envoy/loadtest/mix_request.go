@@ -252,7 +252,14 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 		return req, false
 	}
 	query := e.Query
-	if modeled := d.modeledQuery(r, e, issueKey, cvals, req.reader, req.browser); modeled != "" {
+	if share := s.plainShare(e); share > 0 && !req.browser {
+		req.plain = r.Float64() < share
+	}
+	modeled := s.sizedQuery(r, e, req, b.String())
+	if modeled == "" {
+		modeled = d.modeledQuery(r, e, issueKey, cvals, req.reader, req.browser)
+	}
+	if modeled != "" {
 		if query != "" {
 			query += "&"
 		}
@@ -280,9 +287,6 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	}
 	mount := e.Method + " " + e.Route
 	req.trees = req.browser && mixBrowserTrees[mount] != ""
-	if share := s.plainShare(e); share > 0 && !req.browser {
-		req.plain = r.Float64() < share
-	}
 	req.asks = req.browser && mixAsksReads[mount] && !queryNames(query, "blocks")
 	session := req.writeAs(target, mount, writtenKey(target, issueKey))
 	if e.Kind == kindWrite {

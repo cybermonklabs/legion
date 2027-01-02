@@ -2309,6 +2309,7 @@ func renderReportMarkdown(r report) string {
 	}
 	renderLoadPlanMarkdown(&b, r.LoadPlan)
 	renderClosesMarkdown(&b, r.Closes)
+	renderSizedReadsMarkdown(&b, r.Run.SizedReads)
 	renderRouteCallsMarkdown(&b, r.RouteCalls)
 	renderRefusalsMarkdown(&b, r.Refusals)
 	renderSearchSlotsMarkdown(&b, r.SearchSlots)

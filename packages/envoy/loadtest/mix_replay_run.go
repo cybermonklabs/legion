@@ -1121,6 +1121,7 @@ type mixRecord struct {
 	PersonClaims      *mixPersonClaims      `json:"person_claims,omitempty"`
 	ItemsFile         *mixItemsSource       `json:"items_file,omitempty"`
 	ItemDraws         []routeItemDraw       `json:"item_draws,omitempty"`
+	SizedReads        []sizedReadDraw       `json:"sized_reads,omitempty"`
 	ItemPolls         *mixItemPolls         `json:"item_polls,omitempty"`
 	EventReads        []mixEventReads       `json:"event_reads,omitempty"`
 	IssueWrites       *mixIssueWrites       `json:"issue_writes,omitempty"`
@@ -1195,7 +1196,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.EventReads = s.eventReads(mr.events)
 	out.IssueWrites = mr.issueWrites.record()
 	out.PersonClaims = s.pools.personClaims
-	out.ItemsFile, out.ItemDraws, out.ItemPolls = s.itemsSource(), s.itemDraws, s.itemPolls(s.sessionIDs())
+	out.ItemsFile, out.ItemDraws, out.ItemPolls, out.SizedReads = s.itemsSource(), s.itemDraws, s.itemPolls(s.sessionIDs()), s.sizedDraws
 	out.SessionTraffic = mr.sessionTraffic.record()
 	out.TopUp = s.topUpRecord(0)
 	out.Search, out.SearchBurst = mr.search.record(s.pools.search), mr.searchBurst

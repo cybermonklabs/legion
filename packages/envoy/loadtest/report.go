@@ -93,6 +93,7 @@ type reportRun struct {
 	TopUp                 *mixTopUpRecord            `json:"top_up,omitempty"`
 	Search                *searchRecord              `json:"search_text,omitempty"`
 	GraphQLPricing        *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
+	SizedReads            []sizedReadDraw            `json:"sized_reads,omitempty"`
 }
 
 func (r reportRun) harnessIdentityNote() string {

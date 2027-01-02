@@ -68,6 +68,7 @@ type mixPools struct {
 	eventPages    map[mixEventWant]mixEventPage
 	eventPolls    map[string]mixEventPolls
 	newestEvent   int64
+	sized         map[string][]string
 	answered      map[string]bool
 	dry           bool
 	read          bool
@@ -194,6 +195,9 @@ func loadMixPools(ctx context.Context, pgURL string, s *mixSetup) (mixPools, err
 	}
 	reads = append(reads, mixListRead{"the newest events of the log", func(ctx context.Context, conn *pgx.Conn) (func(), error) {
 		return nil, loadMixEventPolls(ctx, conn, &p, s)
+	}})
+	reads = append(reads, mixListRead{"the values of the lists drawn by size", func(ctx context.Context, conn *pgx.Conn) (func(), error) {
+		return nil, loadMixSized(ctx, conn, &p, s)
 	}})
 	reads = slices.Concat(reads, mixTargetReads(&p, s), weights.reads(&p, s), mixItemReadsOf(&p, s))
 	if err := readMixLists(ctx, pgURL, reads); err != nil {
