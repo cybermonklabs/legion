@@ -542,6 +542,7 @@ func TestOnlyATurnInWhichTheAgentWorksMovesItsIssue(t *testing.T) {
 		"a turn that asked before the daemon restarts": {moves: true, dates: 1, do: func(r *bootedRuns) {
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", Unasked: true})
 			r.told(1, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
+			r.taken()
 			testwait.Eventually(r.t, "the daemon saves when the turn first asked", func() bool { return !r.moved().Before(r.machine.View().Claim.LastTurnStart) })
 			r.restarts()
 			r.told(2, shimwire.LauncherAgent{Turn: "turn-1", LastUnasked: "turn-1"})
