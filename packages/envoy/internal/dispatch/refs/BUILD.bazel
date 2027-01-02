@@ -288,6 +288,7 @@ go_test(
         "resolver_test.go",
         "restated_block_state_test.go",
         "scope_evidence_test.go",
+        "scratch_check_time_test.go",
         "scope_questions_cost_test.go",
         "scope_sources_seed_test.go",
         "scope_test.go",
