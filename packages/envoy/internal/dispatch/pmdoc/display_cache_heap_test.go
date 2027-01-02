@@ -23,8 +23,8 @@ func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 		if built%2 == 0 {
 			tree = DisplayJSONOf(TextSum(markdown), markdown, DisplayLatest)
 		} else {
-			tree = append(json.RawMessage(nil), DisplayTreeToStore(markdown, DisplayLatest)...)
-			PutStoredDisplayTree(TextSum(markdown), DisplayLatest, tree)
+			tree = append(json.RawMessage(nil), DisplayJSONUnder(ServedSchema(), TextSum(markdown), markdown, DisplayLatest)...)
+			PutStoredDisplayTreeUnder(ServedSchema(), TextSum(markdown), DisplayLatest, tree)
 		}
 		charged += int64(len(tree))
 		built++
@@ -52,7 +52,7 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 			puts := 0
 			put := func() int64 {
 				tree := append(json.RawMessage(nil), source[:length+puts%200]...)
-				PutStoredDisplayTree(TextSum(strconv.Itoa(puts)), DisplayLatest, tree)
+				PutStoredDisplayTreeUnder(ServedSchema(), TextSum(strconv.Itoa(puts)), DisplayLatest, tree)
 				charge := displayCacheEntrySize(tree)
 				charges[puts%len(charges)] = charge
 				puts++
@@ -93,10 +93,10 @@ func TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry(t *test
 			return DisplayJSONOf(TextSum(markdown), markdown, DisplayLatest)
 		}},
 		{"a stored tree", func() json.RawMessage {
-			read := DisplayTreeToStore(markdown, DisplayLatest)
+			read := DisplayJSONUnder(ServedSchema(), TextSum(markdown), markdown, DisplayLatest)
 			tree := make(json.RawMessage, len(read), len(read)+100)
 			copy(tree, read)
-			PutStoredDisplayTree(TextSum(markdown), DisplayLatest, tree)
+			PutStoredDisplayTreeUnder(ServedSchema(), TextSum(markdown), DisplayLatest, tree)
 			return tree
 		}},
 	}

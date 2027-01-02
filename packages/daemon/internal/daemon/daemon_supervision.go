@@ -114,7 +114,7 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
-	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
+	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
 	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
 	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
 		return err
@@ -125,9 +125,7 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
 		p.agentRegistry, p.agentRuns = registry, runs
 		p.agentRuns.limits = callLimits(cfg)
-		p.agentProgramRole = func(role claim.Role) bool {
-			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
-		}
+		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
 		if len(cfg.ACPRoles) > 0 {
 			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
 		}
@@ -136,6 +134,10 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 		p.setAgentRuns(p.agentRuns)
 	}
 	return nil
+}
+
+func configuredByCommand(programOf func(claim.Role) string, c supervise.Claim) bool {
+	return programOf != nil && programOf(c.ServedRole()) != ""
 }
 
 var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
@@ -210,9 +212,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
 	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		sup, log)
+	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	launches.runtime, launches.oldPods = rt, &sync.Map{}
+	conns, specs := stagedSupervision(listener, launches, sup, log)
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
@@ -232,10 +234,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand: func(c supervise.Claim) bool {
-			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
-			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
-		},
+		TaskByCommand:           taskByCommand(p.agentProgramOf, rt, p.agentRuns),
 		WorkerEvent:             p.workerEvent,
 		WorkerEventsWith:        p.workerEventsWith,
 		WorkerPrompt:            p.workerPrompt,
@@ -323,6 +322,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
 	}
 	sup.deps.Registered = recorder.Registered
+	if runs := p.agentRuns; runs != nil {
+		sup.deps.Registered = func(ctx context.Context, c supervise.Claim) {
+			recorder.Registered(ctx, c)
+			runs.sessionRegistered(c.Token)
+		}
+	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed

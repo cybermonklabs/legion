@@ -581,7 +581,7 @@ func TestAccountGateCompareAfterADeployThatWasCutOff(t *testing.T) {
 			require.NotContains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath, "Pulumi does not know the file of now")
 			require.ErrorContains(t, h.gate(), "pulumi refresh --target")
 
-			require.NoError(t, h.refresh(optrefresh.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet")})))
+			require.NoError(t, h.refresh(optrefresh.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet", "envoy-nats")})))
 			require.Contains(t, h.api.writesOf(func() { require.NoError(t, h.up()) }), "WRITE "+statefulSetPath)
 			require.Equal(t, wanted["spec"], h.api.held(statefulSetPath)["spec"])
 			require.NoError(t, h.gate())
@@ -659,7 +659,7 @@ func (h *hubStack) endAfterItWrote(signal syscall.Signal, at string, args *gcp.C
 	require.NoError(h.t, h.stack.Cancel(h.t.Context()))
 }
 
-func (h *hubStack) urnOf(typ string) string {
+func (h *hubStack) urnOf(typ, object string) string {
 	h.t.Helper()
 	state, err := h.stack.Export(h.t.Context())
 	require.NoError(h.t, err)
@@ -667,7 +667,7 @@ func (h *hubStack) urnOf(typ string) string {
 	require.NoError(h.t, json.Unmarshal(state.Deployment, &held))
 	var urns []string
 	for _, resource := range held.Resources {
-		if resource.Type == typ {
+		if resource.Type == typ && strings.HasSuffix(resource.URN, "/"+object) {
 			urns = append(urns, resource.URN)
 		}
 	}
@@ -719,7 +719,7 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 	h := newHubStack(t, plugins)
 	h.deploy(accountsHub())
 	h.refusedUnwritten(flatHub(), "accountLayout", "runs with accounts", "envoy/envoy-nats-config")
-	require.ErrorContains(t, h.up(optup.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet")})), "the StatefulSet envoy/envoy-nats")
+	require.ErrorContains(t, h.up(optup.Target([]string{h.urnOf("kubernetes:apps/v1:StatefulSet", "envoy-nats")})), "the StatefulSet envoy/envoy-nats")
 	h.args = accountsHub("example.later")
 	require.NoError(t, h.preview())
 	h.deploy(h.args)
@@ -729,7 +729,7 @@ func hubFileKeepsItsForm(t *testing.T, plugins string) {
 func hubFileRecordIsPutRight(t *testing.T, plugins string) {
 	flat := newHubStack(t, plugins)
 	flat.deploy(flatHub())
-	urn := flat.urnOf("kubernetes:core/v1:ConfigMap")
+	urn := flat.urnOf("kubernetes:core/v1:ConfigMap", "envoy-nats-config")
 	refresh := func() {
 		t.Helper()
 		require.NoError(t, flat.refresh(optrefresh.Target([]string{urn})))

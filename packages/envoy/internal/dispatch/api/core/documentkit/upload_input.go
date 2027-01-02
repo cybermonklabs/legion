@@ -41,7 +41,7 @@ type JsonArtifactUpload struct {
 	Summary      string                  `json:"summary"`
 	Actor        *model.Actor            `json:"actor"`
 	Precondition *model.EditPrecondition `json:"precondition"`
-	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload over a document at another count is refused 409 and stores nothing."`
+	DeleteCount  *int64                  `json:"delete_count" minimum:"0" description:"The document's count of deletes (the delete_count its text read answers) the content was made at; absent is 0. An upload over a document is refused 409 DOCUMENT_DELETED_SINCE_READ when made at a count below the document's, and 400 DELETE_COUNT_NOT_READ when it names a count above it, which no read printed. From a page of an earlier build, either is refused 409 EARLIER_PAGE_REFUSED. No refusal stores anything."`
 }
 
 var errMarkdownDocumentTooLarge = core.Errorf(apicode.CapExceededTooLarge, "%s", contracts.MarkdownDocumentTooLarge)

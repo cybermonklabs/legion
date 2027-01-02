@@ -131,7 +131,7 @@ export async function resolveMessageArgument(
     .getMessageThread(id, session === "" ? undefined : session, read)
     .catch(async (error: unknown) => {
       throw await refuseMissingOfRef(error, "message", id, ref.owner, issueKey, () =>
-        client.getIssue(issueKey, read)
+        client.getIssue(issueKey, [], read)
       );
     });
   await refuseItemOffRef(

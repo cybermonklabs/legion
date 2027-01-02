@@ -50,11 +50,22 @@ export default {
           }
           const key = `${path}:${file}`;
           if (lines !== undefined) {
-            entries.push({ rule, owner: null, key, size: lines });
+            entries.push({
+              rule,
+              owner: null,
+              key,
+              place: { files: [file], rest: path },
+              size: lines,
+            });
             continue;
           }
           for (let breach = 1; breach <= count; breach += 1) {
-            entries.push({ rule, owner: null, key: `${key}#${breach}` });
+            entries.push({
+              rule,
+              owner: null,
+              key: `${key}#${breach}`,
+              place: { files: [file], rest: `${path}#${breach}` },
+            });
           }
         }
       }

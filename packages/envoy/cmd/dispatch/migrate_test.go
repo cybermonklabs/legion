@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -160,10 +161,11 @@ func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 		t.Fatal(err)
 	}
 	got := migrateRead[[]int](t, db, `select array_agg(version order by version) from schema_migrations`)
-	want := make([]int, len(versions))
-	for i, version := range versions {
-		want[i] = version.Version
+	want := pgmigrate.CoveredWithoutFile(versions)
+	for _, version := range versions {
+		want = append(want, version.Version)
 	}
+	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Errorf("schema_migrations = %v, want %v", got, want)
 	}
@@ -204,7 +206,7 @@ func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	}
 }
 
-const serverProcessesSchemaVersion = 20261222175100
+const serverProcessesSchemaVersion = 20261231211518
 
 func requireMigrationsPending(t *testing.T, db *store.Store) {
 	t.Helper()
@@ -261,7 +263,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 					values ('REL-1', 'REL', 'body', 'body.md', 'doc', true, '{"kind":"session","id":"old"}');
 					insert into asks (issue_key, author, question, anchor, block_artifact_id)
 					select 'REL-1', '{"kind":"session","id":"old"}', 'Outside?',
-					jsonb_build_object('artifact_id', 'old-id-' || i, 'mark_id', 'old'), id
+					jsonb_build_object('artifact_id', (array['old-id', 'AAAAAAAA-0000-4000-8000-000000000001'])[i], 'mark_id', 'old'), id
 					from artifacts cross join generate_series(1, 2) i where issue_key = 'REL-1';`)
 			}
 			releaseResult(t, env, 0, fmt.Sprintf("AsksOutsideAnchorArtifactIndex count=%d", count), "migrate")
@@ -470,7 +472,7 @@ func TestMigrateRefusesATextTreesARollbackLeftPlain(t *testing.T) {
 	migrateSQL(t, db, `create table public.text_trees (
 		sum bytea not null, mode smallint not null, version integer not null, tree bytea not null,
 		created_at timestamptz not null default now(), primary key (sum, mode, version))`)
-	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, store.TextTreesRecoveryCommand, "migrate")
+	out := releaseResult(t, migrateEnv(t, db.Pool.Config().ConnString()), 1, "Run release ", "migrate")
 	if !strings.Contains(out, "migrate: text_trees is not partitioned") {
 		t.Errorf("migrate did not name the refusal:\n%s", out)
 	}
@@ -671,7 +673,7 @@ func TestAMigrateKilledWhileItCopiesWhatMessagesKnowGoesOnWhereItStopped(t *test
 		}
 		p := startReleaseCommand(t, env, "migrate")
 		waitForReleaseLock(t, db, "transactionid", stop.waits, 1, p)
-		killWaitingMigrate(t, db, p, int32(store.BackendPID(tx)), stop.waits)
+		killWaitingMigrate(t, db, p, int32(storetest.ConnOf(tx).PgConn().PID()), stop.waits)
 		if err := tx.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}

@@ -10,9 +10,11 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/redirects"
 )
@@ -120,6 +122,8 @@ func (a *APIServer) Sandbox(ctx context.Context, namespace, name string) (Sandbo
 }
 
 func (a *APIServer) call(ctx context.Context, method, path string, body []byte, who string, out any) error {
+	began := time.Now()
+	defer func() { answer.FromContext(ctx).NotePodClusterCall(time.Since(began)) }()
 	bearer, err := a.Source.Token()
 	if err != nil || bearer.AccessToken == "" {
 		return fmt.Errorf("%w: the broker's account gave no token for %s", ErrClusterUnavailable, who)

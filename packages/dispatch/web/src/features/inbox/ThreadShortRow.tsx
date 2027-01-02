@@ -10,6 +10,7 @@ import { ThreadOwnerLine } from "./AskOwnerLink";
 import { REPLY_WORDS, replyRefusal, replySubject } from "./AskThread";
 import type { AskOrdinal } from "./ask-name";
 import { type HeldRefusal, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
+import { CheckInMark } from "./check-ins/CheckInMark";
 import { DismissControl } from "./DismissControl";
 import {
   type InboxListRow,
@@ -100,7 +101,14 @@ export function shortRowMarks(
 }
 
 export function shortRowMark(row: InboxListRow, part: ShortRowPart): ReactNode {
-  if (part === "approval") return <RowApprovalMark gate={rowApprovalGate(row)} />;
+  if (part === "approval") {
+    return (
+      <>
+        <CheckInMark checkIn={row.kind === "thread" ? row.thread.check_in : undefined} />
+        <RowApprovalMark gate={rowApprovalGate(row)} />
+      </>
+    );
+  }
   return part === "kind" ? <RowKindIcon type={rowType(row)} /> : null;
 }
 

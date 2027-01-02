@@ -34,7 +34,7 @@ type HolderEpochRaise struct {
 
 func (r *Registry) RaiseHolderEpochs(ctx context.Context) (HolderEpochRaise, error) {
 	var stops kvwatch.ScanStops
-	claims, err := r.roleClaimsUntil(stops.Context(ctx))
+	claims, err := r.roleClaimsUntil(stops.Context(ctx), kvwatch.ScanFailOnUnread())
 	stops.Wait()
 	if err != nil {
 		return HolderEpochRaise{}, err

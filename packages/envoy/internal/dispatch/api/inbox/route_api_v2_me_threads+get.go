@@ -49,7 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"mark when it has been dismissed, muted: true for a muted dismissal, and, on an agent row, the session " +
 			"and the ids of its unread replies. " +
 			"An ask's thread row carries ask_type: decision for a document ask block, approval for an approval " +
-			"request, otherwise question.",
+			"request, otherwise question. A thread with a check-in that is not removed carries it as check_in.",
 		Handler:  (&Server{Server: s}).listMyThreadsV2,
 		Resource: "threads", Kind: routing.KindLog, Position: dismissedPosition,
 		Query: myThreadsV2Query{},

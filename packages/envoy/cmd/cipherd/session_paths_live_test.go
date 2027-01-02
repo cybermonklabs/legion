@@ -110,6 +110,11 @@ func newPathStandAt(t *testing.T, databaseURL string, build cmdtest.Command, key
 
 func (s *pathStand) start(t *testing.T, settings ...[]string) {
 	t.Helper()
+	s.startUntilAnswering(t, s.hub, settings...)
+}
+
+func (s *pathStand) startUntilAnswering(t *testing.T, servers string, settings ...[]string) {
+	t.Helper()
 	for _, broker := range s.brokers {
 		stopBroker(t, broker)
 	}
@@ -118,7 +123,7 @@ func (s *pathStand) start(t *testing.T, settings ...[]string) {
 		s.brokers = append(s.brokers, startBroker(t, brokerOptions{Binary: s.binary, Env: slices.Concat(s.env, own)}))
 	}
 	for _, broker := range s.brokers {
-		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": s.hub})
+		broker.AwaitRecord(t, "broker: the NATS auth service is answering", map[string]any{"servers": servers})
 	}
 }
 
@@ -567,8 +572,14 @@ func (p pathSession) client(t *testing.T, broker *brokerProcess) *cipherclient.C
 
 func (p pathSession) clientAt(t *testing.T, brokerURL string) *cipherclient.Client {
 	t.Helper()
+	return p.clientOf(t, brokerURL, p.podToken(t))
+}
+
+// clientOf is the client of p's program that trades the pod token podToken at brokerURL.
+func (p pathSession) clientOf(t *testing.T, brokerURL, podToken string) *cipherclient.Client {
+	t.Helper()
 	identity := filepath.Join(t.TempDir(), "identity")
-	if err := os.WriteFile(identity, []byte(p.podToken(t)), 0o600); err != nil {
+	if err := os.WriteFile(identity, []byte(podToken), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	client, err := cipherclient.New(cipherclient.Config{
