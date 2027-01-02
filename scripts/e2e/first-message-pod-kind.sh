@@ -23,6 +23,18 @@ if [ "$#" -ne 0 ]; then
   echo 'usage: first-message-pod-kind.sh' >&2
   exit 2
 fi
+test_name=TestFirstMessageInIssuePod
+agent_failure_case=${LEGION_AGENT_FAILURES_CASE:-}
+case $agent_failure_case in
+  '') ;;
+  freeze | ready-launcher | node-unavailable | suspended | never-ready | worker-error)
+    test_name=TestAgentFailurePodProbeInKind
+    ;;
+  update-retry)
+    test_name=TestAgentFailurePodUpdateInKind
+    ;;
+  *) fail "Unknown agent failure case: $agent_failure_case" ;;
+esac
 [ -d "$root/node_modules" ] ||
   fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the proof's live rig packs the panes' plugins from this checkout, after the cluster and the image load"
 kubectl_bin=$(readlink -f "$(command -v kubectl)") || fail "kubectl is not on PATH"
@@ -98,19 +110,21 @@ kind_sandbox_capture 60 docker inspect -f '{{range .NetworkSettings.Networks}}{{
 host=$kind_sandbox_captured
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 driver_status=0
+# shellcheck disable=SC2016
 kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "$(id -u):$(id -g)" \
   --cpus 4 --memory 12g -v "$root:$root" -v "$work:$work" -v "$evidence:$evidence" \
   -v "$kubectl_bin:/usr/local/bin/kubectl:ro" -w "$root" \
   -e HOME="$work" -e TMPDIR="$work/tmp" \
   -e FIRST_MESSAGE_POD_EVIDENCE_DIR="$evidence" -e LEGION_OMP_PATH=/opt/omp/bin/omp \
+  -e "LEGION_AGENT_FAILURES_CASE=$agent_failure_case" \
   --env-file "$work/driver.env" \
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="kind-$kind_cluster" \
   -e LEGION_E2E_BROKER_URL="$kind_broker_url" -e LEGION_E2E_BROKER_TOKEN_FILE="$kind_broker_token_file" -e SSL_CERT_DIR="$kind_broker_ca_dir" \
   -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" -c \
-  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "first message issue pod" first-message-pod "^TestFirstMessageInIssuePod\$" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" pass standin' \
-  first-message-pod "$root" || driver_status=$?
+  'set -euo pipefail; root=$1; . "$root/scripts/e2e/lib/live-rig.sh"; live_rig_proof "issue pod" first-message-pod "$2" "$FIRST_MESSAGE_POD_EVIDENCE_DIR" pass standin' \
+  first-message-pod "$root" "^$test_name\$" || driver_status=$?
 rm -f -- "$work/driver.env"
 [ "$driver_status" -eq 0 ] || exit "$driver_status"
 kind_broker_registrations ||

@@ -1,0 +1,225 @@
+name: Kind agent failure proof
+
+on:
+  push:
+    branches: [infra-3570/kind-agent-failures]
+
+permissions:
+  contents: read
+
+jobs:
+  worker:
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ format('{0}@{1}', steps.source.outputs.repository, steps.build.outputs.digest) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Free disk space
+        run: sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: ./.github/actions/worker-notice-sources
+        id: notices
+        with:
+          source-directory: .
+          save-repository-cache: 'false'
+      - name: Read worker image inputs
+        id: source
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          test -n "$stamp"
+          printf 'stamp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+        with:
+          driver-opts: |
+            provenance-add-gha=false
+            image=docker.io/moby/buildkit@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        id: build
+        env:
+          DOCKER_BUILD_SUMMARY: 'false'
+        with:
+          context: .
+          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          provenance: false
+          push: true
+          tags: ${{ steps.source.outputs.repository }}:kind-agent-failures-${{ github.sha }}
+          labels: org.opencontainers.image.revision=${{ github.sha }}
+          build-args: |
+            LEGION_REVISION=${{ github.sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
+
+  first-leg:
+    name: Compile the live tests and run ready-launcher
+    needs: worker
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    env:
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      AGENT_FAILURE_LEG: ready-launcher
+    steps: &installed_steps
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Install proof tools
+        run: |
+          set -euo pipefail
+          sudo rm -rf -- /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-client socat zstd
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.work
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - name: Compile the live daemon tests
+        if: env.AGENT_FAILURE_LEG == 'ready-launcher'
+        run: go test -tags=e2e -run '^$' -count=1 -p=4 ./packages/daemon/internal/daemon
+      - name: Verify the worker revision and install its kubectl
+        run: |
+          set -euo pipefail
+          [[ $LEGION_E2E_IMAGE =~ @sha256:[0-9a-f]{64}$ ]]
+          docker pull "$LEGION_E2E_IMAGE"
+          revision=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$LEGION_E2E_IMAGE")
+          test "$revision" = "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/worker-bin"
+          docker run --rm --network none --entrypoint /bin/cat "$LEGION_E2E_IMAGE" \
+            /usr/local/bin/kubectl > "$RUNNER_TEMP/worker-bin/kubectl"
+          chmod +x "$RUNNER_TEMP/worker-bin/kubectl"
+          printf '%s\n' "$RUNNER_TEMP/worker-bin" >> "$GITHUB_PATH"
+      - name: Run one case in a fresh kind cluster
+        run: python3 -I -u scripts/e2e/agent-failures-kind-check.py leg "$AGENT_FAILURE_LEG" "$RUNNER_TEMP/agent-failure-receipt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
+        with:
+          name: agent-failures-kind-${{ github.run_attempt }}-${{ github.sha }}-${{ env.AGENT_FAILURE_LEG }}
+          path: ${{ runner.temp }}/agent-failure-receipt/*.json
+          if-no-files-found: error
+          retention-days: 14
+
+  installed:
+    name: Kind agent failure (${{ matrix.leg }})
+    needs: [worker, first-leg]
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [never-ready, freeze, node-unavailable, suspended, worker-error, update-retry, fault-4, fault-5, fault-6, fault-7, fault-9, fault-29]
+    env:
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      AGENT_FAILURE_LEG: ${{ matrix.leg }}
+    steps: *installed_steps
+
+  check:
+    name: infra-3570/v-agent-failures
+    needs: [worker, first-leg, installed]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    cache-mode: read
+    timeout-minutes: 75
+    env:
+      LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
+      CHECK_PROOFS_JOB_NAME: infra-3570/v-agent-failures
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        continue-on-error: true
+        with:
+          pattern: agent-failures-kind-${{ github.run_attempt }}-${{ github.sha }}-*
+          path: ${{ runner.temp }}/agent-failures-installed
+      - name: Judge the installed receipts
+        id: installed
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/agent-failures-check"
+          python3 -I scripts/e2e/agent-failures-kind-check.py verify "$RUNNER_TEMP/agent-failures-installed" \
+            | tee "$RUNNER_TEMP/agent-failures-check/installed.txt"
+      - name: Stage the comparison base for sandboxed tests
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=$(git rev-parse HEAD^)
+          snapshots="$RUNNER_TEMP/change-base"
+          python3 -I bazel/stage-change-base.py "$base" "$snapshots" --fetch-missing-blobs
+          printf 'LEGION_BASE_SHA=%s\nLEGION_BASE_SNAPSHOTS=%s\n' "$base" "$snapshots" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/setup-bazel
+        with:
+          host-go: 'true'
+          export-go-env: 'true'
+          restore-repository-cache: 'false'
+      - name: Start isolated test Docker
+        id: test-docker
+        run: |
+          settings=$(bash bazel/tools/test-docker.sh start)
+          printf '%s\n' "$settings" >> "$GITHUB_ENV"
+          net=$(sed -n 's/^LEGION_TEST_NET_CGROUP=//p' <<< "$settings")
+          echo "build --sandbox_writable_path=/sys/fs/cgroup${net:?test-docker.sh named no LEGION_TEST_NET_CGROUP}" >> "$HOME/.bazelrc"
+      - name: Run the mapped Bazel cases uncached
+        id: bazel
+        run: |
+          set -euo pipefail
+          export CHECK_PROOFS_MAP_HEAD="$GITHUB_SHA" CHECK_PROOFS_DRIVER_HEAD="$GITHUB_SHA"
+          export CHECK_PROOFS_BAZEL_FLAGS="--jobs=4 --repo_env=LEGION_BASE_SHA=$LEGION_BASE_SHA --repo_env=LEGION_BASE_SNAPSHOTS=$LEGION_BASE_SNAPSHOTS"
+          proof_map="tests/census/infra-3570"
+          map_blob=$(git rev-parse "HEAD:$proof_map/v-agent-failures.tsv")
+          if [[ $map_blob == e5998fd05a6818afbc67e4c1a05858b38d632b46 ]] || ! git diff --quiet -- "$proof_map"; then
+            echo 'The complete fake-runtime map is required at the tested revision.' >&2
+            exit 1
+          fi
+          python3 -I -u scripts/check-proofs/check_proofs.py run v-agent-failures \
+            --map "$proof_map" --patch-root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/agent-failures-check"
+      - name: Require all installed cases and Bazel controls
+        if: ${{ !cancelled() }}
+        env:
+          WORKER_RESULT: ${{ needs.worker.result }}
+          FIRST_LEG_RESULT: ${{ needs.first-leg.result }}
+          KIND_RESULT: ${{ needs.installed.result }}
+          INSTALLED_OUTCOME: ${{ steps.installed.outcome }}
+          BAZEL_OUTCOME: ${{ steps.bazel.outcome }}
+        run: |
+          printf 'worker=%s\nfirst-leg=%s\nkind=%s\ninstalled=%s\nbazel=%s\n' "$WORKER_RESULT" "$FIRST_LEG_RESULT" "$KIND_RESULT" "$INSTALLED_OUTCOME" "$BAZEL_OUTCOME"
+          [[ $WORKER_RESULT == success && $FIRST_LEG_RESULT == success && $KIND_RESULT == success && $INSTALLED_OUTCOME == success && $BAZEL_OUTCOME == success ]]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: agent-failures-check-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/agent-failures-check/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Stop isolated test Docker
+        if: ${{ always() && (steps.test-docker.outcome == 'success' || steps.test-docker.outcome == 'failure' || steps.test-docker.outcome == 'cancelled') }}
+        run: |
+          if ! timeout --kill-after=5s 30s bazel shutdown; then
+            echo '::warning::Bazel did not shut down; runner cleanup will stop isolated test Docker.'
+            exit 0
+          fi
+          bash bazel/tools/test-docker.sh stop
