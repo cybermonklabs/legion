@@ -562,7 +562,7 @@ func TestNewestEarlierImportClosesOnlyAfterItsIndependentCheck(t *testing.T) {
 		})
 		t.Run("matching-handoff-session", func(t *testing.T) {
 			setAuthority(t, reason802Session)
-			apitest.CheckImportReceipt(t, send(t), loaded.body["import_id"].(string), loaded.body["plan"].(map[string]any)["id"].(string), 1)
+			apitest.CheckImportReceipt(t, send(t), loaded.body["import_id"].(string), loaded.body["plan"].(map[string]any)["id"].(string), 4)
 			if count := apitest.CountRows(t, workflow.Database, `select count(*) from workflow_run_reports r
 				join workflow_run_launches l using (issue_key, run_id, launch)
 				join handoffs h on h.id = r.handoff_id and h.issue_key = r.issue_key and h.step_session = l.session
