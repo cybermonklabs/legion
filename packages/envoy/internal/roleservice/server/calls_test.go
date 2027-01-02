@@ -40,7 +40,7 @@ import (
 )
 
 func inMemory(url string, side roleservice.Side) *Shifts {
-	dial := func() (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
+	dial := func(context.Context) (*nats.Conn, error) { return nats.Connect(url, nats.NoReconnect()) }
 	world := storetest.NewWorldOn(time.Now)
 	world.Serve(roleservice.Groups{Small: roleservice.Group{Side: side}, Rest: roleservice.Group{Side: side}})
 	return &Shifts{
@@ -105,10 +105,10 @@ func startChangedService(t *testing.T, trusted TrustedScopes, left func(context.
 	return startServiceOn(t, cluster, func(t testing.TB, options ...nats.Option) *nats.Conn {
 		return testnats.Connect(t, cluster.Servers[0].URL(), options...)
 	}, trusted, left, func(s *service, shifts *Shifts) {
-		shifts.Calls = func() (*nats.Conn, error) {
+		shifts.Calls = func(context.Context) (*nats.Conn, error) {
 			return nats.Connect(s.url, testnats.SeedOption(t, seeds.calls), nats.CustomInboxPrefix(natsgrant.RoleServiceInbox), nats.NoReconnect())
 		}
-		shifts.Stores = func() (*nats.Conn, error) {
+		shifts.Stores = func(context.Context) (*nats.Conn, error) {
 			conn, err := nats.Connect(cluster.URL(), testnats.SeedOption(t, seeds.stores), nats.CustomInboxPrefix(natsgrant.RoleStorageInbox), nats.NoReconnect())
 			if err == nil {
 				s.dials <- conn
@@ -543,8 +543,8 @@ func startHeldPass(t *testing.T, life time.Duration) *heldPass {
 		fill(t, s, "tester", waitingMessages)
 		shifts.Options.PassEvery = time.Second
 		calls := shifts.Calls
-		shifts.Calls = func() (*nats.Conn, error) {
-			conn, err := calls()
+		shifts.Calls = func(ctx context.Context) (*nats.Conn, error) {
+			conn, err := calls(ctx)
 			if p.calls == nil {
 				p.calls = conn
 			}
@@ -692,13 +692,13 @@ func TestCallsAreAnsweredWhereTheNextShiftHasNoStores(t *testing.T) {
 	var first *nats.Conn
 	s := startChangedService(t, nil, leaves(time.Hour), func(_ *service, shifts *Shifts) {
 		calls := shifts.Calls
-		shifts.Calls = func() (*nats.Conn, error) {
-			conn, err := calls()
+		shifts.Calls = func(ctx context.Context) (*nats.Conn, error) {
+			conn, err := calls(ctx)
 			if first == nil {
 				first = conn
 				return conn, err
 			}
-			shifts.Stores = func() (*nats.Conn, error) { return nil, errors.New("no stores any more") }
+			shifts.Stores = func(context.Context) (*nats.Conn, error) { return nil, errors.New("no stores any more") }
 			return conn, err
 		}
 	})

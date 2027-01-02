@@ -37,7 +37,7 @@ type link struct {
 	conn atomic.Pointer[nats.Conn]
 }
 
-func (l *link) dial() (*nats.Conn, error) {
+func (l *link) dial(context.Context) (*nats.Conn, error) {
 	conn, err := nats.Connect(*l.url.Load(), nats.NoReconnect())
 	if err == nil {
 		l.conn.Store(conn)
@@ -244,6 +244,7 @@ func TestABuildThatCannotBeReadIsNoPermission(t *testing.T) {
 	read.Store(false)
 	r.calls.movesTo(r.fixed)
 	r.awaitNotReady(natsversion.ErrHubUnread.Error() + ": no INFO was kept")
+	testwait.Eventually(t, "the end of the shift before", func() bool { return r.open.Load() == 0 })
 	require.Equal(t, native.RoleClaimResultUnavailable, r.claims())
 	read.Store(true)
 	awaitReady(t, r.base, http.StatusOK)

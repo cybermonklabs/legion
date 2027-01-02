@@ -248,8 +248,8 @@ func (h *splitHub) serveRoles(t *testing.T, logs *logtest.Buffer) {
 	t.Helper()
 	calls, _ := natscred.RoleService(natscred.ServiceFile(h.tokens[passRoleService], natscred.ServiceTokenFileEnvVar))
 	stores, _ := natscred.RoleStorage(natscred.ServiceFile(h.tokens[passRoleStorage], natscred.ServiceTokenFileEnvVar))
-	dial := func(credential natsgo.Option, inbox string) func() (*natsgo.Conn, error) {
-		return func() (*natsgo.Conn, error) {
+	dial := func(credential natsgo.Option, inbox string) func(context.Context) (*natsgo.Conn, error) {
+		return func(context.Context) (*natsgo.Conn, error) {
 			return natsgo.Connect(h.url, credential, natsgo.CustomInboxPrefix(inbox), natsgo.NoReconnect())
 		}
 	}

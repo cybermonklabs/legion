@@ -578,6 +578,26 @@ func TestParseNATSServicesRefusesInvalidSessionWatchEntries(t *testing.T) {
 	}
 }
 
+func TestParseNATSServicesReadsTheBackupKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-backup"
+	const raw = "backup/-/*=" + account
+	services, err := ParseNATSServices(raw, noIssuers)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{{Kind: NATSBackup, Account: inCluster(account), AllProjects: true, Text: raw}}, services)
+	require.Equal(t, []string{"service", "backup-mailboxes", "backup-roleleases", "backup-rolesuccession", "backup-store"}, services[0].Users())
+	require.True(t, services[0].HasUser("backup-store"))
+	require.False(t, services[0].HasUser("jsread-store"))
+	for raw, why := range map[string]string{
+		"backup/host-a/*=" + account:          "names a machine id, which a backup's grant does not take",
+		"backup/-/-=" + account:               "holds the backup to its exchange projects",
+		"backup/-/*=google:" + measureAccount: "must name a Kubernetes ServiceAccount",
+		raw + " jsread/-/*=" + account:        "one account connects as one service for each CONNECT user",
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
+	}
+}
+
 func TestParseNATSServicesReadsTheRoleStorageKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-roles"
 	const storage, other = "role-storage/-/*=" + account, "jsread/-/*=" + account
@@ -650,6 +670,30 @@ func TestOnlyFanoutAndTheReadServiceTakeTheRoleOfTheirTasks(t *testing.T) {
 		}
 		require.NoError(t, err, entry)
 		require.Equal(t, identity.Account{Kind: aws.Kind, Address: role}, services[0].Account, entry)
+	}
+}
+
+func TestParseNATSServicesReadsTheRoleMoveKind(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-role-move"
+	const mover, other = "role-move/-/*=" + account, "jsread/-/*=" + account
+	services, err := ParseNATSServices(mover+" "+other, noIssuers)
+	require.NoError(t, err, "one account holds the mover's entry beside an entry for the user service")
+	require.Equal(t, NATSService{Kind: NATSRoleMove, Account: inCluster(account), AllProjects: true, Text: mover}, services[0])
+	require.Equal(t, "role-move/"+account, services[0].Name())
+	require.Equal(t, natscred.RoleMoveUser, services[0].User())
+	require.Equal(t, []string{"role-move", "role-move-census"}, services[0].Users())
+	for user, has := range map[string]bool{"role-move": true, "role-move-census": true, "service": false, "connection-cut": false, "hold-census": false, "role-storage": false} {
+		require.Equal(t, has, services[0].HasUser(user), "the entry has the user %s", user)
+		require.Equal(t, user == "service", services[1].HasUser(user), "another kind's entry has the user %s", user)
+	}
+	for raw, why := range map[string]string{
+		"role-move/host-a/*=" + account: "names a machine id, which a role-move's grant does not take",
+		"role-move/-/-=" + account:      "holds the tool that moves role groups to its exchange projects",
+		"role-move/-/PRIV=" + account:   "must be <kind>/<machine id or ->/<scope>=<account>",
+		mover + " " + mover:             `both entries are asked for by the user "role-move"`,
+	} {
+		_, err := ParseNATSServices(raw, noIssuers)
+		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 }
 

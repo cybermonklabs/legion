@@ -32,12 +32,14 @@ func programsOnNewServers() []program {
 		{kind: config.NATSCatchupAnswer, user: "catchup-answer", account: "CLIENTS", inbox: natsgrant.CatchupAnswerInbox, right: natsgrant.CatchupAnswer()},
 		{kind: config.NATSRoleStorage, user: "role-storage", account: "ROLE", inbox: natsgrant.RoleStorageInbox,
 			right: natsgrant.RoleStorage(), describes: roleService, reads: roleService, unsaid: roleMail},
+		{kind: config.NATSRoleMove, user: "role-move", account: "ROLE_MOVE", inbox: natsgrant.RoleMoveInbox,
+			right: natsgrant.RoleMove(), describes: roleService, reads: []string{"KV_envoy_role_leases", "KV_envoy_role_outcomes"}, unsaid: roleMail},
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
 		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub"},
 		{kind: config.NATSSessionMove, user: "service", account: "MOVETOOL", inbox: natsgrant.SessionMoveInbox,
 			right: natsgrant.SessionMove(), describes: moveTool, reads: moveTool},
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
-			right: natsgrant.Topology(), describes: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}},
+			right: natsgrant.Topology(), describes: slices.Concat(fanout, roleService, roleMail)},
 		{kind: config.NATSFanout, user: natscred.FanoutUser, account: "FANOUT", inbox: natsgrant.FanoutInbox,
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
@@ -47,7 +49,16 @@ func programsOnNewServers() []program {
 	}
 	for _, account := range storeAccounts() {
 		word := strings.ToLower(account)
+		copied := slices.DeleteFunc(storesOf(account), func(stream string) bool {
+			return !slices.Contains(slices.Concat(readService, []string{"KV_envoy_role_succession"}, roleMail), stream)
+		})
+		backup := natsgrant.Backup()
+		backup.Publish = slices.DeleteFunc(backup.Publish, func(call string) bool {
+			return !slices.ContainsFunc(copied, func(stream string) bool { return strings.HasSuffix(call, "."+stream) })
+		})
 		programs = append(programs,
+			program{kind: config.NATSBackup, user: natscred.BackupUserPrefix + word, account: "READER_" + account, inbox: natsgrant.BackupInbox,
+				right: backup, describes: copied, reads: copied},
 			program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, account: "READER_" + account, inbox: natsgrant.JSReadInbox, describes: storesOf(account)},
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
@@ -161,7 +172,7 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 
 func userOnTodaysServers(p program) string {
 	switch {
-	case p.kind == config.NATSJSRead:
+	case p.kind == config.NATSJSRead, p.kind == config.NATSBackup:
 		return natscred.ServiceUser
 	case strings.HasPrefix(p.user, natscred.OperatorUserPrefix):
 		return ""

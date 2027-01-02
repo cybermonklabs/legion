@@ -105,6 +105,25 @@ To replace a durable that was created wrong, stop the watch,
 delete the durable as a hand-written `permissions` user of the hub whose allow holds `$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake`
 (a hand-written user gets no protected deny), and start the watch, which creates it again.
 
+The `backup/-/*=<account>` kind admits the job that copies the stores with exactly `natsgrant.Backup()`.
+Of each store that the job copies, the grant reads the stream's info, its list of consumers and each stored message by its number, and nothing else.
+Of the role service's stores the job copies `envoy_role_succession` and the four streams of role mail.
+`envoy_role_leases` and `envoy_role_outcomes` come back empty after a loss, because a lease from a copy could name a holder that no longer is one.
+It makes no consumer, and none of its calls writes, changes or deletes anything.
+On the servers of the native layout each of its logins sits in the reader's account beside the stores, `READER_<account>`.
+Whoever runs as its account can read every stored message of those stores, those of private projects among them.
+It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
+It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
+On today's servers the job signs in as `service`, and on servers with `accountLayout: native` as `backup-<account word>`, once for each account with stores.
+Start the first job on such servers only after each of them has restarted with the accounts file of a release that has this kind: on a server with an older file its reads of stored messages get no answer.
+At the layout step `first-hold` it reaches each of these stores that the layout declares.
+At `containment` it reaches neither `envoy_fanout` nor `envoy_session_records`; of `ENVOY_MAILBOXES` it reads the messages but neither the info nor the list of consumers, and of `envoy_transfers` it does not get that list.
+Of the role service's five stores it reads only the info there.
+
+An older broker refuses the whole of `BROKER_NATS_SERVICES` for this entry and does not start.
+So every auth service runs a release that knows the kind first, then the entry is added, and then the job starts.
+The way back is the other order: stop the job, remove the entry, and only then take an auth service back to an older release.
+
 The `dispatch-listener/<machine id>/*=<account>` kind admits the listener beside Dispatch with the rights that this listener uses (`natsgrant.DispatchListener`), and `dispatch/<machine id>/*` admits Dispatch itself.
 Both name one machine ID, Dispatch's.
 An older broker refuses this entry too: `packages/envoy/infra/docs/gcp-dispatch-inputs.md`, "NATS workload identity", gives the order of the change.
@@ -114,6 +133,20 @@ It takes no machine ID and only the scope `*`, and its grant (`natsgrant.Session
 What runs under this account can write the record of any session, end the list of any session and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
 The auth service sees only the account, so the deployment keeps that rule.
 A broker that gives the kind no rights admits no login of the tool, and one that does not know it refuses to start, so deploy this release before adding the entry.
+
+The `role-move/-/*=<account>` kind admits the tool that moves a role group between the listener and the role service.
+It takes no machine ID and only the scope `*`, and the tool signs in twice with the token of its one account.
+As the user `role-move` it reads and writes what a move carries: the groups' records, who holds a role on either side, role mail, and the kept role messages of the notification stream with the marks of their lanes (`natsgrant.RoleMove`).
+It also reads the known sessions, the sessions' readers with their records, and the list of private projects.
+Into the record of a send it writes the end of a role's mail that no server can read any more.
+It makes no consumer, and of the store that says who took over from whom it gets the state alone, since the secret of the wakes lies there.
+As the user `role-move-census` it lists the hub's connections from the system account, those of every account (`natsgrant.RoleMoveCensus`).
+Servers with the tag `envoy-layout-native` admit `role-move`, into the account `ROLE_MOVE` of its own, and refuse `role-move-census`, since no listener connects there.
+What runs under this account can name any session as the holder of any role and read every message of the notification stream, so let only an administrator start it, and run nothing else under it.
+The role service's own account could hold this entry too, and its pods could then sign in as the tool, so give the tool an account of its own.
+A hub with an account layout step takes its changed file by a restart of its servers, one after the other, and not by a reload; a hub without a step needs no change.
+Until a hub has that file, each call of the tool that the login `role-storage` does not make too is answered at once with "no responders".
+A broker that does not know the kind refuses to start, so deploy this release to the hubs and to the auth service, in either order, before adding the entry.
 
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.

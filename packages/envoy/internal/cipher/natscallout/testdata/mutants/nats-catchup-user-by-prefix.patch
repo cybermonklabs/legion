@@ -5,13 +5,13 @@
 # must fail: TestTheConnectUserCheckTakesTheServiceUsers
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -93,6 +93,9 @@
- 	switch user {
- 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
+@@ -96,6 +96,9 @@
  		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
-+		return true
-+	}
-+	if strings.HasPrefix(user, "catchup") {
  		return true
  	}
- 	word, named := strings.CutPrefix(user, OperatorUserPrefix)
++	if strings.HasPrefix(user, "catchup") {
++		return true
++	}
+ 	for _, prefix := range []string{OperatorUserPrefix, ReaderUserPrefix, BackupUserPrefix} {
+ 		if word, named := strings.CutPrefix(user, prefix); named {
+ 			return word != "" && !strings.ContainsFunc(word, func(r rune) bool {

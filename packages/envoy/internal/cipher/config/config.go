@@ -1270,11 +1270,21 @@ type Config struct {
 	// role-storage, the role service's storage identity (natsgrant.RoleStorage): it takes no
 	// machine id, requires * and uses the CONNECT user role-storage (natscred.RoleStorageUser), so
 	// its account may also hold the entry of the role service's other sign-in;
+	// role-move, the tool that moves a role group between the listener and the role service: it takes
+	// no machine id, requires * and signs in twice, as the CONNECT user role-move (natscred.RoleMoveUser),
+	// which reads and writes what a move carries (natsgrant.RoleMove) and sits in the account ROLE_MOVE on a
+	// server of the step native, and as role-move-census (natscred.RoleMoveCensusUser), which lists the
+	// hub's connections from the system account (natsgrant.RoleMoveCensus) and has no account on such a server;
 	// audit-read, the reader of the hub's JetStream audit events, whose grant subscribes to those
 	// alone (natsgrant.AuditRead), and audit-drill and audit-drill-control, whose grants delete one
 	// stream that cannot exist (natsgrant.AuditDrill, natsgrant.AuditDrillControl): each takes no
 	// machine id and requires * and a Kubernetes ServiceAccount, and each drill uses the CONNECT
 	// user of its kind's name;
+	// backup, the job that copies the stores, whose grant reads the info, the consumers and every stored
+	// message of each store that it copies, makes no consumer and writes nothing (natsgrant.Backup): it
+	// takes no machine id and requires * and a Kubernetes ServiceAccount. On a server with the tag
+	// envoy-layout-native it signs in as backup-<account word>, once for each account with stores
+	// (natscred.BackupUserPrefix), and elsewhere as service;
 	// connection-cut, the auth service's own login that ends connections whose right has ended, whose
 	// grant lists the hub's connections and ends them (natsgrant.ConnectionCut): it takes no machine id
 	// and requires * and a Kubernetes ServiceAccount, uses the CONNECT user connection-cut, and is refused

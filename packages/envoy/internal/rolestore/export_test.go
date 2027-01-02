@@ -7,7 +7,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 )
 
@@ -50,4 +52,12 @@ func FollowAfter(ctx context.Context, leases *Bucket, key string, older []byte, 
 	}
 	held.Apply(kvwatch.Entry{Key: key, Value: older, Revision: revision, Op: kvwatch.OpPut}, kvwatch.Read{})
 	return held.All, held.end, nil
+}
+
+// DecodeGroupIn decodes the record of a group as each read of one store does in one process.
+func DecodeGroupIn() func(key string, revision uint64, text []byte) (roles.Group, error) {
+	s := new(groupStore)
+	return func(key string, revision uint64, text []byte) (roles.Group, error) {
+		return s.decode(key, bus.LeaderEntry{Revision: revision, Value: text})
+	}
 }
