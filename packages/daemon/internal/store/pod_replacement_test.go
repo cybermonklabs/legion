@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/lockwaittest"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -30,6 +31,22 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 		}
 	}
 
+	gated, err := OpenGated(ctx, st.Pool().Config().ConnString(), pg.Gate{Project: testProject}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(gated.Close)
+	if _, err := gated.PG().TakeEpoch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stands := func(when string, want bool) {
+		t.Helper()
+		if got, err := gated.PodReplacementStands(ctx, "legion", rootIssue); err != nil || got != want {
+			t.Errorf("a record stands %s = %t, %v, want %t from the pool that the daemon uses", when, got, err, want)
+		}
+	}
+	stands("before a finish", true)
+
 	finish, err := st.FinishPodReplacement(ctx, "legion", rootIssue, "launch-1", false)
 	if err != nil || !finish.Found || len(finish.Took) != 2 {
 		t.Fatalf("finish of launch-1 = %+v, %v, want both records of pod-a", finish, err)
@@ -49,6 +66,7 @@ func TestTheFinishOfAnActFinishesEveryRecordOfItsTarget(t *testing.T) {
 	if standing := operationsStanding(t, st); len(standing) != 0 {
 		t.Errorf("records standing once launch-2's delete of the Sandbox is finished = %v, want none: launch-3's record of the same Sandbox goes with it", standing)
 	}
+	stands("after the last finish", false)
 }
 
 func TestTheFinishOfAVolumeActWithItsPodFinishesThatPodsRecords(t *testing.T) {
