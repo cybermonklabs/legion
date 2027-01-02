@@ -62,13 +62,39 @@ func (w *Writer) publish(ctx context.Context, lease *pgxpool.Conn, repo string, 
 	batch := make([]mergewindow.HeadPost, len(posts))
 	for i, post := range posts {
 		batch[i] = post.HeadPost
+		batch[i].Current = func(ctx context.Context, q store.Queryer) (bool, error) {
+			if err := w.bindPostAttempt(ctx, lease, repo, post.HeadPost); err != nil {
+				return false, err
+			}
+			return post.Current(ctx, q)
+		}
 	}
 	return w.Publisher.Publish(ctx, lease, repo, batch)
 }
 
+func (w *Writer) bindPostAttempt(ctx context.Context, lease *pgxpool.Conn, repo string, post mergewindow.HeadPost) error {
+	_, err := lease.Exec(ctx, `
+		update verification_handed_posts h set attempt_id = a.id
+		from (select id from check_run_post_attempts
+			where repo = $1 and head_sha = $2 and check_name = $3 and unresolved
+			order by id desc limit 1) a
+		where (h.repo, h.head_sha, h.app_id, h.conclusion, h.title, h.summary_sha256, h.decision_revision)
+			= ($1, $2, $4, $5, $6, $7, $8)`,
+		repo, post.Head, checknames.DispatchVerificationCheck, w.AppID,
+		post.Conclusion, post.Title, summarySHA256(post.Summary), post.Revision)
+	if err != nil {
+		return fmt.Errorf("record the send attempt at %s: %w", post.Head, err)
+	}
+	return nil
+}
+
 func (w *Writer) logPosted(ctx context.Context, lease *pgxpool.Conn, repo, head string, run loggedRun) error {
-	if run.logged || run.handoffID == 0 {
+	if run.handoffID == 0 {
 		return nil
+	}
+	if run.logged {
+		_, err := lease.Exec(ctx, `delete from verification_handed_posts where id = $1`, run.handoffID)
+		return err
 	}
 	prs := run.prs
 	if len(prs) == 0 {
@@ -91,8 +117,7 @@ func (w *Writer) logPosted(ctx context.Context, lease *pgxpool.Conn, repo, head 
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("record the logged run at %s: %w", head, err)
 		}
-		_, err = tx.Exec(ctx, `delete from verification_handed_posts where repo = $1 and head_sha = $2 and app_id = $3 and id <= $4`,
-			repo, head, run.appID, run.handoffID)
+		_, err = tx.Exec(ctx, `delete from verification_handed_posts where id = $1`, run.handoffID)
 		return err
 	})
 }
@@ -144,12 +169,31 @@ func queryPublishedRuns(ctx context.Context, q store.Queryer, filter string, arg
 	if err != nil {
 		return nil, fmt.Errorf("read the confirmed check runs: %w", err)
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (publishedRun, error) {
-		var entry publishedRun
-		err := row.Scan(&entry.repo, &entry.head, &entry.id, &entry.appID, &entry.conclusion, &entry.title,
-			&entry.summary, &entry.revision, &entry.prs, &entry.receiptRevision, &entry.handoffID, &entry.logged)
-		return entry, err
-	})
+	return pgx.CollectRows(rows, scanPublishedRun)
+}
+
+func scanPublishedRun(row pgx.CollectableRow) (publishedRun, error) {
+	var entry publishedRun
+	err := row.Scan(&entry.repo, &entry.head, &entry.id, &entry.appID, &entry.conclusion, &entry.title,
+		&entry.summary, &entry.revision, &entry.prs, &entry.receiptRevision, &entry.handoffID, &entry.logged)
+	return entry, err
+}
+
+func readAcknowledgedUpdates(ctx context.Context, q store.Queryer) ([]publishedRun, error) {
+	rows, err := q.Query(ctx, `
+		select h.repo, h.head_sha, a.received_run_id, h.app_id, h.conclusion, h.title, h.summary_sha256,
+			h.decision_revision, h.pull_revisions, h.decision_revision, h.id,
+			(a.received_run_id, h.conclusion, h.title, h.summary_sha256, h.decision_revision)
+				is not distinct from (l.check_run_id, l.conclusion, l.title, l.summary_sha256, l.decision_revision)
+		from verification_handed_posts h
+		join check_run_post_attempts a on (a.id, a.repo, a.head_sha, a.check_name) = (h.attempt_id, h.repo, h.head_sha, $1)
+		left join verification_logged_runs l on l.repo = h.repo and l.head_sha = h.head_sha
+		where not a.creates_run and a.received_run_id > 0
+		order by h.id`, checknames.DispatchVerificationCheck)
+	if err != nil {
+		return nil, fmt.Errorf("read the acknowledged check updates: %w", err)
+	}
+	return pgx.CollectRows(rows, scanPublishedRun)
 }
 
 func pendingPublications(ctx context.Context, q store.Queryer, repos []string, appID int64) (map[openHead]bool, error) {
@@ -206,18 +250,26 @@ func (w *Writer) recoverPosts(ctx context.Context, lease *pgxpool.Conn) (map[ope
 			w.retryReceiptAt(retryByRepo[key.repo])
 		}
 	}
+	updates, err := readAcknowledgedUpdates(ctx, lease)
+	if err != nil {
+		return nil, err
+	}
+	logRecovered := func(entries []publishedRun) {
+		for _, entry := range entries {
+			if err := w.logPosted(ctx, lease, entry.repo, entry.head, entry.loggedRun); err != nil {
+				w.log().Warn("dispatch: verification: record the earlier run", "repository", entry.repo, "head", entry.head, "error", err)
+				blocked[entry.openHead] = true
+				w.retryReceiptAt(time.Time{})
+			}
+		}
+	}
+	logRecovered(updates)
 	entries, err := queryPublishedRuns(ctx, lease, ` and (v.repo, v.head_sha) in (
 		select repo, head_sha from verification_handed_posts) and h.id is not null`, checknames.DispatchVerificationCheck)
 	if err != nil {
 		return nil, err
 	}
-	for _, entry := range entries {
-		if err := w.logPosted(ctx, lease, entry.repo, entry.head, entry.loggedRun); err != nil {
-			w.log().Warn("dispatch: verification: record the earlier run", "repository", entry.repo, "head", entry.head, "error", err)
-			blocked[entry.openHead] = true
-			w.retryReceiptAt(time.Time{})
-		}
-	}
+	logRecovered(entries)
 	return blocked, nil
 }
 

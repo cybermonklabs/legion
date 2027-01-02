@@ -16,9 +16,10 @@ body: |-
   Catch-up queues issues and open heads with stored successes when the App, repository list
   or canonical origin changes. With the same scope on restart it marks heads that lack a current
   confirmed publication for the deciding pull requests. Publication reads use lower-case repository keys.
+  On reopen, a head with a stored success and no issue owner gets its own mark.
   The writer keeps unmatched posts owed and logs `dispatch: verification: posted the check run`
   for each deciding pull request before saving the receipt. An interrupted receipt can replay those
-  lines. Recovery includes pull requests that moved or closed.
+  lines. Recovery includes acknowledged updates and pull requests that moved or closed.
   Each run's summary links each pull request's stored decision on Dispatch's canonical address
   (`DISPATCH_SERVER_URL`), at `/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>`,
   beside the `dispatch verification` command that prints it; with no server URL it names the
