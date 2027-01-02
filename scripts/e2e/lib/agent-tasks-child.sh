@@ -74,9 +74,9 @@ test_child() {
 }
 
 in_pod() {
-  local cluster=(--kubeconfig /dev/null)
-  [ -z "${AGENT_STAGING_CONTEXT:-}" ] || cluster=(--context "$AGENT_STAGING_CONTEXT")
-  kubectl "${cluster[@]}" --namespace "$AGENT_STAGING_NAMESPACE" exec "$pod" --container roles -- "$@"
+  local reach=()
+  cluster_of "${AGENT_STAGING_CONTEXT:-}"
+  kubectl "${reach[@]}" --namespace "$AGENT_STAGING_NAMESPACE" exec "$pod" --container roles -- "$@"
 }
 # shellcheck disable=SC2016
 beats() {
@@ -104,11 +104,20 @@ kill_program() {
     date +%s.%N' sh "$top"
 }
 end_stray() { [ -z "$stray" ] || in_pod kill -KILL "$stray" || true; stray=''; }
+end_child() {
+  trap '' INT TERM HUP
+  trap - EXIT
+  end_stray
+  end_run "$1"
+}
 
 run_child() {
   local at
   stray=''
-  trap 'ended=$?; trap "" INT TERM HUP; set +e; end_stray; (exit "$ended"); end_run' EXIT
+  trap 'end_child $?' EXIT
+  trap 'end_child 129' HUP
+  trap 'end_child 130' INT
+  trap 'end_child 143' TERM
   at_work
   pod=$(staging read "$issue" pod | jq -er .name) || unknown "nobody can read the pod"
   within 900 "the child of the implementer runs" writes /live-child.agent || unknown "the implementer started no child"
