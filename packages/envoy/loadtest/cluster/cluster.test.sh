@@ -1302,12 +1302,13 @@ case $verb in
         api=""
         [[ $sel != *dispatch-loadtest/api=true* ]] || api=true
         [[ $sel != *dispatch-loadtest/api=false* ]] || api=false
-        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" '
+        jq --arg d "$deployment" --arg n "$replicas" --arg api "$api" --arg p "$fake_p" '
           .metadata.resourceVersion = "" |
           (if $api == "" then . else .items |= map(select(.metadata.labels["dispatch-loadtest/api"] == $api)) end) |
           if $d == "" then . else
             .items |= map(select(.metadata.labels["dispatch-loadtest/deployment"] == $d and $n != "0"))
-          end' "$file"
+          end
+          | .items |= map(if .metadata.labels["dispatch-loadtest/deployment"] then .metadata.labels["dispatch-loadtest/deployment"] |= $p + . else . end)' "$file"
         ;;
       # up's wait for the hub's claims (hub_claims_wait): the claim the StatefulSet makes for each
       # pod FAKE_HUB_PVCS names (space-separated; unset, every hub pod; empty, none), named as
