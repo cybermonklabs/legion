@@ -61,7 +61,9 @@ const nameOf = (text: string) => text.slice(0, -14);
 /** How often each of the words came, and for words of one name how many words came so often. */
 function countsOf(lines: Line[], all: string[]): string {
   const groups = Map.groupBy(all, (text) => `${nameOf(text)} ${times(lines, text)}`);
-  return [...groups].map(([key, { length }]) => (length > 1 ? `${key} (${length} messages)` : key)).join(", ");
+  return [...groups]
+    .map(([key, { length }]) => (length > 1 ? `${key} (${length} messages)` : key))
+    .join(", ");
 }
 const lost = (lines: Line[], all: string[]) => all.filter((text) => times(lines, text) === 0);
 const doubled = (lines: Line[], all: string[]) => all.filter((text) => times(lines, text) > 1);
@@ -108,7 +110,14 @@ function selfTest() {
     ["a word that came twice in one line", times([line(1, "user", "a a")], "a"), 2],
     ["the lost words", lost(lines, ["first", "never"]).join(), "never"],
     ["the doubled words", doubled(lines, ["first", "twice"]).join(), "twice"],
-    ["the counts", countsOf([line(1, "user", "a-1234567890123 ")], ["a-1234567890123", "b-1234567890123", "b-1234567890124"]), "a 1, b 0 (2 messages)"],
+    [
+      "the counts",
+      countsOf(
+        [line(1, "user", "a-1234567890123 ")],
+        ["a-1234567890123", "b-1234567890123", "b-1234567890124"]
+      ),
+      "a 1, b 0 (2 messages)",
+    ],
     ["a word in the same turn", inOneTurn(lines, "first", "third"), true],
     ["a word in a later turn", inOneTurn(lines, "first", "twice"), false],
     ["a word that never came", inOneTurn(lines, "first", "never"), false],
@@ -221,7 +230,12 @@ class Agent {
   }
 
   private kubectl(...words: string[]) {
-    return [this.system.kubernetes.kubectl, "--namespace", this.system.kubernetes.namespace, ...words];
+    return [
+      this.system.kubernetes.kubectl,
+      "--namespace",
+      this.system.kubernetes.namespace,
+      ...words,
+    ];
   }
 
   async pods(): Promise<{ name: string; uid: string }[]> {
@@ -234,7 +248,10 @@ class Agent {
         (pod: { metadata: { deletionTimestamp?: string }; status: { phase: string } }) =>
           !pod.metadata.deletionTimestamp && pod.status.phase === "Running"
       )
-      .map(({ metadata: { name, uid } }: { metadata: { name: string; uid: string } }) => ({ name, uid }));
+      .map(({ metadata: { name, uid } }: { metadata: { name: string; uid: string } }) => ({
+        name,
+        uid,
+      }));
   }
   async pod() {
     const live = await this.pods();
@@ -331,7 +348,8 @@ class Agent {
       join(this.dir, "sent.jsonl"),
       `${JSON.stringify({ at: now(), path, body, status: answer.status, answer: text.slice(0, 1500) })}\n`
     );
-    if (!answer.ok) throw new Error(`${method} ${path}: HTTP ${answer.status}: ${text.slice(0, 400)}`);
+    if (!answer.ok)
+      throw new Error(`${method} ${path}: HTTP ${answer.status}: ${text.slice(0, 400)}`);
     return JSON.parse(text);
   }
   asPerson(path: string, body: unknown, method?: string) {
@@ -430,7 +448,8 @@ class Agent {
 const kinds = ["role", "person", "agent"] as const;
 type Kind = (typeof kinds)[number];
 
-const named = (names: string[], text: string) => (names.length ? [`${text}: ${names.join(", ")}`] : []);
+const named = (names: string[], text: string) =>
+  names.length ? [`${text}: ${names.join(", ")}`] : [];
 const once = (lines: Line[], all: string[]) => [
   ...named(lost(lines, all), "never came"),
   ...named(doubled(lines, all), "came more than once"),
@@ -525,7 +544,9 @@ async function killed(agent: Agent): Promise<Found> {
   const { sent, refused } = await agent.writeAll("killed");
   const wrote = Date.now() - gone;
   const again = await until("the next envoy-agent", 120, async () => {
-    const found = (await agent.programs()).filter(({ pid }) => !before.some((old) => old.pid === pid));
+    const found = (await agent.programs()).filter(
+      ({ pid }) => !before.some((old) => old.pid === pid)
+    );
     return found.length > 0 ? found : undefined;
   });
   agent.note("killed", before, "then", again, `the messages were sent within ${wrote} ms`);
@@ -587,10 +608,7 @@ async function stopped(agent: Agent): Promise<Found> {
   return {
     wrong: [...named(refused, "refused"), ...once(lines, sent)],
     counts: countsOf(lines, sent),
-    control: [
-      ...holds(isGone, "a pod ran when the messages were sent"),
-      ...heldBack(lines, sent),
-    ],
+    control: [...holds(isGone, "a pod ran when the messages were sent"), ...heldBack(lines, sent)],
   };
 }
 
@@ -780,7 +798,10 @@ async function move(agent: Agent, system: System, dir: string): Promise<Found> {
         await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()])
       ).join("");
       const code = await child.exited;
-      appendFileSync(join(dir, "move.log"), `${now()} ${flags.join(" ")} ended with ${code}\n${said}\n`);
+      appendFileSync(
+        join(dir, "move.log"),
+        `${now()} ${flags.join(" ")} ended with ${code}\n${said}\n`
+      );
       const isBusy = said.includes("is changing its consumer at this moment");
       if (tries >= 8 || (code !== 75 && !(code !== 0 && isBusy))) return { code, said };
       await Bun.sleep(code === 75 ? 30_000 : 5000);
@@ -810,7 +831,10 @@ async function move(agent: Agent, system: System, dir: string): Promise<Found> {
       ...holds(code === 0, `the move ended with ${code}: ${said.slice(-300)}`),
       ...named(refused, "refused"),
       ...once(last.lines, sent),
-      ...named(lost(lines, sent).filter((text) => !text.startsWith("last")), "late"),
+      ...named(
+        lost(lines, sent).filter((text) => !text.startsWith("last")),
+        "late"
+      ),
       ...holds((mailAfter ?? 0) > (mailBefore ?? 0), "the mailbox of the session took nothing"),
     ],
     counts: countsOf(last.lines, sent),
@@ -846,7 +870,9 @@ async function playCases(program: Program, mail: string, out: string, only?: str
     const row = { case: name, program, mail, result, reason, control, log: out, at: now() };
     rows.push(row);
     appendFileSync(join(out, "rows.jsonl"), `${JSON.stringify(row)}\n`);
-    console.log(`${row.at} ${result} ${name} on ${program}, ${mail}: ${reason}; control: ${control}`);
+    console.log(
+      `${row.at} ${result} ${name} on ${program}, ${mail}: ${reason}; control: ${control}`
+    );
   };
   let agent: Agent | undefined;
   try {
