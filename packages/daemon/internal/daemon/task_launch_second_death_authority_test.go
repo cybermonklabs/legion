@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"reflect"
 	"slices"
@@ -37,8 +38,8 @@ func TestANativeTaskRecoveryReplacementStartsOnlyForItsOwnRecordedNotice(t *test
 	f := newSecondDeathRepair(t)
 	starts := f.starts()
 	f.writes.arm(f.dead.Generation)
-	if err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot); !errors.Is(err, runtime.ErrProjectReleased) {
-		t.Fatalf("advance the claim's generation through a stopped launch write: %v, want %v", err, runtime.ErrProjectReleased)
+	if err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot); !errors.Is(err, errTaskLaunchHeld) || errors.Is(err, runtime.ErrProjectReleased) {
+		t.Fatalf("advance the claim's generation through a stopped launch write: %v, want the issue stop's own error, not %v", err, runtime.ErrProjectReleased)
 	}
 	f.stop("")
 	reserved, advanced := f.latest(), f.persisted()
@@ -124,10 +125,10 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			f := newSecondDeathRepair(t, func(r *issueRig, builder *specs) {
+			f := newSecondDeathRepair(t, func(_ *issueRig, builder *specs) {
 				builder.runtimeName = "kubernetes"
-				r.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: r.rt}}
 			})
+			f.rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: f.rig.rt}}
 			f.rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
 			loc := func(generation uint64) runtime.Locator {
 				return runtime.Locator{
@@ -138,7 +139,7 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 				}
 			}
 			spawns := f.spawns()
-			f.rig.rt.ScriptSpawn(fake.SpawnResult{Locator: loc(f.dead.Generation + 1)})
+			scriptPreparedSandboxSpawn(f.rig.rt, loc(f.dead.Generation+1))
 			f.reconcile("spawn the recovery replacement before the launcher opens its checkout")
 			spawned, live := f.latest(), f.persisted()
 			if f.spawns() != spawns+1 || spawned.Launch != 3 || spawned.ProcessLocator == nil ||
@@ -224,13 +225,13 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 				ended.BindingID, ended.ProcessLocator); err != nil {
 				t.Fatal(err)
 			}
-			f.rig.rt.ScriptSpawn(fake.SpawnResult{Locator: loc(spawned.ProcessGeneration + 1)})
+			scriptPreparedSandboxSpawn(f.rig.rt, loc(spawned.ProcessGeneration+1))
 			f.t.Logf("launch %d recorded its exact Sandbox locator and retired as %s while holding %s", spawned.Launch, report.CheckoutMismatch, f.notice)
 			f.reconcile("the exact checkout is restored and its recovery notice can continue")
 			next, current := f.latest(), f.persisted()
 			if next.Launch != 4 || next.BindingID != held.BindingID || next.TeamRun != spawned.TeamRun ||
 				next.Claim != spawned.Claim || next.RecoveryNotice != f.notice || next.ProcessGeneration != spawned.ProcessGeneration+1 ||
-				next.ProcessLocator == nil || f.client.confirms[4] != 2 || f.spawns() != spawns+2 ||
+				next.ProcessLocator == nil || f.client.confirms[4] != 3 || f.spawns() != spawns+2 ||
 				current.Pending == nil || current.Pending.ID != f.notice || current.Budgets != queued.Budgets ||
 				!slices.Equal(f.client.retired, []uint64{1, 2, 3}) {
 				t.Fatalf("expected the exact recovery notice to start again after one typed checkout failure: launch=%+v confirms=%d spawns=%d pending=%+v retires=%v",
@@ -243,18 +244,24 @@ func TestSandboxTaskRecoversItsNoticeAfterAnObservedCheckoutMismatch(t *testing.
 func TestRevisionlessSandboxTaskRecoversItsNoticeAfterCheckoutMismatch(t *testing.T) {
 	t.Parallel()
 	t.Run("typed retirement", func(t *testing.T) {
-		testRevisionlessSandboxNoticeRecovery(t, false)
+		testRevisionlessSandboxNoticeRecovery(t, false, nil, nil, 0)
 	})
 	t.Run("ordinary retirement fallback", func(t *testing.T) {
-		testRevisionlessSandboxNoticeRecovery(t, true)
+		retireErr := errors.New("ordinary retirement temporarily unavailable")
+		testRevisionlessSandboxNoticeRecovery(t, true, retireErr, retireErr, 0)
+	})
+	t.Run("ordinary retirement conflict", func(t *testing.T) {
+		conflict := &dispatch.Error{Status: http.StatusConflict, Code: "RUN_REPORT_CONFLICT"}
+		testRevisionlessSandboxNoticeRecovery(t, true, conflict, nil, 1)
 	})
 }
 
-func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool) {
-	f := newSecondDeathRepair(t, func(r *issueRig, builder *specs) {
+func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool, retireErr, wantErr error, wantReads int) {
+	t.Helper()
+	f := newSecondDeathRepair(t, func(_ *issueRig, builder *specs) {
 		builder.runtimeName = "kubernetes"
-		r.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: r.rt}}
 	})
+	f.rig.sup.deps.Runtime = &assignedTaskPodRuntime{productionPodRuntime{Runtime: f.rig.rt}}
 	f.snapshot.PullRequests[0].Head = ""
 	placement := report.Placement{Workspace: "worktree", PlaceKey: claim.TaskBranch(custodyTestIssue, secondDeathTask),
 		Repository: secondDeathRepo, PullRequest: secondDeathPull}
@@ -275,7 +282,7 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool) {
 				Container: runtime.IssuePodContainer, Generation: generation}}
 	}
 	f.rig.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
-	f.rig.rt.ScriptSpawn(fake.SpawnResult{Locator: loc(f.dead.Generation + 1)})
+	scriptPreparedSandboxSpawn(f.rig.rt, loc(f.dead.Generation+1))
 	spawns := f.spawns()
 	f.reconcile("start the replacement on its recorded revisionless Sandbox worktree")
 	started, live := f.latest(), f.persisted()
@@ -292,6 +299,7 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
+	f.snapshot.Tasks = []dispatch.WorkflowTaskSlot{f.slot}
 	server := &retainedCheckoutRetirementDispatch{
 		repairDispatch: f.client, t: t, launch: started, snapshot: f.snapshot, fallback: fallback,
 	}
@@ -302,14 +310,13 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool) {
 		t.Fatalf("the checkout exit did not retain notice %q and charge one launch failure: notice=%q budget=%+v",
 			f.notice, endNotice(queued), queued.Budgets)
 	}
-	wantCalls := 1
+	wantCalls, wantOrdinaryCalls := 1, 0
 	if fallback {
-		retireErr := errors.New("ordinary retirement temporarily unavailable")
 		server.retireErr = retireErr
 		err := f.w.launchSelectedTask(f.ctx, f.snapshot, f.slot)
-		if server.ordinaryCalls != 1 || !errors.Is(err, retireErr) {
-			t.Fatalf("ordinary retirement after the typed conflict: calls=%d error=%v, want one call and %v",
-				server.ordinaryCalls, err, retireErr)
+		if server.ordinaryCalls != 1 || server.reads != wantReads || !errors.Is(err, wantErr) {
+			t.Fatalf("ordinary retirement after the typed conflict: calls=%d issue reads=%d error=%v, want one call, %d reads and %v",
+				server.ordinaryCalls, server.reads, err, wantReads, wantErr)
 		}
 		ended, held := f.latest(), f.persisted()
 		if ended.TaskLaunch != started.TaskLaunch || ended.TaskLaunchProof != started.TaskLaunchProof ||
@@ -320,17 +327,18 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool) {
 				ended, held.Budgets, endNotice(held))
 		}
 		server.retireErr = nil
-		wantCalls = 2
+		wantCalls, wantOrdinaryCalls = 2, 2
 	}
-	f.rig.rt.ScriptSpawn(fake.SpawnResult{Locator: loc(started.ProcessGeneration + 1)})
+	scriptPreparedSandboxSpawn(f.rig.rt, loc(started.ProcessGeneration+1))
 	f.reconcile("continue the same task after retirement succeeds")
 	next, current := f.latest(), f.persisted()
 	if next.Launch != 4 || next.TeamRun != started.TeamRun || next.Claim != started.Claim ||
 		next.RecoveryNotice != f.notice || next.ProcessGeneration != started.ProcessGeneration+1 ||
-		f.client.confirms[4] != 2 || f.spawns() != spawns+2 || server.calls != wantCalls ||
+		next.ProcessLocator == nil || f.client.confirms[4] != 3 || f.spawns() != spawns+2 || server.calls != wantCalls ||
+		server.ordinaryCalls != wantOrdinaryCalls || server.reads != wantReads ||
 		!slices.Equal(f.client.retired, []uint64{1, 2, 3}) || endNotice(current) != f.notice || current.Budgets != queued.Budgets {
-		t.Fatalf("retirement did not reopen the same task: next=%+v confirmations=%d spawns=%d budget=%+v notice=%q",
-			next, f.client.confirms[4], f.spawns()-spawns, current.Budgets, endNotice(current))
+		t.Fatalf("retirement did not reopen the same task: next=%+v confirmations=%d spawns=%d budget=%+v notice=%q retirements=%d/%d issue reads=%d",
+			next, f.client.confirms[4], f.spawns()-spawns, current.Budgets, endNotice(current), server.calls, server.ordinaryCalls, server.reads)
 	}
 	for _, call := range f.rig.rt.CallsOf("Spawn")[spawns:] {
 		if worktree := call.Spec.TaskWorktree; worktree == nil || worktree.Name != placement.PlaceKey || worktree.Revision != "" {
@@ -343,6 +351,21 @@ func testRevisionlessSandboxNoticeRecovery(t *testing.T, fallback bool) {
 	f.m.Wait()
 	if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != f.notice {
 		t.Fatalf("the replacement received %+v, want the original notice %q once", prompts, f.notice)
+	}
+}
+
+func scriptPreparedSandboxSpawn(rt *fake.Runtime, loc runtime.Locator) {
+	rt.OnSpawn = func(ctx context.Context) error {
+		calls := rt.CallsOf("Spawn")
+		prepare := calls[len(calls)-1].Spec.PrepareTaskPodStart
+		if prepare == nil {
+			return errors.New("the Sandbox start did not ask for task preparation")
+		}
+		if err := prepare(ctx, loc); err != nil {
+			return errors.Join(runtime.ErrTaskPreparation, err)
+		}
+		rt.ScriptSpawn(fake.SpawnResult{Locator: loc})
+		return nil
 	}
 }
 
@@ -362,9 +385,14 @@ type retainedCheckoutRetirementDispatch struct {
 	retireErr     error
 	calls         int
 	ordinaryCalls int
+	reads         int
 }
 
-func (d *retainedCheckoutRetirementDispatch) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (d *retainedCheckoutRetirementDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
+	if issue != d.snapshot.Issue {
+		return dispatch.WorkflowSnapshot{}, fmt.Errorf("read workflow of %s, want %s", issue, d.snapshot.Issue)
+	}
+	d.reads++
 	return d.snapshot, nil
 }
 

@@ -169,6 +169,14 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	if len(unapplied) != 0 {
 		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
 	}
+	migrations, err := embeddedMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	covered := pgmigrate.CoveredWithoutFile(migrations)[0]
+	if _, err := read.Exec(ctx, `delete from schema_migrations where version = $1`, covered); err != nil {
+		t.Fatalf("take a covered version out of the record: %v", err)
+	}
 	var newest int
 	if err := read.QueryRow(ctx, `delete from schema_migrations where version = (select max(version) from schema_migrations) returning version`).Scan(&newest); err != nil {
 		t.Fatalf("take the newest version out of the record: %v", err)
@@ -176,10 +184,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	unapplied, err = UnappliedMigrations(ctx, read)
 	_ = read.Rollback(ctx)
 	if err != nil {
-		t.Fatalf("read the unapplied migrations without the newest version: %v", err)
+		t.Fatalf("read the unapplied migrations without the two versions: %v", err)
 	}
-	if !slices.Equal(unapplied, []int{newest}) {
-		t.Errorf("without the record of version %d the database owes the versions %v, want that one alone", newest, unapplied)
+	if !slices.Equal(unapplied, []int{covered, newest}) {
+		t.Errorf("without the records of the covered version %d and of version %d the database owes the versions %v, want those two alone", covered, newest, unapplied)
 	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
@@ -225,7 +233,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state",
 		"event_delivery_queue",
 		"event_delivery_publications",
-		"event_delivery_rollout",
 		"event_horizon",
 		"event_recipients",
 		"event_recipients_written",
@@ -294,6 +301,12 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	})
 
 	expectedIndexes := []string{
+		"issues_status_list_order",
+		"issues_project_status_list_order",
+		"issues_created_order",
+		"issues_project_created_order",
+		"pull_request_heads_merged_repository_merge_commit",
+		"embeddings_embedded_model",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
@@ -302,11 +315,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_to_on_purpose",
 		"refs_from_on_purpose",
 		"comment_block_refs_to_on_purpose",
+		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
-		"events_outbox_fresh",
-		"events_outbox_retry",
-		"events_outbox_owner",
 		"event_delivery_queue_fresh",
 		"event_delivery_queue_retry",
 		"event_delivery_queue_owner",
@@ -382,9 +393,9 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_comment_created_id",
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
-		"events_person_words_destinations",
-		"events_person_words_published",
 		"person_answers_page",
+		"person_nodes_page",
+		"person_nodes_uncounted",
 		"events_delivery_receipts",
 		"events_backlog_moves",
 		"doc_room_state_removed_at",
@@ -395,10 +406,12 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_issue_person_events",
 		"events_issue_session_writes",
 		"events_workflow_report_receipt",
-		"user_threads_login_thread_project",
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
+		"artifact_versions_session_lists",
 		"comments_artifact_created",
+		"refs_to_source",
+		"comment_block_refs_to_source",
 	}
 	assertDatabaseObjects(t, ctx, store.Pool, `
 		select indexname
@@ -535,8 +548,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state_pkey",
 		"event_delivery_queue_pkey",
 		"event_delivery_publications_pkey",
-		"event_delivery_rollout_pkey",
-		"event_delivery_rollout_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",
@@ -583,6 +594,9 @@ func TestMigrationSetTakesNumbersThenTimestamps(t *testing.T) {
 	for _, migration := range migrations {
 		versions[migration.Version] = migration.Name
 	}
+	for _, covered := range newestBaseline(t, migrations).Baseline.Covers {
+		versions[covered.Version] = covered.Identity.Name
+	}
 	if err := migrationid.Check(versions); err != nil {
 		t.Fatal(err)
 	}
@@ -598,22 +612,15 @@ func TestEveryMigrationFileIsEmbedded(t *testing.T) {
 }
 
 // The runner's textual reading of which tables a migration touches is held to the real set: every
-// name it finds is a table the set itself creates, or one of handMadeTables.
+// name it finds is a table the set itself creates.
 func TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates(t *testing.T) {
 	t.Parallel()
-	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations", handMadeTables...); err != nil {
+	if err := pgmigratetest.CheckTouchedTablesAreKnown(migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// handMadeTables are the tables a deployment's database held that a person made by hand and no
-// migration made, each named by the migration that drops it.
-var handMadeTables = []string{
-	// 20261217054951_drop_user_threads_readthrough_bak: a copy of three columns of user_threads.
-	"user_threads_readthrough_bak_20261105",
-}
-
-// The runner's first lock of every real migration, applied in order to an empty database, takes
+// The runner's first lock of every real migration, applied in order after the newest baseline, takes
 // each existing table the migration locks in a mode an autovacuum blocks
 // (pgmigratetest.CheckFirstLocksAgainstLocks): a statement form the patterns miss fails here,
 // which no reading of names alone can catch.
@@ -626,9 +633,87 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	}
 }
 
-// The first-lock check runs no baseline: it applies each file of a set on an empty database in
-// version order, and a baseline, which builds again what the files it covers built, runs only on a
-// version table that records nothing. Over failingBaselineSet, whose baseline fails where it runs,
+// An autovacuum that vacuums or analyzes a table holds SHARE UPDATE EXCLUSIVE on it, and
+// 20261230193000_command_bar_follows_graph's LOCK TABLE … NOWAIT is refused behind that lock. The
+// baseline's rows in graph_tuples and graph_nodes make an autovacuum due on a new database. The runner
+// takes its first lock before that statement and waits for the holder. PostgreSQL cancels a routine
+// autovacuum, one that does not prevent transaction ID wraparound, once it holds up a lock wait longer
+// than deadlock_timeout, and the test server's deadlock_timeout (1 s) is below
+// pgmigrate.FirstLockTimeout. The check applies each migration as the runner does
+// (pgmigrate.Locking.Exec), so a holder of that lock on things that commits once the check waits for
+// it does not fail the check.
+func TestTheFirstLockCheckWaitsForAHolderOfTheLockAnAutovacuumTakes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, store)
+	holding := holdThingsAsAnAutovacuumDoes(t, ctx, conn, connectForTest(t, ctx, store))
+	checked, done := make(chan error, 1), make(chan struct{})
+	go func() {
+		defer close(done)
+		checked <- pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, nowaitOnThings, "migrations")
+	}()
+	// The check ends within its lock_timeouts, so a test that ends early waits for it before the
+	// cleanups roll the holder back and close conn.
+	t.Cleanup(func() { <-done })
+	testwait.UntilBeforeAnswer(t, "the check to wait for a lock on things", "CheckFirstLocksAgainstLocks", checked, func() (struct{}, bool) {
+		var waits bool
+		err := store.Pool.QueryRow(ctx, `select exists (select from pg_locks
+			where locktype = 'relation' and not granted and relation = 'public.things'::regclass
+				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waits)
+		return struct{}{}, err == nil && waits
+	})
+	if err := holding.Commit(ctx); err != nil {
+		t.Fatalf("commit the holder: %v", err)
+	}
+	if err := testwait.Receive(t, "the check to return", checked); err != nil {
+		t.Fatalf("CheckFirstLocksAgainstLocks = %v, want nil once the holder commits", err)
+	}
+}
+
+// The control of TestTheFirstLockCheckWaitsForAHolderOfTheLockAnAutovacuumTakes: a holder that does
+// not end fails the check once the first lock's lock_timeout runs out, with the runner's
+// *pgmigrate.LockTimeoutError, so the wait does not hide a lock that stays held.
+func TestTheFirstLockCheckFailsWhileTheHolderStays(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	conn := connectForTest(t, ctx, store)
+	holdThingsAsAnAutovacuumDoes(t, ctx, conn, connectForTest(t, ctx, store))
+	err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, nowaitOnThings, "migrations")
+	if timedOut, ok := errors.AsType[*pgmigrate.LockTimeoutError](err); !ok || !timedOut.FirstLock {
+		t.Fatalf("CheckFirstLocksAgainstLocks = %v, want the first lock's *pgmigrate.LockTimeoutError", err)
+	}
+}
+
+// nowaitOnThings is a set of one migration that starts as 20261230193000_command_bar_follows_graph
+// does: a LOCK TABLE … NOWAIT in a mode that SHARE UPDATE EXCLUSIVE conflicts with, on a table that
+// the migration then alters.
+var nowaitOnThings = fstest.MapFS{
+	"migrations/0001_nowait.up.sql": {Data: []byte("lock table things in share row exclusive mode nowait; alter table things add column note text")},
+}
+
+// holdThingsAsAnAutovacuumDoes creates things through conn and answers an open transaction of
+// holder that holds SHARE UPDATE EXCLUSIVE on things, as an autovacuum does on a table that it
+// vacuums or analyzes.
+func holdThingsAsAnAutovacuumDoes(t *testing.T, ctx context.Context, conn, holder *pgx.Conn) pgx.Tx {
+	t.Helper()
+	if _, err := conn.Exec(ctx, "create table things (id integer)"); err != nil {
+		t.Fatalf("create things: %v", err)
+	}
+	holding, err := holder.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the holder: %v", err)
+	}
+	t.Cleanup(func() { _ = holding.Rollback(context.Background()) })
+	if _, err := holding.Exec(ctx, "lock table things in share update exclusive mode"); err != nil {
+		t.Fatalf("lock things: %v", err)
+	}
+	return holding
+}
+
+// The first-lock check runs no baseline where the set holds the files that it covers: it applies
+// each file of a set on an empty database in version order. Over failingBaselineSet, whose baseline fails where it runs,
 // the check passes.
 func TestTheFirstLockCheckRunsNoBaseline(t *testing.T) {
 	t.Parallel()
@@ -1131,12 +1216,13 @@ func assertRecordsEveryVersion(t *testing.T, store *Store) {
 		t.Fatalf("load migrations: %v", err)
 	}
 	recorded := recordedVersions(t, store)
-	want := make([]int, len(migrations))
-	for i, migration := range migrations {
-		want[i] = migration.Version
+	want := pgmigrate.CoveredWithoutFile(migrations)
+	for _, migration := range migrations {
+		want = append(want, migration.Version)
 	}
-	if !reflect.DeepEqual(recorded, want) {
-		t.Errorf("recorded versions = %v, want every embedded version %v", recorded, want)
+	slices.Sort(want)
+	if !slices.Equal(recorded, want) {
+		t.Errorf("recorded versions = %v, want every embedded version and every version that the baseline covers, %v", recorded, want)
 	}
 }
 
@@ -1249,6 +1335,11 @@ func applyAboveWith(ctx context.Context, store *Store, migrations []pgmigrate.Mi
 		}
 		if migration.Version > maxVersion {
 			break
+		}
+		if migration.Version == facts.DeliveryStateOnlyVersion {
+			if err := facts.CopyDeliveryState(ctx, store.Pool); err != nil {
+				return fmt.Errorf("copy the delivery state of the older events: %w", err)
+			}
 		}
 		if err := apply(store, ctx, migrations, migration); err != nil {
 			return fmt.Errorf("apply %s: %w", migration.Name, err)
@@ -1401,9 +1492,8 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 }
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
-// ends, carrying exactly the shipped migrations numbered up to version: what an empty database
-// and migrateThrough(t, store, version) would give it, as a clone of a template rather than by
-// applying the history again.
+// ends, carrying the newest baseline and the other shipped migrations numbered up to version, as a
+// clone of a template rather than by applying them again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
@@ -1457,12 +1547,13 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	if version == latestVersion && l.head != nil {
 		return l.head(t)
 	}
-	baseline := 0
+	baseline, fromBaseline := 0, false
 	if l.useBaseline && version != latestVersion {
-		for _, migration := range slices.Backward(l.migrations(t)) {
-			if migration.Version <= version && migration.Baseline != nil {
-				baseline = migration.Version
-				break
+		migrations := l.migrations(t)
+		fromBaseline = len(pgmigrate.CoveredWithoutFile(migrations)) > 0
+		for _, migration := range slices.Backward(migrations) {
+			if !fromBaseline && migration.Version <= version && migration.Baseline != nil {
+				baseline, fromBaseline = migration.Version, true
 			}
 		}
 	}
@@ -1485,7 +1576,7 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 		}
 	}
 	l.mu.Unlock()
-	if err := l.build(t, admin, rung, base, baseline != 0); err != nil {
+	if err := l.build(t, admin, rung, base, fromBaseline); err != nil {
 		t.Fatal(err)
 	}
 	return name
@@ -1542,7 +1633,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else if base == nil && useBaseline {
 		migrations := l.migrations(t)
-		if _, err := database.applyPending(migrationCtx, migrations, pgmigrate.Through(rung.version)); err != nil {
+		if _, err := database.applyPending(migrationCtx, migrations, pgmigratetest.Through(migrations, rung.version)); err != nil {
 			return fmt.Errorf("migrate the template through version %d from the baseline: %w", rung.version, err)
 		}
 		versions := make([]int64, 0, len(migrations))
@@ -1836,7 +1927,7 @@ func (s *Store) MigrateSetWithAppliedTexts(ctx context.Context, set fs.FS, appli
 func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int) ([]int, error) {
 	load := embeddedMigrations
 	if fsys != nil {
-		load = func() ([]pgmigrate.Migration, error) { return LoadMigrations(fsys) }
+		load = func() ([]pgmigrate.Migration, error) { return directoryMigrations(fsys) }
 	}
 	migrations, err := s.loadSet(load)
 	if err != nil {
@@ -1870,6 +1961,14 @@ func (s *Store) MigrateVersions(ctx context.Context, fsys fs.FS, versions []int)
 	return s.applyPending(ctx, migrations, func(version int) bool { return requested[version] })
 }
 
+func directoryMigrations(fsys fs.FS) ([]pgmigrate.Migration, error) {
+	set, err := pgmigrate.LoadBuilt(fsys, ".")
+	if err != nil {
+		return nil, err
+	}
+	return set, pgmigrate.RecordEarlierTexts(set, pgmigrate.EarlierTexts{FirstText: true})
+}
+
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateThrough(ctx, fsys, math.MaxInt)
 }
@@ -1888,7 +1987,7 @@ func (s *Store) migrateSet(ctx context.Context, load func() ([]pgmigrate.Migrati
 	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
 		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
 	}
-	_, err = s.applyPending(ctx, migrations, pgmigrate.Through(version))
+	_, err = s.applyPending(ctx, migrations, pgmigratetest.Through(migrations, version))
 	return err
 }
 

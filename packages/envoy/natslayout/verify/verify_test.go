@@ -87,6 +87,10 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.ConsumerAge()
 		case natsgrant.KindConsumerDrill:
 			grant = natsgrant.ConsumerDrill()
+		case natsgrant.KindWakeAdvisories:
+			var err error
+			grant, err = natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable})
+			require.NoError(t, err)
 		case natsgrant.KindCaptureRead:
 			grant = natsgrant.CaptureRead()
 		case natsgrant.KindSessionWatch:
@@ -367,6 +371,8 @@ var (
 	wakeKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.wake-key"
 	checkpointKeyGet    = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.*"
 	checkpointOneKeyGet = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.checkpoint.0"
+	signKeys            = "$KV.envoy_fanout.sign.*"
+	signKeyGet          = "$JS.API.DIRECT.GET.KV_envoy_fanout.$KV.envoy_fanout.sign.*"
 	notificationsDelete = "$JS.API.STREAM.MSG.DELETE.ENVOY_NOTIFICATIONS"
 	roleMailboxesPurge  = "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES"
 	mailboxesDelete     = "$JS.API.STREAM.MSG.DELETE.ENVOY_MAILBOXES"
@@ -380,6 +386,21 @@ var (
 	readerLogReset      = "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.fanout-log-0"
 	dispatchOccupant    = natslayout.Occupant{Kind: natsgrant.KindDispatch, User: natscred.ServiceUser}
 )
+
+func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
+	t.Parallel()
+	for _, step := range []natslayout.Step{firstHold, containment} {
+		in := productionInput(t, step)
+		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
+		for _, grants := range []Grants{in.Grants, in.CutWriters} {
+			for occupant, grant := range grants {
+				for _, call := range []string{notificationsDelete, "$JS.API.STREAM.PURGE.ENVOY_NOTIFICATIONS"} {
+					require.False(t, publishes(grant, call), "%s at %s holds %s", occupantName(occupant), step, call)
+				}
+			}
+		}
+	}
+}
 
 type verifierRow struct {
 	name    string
@@ -786,6 +807,25 @@ func verifierRows() []verifierRow {
 		{"fanout-leader-get-into-clients", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout")
 		}, RuleFanoutCrossing, "$JS.API.STREAM.MSG.GET.KV_envoy_fanout", false},
+		{"fanout-key-prefix-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, "$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, "$KV.envoy_fanout.>", false},
+		{"fanout-key-prefix-into-clients-first-hold", firstHold, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, "$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, "$KV.envoy_fanout.>", false},
+		{"fanout-key-get-prefix-into-clients", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.StoreAccount, fanoutStreamGet+".$KV.envoy_fanout.>")
+		}, RuleFanoutCrossing, fanoutStreamGet + ".$KV.envoy_fanout.>", false},
+		{"sign-keys-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, signKeys)
+		}, RuleFanoutCrossing, signKeys, false},
+		{"sign-key-get-elsewhere", containment, func(t *testing.T, in *Input) {
+			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, signKeyGet)
+		}, RuleFanoutCrossing, signKeyGet, false},
+		{"sign-keys-from-another-exporter", containment, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, natslayout.ClientsAccount, signKeys)
+			importService(t, &in.Layout, natslayout.ClientsAccount, natslayout.JetStreamAccount, signKeys)
+		}, RuleFanoutCrossing, signKeys, false},
 		{"fanout-direct-get-elsewhere", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.ServingAccount, natslayout.StoreAccount, fanoutStreamGet)
 		}, RuleFanoutCrossing, fanoutStreamGet, false},

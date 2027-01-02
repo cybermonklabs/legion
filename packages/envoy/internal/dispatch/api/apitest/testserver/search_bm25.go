@@ -23,13 +23,13 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-func PresentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, arguments []any) []any {
+func PresentSearchArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, arguments []any) []any {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	return Bm25ReadAnswered(t, ctx, database, parameters, arguments)
 }
 
-func Bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, arguments []any) []any {
+func Bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, arguments []any) []any {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -51,12 +51,12 @@ func Bm25ReadAnswered(t testing.TB, ctx context.Context, database *store.Store, 
 	return searchkit.SearchBM25StatementArgumentsForTest(arguments, read, true)
 }
 
-func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest) []any {
+func PresentKeywordArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters) []any {
 	t.Helper()
 	return PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchQueryArgumentsForTest(ctx, parameters))
 }
 
-func PresentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, vector []float32, identity string) []any {
+func PresentMeaningArguments(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, vector []float32, identity string) []any {
 	t.Helper()
 	return PresentSearchArguments(t, ctx, database, parameters, searchkit.SearchMeaningQueryArgumentsForTest(ctx, parameters, vector, identity))
 }
@@ -88,17 +88,17 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 	return searchkit.SearchMeaningUnreadBoundForTest(statement, searchkit.MeaningPageBindingsForTest(arguments, queue))
 }
 
-func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, got, want apitest.StatementAnswer, added []string, reachableComparable bool) {
+func RequirePresentAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, got, want apitest.StatementAnswer, added []string, reachableComparable bool) {
 	t.Helper()
 	for _, item := range got.Items {
 		kind, _, _ := strings.Cut(item, "/")
-		at := slices.Index(searchkit.SearchIndexedKindsForTest[:], kind)
+		at := slices.Index(searchkit.SearchIndexedKinds[:], kind)
 		if at < 0 || (*searchkit.SearchParametersKindsForTest(&parameters))&(1<<at) != 0 {
 			t.Errorf("the page holds %s, of a kind the search leaves out (kinds %d)", item, (*searchkit.SearchParametersKindsForTest(&parameters)))
 		}
 	}
 	apitest.RequireNoItemTwice(t, "the page", got.Items)
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatalf("read the query: %v", err)
 	}
@@ -164,18 +164,18 @@ func SearchPresentMatches(alias, words, must string) string {
           or numnode(plainto_tsquery('english', ` + words + `)) = 0 and ` + must + ` <> '') and (` + must + ` = '' or ` + alias + `.search @@ ` + must + `::tsquery)`
 }
 
-func Bm25ReadOf(t testing.TB, database *store.Store, parameters searchkit.SearchParametersForTest) (string, searchkit.SearchBM25PathForTest) {
+func Bm25ReadOf(t testing.TB, database *store.Store, parameters searchkit.SearchParameters) (string, searchkit.SearchBM25PathForTest) {
 	t.Helper()
 	path := SearchPathOf(t, database, parameters)
 	return Bm25ReadOn(parameters, path), path
 }
 
-func Bm25ReadOn(parameters searchkit.SearchParametersForTest, path searchkit.SearchBM25PathForTest) string {
+func Bm25ReadOn(parameters searchkit.SearchParameters, path searchkit.SearchBM25PathForTest) string {
 	read, _ := searchkit.SearchParametersBm25ReadForTest(parameters, path)
 	return read
 }
 
-func SearchPathOf(t testing.TB, database *store.Store, parameters searchkit.SearchParametersForTest) searchkit.SearchBM25PathForTest {
+func SearchPathOf(t testing.TB, database *store.Store, parameters searchkit.SearchParameters) searchkit.SearchBM25PathForTest {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -183,7 +183,7 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters searchkit.Sear
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -200,21 +200,21 @@ func SearchPathOf(t testing.TB, database *store.Store, parameters searchkit.Sear
 }
 
 func ExplainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchkit.SearchBM25PathForTest,
-	parameters searchkit.SearchParametersForTest, settings ...string) json.RawMessage {
+	parameters searchkit.SearchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
 	return ExplainBM25ReadOnCurrentItems(t, ctx, database, explain, read, path, parameters, settings...)
 }
 
 func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *store.Store, explain, read string, path searchkit.SearchBM25PathForTest,
-	parameters searchkit.SearchParametersForTest, settings ...string) json.RawMessage {
+	parameters searchkit.SearchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -225,7 +225,7 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 	}
 	_, names := searchkit.SearchParametersBm25ReadForTest(parameters, path)
 	arguments := searchkit.SearchBM25ReadArgumentsForTest(parameters, engine, names)
-	if *searchkit.SearchParametersListsForTest(&parameters) == searchkit.SearchOneKeywordListForTest {
+	if *searchkit.SearchParametersListsForTest(&parameters) == searchkit.SearchOneKeywordList {
 		arguments, _, err = searchkit.KeywordListArgumentsForTest(ctx, tx, parameters, engine, path, names, nil, time.Now().Add(searchkit.SearchStatementBound))
 		if err != nil {
 			t.Fatalf("read the arguments of the one list for %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
@@ -241,7 +241,7 @@ func ExplainBM25ReadOnCurrentItems(t testing.TB, ctx context.Context, database *
 	return explaintest.OnePlan(t, raw)
 }
 
-func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchkit.SearchParametersForTest, bound time.Duration) (searchkit.SearchBM25ReadForTest, error) {
+func ReadBM25ForTest(ctx context.Context, tx pgx.Tx, parameters searchkit.SearchParameters, bound time.Duration) (searchkit.SearchBM25ReadForTest, error) {
 	for _, setting := range searchkit.SearchParametersReadScanForTest(parameters, nil) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return searchkit.SearchBM25ReadForTest{}, err

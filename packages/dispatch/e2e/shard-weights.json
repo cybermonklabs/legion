@@ -179,7 +179,6 @@
       "issue-page-n-header.e2e.ts": 15.7,
       "issue-page-n-waiting.e2e.ts": 10.63,
       "issue-page-p.e2e.ts": 4.63,
-      "issue-page-plan-chart.e2e.ts": 3.08,
       "issue-page-q.e2e.ts": 7.85,
       "issue-page-switch.e2e.ts": 5.68,
       "issue-page-threads.e2e.ts": 10.22,
@@ -283,7 +282,7 @@
       "resolved-priority.e2e.ts": 7.05,
       "result-commit.e2e.ts": 1.11,
       "rich-list-tab.e2e.ts": 2.31,
-      "scroll-box-names.e2e.ts": 8.99,
+      "scroll-box-names.e2e.ts": 6.71,
       "search.e2e.ts": 2.65,
       "served-addresses.e2e.ts": 19.26,
       "settings.e2e.ts": 2.18,
@@ -389,7 +388,7 @@
       "phone-conversation.e2e.ts": 7.45,
       "picture-link-click.e2e.ts": 4.23,
       "priorities.e2e.ts": 6.14,
-      "scroll-box-names.e2e.ts": 12.45,
+      "scroll-box-names.e2e.ts": 9.32,
       "search.e2e.ts": 3.84,
       "table-controls-interactions.e2e.ts": 6.82,
       "table-controls.e2e.ts": 12.86,
@@ -462,7 +461,6 @@
       "issue-page-n-header.e2e.ts": 26.3,
       "issue-page-n-waiting.e2e.ts": 6.66,
       "issue-page-p.e2e.ts": 5.73,
-      "issue-page-plan-chart.e2e.ts": 3.14,
       "issue-page-q.e2e.ts": 7.45,
       "issue-page-switch.e2e.ts": 5.64,
       "issue-page-threads.e2e.ts": 8.76,
@@ -2583,10 +2581,8 @@
         "the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone": 28.81
       },
       "issue-page-k.e2e.ts": {
-        "a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 5.57,
         "the Plan filter draws the tasks as ordered steps @phone": 4.48,
         "the Plan view names a needed task by its words, with no mark of their source @phone": 3.21,
-        "the Plan view's chart is reached in order with the keyboard @phone": 7.44,
         "the Plan view's steps are drawn as every row of the outline @phone": 13.12
       },
       "issue-page-l.e2e.ts": {
@@ -2767,10 +2763,6 @@
         "the palette's Close issue, run from a header control, leaves the focus in the header": 4.83,
         "the press that ends a title edit reaches the control under it @phone": 9.97,
         "the title is clamped again after a key ends an edit whose words the reader dragged": 3.54
-      },
-      "issue-page-plan-chart.e2e.ts": {
-        "the Plan view's chart draws each task's estimate as its planned bar and its step records as its actual bar, with the arrows, the now line, the due mark and the axis in the reader's zone @phone": 2.11,
-        "the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour @phone": 4.05
       },
       "issue-page-q.e2e.ts": {
         "a change sent on a decision is drawn on it, and the decision leaves the review list": 5.59,
@@ -3742,13 +3734,13 @@
       "refetch-budget.e2e.ts": {
         "assignee write: an assignee moved between two other people sends no read from this reader's page": 2.96,
         "budget: 20 title writes to issues the page does not show send at most 5 reads, and a change the page shows lands within 2 s": 11.41,
-        "first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue": 5.51,
+        "first load: a page citing 50 issues reads one summary per citation and one check-in for the open issue": 5.51,
         "pin: a pin from another tab shows in this tab's sidebar within 2 s with one pinned-list read": 2.33,
         "project default: a project's default moved to this reader reads her Inbox count once, and one moved between two other people not at all": 4.04,
         "project issues table: 20 title writes 250 ms apart send at most 7 project reads and the last title shows within 2 s": 9.68,
         "replies: a reply in a thread alice wrote in moves her Inbox count, and one in a thread she never wrote in reads nothing": 3.56,
         "sidebar: an issue event while the sidebar's first reads are in flight discards none of them": 1.93,
-        "status writes' control: a read of /api/v1/agents/states that a move sets off counts against the move, and the row fails": 6.63,
+        "status writes' control: a read of /api/v2/agents/states that a move sets off counts against the move, and the row fails": 6.63,
         "status writes' control: a read of /api/v1/credential-requests that a move sets off counts against the move, and the row fails": 7.43,
         "status writes: moving and closing a cited issue each send no more reads than renaming it, and a newly cited issue's summary is read once": 10.56
       },
@@ -3817,13 +3809,17 @@
         "the keyboard exit leaves a new empty item's text as it was": 1.68
       },
       "scroll-box-names.e2e.ts": {
-        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 4.77,
-        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 7.15,
-        "on each page at 1280 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.4,
-        "on each page at 1280 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.64,
-        "on each page at 390 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.32,
-        "on each page at 390 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.56,
-        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 6.09
+        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 3.04,
+        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 6.37,
+        "on each page at 1280 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.72,
+        "on each page at 1280 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.3,
+        "on each page at 1280 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.18,
+        "on each page at 1280 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 8.25,
+        "on each page at 390 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.54,
+        "on each page at 390 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.64,
+        "on each page at 390 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 7.07,
+        "on each page at 390 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 8.28,
+        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 3.42
       },
       "search.e2e.ts": {
         "Ctrl+K opens the palette, grouped results navigate a document to its highlighted term": 3.04,
@@ -5005,13 +5001,17 @@
         "a priority added through the form and a row dragged write the order, which reads back after a reload @firefox @webkit": 6.14
       },
       "scroll-box-names.e2e.ts": {
-        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 5.64,
-        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 9.3,
-        "on each page at 1280 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.71,
-        "on each page at 1280 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.95,
-        "on each page at 390 px wide, part 1 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.32,
-        "on each page at 390 px wide, part 2 of 2, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 15.74,
-        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 9.49
+        "a handoff whose data runs past its box makes no unnamed Tab stop @firefox": 4.48,
+        "a wide table holding a link, a wide code block and a wide Mermaid preview, in a document and in a node's words, and a wide code block in an ask footer, make no unnamed Tab stop @firefox": 7.7,
+        "on each page at 1280 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.58,
+        "on each page at 1280 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 9.95,
+        "on each page at 1280 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.36,
+        "on each page at 1280 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.65,
+        "on each page at 390 px wide, part 1 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.03,
+        "on each page at 390 px wide, part 2 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.55,
+        "on each page at 390 px wide, part 3 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 10.01,
+        "on each page at 390 px wide, part 4 of 4, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 11.24,
+        "on the pages of an issue's own words, every box that scrolls, found by computed style, has a name or no Tab stop @firefox": 6.98
       },
       "search.e2e.ts": {
         "a search highlight in a document paints the highlight background in light and dark @firefox @webkit": 3.84
@@ -5424,10 +5424,8 @@
         "the three sentences stand with their labels in the Contents pane, the Spec filter and the Outline sheet @phone": 30.12
       },
       "issue-page-k.e2e.ts": {
-        "on a phone the Plan chart is one card for each step @phone @phone-only": 2.52,
         "the Plan filter draws the tasks as ordered steps @phone": 4.51,
         "the Plan view names a needed task by its words, with no mark of their source @phone": 3.25,
-        "the Plan view's chart is reached in order with the keyboard @phone": 6.45,
         "the Plan view's steps are drawn as every row of the outline @phone": 13.88
       },
       "issue-page-l.e2e.ts": {
@@ -5460,11 +5458,6 @@
         "the header fits the viewport when the typeface does not load @phone": 10.87,
         "the header shows whole-tree progress and approvals on a large gated root @phone": 7.36,
         "the press that ends a title edit reaches the control under it @phone": 6.32
-      },
-      "issue-page-plan-chart.e2e.ts": {
-        "on a phone the Plan view's chart draws each task as a card whose track holds its bars, the now line and the due mark at the wide chart's times @phone @phone-only": 2.04,
-        "the Plan view's chart draws each task's estimate as its planned bar and its step records as its actual bar, with the arrows, the now line, the due mark and the axis in the reader's zone @phone": 2.68,
-        "the Plan view's chart plans the default plan's tasks from Legion's run, draws an owner's task from its records, ends a stopped run a later task replaced, and draws an overrun and a warning arrow in the page's waiting colour @phone": 4.71
       },
       "issue-page-q.e2e.ts": {
         "an address the view draws no row for draws the outline's line for it in the view's place, with the focus on that line @phone": 22.51,
@@ -5913,9 +5906,6 @@
       },
       "issue-page-j.e2e.ts": {
         "a late Spec absent line after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.65
-      },
-      "issue-page-k.e2e.ts": {
-        "a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit": 8.32
       },
       "issue-page-l.e2e.ts": {
         "a comment from the line at the foot that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit": 19.85,

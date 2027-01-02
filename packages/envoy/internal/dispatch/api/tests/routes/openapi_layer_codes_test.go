@@ -251,6 +251,13 @@ func TestEachLayersRefusalIsAmongItsOperationsCodes(t *testing.T) {
 			},
 		},
 		{
+			layer: "the as_of gate of a row that no query decoder reads", method: http.MethodGet, pattern: "/settings/delivery",
+			code: apicode.AsOfNotServed.Name(),
+			request: func(*testing.T) *http.Request {
+				return asPerson(httptest.NewRequest(http.MethodGet, "/api/v2/settings/delivery?as_of=2026-01-01T00:00:00Z", nil))
+			},
+		},
+		{
 			layer: "the JSON body layer", method: http.MethodPatch, pattern: "/issues/{key}", code: "REQUEST_BODY_UNREADABLE",
 			request: func(t *testing.T) *http.Request {
 				return asPerson(unreadable(http.MethodPatch, "/api/v2/issues/"+tour.Issue(t).Key))

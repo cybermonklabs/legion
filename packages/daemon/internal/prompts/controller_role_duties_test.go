@@ -26,6 +26,8 @@ var controllerDuties = map[string]string{
 	"Parked roots":                              "keep a parked root parked until its person moves it",
 	"Agent recovery":                            "act on an operator's request or an architect's escalation only",
 	"Pod that cannot start":                     "delete the pod, retire its node and tell the people of the issue",
+	"Architect that cannot start":               "find the cause and tell the people of the issue",
+	"Conversations that are not saved":          "find the one cause and keep the pods",
 	"Shell in an issue's pod":                   "how to open a shell, not a duty",
 	"Verification waits":                        "leave the wait to the architect",
 }
@@ -53,22 +55,25 @@ var dutyLabel = regexp.MustCompile(`(?m)^\s*(?:-|\d+\.)\s+\*\*([^*]+?)[:.]?\*\*`
 // an "Issue work" line that has the controller do the work fails the architect check.
 func TestTheControllerRoleTextGivesItsFeedsAndBoardWorkAndNoWorkInsideAnIssue(t *testing.T) {
 	t.Parallel()
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the role prompts: %v", err)
-	}
 	own := rolePart(t, "controller.md")
-	for _, headless := range []bool{true, false} {
-		paths, err := composer.ControllerPromptPaths(headless)
-		if err != nil || len(paths) != 1 {
-			t.Fatalf("the controller's prompt (headless %t) is %q, %v; want one text", headless, paths, err)
-		}
-		composed, err := os.ReadFile(paths[0])
+	for _, options := range []Options{{Review: ReviewApprove}, {Review: ReviewApprove, TaskByCommand: true}} {
+		composer, err := NewFor(t.TempDir(), options)
 		if err != nil {
-			t.Fatalf("read the controller's prompt: %v", err)
+			t.Fatalf("compose the role prompts: %v", err)
 		}
-		if !strings.Contains(string(composed), strings.TrimSpace(own)) {
-			t.Errorf("the controller's prompt (headless %t) does not hold controller.md as written, so this test does not read what it gets", headless)
+		written := strings.TrimSpace(string(keepLines([]byte(own), options.lines())))
+		for _, headless := range []bool{true, false} {
+			paths, err := composer.ControllerPromptPaths(headless)
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("the controller's prompt (headless %t) is %q, %v; want one text", headless, paths, err)
+			}
+			composed, err := os.ReadFile(paths[0])
+			if err != nil {
+				t.Fatalf("read the controller's prompt: %v", err)
+			}
+			if !strings.Contains(string(composed), written) {
+				t.Errorf("the controller's prompt (headless %t, by command %t) does not hold controller.md as written, so this test does not read what it gets", headless, options.TaskByCommand)
+			}
 		}
 	}
 

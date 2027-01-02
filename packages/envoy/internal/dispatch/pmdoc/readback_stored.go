@@ -21,8 +21,18 @@ func (s storedReading) misread() misread {
 	return misread{kind: "doc", reason: s.difference}
 }
 
+// ReadWhole reads markdown, the text that doc was rendered as, and answers what it makes. The answer
+// says nothing where the text does not read back as doc.
+func ReadWhole(doc *Node, markdown string) TextReading {
+	read, err := readKept(doc, markdown, nil)
+	if err != nil || readDifference(asWritten(doc), read.Tree, skip{}) != "" {
+		return TextReading{}
+	}
+	return read.reading
+}
+
 func storedMisread(doc *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
-	return misreadAsWritten(doc, asWritten(doc), markdown, kept)
+	return misreadAsWritten(doc, nil, markdown, kept)
 }
 
 func misreadAsWritten(doc, written *Node, markdown string, kept *WrittenReadBack) (reading storedReading, refused error, err error) {
@@ -32,6 +42,9 @@ func misreadAsWritten(doc, written *Node, markdown string, kept *WrittenReadBack
 			return storedReading{}, err, nil
 		}
 		return storedReading{}, nil, err
+	}
+	if written == nil {
+		written = asWritten(doc)
 	}
 	reading = storedReading{read: read, difference: readDifference(written, read.Tree, skip{})}
 	if reading.difference != "" {

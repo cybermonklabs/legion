@@ -437,7 +437,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     })
     .toEqual(["approved", true]);
 
-  const changed: WaitingItem = { id: seed.decisions.second.id, kind: "decision" };
+  const changed: WaitingItem = { id: seed.decisions.second.node, kind: "decision" };
   const changedCard = itemOf(waiting, changed).locator("[data-decision-card]");
   await changedCard.getByRole("button", { exact: true, name: "Change" }).click();
   await changedCard.getByRole("textbox", { name: "Your change" }).fill("Count the threads apart.");
@@ -451,7 +451,7 @@ test("each item is acted on in place and leaves the list and the count", async (
     )
     .toEqual([[READER, expect.stringContaining(seed.decisions.second.words)]]);
 
-  const kept: WaitingItem = { id: seed.decisions.first.id, kind: "decision" };
+  const kept: WaitingItem = { id: seed.decisions.first.node, kind: "decision" };
   await itemOf(waiting, kept)
     .locator("[data-decision-card]")
     .getByRole("button", { exact: true, name: "Keep" })
@@ -733,7 +733,7 @@ test("Dashboard sends only the reads R8 names", async ({ context, page }) => {
       .filter((sent) => {
         const url = new URL(sent.path, "http://dashboard");
         return (
-          !(sent.method === "GET" && url.pathname === "/api/v1/agents/states") &&
+          !(sent.method === "GET" && url.pathname === "/api/v2/agents/states") &&
           !namedByR8(seed, sent.method, url)
         );
       })
@@ -818,7 +818,7 @@ test("the decision card on Dashboard draws the author from the read it makes", a
   const cards = waiting.locator("[data-decision-card]");
   await expect(cards).toHaveCount(2);
   for (const decision of [seed.decisions.second, seed.decisions.first]) {
-    const card = itemOf(waiting, { id: decision.id, kind: "decision" }).locator(
+    const card = itemOf(waiting, { id: decision.node, kind: "decision" }).locator(
       "[data-decision-card]"
     );
     await expect(card).toContainText(decision.heading);

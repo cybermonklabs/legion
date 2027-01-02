@@ -163,12 +163,14 @@ type serviceSeams struct {
 	afterRetireReserved         func(room string)
 	afterRetireLeft             func(room string)
 	awaitingRetirement          func(room string)
+	awaitingRecovery            func(room string)
 	awaitingLoads               func(room string)
 	bootstrapping               func(room string, state []byte)
 	inServiceTransaction        func(txn *crdt.Transaction)
 	pageCheckJudged             func(crdt.InsertedItem)
 	afterGuardedRefusal         func(room string, won []crdt.ID, err error)
 	beforePeerApply             func(room string)
+	beforeBehindCopy            func(room string)
 	beforeRowsBehindRead        func(room string)
 	beforeRowsBehindDecode      func(room string)
 }
@@ -182,6 +184,10 @@ func runHook[T any](hook func(T), value T) {
 // LeaveOwedSettlementsAtStopForTest makes Shutdown end without the settlements that the open documents owe,
 // as a process that is killed leaves them.
 func (s *Service) LeaveOwedSettlementsAtStopForTest() { s.leaveOwedOnStop = true }
+
+// ShutCompactionQueueForTest ends the compaction queue, so that no compaction runs on its timer during what the
+// test measures. A room that closes still folds its updates.
+func (s *Service) ShutCompactionQueueForTest() { s.compactions.shutDown() }
 
 func (h *serviceSeams) excerptHooks() duty.WokenHooks {
 	return duty.WokenHooks{Waiting: h.excerptWaiting, Idle: h.excerptIdle}
@@ -326,6 +332,8 @@ func (h *serviceSeams) runAfterRetireLeft(room string) { runHook(h.afterRetireLe
 
 func (h *serviceSeams) runAwaitingRetirement(room string) { runHook(h.awaitingRetirement, room) }
 
+func (h *serviceSeams) runAwaitingRecovery(room string) { runHook(h.awaitingRecovery, room) }
+
 func (h *serviceSeams) runAwaitingLoads(room string) { runHook(h.awaitingLoads, room) }
 
 func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
@@ -333,6 +341,8 @@ func (h *serviceSeams) runInServiceTransaction(txn *crdt.Transaction) {
 }
 
 func (h *serviceSeams) runBeforePeerApply(room string) { runHook(h.beforePeerApply, room) }
+
+func (h *serviceSeams) runBeforeBehindCopy(room string) { runHook(h.beforeBehindCopy, room) }
 
 func (h *serviceSeams) runBeforeRowsBehindRead(room string) { runHook(h.beforeRowsBehindRead, room) }
 

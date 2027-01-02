@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  `GET /api/v2/search-coverage` reads its counts as the tables' owner under a rule that the route declares, so it answers the same counts when requests run under row security. A limited member who sees every project now gets 404 NOT_FOUND, because the counts also hold items that such a member may not read. Every other caller gets the answer they got before. No request reads `search_upkeep_counts`, `search_upkeep_issues`, `search_term_stats` or `search_term_totals` any more, so a migration closes them to requests, and the unused function `dispatch_search_coverage_facts()` is dropped.
+time: 2027-01-01T20:33:31Z
+custom:
+  Issue: INFRA-8556

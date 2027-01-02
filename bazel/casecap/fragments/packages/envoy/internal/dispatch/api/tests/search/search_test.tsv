@@ -213,14 +213,14 @@
 ["TestRelatedItemsListOpenIssuesBeforeAnyOtherItem"]	300
 ["TestRelatedLegCutInItsReadSaysItsReadDidNotAnswer"]	300
 ["TestRelatedLegQueuedBehindLaterQuestionsSaysItWaitedForASlot"]	300
-["TestRelatedRouteBareGetIsNotMadeAndAnUnknownProjectIs404"]	300
+["TestRelatedRouteBlankTextIsNotMadeAndAnUnknownProjectIs404"]	300
 ["TestRelatedRouteExcludeIssueLeavesItsOwnItemsOut"]	300
 ["TestRelatedRouteExcludeIssuesLeavesEveryNamedIssueOut"]	300
 ["TestRelatedRouteExcludedIssuesLeaveTheSearchWindowNotJustItsResults"]	300
-["TestRelatedRouteGetWithATitleFindsTheRareWordMatchAndWritesNothing"]	300
 ["TestRelatedRouteKeywordsOnlySkipsMeaning"]	300
 ["TestRelatedRoutePostChecksALongSpec"]	300
 ["TestRelatedRouteShowsAskStateAndLinkWithoutTheAnswer"]	300
+["TestRelatedRouteWithATitleFindsTheRareWordMatchAndWritesNothing"]	300
 ["TestRelatedTermsCapAt25"]	300
 ["TestRelatedTermsDropAWordInMoreThanATenthOfTheProject"]	300
 ["TestRelatedTermsDropNumbersAndHexRuns"]	300
@@ -326,10 +326,8 @@
 ["TestTheBackfillLeavesEveryIndexedKindComplete"]	300
 ["TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree"]	300
 ["TestTheBestTextLeadsAmongNamesThatScoreAlike"]	300
-["TestTheConditionWordsAreReadThroughTheGINIndexHoweverManyRowsHoldThem"]	300
 ["TestTheKeywordTableHoldsEachVersionOfEachItem"]	300
 ["TestTheKindsReadTheConditionOnce"]	300
-["TestTheOtherProjectsLegOffersNoQuestionReservedForItsAuthor"]	300
 ["TestThePageStatementAfterAWaitForTheEmbeddingTakesOnlyWhatTheBoundLeft"]	300
 ["TestThePartsGateAdmitsOnlyATextThatHoldsAWordOfTheQuery"]	300
 ["TestTheProjectShareIsReadForTheSearchItemsTheReadNames"]	300

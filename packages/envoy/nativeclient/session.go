@@ -26,6 +26,10 @@ import (
 // sets the two ids. It is called for each heartbeat and returns at once: while it does not, no heartbeat goes
 // out. Clock and Log are clock.Real and slog.Default where they are nil. Mail is what the host has stored of the
 // session's own mail, and Host is a SessionMailHost then. Where it is nil, the session takes no mail of its own.
+//
+// NewerWanted is for a program of which one process at a time does the work under the session: each heartbeat
+// then asks whether a newer process of the session runs, and NewerCopy says it. ClientInstanceID is a UUID of
+// version 7 then (native.OrderedInstanceID).
 type Config struct {
 	Session          string
 	ClientInstanceID string
@@ -39,6 +43,7 @@ type Config struct {
 	Clock            clock.Clock
 	Log              *slog.Logger
 	Mail             *SessionMail
+	NewerWanted      bool
 }
 
 // ErrNoEnd says that End did not end the list of the session's topics, since a Stop or a Close came before it.
@@ -91,6 +96,7 @@ type Session struct {
 	mailUntil   time.Time
 	repairs     map[string]bool
 	lastShown   *native.Presence
+	copies      copies
 }
 
 // Start starts a session. It refuses an id that the contracts do not allow before it sends anything.
@@ -100,6 +106,8 @@ func Start(cfg Config) (*Session, error) {
 		return nil, fmt.Errorf("nativeclient: %q is not a session id of the native path", cfg.PreviousSession)
 	case cfg.ClientInstanceID == "":
 		return nil, errors.New("nativeclient: a session needs an id of its process")
+	case cfg.NewerWanted && !native.OrderedInstanceID(cfg.ClientInstanceID):
+		return nil, fmt.Errorf("nativeclient: %q is no UUID of version 7, so nobody can say which process of the session is newer", cfg.ClientInstanceID)
 	case cfg.Host == nil || cfg.Dial == nil || cfg.Presence == nil:
 		return nil, errors.New("nativeclient: a session needs a host, a dial and a presence")
 	}
@@ -121,7 +129,7 @@ func Start(cfg Config) (*Session, error) {
 	s := &Session{
 		cfg: cfg, clock: cfg.Clock, times: cfg.Times.withDefaults(), log: cfg.Log, turn: make(chan struct{}, 1), beaten: make(chan struct{}, 1), linked: make(chan struct{}, 1), said: make(chan struct{}, 1),
 		roles: map[Role]*holder{}, rights: cfg.Rights, finished: map[*holder]bool{}, allDone: make(chan struct{}), shortened: make(chan struct{}, 1), back: make(chan struct{}, 1),
-		repairs: map[string]bool{},
+		repairs: map[string]bool{}, copies: newCopies(),
 	}
 	if s.clock == nil {
 		s.clock = clock.Real()
@@ -354,8 +362,13 @@ func (s *Session) present() (Rights, int) {
 }
 
 func (s *Session) stayConnected() {
-	tries, unknown, given := 0, 0, true
+	tries, slow, given := 0, 0, true
+	told := map[string]bool{}
 	for s.ctx.Err() == nil {
+		select {
+		case <-s.turn:
+		default:
+		}
 		rights, change := s.present()
 		if has := rights.Context != ""; has != given {
 			given = has
@@ -402,16 +415,21 @@ func (s *Session) stayConnected() {
 			if s.ctx.Err() == nil {
 				s.log.Warn("the session cannot connect", "error", err)
 			}
-			if errors.Is(err, ErrPathUnknown) {
-				s.await(nil, s.spread(doubled(s.times.Repeat, unknown, s.times.RepeatMost)))
-				unknown++
+			if word, once := refusedBy(err); once != "" {
+				if !told[once] {
+					told[once] = true
+					s.tell(word)
+				}
+				s.await(nil, s.spread(doubled(s.times.Repeat, slow, s.times.RepeatMost)))
+				slow++
 				continue
 			}
 			s.await(nil, s.quickWait(tries))
 			tries++
 			continue
 		}
-		unknown = 0
+		slow = 0
+		clear(told)
 		l.conn = conn
 		began, broken := s.clock.Now(), false
 		s.up(l)
@@ -434,6 +452,20 @@ func (s *Session) stayConnected() {
 			tries++
 		}
 	}
+}
+
+func refusedBy(err error) (word Word, once string) {
+	if held, is := errors.AsType[*ListHeldError](err); is {
+		return Word{Kind: WordSignInRefused, Reason: held.reason()}, string(WordSignInRefused)
+	}
+	if !errors.Is(err, ErrPathUnknown) {
+		return Word{}, ""
+	}
+	word.Kind = WordPathUnknown
+	if unknown, is := errors.AsType[*PathUnknownError](err); is {
+		word.Reason = unknown.Reason
+	}
+	return word, string(word.Kind) + " " + word.Reason
 }
 
 func (s *Session) leavesThePath() {

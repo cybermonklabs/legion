@@ -7,10 +7,9 @@
 
 import { randomUUID } from "node:crypto";
 
-import { DISPATCH_WRITING_BOXES } from "@legion/contracts";
+import { DISPATCH_WRITING_BOXES, type LiveServerFrame } from "@legion/contracts";
 import type { Locator, Page, Response, Route } from "@playwright/test";
 
-import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -146,6 +145,7 @@ import {
   threadsView,
   waitingPages,
 } from "./issue-page-threads";
+import { pressChord } from "./keyboard";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
 import { settingsDrawn } from "./settings-drawn";
@@ -318,8 +318,7 @@ async function expectOneDirection(page: Page, where: string): Promise<void> {
 
 async function chordTT(page: Page): Promise<void> {
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("t");
+  await pressChord(page, "t", "t");
 }
 
 async function recordsById(
@@ -1238,7 +1237,7 @@ test("an open ask opened in Threads draws the ask body, its replies and one box"
 // The shell rereads the pending credential requests, and the agent registry the states of the
 // agents that it names, every 15 s, with New thread open or not.
 const SHELL_POLLS: ReadonlySet<string> = new Set([
-  "/api/v1/agents/states",
+  "/api/v2/agents/states",
   "/api/v1/credential-requests",
 ]);
 
@@ -3226,7 +3225,7 @@ test("a write that lands while Threads is open is drawn with no reload, and the 
   });
 });
 
-const SIX_READS = {
+const THREADS_READS = {
   asks: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/asks` &&
     url.searchParams.get("order") === "activity" &&
@@ -3234,6 +3233,10 @@ const SIX_READS = {
     url.searchParams.get("limit") === "20" &&
     !url.searchParams.has("before") &&
     !url.searchParams.has("author"),
+  "check-in": (url: URL, key: string) =>
+    url.pathname === `/api/v2/issues/${key}` &&
+    url.searchParams.getAll("include").includes("check_in") &&
+    url.searchParams.get("exclude") === "artifacts",
   comments: (url: URL, key: string) =>
     url.pathname === `/api/v1/issues/${key}/comments` &&
     url.searchParams.get("order") === "activity" &&
@@ -3270,7 +3273,7 @@ function readKey(sent: ApiRequest): string {
 }
 
 function isStatesRead(sent: ApiRequest): boolean {
-  return new URL(sent.path, "http://dispatch").pathname === "/api/v1/agents/states";
+  return new URL(sent.path, "http://dispatch").pathname === "/api/v2/agents/states";
 }
 
 function expectDrawnStatesReads(
@@ -3352,7 +3355,7 @@ function expectOpeningStatesReads(
 }
 
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
-test("opening Threads sends six reads and none for each row", async ({ browser }) => {
+test("Threads reads the issue's check-in once and sends no read per row", async ({ browser }) => {
   test.setTimeout(240_000);
   await phase(browser, seedThreads, async (page, seed) => {
     const key = seed.key;
@@ -3382,7 +3385,7 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     const all = reads.requests.filter((sent) => sent.method === "GET");
     expectStatesReads(all, [PLANNER.id, TESTER.id, REVIEWER.id], "a cold load of /threads");
     const gets = all.filter((sent) => !isStatesRead(sent));
-    for (const [name, matches] of Object.entries(SIX_READS)) {
+    for (const [name, matches] of Object.entries(THREADS_READS)) {
       expect(
         gets.filter((sent) => matches(new URL(sent.path, "http://dispatch"), key)).length,
         `a cold load of /threads sends other than one ${name} read`
@@ -3390,14 +3393,17 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
     }
     const named = (sent: ApiRequest) => {
       const url = new URL(sent.path, "http://dispatch");
-      const read = Object.entries(SIX_READS).find(([, matches]) => matches(url, key));
+      const read = Object.entries(THREADS_READS).find(([, matches]) => matches(url, key));
       return read?.[0] ?? `${url.pathname}${url.search}`;
     };
     const extra = gets.filter((sent) => !planKeys.has(readKey(sent))).map(named);
-    expect(
-      [...new Set(extra)].sort(),
-      "a cold load of /threads sends other reads than All's three pages and the events read"
-    ).toEqual(["asks", "comments", "events", "messages"]);
+    expect([...new Set(extra)].sort(), "reads that Threads adds beside those of Plan").toEqual([
+      "asks",
+      "check-in",
+      "comments",
+      "events",
+      "messages",
+    ]);
     expect(
       gets
         .map((sent) => new URL(sent.path, "http://dispatch"))

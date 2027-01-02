@@ -17,5 +17,5 @@ def envoy_test_tags(package):
     Every package of the envoy module takes testhooks. packages/envoy/infra is a module of its own,
     whose tests test the production build."""
     infra = package == "packages/envoy/infra" or package.startswith("packages/envoy/infra/")
-    module = package == "packages/envoy" or package.startswith("packages/envoy/")
+    module = package in ["dispatch", "packages/envoy"] or package.startswith("dispatch/") or package.startswith("packages/envoy/")
     return ["testhooks"] if module and not infra else []

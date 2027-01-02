@@ -4913,11 +4913,17 @@ func roomAppendCounts(service *Service, room string) (pending int, durable int64
 }
 
 func settleNow(service *Service, artifactID string) {
-	state := service.room(artifactID)
+	service.settleRoom(artifactID, roomGenerationOf(service.room(artifactID)))
+}
+
+func settleAtOnce(ctx context.Context, service *Service, artifactID string) settleOutcome {
+	return service.settleRoomWithin(ctx, artifactID, roomGenerationOf(service.room(artifactID)), false)
+}
+
+func roomGenerationOf(state *roomState) uint64 {
 	state.mu.Lock()
-	generation := state.roomGeneration
-	state.mu.Unlock()
-	service.settleRoom(artifactID, generation)
+	defer state.mu.Unlock()
+	return state.roomGeneration
 }
 
 func appendBlocks(t *testing.T, markdown string) func(*pmdoc.Node) *pmdoc.Node {
@@ -5659,9 +5665,6 @@ func joinedWriteContext(ctx context.Context, service *Service, write func(ctx co
 
 func loadEdit(ctx context.Context, service *Service, artifactID string) (context.Context, error) {
 	loaded, load := service.LoadBeforeLock(ctx, artifactID, store.ArtifactOwner(artifactID))
-	if !load.Needed() {
-		return loaded, nil
-	}
 	return loaded, load.Load(ctx)
 }
 
@@ -5763,7 +5766,7 @@ func quoteBlock(ctx context.Context, service *Service, artifactID, quote string)
 	if err != nil {
 		return "", err
 	}
-	r, err := pmdoc.FindQuote(tree, quote, nil, nil)
+	r, err := pmdoc.FindQuote(tree, quote, nil)
 	if err != nil {
 		return "", err
 	}

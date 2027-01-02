@@ -2,14 +2,20 @@ package tmux
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -249,4 +255,166 @@ func openToThePaneUser(t *testing.T, dir string) {
 	if err := os.Chmod(dir, 0o711); err != nil {
 		t.Fatalf("open %s to the pane user: %v", dir, err)
 	}
+}
+
+// The pane of a role that the daemon's acp_roles names runs the role's launcher. Under runtime.tmux.pane_user the
+// launcher runs as the pane user under the operator's sudo rule and makes its private directory below /tmp as that
+// user, since the pane gives it no --private-dir and the pane user's environment has no TMPDIR. A stop
+// ends the launcher, its agent and the agent's background job in a session of its own, and the launcher removes
+// that directory. The daemon's environment names Go and bun caches in a directory that only the daemon user may
+// enter, as a daemon whose caches lie in its home does; the launcher starts all the same.
+func TestRealTmuxALauncherPaneUnderThePaneUser(t *testing.T) {
+	t.Parallel()
+	account, sudo, legion := thePaneUserOfTheLiveRun(t)
+	modes := paneuser.ModesFor(account)
+	daemonHome := t.TempDir()
+	if err := os.Chmod(daemonHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	caches := func(o *Options) {
+		o.Environ = append(slices.Clip(o.Environ), "GOCACHE="+filepath.Join(daemonHome, ".cache", "go-build"),
+			"GOMODCACHE="+filepath.Join(daemonHome, "go", "pkg", "mod"), "BUN_INSTALL_CACHE_DIR="+filepath.Join(daemonHome, ".bun", "install", "cache"))
+	}
+	var l *launcherPaneRig
+	l = newLauncherPaneRig(t, caches, livePaneUser(t, account, sudo, legion), func(o *Options) {
+		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
+			return l.taskDir(task.Name), modes.MakeDir(l.taskDir(task.Name), modes.Dir())
+		}
+	})
+	if err := paneuser.PrepareStateDir(l.stateDir, modes, StateDirLayout(l.stateDir), quietLog()); err != nil {
+		t.Fatalf("prepare the state directory under the pane user: %v", err)
+	}
+	if err := modes.Apply(l.socket, modes.Socket()); err != nil {
+		t.Fatalf("give the launchers' socket to the pane user's group: %v", err)
+	}
+	if err := os.Chmod(filepath.Join(l.dir, "adapter"), 0o755); err != nil {
+		t.Fatalf("open the adapter to the pane user: %v", err)
+	}
+	openToThePaneUser(t, l.dir)
+
+	before := launcherPrivateDirs(t)
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-27")
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatalf("Spawn of an agent of a launcher under the pane user %s: %v", account.Name, err)
+	}
+	job, lines := l.writer(t, spec)
+	pane := panePid(t, loc)
+	launcher := descendant(t, pane, "legion")
+	if uid := procUID(t, launcher); uid != account.UID {
+		t.Errorf("the launcher of the pane, pid %d, runs as uid %d, want the pane user %s (uid %d): the sudo rule did not switch it", launcher, uid, account.Name, account.UID)
+	}
+	if info, err := os.Stat(l.writes(spec)); err != nil {
+		t.Errorf("the background job's file: %v", err)
+	} else if uid := int(info.Sys().(*syscall.Stat_t).Uid); uid != account.UID {
+		t.Errorf("the agent's background job wrote %s as uid %d, want the pane user %s (uid %d)", l.writes(spec), uid, account.Name, account.UID)
+	}
+	var made []string
+	for dir, uid := range launcherPrivateDirs(t) {
+		if _, old := before[dir]; !old && uid == account.UID {
+			made = append(made, dir)
+		}
+	}
+	if len(made) != 1 {
+		t.Fatalf("the pane user %s made %d private directories of a launcher below /tmp (%v), want one", account.Name, len(made), made)
+	}
+	processes := paneProcesses(t, l.rt, pane)
+	if ticks, alive, err := l.rt.startTicks(job); err == nil && alive {
+		processes[job] = ticks
+	}
+
+	began := time.Now()
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatalf("Stop of the launcher's pane under the pane user: %v", err)
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("the stop took %s, want at most 10s", took)
+	}
+	for pid, ticks := range processes {
+		if now, alive, err := l.rt.startTicks(pid); err == nil && alive && now == ticks {
+			t.Errorf("the process %d of the pane (%s) still runs after the stop returned", pid, strings.Join(procCmdline(pid), " "))
+		}
+	}
+	after := lines()
+	time.Sleep(200 * time.Millisecond)
+	if now := lines(); now != after {
+		t.Errorf("the background job wrote %d lines after the stop returned", now-after)
+	}
+	if _, err := os.Lstat(made[0]); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the launcher's private directory %s is still there after the stop (%v)", made[0], err)
+	}
+}
+
+// launcherPrivateDirs is each private directory of a launcher below /tmp, with the uid of its owner.
+func launcherPrivateDirs(t *testing.T) map[string]int {
+	t.Helper()
+	found, err := filepath.Glob("/tmp/legion-launcher-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dirs := map[string]int{}
+	for _, dir := range found {
+		if info, err := os.Lstat(dir); err == nil && info.IsDir() {
+			dirs[dir] = int(info.Sys().(*syscall.Stat_t).Uid)
+		}
+	}
+	return dirs
+}
+
+// procUID is the real uid of a process that runs.
+func procUID(t *testing.T, pid int) int {
+	t.Helper()
+	raw, err := os.ReadFile(fmt.Sprintf("/proc/%d/status", pid))
+	if err != nil {
+		t.Fatalf("the status of pid %d: %v", pid, err)
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		if rest, ok := strings.CutPrefix(line, "Uid:"); ok {
+			if fields := strings.Fields(rest); len(fields) > 0 {
+				if uid, err := strconv.Atoi(fields[0]); err == nil {
+					return uid
+				}
+			}
+		}
+	}
+	t.Fatalf("the status of pid %d names no uid", pid)
+	return -1
+}
+
+// paneProcesses is each process of a pane that runs, with its start time: the pane's own process and every one
+// below it.
+func paneProcesses(t *testing.T, rt *Runtime, root int) map[int]uint64 {
+	t.Helper()
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	children := map[int][]int{}
+	for _, entry := range entries {
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil {
+			continue
+		}
+		stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
+		if err != nil {
+			continue
+		}
+		fields := strings.Fields(string(stat[strings.LastIndexByte(string(stat), ')')+1:]))
+		if len(fields) < 2 {
+			continue
+		}
+		if ppid, err := strconv.Atoi(fields[1]); err == nil {
+			children[ppid] = append(children[ppid], pid)
+		}
+	}
+	processes := map[int]uint64{}
+	for queue := []int{root}; len(queue) > 0; queue = queue[1:] {
+		pid := queue[0]
+		if ticks, alive, err := rt.startTicks(pid); err == nil && alive {
+			processes[pid] = ticks
+		}
+		queue = append(queue, children[pid]...)
+	}
+	return processes
 }

@@ -92,16 +92,18 @@ type launcherPaneRig struct {
 	launch ClaudeLaunch
 	socket string
 	hangUp context.CancelFunc
+	adjust []func(*Options)
 
 	dispatchURL, dispatchTokenFile string
 }
 
 // newLauncherPaneRig is a tmux runtime that serves the launchers of its panes on a socket of its
 // own. The agent program is the scripted one, started by a script that first leaves a background job
-// in a session of its own, which writes a line every 50 ms.
-func newLauncherPaneRig(t *testing.T) *launcherPaneRig {
+// in a session of its own, which writes a line every 50 ms. adjust changes each runtime of the rig
+// after the rig's own options.
+func newLauncherPaneRig(t *testing.T, adjust ...func(*Options)) *launcherPaneRig {
 	t.Helper()
-	l := &launcherPaneRig{runs: &paneRuns{ordered: map[claim.Token]string{}, told: map[claim.Token]shimwire.LauncherChild{}}}
+	l := &launcherPaneRig{runs: &paneRuns{ordered: map[claim.Token]string{}, told: map[claim.Token]shimwire.LauncherChild{}}, adjust: adjust}
 	l.rig = newRig(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -143,14 +145,14 @@ func (l *launcherPaneRig) restart(t *testing.T) {
 		listener, err = stream.Listen(ctx, "unix://"+l.socket, resolve, stream.Options{RPCTimeout: 5 * time.Second})
 		return err == nil
 	})
-	l.rt = l.newRuntime(func(o *Options) {
+	l.rt = l.newRuntime(append([]func(*Options){func(o *Options) {
 		o.StreamAddress, o.Conns, o.AgentRuns = "unix://"+l.socket, listener, l.runs
 		o.DispatchURL, o.DispatchTokenFile = l.dispatchURL, l.dispatchTokenFile
 		o.Launchers = map[runtime.Backend]Launcher{runtime.BackendClaude: NewClaudeLauncher(l.launch)}
 		o.ProvisionTask = func(_ context.Context, _ string, _ ghrepo.Repository, _ string, task runtime.TaskWorktree) (string, error) {
 			return l.taskDir(task.Name), os.MkdirAll(l.taskDir(task.Name), 0o700)
 		}
-	})
+	}}, l.adjust...)...)
 	listener.SetLauncherResolver(l.rt.LauncherResolver(resolve))
 }
 
@@ -392,6 +394,10 @@ func TestRealTmuxTheLauncherOfAPaneHasTheOneDispatchLoginOfItsAgent(t *testing.T
 		if launcher[name] != want || agent[name] != want {
 			t.Errorf("%s is %q for the launcher and %q for the agent, want %q for both: they must take one login", name, launcher[name], agent[name], want)
 		}
+	}
+	key := agent[shimwire.ProcessKeyFileVariable]
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 || filepath.Dir(key) != agent["CLAUDE_CONFIG_DIR"] {
+		t.Errorf("the agent's key is %q (%v, %v), want a file in its own directory %q that only its user reads", key, info, err, agent["CLAUDE_CONFIG_DIR"])
 	}
 	if err := l.rt.Stop(testwait.Context(t), loc); err != nil {
 		t.Fatal(err)
@@ -898,12 +904,12 @@ prlimit --pid "$PPID" --nofile=0: && exit 1
 	}
 }
 
-// The one sudo rule that an operator writes for runtime.tmux.pane_user admits `legion worker-shim *`.
-func TestTheLauncherOfAPaneRunsUnderTheSudoRuleOfAWorkerShim(t *testing.T) {
+// The sudo rule that an operator writes for runtime.tmux.pane_user admits `legion pane-host *`.
+func TestTheLauncherOfAPaneRunsUnderTheSudoRule(t *testing.T) {
 	t.Parallel()
 	command := launcherShellCommand(shimCommand{sudo: "/usr/bin/sudo", paneUser: "legion-pane", legion: "/usr/local/bin/legion", workspace: "/w"},
 		runtime.Locator{Claim: "legion-legion-1-implementer", Tmux: &runtime.TmuxLocator{Generation: 1}}, claim.RoleImplementer, time.Second)
-	if want := " -u legion-pane -- /usr/local/bin/legion worker-shim "; !strings.Contains(command, want) {
+	if want := " -u legion-pane -- /usr/local/bin/legion pane-host "; !strings.Contains(command, want) {
 		t.Errorf("the command of the pane is %q, want %q in it", command, want)
 	}
 }

@@ -184,6 +184,15 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 		if fact.Parent == "" && recorded != nil {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
+			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) && w.taskIssues != nil {
+				snapshot, err := w.taskIssues.workflowSnapshot(ctx, fact.Key)
+				if err == nil && snapshot.Issue == fact.Key && snapshot.Project == recorded.Project &&
+					snapshot.Revision == fact.Seq {
+					snapshot = workflowReadmissionForIssue(snapshot, recorded)
+					close := snapshotVerifiedRootClose(snapshot)
+					recoverClose = close != nil && close.Seq > recorded.LastDispatchSeq
+				}
+			}
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
 				closed, err := intake.ReadUnobservedTaskClose(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
 				if errors.Is(err, intake.ErrTaskRootMembershipChanged) {
@@ -308,6 +317,9 @@ func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed
 	if err := w.recordPriorities(ctx, changed); err != nil {
 		return err
 	}
+	if !boot {
+		w.readOrderForPass(ctx, listingOrderLimit)
+	}
 	return store.TransactAdmission(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		mirrored := summaries
 		if boot {
@@ -381,12 +393,13 @@ func (w *workflowRuntime) readStandingStatus(ctx context.Context, before record.
 	if err != nil {
 		return intake.DispatchIssue{}, false, err
 	}
-	parent := ""
-	if snapshot.Parent != nil {
-		parent = snapshot.Parent.Issue
+	sameIssue := snapshot.Issue == read.Key && snapshot.Project == w.dispatchProject
+	if sameIssue && snapshot.Revision > read.Seq {
+		return read, false, nil
 	}
-	if snapshot.Issue != read.Key || snapshot.Project != w.dispatchProject || !snapshot.Open || !snapshot.Labeled ||
-		snapshot.Revision != read.Seq || snapshot.Status != read.Status || parent != read.Parent {
+	if !sameIssue || !snapshot.Open || !snapshot.Labeled ||
+		snapshot.Revision != read.Seq || snapshot.Status != read.Status ||
+		(snapshot.Parent != nil && snapshot.Parent.Issue != read.Parent) {
 		return intake.DispatchIssue{}, false, fmt.Errorf("Dispatch did not confirm the open issue %s at revision %d", read.Key, read.Seq)
 	}
 	covered, err := intake.StandingStatusReadCoversHistory(ctx, w.dispatch.EventsPage, read.Key, before.LastDispatchSeq, read.Seq)
@@ -451,10 +464,24 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		_, _, err := w.taskIssues.foldTaskChildTodo(ctx, snapshot, false)
 		return err
 	}
+	if snapshot.Open && intake.TaskReadmissionFact(snapshot) != nil {
+		local, err := w.recordOf(ctx, fact.Key)
+		if err != nil {
+			return err
+		}
+		snapshot = workflowReadmissionForIssue(snapshot, local)
+		if intake.TaskReadmissionFact(snapshot) != nil && local != nil && claim.IsTreeRoot(local.Key, local.Tree) &&
+			(snapshotPersonTodo(snapshot) != nil || snapshotVerifiedRootClose(snapshot) != nil) {
+			return w.taskIssues.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}, fromCursor)
+		}
+	}
 	if snapshot.Open || fact.Status != record.DoneStatus {
 		return nil
 	}
 	fact.Type = "issue.closed"
+	if fact.TaskCloseWorkers, err = w.heldTaskCloseWorkers(ctx, snapshot, fact.VerifiedCloseAt != nil); err != nil {
+		return err
+	}
 	handlers := w.taskIssues.lifecycleHandlers
 	if len(handlers) == 0 {
 		handlers = w.handlers
@@ -605,6 +632,25 @@ func stoppedRootListedBehind(recorded *record.Issue, fact intake.DispatchIssue, 
 func (w *workflowRuntime) listingHoldsStoppedTodo(ctx context.Context, recorded record.Issue, upTo int64) ([]intake.IssueHint, error) {
 	if recorded.StoppedBy == "" {
 		return nil, nil
+	}
+	if w.taskIssues != nil && recorded.Parent == nil && claim.IsTreeRoot(recorded.Key, recorded.Tree) {
+		snapshot, err := w.taskIssues.workflowSnapshot(ctx, recorded.Key)
+		snapshot = workflowReadmissionForIssue(snapshot, &recorded)
+		readmission := intake.TaskReadmissionFact(snapshot)
+		if err == nil && snapshot.Issue == recorded.Key && snapshot.Project == recorded.Project && snapshot.Revision == upTo &&
+			readmission != nil && snapshotRecoversTaskLifecycle(snapshot, recorded) {
+			verifiedClose := recorded.VerifiedClosedRoot()
+			if verifiedClose && snapshot.Open && snapshot.Status == "todo" && snapshot.Labeled &&
+				snapshotVerifiedRootClose(snapshot) != nil && readmission.Todo != nil && readmission.Todo.Seq > recorded.LastDispatchSeq {
+				return nil, nil
+			}
+			todo := snapshotPersonTodo(snapshot)
+			if !verifiedClose && todo != nil && todo.Seq > recorded.LastDispatchSeq && recorded.TodoClearsHold(todo.Seq) {
+				return w.untakenEvents(ctx, []intake.IssueHint{
+					{Issue: recorded.Key, Kind: "issue.updated", Event: todo.ID, Revision: todo.Seq, Lifecycle: true},
+				})
+			}
+		}
 	}
 	log, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
 	if err != nil {

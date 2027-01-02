@@ -39,6 +39,7 @@ type passState struct {
 	failures           int
 	observe            bool
 	watched            time.Time
+	notReadSince       time.Time
 	decided            string
 	// judgement is the judgment recorded with decided (merge_window_decision_inputs), 0 where none.
 	judgement int64
@@ -46,15 +47,15 @@ type passState struct {
 
 func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo string, heads []string, now time.Time) (passState, error) {
 	var s passState
-	var retry, mintRetry, mintGiveWay *time.Time
+	var retry, mintRetry, mintGiveWay, notReadSince *time.Time
 	err := lease.QueryRow(ctx, `select completed, pending, retry_at, failures, watched_at,
-		mint_retry_at, mint_give_way_since,
+		mint_retry_at, mint_give_way_since, not_read_since,
 		exists (select 1 from merge_window_post_attempts a where a.repo=$1 and a.head_sha=any($2::text[])
 			and a.unresolved and (a.observe_after is null or a.observe_after<=$3)),
 		coalesce((select input from merge_window_decision_inputs where repo=$1), ''),
 		coalesce((select judgement from merge_window_decision_inputs where repo=$1), 0)
 		from merge_window_passes where repo=$1`, repo, heads, now).Scan(&s.completed, &s.pending, &retry, &s.failures, &s.watched,
-		&mintRetry, &mintGiveWay, &s.observe, &s.decided, &s.judgement)
+		&mintRetry, &mintGiveWay, &notReadSince, &s.observe, &s.decided, &s.judgement)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return passState{watched: now}, nil
 	}
@@ -67,7 +68,25 @@ func (e *Evaluator) readPass(ctx context.Context, lease *pgxpool.Conn, repo stri
 	if mintGiveWay != nil {
 		s.mintGiveWaySince = *mintGiveWay
 	}
+	if notReadSince != nil {
+		s.notReadSince = *notReadSince
+	}
 	return s, err
+}
+
+func (e *Evaluator) keepNotReadSince(ctx context.Context, lease *pgxpool.Conn, repo string, notRead bool, s *passState, now time.Time) error {
+	switch {
+	case notRead && s.notReadSince.IsZero():
+		return lease.QueryRow(ctx, `insert into merge_window_passes (repo, watched_at, not_read_since) values ($1,$2,$2)
+			on conflict (repo) do update set not_read_since = coalesce(merge_window_passes.not_read_since, excluded.not_read_since)
+			returning not_read_since`, repo, now).Scan(&s.notReadSince)
+	case !notRead && !s.notReadSince.IsZero():
+		if _, err := lease.Exec(ctx, `update merge_window_passes set not_read_since = null where repo = $1`, repo); err != nil {
+			return err
+		}
+		s.notReadSince = time.Time{}
+	}
+	return nil
 }
 
 func (e *Evaluator) recordMintRetry(lease *pgxpool.Conn, m *member, retry *time.Time) {
@@ -475,7 +494,7 @@ func (j publicationJournal) observePublications(e *Evaluator, ctx context.Contex
 				row.confirmed = false
 			} else if latest.title != row.title || latest.summary != row.summary {
 				row.summary = ""
-				if !j.named() && latest.legacyGiveWay() {
+				if !j.named() && (latest.legacyGiveWay() || latest.gaveWay() || strings.HasPrefix(row.title, gaveWayPrefix)) {
 					row.title = latest.title
 				}
 			}

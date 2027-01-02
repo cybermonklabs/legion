@@ -341,7 +341,7 @@ func TestHiddenTitlesTakeNoBuiltinTitlePlace(t *testing.T) {
 		if err != nil {
 			t.Fatalf("resolve what %s reads: %v", login, err)
 		}
-		return idsListed(builtinReadAnswered(t, w.Database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: hiddenRowsQuery, Limit: searchkit.SearchDefaultLimitForTest,
+		return idsListed(builtinReadAnswered(t, w.Database, *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: hiddenRowsQuery, Limit: searchkit.SearchDefaultLimit,
 			Who: model.Actor{Kind: "user", ID: login}, Viewer: viewer})), searchkit.SearchListTitleForTest, "issue")
 	}
 	got := titles(apitest.UnlistedPerson)

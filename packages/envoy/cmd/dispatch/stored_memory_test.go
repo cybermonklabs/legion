@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,15 +158,20 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 type storedMemoryPart string
 
 const (
-	storedHeadings               storedMemoryPart = "headings"
-	storedListItems              storedMemoryPart = "list items"
-	storedEmptyListItems         storedMemoryPart = "empty list items"
-	storedEmptyQuotes            storedMemoryPart = "empty quotes"
-	storedEmptyFootnotes         storedMemoryPart = "empty footnote definitions"
-	storedTablesAndAutolinks     storedMemoryPart = "tables and autolinks"
-	storedHardBreaks             storedMemoryPart = "hard breaks"
-	storedImagesAndSpans         storedMemoryPart = "images and HTML spans"
-	storedDelimitersAndFootnotes storedMemoryPart = "delimiters and footnote references"
+	storedHeadings                 storedMemoryPart = "headings"
+	storedListItems                storedMemoryPart = "list items"
+	storedEmptyListItems           storedMemoryPart = "empty list items"
+	storedEmptyQuotes              storedMemoryPart = "empty quotes"
+	storedEmptyFootnotes           storedMemoryPart = "empty footnote definitions"
+	storedTables                   storedMemoryPart = "tables"
+	storedAutolinks                storedMemoryPart = "autolinks"
+	storedHardBreaks               storedMemoryPart = "hard breaks"
+	storedImages                   storedMemoryPart = "images"
+	storedHTMLSpans                storedMemoryPart = "HTML spans"
+	storedDelimiters               storedMemoryPart = "delimiters"
+	storedFootnoteReferences       storedMemoryPart = "footnote references"
+	storedEscapedUnderscores       storedMemoryPart = "escaped underscores"
+	storedEscapedTildesAndBrackets storedMemoryPart = "escaped tildes and brackets"
 )
 
 func storedMemoryPartOf(name string) storedMemoryPart {
@@ -180,14 +186,24 @@ func storedMemoryPartOf(name string) storedMemoryPart {
 		return storedEmptyQuotes
 	case "empty footnote definitions":
 		return storedEmptyFootnotes
-	case "a two-column table", "a four-column table", "autolinks":
-		return storedTablesAndAutolinks
+	case "a two-column table", "a four-column table":
+		return storedTables
+	case "autolinks":
+		return storedAutolinks
 	case "hard breaks of two spaces", "hard breaks of a backslash":
 		return storedHardBreaks
-	case "images", "linked images", "HTML spans":
-		return storedImagesAndSpans
-	case ")_", "a_b*", "footnote references":
-		return storedDelimitersAndFootnotes
+	case "images", "linked images":
+		return storedImages
+	case "HTML spans":
+		return storedHTMLSpans
+	case ")_", "a_b*":
+		return storedDelimiters
+	case "footnote references":
+		return storedFootnoteReferences
+	case `)\_`, `\)\_`, "&#95;a":
+		return storedEscapedUnderscores
+	case `\~a`, `\[a`:
+		return storedEscapedTildesAndBrackets
 	default:
 		return ""
 	}
@@ -218,9 +234,14 @@ func TestStoredEmptyFootnoteDefinitionsStayWithinTheMemoryBound(t *testing.T) {
 	requireStoredPartMemoryBound(t, storedEmptyFootnotes, 1)
 }
 
-func TestStoredTablesAndAutolinksStayWithinTheMemoryBound(t *testing.T) {
+func TestStoredTablesStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredPartMemoryBound(t, storedTablesAndAutolinks, 3)
+	requireStoredPartMemoryBound(t, storedTables, 2)
+}
+
+func TestStoredAutolinksStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedAutolinks, 1)
 }
 
 func TestStoredHardBreaksStayWithinTheMemoryBound(t *testing.T) {
@@ -228,38 +249,49 @@ func TestStoredHardBreaksStayWithinTheMemoryBound(t *testing.T) {
 	requireStoredPartMemoryBound(t, storedHardBreaks, 2)
 }
 
-func TestStoredImagesAndHTMLSpansStayWithinTheMemoryBound(t *testing.T) {
+func TestStoredImagesStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredPartMemoryBound(t, storedImagesAndSpans, 3)
+	requireStoredPartMemoryBound(t, storedImages, 2)
 }
 
-func TestStoredDelimitersAndFootnoteReferencesStayWithinTheMemoryBound(t *testing.T) {
+func TestStoredHTMLSpansStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredPartMemoryBound(t, storedDelimitersAndFootnotes, 3)
+	requireStoredPartMemoryBound(t, storedHTMLSpans, 1)
 }
 
-func TestStoredEscapesStayWithinTheMemoryBound(t *testing.T) {
+func TestStoredDelimitersStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	requireStoredMemoryBound(t, escapedAdmittedBuilds(), false)
+	requireStoredPartMemoryBound(t, storedDelimiters, 2)
+}
+
+func TestStoredFootnoteReferencesStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredPartMemoryBound(t, storedFootnoteReferences, 1)
+}
+
+func TestStoredEscapedUnderscoresStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredEscapesMemoryBound(t, storedEscapedUnderscores, 3)
+}
+
+func TestStoredEscapedTildesAndBracketsStayWithinTheMemoryBound(t *testing.T) {
+	t.Parallel()
+	requireStoredEscapesMemoryBound(t, storedEscapedTildesAndBrackets, 2)
+}
+
+func requireStoredEscapesMemoryBound(t *testing.T, part storedMemoryPart, want int) {
+	t.Helper()
+	requireStoredMemoryBound(t, storedBuildsOf(t, part, want), false)
 }
 
 func requireStoredPartMemoryBound(t *testing.T, part storedMemoryPart, want int) {
 	t.Helper()
-	builds := heaviestAdmittedBuilds()
-	selected := builds[:0]
-	for _, build := range builds {
-		of := storedMemoryPartOf(build.name)
-		if of == "" {
-			t.Fatalf("no stored-document test for %q", build.name)
-		}
-		if of == part {
-			selected = append(selected, build)
-		}
-	}
-	if len(selected) != want {
-		t.Fatalf("stored-document part %q has %d of %d shapes, want %d", part, len(selected), len(builds), want)
-	}
-	requireStoredMemoryBound(t, selected, true)
+	requireStoredMemoryBound(t, storedBuildsOf(t, part, want), true)
+}
+
+func storedBuildsOf(t *testing.T, part storedMemoryPart, want int) []admittedBuild {
+	t.Helper()
+	return buildsOfPart(t, slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds()), "stored-document", storedMemoryPartOf, part, want)
 }
 
 func requireStoredMemoryBound(t *testing.T, builds []admittedBuild, edited bool) {
@@ -311,13 +343,18 @@ func requireStoredMemoryBound(t *testing.T, builds []admittedBuild, edited bool)
 			dispatchSlots.reserve(t, len(uses))
 			group := atOnce(t)
 			group.start(uses...)
-			group.wait()
-			for _, use := range uses {
-				t.Logf("%s: cold %s, %d MiB above idle", shape.name, use.name, use.peak>>20)
-				if use.peak > requestMemoryBound {
-					t.Errorf("a cold %s of %s held %d MiB above idle, want at most %d MiB", use.name, shape.name, use.peak>>20, requestMemoryBound>>20)
+			defer func() {
+				for _, use := range uses {
+					if !use.joined || use.err != nil {
+						continue
+					}
+					t.Logf("%s: cold %s, %d MiB above idle", shape.name, use.name, use.peak>>20)
+					if use.peak > requestMemoryBound {
+						t.Errorf("a cold %s of %s held %d MiB above idle, want at most %d MiB", use.name, shape.name, use.peak>>20, requestMemoryBound>>20)
+					}
 				}
-			}
+			}()
+			group.wait()
 			if shape.name == coldReadShapeName {
 				seedDB, _ := stored.open(t)
 				requireSeededCopyIsTheUpload(t, seedDB, artifactID, withSentinelWord(t, shape.markdown))

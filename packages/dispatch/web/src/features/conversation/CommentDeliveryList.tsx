@@ -1,3 +1,4 @@
+import type { CommentDelivery, DisplayTree } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   sendNeverTried,
@@ -7,7 +8,6 @@ import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { api } from "../../api/client";
-import type { CommentDelivery, DisplayTree } from "../../api/types";
 import { armHeldClick, heldPress } from "../../components/held-press";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
@@ -170,7 +170,6 @@ export function CommentDeliveryList({
                   onClick={heldPress(retrying, () => onRetry(delivery, recipient)).onClick}
                   pending={retrying}
                   presentation="retry"
-                  surface="page"
                   variant="inline"
                 >
                   {retrying ? "Retrying…" : "Retry"}

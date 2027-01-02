@@ -22,8 +22,14 @@ func (r *workerAloneRig) seedKeywordFill() {
 	writeKeywordFillComments(r.t, r.db, 2)
 }
 
-func (r *workerAloneRig) seedDeliveryState() {
-	r.exec(`update event_delivery_rollout set seeded = false`)
+func (r *workerAloneRig) seedPlainRefreshToken() {
+	r.exec(`insert into people (email, refresh_token, confirmed_at) values ('plain-token@example.com', 'plain', now())`)
+}
+
+// checkTokenRepair: a worker with no sign-in pool cannot revoke the token, so the repair ends with its one failure.
+func (r *workerAloneRig) checkTokenRepair() {
+	ended := logLine("dispatch: retired the refresh tokens stored in plain text", "retired", "0", "failed", "1")
+	r.waitFor("the token repair to end", func() bool { return r.p.loggedLine(ended) })
 }
 
 func (r *workerAloneRig) checkTableSizes() {
@@ -55,6 +61,15 @@ func (r *workerAloneRig) seedSearchSegments() {
 		r.t.Fatal("nine spills left another number of segments than nine")
 	}
 	r.exec(`alter index search_items_bm25_message reset (compaction)`)
+}
+
+func (r *workerAloneRig) seedSearchNotes() {
+	r.exec(`insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+		select 'message', 'noted-' || n, now(), 'message', 'noted-' || n, 'a note', to_tsvector('english', 'a note') from generate_series(1, $1::int) n`,
+		store.SearchItemsUnwrittenKept)
+	if !r.sqlBool(fmt.Sprintf(`select count(*) = %d from search_items_unwritten where id like 'noted-%%'`, store.SearchItemsUnwrittenKept)) {
+		r.t.Fatal("the saves left another number of notes than rows")
+	}
 }
 
 func (r *workerAloneRig) seedOwedIndex() {
@@ -171,6 +186,21 @@ func (r *workerAloneRig) checkCompaction() {
 func (r *workerAloneRig) seedVersionPass() {
 	id := r.seedDocument("version-pass", "The older version.")
 	r.exec(`insert into artifact_versions (artifact_id, number, markdown, authors) values ($1, 2, 'The newest version.', '[]')`, id)
+}
+
+func (r *workerAloneRig) seedGraphCopy() {
+	r.t.Helper()
+	if err := pgx.BeginFunc(r.ctx, r.db.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `set local session_replication_role = replica`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(r.ctx, `
+			insert into priority_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			values ('priority', 'of-before-the-copy', 'priority', 'project', 'live', '{"title": "Of before the copy"}', now(), `+workerAloneActor+`, 0)`)
+		return err
+	}); err != nil {
+		r.t.Fatalf("seed a priority from before the copy: %v", err)
+	}
 }
 
 func (r *workerAloneRig) seedVersionWords() {
@@ -316,30 +346,6 @@ func (r *workerAloneRig) checkRegistry() {
 	})
 }
 
-func (r *workerAloneRig) seedCoverage() {
-	r.activation = takeUpkeepLaneHold(r.t, r.db)
-	for _, stmt := range []string{
-		`delete from search_coverage_counts`,
-		`select embeddings_enqueue_window('document_block', 'document_block/alone#b1', 'A window for the coverage census.', array['b1'])`,
-		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
-			values ('ACME', 'acme/coverage', 'main', false, 1, ` + workerAloneActor + `)`,
-		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
-		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
-			select 'ACME', 'coverage', 'Coverage', 'The coverage component prose.', snapshot.id, source.id
-			from architecture_snapshots snapshot, architecture_sources source
-			where snapshot.project_key = 'ACME' and source.repo = 'acme/coverage'`,
-	} {
-		r.exec(stmt)
-	}
-}
-
-func (r *workerAloneRig) awaitCoverageRecount() {
-	r.waitFor(coverageRecountedLine.String(), func() bool { return r.p.loggedLine(coverageRecountedLine) })
-	if err := r.activation.Release(r.ctx); err != nil {
-		r.t.Fatalf("let the search upkeep activate: %v", err)
-	}
-}
-
 func (r *workerAloneRig) checkCoverageReport() {
 	r.waitFor("the worker's whole search coverage report", func() bool {
 		return r.p.loggedLine(logLine("dispatch embedqueue: search coverage of a kind", "kind", "document_block")) &&
@@ -347,9 +353,23 @@ func (r *workerAloneRig) checkCoverageReport() {
 	})
 }
 
+func (r *workerAloneRig) checkSearchIndexReport() {
+	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
+	})
+}
+
 func (r *workerAloneRig) seedDisplayTrees() {
 	doc := r.seedDocument("display-tree", "Display tree document.")
 	for _, stmt := range []string{
+		`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by)
+			values ('ACME', 'acme/display-tree', 'main', false, 1, ` + workerAloneActor + `)`,
+		`insert into architecture_snapshots (project_key, commit, files) values ('ACME', 'deadbeef', '{}')`,
+		`insert into components (project_key, id, title, prose, snapshot_id, source_id)
+			select 'ACME', 'display-tree', 'Display tree', 'Display tree component prose.', snapshot.id, source.id
+			from architecture_snapshots snapshot, architecture_sources source
+			where snapshot.project_key = 'ACME' and source.repo = 'acme/display-tree'`,
 		`insert into messages (issue_key, author, body) values ('ACME-1', ` + workerAloneActor + `, 'Display tree message.')`,
 		`insert into broadcasts (author, body, delivery) values (` + workerAloneActor + `, 'Display tree broadcast.', 'all')`,
 		`insert into asks (issue_key, author, question, options, state, answer) values ('ACME-1', ` + workerAloneActor + `,
@@ -381,18 +401,18 @@ func (r *workerAloneRig) checkDisplayTrees() {
 		{pmdoc.DisplayLatest, []string{
 			"Display tree question?", "Display tree option", "Display tree option detail.", "Display tree answer.",
 			"Display tree withdrawn question?", "Display tree resolution.",
-			"Display tree review.", "Display tree result.", "The coverage component prose.",
+			"Display tree review.", "Display tree result.", "Display tree component prose.",
 		}},
 	} {
 		for _, text := range group.texts {
-			sum := pmdoc.TextSum(text)
+			sum := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum(text))
 			if !r.sqlBool(`select exists (select from text_trees where sum = $1 and mode = $2 and version = $3)`,
 				sum[:], int(group.mode), pmdoc.DisplayTreeVersion) {
 				r.t.Errorf("no display tree for %q in mode %d", text, group.mode)
 			}
 		}
 	}
-	document := pmdoc.TextSum("Display tree document.")
+	document := pmdoc.ServedSchema().DisplaySum(pmdoc.TextSum("Display tree document."))
 	if r.sqlBool(`select exists (select from text_trees where sum = $1 and version = $2)`, document[:], pmdoc.DisplayTreeVersion) {
 		r.t.Error("the fill stored a display tree of a document version")
 	}
