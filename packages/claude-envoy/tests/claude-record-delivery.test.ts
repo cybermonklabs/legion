@@ -1515,3 +1515,28 @@ test.each([
     expect(told).toEqual(isTold ? [STOP_WITHDREW] : [])
   },
 )
+
+test.each(["stays", "goes on to another session"] as const)(
+  "PROOF a message that the native path took back at a Stop is told in its own session's name where the program %s",
+  async (how) => {
+    const f = await fixture()
+    const told: string[] = []
+    const identity = new SessionIdentity(sessionId, "/tmp")
+    const delivery = createClaudeRecordDelivery({
+      identity,
+      runtime: () => f.runtime,
+      notifier: { notification: async () => undefined },
+      router: () => undefined,
+      reply: async (_delivery, _result, recipient) => {
+        told.push(recipient)
+      },
+      stderr: () => undefined,
+    })
+    const question = renderInbound(attemptOfPost(2).raw, sessionId, subject).delivery
+    if (question === undefined) throw new Error("no person's message")
+    if (how !== "stays") identity.set("44444444-4444-4444-8444-444444444444")
+    await delivery.savedWithdrawals(undefined, Promise.resolve([{ delivery: question, end: "not-run" as const }]))
+    await until("the person to hear", () => told.length > 0)
+    expect(told).toEqual([sessionId])
+  },
+)

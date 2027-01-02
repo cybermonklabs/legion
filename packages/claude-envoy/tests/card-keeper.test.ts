@@ -492,3 +492,66 @@ test("only a card waits: a status line goes into the turn at once, and an idle s
   expect(submits).toEqual([{ text: wordsOf("card") }])
   expect(seen).toEqual(["a status line"])
 })
+
+async function neverAnswersTheFirst(isHeldForGood: boolean) {
+  const turn = await runningTurn()
+  const { answers, calls, card, holdsAppends, passes, writes } = turn
+  await calls("one", "two", "three")
+  await card("first")
+  const answersIt = holdsAppends()
+  const one = answers("one")
+  await writes()
+  holdsAppends()()
+  await comesWithinAMinute(passes, () => false)
+  await one
+  if (!isHeldForGood) answersIt()
+  return turn
+}
+
+test.each([
+  { how: "late", isHeldForGood: false },
+  { how: "never", isHeldForGood: true },
+])("PROOF the next card of the turn goes in where Claude Code answers the first one $how", async ({ isHeldForGood }) => {
+  const { answers, card, events, passes, seen } = await neverAnswersTheFirst(isHeldForGood)
+  await card("second")
+  const two = answers("two")
+  await comesWithinAMinute(passes, () => seen.includes("second"))
+  await two
+  console.log(`PROOF turn never=${isHeldForGood} seen=${JSON.stringify(seen)} back=${events.filter((e) => e.kind === "rows-given-back").length}`)
+  expect(seen).toContain("second")
+})
+
+test.each([
+  { how: "late", isHeldForGood: false },
+  { how: "never", isHeldForGood: true },
+])("PROOF a card of the next turn goes in where Claude Code answered the first one $how", async ({ isHeldForGood }) => {
+  const { answers, calls, card, ends, events, passes, run, seen } = await neverAnswersTheFirst(isHeldForGood)
+  let isOver = false
+  const ended = Promise.resolve(ends("answer")).then(() => { isOver = true })
+  await comesWithinAMinute(passes, () => isOver)
+  await ended
+  await run("turn.start", { text: "go on", turnId: NEXT_TURN })
+  await calls("four", "five")
+  await card("third")
+  const four = answers("four")
+  await comesWithinAMinute(passes, () => seen.includes("third"))
+  await four
+  console.log(`PROOF next turn never=${isHeldForGood} seen=${JSON.stringify(seen)} back=${JSON.stringify(events.filter((e) => e.kind === "rows-given-back"))}`)
+  expect(seen).toContain("third")
+})
+
+test.each([
+  { how: "late", isHeldForGood: false },
+  { how: "never", isHeldForGood: true },
+])("PROOF a card of the next session's turn goes in where Claude Code answered the first one $how", async ({ isHeldForGood }) => {
+  const { answers, calls, card, clears, passes, run, seen } = await neverAnswersTheFirst(isHeldForGood)
+  await clears()
+  await run("turn.start", { text: "go on", turnId: NEXT_TURN })
+  await calls("four", "five")
+  await card("later", { sessionId: NEXT_SESSION })
+  const four = answers("four")
+  await comesWithinAMinute(passes, () => seen.includes("later"))
+  await four
+  console.log(`PROOF next session never=${isHeldForGood} seen=${JSON.stringify(seen)}`)
+  expect(seen).toContain("later")
+})
