@@ -389,6 +389,9 @@ func TestWhetherCommitsHoldTheNewestMergeIsAskedSideBySide(t *testing.T) {
 				if asked := (compared{branch: int(asks.branch.asked.Load()), merge: int(asks.merge.asked.Load())}); asked != row.calls {
 					t.Errorf("%s asked GitHub for the comparisons %+v, want %+v", stack.who, asked, row.calls)
 				}
+				if !asks.branch.met() {
+					t.Errorf("%s asked whether the default branch carries %d commits, and never had %d of these calls open at once", stack.who, asks.branch.asked.Load(), asks.branch.atOnce)
+				}
 				if !asks.merge.met() {
 					t.Errorf("%s asked whether %d commits hold the merge, and never had %d of these calls open at once", stack.who, asks.merge.asked.Load(), row.together)
 				}
@@ -410,6 +413,82 @@ func TestWhetherCommitsHoldTheNewestMergeIsAskedSideBySide(t *testing.T) {
 			slices.Sort(row.answers)
 			if !slices.Equal(answers, row.answers) {
 				t.Errorf("the read answered\n%s\nwant\n%s", strings.Join(answers, "\n"), strings.Join(row.answers, "\n"))
+			}
+		})
+	}
+}
+
+func TestAnAnswerThatOneMergeHoldsAnotherDecidesTheComparisonsAfterIt(t *testing.T) {
+	t.Parallel()
+	const earlier, later = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1", "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2"
+	merge := func(number int) string { return fmt.Sprintf("%040x", 0xd0000000+number) }
+	check := func(id, when string) string {
+		return ":::check{#" + id + ` when="` + when + "\"}\nThe trunk answers at the merged commit.\n:::\n"
+	}
+	production := func(id, when string) string {
+		return apitest.CiCheckBlock(id, `when="`+when+`" subject="production" program="`+id+`"`)
+	}
+	type at struct{ check, commit string }
+	for _, row := range []struct {
+		name            string
+		checks          string
+		merges          []int
+		holds           map[string][]string
+		builds, results []at
+		compares        int
+		answers         []string
+	}{
+		{
+			name:     "a running build is compared as the builds of the checks before it leave the merges",
+			checks:   production("trunk", "default_branch") + "\n" + production("merged", "after_merge"),
+			merges:   []int{5, 6, 7},
+			holds:    map[string][]string{merge(5): {merge(6), merge(7)}, merge(6): {merge(7)}},
+			builds:   []at{{check: "trunk", commit: merge(6)}, {check: "merged", commit: merge(5)}},
+			compares: 5,
+			answers:  []string{"merged unknown no_result_from_deploy", "trunk unknown deploy_not_merged"},
+		},
+		{
+			name:     "a result is compared as the results of the checks before it leave the merges",
+			checks:   check("first", "default_branch") + "\n" + check("second", "after_merge") + "\n" + check("third", "default_branch"),
+			merges:   []int{6, 7},
+			holds:    map[string][]string{earlier: {merge(7)}, later: {merge(7)}, merge(6): {merge(7)}},
+			results:  []at{{check: "first", commit: earlier}, {check: "second", commit: later}, {check: "third", commit: merge(6)}},
+			compares: 6,
+			answers:  []string{"first yes", "second yes", "third yes"},
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pair := newParityPair(t, apitest.FixtureAppPEM(t))
+			issue := pair.Issue(t, "MRG", row.checks)
+			pair.github.answersCompare(func(base, head string) (int, string) {
+				if base == "main" || slices.Contains(row.holds[base], head) {
+					return http.StatusOK, "behind"
+				}
+				return http.StatusOK, "diverged"
+			})
+			for _, result := range row.results {
+				pair.Record(t, issue, result.check, result.commit)
+			}
+			pair.each(func(stack *parityStack) {
+				for _, number := range row.merges {
+					apitest.WriteKnownMergeOnBase(t, stack.rig.Database, parityRepo, number, fmt.Sprintf("%040x", 0xe0000000+number), issue, "main", merge(number))
+				}
+				for _, build := range row.builds {
+					apitest.PostDeploy(t, stack.rig.Handler, map[string]any{
+						"repo": parityRepo, "program": build.check, "commit": build.commit, "deployed_at": "2026-11-20T12:00:00Z",
+					}, http.StatusCreated)
+				}
+			})
+			read := pair.Read(t, issue, row.name)
+			read.Calls(t, parityCompare, row.compares)
+			var answers []string
+			for _, check := range read.writer.Checks {
+				answers = append(answers, strings.TrimSpace(check.BlockID+" "+check.PassStands.Answer+" "+check.PassStands.Reason))
+			}
+			slices.Sort(answers)
+			if !slices.Equal(answers, row.answers) {
+				t.Errorf("the checks stand\n%s\nwant\n%s", strings.Join(answers, "\n"), strings.Join(row.answers, "\n"))
 			}
 		})
 	}
@@ -565,6 +644,18 @@ func TestALinkedRepositorysResultsAskGitHubOnlyForTheAnswersTheyUse(t *testing.T
 				"s2 result 3 other_commit",
 				"s2 result 4 other_commit",
 			},
+		},
+		{
+			name:   "a check that is scoped to the issue's repository holds a result of the linked repository",
+			checks: apitest.CiCheckBlock("s2", scopedToOne+parityRepo+`"`),
+			before: func(t *testing.T, stack *parityStack, issue string) {
+				t.Helper()
+				bothMerges(t, stack, issue)
+				stack.github.answersCompare(func(string, string) (int, string) { return http.StatusOK, "behind" })
+			},
+			results: []recorded{{check: "s2", commit: ownOne}, {check: "s2", commit: one}},
+			calls:   map[string]int{parityRepository: 1, parityCompare: 2},
+			stands:  []string{"s2 result 0 at_basis branch main", "s2 result 1 other_commit"},
 		},
 		{
 			name:    "GitHub fails one of three comparisons",

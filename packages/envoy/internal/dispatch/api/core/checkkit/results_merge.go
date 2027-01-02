@@ -667,6 +667,7 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRep
 		slog.Warn("dispatch: read stored containment of branch merge candidates", append([]any{"repo", at.walked}, apirefusal.LogFields(err)...)...)
 		return delivery.MergedPullRequest{}, mergeUnknown
 	}
+	candidates = c.withoutHeldMerges(at.walked, candidates)
 	if len(candidates) == 0 {
 		return delivery.MergedPullRequest{}, mergeAbsent
 	}
@@ -674,6 +675,22 @@ func (c *ComparisonReader) selectMergeCandidate(ctx context.Context, at mergeRep
 		return delivery.MergedPullRequest{}, mergeUnknown
 	}
 	return candidates[0], mergeHeld
+}
+
+// withoutHeldMerges is pulls without each whose merge this request learned that another one's holds.
+// delivery.WithoutContainedMerges reads what is stored, and a read-only request stores nothing.
+func (c *ComparisonReader) withoutHeldMerges(repo string, pulls []delivery.MergedPullRequest) []delivery.MergedPullRequest {
+	var held []string
+	for _, pull := range pulls {
+		if slices.ContainsFunc(pulls, func(other delivery.MergedPullRequest) bool {
+			return c.HoldAnswers[holdKeyOf(repo, other.MergeCommitSHA, pull.MergeCommitSHA)].Answer == delivery.Holds
+		}) {
+			held = append(held, pull.MergeCommitSHA)
+		}
+	}
+	return slices.DeleteFunc(pulls, func(pull delivery.MergedPullRequest) bool {
+		return slices.Contains(held, pull.MergeCommitSHA)
+	})
 }
 
 // afterMergePullBase is pull with the branch it merged into, refreshed from GitHub where its row
@@ -832,8 +849,7 @@ func (c *ComparisonReader) holdOf(ctx context.Context, repo, commit, merge strin
 		fetched = delivery.ReadStoredHold(ctx, c.server.Deps.Store.Pool, c.holdStore(ctx), repo, commit, merge)
 	}
 	delete(c.holdFetches, key)
-	fetched.AskGitHub(ctx, c.server.Deps.ResultsGitHubForAPI())
-	answer, err := fetched.Answer(ctx, c.server.Deps.Store.Pool, Of(c.server).ResultsNow(), c.ReadOnly)
+	answer, err := fetched.Answer(ctx, c.server.Deps.Store.Pool, c.server.Deps.ResultsGitHubForAPI(), Of(c.server).ResultsNow(), c.ReadOnly)
 	read := core.HoldRead{Answer: answer, NoReader: errors.Is(err, githubapp.ErrNoAppKey)}
 	c.HoldAnswers[key] = read
 	return read

@@ -117,6 +117,9 @@ func (c *ComparisonReader) prefetchHolds(ctx context.Context, check displaymodel
 		}
 		compared := c.ofCheck(ctx, named.check, c.chosenFor(ctx, *named.check))
 		for _, result := range named.results {
+			if _, decided := c.standsWithoutBranch(ctx, *named.check, compared, result); decided {
+				continue
+			}
 			owner := c.branchCommitRepositoryOf(ctx, named.check.IssueKey, result.CommitRepo, result.CommitRepoID, compared.at)
 			if owner.other || !strings.EqualFold(owner.named, target.named) {
 				continue

@@ -341,14 +341,12 @@ func (a HoldAnswer) String() string {
 func (c *Branches) CommitHolds(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, reads *StoreReads, repoFull, commit, merge string, now time.Time, readOnly bool,
 ) (HoldAnswer, error) {
-	read := ReadStoredHold(ctx, pool, reads, repoFull, commit, merge)
-	read.AskGitHub(ctx, client)
-	return read.Answer(ctx, pool, now, readOnly)
+	return ReadStoredHold(ctx, pool, reads, repoFull, commit, merge).Answer(ctx, pool, client, now, readOnly)
 }
 
 // HoldRead is a read of CommitHolds in its three parts, for a caller that asks GitHub about several
 // pairs at once: what Dispatch holds itself (ReadStoredHold), GitHub's answer where that is none
-// (AskGitHub), and the answer, which alone writes (Answer).
+// (AskGitHub), and the answer, which asks GitHub where nobody did and alone writes (Answer).
 type HoldRead struct {
 	repo, commit, merge  string
 	holds, known, stored bool
@@ -391,8 +389,10 @@ func (r *HoldRead) AskGitHub(ctx context.Context, client *githubapp.Client) {
 	r.known, r.err = err == nil, err
 }
 
-// Answer is the read's answer. It stores one that commit_holds does not have yet, unless readOnly.
-func (r *HoldRead) Answer(ctx context.Context, pool *store.Pool, now time.Time, readOnly bool) (HoldAnswer, error) {
+// Answer is the read's answer, from GitHub where the read has none yet (AskGitHub). It stores one that
+// commit_holds does not have yet, unless readOnly.
+func (r *HoldRead) Answer(ctx context.Context, pool *store.Pool, client *githubapp.Client, now time.Time, readOnly bool) (HoldAnswer, error) {
+	r.AskGitHub(ctx, client)
 	if r.err != nil {
 		if !cannotSeeRepository(r.err) {
 			slog.Warn("dispatch: ask whether a commit holds a merge", append([]any{"repo", r.repo, "commit", r.commit, "merge", r.merge}, apirefusal.LogFields(r.err)...)...)

@@ -250,24 +250,25 @@ func (c *ComparisonReader) Answer(ctx context.Context, check *displaymodel.Check
 // programs of production checks run included, and then reads what CI says of the checks that CI
 // proves. CI goes last, because choosing a comparison can learn
 // that a merged pull request is another issue's, which moves the heads that CI is read at. That
-// holds for a check without a result too, so it is chosen for like the others. Where two
-// merges or more were compared, the choices of the checks after the merge are then forgotten and made
-// again as those checks are answered, one for all that share a `when` and a repository: an answer can
-// learn that one merge of the issue holds another, and a later choice depends on that.
+// holds for a check without a result too, so it is chosen for like the others.
+//
+// Where two merges or more were compared, the choices of the checks after the merge are forgotten
+// and made again in the document's order, one for all that share a `when` and a repository: first
+// with the builds that the programs of production checks run, and then as the checks are answered.
+// An answer can learn that one merge of the issue holds another, and a later choice depends on that.
 //
 // For the same reason GitHub's answers about whether a commit holds a merge are not stored ahead of
-// their use. The first answer that needs one asks side by side for the commits of every check that is
-// compared with that merge (prefetchHolds), and each answer stores its own. The merge window's Git
-// store is asked before GitHub, one pair after another, since one answer that it is busy ends its use
-// for the whole request (delivery.StoreReads).
+// their use. The first answer that needs one asks side by side for the commits of the checks with the
+// same `when` and repository that are compared with that merge (prefetchHolds), and each answer
+// stores its own. The merge window's Git store is asked before GitHub, one pair after another, since
+// one answer that it is busy ends its use for the whole request (delivery.StoreReads).
 func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, checks []displaymodel.CheckBlock, gate *CiGate) error {
-	c.settleComparisons(ctx, checks)
+	c.settleComparisons(checks, func(check displaymodel.CheckBlock) { c.chosenFor(ctx, check) })
 	running := c.runningCommits(ctx, checks)
 	c.prefetchBranchComparisons(ctx, slices.Concat(running, recordedCommits(checks)))
 	c.answersFor(running)
-	for _, commits := range running {
-		c.comparedWith(ctx, *commits.check)
-	}
+	c.forgetMergeChoices()
+	c.settleComparisons(checks, func(check displaymodel.CheckBlock) { c.comparedWith(ctx, check) })
 	c.forgetMergeChoices()
 	headCI, err := Of(c.server).DeriveCIResults(ctx, c, issueKey, checks, gate)
 	if err != nil {
@@ -278,14 +279,14 @@ func (c *ComparisonReader) PrepareAnswers(ctx context.Context, issueKey string, 
 	return nil
 }
 
-func (c *ComparisonReader) settleComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
+func (c *ComparisonReader) settleComparisons(checks []displaymodel.CheckBlock, compare func(check displaymodel.CheckBlock)) {
 	if c.at != NoCommitNamed {
 		return
 	}
 	for {
 		generation := c.Fills.Generation
 		for _, check := range checks {
-			c.chosenFor(ctx, check)
+			compare(check)
 		}
 		if generation == c.Fills.Generation {
 			return
