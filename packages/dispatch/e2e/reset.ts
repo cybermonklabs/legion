@@ -71,6 +71,7 @@ const tables = [
   "pull_request_window_check_first_reads",
   "check_states_owed",
   "check_state_pull_scope_owed",
+  "check_states_issue_moves",
   "task_progress_owed",
   "user_issue_state",
   "user_agent_state",
