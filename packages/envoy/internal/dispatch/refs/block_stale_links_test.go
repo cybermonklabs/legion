@@ -141,7 +141,7 @@ func citingDocument(from, to int, extra ...string) blockDoc {
 func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 	t.Parallel()
 	const links = 5000
-	const dropsNamedLinks = "delete from text_links r using p where"
+	const dropsNamedLinks = "delete from text_links r where r.ctid = any(array(select found.place from p p cross join"
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "DROPKEY", "spec")

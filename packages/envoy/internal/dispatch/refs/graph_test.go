@@ -535,8 +535,8 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	for _, table := range edgesLinkTables {
 		var count int
 		if err := q.QueryRow(context.Background(), `select count(*) from `+table+`
-			where (to_kind = $1 and to_id = $2) or (to_kind = $3 and to_id in (`+blocks+`))`,
-			query.Kind, query.ID, graphstore.StoredLinkKind(blockKind), query.ID).Scan(&count); err != nil {
+			where (to_kind = $1 and to_id = $2) or (`+graphstore.FactKindSQL("to_kind", "to_id")+` = $3 and to_id in (`+blocks+`))`,
+			query.Kind, query.ID, blockKind, query.ID).Scan(&count); err != nil {
 			t.Fatalf("count the rows of %s that end at %s %s or at one of its current blocks: %v", table, query.Kind, query.ID, err)
 		}
 		if count == 0 {

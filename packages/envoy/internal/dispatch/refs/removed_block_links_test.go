@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 func blocksWithLinks(t *testing.T, tx pgx.Tx, id string) []string {
@@ -57,10 +58,25 @@ func TestTheTransactionThatRemovesABlockRemovesItsLinks(t *testing.T) {
 				markdown.WriteString(line + "\n")
 			}
 			doc.markdown = markdown.String()
-			document.indexVersionWith(t, number, doc, document.writeVersion(t, number, doc.markdown, writer), func(tx pgx.Tx, write func()) {
-				write()
-				requireBlocksWithLinks(t, tx, document.artifact, fmt.Sprintf("before the commit of version %d", number), want...)
-			})
+			record := document.writeVersion(t, number, doc.markdown, writer)
+			located := text.ExtractAt(doc.markdown, text.NewOrigins("https://dispatch.example"))
+			tx, err := document.database.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatalf("begin the index of version %d: %v", number, err)
+			}
+			defer func() { _ = tx.Rollback(t.Context()) }()
+			_, won, stated, err := IndexBlocks(t.Context(), tx, versions.HeadForm, document.artifact, number, record.at, doc.markdown, doc.blocks, located, nil,
+				text.Origins{}, TypedFacts{})
+			if err != nil || !won {
+				t.Fatalf("index version %d (won %t): %v", number, won, err)
+			}
+			if err := graphstore.Caused(t.Context(), tx, stated, record.event); err != nil {
+				t.Fatalf("append what version %d stated: %v", number, err)
+			}
+			requireBlocksWithLinks(t, tx, document.artifact, fmt.Sprintf("before the commit of version %d", number), want...)
+			if err := tx.Commit(t.Context()); err != nil {
+				t.Fatalf("commit the index of version %d: %v", number, err)
+			}
 		}
 		index(1, []string{"p1 CORE-1", "p2 CORE-2"}, "p1", "p2")
 		index(2, []string{"p1 CORE-1"}, "p1")
