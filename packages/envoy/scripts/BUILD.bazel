@@ -1007,7 +1007,7 @@ tool_harness_test(
 tool_harness_test(
     name = "release_pairs_bundle_test",
     size = "small",
-    timeout = "moderate",
+    timeout = "short",
     src = "release-pairs-bundle.test.sh",
     data = [
         "release-pairs-bundle.sh",
