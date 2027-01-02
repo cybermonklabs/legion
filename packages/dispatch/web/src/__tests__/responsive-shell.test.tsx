@@ -982,7 +982,7 @@ test("Shift+M then Close before the issue read answers keeps the followed addres
     await screen.findByText("Loading issue…");
     await waitFor(() => expect(reads, "the issue read was not held").toBeGreaterThan(0));
     expect(screen.queryByTestId("issue-column")).toBeNull();
-    const drawer = screen.getByTestId("desktop-margin-shell");
+    const drawer = await screen.findByTestId("desktop-margin-shell");
     expect(drawer).toHaveAttribute("hidden");
     await user.keyboard("{Shift>}M{/Shift}");
     expect(drawer, "Shift+M did not open Details before the read answered").not.toHaveAttribute(

@@ -818,7 +818,9 @@ func markedParagraphs(markID, words string, across bool) func(*pmdoc.Node) error
 	}
 }
 
-func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
+// The cases of an orphan's cleared block id are in two tests, each under the case cap: those that clear the
+// block first, and those that first pin or orphan the row, or read it still attached, at a cut before what follows.
+func TestAnOrphansClearedBlockIDReadsAtEachCutAfterTheClear(t *testing.T) {
 	t.Parallel()
 
 	t.Run("the clear, then a callout under the deleted block's id", func(t *testing.T) {
@@ -854,41 +856,6 @@ func TestAnOrphansClearedBlockIDReadsAtEachCut(t *testing.T) {
 
 		world.requireNoBlockAtTheCut(t, "at a cut between the clear and the restoration",
 			commentAtTheCut(comment.ID), afterTheClear)
-	})
-
-	t.Run("a backfill's pin, then the clear", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCC", "A pin a backfill wrote, then the clear")
-		comment := world.comment(t, "beta")
-		ask := world.ask(t, "beta")
-		held := *comment.Anchor.BlockID
-		world.settleSpec(t)
-		world.legacy(t, "comments", comment.ID)
-		world.legacy(t, "asks", ask.ID)
-		world.pinWithNoEvent(t, "comments", comment.ID, *comment.Anchor.BlockID)
-		world.pinWithNoEvent(t, "asks", ask.ID, *ask.Anchor.BlockID)
-		afterThePin := world.cut(t)
-
-		world.deleteTheBlock(t, held)
-
-		for _, item := range []itemAtTheCut{commentAtTheCut(comment.ID), askAtTheCut(ask.ID)} {
-			world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin)
-		}
-	})
-
-	t.Run("a legacy orphan pinned with no event, then the clear", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCD", "A legacy orphan pinned with no event")
-		comment := world.comment(t, "beta")
-		held := *comment.Anchor.BlockID
-		world.settleSpec(t)
-		world.legacy(t, "comments", comment.ID)
-		world.orphanWithNoEvent(t, "comments", comment.ID)
-		world.pinWithNoEvent(t, "comments", comment.ID, held)
-		afterThePin := world.cut(t)
-
-		world.deleteTheBlock(t, held)
-
-		world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear",
-			commentAtTheCut(comment.ID), afterThePin)
 	})
 
 	t.Run("the clear, a body edit, then the mark restored", func(t *testing.T) {
@@ -946,6 +913,60 @@ func TestAClearedOrRestoredBlockIDReadsAtEachCut(t *testing.T) {
 			commentAtTheCut(suggestion.ID), afterTheAccept)
 	})
 
+	t.Run("a peer's deletion, then a body edit before the settlement", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCI", "A body edit before the settlement")
+		comment := world.comment(t, "beta")
+		world.settleSpec(t)
+		peer := world.peer(t)
+		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
+		peer.Barrier(t)
+
+		world.editBody(t, comment.ID, "On beta, rewritten.")
+		afterTheEdit := world.cut(t)
+
+		world.requireNoBlockAtTheCut(t, "at a cut after the body edit whose refresh cleared the block",
+			commentAtTheCut(comment.ID), afterTheEdit)
+	})
+}
+
+func TestAnOrphansClearedBlockIDReadsAtEachCutBeforeTheClear(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a backfill's pin, then the clear", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCC", "A pin a backfill wrote, then the clear")
+		comment := world.comment(t, "beta")
+		ask := world.ask(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.legacy(t, "comments", comment.ID)
+		world.legacy(t, "asks", ask.ID)
+		world.pinWithNoEvent(t, "comments", comment.ID, *comment.Anchor.BlockID)
+		world.pinWithNoEvent(t, "asks", ask.ID, *ask.Anchor.BlockID)
+		afterThePin := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+
+		for _, item := range []itemAtTheCut{commentAtTheCut(comment.ID), askAtTheCut(ask.ID)} {
+			world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin)
+		}
+	})
+
+	t.Run("a legacy orphan pinned with no event, then the clear", func(t *testing.T) {
+		world := newClearedAnchorWorld(t, "AOCD", "A legacy orphan pinned with no event")
+		comment := world.comment(t, "beta")
+		held := *comment.Anchor.BlockID
+		world.settleSpec(t)
+		world.legacy(t, "comments", comment.ID)
+		world.orphanWithNoEvent(t, "comments", comment.ID)
+		world.pinWithNoEvent(t, "comments", comment.ID, held)
+		afterThePin := world.cut(t)
+
+		world.deleteTheBlock(t, held)
+
+		world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear",
+			commentAtTheCut(comment.ID), afterThePin)
+	})
+
 	t.Run("a backfill's pin, then the clear of an attached row", func(t *testing.T) {
 		world := newClearedAnchorWorld(t, "AOCH", "A clear of an attached row")
 		comment := world.comment(t, "Alpha beta")
@@ -968,21 +989,6 @@ func TestAClearedOrRestoredBlockIDReadsAtEachCut(t *testing.T) {
 			world.requireBlockLeftOutAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin)
 			world.requireOrphanedAtTheCut(t, "at a cut between the pin and the clear", item, afterThePin, false)
 		}
-	})
-
-	t.Run("a peer's deletion, then a body edit before the settlement", func(t *testing.T) {
-		world := newClearedAnchorWorld(t, "AOCI", "A body edit before the settlement")
-		comment := world.comment(t, "beta")
-		world.settleSpec(t)
-		peer := world.peer(t)
-		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.DropPeerBlock(tree, "Alpha ") })
-		peer.Barrier(t)
-
-		world.editBody(t, comment.ID, "On beta, rewritten.")
-		afterTheEdit := world.cut(t)
-
-		world.requireNoBlockAtTheCut(t, "at a cut after the body edit whose refresh cleared the block",
-			commentAtTheCut(comment.ID), afterTheEdit)
 	})
 
 	t.Run("a legacy orphaning with no event, then a restoration that pins the block", func(t *testing.T) {
