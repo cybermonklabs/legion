@@ -316,19 +316,32 @@ func (seed writersIssueSeed) newRig(t *testing.T, options writersRigOptions) *wr
 	}
 	server := options.serverOptions(envoyURL)
 	issue, document := seed.issue, seed.document
+	listenerWall := time.Since(started)
+	var cloneWall, issueWall time.Duration
 	if options.clock == nil && options.agentStream == nil && options.envoyURL == "" && options.session == "" && !options.atSend {
+		cloneStarted := time.Now()
 		server.Store = storetest.OpenSnapshot(t, seed.database)
 		server.LeavesOwedSettlements = true
+		cloneWall = time.Since(cloneStarted)
 	}
+	serverStarted := time.Now()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, server)
+	serverWall := time.Since(serverStarted)
 	if server.Store == nil {
+		issueStarted := time.Now()
 		created := apitest.CreateInteractionIssue(t, handler, "ANS", writersIssueTitle, "The issue's spec.")
 		issue, document = created.Key, created.PrimaryArtifactID
+		issueWall = time.Since(issueStarted)
 	}
 	rig.AnswersFixture = &testserver.AnswersFixture{Handler: handler, Database: database, Deps: deps, Served: served, Issue: issue, Title: writersIssueTitle}
 	rig.document = document
+	rebaseStarted := time.Now()
 	rig.rebase(t)
+	rebaseWall := time.Since(rebaseStarted)
 	rig.observed.setup = time.Since(started)
+	t.Logf("answers-setup seeded=%t listener_ns=%d clone_ns=%d server_ns=%d issue_ns=%d rebase_ns=%d",
+		server.Store != nil, listenerWall.Nanoseconds(), cloneWall.Nanoseconds(), serverWall.Nanoseconds(),
+		issueWall.Nanoseconds(), rebaseWall.Nanoseconds())
 	t.Cleanup(func() {
 		t.Logf("answers-work setup_ns=%d catchups=%d catchup_ns=%d outboxes=%d outbox_ns=%d",
 			rig.observed.setup.Nanoseconds(), rig.observed.catchUps, rig.observed.catchUpWall.Nanoseconds(),

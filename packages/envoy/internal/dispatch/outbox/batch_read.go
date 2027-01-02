@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"strconv"
 	"time"
 
@@ -212,10 +213,23 @@ func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pend
 	})
 }
 
+var observeAnswerBatches = func() bool {
+	switch os.Getenv("TEST_TARGET") {
+	case "//packages/envoy/internal/dispatch/api/tests/sight:session_answers_writers_test",
+		"//packages/envoy/internal/dispatch/api/tests/sight:session_answers_attempts_test":
+		return true
+	}
+	return false
+}()
+
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
 	readAt := deps.now()
+	var batchStarted time.Time
+	if observeAnswerBatches {
+		batchStarted = time.Now()
+	}
 	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
 		publisherHold, holder, deps.take)
 	if err != nil {
@@ -238,6 +252,9 @@ func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []strin
 	rows.Close()
 	if err := rows.Err(); err != nil && !stopped {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
+	}
+	if observeAnswerBatches {
+		fmt.Fprintf(os.Stderr, "answers-batch-read rows=%d elapsed_ns=%d\n", len(pending), time.Since(batchStarted).Nanoseconds())
 	}
 	if len(pending) == 0 {
 		var held bool
