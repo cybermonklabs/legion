@@ -65,3 +65,11 @@ To do after the pod change: read the kept run f43f in the bucket; store.sh at d2
 
 ## 10:27Z
 - c-values-kept RECORDED as pass at d25a01fdebef530c27c7fb7cc3e1ff30ba396e5d. FinalReader: no fault; nine wording corrections taken. Next: handoff_complete pass with result/report.final. After #15987: carry to the merged head (run/carry list, independent reader, same controls).
+
+## 10:28Z
+- Handoff done (pass at d25a01fdeb, result 98547465-dcee-4666-8bad-c7c603b1df2f). Implementer: the next merge of main (train group g0102-5) has 20 conflicts, among them processes/processes.go, store/pool_leases.go, docs/moved_window_marks.go, refs/blocks.go. So the next head needs RUNS of the two-server sets and controls, not only a carry. Asked the implementer for the hand-solved list and the order of the migrations. Start: one.sh <head> <newest release> all legion-envoy-v102.0.0, plus readback. Check first which release is the newest and which one production runs.
+- Reviewer, 10:28Z: run c-values-kept AND store_test (store.sh <head>) again at the next head. They read the solved merge before it is pushed; the implementer sends the head. Start nothing before that.
+
+## 10:34Z
+- MY ERROR: v102.7.1 was not the newest release in d25a01fdeb; v106.1.0 (07:43Z) was. Corrected result 636db741-8dc5-4abb-b826-e8d3b932822a. ALWAYS list the releases (gh api repos/cybermonklabs/legion/releases) and test ancestry right before a launch.
+- Architect, 10:29Z: run the two-server sets AND controls on the implementer's solved scratch commit as soon as they send it, beside v102.0.0 and v106.1.0 (plus the newest release that commit contains, if later). Same tree in our files after the landing: carry. Else repeat what differs. v106.1.0 has #11493: a plain post is a comment there, so lines on message lists will read differently.
