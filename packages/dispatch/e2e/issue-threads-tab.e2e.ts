@@ -10,7 +10,13 @@ import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { type FirstLoadRecord, TIMING_MARK } from "../web/src/lib/timing-contract";
 import { expectAgentNamed } from "./agent-name";
-import { setLiveSessions } from "./agents";
+import {
+  asLegionSession,
+  type FakeSession,
+  issueRoleToken,
+  pollAgentListEvery,
+  setLiveSessions,
+} from "./agents";
 import {
   answerAsk,
   createAsk,
@@ -24,8 +30,10 @@ import {
   getComment,
   getIssueEvents,
   getMyState,
+  listAgents,
   listMyReplies,
   patchIssue,
+  putIssueRoleHolders,
   putIssueState,
   replyToCommentDelivery,
   resolveAsk,
@@ -901,6 +909,224 @@ test("New thread writes a comment to the agent the reader chooses: it opens that
         list(page).locator("[data-inbox-row]"),
         `${width} px: the list holds the comment and one row for the new thread`
       ).toHaveCount(2);
+    } finally {
+      await alice.close();
+    }
+  }
+});
+
+const CHOOSER_OTHERS = 120;
+
+interface ChooserSeed {
+  readonly key: string;
+  readonly live: FakeSession;
+  readonly newcomer: FakeSession;
+  readonly others: readonly FakeSession[];
+  readonly reviewer: FakeSession;
+  readonly vacant: string;
+}
+
+function chooserSession(ordinal: number, title: string, roles: string[] = []): FakeSession {
+  return {
+    capabilities: ["aside", "btw", "steer"],
+    dir: `/workspaces/chooser-${ordinal}`,
+    roles,
+    session_id: `019b2c03-0000-7000-8000-${ordinal.toString(16).padStart(12, "0")}`,
+    title,
+  };
+}
+
+async function listChooserAgents(seed: ChooserSeed, again: boolean): Promise<void> {
+  const now = Date.now();
+  const count = seed.others.length;
+  const listed = [
+    { ...seed.live, last_seen: now - (again ? 500 : (count + 60) * 1_000) },
+    ...seed.others.map((one, index) => ({
+      ...one,
+      last_seen: now - (again ? count - index : index + 1) * 1_000,
+    })),
+    ...(again
+      ? [
+          { ...seed.newcomer, last_seen: now - 1_000 },
+          { ...seed.reviewer, last_seen: now - 1_000 },
+        ]
+      : []),
+  ];
+  await setLiveSessions(listed);
+  const wanted = listed.map((one) => one.session_id).sort();
+  await expect
+    .poll(async () => (await listAgents()).map((one) => one.session_id).sort(), {
+      message: "Dispatch lists the chooser's agents",
+    })
+    .toEqual(wanted);
+}
+
+async function seedChooser(): Promise<ChooserSeed> {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    title: "New thread chooses among the issue's agents",
+  });
+  const vacant = issueRoleToken(issue.key, "reviewer");
+  const seed: ChooserSeed = {
+    key: issue.key,
+    live: chooserSession(1, "Writer of the issue"),
+    newcomer: chooserSession(CHOOSER_OTHERS + 3, "Legion architect · ALPHA-0"),
+    others: Array.from({ length: CHOOSER_OTHERS }, (_unused, index) =>
+      chooserSession(index + 3, `Legion implementer · ALPHA-${index + 1}`, [
+        issueRoleToken(`ALPHA-${index + 1}`, "implementer"),
+      ])
+    ),
+    reviewer: chooserSession(2, "Reviewer of the issue", [vacant]),
+    vacant,
+  };
+  await listChooserAgents(seed, false);
+  const reviewer = seed.reviewer.session_id;
+  await putIssueRoleHolders(issue.key, [{ role: "reviewer", session: reviewer }]);
+  await createComment(
+    issue.key,
+    { body: "The review of the build is done." },
+    asLegionSession(reviewer, "reviewer", issue.key)
+  );
+  await createMessage(issue.key, { body: "The build of the day passed." }, asSession(seed.live));
+  return seed;
+}
+
+// SLOW(>=2s): it lists 123 live agents twice for each width and opens New thread at three widths.
+test("New thread's chooser puts the issue's agents first and the 120 agents of another project after them, moves no row when the registry is read again, also when an agent of the issue comes online, chooses by press and by ArrowDown and Enter with its mark, reaches the message box with one Tab from its filter, and sends to the chosen agent @phone", async ({
+  browser,
+}, testInfo) => {
+  const seed = await seedChooser();
+  const live = `session:${seed.live.session_id}`;
+  const vacant = `role:${seed.vacant}`;
+  const newcomer = `session:${seed.newcomer.session_id}`;
+  const reviewer = `session:${seed.reviewer.session_id}`;
+  const others = seed.others.flatMap((one) => [
+    `session:${one.session_id}`,
+    ...(one.roles ?? []).map((role) => `role:${role}`),
+  ]);
+  const phone = testInfo.project.use.isMobile === true;
+  const sizes = phone
+    ? ([[390, 844]] as const)
+    : ([
+        [1440, 900],
+        [1024, 768],
+        [390, 844],
+      ] as const);
+  for (const [width, height] of sizes) {
+    await listChooserAgents(seed, false);
+    const alice = await asUser(browser, "alice", { viewport: { height, width } });
+    try {
+      await pollAgentListEvery(alice, 500);
+      const page = await alice.newPage();
+      await page.goto(threadsAt(seed.key));
+      await expect(list(page).locator("[data-inbox-row]").first()).toBeVisible();
+      const composer = page.locator("[data-issue-threads-new]");
+      await page
+        .locator("[data-issue-threads-head]")
+        .getByRole("button", { exact: true, name: "New thread" })
+        .click();
+      await composer.getByRole("button", { exact: true, name: "Message" }).click();
+      const chooser = composer.getByRole("listbox", { exact: true, name: "Agent" });
+      const option = (target: string) => chooser.locator(`[data-thread-party="${target}"]`);
+      const order = () =>
+        chooser
+          .getByRole("option")
+          .evaluateAll((all) => all.map((one) => one.getAttribute("data-thread-party") ?? ""));
+
+      await expect(chooser.getByRole("option")).toHaveCount(2 + others.length);
+      const first = await order();
+      expect(first.slice(0, 2), `${width} px: the issue's agents stand first`).toEqual([
+        live,
+        vacant,
+      ]);
+      expect(
+        first.slice(2).sort(),
+        `${width} px: every other agent the @ picker offers follows them`
+      ).toEqual([...others].sort());
+      await expect(
+        composer
+          .locator("[data-agent-choice]")
+          .getByRole("listbox", { exact: true, name: "Agent" }),
+        `${width} px: the shared recipient list draws the chooser`
+      ).toHaveCount(1);
+
+      const tops = () =>
+        chooser
+          .getByRole("option")
+          .evaluateAll((all) =>
+            Object.fromEntries(
+              all.map((one) => [
+                one.getAttribute("data-thread-party") ?? "",
+                Math.round(one.getBoundingClientRect().top),
+              ])
+            )
+          );
+      const before = await tops();
+      await listChooserAgents(seed, true);
+      await expect(
+        option(newcomer),
+        `${width} px: the registry read again lists the new agent`
+      ).toHaveCount(1);
+      await expect(
+        option(reviewer),
+        `${width} px: the registry read again lists the issue's reviewer, now online`
+      ).toHaveCount(1);
+      if (width === 1440) {
+        const after = await tops();
+        expect(
+          Object.fromEntries(first.map((target) => [target, after[target]])),
+          `${width} px: the y of each row when the issue's reviewer comes online`
+        ).toEqual(before);
+      }
+      expect(
+        await order(),
+        `${width} px: no row moves when the registry is read again, and the new agents stand last, the issue's reviewer first of them`
+      ).toEqual([...first, reviewer, newcomer]);
+
+      for (const target of [live, vacant]) {
+        if (phone) await option(target).tap();
+        else await option(target).click();
+        await expect(option(target), `${width} px: a press chooses ${target}`).toHaveAttribute(
+          "aria-selected",
+          "true"
+        );
+        await expect(
+          option(target).locator('svg[data-icon="check"]'),
+          `${width} px: the chosen ${target} carries its mark`
+        ).toBeVisible();
+      }
+      const filter = composer.getByRole("combobox", { exact: true, name: "Filter agents" });
+      await filter.focus();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press("Enter");
+      await expect(
+        option(live),
+        `${width} px: ArrowDown and Enter choose the first row`
+      ).toHaveAttribute("aria-selected", "true");
+      await expect(option(vacant)).toHaveAttribute("aria-selected", "false");
+      const box = composer.getByRole("textbox", { exact: true, name: "Message" });
+      await filter.focus();
+      await page.keyboard.press("Tab");
+      await expect(
+        box,
+        `${width} px: one Tab from the filter reaches the message box`
+      ).toBeFocused();
+
+      const words = `A new thread to the issue's writer at ${width} px.`;
+      await box.fill(words);
+      const stored = page.waitForResponse(
+        (response) =>
+          response.request().method() === "POST" &&
+          new URL(response.url()).pathname === `/api/v1/issues/${seed.key}/comments`
+      );
+      await composer.getByRole("button", { exact: true, name: "Send" }).click();
+      const response = await stored;
+      expect(response.status(), `${width} px: the message is stored`).toBe(201);
+      expect(response.request().postDataJSON(), `${width} px: whom it names`).toMatchObject({
+        body: words,
+        mentions: [{ target: live }],
+      });
     } finally {
       await alice.close();
     }

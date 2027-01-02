@@ -136,22 +136,22 @@ function touchPage(browser: Browser, check: (page: Page) => Promise<void>): Prom
   );
 }
 
-function cutOutline(option: Locator): Promise<string[]> {
+function cutMark(option: Locator): Promise<string[]> {
   return option.evaluate((element) => {
     const list = element.closest('[role="listbox"]');
     if (list === null) throw new Error("the option stands in no list");
-    const style = getComputedStyle(element);
-    if (style.outlineStyle === "none") return ["nothing read: the option draws no outline"];
-    const reach = Number.parseFloat(style.outlineWidth) + Number.parseFloat(style.outlineOffset);
+    if (!getComputedStyle(element).boxShadow.includes("inset")) {
+      return ["nothing read: the option draws no ring"];
+    }
     const box = element.getBoundingClientRect();
     const edge = list.getBoundingClientRect();
     const left = edge.left + list.clientLeft;
     const top = edge.top + list.clientTop;
     const cuts = {
-      bottom: box.bottom + reach - (top + list.clientHeight),
-      left: left - (box.left - reach),
-      right: box.right + reach - (left + list.clientWidth),
-      top: top - (box.top - reach),
+      bottom: box.bottom - (top + list.clientHeight),
+      left: left - box.left,
+      right: box.right - (left + list.clientWidth),
+      top: top - box.top,
     };
     return Object.entries(cuts).flatMap(([side, cut]) =>
       cut > 0.5 ? [`${element.textContent}: ${cut.toFixed(1)} px cut off at the ${side}`] : []
@@ -862,7 +862,7 @@ test("on a touch screen the chips of the box keep their press areas off a refuse
 
 // SLOW(>=2s): a sign-in and a load of Threads, on which the keyboard goes through each of twelve
 // agents' rows.
-test("New thread's list of agents scrolls, presses none of its two-line rows together, and shows the whole outline of the agent that has the keyboard", async ({
+test("New thread's list of agents scrolls, presses none of its two-line rows together, and shows the whole ring of the agent its arrows mark", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -908,15 +908,21 @@ test("New thread's list of agents scrolls, presses none of its two-line rows tog
     const cuts: string[] = [];
     await filter.focus();
     for (const option of await options.all()) {
-      await page.keyboard.press("Tab");
-      await expect(option, "Tab left the order of the agents").toBeFocused();
-      cuts.push(...(await cutOutline(option)));
+      await page.keyboard.press("ArrowDown");
+      await expect(option, "ArrowDown left the order of the agents").toHaveAttribute(
+        "data-active",
+        ""
+      );
+      cuts.push(...(await cutMark(option)));
     }
     await filter.fill("Agent 7");
     await expect(options, "the filter leaves other agents than Agent 7").toHaveCount(1);
-    await filter.press("Tab");
-    await expect(options, "Tab from the filter missed the one agent left").toBeFocused();
-    cuts.push(...(await cutOutline(options)).map((cut) => `alone, ${cut}`));
+    await filter.press("ArrowDown");
+    await expect(options, "ArrowDown from the filter missed the one agent left").toHaveAttribute(
+      "data-active",
+      ""
+    );
+    cuts.push(...(await cutMark(options)).map((cut) => `alone, ${cut}`));
     expect(cuts).toEqual([]);
   } finally {
     await alice.close();

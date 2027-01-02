@@ -1,10 +1,28 @@
-import { type ReactNode, type RefObject, useRef, useState } from "react";
+import { Listbox, ListboxOption, PaletteScope, useListbox } from "@legion/design/ui";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, type RefObject, useId, useMemo, useRef, useState } from "react";
 
+import { issueCollaboratorsQuery } from "../../api/queries";
 import { MultiSelect } from "../../components/MultiSelect";
+import { SearchBox } from "../../components/SearchBox";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
+import { plainDelivery } from "../conversation/delivery";
 import { useCachedAgentText } from "../refs/AgentName";
 import { registeredAgent, useAgentRows } from "../refs/agent-registry";
+import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
+import { DetailAndSeen } from "../refs/RefPickerList";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { type AgentChoices, issueAgentsFirst, keptInPlace } from "./agent-choices";
 
-interface AgentRecipientListProps {
+interface AgentChoice {
+  readonly choices: AgentChoices | undefined;
+  readonly chosen: string | undefined;
+  readonly filterLabel: string;
+  readonly label: string;
+  readonly onChoose: (target: string) => void;
+}
+
+interface RecipientsProps {
   readonly disabled?: boolean;
   readonly label: string;
   readonly onChange: (selected: string[]) => void;
@@ -12,13 +30,25 @@ interface AgentRecipientListProps {
   readonly triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
-export function AgentRecipientList({
+type AgentRecipientListProps =
+  | (RecipientsProps & { readonly choice?: undefined })
+  | { readonly choice: AgentChoice };
+
+export function AgentRecipientList(props: AgentRecipientListProps): ReactNode {
+  return props.choice === undefined ? (
+    <Recipients {...props} />
+  ) : (
+    <AgentChoiceList choice={props.choice} />
+  );
+}
+
+function Recipients({
   disabled,
   label,
   onChange,
   selected,
   triggerRef,
-}: AgentRecipientListProps): ReactNode {
+}: RecipientsProps): ReactNode {
   const { agents, isError, isPending, refetch } = useAgentRows();
   const text = useCachedAgentText();
   const [open, setOpen] = useState(false);
@@ -57,5 +87,114 @@ export function AgentRecipientList({
       triggerRef={triggerRef}
       triggerSizing="fill"
     />
+  );
+}
+
+export function useAgentChoices(issueKey: string): AgentChoices | undefined {
+  const text = useCachedAgentText();
+  const live = useAgentRows();
+  const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
+  const settled = !live.isPending && !collaborators.isPending;
+  const fresh = useMemo(() => {
+    if (!settled) return undefined;
+    const issueAgents = collaborators.data?.agents ?? [];
+    const stopped = live.current ? stoppedRoleOptions(live.agents, issueAgents, text) : [];
+    return issueAgentsFirst(
+      [
+        ...mentionOptions(live.agents, text).map((option) => ({
+          delivery: plainDelivery([option.capabilities]),
+          option,
+        })),
+        ...stopped.map((option) => ({ delivery: "aside" as const, option })),
+      ],
+      issueAgents
+    );
+  }, [collaborators.data, live.agents, live.current, settled, text]);
+  const [placed, setPlaced] = useState<{
+    readonly from: AgentChoices;
+    readonly kept: AgentChoices;
+  }>();
+  if (fresh !== undefined && placed?.from !== fresh) {
+    setPlaced({ from: fresh, kept: keptInPlace(placed?.kept ?? null, fresh) });
+  }
+  return placed?.kept;
+}
+
+function AgentChoiceList({ choice }: { readonly choice: AgentChoice }): ReactNode {
+  const { chosen, onChoose } = choice;
+  const parties = choice.choices?.parties;
+  const listId = useId();
+  const list = useListbox({
+    id: listId,
+    labelOf: (target) => {
+      const option = parties?.get(target)?.option;
+      return option === undefined ? target : `${option.title}\n${option.detail}`;
+    },
+    normalize: (words) => words.toLocaleLowerCase(),
+    onMark: (target) =>
+      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
+    onPick: onChoose,
+    options: choice.choices?.order ?? [],
+    startOn: null,
+  });
+
+  return (
+    <div className="flex min-w-0 flex-col gap-2" data-agent-choice="">
+      <span
+        className={`text-sm font-medium ${pageInkText}`}
+        id={`${listId}-name`}
+        data-page-chrome=""
+      >
+        {choice.label}
+      </span>
+      <SearchBox
+        combobox={{
+          activeId: list.activeId,
+          controls: list.optionsId,
+          expanded: true,
+        }}
+        label={choice.filterLabel}
+        maxLength={null}
+        onBlur={() => list.setActive(null)}
+        onChange={list.search}
+        onKeyDown={list.keys}
+        placeholder={choice.filterLabel}
+        size="compact"
+        value={list.query}
+      />
+      <PaletteScope name="page">
+        <Listbox
+          aria-labelledby={`${listId}-name`}
+          className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
+          id={list.optionsId}
+        >
+          {list.visible.map((target) => {
+            const option = parties?.get(target)?.option;
+            if (option === undefined) return null;
+            return (
+              <ListboxOption
+                active={target === list.active}
+                data-thread-party={target}
+                id={list.rowId(target)}
+                key={target}
+                mark="check"
+                onClick={() => onChoose(target)}
+                selected={target === chosen}
+                tabIndex={-1}
+              >
+                <span className="flex min-w-0 flex-col [overflow-wrap:anywhere]">
+                  <span className="font-medium" data-author-text="">
+                    {option.title}
+                  </span>
+                  <span className={`text-xs ${pageMutedText}`} data-author-text="">
+                    <DetailAndSeen detail={option.detail} seen={option.lastSeen} />
+                  </span>
+                </span>
+              </ListboxOption>
+            );
+          })}
+        </Listbox>
+      </PaletteScope>
+    </div>
   );
 }

@@ -670,7 +670,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                 mark="plus"
                 onClick={() => create(createValue)}
                 onClickCapture={focusSearchFirst}
-                onMouseDown={(event) => event.preventDefault()}
                 selected={false}
                 whole={wholeWords}
                 words={createLabel(createValue)}

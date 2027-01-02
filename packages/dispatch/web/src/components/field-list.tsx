@@ -104,7 +104,6 @@ export function ChoiceRows({
           active={false}
           aria-disabled="true"
           mark={mark}
-          onMouseDown={(event) => event.preventDefault()}
           selected={held.selected}
           words={held.words}
         />
@@ -126,7 +125,6 @@ export function ChoiceRows({
             onClickCapture={
               onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
             }
-            onMouseDown={(event) => event.preventDefault()}
             selected={picked(value)}
             shortcut={shortcutOf?.(value)}
             tabIndex={optionTabIndex}

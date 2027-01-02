@@ -1,19 +1,25 @@
-import type { ComponentPropsWithRef, ReactNode, Ref } from "react";
+import type { ComponentPropsWithRef, MouseEvent, ReactNode, Ref } from "react";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
 const TOUCH_ROOM =
   "any-pointer-coarse:grid any-pointer-coarse:grid-cols-1 any-pointer-coarse:gap-2 any-pointer-coarse:pt-2 any-pointer-coarse:pb-1 any-pointer-coarse:pointer-fine:gap-4 any-pointer-coarse:pointer-fine:pt-4 any-pointer-coarse:pointer-fine:pb-2";
 
-export type ListboxProps = Omit<ComponentPropsWithRef<"div">, "role" | "aria-multiselectable"> & {
+export type ListboxProps = Omit<
+  ComponentPropsWithRef<"div">,
+  "role" | "aria-multiselectable" | "onMouseDown"
+> & {
   readonly grouped?: boolean;
   readonly multiple?: boolean;
 };
+
+const keepFocus = (event: MouseEvent) => event.preventDefault();
 
 export function Listbox({
   className = "",
   grouped = false,
   multiple = false,
+  tabIndex = -1,
   ...props
 }: ListboxProps) {
   return (
@@ -21,7 +27,9 @@ export function Listbox({
       {...props}
       aria-multiselectable={multiple ? "true" : undefined}
       className={grouped ? className : `${TOUCH_ROOM} ${className}`}
+      onMouseDown={keepFocus}
       role="listbox"
+      tabIndex={tabIndex}
     />
   );
 }
