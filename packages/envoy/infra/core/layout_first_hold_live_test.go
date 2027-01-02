@@ -20,7 +20,6 @@ import (
 	"github.com/nats-io/nats.go/micro"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -100,7 +99,7 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Equal(t, 1, pulled, "the listener's pull")
 
 	for _, bucket := range []struct{ name, writer, key string }{
-		{consumernames.SessionBucket, rigListener, "layout-key"},
+		{bus.InterestBucket, rigListener, "layout-key"},
 		{bus.WebhookRedeliveryBucket, rigDispatch, "layout-key"},
 	} {
 		_, err := rigJetStream(t, side.Conn).CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket.name, Storage: jetstream.MemoryStorage})
