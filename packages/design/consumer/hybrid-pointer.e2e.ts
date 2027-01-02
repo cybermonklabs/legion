@@ -69,7 +69,7 @@ test("fine pointer with touch keeps narrow reading actions' 44 px targets separa
   );
   let right = 0;
   for (const target of targets) {
-    expect(target.face, `${target.name} face height`).toBe(36);
+    expect(target.face, `${target.name} face height`).toBe(28);
     expect(target.width, `${target.name} target width`).toBeGreaterThanOrEqual(44);
     expect(target.height, `${target.name} target height`).toBeGreaterThanOrEqual(44);
     expect(

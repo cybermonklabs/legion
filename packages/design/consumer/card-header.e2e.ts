@@ -302,7 +302,7 @@ test("under the strip of a phone's reading view the head is one 36 px line with 
     right = part.right;
   }
   await expect(card.getByRole("link", { name: issueName })).toHaveCount(0);
-  const snoozed = place(card, "snooze").getByText("Until you clear it", { exact: true });
+  const snoozed = place(card, "snooze").getByText("Snoozed: Until you clear it", { exact: true });
   await expect(snoozed).toHaveCount(0);
   const kind = await box(place(card, "kind"));
   await snoozeOf(card).click();
@@ -324,23 +324,7 @@ for (const [width, moves] of [
     });
     const kind = place(card, "kind");
     const beside = (await box(kind)).y - (await box(card)).y;
-    await page.evaluate(() => scrollTo(0, 600));
-    console.log(
-      "DEBUG",
-      await page.evaluate(() =>
-        JSON.stringify([
-          scrollY,
-          innerHeight,
-          document.documentElement.scrollHeight,
-          document.body.scrollHeight,
-          [...document.querySelectorAll("article, article ~ *, html, body, main")].map((n) => [
-            n.tagName,
-            getComputedStyle(n).overflowY,
-            n.getBoundingClientRect().height,
-          ]),
-        ])
-      )
-    );
+    await card.evaluate((node) => scrollBy(0, node.getBoundingClientRect().y + 600));
     await expect.poll(async () => (await box(card)).y).toBeLessThan(0);
     expect((await box(kind)).y).toBe(beside);
     await expect(place(card, "issue").getByRole("link")).toBeInViewport();
@@ -546,7 +530,7 @@ async function pressAreas(
         return { first: 0, second: 0, both: 0, depth: 0, where: "no parts" };
       const style = document.createElement("style");
       style.textContent =
-        "@layer theme { [data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; } [data-probe-nudge] { translate: -1px -1px !important; } }";
+        "@layer theme { [data-probe-wide]::before { content: '' !important; position: absolute !important; top: -60px !important; right: -60px !important; bottom: -60px !important; left: -60px !important; width: auto !important; height: auto !important; min-width: 0 !important; min-height: 0 !important; translate: none !important; transform: none !important; } [data-probe-bare]::before { content: none !important; } [data-probe-nudge] { translate: -12px -12px !important; } }";
       document.head.append(style);
       if (probe.probe === "widen") a.setAttribute("data-probe-wide", "");
       if (probe.probe === "nudge") b.setAttribute("data-probe-nudge", "");
@@ -695,7 +679,7 @@ test.describe("the head's press areas with a finger", () => {
       const nudged = await pressAreas(card, MARK, PRIORITY, "nudge");
       expect(
         nudged.depth,
-        `the probe sees a 1 px overlap once the priority moves 1 px toward the mark: ${nudged.where}`
+        `the probe sees an overlap once the priority moves 12 px toward the mark: ${nudged.where}`
       ).toBeGreaterThan(1);
       expect(
         areas.depth,

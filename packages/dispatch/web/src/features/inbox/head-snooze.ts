@@ -1,8 +1,4 @@
-import type {
-  CardHeaderNote,
-  CardHeaderSnooze,
-  CardHeaderTime,
-} from "@legion/design/compositions";
+import type { CardHeaderNote, CardHeaderSnooze, CardHeaderTime } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 
 import { heldPress } from "../../components/held-press";

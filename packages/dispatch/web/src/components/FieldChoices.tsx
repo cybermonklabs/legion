@@ -129,9 +129,9 @@ export function FieldChoices({
     id: listId,
     labelOf,
     normalize: listed.normalize,
-    onMark: (value) => showRow(rowId(value), list.current, head.current),
     onPick: (value) => pick(value),
     options: listed.options,
+    show: (value) => showRow(rowId(value), list.current, head.current),
     startOn: startQuery === undefined ? listed.options.find(chosen) : undefined,
     startQuery,
   });

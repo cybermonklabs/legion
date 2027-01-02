@@ -10,7 +10,6 @@ import {
   type PickerTriggerLook,
   type PickerTriggerProps,
   type RestoreFocus,
-  scrollToShow,
   shownSpan,
   ToolbarButton,
   useListbox,
@@ -262,16 +261,16 @@ export function useListControl(props: MultiSelectProps) {
     searchProps,
     setActive: setActiveValue,
     setQuery,
+    show: showOption,
     visible: visibleOptions,
   } = useListbox({
     extraRow: createRow,
     id,
     labelOf,
     normalize: normalizeValue,
-    onMark: (row) => {
+    onMark: () => {
       letGo(opening);
       awaiting.current = null;
-      showOption(row);
     },
     onPick: (row) => {
       if (row === createValue) create(row);
@@ -437,12 +436,6 @@ export function useListControl(props: MultiSelectProps) {
     const top = head.getBoundingClientRect().bottom;
     const bottom = footRef.current?.getBoundingClientRect().top ?? shownSpan(box).bottom;
     return { bottom, box, top };
-  };
-  const showOption = (value: string) => {
-    const option = document.getElementById(rowId(value));
-    if (option === null) return;
-    const shown = rowsShown();
-    if (shown !== null) scrollToShow(shown.box, option.getBoundingClientRect(), shown);
   };
   useLayoutEffect(() => {
     const awaited = awaiting.current;

@@ -96,6 +96,7 @@ export interface UseListboxOptions {
   readonly onMark?: (row: string) => void;
   readonly onPick: (row: string) => void;
   readonly options: readonly string[];
+  readonly show?: (row: string) => void;
   readonly startOn?: string | null | undefined;
   readonly startQuery?: string | undefined;
 }
@@ -118,6 +119,7 @@ export interface ListboxState extends ListboxRowsState {
     readonly value: string;
   };
   readonly setQuery: (text: string) => void;
+  readonly show: (row: string) => void;
   readonly visible: readonly string[];
 }
 
@@ -129,16 +131,21 @@ export function useListbox({
   onMark,
   onPick,
   options,
+  show: ownShow,
   startOn,
   startQuery,
 }: UseListboxOptions): ListboxState {
   const rowId = (row: string) => `${id}-option-${encodeURIComponent(row)}`;
   const optionsId = `${id}-options`;
-  const showMarked = (row: string) => {
+  const showDrawn = (row: string) => {
     const drawn = document.getElementById(rowId(row));
     if (drawn !== null) showRow(drawn);
   };
-  const show = onMark ?? showMarked;
+  const show = ownShow ?? showDrawn;
+  const mark = (row: string) => {
+    onMark?.(row);
+    show(row);
+  };
   const [query, setQuery] = useState(startQuery ?? "");
   const words = query.trim();
   const needle = normalize(words);
@@ -147,7 +154,7 @@ export function useListbox({
   const extra = extraRow?.(words);
   const rows = extra === undefined ? visible : [...visible, extra];
   const list = useListboxRows({
-    onMark: show,
+    onMark: mark,
     onPick,
     rowOf: (marked) => rows.find((row) => normalize(row) === normalize(marked)),
     rows,
@@ -155,15 +162,21 @@ export function useListbox({
     waits: true,
   });
   const typed = useRef(false);
+  const wasDrawn = useRef(false);
   useLayoutEffect(() => {
-    if (!typed.current) return;
+    const drawn = document.getElementById(optionsId) !== null;
+    const opens = drawn && !wasDrawn.current;
+    const searched = typed.current;
+    wasDrawn.current = drawn;
     typed.current = false;
-    if (list.active !== undefined) show(list.active);
+    if (list.active === undefined) return;
+    if (searched) mark(list.active);
+    else if (opens) show(list.active);
   });
-  const search = (text: string, mark?: string) => {
+  const search = (text: string, row?: string) => {
     typed.current = true;
     setQuery(text);
-    list.setActive(mark);
+    list.setActive(row);
   };
   const activeId = list.active === undefined ? undefined : rowId(list.active);
   return {
@@ -187,6 +200,7 @@ export function useListbox({
       value: query,
     },
     setQuery,
+    show,
     visible,
   };
 }

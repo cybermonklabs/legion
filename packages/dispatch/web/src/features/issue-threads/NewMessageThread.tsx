@@ -52,10 +52,10 @@ export function NewMessageThread({
       return option === undefined ? target : `${option.title}\n${option.detail}`;
     },
     normalize: (words) => words.toLocaleLowerCase(),
-    onMark: (target) =>
-      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
     onPick: setChosen,
     options: [...parties.keys()],
+    show: (target) =>
+      document.getElementById(list.rowId(target))?.scrollIntoView({ block: "nearest" }),
     startOn: null,
   });
 

@@ -12,6 +12,7 @@ import {
   ListboxOption,
   ListboxRow,
   ListboxSearch,
+  ListboxStatus,
 } from "./index";
 
 const ROWS = ["api", "docs", "web"];
@@ -275,6 +276,27 @@ test("a picker's head names no second box, its notes are no rows and its foot is
     fireEvent.click(screen.getByRole("button", { name: "Clear labels" }));
     expect(pressed).toEqual(["clear"]);
   } finally {
+    view.unmount();
+  }
+});
+
+test("the status line is drawn empty before it takes its words, also where it opens with words", async () => {
+  const drawn: string[] = [];
+  const watch = new MutationObserver((changes) => {
+    for (const change of changes)
+      for (const node of change.addedNodes)
+        drawn.push(`${node.nodeName} ${(node as Element).getAttribute("role")}`);
+  });
+  watch.observe(document.body, { childList: true, subtree: true });
+  const view = render(<ListboxStatus>No labels</ListboxStatus>);
+  try {
+    expect((await screen.findByText("No labels")).closest("[role='status']")).not.toBeNull();
+    for (const change of watch.takeRecords())
+      for (const node of change.addedNodes)
+        drawn.push(`${node.nodeName} ${(node as Element).getAttribute("role")}`);
+    expect(drawn.at(-1), "the words came by themselves, after the line").toBe("P null");
+  } finally {
+    watch.disconnect();
     view.unmount();
   }
 });

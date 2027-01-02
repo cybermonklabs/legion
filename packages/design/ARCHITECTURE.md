@@ -120,9 +120,10 @@ This package has no `AGENTS.md`.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
   `useListbox` also builds the ids of the parts from the `id` of the list: a row takes `rowId(row)`, and the `Listbox` takes `optionsId`.
   The text box spreads `searchProps`, which holds its id, its words, its keys and the names of the list and of the marked row.
-  The hook scrolls the panel until the marked row shows, unless the caller gives an `onMark` of its own.
+  The hook scrolls the panel until the marked row shows: when the list opens, after a move and after typed words.
+  A caller with another way to bring a row into view gives it as `show`; `onMark` only tells the caller that a move or typed words marked a row.
   A closed button that opens such a list asks `listboxOpeningWords(event)`: an arrow opens the list, a typed letter opens it with that letter in the text box, and `undefined` leaves the key alone.
-  `ListboxStatus` says aloud that no row matches; it stays drawn while it is empty, since a screen reader hears only a change in a region that is already there.
+  `ListboxStatus` says aloud that no row matches; it stays drawn while it is empty and takes its words after it is drawn, since a screen reader hears only a change in a region that is already there.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 

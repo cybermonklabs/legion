@@ -199,6 +199,23 @@ test("a priority pick Dispatch refuses says Dispatch's reason with Retry and add
   }
 });
 
+test("in the list of the head's priority the key 0 picks P0 at once, and its repeats pick nothing more", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<never>();
+  const patchIssue = answerIssuePatches().mockImplementation(async () => sent.promise);
+  const { head, view } = openHead();
+  try {
+    await user.click(within(head).getByRole("button", { name: /^Priority of CORE-1/u }));
+    await screen.findByRole("listbox", { name: "Priority of CORE-1 options" });
+    await user.keyboard("{0>3/}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
 test("Discard on a refused priority pick takes the note away, keeps the priority the issue holds and sends nothing more", async () => {
   const user = userEvent.setup();
   const patchIssue = answerIssuePatches().mockRejectedValue(

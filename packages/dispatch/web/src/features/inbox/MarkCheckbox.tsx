@@ -35,12 +35,7 @@ export function MarkCheckbox({
 }): ReactNode {
   const inputId = useId();
   const box = (
-    <Checkbox
-      {...markBox(id, marked, name, onMark)}
-      {...MARK_MARK}
-      id={inputId}
-      labelHidden
-    />
+    <Checkbox {...markBox(id, marked, name, onMark)} {...MARK_MARK} id={inputId} labelHidden />
   );
   if (!pressLabel) return box;
   return (

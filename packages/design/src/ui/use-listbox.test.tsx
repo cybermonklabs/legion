@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { type ListboxKeys, useListbox, useListboxRows } from "./index";
@@ -224,14 +224,16 @@ test.each([
   expect(says("Left")).toBe("");
 });
 
-function Plain() {
+function Plain({ onMark, startOn }: { onMark?: (row: string) => void; startOn?: string }) {
   const [picked, setPicked] = useState("");
   const list = useListbox({
     id: "plain",
     labelOf: (option) => option,
     normalize: (words) => words.toLowerCase(),
+    onMark,
     onPick: setPicked,
     options: FRUIT,
+    startOn,
   });
   return (
     <div data-testid="panel" style={{ overflowY: "auto" }}>
@@ -266,19 +268,54 @@ test("the search box takes its id, its words, its keys and the names of the list
   expect(marked()).toBeNull();
 });
 
-test("where the caller shows no row itself, the panel scrolls until the marked row is in it", () => {
-  render(<Plain />);
-  const panel = screen.getByTestId("panel");
-  Object.defineProperty(panel, "clientHeight", { value: 30 });
-  panel.getBoundingClientRect = () => new DOMRect(0, 0, 100, 30);
-  screen.getAllByRole("option").forEach((row, at) => {
-    row.getBoundingClientRect = () => new DOMRect(0, at * 20 - panel.scrollTop, 100, 20);
+function rowsOf20(run: (panel: () => HTMLElement) => void) {
+  const rect = spyOn(Element.prototype, "getBoundingClientRect");
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  if (height === undefined) throw new Error("this DOM keeps clientHeight somewhere else");
+  const panel = () => screen.getByTestId("panel");
+  rect.mockImplementation(function (this: Element) {
+    const row = screen.queryAllByRole("option").indexOf(this as HTMLElement);
+    return row < 0
+      ? new DOMRect(0, 0, 100, 30)
+      : new DOMRect(0, row * 20 - panel().scrollTop, 100, 20);
   });
-  const shown = ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp"].map((key) => {
-    press(key);
-    return panel.scrollTop;
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { ...height, get: () => 30 });
+  try {
+    run(panel);
+  } finally {
+    rect.mockRestore();
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+  }
+}
+
+const WALK = ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp"];
+
+test.each([
+  ["without a caller's onMark", false],
+  ["beside a caller's onMark", true],
+])("%s the panel scrolls until the marked row is in it", (_, told) => {
+  rowsOf20((panel) => {
+    const marks: string[] = [];
+    render(<Plain onMark={told ? (row) => marks.push(row) : undefined} />);
+    const shown = WALK.map((key) => {
+      press(key);
+      return panel().scrollTop;
+    });
+    expect(shown, "Banana, Cherry, Apple, Cherry").toEqual([10, 30, 0, 30]);
+    expect(marks).toEqual(told ? ["Banana", "Cherry", "Apple", "Cherry"] : []);
   });
-  expect(shown, "Banana, Cherry, Apple, Cherry").toEqual([10, 30, 0, 30]);
+});
+
+test("a list that opens with a row marked far down shows that row, and tells the caller of no move", () => {
+  rowsOf20((panel) => {
+    const marks: string[] = [];
+    render(<Plain onMark={(row) => marks.push(row)} startOn="Cherry" />);
+    expect(panel().scrollTop).toBe(30);
+    expect(marks).toEqual([]);
+    panel().scrollTop = 0;
+    fireEvent.keyDown(words(), { key: "Shift" });
+    expect(panel().scrollTop, "a reader's own scroll stays").toBe(0);
+  });
 });
 
 function Ready({

@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode, Ref } from "react";
+import { type ComponentPropsWithRef, type ReactNode, type Ref, useEffect, useState } from "react";
 import { Icon } from "./Icon";
 import { usePaletteMark } from "./PaletteScope";
 
@@ -107,8 +107,12 @@ export function ListboxNote({
 }
 
 export function ListboxStatus({ children }: { readonly children: string | undefined }) {
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   return (
-    <div role="status">{children === undefined ? null : <ListboxNote>{children}</ListboxNote>}</div>
+    <div role="status">
+      {children === undefined || !mounted ? null : <ListboxNote>{children}</ListboxNote>}
+    </div>
   );
 }
 
