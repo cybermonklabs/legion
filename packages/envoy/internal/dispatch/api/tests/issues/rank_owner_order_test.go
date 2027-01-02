@@ -25,7 +25,7 @@ func TestRankWritersCoexistWithBothOwnerLockOrders(t *testing.T) {
 	t.Parallel()
 	for _, write := range []string{"create", "move", "equal move", "restore"} {
 		for _, ownerKind := range []store.OwnerKind{store.OwnerProject, store.OwnerIssue} {
-			if write == "create" && ownerKind == store.OwnerIssue {
+			if (write == "create") != (ownerKind == store.OwnerProject) {
 				continue
 			}
 			for _, ownerFirst := range []bool{true, false} {

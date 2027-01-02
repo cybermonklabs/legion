@@ -25,7 +25,20 @@ func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 	if len(feed.Closed)+len(feed.Changed) == 0 {
 		return nil
 	}
-	_, err := store.LockRows(ctx, tx, `
+	_, err := store.LockRows(ctx, tx, projectsOfFeed, feed.Closed, feed.Changed)
+	return err
+}
+
+// AwaitProjects waits, in the opening of a write that takes these rows only after its work on a
+// document, until no other write has one of them.
+func (feed ControllerFeed) AwaitProjects(ctx context.Context, tx pgx.Tx) error {
+	if len(feed.Closed)+len(feed.Changed) == 0 {
+		return nil
+	}
+	return store.AwaitRows(ctx, tx, projectsOfFeed, feed.Closed, feed.Changed)
+}
+
+const projectsOfFeed = `
 		with recursive below (key, project_key, depth) as (
 			select i.key, i.project_key, 0 from issues i where i.key = any($2::text[])
 			union all
@@ -36,10 +49,8 @@ func (feed ControllerFeed) LockProjects(ctx context.Context, tx pgx.Tx) error {
 				select i.project_key from issues i where i.key = any($1::text[])
 				union all select b.project_key from below b
 			)
-			and `+tellsItsController+`
-		order by p.key for no key update of p`, feed.Closed, feed.Changed)
-	return err
-}
+			and ` + tellsItsController + `
+		order by p.key for no key update of p`
 
 const projectsServing = `
 	from projects p

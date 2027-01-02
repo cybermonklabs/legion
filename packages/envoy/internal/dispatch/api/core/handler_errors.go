@@ -109,6 +109,9 @@ func (s *Server) shownTurnRefusal(r *http.Request, refused *store.TurnRefusedErr
 }
 
 func (s *Server) ownerSeen(ctx context.Context, owner store.Owner) bool {
+	if _, err := s.RequestViewer(ctx); err != nil {
+		return false
+	}
 	switch owner.Kind {
 	case store.OwnerProject:
 		return ProjectSeen(ctx)(owner.Key)

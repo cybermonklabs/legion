@@ -748,9 +748,9 @@ func TestABusyIssueNeverEndsTheUndoOfARow(t *testing.T) {
 	f.RequireSuggestions(t, 1, 0)
 }
 
-// The undo of a row that a later writer changed restores nothing and only keeps its receipt. A busy
-// issue refuses that write, and the undo answers the refusal.
-func TestTheUndoOfAChangedRowNamesTheRefusalOfABusyIssueInItsDocument(t *testing.T) {
+// The undo of a row that a later writer changed restores nothing and only keeps its receipt. It waits
+// for a busy issue as long as its caller does.
+func TestTheUndoOfAChangedRowWaitsForItsBusyIssue(t *testing.T) {
 	t.Parallel()
 	w := newHeaderCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original tide chart")
@@ -762,16 +762,18 @@ func TestTheUndoOfAChangedRowNamesTheRefusalOfABusyIssueInItsDocument(t *testing
 		map[string]string{"title": "Bob's tide chart"}, ""), http.StatusOK)
 
 	limits := w.Db.Pool.TurnLimits()
-	waits := limits
-	waits.Wait = 100 * time.Millisecond
-	w.Db.Pool.SetTurnLimitsForTest(waits)
+	limits.Wait = 100 * time.Millisecond
+	w.Db.Pool.SetTurnLimitsForTest(limits)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.Db), issue)
-	refused := apitest.ReverseCommand(w.Alice, path)
-	if code := apitest.RefusalCode(refused.Body.Bytes()); refused.Code != http.StatusTooManyRequests || code != apicode.EditQueueFull.Name() {
-		t.Errorf("the undo behind a busy issue answered HTTP %d %s, want 429 EDIT_QUEUE_FULL", refused.Code, refused.Body)
+	undone := make(chan *httptest.ResponseRecorder, 1)
+	go func() { undone <- apitest.ReverseCommand(w.Alice, path) }()
+	storetest.WaitForLockWaiters(t, hold.Tx, 1)
+	select {
+	case early := <-undone:
+		t.Errorf("the undo ended while its issue was busy: HTTP %d %s", early.Code, early.Body)
+	case <-time.After(2 * limits.Wait):
 	}
 	hold.Release()
-	w.Db.Pool.SetTurnLimitsForTest(limits)
-	apitest.RequireCommandStatus(t, "the same undo once its issue is free", apitest.ReverseCommand(w.Alice, path), http.StatusOK)
+	apitest.RequireCommandStatus(t, "the undo once its issue is free", testwait.Receive(t, "the undo to end", undone), http.StatusOK)
 	apitest.E4IssueTitle(t, w.Alice, issue, "", "Bob's tide chart")
 }

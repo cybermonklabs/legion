@@ -52,6 +52,7 @@ func TestAWriteThatWaitedLongMeetsTheChangesThatItLetGoBeforeIt(t *testing.T) {
 
 func TestAWriteThatPostgresEndsForADeadlockTriesAgain(t *testing.T) {
 	t.Parallel()
+	apitest.ExpectConflict(t)
 	ctx := testwait.Context(t)
 	process := newTurnProcess(t, storetest.Open(t), "turn-deadlock", turnPoolSize)
 	first, second := turnFamily(t, process)

@@ -135,7 +135,7 @@ delivery_owed_envelopes duty | the events of GitHub about pull requests, pushes,
 delivery_pull_requests observation | each merged pull request that the delivery view counts: its title, author, times, size, issue, sessions and deploy | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into pull_request_heads
 delivery_rank_issue_revisions duty | a number for each issue that rises when something changes that decides its place in the delivery order
 delivery_rank_order_wakes duty | the projects whose delivery order a write may have changed, until the worker has published the new order
-delivery_rank_order_writes duty | the issues of a committed write whose projects the worker has not read again for their delivery order yet, with the projects that the write staged itself
+delivery_rank_order_writes duty | the issues of a committed write whose projects the worker has not read again for their delivery order yet, with the projects that the write staged itself | nearest delivery_rank_order_wakes: a row there names a project, and which projects an issue of this table moves is read only by the worker
 delivery_rank_project_revisions duty | a number for each project that rises when its delivery order may have changed
 delivery_reconcile_progress duty | up to which time each step of the delivery view's comparison with GitHub has read | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_run_jobs observation | the jobs of the workflow runs that deploy or check, for the delivery view | until no release reads or writes the delivery record, then INFRA-10519 deletes it | into ci_workflow_jobs

@@ -580,8 +580,8 @@ func TestALinkWriteBesideAStatusWriteOfItsTargetsProjectPublishesTheOrderBothLea
 		t.Fatal(err)
 	}
 	defer gate.Rollback(t.Context())
-	if err := store.LockOwner(t.Context(), gate, store.ProjectOwner("CORE")); err != nil {
-		t.Fatal(err)
+	if _, err := gate.Exec(t.Context(), `lock table delivery_rank_order_writes in share row exclusive mode`); err != nil {
+		t.Fatalf("hold each write at the row that it leaves to the publisher, once it has read the order: %v", err)
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {

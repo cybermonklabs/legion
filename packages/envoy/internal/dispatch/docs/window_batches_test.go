@@ -253,6 +253,7 @@ func TestAChangeThatComesBetweenTwoBatchesOfWindowsIsKept(t *testing.T) {
 					if err := database.Pool.QueryRow(t.Context(), lockwaittest.CountWaiting).Scan(&waiting); err != nil {
 						t.Fatalf("count the waiting backends: %v", err)
 					}
+					waiting += database.Pool.WritersInMemoryForTest()
 					return waiting, waiting > 0
 				})
 			})

@@ -362,14 +362,22 @@ func TestProductionDeploysAreStoredInPartsThatAStoppedPassKeeps(t *testing.T) {
 		}
 	}
 	const part = productionDeploysOfAPart
-	seed(1, 1)
-	pass(1, false, 1)
-	seed(2, 2*part+2)
-	run(fmt.Sprintf(`alter table deploys add constraint stops_the_second_part check (run_id <> %d)`, part+2))
-	pass(part, true, part+1, part+1)
-	run(`alter table deploys drop constraint stops_the_second_part`)
-	pass(part+1, false, 2*part+2, part+1, 2*part+2)
+	stopAt := func(id int) {
+		t.Helper()
+		run(fmt.Sprintf(`alter table deploys add constraint stops_the_pass check (run_id <> %d)`, id))
+	}
+	const first = part + 2
+	seed(1, first)
+	stopAt(first)
+	pass(0, true, 0)
+	run(`alter table deploys drop constraint stops_the_pass`)
+	pass(first, false, first)
+	seed(first+1, first+2*part+1)
+	stopAt(first + part + 1)
+	pass(part, true, first+part, first+part)
+	run(`alter table deploys drop constraint stops_the_pass`)
+	pass(part+1, false, first+2*part+1, first+part, first+2*part+1)
 	run(`update deploys set fanned_out_at = now()`)
-	seed(2*part+3, 3*part+4)
-	pass(part+2, false, 3*part+4, 3*part+4)
+	seed(first+2*part+2, first+3*part+3)
+	pass(part+2, false, first+3*part+3, first+3*part+3)
 }
