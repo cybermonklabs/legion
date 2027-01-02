@@ -30,15 +30,7 @@ var servingChecksSQL = `
 		  and o.to_kind = '` + graphstore.KindIssue + `' and o.asserted
 		order by o.seq desc limit 1
 	) below
-	left join lateral (
-		select ` + graphstore.PostKindSQL("newest.to_kind") + ` as kind, newest.to_id as id from (
-			` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.asserted`,
-	`t.from_kind = '`+graphstore.KindCheck+`' and t.from_id = n.id and t.kind = '`+graphstore.TuplePartOf+`'
-				and t.to_kind <> '`+graphstore.KindValue+`'`) + `
-		) newest
-		where newest.asserted
-		limit 1
-	) placed on true
+	left join lateral (` + ConversationParentSQL("n.kind", "n.id") + `) placed on true
 	where served.asserted and ` + conversationNodeSeen("n") + `
 	  and below.key <> $4 and below.key in ` + refs.VisibleIssuesUnder("$4", "$2", "$3") + `
 	order by n.made_at, n.id, served.to_id`
