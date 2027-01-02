@@ -5,6 +5,12 @@
 --
 -- The rows of key_fills stay, as ended. A server of an earlier release adds a missing one again at each start, and passes
 -- over a step without work only where its row has both times.
+insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values ('delivery_intents', now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0;
+insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values ('kept_delivery_expiries', now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0;
 create or replace function public.comments_row_security_propagate() returns trigger
 language plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_generic_plan as $$
 declare started text[]; passed bigint;
