@@ -24,6 +24,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -32,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
+	"github.com/sjawhar/envoy/natslayout/reviewed"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -52,29 +53,17 @@ const (
 	renderedNativeFile = "../../infra/core/testdata/authorization-native.golden"
 )
 
-type nativeStore struct{ stream, account, subjects string }
+type nativeStore struct {
+	stream, account string
+	subjects        []string
+}
 
-// nativeStores are the stores that the layout's table places on the new servers.
+// nativeStores are the stores that the reviewed table places on the new servers.
 var nativeStores = sync.OnceValue(func() []nativeStore {
-	layout, err := natslayout.Declared(natslayout.StepNative, natslayout.Inputs{})
-	if err != nil {
-		panic(err)
-	}
-	subjects := map[string]string{native.MailboxStream: native.SessionMailboxPrefix + ">"}
-	for n := range topology.RoleMailStreams {
-		subjects[n.Name()] = n.Prefix() + "*.*.*"
-	}
 	var stores []nativeStore
-	for _, account := range layout.Accounts {
-		if account.JetStream == nil {
-			continue
-		}
-		for _, stream := range account.JetStream.Streams {
-			kept := subjects[stream]
-			if bucket, isBucket := strings.CutPrefix(stream, "KV_"); isBucket {
-				kept = "$KV." + bucket + ".>"
-			}
-			stores = append(stores, nativeStore{stream, account.Name, kept})
+	for _, account := range reviewed.Native().Accounts {
+		for _, store := range account.Stores {
+			stores = append(stores, nativeStore{store.Stream, account.Name, store.Subjects})
 		}
 	}
 	return stores
@@ -220,15 +209,18 @@ func (h *nativeHub) makeStores(t *testing.T) {
 	h.stop(t)
 }
 
-// makeOver makes the store with the readers of fan-out and of old mail on it. Each has one copy, since each set of this
+// makeOver makes the store with the readers of fan-out, of old mail and of catch-up's topics on it. Each has one copy, since each set of this
 // stand is one server, and that copy on disk, since the new server starts again once its stores are made.
 func (store nativeStore) makeOver(t *testing.T, conn *nats.Conn) {
 	t.Helper()
 	js, err := conn.JetStream()
 	if err == nil {
-		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: []string{store.subjects}, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
+		_, err = js.AddStream(&nats.StreamConfig{Name: store.stream, Subjects: store.subjects, AllowDirect: strings.HasPrefix(store.stream, "KV_")})
 	}
 	readers := append(topology.FanoutReaders(), topology.FixedReader{Stream: native.MailboxStream, Consumer: topology.CatchupOldMail()})
+	for _, name := range topology.CatchupTopicDurables() {
+		readers = append(readers, topology.FixedReader{Stream: bus.Stream, Consumer: topology.Consumer{Config: nats.ConsumerConfig{Durable: name, AckPolicy: nats.AckNonePolicy}}})
+	}
 	for _, reader := range readers {
 		if err == nil && reader.Stream == store.stream {
 			reader.Consumer.Config.Replicas, reader.Consumer.Config.MemoryStorage = 1, false
@@ -327,7 +319,6 @@ func newSetsStand(t *testing.T) *setsStand {
 	maker := testnats.StaticUser{NKey: makerKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	s := &setsStand{pathStand: newPathStandOn(t, storetest.URL(t), deployedTimesBuild(), maker), makerSeed: makerSeed}
 	s.native = newNativeHub(t, s.keys)
-	// everyProgram lists a wake-advisories entry, which the broker refuses without the wake readers its grant enrolls.
 	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
 	return s
 }
@@ -412,6 +403,7 @@ func ask(t *testing.T, conn *nats.Conn, subject, body string) error {
 	return err
 }
 
+// callsOn are the calls and sends of right on store, without its barriers, which only an operator may send to.
 func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 	literal := strings.NewReplacer("*", "x", ">", "x")
 	var calls []string
@@ -420,8 +412,12 @@ func callsOn(right natsgrant.Permissions, store nativeStore) []string {
 			if slices.Contains(strings.Split(entry, "."), store.stream) {
 				calls = append(calls, literal.Replace(entry))
 			}
-		} else if subject, kept := natsgrant.SubjectsMeet(entry, store.subjects); kept {
-			calls = append(calls, literal.Replace(subject))
+			continue
+		}
+		for _, subjects := range store.subjects {
+			if subject, kept := natsgrant.SubjectsMeet(entry, subjects); kept && !strings.HasSuffix(subjects, ".hold.barrier") {
+				calls = append(calls, literal.Replace(subject))
+			}
 		}
 	}
 	return calls
