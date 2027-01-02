@@ -19,6 +19,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Optional compare_from and compare_to must be paired and select the union of both half-open windows, with overlapping rows returned once. " +
 			"Optional issue and field are exact filters on both windows, with no trimming or normalization; absent issue selects all issues and present issue= selects the project-level empty key. " +
 			"Unknown issues and fields remain readable. Values stay JSON, including strings, numbers, booleans, arrays, objects and null tombstones. " +
+			"In an admission value, each hold names in heldBy the issues that it rests on and that the caller sees. Its reason is empty, and it has no heldBy, where the caller does not see what it rests on. " +
 			"Each item contains only issue, field, value and observed_at, ordered by observed_at then internal insertion id, both ascending; id is not exposed. " +
 			"The response is {items,total,limit,offset}, with items always an array, total counting the full matching union before SQL paging, limit 1 to 1000 (default 1000), and offset 0 or more (default 0). " +
 			"An empty or out-of-range page retains total and items []. The count and page use separate read-committed statements, not a shared snapshot across counts or requests; late inserts can shift offset pages. " +

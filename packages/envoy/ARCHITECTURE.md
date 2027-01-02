@@ -3136,6 +3136,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A batch without `projects` says nothing about its issues, so only a reader who sees every project gets its time.
   `readDaemonRead` finds a reader's newest read by these rules, and `PruneReads` keeps each reader's newest one by the same rules, so the two change together, or a reader loses the time of the last read.
 
+- One function decides whether a reader who misses a project gets the reason for which a Legion daemon holds an issue, and which issues the hold names: `core.WithholdLegionHolds`.
+  Each route that serves holds asks it: the issue read for `start_hold_reason`, and the list of a project's observations for the holds in its `admission` values.
+  It has a rule for each word of the daemon's `record.HeldReasons`; a test reads that list and fails while the two differ.
+  A word without a rule goes only to a reader who sees every project.
+
 - Dispatch's daemon-state transport is generated from the daemon's exported JSON Schemas; the fields it takes are listed in `packages/contracts/scripts/gen-go-daemon-state.ts`, and observations retain their own conversions.
   Frozen producer fixtures are checked strictly for drift, while live decoding accepts additive members and unknown event kinds.
 

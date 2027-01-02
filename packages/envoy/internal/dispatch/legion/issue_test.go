@@ -27,8 +27,8 @@ func TestAdmissionHoldSurvivesAStateEventWithoutChangingThePublicBlock(t *testin
 		t.Fatalf("admission event made observations %+v", observations)
 	}
 	admission := AdmissionOf(observations[0].Value)
-	if reason := admission.HoldReasonOf("INFRA-2"); reason != "design_gate" {
-		t.Errorf("recorded admission hold reason = %q, want design_gate; observation was %s", reason, observations[0].Value)
+	if hold := admission.HoldOf("INFRA-2"); hold.Reason != "design_gate" || !slices.Equal(hold.HeldBy, []string{"INFRA-1"}) {
+		t.Errorf("recorded admission hold = %+v, want design_gate held by INFRA-1; observation was %s", hold, observations[0].Value)
 	}
 	encoded, err := json.Marshal(admission)
 	if err != nil {
