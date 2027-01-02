@@ -1,3 +1,5 @@
+import { spawn } from "node:child_process";
+import type { Route } from "@playwright/test";
 /** @stack real the server closes a document's connection as its block schema changes, refuses an
  *  update, admits a page read-only and closes an issue, and stores every value a key of the page
  *  can write
@@ -1843,3 +1845,141 @@ test("Tab moves on from the text of a document that is only read, and shows no l
   await expect(documentEditor(page)).not.toBeFocused();
   await expect(wayOutLine(page)).toHaveCount(0);
 });
+
+for (const loaded of [false, true]) {
+  test.describe(loaded ? "TH loaded" : "TH calm", () => {
+    const burners: { kill: () => void }[] = [];
+    if (loaded) {
+      test.beforeAll(() => {
+        for (let n = 0; n < 3; n++) burners.push(spawn("sh", ["-c", "while :; do :; done"]));
+      });
+      test.afterAll(() => {
+        for (const burner of burners) burner.kill();
+      });
+    }
+    for (let n = 0; n < (loaded ? 30 : 20); n++) {
+      test(`TH case ${n}`, async ({ browser }) => {
+        const began = Date.now();
+        const trail: string[] = [];
+        const step = (name: string) => trail.push(`${name}@${Date.now() - began}`);
+        const say = (kind: string, rest: unknown) =>
+          console.log(`THLOG ${kind} ${loaded ? "loaded" : "calm"} ${n} ${JSON.stringify(rest)}`);
+        let page: Page | undefined;
+        const dump = async (why: string) => {
+          say("STALL", { why, trail });
+          if (page === undefined) return;
+          const seen = await Promise.race([
+            page.evaluate(() => {
+              const name = (node: Element | null) =>
+                node === null ? "none" : `${node.tagName}[${node.getAttribute("aria-label") ?? ""}] ${[...node.attributes].filter((a) => a.name.startsWith("data-")).map((a) => a.name).join(",")}`;
+              const text = (node: Element) => (node.textContent ?? "").slice(0, 400);
+              return {
+                active: name(document.activeElement),
+                boxes: [...document.querySelectorAll("textarea")].map((box) => ({
+                  disabled: box.disabled, foot: box.closest("[data-held-foot]") !== null, name: name(box),
+                  readOnly: box.readOnly, ariaDisabled: box.getAttribute("aria-disabled"), value: box.value,
+                })),
+                buttons: [...document.querySelectorAll("[data-held-foot] button")].map((b) => ({
+                  text: text(b), disabled: (b as HTMLButtonElement).disabled, aria: b.getAttribute("aria-disabled"), described: b.getAttribute("title"),
+                })),
+                events: (window as unknown as { th: unknown[] }).th,
+                foot: [...document.querySelectorAll("[data-held-foot]")].map(text),
+                held: [...document.querySelectorAll("[data-held-keys]")].map(text),
+                live: [...document.querySelectorAll('[role="status"],[role="alert"]')].map(text).filter((t) => t !== ""),
+                now: Math.round(performance.now()),
+                url: location.href,
+              };
+            }),
+            new Promise((done) => setTimeout(() => done("the page does not answer"), 5_000)),
+          ]).catch((error: unknown) => String(error));
+          say("PAGE", seen);
+        };
+        const watchdog = setTimeout(() => void dump("the whole case"), 45_000);
+        try {
+          const seeded = await seedAThreadBetweenQuestions();
+          step("seeded");
+          const alice = await asUser(browser, "alice");
+          try {
+            page = await alice.newPage();
+            page.on("request", (request) => {
+              if (request.method() !== "GET") step(`> ${request.method()} ${new URL(request.url()).pathname}`);
+            });
+            page.on("requestfailed", (request) => step(`x ${request.method()} ${new URL(request.url()).pathname} ${request.failure()?.errorText}`));
+            page.on("response", (response) => {
+              const path = new URL(response.url()).pathname;
+              if (response.request().method() !== "GET" || response.status() >= 400) step(`< ${response.status()} ${path}`);
+            });
+            page.on("framenavigated", () => step("navigated"));
+            page.on("pageerror", (error) => step(`pageerror ${error.message.slice(0, 200)}`));
+            await page.addInitScript(() => {
+              const kept: unknown[] = [];
+              (window as unknown as { th: unknown[] }).th = kept;
+              const name = (node: EventTarget | null) =>
+                node instanceof Element ? `${node.tagName}[${node.getAttribute("aria-label") ?? ""}]` : String(node);
+              for (const type of ["keydown", "beforeinput", "submit", "focusin", "focusout", "pointerdown"]) {
+                addEventListener(type, (event) => {
+                  const entry: unknown[] = [Math.round(performance.now()), type, (event as KeyboardEvent).key ?? "", (event as KeyboardEvent).ctrlKey ?? "", name(event.target)];
+                  kept.push(entry);
+                  setTimeout(() => entry.push(event.defaultPrevented ? "prevented" : "free"), 0);
+                }, true);
+              }
+            });
+            await page.setViewportSize({ height: 900, width: 1440 });
+            const transport = await documentTransport(page);
+            step("transport");
+            const box = await replyInThePane(page, seeded.thread);
+            step(`typed ${JSON.stringify(await box.inputValue())}`);
+            const sent = await holdFirstRequest(page, /\/api\/v1\/artifacts\/[^/]+\/comments$/u, { method: "POST" });
+            step("route set");
+            await page.keyboard.press("Control+Enter");
+            step("pressed");
+            const late = Symbol("late");
+            const first = await Promise.race([
+              sent.held,
+              new Promise<typeof late>((done) => setTimeout(() => done(late), 12_000)),
+            ]);
+            if (first === late) {
+              await dump("the reply was not sent");
+              await page.keyboard.press("Control+Enter");
+              const second = await Promise.race([
+                sent.held,
+                new Promise<typeof late>((done) => setTimeout(() => done(late), 8_000)),
+              ]);
+              step(second === late ? "a second press sends nothing" : "a second press sends it");
+              await dump("after the second press");
+              throw new Error("THSTALL the reply was not sent");
+            }
+            const route = first as Route;
+            step("held");
+            transport.hold();
+            await switchTheSchema(transport);
+            step("schema switched");
+            await expect(inboxPane(page).locator("[data-dispatch-thread-anchor]")).toHaveCount(0);
+            step("anchor gone");
+            await route.fulfill(REFUSED_WRITE);
+            step("refused");
+            await expect(box).toHaveValue(/^It is ?$/u);
+            await expect(box).toBeEditable();
+            await expect(box).toBeFocused();
+            step("box back");
+            await page.keyboard.type(DISMISSES_AND_DECLINES);
+            await expect(box).toHaveValue(new RegExp(`^It is ?${DISMISSES_AND_DECLINES}$`, "u"));
+            await expect(heldLine(page)).toHaveCount(0);
+            await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seeded.thread);
+            step("typed on");
+            await expectUntouched(seeded.asks, seeded.root);
+            step("untouched");
+          } finally {
+            await alice.close();
+          }
+          say("OK", trail);
+        } catch (error) {
+          say("FAIL", { error: String(error).slice(0, 600), trail });
+          throw error;
+        } finally {
+          clearTimeout(watchdog);
+        }
+      });
+    }
+  });
+}
