@@ -130,6 +130,33 @@ if [ -n "${LEGION_BUN_CHECKOUT_INSTALL:-}" ]; then
     publish "$LEGION_BUN_CHECKOUT_INSTALL" "$root"
 fi
 
+# bun_checkout_store: link the declared install store, which a build action unpacked, into the
+# source tree's copy, as bazel/bun/runner.sh does for a Bun test, so the run unpacks no archive.
+if [ -n "${LEGION_BUN_CHECKOUT_STORE:-}" ]; then
+  root=${LEGION_TEST_CHECKOUT:?bun_checkout_store links the install into the source tree copy; the target names source_tree}
+  store=$(readlink -e "${LEGION_BUN_CHECKOUT_STORE%/*}/store/.root") || {
+    echo "with-tools.sh: no declared install store beside $LEGION_BUN_CHECKOUT_STORE" >&2
+    exit 2
+  }
+  store=${store%/*}
+  mkdir -p "$root/node_modules"
+  entries=()
+  for entry in "$store"/node_modules/* "$store"/node_modules/.[!.]*; do
+    [ -e "$entry" ] || [ -L "$entry" ] || continue
+    if [ "${entry##*/}" = .bun ]; then
+      ln -s "$entry" "$root/node_modules/.bun"
+    else
+      entries+=("$entry")
+    fi
+  done
+  [ "${#entries[@]}" = 0 ] || cp -a -- "${entries[@]}" "$root/node_modules/"
+  while IFS= read -r member; do
+    [ -n "$member" ] && [ "$member" != node_modules ] || continue
+    mkdir -p "$root/${member%/*}"
+    cp -a -- "$store/$member" "$root/${member%/*}/"
+  done < "$LEGION_BUN_CHECKOUT_STORE"
+fi
+
 if [ -n "${LEGION_TEST_IMAGES:-}" ]; then
   if [ -n "${LEGION_TEST_DOCKER_HOST:-}" ]; then
     export DOCKER_HOST=$LEGION_TEST_DOCKER_HOST

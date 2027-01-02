@@ -67,7 +67,8 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
       tools: tools beyond jj and loopback_libpq (bazel/tools/defs.bzl's TOOLS).
       data: files the script reads beyond lib/live-daemon-proof.sh's.
       env: variables beyond those that hand the run its inputs.
-      cli: run the checkout's Dispatch CLI with the declared Bun install.
+      cli: run the checkout's Dispatch CLI with the declared Bun install, which the run links from
+        the install store a build action unpacked (bun_checkout_store) and does not unpack itself.
       part: one part of the script, handed to it as its first argument. A proof without cli runs
         that part directly from the read-only runfiles.
       args: the entry script's further arguments, for a proof that uses the checkout's CLI.
@@ -109,7 +110,7 @@ def daemon_proof_test(script, size = "large", deadline = 840, envoy = [], tools 
             ] + declared,
             env = given,
             services = services,
-            tools = ["bun", "bun_checkout", "source_tree"] + tools,
+            tools = ["bun", "bun_checkout_store", "source_tree"] + tools,
             **kwargs
         )
         return

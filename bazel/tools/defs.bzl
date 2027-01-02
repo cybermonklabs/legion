@@ -31,7 +31,10 @@ bazel/tools/BUILD.bazel (linux_tool). A tool's struct names what with-tools.sh d
 - requires: tools a target must name beside this one, which tool_attributes enforces.
 bun_checkout also holds //:bun_install_inputs and its publisher, //bazel/tools:bun-checkout.sh,
 which with-tools.sh runs before the test and `bazel run //bazel/tools:publish_bun_checkout` runs
-from a workflow step. The go tool also holds //:go_work, the workspace and module files its go
+from a workflow step. bun_checkout_store, for a target with source_tree, links the install store
+that a build action unpacked (@bun_checkout//:store) into the source tree's copy, as
+bazel/bun/runner.sh does for a Bun test, so the run unpacks no archive. The go tool also holds
+//:go_work, the workspace and module files its go
 reads, and @go_module_proxy//:proxy, the modules those files name (bazel/go/module_proxy.bzl),
 which with-tools.sh makes go's only module source: GOPROXY=file://<that tree>, GOSUMDB=off (the
 tree's bytes are those go.sum pins), GOTOOLCHAIN=local, GOFLAGS=-modcacherw, and GOMODCACHE,
@@ -67,6 +70,11 @@ TOOLS = {
             "LEGION_LAZY_BUN_CHECKOUT_TOOL": "//bazel/tools:bun-checkout.sh",
         },
         data = ["//:bun_install_inputs"],
+    ),
+    "bun_checkout_store": struct(
+        files = {"LEGION_BUN_CHECKOUT_STORE": "@bun_checkout//:members.txt"},
+        data = ["@bun_checkout//:store", "//:bun_install_inputs"],
+        requires = ["source_tree"],
     ),
     "carry_typescript": struct(
         files = {"LEGION_MOVES_TYPESCRIPT_KEY": "@carry_typescript//:install/key"},
