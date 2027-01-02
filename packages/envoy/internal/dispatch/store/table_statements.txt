@@ -110,7 +110,6 @@ comment_deliveries delivery | each sending of a comment to a session or role, an
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
-comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until no release that writes it can run, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
 commit_holds observation | whether a merge contains a commit

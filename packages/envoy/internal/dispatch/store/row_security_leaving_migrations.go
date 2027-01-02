@@ -8,9 +8,27 @@ import (
 	"strings"
 )
 
+const threadFollowsLeaveMigration = "20270102031500_thread_follows_leave_the_key_fill"
+
+// droppedAfterLeaving holds each table that a migration dropped after it had left the key fill. like names a table whose rule
+// equals the one it had, and left the migration with which it left. The files before the drop still render it.
+var droppedAfterLeaving = map[string]struct{ like, left string }{
+	"comment_thread_follows": {like: "comment_mentions", left: threadFollowsLeaveMigration},
+}
+
+func withDroppedAfterLeaving(source RowSecurityList) RowSecurityList {
+	classes := cloneRowSecurityClasses(source)
+	for name, dropped := range droppedAfterLeaving {
+		table := classes[dropped.like]
+		table.Leaving = dropped.left
+		classes[name] = table
+	}
+	return classes
+}
+
 // leftThrough gives each table that leaves the key fill with a later migration than this one its place in it back.
 func leftThrough(source RowSecurityList, migration string) RowSecurityList {
-	classes := cloneRowSecurityClasses(source)
+	classes := withDroppedAfterLeaving(source)
 	for name, table := range classes {
 		if table.Leaving > migration {
 			table.Leaving = ""

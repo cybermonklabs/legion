@@ -137,5 +137,8 @@ func (a *Asks) Followers(ctx context.Context, askID string) ([]model.AskFollower
 	if err != nil {
 		return nil, err
 	}
-	return followers, a.Server.LeaveOutHiddenFollowers(ctx, nil, nil, &followers)
+	if err := a.Server.LeaveOutHiddenFollowers(ctx, nil, nil, &followers); err != nil {
+		return nil, err
+	}
+	return followers, nil
 }

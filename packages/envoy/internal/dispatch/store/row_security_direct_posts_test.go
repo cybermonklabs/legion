@@ -257,9 +257,6 @@ func belowDirectPost(id string) []belowPost {
 		{"comment_blocks", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			values ($1::uuid, 'b1', 'comment/' || $1 || '#b1', 0, 'paragraph', 'x', 'words', 1, now())`, "comment_id = $1::uuid"},
 		{"comment_mentions", `insert into comment_mentions (comment_id, target, delivery) values ($1::uuid, 'person:erin', 'btw')`, "comment_id = $1::uuid"},
-		{"comment_thread_follows", `with link as (insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			values ('comment', $1, 'followed_by', 'session', 'direct-unplaced', now(), '{"kind":"user","id":"carol"}', 0))
-			insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1::uuid, 'direct-unplaced', true, now())`, "comment_id = $1::uuid"},
 		{"comment_deliveries", `insert into comment_deliveries (comment_id, target, attempt, delivery, state) values ($1::uuid, 'session:direct-unplaced', 1, 'btw', 'sent')`, "comment_id = $1::uuid"},
 		{"item_person_mentions", `insert into item_person_mentions (comment_id, login, writer) values ($1::uuid, 'erin', '{"kind":"user","id":"carol"}')`, "comment_id = $1::uuid"},
 		{"kept_delivery_expiries", `insert into kept_delivery_expiries (envelope_id, role, post_kind, post_id) values ('kept-' || $1, 'reviewer', 'comment', $1::uuid)`, "post_id = $1::uuid"},
@@ -440,7 +437,7 @@ func TestAnOrdinaryCommentNeverReachesTheStampOfADirectPost(t *testing.T) {
 func TestTheKeyColumnsOfCommentsRewriteNoRow(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	for _, table := range []string{"comments", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions", "comment_thread_follows"} {
+	for _, table := range []string{"comments", "comment_block_state", "comment_block_texts", "comment_blocks", "comment_fallback_copies", "comment_mentions"} {
 		rows, err := database.Pool.Query(t.Context(), `select a.attname || ' ' || coalesce(pg_get_expr(d.adbin, d.adrelid), 'none')
 			from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
 			where a.attrelid = ('public.' || $1)::regclass and a.attname in ('project_key', 'owner', 'parties', 'target_project_keys', 'target_owner_required', 'target_parties',

@@ -175,7 +175,7 @@ func (thread ownerlessThread) requireFixture(t *testing.T) {
 
 var ownerlessTables = []string{
 	"comments", "comment_blocks", "comment_block_texts", "comment_block_state", "comment_block_refs", "comment_mentions",
-	"comment_deliveries", "delivery_intents", "comment_thread_follows", "post_body_history", "refs",
+	"comment_deliveries", "delivery_intents", "post_body_history", "refs",
 }
 
 func (thread ownerlessThread) ownerlessRows(t *testing.T) map[string]string {

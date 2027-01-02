@@ -175,7 +175,7 @@ var firstOnePlanFunctions = []string{
 // Only a function that writes nothing may stand here. A setting of a function also holds for the triggers that its writes
 // fire, and a trigger of others would keep a plan made under it.
 var onePlanFunctions = slices.Concat(slices.DeleteFunc(slices.Clone(firstOnePlanFunctions), func(function string) bool {
-	return function == "answer_agreements_row_security_stamp()"
+	return function == "answer_agreements_row_security_stamp()" || function == "comment_thread_follows_row_security_stamp()"
 }), []string{"agreements_row_security_stamp()", "check_ins_row_security_stamp()", "check_result_supersessions_row_security_stamp()",
 	"comments_direct_row_security_stamp()"})
 
@@ -195,8 +195,18 @@ func stampTables(functions []string) []string {
 	return tables
 }
 
+func onePlanTables(classes RowSecurityList) []string {
+	tables := stampTables(onePlanFunctions)
+	for name := range droppedAfterLeaving {
+		if _, found := classes[name]; found {
+			tables = append(tables, name)
+		}
+	}
+	return tables
+}
+
 func markOnePlan(classes RowSecurityList, marked bool) {
-	for _, name := range stampTables(onePlanFunctions) {
+	for _, name := range onePlanTables(classes) {
 		table := classes[name]
 		table.onePlan = marked
 		classes[name] = table
@@ -206,7 +216,7 @@ func markOnePlan(classes RowSecurityList, marked bool) {
 const olderThanPrimaryKeyRead = "check_result_supersessions"
 
 func markPrimaryKeyRead(classes RowSecurityList) {
-	for _, name := range stampTables(onePlanFunctions) {
+	for _, name := range onePlanTables(classes) {
 		table := classes[name]
 		table.primaryKeyRead = name != olderThanPrimaryKeyRead
 		classes[name] = table

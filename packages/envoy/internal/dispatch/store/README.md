@@ -385,6 +385,7 @@ The head of the file gives the form of a line, and `TestEveryTableStatesWhatItHo
 The test compares words, so only a reader can see that two sentences mean one thing.
 A dropped table also leaves `RowSecurityClasses`.
 If the tests of the migrations that are made from that list then find a difference, move its entry to `droppedTables` (`row_security_migrations.go`), because those migrations never change.
+A table that left the key fill a release before stands in `droppedAfterLeaving` (`row_security_leaving_migrations.go`) instead, which gives it back to each of those migrations as it was then.
 
 **Before you add a table that keeps a list's answer, write down each input of the list's access rule.**
 Where a row of the table lacks one, such as the session that received a message, the table can answer only while `access.SeesEveryRow` holds.
