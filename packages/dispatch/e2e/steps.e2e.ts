@@ -952,6 +952,7 @@ for (const [width, height] of [
           await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
         }
         const main = page.getByTestId("main-content");
+        const loading = main.getByText(/^Loading /);
         const folds = main.getByRole("button", {
           name: /^(Steps and runs|Other task runs|References \(|Referenced by)/,
         });
@@ -972,7 +973,7 @@ for (const [width, height] of [
           for (const fold of await folds.all()) {
             await fold.tap();
             await expect(fold).toHaveAttribute("aria-expanded", "true");
-            await expect(main.getByText(/^Loading /), "a list still moves the folds").toHaveCount(0);
+            await expect(loading, "a list still moves the folds").toHaveCount(0);
           }
         }
       }
