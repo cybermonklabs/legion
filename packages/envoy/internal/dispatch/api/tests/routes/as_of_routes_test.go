@@ -153,7 +153,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, humaReads, answered := 0, 0, 0, 0, 0
-	table := apptest.ReadOnlyTable()
+	table := testserver.ServedRoutes(served)
 	rows := core.RoutesAndEntries(table)
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
 	for _, route := range rows {
