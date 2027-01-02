@@ -21,11 +21,10 @@ import (
 
 // TestOneProjectAnswersEachCallerInEachStateOfRowSecurity reads a public project, a private one and one that doesn't
 // exist, each with everything that include adds, with row security off, off with a member limited, and on. A project that
-// the caller may not see answers like the one that doesn't exist. A limited member gets the key and what include adds, a
-// caller without the person scope gets no default assignee, and left_out names what each doesn't get. An agent of the
-// private project, which wrote the public one's settings, is shown to those who see the private project alone.
-// What left_out names is no right lost: the list of projects, which holds the same members today, refuses the same
-// caller whole.
+// the caller may not see answers like the one that doesn't exist. A caller without the person scope gets no default
+// assignee, and left_out names it: the list of projects refuses that caller the same member. Each row of the list holds
+// what the read of its project answers the same caller, member by member. An agent of the private project, which wrote the
+// public one's settings, is shown to those who see the private project alone.
 func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 	t.Parallel()
 	const (
@@ -41,8 +40,16 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
 		Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
 	})
+	asks := map[string]string{}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject} {
-		rig.Issue(t, project, "An issue with a label", map[string]any{"labels": []string{"label-of-" + project}})
+		issue := rig.Issue(t, project, "An issue with a label", map[string]any{"labels": []string{"label-of-" + project}})
+		for _, question := range []string{"Which way does the issue go?", "Who keeps the tools?"} {
+			asked := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/asks", map[string]any{"question": question})
+			apitest.RequireTaken(t, question, asked, http.StatusCreated)
+			asks[project] = apitest.DecodeBody[struct {
+				ID string `json:"id"`
+			}](t, asked).ID
+		}
 		const writer = `jsonb_build_object('kind', 'session', 'id', $2::text, 'project', $3::text)`
 		for _, row := range []string{
 			`insert into architecture_sources (project_key, repo, branch, enabled, installation_id, created_by) values ($1, 'acme/app', 'main', true, 77, ` + writer + `)`,
@@ -87,10 +94,9 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		delete(members, "left_out")
 		return members
 	}
-	ofTheProject := []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
 	limited := []caller{
-		person("a limited member on the list", listed, false, true, ofTheProject...),
-		person("a limited member who isn't on the list", unlisted, true, false, ofTheProject...),
+		person("a limited member on the list", listed, false, true),
+		person("a limited member who isn't on the list", unlisted, true, false),
 	}
 	requireProject := func(who, project string, as caller, answer *httptest.ResponseRecorder) {
 		t.Helper()
@@ -102,8 +108,8 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 		if read.Key != project || read.LeftOut == nil || !slices.Equal(read.LeftOut, as.leftOut) {
 			t.Errorf("%s: %s, want the key %q and the list left_out with %q", who, answer.Body, project, as.leftOut)
 		}
-		if shown := read.Facts != nil; shown == slices.Contains(as.leftOut, "name") {
-			t.Errorf("%s: the answer holds the project's own members: %t, and left_out is %q", who, shown, read.LeftOut)
+		if whole := apitest.DecodeStrict[projects.Project](t, member.send(path(project))); read.Name == "" || !reflect.DeepEqual(read.Facts, whole.Facts) {
+			t.Errorf("%s: the project's own members are %+v, want what %s reads, %+v", who, read.Facts, member.name, whole.Facts)
 		}
 		if shown := read.DefaultAssignee != nil; shown == slices.Contains(as.leftOut, "default_assignee") {
 			t.Errorf("%s: the answer holds the default assignee: %t, and left_out is %q", who, shown, read.LeftOut)
@@ -127,18 +133,38 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 			t.Errorf("%s: the answer names the private project's agent %d times, and the caller sees that project: %t", who, names, as.private)
 		}
 	}
-	requireToday := func(who string, as caller) {
+	requireTheListsRows := func(who string, as caller, openAsks map[string]float64) {
 		t.Helper()
 		for _, list := range []string{"/api/v2/projects", "/api/v2/projects?include=default_assignee"} {
-			want, code := http.StatusOK, ""
-			switch {
-			case slices.Contains(as.leftOut, "name"):
-				want, code = http.StatusForbidden, apicode.RestrictedMember.Name()
-			case strings.Contains(list, "default_assignee") && slices.Contains(as.leftOut, "default_assignee"):
-				want, code = http.StatusForbidden, apicode.OAuthScopeRequired.Name()
+			withDefault := strings.Contains(list, "default_assignee")
+			answer := as.send(list)
+			if withDefault && slices.Contains(as.leftOut, "default_assignee") {
+				apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.OAuthScopeRequired.Name())
+				continue
 			}
-			if answer := as.send(list); answer.Code != want || !strings.Contains(answer.Body.String(), code) {
-				t.Errorf("%s, at %s, which holds today what left_out names: %d %s, want %d %s", who, list, answer.Code, answer.Body, want, code)
+			apitest.RequireTaken(t, who+", at "+list, answer, http.StatusOK)
+			rows := map[string]map[string]any{}
+			for _, row := range apitest.DecodeBody[struct {
+				Items []map[string]any `json:"items"`
+			}](t, answer).Items {
+				rows[row["key"].(string)] = row
+			}
+			for project, sees := range map[string]bool{apitest.BrokerTestProject: as.public, apitest.PrivateTestProject: as.private} {
+				row, listed := rows[project]
+				if listed != sees {
+					t.Errorf("%s, at %s: the list holds %s: %t, want %t", who, list, project, listed, sees)
+				}
+				if !listed {
+					continue
+				}
+				read := apitest.DecodeBody[map[string]any](t, as.send("/api/v2/projects/"+project))
+				delete(read, "left_out")
+				if !withDefault {
+					delete(read, "default_assignee")
+				}
+				if !reflect.DeepEqual(read, row) || row["open_asks"] != openAsks[project] {
+					t.Errorf("%s: %s reads %v, want its row at %s, with %v open asks: %v", who, project, read, list, openAsks[project], row)
+				}
 			}
 		}
 	}
@@ -176,10 +202,14 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 			}
 		})
 		for _, caller := range callers {
-			requireToday("while "+state.Name+", "+caller.name, caller)
+			requireTheListsRows("while "+state.Name+", "+caller.name, caller, map[string]float64{apitest.BrokerTestProject: 2, apitest.PrivateTestProject: 2})
 		}
 	})
 
+	storetest.HideFromRequests(t, rig.Database, "asks", `id in ('`+asks[apitest.BrokerTestProject]+`', '`+asks[apitest.PrivateTestProject]+`')`)
+	for _, caller := range slices.Concat(full, limited) {
+		requireTheListsRows("with one of two asks hidden from the role of requests, "+caller.name, caller, map[string]float64{apitest.BrokerTestProject: 1, apitest.PrivateTestProject: 1})
+	}
 	for table, column := range map[string]string{
 		"issues": "project_key", "architecture_sources": "project_key", "spec_sources": "project_key", "legion_settings": "project", "project_controllers": "project_key",
 	} {
@@ -192,23 +222,6 @@ func TestOneProjectAnswersEachCallerInEachStateOfRowSecurity(t *testing.T) {
 	}
 	storetest.HideFromRequests(t, rig.Database, "projects", `key = '`+apitest.BrokerTestProject+`'`)
 	apitest.RequireRefused(t, full[0].send(path(apitest.BrokerTestProject)), http.StatusNotFound, apicode.ProjectNotFound.Name())
-}
-
-// A member of Facts that left_out did not name would be hidden from a limited member without a word.
-func TestLeftOutNamesEachMemberOfTheFacts(t *testing.T) {
-	t.Parallel()
-	var members []string
-	for _, field := range reflect.VisibleFields(reflect.TypeFor[projects.Facts]()) {
-		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-		members = append(members, name)
-	}
-	if want := append(members, "default_assignee"); !slices.Equal(projects.LeftOutOfLimited, want) {
-		t.Errorf("a limited member reads left_out %q, want %q: each member of Facts, and default_assignee", projects.LeftOutOfLimited, want)
-	}
-	field, _ := reflect.TypeFor[projects.Project]().FieldByName("LeftOut")
-	if enum := strings.Split(field.Tag.Get("enum"), ","); !slices.Equal(enum, projects.LeftOutOfLimited) {
-		t.Errorf("the document lists %q for left_out, want %q", enum, projects.LeftOutOfLimited)
-	}
 }
 
 func TestOneProjectHoldsAnIncludedPartOnlyWhereItIsAsked(t *testing.T) {

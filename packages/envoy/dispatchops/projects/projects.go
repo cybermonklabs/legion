@@ -25,8 +25,7 @@ var Read = routing.Declare(Operations, routing.Operation[ReadInput, Answer]{
 		Method: http.MethodGet,
 		Path:   "/projects/{key}",
 		Description: "One project. include adds its sources, its labels, its Legion daemon and the record of its Legion controller. " +
-			"left_out names each member that the caller may not read: a limited member reads the key and what include adds, " +
-			"and default_assignee needs the person scope, since it names a person.",
+			"default_assignee needs the person scope, since it names a person. left_out names it for a caller without that scope, and is [] for every other.",
 	},
 	Policy: routing.Policy{
 		Resource:      "projects",
@@ -186,27 +185,23 @@ type SourceBranch struct {
 
 type Project struct {
 	Key string `json:"key"`
-	*Facts
+	Facts
 	DefaultAssignee *string   `json:"default_assignee,omitempty" doc:"The email of the person a project's unowned work lands on: who an issue goes to that is created without an assignee and without unassigned=true, under no parent or under a parent with nobody on it, and who a question without a recipient on an unassigned issue reaches."`
 	Sources         *[]Source `json:"sources,omitempty" nullable:"false" doc:"With include=sources, the repositories that the project reads, by name."`
 	Labels          *[]string `json:"labels,omitempty" nullable:"false" doc:"With include=labels, each label of an open or closed issue of the project once, in the order of the project's issue list."`
 	*DaemonPart
 	*ControllerPart
-	LeftOut []string `json:"left_out" nullable:"false" enum:"name,open_asks,gated_steps,default_repository,proven_sessions,created_at,default_assignee" doc:"The members that the caller may not read, which the answer does not hold."`
+	LeftOut []string `json:"left_out" nullable:"false" enum:"default_assignee" doc:"The members that the caller may not read, which the answer does not hold."`
 }
 
-// Facts is embedded, so that the answer to a limited member can leave it out whole.
 type Facts struct {
-	Name              string    `json:"name" required:"false"`
-	OpenAsks          int       `json:"open_asks" required:"false" doc:"The open asks on the project's open issues and its documents."`
-	GatedSteps        []string  `json:"gated_steps" required:"false" nullable:"false" doc:"The steps of the design gate that the Legion deployment of the project gates, in its order."`
+	Name              string    `json:"name"`
+	OpenAsks          int       `json:"open_asks" doc:"The open asks on the project's open issues and its documents."`
+	GatedSteps        []string  `json:"gated_steps" nullable:"false" doc:"The steps of the design gate that the Legion deployment of the project gates, in its order."`
 	DefaultRepository *string   `json:"default_repository,omitempty" doc:"The repository, owner/name, that an issue of the project resolves to when neither the issue nor an issue above it names one. Absent for none."`
-	ProvenSessions    bool      `json:"proven_sessions" required:"false" doc:"Whether a role counts a writer's session only on a credential that proves it."`
-	CreatedAt         time.Time `json:"created_at" required:"false"`
+	ProvenSessions    bool      `json:"proven_sessions" doc:"Whether a role counts a writer's session only on a credential that proves it."`
+	CreatedAt         time.Time `json:"created_at"`
 }
-
-// LeftOutOfLimited is what left_out names for a limited member: each member of Facts, and default_assignee.
-var LeftOutOfLimited = []string{"name", "open_asks", "gated_steps", "default_repository", "proven_sessions", "created_at", "default_assignee"}
 
 // DaemonPart is embedded, so that an answer can leave daemon out and can give it as null too.
 type DaemonPart struct {

@@ -41,7 +41,7 @@ func (h projectHandlers) read(ctx context.Context, in *projects.ReadInput) (*pro
 		if !slices.Contains(viewer.Sees, in.Key) {
 			return core.ErrProjectNotFound()
 		}
-		answer, err = readProject(ctx, tx, in, viewer.Restricted, namesPeople)
+		answer, err = readProject(ctx, tx, in, namesPeople)
 		return err
 	})
 	if err != nil {
@@ -50,21 +50,16 @@ func (h projectHandlers) read(ctx context.Context, in *projects.ReadInput) (*pro
 	return &projects.Answer{Body: answer}, nil
 }
 
-func readProject(ctx context.Context, q core.Queryer, in *projects.ReadInput, limited, namesPeople bool) (projects.Project, error) {
-	answer := projects.Project{Key: in.Key, LeftOut: []string{}}
-	if limited {
-		answer.LeftOut = projects.LeftOutOfLimited
+func readProject(ctx context.Context, q core.Queryer, in *projects.ReadInput, namesPeople bool) (projects.Project, error) {
+	facts, assignee, err := apiaccess.ReadProject(ctx, q, in.Key)
+	if err != nil {
+		return projects.Project{}, err
+	}
+	answer := projects.Project{Key: in.Key, Facts: facts, LeftOut: []string{}}
+	if namesPeople {
+		answer.DefaultAssignee = &assignee
 	} else {
-		facts, assignee, err := apiaccess.ReadProject(ctx, q, in.Key)
-		if err != nil {
-			return answer, err
-		}
-		answer.Facts = &facts
-		if namesPeople {
-			answer.DefaultAssignee = &assignee
-		} else {
-			answer.LeftOut = []string{"default_assignee"}
-		}
+		answer.LeftOut = []string{"default_assignee"}
 	}
 	if slices.Contains(in.Include, "sources") {
 		sources, err := checks.ProjectSources(ctx, q, in.Key)

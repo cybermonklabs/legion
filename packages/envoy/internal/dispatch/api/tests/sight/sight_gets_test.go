@@ -34,9 +34,6 @@ var sightUnshown = []sightLeftOut{
 	{"GET /api/v1/agents/{session_id}/messages", "[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 	{"GET /api/v2/agents/{session_id}/comments", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
 	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
-	{"GET /api/v2/projects/{key}", "name", "a limited member reads the key of a project and what include adds, and left_out names the rest. " +
-		"They read the name nowhere today either: GET /api/v2/projects is classed sightOpenOnly (api/access/route_api_v2_projects+get.go), so HoldOpenViewer (api/core/sight.go) " +
-		"refuses them with 403 RESTRICTED_MEMBER, and no read that this one takes the place of holds it", true},
 }
 
 type sightGets struct {
