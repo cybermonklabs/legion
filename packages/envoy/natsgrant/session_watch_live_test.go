@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
@@ -465,9 +466,9 @@ func TestSessionWatchReadsThePrivateProjectsBucketByLookupsAlone(t *testing.T) {
 
 // The deployed hub is a cluster, so the watch's calls run here on three servers too: the
 // durable's create, its create again over itself, a pull and its acknowledgement on a stream with
-// three replicas, and the bucket's lookups on a bucket with three. A pull sent before the new
-// durable has a leader finds no responder, so the test waits, as the admin, for the durable's 3
-// copies before the watch's first pull.
+// three replicas, and the bucket's lookups on a bucket with three. A pull finds no responder until the
+// server that it reaches knows the new durable's leader, so the test waits, as the admin, for the
+// durable's 3 copies, and then pulls again after such an answer.
 func TestSessionWatchOnAClusteredHub(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	watchSeed, watchKey := testnats.User(t)
@@ -496,13 +497,17 @@ func TestSessionWatchOnAClusteredHub(t *testing.T) {
 	consumer, err := js.CreateOrUpdateConsumer(ctx, bus.Stream, sessionWatchConsumerConfig())
 	require.NoError(t, err, "the watch creates its durable on the cluster")
 	testnats.AwaitConsumerCopies(t, adminJS, bus.Stream, natsgrant.SessionWatchDurable, 3)
-	batch, err := consumer.Fetch(1, jetstream.FetchContext(ctx))
-	require.NoError(t, err)
 	var read []jetstream.Msg
-	for msg := range batch.Messages() {
-		read = append(read, msg)
-	}
-	require.NoError(t, batch.Error())
+	require.NoError(t, testwait.Until(t, "a pull that finds the durable's leader", func() (error, bool) {
+		batch, err := consumer.Fetch(1, jetstream.FetchContext(ctx))
+		if err != nil {
+			return err, true
+		}
+		for msg := range batch.Messages() {
+			read = append(read, msg)
+		}
+		return batch.Error(), !errors.Is(batch.Error(), nats.ErrNoResponders)
+	}))
 	require.Len(t, read, 1)
 	require.Equal(t, bus.LegionWakeTopic, read[0].Subject())
 	require.NoError(t, read[0].DoubleAck(ctx))
