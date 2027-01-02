@@ -844,7 +844,7 @@ func (w *workflowRuntime) moveToActive(ctx context.Context, client *dispatch.HTT
 	if !open {
 		return 0, admit.ErrCapacityHoldsAdmission
 	}
-	defer release()
+	release()
 	revision, err := client.CheckIssueAdmission(ctx, r.Issue, r.Revision, r.ID, true)
 	if err != nil || revision != 0 {
 		return revision, err
