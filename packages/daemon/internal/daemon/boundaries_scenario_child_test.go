@@ -63,7 +63,6 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 		t.Fatalf("the selection that binds %s moved its row from %+v to %+v", s.child, before, after)
 	}
 	bound := readTypedPlan(t, s.client, s.root)
-	t.Logf("BOUNDCHILD root plan after binding: plan %+v plan_task %+v", bound.Plan, bound.PlanTask)
 	delegate := typedPlanSlot(t, bound, "delegate")
 	s.childTask = delegate.ID
 	if delegate.Attempt != "" || delegate.Child == nil || delegate.Child.Issue != s.child {
@@ -82,18 +81,22 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 		t.Fatalf("%s, the managing architect, sets %s to todo: %d %s, want 200", s.architect.session, s.child, status, answerNote(raw))
 	}
 	childArchitect := r.workerOf(s.child, claim.RoleArchitect)
-	childPlan := s.bindUpload(t, s.child, "plan.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the child asks for.\n:::\n")
-	if status, answer := s.bindRegister(t, childArchitect, s.child, childPlan); status != http.StatusOK {
-		t.Fatalf("%s's own architect registers its plan: %d %s, want 200", s.child, status, answer)
+	if !slices.ContainsFunc(readTypedPlan(t, s.client, s.child).Tasks, bindFreeTask) {
+		childPlan := s.bindUpload(t, s.child, "child-plan.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the change the child asks for.\n:::\n")
+		if status, answer := s.bindRegister(t, childArchitect, s.child, childPlan); status != http.StatusOK {
+			t.Fatalf("%s's own architect registers its plan: %d %s, want 200", s.child, status, answer)
+		}
 	}
-	t.Logf("BOUNDCHILD child approval after its plan: %+v", readTypedPlan(t, s.client, s.child).Approval)
-	custody := r.launched(r.taskLaunchOf(s.child, claim.RoleImplementer, from), s.child, claim.RoleImplementer, false)
+	token, role := s.bindTaskLaunch(t, s.child, from)
+	custody := r.launched(token, s.child, role, false)
 	worker := r.launched(r.taskLaunchOf(s.root, claim.RoleImplementer, from), s.root, claim.RoleImplementer, false)
 	s.worker = custody
-	own := typedPlanSlot(t, readTypedPlan(t, s.client, s.child), "a")
-	ownAttempt := bindAttemptOf(readTypedPlan(t, s.client, s.child), own.Attempt)
-	if own.Attempt == "" || ownAttempt == nil || ownAttempt.TeamIssue != "" && ownAttempt.TeamIssue != s.child {
-		t.Fatalf("%s's task a after its admission = %+v (attempt %+v); want it held by an attempt of %s's own team", s.child, own, ownAttempt, s.child)
+	childView := readTypedPlan(t, s.client, s.child)
+	if own := slices.IndexFunc(childView.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+		attempt := bindAttemptOf(childView, slot.Attempt)
+		return slot.Child == nil && attempt != nil && attempt.Current && (attempt.TeamIssue == "" || attempt.TeamIssue == s.child)
+	}); own < 0 {
+		t.Fatalf("%s's tasks after its admission = %+v (attempts %+v); want one held by a current attempt of %s's own team", s.child, childView.Tasks, childView.Attempts, s.child)
 	}
 	if delegate := typedPlanSlot(t, readTypedPlan(t, s.client, s.root), s.childTask); delegate.Attempt != "" {
 		t.Fatalf("%s's task %s holds attempt %s once %s works; want the child's work on the child's own attempt alone", s.root, s.childTask, delegate.Attempt, s.child)
@@ -103,13 +106,13 @@ func (s *boundariesRun) bindAdmitAndPark(t *testing.T) {
 	})
 	s.bindSameChild(t)
 	s.bindHeld(t, s.root, dispatch.RoleHolder{Role: string(claim.RoleImplementer), Session: worker.session})
-	s.bindHeld(t, s.child, dispatch.RoleHolder{Role: string(claim.RoleImplementer), Session: custody.session, Claim: string(custody.token)})
+	s.bindHeld(t, s.child, dispatch.RoleHolder{Role: string(role), Session: custody.session, Claim: string(custody.token)})
 	s.bindHeld(t, s.unrelated, dispatch.RoleHolder{Role: string(claim.RoleArchitect), Session: s.unrelatedArchitect.session})
 
 	for _, caller := range []struct{ who, session string }{
 		{"the implementer of " + s.root + "'s own task", worker.session},
 		{"the architect of " + s.unrelated, s.unrelatedArchitect.session},
-		{"the implementer that holds " + s.child + "'s task", custody.session},
+		{"the agent that holds " + s.child + "'s task", custody.session},
 	} {
 		before := bindRowOf(t, db, s.child)
 		status, raw := s.as(t, caller.session, s.project, http.MethodPatch, "/api/v2/issues/"+s.child, map[string]any{"status": "backlog"})
@@ -272,4 +275,24 @@ func bindAttemptOf(view dispatch.WorkflowSnapshot, id string) *dispatch.Workflow
 		}
 	}
 	return nil
+}
+
+func bindFreeTask(slot dispatch.WorkflowTaskSlot) bool {
+	return slot.Ready && !slot.Cancelled && slot.ClosedAt == nil && slot.Child == nil && slot.Attempt == "" && slot.Key != "@plan"
+}
+
+func (s *boundariesRun) bindTaskLaunch(t *testing.T, issue string, from int) (claim.Token, claim.Role) {
+	t.Helper()
+	var token claim.Token
+	var role claim.Role
+	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the daemon's launch of a worker for a task of "+issue, func() bool {
+		for _, call := range s.r.rt.Calls()[from:] {
+			if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue && call.Spec.Role != claim.RoleArchitect {
+				token, role = call.Spec.Claim, call.Spec.Role
+				return true
+			}
+		}
+		return false
+	})
+	return token, role
 }

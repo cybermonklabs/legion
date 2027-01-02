@@ -76,7 +76,7 @@ func newBoundariesRun(t *testing.T) *boundariesRun {
 			s.publishController(t, project)
 		}
 		s.unrelated = s.seedRoot(t, "Another root of the same project")
-	}, "DISPATCH_ISSUE_CREATE_SCOPE=on")
+	})
 	s.client = client
 	s.architect = r.workerOf(s.root, claim.RoleArchitect)
 	s.unrelatedArchitect = r.workerOf(s.unrelated, claim.RoleArchitect)

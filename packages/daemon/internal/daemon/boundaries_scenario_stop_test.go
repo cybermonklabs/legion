@@ -216,12 +216,16 @@ func (s *boundariesRun) childArchitect(t *testing.T, from int, wait bool) *stepC
 func (s *boundariesRun) childTaskTurn(t *testing.T) (*stepClaimant, reportTaskIdentity) {
 	t.Helper()
 	r := s.r
+	role := claim.RoleImplementer
+	if s.worker != nil {
+		role = s.worker.role
+	}
 	var worker *stepClaimant
 	var brief shimwire.Prompt
 	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the brief of a task of the child", func() bool {
-		r.attach(claim.RoleImplementer)
-		for _, c := range r.claims {
-			if c.issue != s.child || c.role != claim.RoleImplementer {
+		r.attach(role)
+		for token, c := range r.claims {
+			if c.issue != s.child || c.role != role || r.ended[token] {
 				continue
 			}
 			select {

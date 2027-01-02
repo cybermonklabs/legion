@@ -96,18 +96,49 @@ func (s *boundariesRun) routes(t *testing.T) {
 		s.routesTreeOf(t, s.project, s.other, true),
 		s.routesTreeOf(t, s.other, s.project, false),
 	}
-	t.Run("each write in each project", func(t *testing.T) {
+	s.routesEach(t, "each parent write while issue creation is open", trees, routesParentWrites())
+	t.Run("an implementer files a child while issue creation is open", func(t *testing.T) {
 		for _, tree := range trees {
-			t.Run(tree.name(), func(t *testing.T) {
-				t.Parallel()
-				tree.run(t)
-			})
+			tree.openCreate(t)
 		}
 	})
+	s.routesCreationScope(t)
+	s.routesEach(t, "each write in each project", trees, slices.Concat(routesStatusWrites(), routesParentWrites(), routesCreateWrites()))
 	for _, tree := range trees {
 		tree.retire(t)
 	}
 	keep.require(t)
+}
+
+func (s *boundariesRun) routesEach(t *testing.T, name string, trees []*routesTree, writes []routesWrite) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		for _, tree := range trees {
+			t.Run(tree.name(), func(t *testing.T) {
+				t.Parallel()
+				tree.run(t, writes)
+			})
+		}
+	})
+}
+
+func (s *boundariesRun) routesCreationScope(t *testing.T) {
+	t.Helper()
+	if !s.r.dispatch.stop() {
+		t.Fatalf("stop Dispatch to turn issue-create enforcement on")
+	}
+	s.r.dispatch.env = append(s.r.dispatch.env, "DISPATCH_ISSUE_CREATE_SCOPE=on")
+	s.r.dispatch.start()
+}
+
+func (tree *routesTree) openCreate(t *testing.T) {
+	t.Helper()
+	code, answer := tree.s.as(t, routesWorker, tree.project, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": tree.project, "parent": tree.child, "title": "A child filed while issue creation is open", "force": true})
+	if code != http.StatusCreated && code != http.StatusOK {
+		t.Errorf("an implementer of %s files a child of %s while issue creation is open = %d %s, want it taken", tree.root, tree.child, code, answerNote(answer))
+	}
+	tree.restore(t)
 }
 
 type routesKept struct {
@@ -399,7 +430,7 @@ func (tree *routesTree) creator() routesWriter {
 	}}
 }
 
-func (tree *routesTree) writes() []routesWrite {
+func routesStatusWrites() []routesWrite {
 	var writes []routesWrite
 	managers := []routesRole{routesPerson, routesController}
 	for _, status := range []string{"backlog", "icebox", "triage", "done"} {
@@ -429,6 +460,12 @@ func (tree *routesTree) writes() []routesWrite {
 			})
 		}
 	}
+	return writes
+}
+
+func routesParentWrites() []routesWrite {
+	var writes []routesWrite
+	managers := []routesRole{routesPerson, routesController}
 	move := func(what, version string, allowed []routesRole, parent func(*routesTree) *string) routesWrite {
 		return routesWrite{
 			name: what + " on PATCH /api/" + version + "/issues/{key}", allowed: allowed,
@@ -472,6 +509,11 @@ func (tree *routesTree) writes() []routesWrite {
 			func(status string) map[string]any { return map[string]any{"status": status, "unlink_children": true} }),
 		unlink("PUT /api/v2/issues/{key}/state", http.MethodPut, func(tree *routesTree) string { return "/api/v2/issues/" + tree.sibling + "/state" },
 			func(status string) map[string]any { return map[string]any{"state": status, "unlink_children": true} }))
+	return writes
+}
+
+func routesCreateWrites() []routesWrite {
+	var writes []routesWrite
 	for _, version := range []string{"v1", "v2"} {
 		writes = append(writes, routesWrite{
 			name: "a new issue under the working child on POST /api/" + version + "/issues", allowed: []routesRole{routesPerson, routesCreatorRole},
@@ -494,9 +536,9 @@ func (tree *routesTree) writes() []routesWrite {
 	return writes
 }
 
-func (tree *routesTree) run(t *testing.T) {
+func (tree *routesTree) run(t *testing.T, writes []routesWrite) {
 	writers := tree.writers(t)
-	for _, write := range tree.writes() {
+	for _, write := range writes {
 		each := writers
 		if write.code == "ISSUE_CREATE_SCOPE_REQUIRED" {
 			each = append(slices.Clone(writers), tree.creator())
