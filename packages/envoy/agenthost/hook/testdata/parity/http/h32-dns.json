@@ -1,0 +1,27 @@
+{
+  "name": "h32-dns",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s1\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "DISPATCH_TOKEN": "probe-token-0001",
+    "DISPATCH_URL": "http://no-such-host.invalid"
+  },
+  "requestHeaders": [
+    "Authorization",
+    "Accept",
+    "User-Agent"
+  ],
+  "note": "a host that does not resolve",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: Dispatch at http://no-such-host.invalid is unreachable: getaddrinfo ENOTFOUND. If the Dispatch URL changed, restart this agent process so it picks up the new configuration.\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

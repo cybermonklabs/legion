@@ -1,0 +1,29 @@
+{
+  "name": "s48-codex-pane-other-generation",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01900000-0000-7000-b000-000000000001\",\"cwd\":\"${ROOT}/work\"}",
+  "env": {
+    "LEGION_CODEX_PANE_RECEIPT": "${ROOT}/receipt.json",
+    "LEGION_GENERATION": "5"
+  },
+  "files": [
+    {
+      "path": "receipt.json",
+      "text": "{\"session\": \"01900000-0000-7000-b000-000000000001\", \"generation\": 4, \"registrar\": \"account:x\"}",
+      "mode": "600"
+    }
+  ],
+  "note": "S48: the receipt is of generation 4 and the launch is generation 5.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: the broker receipt belongs to a different Codex thread or launch generation\n",
+    "stderr": "envoy: PLUGIN_DATA is unset, so this session's id was not recorded\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

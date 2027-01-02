@@ -1,0 +1,24 @@
+{
+  "name": "s23-invalid-json",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\n  \"dispatch\": {,\n}"
+    }
+  ],
+  "note": "S23: jsonErrorPosition of a stray comma.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ${ROOT}/home/.config/legion/envoy.json: invalid JSON at line 2, column 16\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

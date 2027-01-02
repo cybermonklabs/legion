@@ -4,9 +4,7 @@
 package dispatchsettings
 
 import (
-	"context"
 	"io"
-	"time"
 
 	"github.com/sjawhar/envoy/agenthost/dispatchhttp"
 	"github.com/sjawhar/envoy/agenthost/hookkit"
@@ -24,16 +22,6 @@ type ConfigFile struct {
 	Error string
 }
 
-// SessionConfigFile is sessionConfigFile(host, env).
-func SessionConfigFile(host string, env Env) ConfigFile {
-	return ConfigFile{Error: "the Dispatch settings are not ported yet"}
-}
-
-// HandedConfigFile is handedConfigFile(env): false when ENVOY_CONFIG_FILE is unset or empty.
-func HandedConfigFile(env Env) (ConfigFile, bool) {
-	return ConfigFile{}, false
-}
-
 // CommandMode says whether a "!" token command may run in this process.
 type CommandMode int
 
@@ -44,14 +32,16 @@ const (
 	KeepCommands
 )
 
-// Options are what a hook passes to Resolve.
+// Options are what a hook passes to Resolve. KeepCommands is the plugins' literal "kept": no token
+// command runs and none in progress is joined; Commands is their function form, nil for "run".
 type Options struct {
-	Cwd        string
-	Session    string
-	Commands   func() CommandMode
-	TokenFiles bool
-	Held       *hookkit.Held
-	Stderr     io.Writer
+	Cwd          string
+	Session      string
+	Commands     func() CommandMode
+	KeepCommands bool
+	TokenFiles   bool
+	Held         *hookkit.Held
+	Stderr       io.Writer
 }
 
 // Broker marks a broker credential, and whether it trades this machine's device login.
@@ -83,21 +73,4 @@ type Result struct {
 	Dispatch Settings
 	Warnings []string
 	Missing  *Missing
-}
-
-// Resolve is sessionDispatchSettings(file, env, options).
-func Resolve(ctx context.Context, file ConfigFile, env Env, options Options) Result {
-	notice := "Dispatch is off: the Dispatch settings are not ported yet"
-	return Result{Dispatch: Settings{Notice: &notice}}
-}
-
-// ResolveURL is sessionDispatchUrl(file, env, options): the Dispatch URL, with no credential built and
-// no command run.
-func ResolveURL(ctx context.Context, file ConfigFile, env Env, options Options) (string, bool) {
-	return "", false
-}
-
-// CommandTimeout is commandTimeoutMs(env), the bound on one token command.
-func CommandTimeout(env Env) time.Duration {
-	return 10 * time.Second
 }

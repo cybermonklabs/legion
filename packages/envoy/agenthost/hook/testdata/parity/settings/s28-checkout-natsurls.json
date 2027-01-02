@@ -1,0 +1,24 @@
+{
+  "name": "s28-checkout-natsurls",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{\"natsUrls\":[]}"
+    }
+  ],
+  "note": "S28: a checkout's top-level natsUrls.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ${ROOT}/work/.envoy/envoy.json: the top-level natsUrls is not read, and a checkout's envoy.json holds only a dispatch section\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
