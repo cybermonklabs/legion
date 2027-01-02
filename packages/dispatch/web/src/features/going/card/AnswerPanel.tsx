@@ -128,7 +128,7 @@ export function ShortAnswerPanel({
     <section
       aria-busy={answering}
       aria-label="Answer"
-      className={`shrink-0 rounded-lg border ${borderDefault} ${surfaceBg}`}
+      className={`rounded-lg border ${borderDefault} ${surfaceBg}`}
       data-run={answer.runId}
       data-state={stale ? "stale" : answer.state}
       data-testid="going-answer"

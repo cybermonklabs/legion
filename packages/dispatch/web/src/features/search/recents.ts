@@ -14,7 +14,7 @@ import {
   parseIssuePath,
 } from "../refs/page-routes";
 
-export const RECENT_LIMIT = 5;
+export const RECENT_LIMIT = 8;
 
 export interface RecentItem {
   label: string;

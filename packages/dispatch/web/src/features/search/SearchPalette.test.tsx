@@ -45,6 +45,7 @@ import { eventRefreshTargets } from "../../api/event-refresh";
 import { goingCapabilityQuery, whoAmIQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { CONTROL } from "../../components/control-names";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { usePageAddress } from "../../lib/page-address";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { flush, openBar, planSeen, writes } from "../going/plan-card/plan-bar-fixture";
@@ -59,6 +60,7 @@ import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
 import { setSelectedIssues } from "./bar-scope";
 import { readOpening } from "./opening";
+import { readRecents, recordRecent } from "./recents";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { useBarScope } from "./useBarScope";
@@ -3528,3 +3530,32 @@ for (const words of ["1042", "legion-1042", "LEGION 1042"]) {
     }
   });
 }
+
+test("with the box empty, Recent lists the five items read last, and the store keeps the older ones", async () => {
+  const stored = userPreferenceStorageKey("alice", "search.recents");
+  window.localStorage.removeItem(stored);
+  for (const at of [1, 2, 3, 4, 5, 6, 7]) {
+    recordRecent("alice", { label: `CORE-${at} Item ${at}`, path: `/issues/CORE-${at}` });
+  }
+  const view = renderPalette({ queryClient: signedInClient() });
+  const prefix = "search-option-recent-";
+  const listed = () =>
+    [...document.querySelectorAll<HTMLElement>(`[id^="${prefix}"]`)].map((option) =>
+      option.id.slice(prefix.length)
+    );
+  try {
+    await waitFor(() => expect(listed().length).toBeGreaterThan(0));
+    expect(listed()).toEqual([
+      "/issues/CORE-7",
+      "/issues/CORE-6",
+      "/issues/CORE-5",
+      "/issues/CORE-4",
+      "/issues/CORE-3",
+    ]);
+    expect(readRecents("alice").map((item) => item.path)).toContain("/issues/CORE-2");
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+    window.localStorage.removeItem(stored);
+  }
+});
