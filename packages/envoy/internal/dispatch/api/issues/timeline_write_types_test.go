@@ -17,7 +17,7 @@ var timelineNoWriteTypes = slices.Concat(
 		"deploy.recorded"},
 	contracts.DispatchChildEventTypes(),
 	// A receipt tells what became of another's post.
-	contracts.DispatchReceiptEventTypes(), []string{"comment.written", model.RoleUndeliveredEventType},
+	contracts.DispatchReceiptEventTypes(), []string{model.RoleUndeliveredEventType},
 	// Legion's records of its own work, and the controller's feed.
 	[]string{model.StepRecordedEventType, model.PlanRecordedEventType, model.MilestoneRecordedEventType, model.CheckInReminded,
 		model.ControllerFeedEventType, model.IssueRoleFailedEventType, "issue.role_holders_changed"},

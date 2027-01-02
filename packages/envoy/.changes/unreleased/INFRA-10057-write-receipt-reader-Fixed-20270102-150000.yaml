@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The event `comment.written`, which says whether a direct post stands in a session's conversation, no
+  longer names that session to a session that may not see it: the listener hides its id and the actor, as
+  in `comment.accepted`. For a post to a role of a project, Dispatch gives the event only to a reader who
+  sees that project, or to the session that took the post.
+time: 2027-01-02T15:00:00Z
+custom:
+  Issue: INFRA-10057

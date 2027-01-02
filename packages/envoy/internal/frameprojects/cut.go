@@ -91,6 +91,7 @@ func recoverCut(event *map[string]json.RawMessage, err *error) {
 
 const (
 	commentAccepted             = "comment.accepted"
+	commentWritten              = "comment.written"
 	messageAccepted             = "message.accepted"
 	stepRecorded                = "step.recorded"
 	subscriptionRemoveRequested = "subscription.remove_requested"
@@ -161,7 +162,7 @@ func (t Text) Cut(reader Reader) (shown []byte, err error) {
 	if err != nil {
 		return nil, ErrDispatchProjectUnread
 	}
-	if recipientsHidden && (kind == commentAccepted || kind == messageAccepted) {
+	if recipientsHidden && (kind == commentAccepted || kind == commentWritten || kind == messageAccepted) {
 		event["actor"] = json.RawMessage(`{"kind":"system","id":"` + contracts.DispatchHiddenWorkflowActorID + `"}`)
 		actorHidden = true
 	}
