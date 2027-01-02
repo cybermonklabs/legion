@@ -149,9 +149,6 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 			settleAt = earlierOf(settleAt, r.clock.Now().Add(time.Duration(wait*float64(time.Second))))
 			continue
 		}
-		if err := r.compareReadinessWithCI(ctx, full); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", full, err))
-		}
 		// One time judges which facts are due and which asked time is later (readinessRetryAt), so
 		// a time that falls while the run reads is not due at the selection and is asked for.
 		now := r.clock.Now()
