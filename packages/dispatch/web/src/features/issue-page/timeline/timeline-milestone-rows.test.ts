@@ -70,8 +70,8 @@ test("the milestone open at first is the first unfinished one with a started tas
     milestone("later", 2, ["c"]),
     milestone("finished", 3, ["d"]),
   ]);
-  expect(firstOpenMilestone(items, NOW)).toBe("milestone:started");
-  expect(firstOpenMilestone(itemsOf(tasks, [milestone("waiting", 0, ["a"])]), NOW)).toBeUndefined();
+  expect(firstOpenMilestone(items)).toBe("milestone:started");
+  expect(firstOpenMilestone(itemsOf(tasks, [milestone("waiting", 0, ["a"])]))).toBeUndefined();
 });
 
 test("a milestone's bar is worked from its first run to now, or to the day it was marked done, then outlined from now to the owner's expected time; one not started that waits for another starts at that one's expected time, and one with no expected time has no outline", () => {
@@ -188,6 +188,25 @@ test("no arrow joins two milestones where the waiting one has started or where t
   });
 });
 
+test("the owner's status decides whether a waiting milestone has started: marked under way it draws no arrow and its outline starts now; marked blocked it still waits as its tasks show", () => {
+  const tasks = [
+    timelineTask("a1", { estimate_minutes: 60 }),
+    timelineTask("b1", { estimate_minutes: 60, needs: ["a1"] }),
+    timelineTask("c1", { estimate_minutes: 60, needs: ["a1"] }),
+  ];
+  const items = itemsOf(tasks, [
+    milestone("A", 0, ["a1"], { expected_at: hoursFromNow(5) }),
+    milestone("B", 1, ["b1"], { expected_at: hoursFromNow(10), status: "under_way" }),
+    milestone("C", 2, ["c1"], { expected_at: hoursFromNow(10), status: "blocked" }),
+  ]);
+  expect(milestoneArrows(items).map((arrow) => `${arrow.from} ${arrow.to}`)).toEqual([
+    "milestone:A milestone:C",
+  ]);
+  expect(
+    Object.fromEntries(items.map((item) => [item.milestone.id, item.spans.expected?.from]))
+  ).toEqual({ A: NOW, B: NOW, C: at(5) });
+});
+
 test("a milestone's sign is a task's: done when it is marked done or every task is finished, under way when a task has started or finished, else not started", () => {
   const tasks = [
     timelineTask("a", { estimate_minutes: 60 }),
@@ -203,7 +222,7 @@ test("a milestone's sign is a task's: done when it is marked done or every task 
     milestone("finished", 3, ["d"]),
     milestone("marked", 4, [], { done_at: hoursFromNow(-1) }),
   ]);
-  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.sign]))).toEqual({
+  expect(Object.fromEntries(items.map((item) => [item.milestone.id, item.sign.kind]))).toEqual({
     finished: "done",
     marked: "done",
     partly: "under_way",

@@ -122,14 +122,7 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 	if table.sourceRuled() {
 		return sourceRulePredicate(table, column, viewer), nil
 	}
-	key := column(table.KeyColumn())
-	home := viewer.seesProject(key)
-	if classes.HoldsOwner(name) {
-		owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
-		home += " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
-	} else {
-		home += " or (" + key + " is null and (" + viewer.Open + "))"
-	}
+	home := classes.homePredicate(name, column, viewer)
 	if !table.HasTargets() {
 		return "(" + home + ")", nil
 	}
@@ -138,6 +131,17 @@ func RowSecurityPredicate(classes RowSecurityList, name, alias string, viewer Ro
 		rule += " and " + sourceRulePredicate(table, column, viewer)
 	}
 	return rule, nil
+}
+
+func (l RowSecurityList) homePredicate(name string, column func(string) string, viewer RowSecurityViewer) string {
+	table := l[name]
+	key := column(table.KeyColumn())
+	home := viewer.seesProject(key)
+	if !l.HoldsOwner(name) {
+		return home + " or (" + key + " is null and (" + viewer.Open + "))"
+	}
+	owner, parties := column(table.OwnerColumn()), column(table.PartiesColumn())
+	return home + " or (" + key + " is null and ((" + viewer.Open + ") or (" + owner + " is not null and " + parties + " && (" + viewer.Parties + ")::text[])))"
 }
 
 // sourceRulePredicate renders who reads a row that stores the source rule. A null key reads as a pull request with unread

@@ -123,7 +123,7 @@ func OutermostContainerAt(ctx context.Context, q store.Queryer, block DocumentBl
 		)
 		select exists (
 		           select 1 from graph_tuples t
-		           where t.from_kind = $4 and t.from_id = (select blocks from pinned) || $2 and t.kind = $5
+		           where t.from_kind = $4 and t.from_id = (select blocks || $2 from pinned) and t.kind = $5
 		             and t.at <= (select at from pinned)
 		       ),
 		       (

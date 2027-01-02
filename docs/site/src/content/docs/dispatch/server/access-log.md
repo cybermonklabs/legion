@@ -59,7 +59,7 @@ A request of the web app also has these fields:
 The live socket and the sockets of documents give these values, without `web_read`, in their query, because a browser sets no header on a websocket.
 A `web_browser` or `web_tab` that is longer than 64 characters, or that has a character other than an ASCII letter, a digit or a hyphen, and a `web_read` that is none of the four words, are not in the line.
 Every caller can send any of these values, so they give no access and prove nothing about who sent the request.
-Pictures and files that the browser itself loads, the requests of the service worker, and the posts that the browser monitoring SDK sends to `/api/v2/rum/forward` carry none of these fields.
+Pictures and files that the browser itself loads, the requests of the service worker, and the posts that the browser monitoring SDK sends to `/api/internal/rum/forward` carry none of these fields.
 `web_browser` stands in the same line as the name of the signed-in person, so it is a pseudonym and does not make the line anonymous.
 
 To count what one browser read on its own in a minute, count the lines of one `web_browser` with `web_read="background"` by `started_at`.
@@ -291,7 +291,7 @@ A route declares its own bound where its code bounds the work before its answer 
 | a file version's file-store open | 35 s | right before the open |
 | `GET /api/v2/repositories/{owner}/{repo}/forward-merge` | 305 s | the handler's start and again before the conflict worker's call |
 | the GitHub proxy's reads, `GET /api/github/rest/...` | 35 s | before each shared read, of which a request can have two |
-| `GET /api/v2/agents/pods`, and `GET /api/v2/agents` with `include=pod` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
+| `GET /api/v2/agents/pods` | 35 s | before the read of the pods' bindings, and again before the pods' series read |
 | the agents list, `GET /api/v2/agents/states` and the subscribers reads, where the caller's sight of an agent depends on its pod | 35 s | before the read of the pods' bindings |
 | `GET /api/v2/repositories/{owner}/{repo}/snippet` | 35 s | before the refresh of a linked GitHub token that has expired, and again before that refresh's request to GitHub, before the file's read and before each new check of the repository's authority |
 | the streamed issue listing, `GET /api/v1/issues` without a page | its own bound plus 10 s | the start of its own bound; with `pinned=true`, also before the read of who is asking |

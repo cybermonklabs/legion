@@ -29,7 +29,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"review that answers an approval request dismisses the ask's thread at the write's time in the " +
 		"same transaction. A person's own reply leaves the thread in the Inbox if it was there, and leaves " +
 		"it dismissed if it was dismissed. An Agent reply marks the unread replies individually. A later " +
-		"write by somebody else brings a dismissed thread back unread.",
+		"write by somebody else brings a dismissed thread back unread, except a thread the caller muted (member " +
+		"muted of a thread mark, PATCH /api/v2/me/marks); restore also ends a mute.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).dismissInbox(arg0, arg1)
 	},

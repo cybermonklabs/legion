@@ -120,8 +120,10 @@ const reservedNodesApart = `
 			case place when 'nowhere' then null when 'moved' then 'LEFT' else place end
 		from unnest(array['lens', 'block', 'risk', 'constraint']) kind, unnest(array['LEFT', 'RIGHT', 'nowhere', 'moved']) place;
 	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-		select 'interaction', id, 'interaction', 'author', 'live', '{"source": "agent_run"}', now(), '{"kind":"user","id":"alice"}', 0, place
+		select 'interaction', id, 'interaction', 'author', 'live', jsonb_build_object('source', 'going_runs', 'conversation', id), now(), '{"kind":"user","id":"alice"}', 0, place
 		from (values ('` + leftRun + `', 'LEFT'), ('` + bothRun + `', 'LEFT'), ('` + ownRun + `', null)) run (id, place);
+	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'interaction', id, 'conversation', 'value', id, now(), '{"kind":"user","id":"alice"}', 0, true from graph_nodes where kind = 'interaction';
 	insert into going_runs (id, author_login, words, context, issues) values
 		('` + leftRun + `', 'alice', 'left', '{"issue": "LEFT-1"}', '{}'), ('` + bothRun + `', 'alice', 'both', '{"issue": "LEFT-1"}', '{RIGHT-1}'),
 		('` + ownRun + `', 'alice', 'own', null, '{}');

@@ -86,7 +86,7 @@ test("the Spec names a block without fetching the block's backlinks", async ({ p
   page.on("request", (request) => {
     const outer = new URL(request.url());
     const members =
-      outer.pathname === "/api/v1/reference-reads"
+      outer.pathname === "/api/v2/reference-reads"
         ? outer.searchParams.getAll("read").map((read) => new URL(read, outer))
         : [outer];
     for (const member of members) {

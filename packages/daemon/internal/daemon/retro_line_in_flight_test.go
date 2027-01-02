@@ -81,7 +81,7 @@ func (r *retroLineRig) queueRetroStart(issue *inFlightIssue) int64 {
 func (r *retroLineRig) admitted(title string, number int) string {
 	r.t.Helper()
 	created, spec := r.approvedIssue(title)
-	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
+	r.person(http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"labels": []string{"legion"}}, http.StatusOK, nil)
 	r.issues = append(r.issues, walkIssue{key: created.Key, title: title, number: number})
 	r.specs[created.Key] = spec
 	r.on(created.Key)

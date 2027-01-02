@@ -33,8 +33,8 @@ func heldBlockParentDifferences(
 		       array_agg(current.to_id) filter (where not current.wanted),
 		       coalesce(bool_or(current.wanted), false)
 		from (
-			select named.ordinality, named.parent, named.ask, $7 || '#' || named.id as address
-			from unnest($1::text[], $2::text[], $8::text[]) with ordinality as named (id, parent, ask)
+			select block.ordinality, block.parent, block.ask, $7 || '#' || block.id as address
+			from unnest($1::text[], $2::text[], $8::text[]) with ordinality as block (id, parent, ask)
 			offset 0
 		) block
 		left join lateral (
@@ -112,7 +112,9 @@ func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []s
 }
 
 func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (map[string][]heldLink, error) {
-	blockRefKinds, err := BlockRefKinds(ctx, q)
+	blockRefKinds, err := readAsOwner(ctx, q, store.OwnerStatesDerivedGraph, func(q store.Queryer) ([]string, error) {
+		return BlockRefKinds(ctx, q)
+	})
 	if err != nil {
 		return nil, err
 	}

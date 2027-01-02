@@ -244,7 +244,7 @@ func (t backlinkTarget) readOnce(rows func(toIDIs string) string, where string) 
 		return `select ` + t.countedAt(`r.to_id`) + ` from (` + rows(t.addressed()) + `) r where ` + where
 	}
 	counted, keyed := t.currentBlockOfItem()
-	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+t.partAddress()) + `) r where ` +
+	return `select ` + counted + ` from ` + t.blocks + ` part cross join lateral (` + rows(` = `+store.SearchValue(t.partAddress())) + `) r where ` +
 		keyed + ` and ` + where
 }
 
@@ -374,12 +374,14 @@ func TupleKinds() []string {
 // of the kind toKind, among the tuples narrow keeps: the way the store reads a current relation
 // (graphstore.CurrentTupleRead) and the way the view's own tuple arm reads the tuples pointing at
 // one node, in one read of an index that leads with the far end and one sort of what that read
-// reaches. Four indexes lead with it. graph_tuples_as_of_in holds every tuple into a node.
+// reaches. graph_tuples_as_of_in leads with it and holds every tuple into a node.
 // graph_tuples_current_in and graph_tuples_requirement_check_in key the far end, then the near
 // end, for the graph's own reads into a node, and graph_tuples_person_nodes_in for a person's list
 // of nodes, under predicates of literals: kinds of node and those reads' own tests of kinds; this
 // read writes toKind as a literal, so the planner reads through one of those where its callers'
-// narrow proves its test and it costs less. Its rows
+// narrow proves its test and it costs less. graph_tuples_placed_in holds what is placed on a node
+// (placedTuple) and keys to_id in byte order, so a caller that reads only that compares to_id in
+// byte order too (storedSQL): under a row policy no other comparison searches it. Its rows
 // answer asserted, which the caller keeps them by, so a relation whose newest tuple retracts it
 // is absent rather than answered as ended. narrow tests columns of the relation's key alone, so it
 // keeps or drops whole relations and changes no newest tuple. The sort is in byte order
@@ -595,9 +597,18 @@ func (a backlinkArm) storedSQL(target backlinkTarget) string {
 	if slices.Contains(a.storedFrom, graphstore.KindComment) {
 		kept += ` and not ` + DirectPostSource(`r.from_kind`, `r.from_id`)
 	}
+	order := ""
+	if a.placed() {
+		order = ` collate "C"`
+	}
 	return target.readOnce(func(toIDIs string) string {
-		return currentRelations(target.kind, toIDIs, relations)
+		return currentRelations(target.kind, order+toIDIs, relations)
 	}, kept)
+}
+
+func (a backlinkArm) placed() bool {
+	return a.kind == graphstore.TuplePreventedBy || a.kind == graphstore.TuplePartOf &&
+		!slices.ContainsFunc(a.storedFrom, func(kind string) bool { return !slices.Contains(placedSources, kind) })
 }
 
 // authoredByReasoning is the arm that counts, on a person's or a session's node, the authored_by
@@ -657,7 +668,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// artifacts_issue_key, partial on issue_key is not null.
 		{kind: "attached_to", from: `artifacts a`, alias: "a", where: `a.issue_key is not null`, toID: `a.issue_key`,
 			fromKind: "artifact", fromID: `a.ref_key`},
-		// graph_tuples_as_of_in: a lens invoked on the issue, and a constraint written under it,
+		// graph_tuples_placed_in: a lens invoked on the issue, and a constraint written under it,
 		// each placed there by its part_of tuple (lensStandsOn).
 		{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindConstraint, graphstore.KindLens}},
 	},
@@ -686,7 +697,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// membership of its document, also for a block that states no in_document.
 		{kind: "part_of", from: `artifacts a join document_blocks d on d.artifact_id = a.id`, alias: "d", toID: `a.ref_key`,
 			fromKind: "block", fromID: `d.node_id`, named: `d.node_kind`},
-		// graph_tuples_as_of_in: a lens invoked on the document, its part_of at the document's
+		// graph_tuples_placed_in: a lens invoked on the document, its part_of at the document's
 		// ref_key, and no block's membership.
 		lensStandsOn,
 	},

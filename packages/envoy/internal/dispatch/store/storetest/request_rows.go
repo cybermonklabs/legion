@@ -290,7 +290,6 @@ func seedRows(ctx context.Context, tx pgx.Tx, table *seedTable, rows int64) (add
 var wholeNumber = regexp.MustCompile(`\b\d+\b`)
 
 var seedColumnValues = map[string]string{
-	"delivery_settings.production_job_names":             "array['job']",
 	"github_repository_observations.action":              "''",
 	"github_repository_observations.previous_repository": "''",
 	"github_repository_observations.queried_repository":  "'s' || seed.n",

@@ -247,6 +247,24 @@ func (w *DriveWorld) SeedReportReads(t *testing.T) {
 	w.reportRead = testserver.SeedStepReportForWorker(t, w.Rig, issue.Key, `{"summary":"The step report belongs to the **machine** login."}`, apitest.DriveSession,
 		testserver.TourCaller{Token: w.Writer, Broker: w.Caller})
 	w.Values["reportIssue"], w.Values["reportRun"], w.Values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
+	w.seedCheckInReportForm(t)
+}
+
+// seedCheckInReportForm turns on a check-in of a new issue, for a session that no other read names.
+func (w *DriveWorld) seedCheckInReportForm(t *testing.T) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "The drive reads a check-in's report form", "force": true,
+	}, http.StatusCreated))
+	thread := testserver.IdOf(t, "check-in thread", w.As(t, "alice", http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+		map[string]any{"body": "Report here on what moved."}, http.StatusCreated))
+	if _, err := w.Raw.Pool.Exec(t.Context(), `insert into check_ins
+		(issue_key, thread_id, owner_login, session_id, prompt, interval_hours, state, anchor_at, created_at, updated_at)
+		values ($1, $2, 'alice', 'ses_c4ec1c0a6e01', 'Report here.', 2, 'active', now() - interval '1 day', now(), now())`,
+		issue.Key, thread); err != nil {
+		t.Fatalf("turn on a check-in of %s: %v", issue.Key, err)
+	}
+	w.Values["checkInIssue"] = issue.Key
 }
 
 func taskReportReadRig(t *testing.T, broker *testserver.BrokerTokenRig, issue string) testserver.TaskWorkflowRig {

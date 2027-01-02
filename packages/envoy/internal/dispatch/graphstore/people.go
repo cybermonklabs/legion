@@ -73,6 +73,16 @@ func RoleFacts(nodes []Node, claims []Claim, role string, who model.Actor, at ti
 	})
 }
 
+// FollowedBy is the link that says that session follows the ask, or the thread of the comment, that
+// kind and id name. One with asserted false says that the session left.
+func FollowedBy(kind, id, session string, asserted bool, who model.Actor, at time.Time, event int64) Tuple {
+	return Tuple{
+		FromKind: kind, FromID: id, Kind: LinkFollowedBy,
+		ToKind: KindSession, ToID: session,
+		At: at, Who: who, SourceEvent: event, Asserted: asserted,
+	}
+}
+
 func AuthorOf(actor model.Actor) (kind, id string, ok bool) {
 	switch {
 	case actor.Kind == "user" && actor.ID != "":

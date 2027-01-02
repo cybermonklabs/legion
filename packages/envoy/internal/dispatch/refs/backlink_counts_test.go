@@ -280,7 +280,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 		`, specID, block, node)
 		execFixture(t, tx, "store spec block "+block+"'s node", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('block', $1, 'paragraph', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
+			values ('block', $1, 'block', 'project', $2, now(), '{"kind":"user","id":"alice"}', 0)
 		`, node, state)
 	}
 	for _, link := range []struct {
@@ -368,7 +368,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 	insertReference(t, tx, "artifact", specID, "block", notesBlock)
 	insertReference(t, tx, "message", rootMessage, "artifact", notesRef)
-	insertReference(t, tx, "future", "x#y", "issue", "CORE-1")
+	insertReference(t, tx, "invented_future", "x#y", "issue", "CORE-1")
 	for _, authored := range []struct{ fromKind, fromID, toKind, toID string }{
 		{"lens", backlinkLens, "person", "person-backlink@example.com"},
 		{"interaction", "22222222-2222-4222-8222-222222222222", "session", "session-backlink"},
@@ -633,6 +633,82 @@ func TestBacklinkCountStatementReadsEveryArmThroughAnIndex(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func placedArms(toKind string, excludeKinds []string) int {
+	kind, _ := MovedPostTarget(toKind, "")
+	kinds := []string{kind}
+	if item := ItemKind(kind); slices.Contains(itemKinds, item) {
+		kinds = append(kinds, item.BlockKind())
+	}
+	count := 0
+	for _, kind := range kinds {
+		for _, arm := range backlinkArms[kind] {
+			if len(arm.storedFrom) > 0 && arm.placed() && !slices.Contains(excludeKinds, arm.kind) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// TestEveryPlacedArmOfABacklinkCountSearchesItsIndexByTheAddress leaves graph_tuples no index but graph_tuples_placed_in, so the
+// plan of a count shows whether each arm over what is placed on a node can search that index by the address.
+func TestEveryPlacedArmOfABacklinkCountSearchesItsIndexByTheAddress(t *testing.T) {
+	t.Parallel()
+	fixture := newBacklinkFixture(t)
+	ctx := context.Background()
+	var others []string
+	if err := fixture.database.Pool.QueryRow(ctx, `select array(
+		select case when c.conname is null then format('drop index %s', i.indexrelid::regclass)
+			else format('alter table graph_tuples drop constraint %I cascade', c.conname) end
+		from pg_index i left join pg_constraint c on c.conindid = i.indexrelid and c.conrelid = i.indrelid
+		where i.indrelid = 'graph_tuples'::regclass and i.indexrelid <> 'graph_tuples_placed_in'::regclass)`).Scan(&others); err != nil {
+		t.Fatalf("list the other indexes of graph_tuples: %v", err)
+	}
+	for _, statement := range others {
+		if _, err := fixture.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	connection, err := fixture.database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection for the plans: %v", err)
+	}
+	defer connection.Release()
+	kinds := 0
+	for _, toKind := range nodeKinds {
+		arms := placedArms(toKind, nil)
+		if arms == 0 {
+			continue
+		}
+		kinds++
+		for index, shape := range backlinkAddressShapes(viewBacklinkTargets(t, fixture.database.Pool, toKind)) {
+			statement, ok := backlinkCountSQL(toKind, nil, shape.one)
+			if !ok {
+				t.Fatalf("no arms declared for %s, the kind nodeRegistry resolves", toKind)
+			}
+			for mode, plan := range map[string]json.RawMessage{
+				"custom": customPlan(t, connection, statement, []any{shape.addresses, nodeKinds, VisibilityArg(model.Actor{})}),
+				"generic": explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("placed_arms_%s_%d", toKind, index), statement,
+					[]string{shape.sqlType, "text[]", "jsonb"}, []string{shape.literal, textArrayLiteral(nodeKinds), "null"}, planSettings...),
+			} {
+				keyed := 0
+				for _, node := range explaintest.Nodes(t, plan) {
+					if node.Index == "graph_tuples_placed_in" && strings.Contains(node.IndexCond, "to_id") {
+						keyed++
+					}
+				}
+				if keyed != arms {
+					t.Errorf("the %s backlink count over %s searches graph_tuples_placed_in by to_id in %d of its %d placed arms under its %s plan:\n%s",
+						toKind, shape.name, keyed, arms, mode, explaintest.Outline(t, plan))
+				}
+			}
+		}
+	}
+	if kinds == 0 {
+		t.Fatal("no count reads what is placed on a node")
 	}
 }
 

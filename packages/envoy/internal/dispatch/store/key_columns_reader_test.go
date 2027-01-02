@@ -3,7 +3,6 @@
 package store
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -20,11 +19,7 @@ import (
 func TestAKeyColumnComesWithTheReadRolesRight(t *testing.T) {
 	t.Parallel()
 	const control = "20270101081501_task_bound_pull_base_refresh.up.sql"
-	list, err := os.ReadFile("testdata/lock_form_migrations.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	named := readBusyTables(string(list))
+	named := readLockFormMigrations(t)
 	migrations := slices.DeleteFunc(slices.Clone(shippedMigrations(t)), func(m pgmigrate.Migration) bool { return m.Baseline != nil || m.Name < slices.Min(named) })
 	st := openMigratedTestStore(t, migrationBefore(t, migrations[0].Version))
 	before := readUnreadColumns(t, st.Pool, "the migrations before "+migrations[0].Name)

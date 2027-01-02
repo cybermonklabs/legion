@@ -146,8 +146,6 @@ func (t table) Requires(w Workflow, c string) []string { e, _ := t.row(w, c); re
 
 func (t table) Excludes(w Workflow, c string) []string { e, _ := t.row(w, c); return e.excludes }
 
-func (t table) Repeatable(w Workflow, c string) bool { e, _ := t.row(w, c); return e.repeatable }
-
 func (t table) Stoppable(w Workflow, c string) bool {
 	switch c {
 	case CommandRelease:

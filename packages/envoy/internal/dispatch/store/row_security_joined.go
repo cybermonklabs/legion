@@ -9,8 +9,8 @@ import (
 )
 
 const (
-	joinedFunctions   = "20270102010006_joined_row_security_functions"
-	joinedRowSecurity = "20270102010007_joined_row_security"
+	joinedFunctions   = "20270102100006_joined_row_security_functions"
+	joinedRowSecurity = "20270102100007_joined_row_security"
 )
 
 var joinedOnePlanTables = []string{
@@ -23,9 +23,11 @@ const joinedRowSecurityHeader = `-- The stamps, the propagation and the owner-ru
 -- stamp holds no keys until the key fill, whose last walk gives the suggestions that a content stage stamped the keys of
 -- their graph nodes.
 -- A suggestion follows its graph node from here on, and a row that names an issue that is not there yet follows that issue when
--- it comes, so a step of the key fill that has begun over one of these tables begins again. That pauses the key fill, because the
--- server of the release before, which runs until this one has taken its place, could otherwise end such a step under the rule that
--- it knows, and nobody would begin it again.
+-- it comes, so a step of the key fill that has begun over one of these tables begins again. A fill that has begun and has not
+-- ended pauses, wherever it stands: the server of the release before, which runs until this one has taken its place, could
+-- otherwise end such a step under the rule that it knows, and nobody would begin it again. And a batch of that server that
+-- changes the keys of a row changes those of its graph node too from here on, which that server does not expect, so it would stop
+-- the fill.
 set local lock_timeout = '500ms';
 `
 
@@ -75,6 +77,16 @@ func createdObjects(sql string) (around string, names []string, texts map[string
 		texts[name] = strings.Replace(sql[:end], "create function ", "create or replace function ", 1)
 		sql = sql[end:]
 	}
+}
+
+func stampedRelations(classes RowSecurityList) []string {
+	var names []string
+	for name, table := range classes {
+		if table.installed() && len(table.CustomKeyColumns) == 0 {
+			names = append(names, name)
+		}
+	}
+	return names
 }
 
 func joinedObjects(classes, lockedByGoing RowSecurityList) ([]string, map[string]string, error) {
@@ -139,6 +151,20 @@ var judgedAnewHere = []string{
 	"issue_facts", "issue_filings", "issue_sessions", "issue_task_progress_rules", "question_owner_revisions", "write_suggestions",
 }
 
+func pausesFillAndWalksAgain(steps []string) string {
+	return `do $$
+begin
+  update key_fills set next_block = 0, stale = 0, done_at = null
+  where started_at is not null and table_name in (` + QuoteLiterals(steps) + `);
+  if exists (select from key_fills where started_at is not null and started_at is distinct from done_at)
+    and exists (select from key_fills where done_at is null) then
+    update key_fill_control set paused = true;
+  end if;
+end
+$$;
+`
+}
+
 // RowSecurityJoinedMigrations renders each function and trigger of the registry that the migrations before them make in
 // another form, or not at all. Each Down restores that form. Those migrations render from releasedRegistry, in which no graph
 // relation and no table about a pull request has a stamp, and no row takes the lock on a name that it holds. It gives issues a
@@ -169,7 +195,7 @@ func RowSecurityJoinedMigrations() ([]RowSecurityMigration, error) {
 		},
 		{
 			Name: joinedRowSecurity,
-			Up:   triggersAtOnce(joinedRowSecurityHeader+changes) + walksAgain(judgedAnewHere),
+			Up:   triggersAtOnce(joinedRowSecurityHeader+changes) + pausesFillAndWalksAgain(judgedAnewHere),
 			Down: "set local lock_timeout = '500ms';\n" + changesDown + forgetsVersion(joinedRowSecurity),
 		},
 	}, nil

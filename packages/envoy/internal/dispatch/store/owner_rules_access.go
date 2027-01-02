@@ -2,7 +2,7 @@ package store
 
 import "github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 
-// OwnerCreatesProject writes a new project, its delivery-rank setting and its event before the viewer can see it.
+// OwnerCreatesProject writes a new project and its event before the viewer can see it.
 const OwnerCreatesProject ownerrule.Rule = "create a project before its viewer sees it"
 
 // OwnerManagesProjectAccess permits authorized management without granting an administrator private content access.
@@ -16,6 +16,12 @@ const OwnerRecordsReachedProjects OwnerRule = "record the projects that the sess
 // title and text, for the related-item check and the near-copy check. No request may read search_items or the kept word
 // counts. Only the words of the caller's text go in, and only their counts and the project's number of items come out.
 const OwnerWeighsRelatedTerms ownerrule.Rule = "weigh the words of a caller's own text by their counts in a project the caller reads"
+
+// OwnerReadsNearCopies reads, for the near-copy check of a new issue, the items of the project that the caller creates in
+// that hold the words of the caller's own title and text, and the items that the search worker has not taken yet. No
+// request may read search_items or search_items_queue. The statement tests each candidate against what the caller sees,
+// and only the issues that pass come out.
+const OwnerReadsNearCopies ownerrule.Rule = "find the near copies of a caller's own new issue among the issues that the caller sees"
 
 // OwnerAnswersProjectMembership answers membership for a verified broker account that cannot itself see the project.
 const OwnerAnswersProjectMembership ownerrule.Rule = "answer a private project's membership for the broker"

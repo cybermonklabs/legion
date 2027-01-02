@@ -322,6 +322,13 @@ func generatedStatements(t *testing.T) []string {
 		}
 		texts = append(texts, text)
 	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		texts = append(texts, migration.Up)
+	}
 	names, joined, err := joinedStage(RowSecurityClasses)
 	if err != nil {
 		t.Fatal(err)

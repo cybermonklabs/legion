@@ -418,6 +418,8 @@ func TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges(t *testing.T) {
 	}
 }
 
+// TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet: a new row gives its node its keys and a new fact takes the keys of
+// its node, so the first writer can wait for the one who replaces the node, before the guard judges it.
 func TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, seed, replace, first, last, constraint, id string }{
@@ -439,9 +441,9 @@ func TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet(t *testing.T)
 			seedCommandBar(t, database)
 			execFixture(t, t.Context(), database, "seed a node", test.seed)
 			ctx := context.WithoutCancel(t.Context())
-			replacing, first, last := openFactsWriter(t, database, test.replace), openFactsWriter(t, database, test.first), openFactsWriter(t, database, "")
+			replacing, first, last := openFactsWriter(t, database, test.replace), openFactsWriter(t, database, ""), openFactsWriter(t, database, "")
 			first.untilItEndsOrWaits(t, database, func() error {
-				_, err := first.tx.Exec(ctx, `set constraints all immediate`)
+				_, err := first.tx.Exec(ctx, test.first+`; set constraints all immediate`)
 				return err
 			})
 			replacing.untilItEndsOrWaits(t, database, func() error { return replacing.tx.Commit(ctx) })

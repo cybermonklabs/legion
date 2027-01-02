@@ -60,13 +60,3 @@ func itemClaimFill() keyFill {
 	select count(*), 0, 0 from settled
 `}
 }
-
-func stampedRelations(classes RowSecurityList) []string {
-	var names []string
-	for name, table := range classes {
-		if table.installed() && len(table.CustomKeyColumns) == 0 {
-			names = append(names, name)
-		}
-	}
-	return names
-}

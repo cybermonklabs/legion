@@ -13,8 +13,7 @@ Run each command from `packages/envoy`, unless it names another directory.
 - A changed Go package: `go test -tags testhooks -count=1 -run '^TestName$' ./<package>/` for each test the change touches, and `gofmt -l` of each changed Go file.
   Run it again without `-tags testhooks` when the change touches a `//go:build !testhooks` file, the `testhooks` file it stands in for, or a test whose checks differ by build: the tagged run leaves the production side out and still prints `ok`.
 
-- The tests of `packages/envoy/internal/dispatch/api` are in 17 packages, one for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`:
-  `access`, `asks`, `checks`, `conversations`, `delivery`, `documents`, `github`, `going`, `graph`, `inbox`, `issues`, `legion`, `plain`, `rest`, `roundtrips`, `routes` and `search`.
+- The tests of `packages/envoy/internal/dispatch/api` are in one package for each subject, at `packages/envoy/internal/dispatch/api/tests/<subject>`.
   `go test` panics a package that runs longer than ten minutes (`panic: test timed out after 10m0s`), which reads as a failure of the change under test.
   The deadline is each package's own, and the time that its test binary waits for slots of the test connection budget counts against it.
   A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.

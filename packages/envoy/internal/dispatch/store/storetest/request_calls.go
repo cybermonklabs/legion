@@ -389,6 +389,17 @@ const (
 
 	catalogueIssueNode = `insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 		values ('issue', 'CAT-1', 'issue', 'project', 'active', timestamptz '2026-01-01 00:00:00+00', '{"kind":"user","id":"a"}', 1) on conflict do nothing`
+	catalogueSharedNodes = `insert into public.graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event,
+			owner, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select kind, id, kind, 'project', 'live', attributes::jsonb, timestamptz '2026-01-01 00:00:00+00', '{"kind":"system","id":"dispatch"}', 1,
+			'deployment', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', '{}'), ('constraint', 'cat-constraint', '{}')) named(kind, id, attributes) on conflict do nothing`
+	catalogueSharedTuples = `insert into public.graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted,
+			owner, target_project_keys, target_owner_required, copied_project_keys, copied_owner_required)
+		select from_kind, from_id, kind, to_kind, to_id, timestamptz '2026-01-01 00:00:00+00', '{"kind":"system","id":"dispatch"}', 1, true,
+			'deployment', '{}', false, '{}', false
+		from (values ('lens_kind', 'cat-lens', 'constrained_by', 'constraint', 'cat-constraint'), ('lens_kind', 'cat-lens', 'words', 'value', 'catalogue'))
+			named(from_kind, from_id, kind, to_kind, to_id)`
 	catalogueExternalLink = `insert into public.issue_external_links (issue_key, url, kind) values ('CAT-1', 'https://example.test/Catalogue', 'link') on conflict do nothing`
 	catalogueComponents   = `insert into public.components (project_key, id, title, prose, parent, snapshot_id, source_id)
 		values ('CAT', 'cat-child', 'catalogue', 'catalogue', 'cat-parent', 1, 1) on conflict do nothing`
@@ -841,6 +852,14 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"dispatch_session_write_event_keys": {
 		Rows:  []string{catalogueProject, catalogueSession, catalogueEvents},
 		Calls: ownerCalls(`select * from public.dispatch_session_write_event_keys('CAT-1', 'cat-session', 0, 10)`),
+	},
+	"dispatch_shared_catalogue": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_shared_catalogue()`),
+	},
+	"dispatch_shared_catalogue_tuples": {
+		Rows:  []string{catalogueSharedNodes, catalogueSharedTuples},
+		Calls: ownerCalls(`select public.dispatch_shared_catalogue_tuples()`),
 	},
 	"dispatch_status_comments": {
 		Rows:  []string{catalogueComments},
