@@ -150,8 +150,8 @@ func dispatchCredential(ctx context.Context, cfg config.Config, release string, 
 	return transport, daemonDispatch, nil
 }
 
-func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string) *dispatch.HTTPClient {
-	options := []dispatch.Option{dispatch.Release(release)}
+func daemonDispatchClient(cfg config.Config, transport http.RoundTripper, release string, options ...dispatch.Option) *dispatch.HTTPClient {
+	options = append(options, dispatch.Release(release))
 	if cfg.DispatchTokenBroker {
 		options = append(options, dispatch.WritesAs(dispatch.DaemonSession(cfg.Project)))
 	}
