@@ -105,15 +105,17 @@ type Call =
   | { readonly kind: "read" }
   | { readonly kind: "round trip"; readonly writes: ReplayWrites; readonly parserRoute: string }
   | { readonly kind: "round trip"; readonly stored: string }
+  | { readonly kind: "ask comparison" }
   | { readonly kind: "write" };
 
 function callOf(
   method: string,
-  pathname: string,
+  { pathname, searchParams }: URL,
   body: string | undefined,
   writes: ReplayWrites | undefined
 ): Call {
   if (method === "GET" || method === "HEAD") return { kind: "read" };
+  if (pathname.endsWith("/asks") && searchParams.has("dry_run")) return { kind: "ask comparison" };
   const roundTrip =
     method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname)
       ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
@@ -458,6 +460,13 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
         },
       });
     }
+    if (call.kind === "ask comparison") {
+      await recordRead(400, true);
+      return Response.json(
+        { code: "QUERY_KEY_UNKNOWN", error: "unknown query key dry_run" },
+        { status: 400 }
+      );
+    }
     const key = request.headers.get(IDEMPOTENCY_KEY_HEADER);
     const keyed: Record<string, string> = key === null ? {} : { [IDEMPOTENCY_KEY_HEADER]: key };
     if (call.kind === "round trip") {
@@ -509,12 +518,12 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
-      const { pathname, search } = new URL(request.url);
-      const route = `${pathname}${search}`;
+      const url = new URL(request.url);
+      const route = `${url.pathname}${url.search}`;
       const body = await bodyOf(request);
       const call = callOf(
         request.method,
-        pathname,
+        url,
         "text" in body ? body.text : undefined,
         replay.writes
       );
