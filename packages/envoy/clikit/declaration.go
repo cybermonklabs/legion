@@ -146,9 +146,14 @@ var rootVerbs = map[string][]string{
 	"cipher":   {"run"},
 }
 
+var groupNouns = map[string][]string{
+	"dispatch": {"check"},
+}
+
 // CheckPath returns nil when path, the words of a command after the program's name, has the shape
 // of a command path: a grouping noun and a verb with an optional namespace before them, or one of
-// the program's root verbs alone. No word before the verb is itself a verb.
+// the program's root verbs alone. No word before the verb is itself a verb, apart from a word that
+// the program takes as a grouping noun, such as check in dispatch check create.
 func CheckPath(program string, path []string) error {
 	if len(path) == 1 && (slices.Contains(rootVerbs[program], path[0]) || program == "legion-vcs") {
 		return nil
@@ -161,7 +166,7 @@ func CheckPath(program string, path []string) error {
 		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", name)
 	}
 	for _, word := range path[:len(path)-1] {
-		if slices.Contains(verbs, word) {
+		if slices.Contains(verbs, word) && !slices.Contains(groupNouns[program], word) {
 			return fmt.Errorf("%s: %s must be a fixed grouping noun", name, word)
 		}
 	}
