@@ -449,9 +449,8 @@ function wholeBase(stored) {
 }
 
 // The pod step's claim on candidate c, one source of one generation as prepare tries them ({ generation, kind: "store"
-// or "bucket", entry, base: the store's verified copy for kind store }), under the repository's store lock. candidates
-// are all the generations prepare selected (each with its entry), for the limit; cached are the store's copies that
-// prepare has still to try. One of:
+// or "bucket", entry, base: the store's verified copy for kind store }), under the repository's store lock. cached are
+// the store's copies that prepare has still to try. One of:
 //   { state: "stored", base, release }  c's stored copy, held until release(); base is c.base.
 //   { state: "download", release }       c may be downloaded into bases/.staging-<generation>-<pid>: the bytes are
 //                                        reserved and c's generation is held until release().
@@ -466,7 +465,6 @@ export async function claimCandidate({
   repositoryId,
   engineHash,
   candidate: c,
-  candidates,
   cached = [],
   checkoutRoot,
   reserveBytes,
@@ -495,9 +493,14 @@ export async function claimCandidate({
       }
       collectLocked(root, repo, repositoryId, { isWithdrawn });
       const state = repositoryState(root, repo, repositoryId, { isWithdrawn });
-      const limitBytes =
-        2 * Math.max(state.largestRaw, ...candidates.map((x) => x.entry.raw?.size ?? 0));
       const bytes = c.entry.raw.size + (c.entry.database?.size ?? 0);
+      // R19's limit after the step: twice the largest of the bases left and c, read again after each eviction, since
+      // evicting the largest base lowers it.
+      const limitOf = (evicted) =>
+        2 *
+        state.bases
+          .filter((b) => !evicted.includes(b))
+          .reduce((max, b) => Math.max(max, b.raw, b.entry?.raw?.size ?? 0), c.entry.raw.size);
       let usage = state.bytes;
       // The bases c may evict, in the order it evicts them: first the bases of c's engine that are older than c, then the
       // bases of other engines (R19 counts every engine; R5 binds gc, not the pod step), each group oldest first. A base
@@ -510,16 +513,16 @@ export async function claimCandidate({
         )
         .sort((x, y) => other(x) - other(y) || newerFirst(y.entry, x.entry));
       let evict = [];
+      let limitBytes = limitOf(evict);
+      for (const b of evictable) {
+        if (usage + bytes <= limitBytes) break;
+        evict.push(b);
+        usage -= b.bytes;
+        limitBytes = limitOf(evict);
+      }
       if (usage + bytes > limitBytes) {
-        for (const b of evictable) {
-          if (usage + bytes <= limitBytes) break;
-          evict.push(b);
-          usage -= b.bytes;
-        }
-        if (usage + bytes > limitBytes) {
-          if (cached.some(wholeBase)) return { state: "skip", limitBytes };
-          evict = evictable;
-        }
+        if (cached.some(wholeBase)) return { state: "skip", limitBytes };
+        evict = evictable;
       }
       // R7's free-space test, on the peak that the download writes to each volume: the store holds the compressed object
       // and the raw database at once while it decompresses, then the checkout gets its own raw copy. On one volume the

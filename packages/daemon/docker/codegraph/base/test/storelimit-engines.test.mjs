@@ -10,6 +10,7 @@ import {
   fakeBase,
   gen,
   generationsIn,
+  holdBase,
   MiB,
   pad,
   sampler,
@@ -96,4 +97,32 @@ test("no base of its engine and two other engines' bases at the limit: the pod s
     `after gc the store holds ${mib(storeBytes(store))}, over the ${mib(limit)} limit`
   );
   assert.deepEqual(generationsIn(store), [C]);
+});
+
+test("the limit is read again after each eviction: evicting the base that set it lowers it, and with a cached base left the pod step uses that one", async () => {
+  const { A, C, raw } = await bases;
+  const store = storeOf("engines-lowered");
+  await seedDirect(e, A, store);
+  // L, the largest base, sets the limit before eviction (2 x 20 MiB); it is the oldest of another engine, so the pod
+  // step evicts it first. A command reads A, which the step cannot evict and may still use.
+  fakeBase(store, gen(5), 5, 20 * MiB, OLDER);
+  fakeBase(store, gen(6), 6, 6 * MiB, OLD);
+  const read = await holdBase(store, A);
+  let done;
+  try {
+    ({ done } = await stepForC(store, C));
+  } finally {
+    read.child.kill("SIGTERM");
+    await read.ended;
+  }
+  assert.equal(done.code, 0, `${done.stdout}${done.stderr}`);
+  // Without L, R19's limit is twice the largest base left or downloaded: 2 x 10 MiB. A (10 MiB and its files) and C's
+  // 10 MiB raw copy do not fit it, so C is not downloaded while the cached A is usable.
+  assert.ok(Math.max(raw.A, raw.C) < 20 * MiB, "CONTROL: A and C are smaller than L");
+  assert.deepEqual(
+    [done.json.generation, done.json.source],
+    [A, "store"],
+    "the pod step uses its cached base A rather than download C above the lowered limit"
+  );
+  assert.deepEqual(generationsIn(store), [A], "C is not in the store");
 });
