@@ -396,6 +396,8 @@ type deltaRead struct {
 
 const deltaListText = "/artifacts?include=text"
 
+func deltaFiles(session string) string { return "/api/v2/agents/" + session + "/artifacts" }
+
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -429,7 +431,8 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
-	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
+	add("the agent session's files", deltaFiles(w.session), false, "")
+	add("the agent session's files", deltaFiles(w.session)+"?slug="+w.brief.slug, false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
 	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
 	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
@@ -501,7 +504,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 			switch {
 			case later[read.version]:
 				atCut.want = http.StatusNotFound
-			case strings.HasSuffix(read.target, deltaListText):
+			case strings.HasSuffix(read.target, deltaListText), read.target == deltaFiles(w.session):
 				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
