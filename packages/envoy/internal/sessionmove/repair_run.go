@@ -68,7 +68,7 @@ func (m Mover) Repair(ctx context.Context, c Repair) Result {
 func (m Mover) repairer(c Repair) *run {
 	return &run{
 		Mover: m, Command: Command{Session: c.Session, Served: c.Served, Check: c.Check}, id: m.NewID(),
-		repair: &repairing{oldPathEnded: c.OldPathEnded, atPath: c.AtPath, atLinkSHA256: c.AtLinkSHA256},
+		repair: &repairing{oldPathEnded: c.OldPathEnded},
 	}
 }
 
