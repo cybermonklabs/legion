@@ -30,7 +30,6 @@ go_test(
     ],  # keep
     deps = [
         "//dispatch/internal/displaymodel",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/going",

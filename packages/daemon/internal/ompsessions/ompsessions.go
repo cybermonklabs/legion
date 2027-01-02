@@ -31,6 +31,7 @@ const (
 	DSNFileVariable     = "OMP_SESSION_SQL_DSN_FILE"
 	CreateTableVariable = "OMP_SESSION_SQL_CREATE_TABLE"
 	SQLStorage          = "sql"
+	FileStorage         = "file"
 )
 
 func CreatesTables(value string) bool {

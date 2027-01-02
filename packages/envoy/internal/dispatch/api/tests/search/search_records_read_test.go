@@ -18,7 +18,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -909,18 +908,13 @@ func TestOnlyAPersonAtTheirOwnSignInFindsWhatTheirAgentsSearchedInEveryProject(t
 func TestADelegatedTokensSearchIsTheSessionsItActsForNotTheDaemons(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewDelegationAPIRig(t)
-	issue := apitest.CreateInteractionIssue(t, rig.Handler, ciphertest.DelegationProject, "Quillmarsh survey", "Notes on the survey.")
+	issue := apitest.CreateInteractionIssue(t, rig.Handler, testserver.DelegationProject, "Quillmarsh survey", "Notes on the survey.")
 	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Vault roster", "Notes on the roster.")
 	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
-	fixture, subject := rig.BrokerFixture, rig.BrokerFixture.Subject
-	ordinary := ciphertest.TokenForm(t, fixture.Broker.URL, subject.Key,
-		ciphertest.PodExchangeForm(fixture.Broker.MintSubjectToken(t, subject.Account, subject.PodUID), subject.Session))
-	if ordinary.Status != http.StatusOK || ordinary.AccessToken == "" {
-		t.Fatalf("the session's own pod token = %d %s, want 200 and an access token", ordinary.Status, ordinary.Body)
-	}
+	own, subject := rig.SubjectsOwnToken(t)
 	delegated := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.Token)
-	session := holderOf(t, rig.BrokerTokenRig, testserver.DelegationCaller(t, subject.Key), ordinary.AccessToken)
-	daemon := holderOf(t, rig.BrokerTokenRig, rig.Caller, fixture.Daemon.AccessToken)
+	session := holderOf(t, rig.BrokerTokenRig, subject, own)
+	daemon := holderOf(t, rig.BrokerTokenRig, rig.Caller, rig.DaemonToken)
 	search, page := searchPageAs(t, rig.BrokerTokenRig, delegated, "/api/v1/search?q=quillmarsh")
 	rank := rankOnPage(t, page, "issue", issue.Key)
 	var maker *string

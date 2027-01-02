@@ -33,7 +33,6 @@ go_test(
         "//dispatch/internal/apirefusal",
         "//dispatch/internal/displaymodel",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/clock",
