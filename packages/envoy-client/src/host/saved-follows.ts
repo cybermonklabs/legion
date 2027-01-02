@@ -11,8 +11,9 @@ import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
 import { rememberedTopics } from "../stream-topics";
-import { expandSubscriptionTopics } from "../transport";
+import { expandSubscriptionTopics, WildcardTopicError } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
+import { newsOf } from "./records-native";
 
 const UNBOUND_STREAM = "legacy-unbound";
 
@@ -65,7 +66,7 @@ function topicsNamedBy(name: string): readonly string[] {
   try {
     return expandSubscriptionTopics([name]).flatMap(formsOf);
   } catch (error) {
-    if (error instanceof TypeError) return [];
+    if (error instanceof WildcardTopicError) return [];
     throw error;
   }
 }
@@ -121,7 +122,16 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const takenFrom = new Set<string>();
+  const forgetAsk = (topic: string): void => {
+    const forms = formsOf(topic);
+    if (forms.some((form) => sets?.topics.has(form))) return;
+    for (const form of forms) lastAskAt.delete(form);
+  };
   for (const { record } of records) {
+    const news = record && newsOf(record);
+    const unfollowed = (news?.changes ?? []).flatMap(({ topic, kind }) =>
+      kind === "unfollow" ? [topic] : []
+    );
     if (record?.kind === "follow-change") {
       const change = record.payload;
       if (change.operation === "replace" && change.takenFrom !== undefined) {
@@ -132,7 +142,8 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       sets = changed(before, change);
       isListed ||= givesList(change);
       if (change.operation === "change" && change.rowTaken !== true) {
-        for (const topic of (change.added.asked ?? []).flatMap(topicsNamedBy)) {
+        const { asked = [], unnamed = [] } = change.added;
+        for (const topic of [...asked.flatMap(topicsNamedBy), ...unnamed.flatMap(formsOf)]) {
           lastAskAt.set(topic, Math.max(lastAskAt.get(topic) ?? 0, record.recordedAt));
         }
       }
@@ -142,10 +153,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
       for (const topic of before?.topics ?? []) {
         if (!topics.has(topic)) leftAt.set(topic, leaveTime(change, topic, record.recordedAt));
-        const forms = formsOf(topic);
-        if (!forms.some((form) => topics.has(form))) {
-          for (const form of forms) lastAskAt.delete(form);
-        }
+        if (news === undefined) forgetAsk(topic);
         const since = timesAtEnd.get(topic) ?? position?.follows[topic];
         if (since !== undefined && !topics.has(topic)) timesAtEnd.set(topic, since);
       }
@@ -158,6 +166,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
         };
       }
     }
+    for (const topic of unfollowed) forgetAsk(topic);
     if (record?.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
     const resume =
@@ -224,6 +233,82 @@ export function followChange(
   return Object.keys({ ...added, ...removed, ...taken }).length === 0
     ? undefined
     : { operation: "change", added, removed, ...taken };
+}
+
+export type AskedAt = (topic: string) => number | undefined;
+
+export interface FollowLine {
+  readonly change: FollowPayload;
+  readonly askedAt?: number | undefined;
+}
+
+interface Asks {
+  readonly topics: string[];
+  readonly asked: string[];
+  readonly unnamed: string[];
+}
+
+function asksByTime(
+  topics: readonly string[],
+  names: readonly string[],
+  askedAt: AskedAt
+): ReadonlyMap<number | undefined, Asks> {
+  const named = new Set(names.flatMap(topicsNamedBy));
+  const asks = new Map<number | undefined, Asks>();
+  const asksAt = (at: number | undefined): Asks => {
+    const known = asks.get(at) ?? { topics: [], asked: [], unnamed: [] };
+    asks.set(at, known);
+    return known;
+  };
+  for (const topic of topics) {
+    const at = askedAt(topic);
+    asksAt(at).topics.push(topic);
+    if (at !== undefined && !named.has(normalizeSubscriptionTopic(topic)))
+      asksAt(at).unnamed.push(topic);
+  }
+  for (const name of names) asksAt(askedAt(name) ?? 0).asked.push(name);
+  return asks;
+}
+
+const withoutEmpty = (lists: FollowLists): FollowLists =>
+  Object.fromEntries(Object.entries(lists).filter(([, topics]) => topics.length > 0));
+
+const addedLine = (added: FollowLists): FollowPayload => ({
+  operation: "change",
+  added: withoutEmpty(added),
+  removed: {},
+});
+
+export function linesByAsk(change: FollowPayload, askedAt: AskedAt): readonly FollowLine[] {
+  if (change.operation === "replace") return [{ change }];
+  const { topics = [], asked = [], ...added } = change.added;
+  const asks = new Map(asksByTime(topics, asked, askedAt));
+  const unasked = asks.get(undefined)?.topics ?? [];
+  asks.delete(undefined);
+  const [first, ...others] = [...asks].map(([at, lists]) => ({ lists, at }));
+  const lines = others.map(({ lists, at }) => ({ change: addedLine(lists), askedAt: at }));
+  const isOfNoAsk =
+    unasked.length > 0 || change.removed.topics !== undefined || change.rowTaken === true;
+  if (first === undefined || isOfNoAsk) {
+    const rest = { ...change, added: withoutEmpty({ ...added, topics: unasked }) };
+    const dated =
+      first === undefined ? [] : [{ change: addedLine(first.lists), askedAt: first.at }];
+    return [...dated, ...lines, { change: rest }];
+  }
+  const merged = { ...change, added: withoutEmpty({ ...added, ...first.lists }) };
+  return [{ change: merged, askedAt: first.at }, ...lines];
+}
+
+export function asksAlone(
+  topics: readonly string[],
+  names: readonly string[],
+  askedAt: AskedAt
+): readonly FollowLine[] {
+  return [...asksByTime(topics, names, askedAt)].flatMap(([at, { asked, unnamed }]) =>
+    asked.length + unnamed.length === 0
+      ? []
+      : [{ change: addedLine({ asked, unnamed }), askedAt: at }]
+  );
 }
 
 export function relayPosition({

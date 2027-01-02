@@ -20,8 +20,9 @@ import type {
 } from "@legion/envoy-client/host/session-mail-host"
 import {
   answeredByListener,
-  changeOfNames,
-  stepOfWishes,
+  linesOfNames,
+  linesOfWishes,
+  type NativeLine,
   unlistedWishes,
 } from "@legion/envoy-client/host/session-mail-news"
 import { createToldSilences } from "@legion/envoy-client/host/session-outage"
@@ -136,6 +137,20 @@ type FollowChange = Pick<TopicChange, "topic" | "kind">
 
 const followedIn = (view: RecordView): readonly string[] =>
   savedFollows(view).state?.topics ?? unlistedWishes(view).follow
+
+const appendLines = async (
+  runtime: ClaudeRecordRuntime,
+  lines: readonly NativeLine[],
+): Promise<void> => {
+  if (lines.length === 0) return
+  await runtime.append(
+    lines.map((line) =>
+      line.kind === "follow-change"
+        ? runtime.record(line.kind, line.payload, line.at)
+        : runtime.record(line.kind, line.payload, line.at),
+    ),
+  )
+}
 
 const agrees = (followed: readonly string[], { topic, kind }: FollowChange): boolean =>
   followed.includes(topic) === (kind === "follow")
@@ -416,21 +431,16 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
     },
     async saveFollows(runtime) {
       if (unsaved.size === 0) return
+      const asks = { names: host.asked(), askedAt: host.removals().lastAskAt }
       try {
         await runtime.savesSettled()
         const view = await runtime.read()
         const followed = followedIn(view)
         const wishes = [...unsaved.values()].filter((change) => !agrees(followed, change))
         if (wishes.length > 0) {
-          const { step } = stepOfWishes(view, wishes, randomUUID)
-          await runtime.append([
-            step.kind === "follow-change"
-              ? runtime.record(step.kind, step.payload)
-              : runtime.record(step.kind, step.payload),
-          ])
+          await appendLines(runtime, linesOfWishes(view, wishes, randomUUID, asks).lines)
         }
-        const names = changeOfNames(await runtime.read(), host.asked(), [])
-        if (names !== undefined) await runtime.append([runtime.record("follow-change", names)])
+        await appendLines(runtime, linesOfNames(await runtime.read(), asks, []))
       } catch (error) {
         failed("the last change of the followed topics was not saved before the stop")(error)
       }

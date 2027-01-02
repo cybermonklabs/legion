@@ -30,7 +30,7 @@ export interface NativeRegistryOptions {
   readonly wasNative: (sessionID: string) => boolean;
   readonly isSubagentAddress?: (topic: string) => boolean;
   readonly clock: NativeClock;
-  readonly began: (topics: readonly string[], times: ReadonlyMap<string, number>) => void;
+  readonly began: (topics: readonly string[]) => void;
   readonly ended: (topics: readonly string[]) => void;
   readonly roleMoved: (isHeld: boolean) => void;
   readonly awaitsRole?: ((role: RoleName) => boolean) | undefined;
@@ -113,7 +113,7 @@ export function createNativeRegistry(options: NativeRegistryOptions): NativeRegi
       const ended = [...before].filter((topic) => !saved.has(topic));
       const began = [...saved].filter((topic) => !before.has(topic));
       if (ended.length > 0) options.ended(ended);
-      if (began.length > 0) options.began(began, savedFollows(view).addedAt);
+      if (began.length > 0) options.began(began);
     },
     async follow(topics, given) {
       const view = given ?? (await options.view());

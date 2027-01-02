@@ -2617,7 +2617,7 @@ interface ChannelSessionLaterOf<Turns> {
   replaced: (reason: string) => void
   removalFollows: Pick<
     RemovalHost,
-    "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
+    "turns" | "isFollowed" | "lastAskAt" | "cleared" | "inTurn" | "unfollow"
   > & {
     readonly drop: (topics: readonly string[]) => void
   }
@@ -3714,9 +3714,10 @@ function installRelay(
   later.removalFollows = {
     turns: topicTurns,
     isFollowed: (topic) => userTopics.has(topic),
-    isFollowedAfter: (topic, askedAt) =>
-      topicForms(topic).some((form) => userTopics.has(form)) &&
-      topicTurns.isFollowedAfter(topic, askedAt),
+    lastAskAt: (topic) =>
+      topicForms(topic).some((form) => userTopics.has(form))
+        ? topicTurns.lastAskAt(topic)
+        : undefined,
     inTurn: (_topics, ask) => serialized(ask),
     cleared: (topics) => refusalOf(ledger.released(topics)),
     async unfollow(topics) {
@@ -3751,12 +3752,10 @@ function installRelay(
     }
   }
 
-  const takeOverFollows = (topics: readonly string[], times: ReadonlyMap<string, number>): void => {
+  const takeOverFollows = (topics: readonly string[]): void => {
     for (const topic of topics) {
       userTopics.add(topic)
       followedTopics.follow(topic)
-      const at = times.get(topic)
-      if (at !== undefined) topicTurns.takeOver(topic, at)
     }
   }
 
@@ -3785,23 +3784,17 @@ function installRelay(
           (topicTurns.isFollowedAgain(topic, began) ||
             (askOf(topic) ?? Number.NEGATIVE_INFINITY) >= leaveOf(topic)),
       )
-      const askTimes = new Map(
-        again.map((topic) => [
-          topic,
-          topicTurns.ownAskAt(topic, leftAt.get(topic) ?? Number.POSITIVE_INFINITY),
-        ]),
-      )
+      const askTimes = new Map(again.map((topic) => [topic, askOf(topic)]))
       const left = again.filter((topic) => leftAt.get(topic) !== undefined)
       relay?.unfollow(left)
       for (const topic of left) relay?.adoptFollows([topic], askTimes.get(topic) ?? askedAt)
       endFollows(gone.filter((topic) => !again.includes(topic)))
-      takeOverFollows(added.topics ?? [], since)
+      takeOverFollows(added.topics ?? [])
       const unopened = vars.unopened?.sessionID === identity.id ? vars.unopened : undefined
       for (const topic of [...(added.topics ?? []), ...dated].filter((each) =>
         userTopics.has(each),
       )) {
         const at = since.get(topic) ?? 0
-        topicTurns.takeOver(topic, at)
         if (unopened !== undefined) {
           unopened.snapshot.follows[topic] = Math.min(unopened.snapshot.follows[topic] ?? at, at)
         }
@@ -4169,7 +4162,7 @@ function installRecordRestore(
     earlier?: Promise<void>,
   ): ReplayStateWriter => {
     const { sessionId } = active.binding
-    const writer = claudeRecordStateWriter(active, replay, earlier)
+    const writer = claudeRecordStateWriter(active, replay, later.removalFollows.lastAskAt, earlier)
     vars.replayWriters.set(sessionId, writer)
     vars.stateWriter = writer
     vars.removals?.end()

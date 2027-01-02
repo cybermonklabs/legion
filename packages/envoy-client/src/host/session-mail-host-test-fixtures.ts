@@ -283,7 +283,7 @@ export class RemovalAgent {
       followed: this.followed,
       turns: this.#turns,
       isFollowed: (topic) => this.followed.has(topic),
-      isFollowedAfter: (topic, askedAt) => this.#turns.isFollowedAfter(topic, askedAt),
+      lastAskAt: this.#turns.lastAskAt,
       inTurn: (_topics, ask) => ask(),
       takeOut: async (ended) => {
         for (const topic of ended) this.followed.delete(topic);
@@ -494,6 +494,7 @@ export class World {
         branchMoved: () => undefined,
       },
       log: (line) => this.logged.push(line),
+      lastAskAt: () => undefined,
       outage: {
         waits: () => undefined,
         refused: () => undefined,

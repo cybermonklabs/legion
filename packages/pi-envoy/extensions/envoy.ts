@@ -6104,12 +6104,18 @@ function installDelivery(
       ? removalRequest(frame, vars.sessionID, (line) => logger.warn(`envoy: ${line}`))
       : undefined;
 
+  const asksOfSubagents = (topic: string): readonly number[] =>
+    openTargets().flatMap(({ topics }) =>
+      topicForms(topic).flatMap((form) => topics.get(form)?.askedAt ?? [])
+    );
+
   const nativeRemovals = (id: string): NativeRemovalHost => ({
     dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => id),
     followed,
     turns: topicTurns,
     isFollowed: (topic) => parentTopicHeld(topic) || childTopicHeld(topic),
-    isFollowedAfter: (topic, askedAt) => topicTurns.isFollowedAfter(topic, askedAt),
+    lastAskAt: (topic) =>
+      Math.max(topicTurns.lastAskAt(topic) ?? 0, ...asksOfSubagents(topic)) || undefined,
     async takeOut(topics, named, askedAt) {
       for (const topic of topics) dropFollow(topic);
       for (const target of openTargets()) {
@@ -6152,6 +6158,7 @@ function installDelivery(
     followsBack: Promise<void>
   ): RemovalHost => ({
     ...nativeRemovals(id),
+    lastAskAt: topicTurns.lastAskAt,
     sessionID: id,
     signal,
     followsBack,
@@ -9600,6 +9607,7 @@ function installSessionWays(
       manager,
       log: (message, detail) => logger.warn(message, detail),
       outage: outageOf(host),
+      lastAskAt: topicTurns.lastAskAt,
     });
     const isFirstStart = (): boolean => !manager.getEntries().some(isConversation);
     let startsFirst: boolean | undefined;
@@ -9733,7 +9741,9 @@ function installSessionWays(
         clock: systemClock,
         began: (topics) =>
           changedElsewhere(() => {
-            for (const topic of topics) if (!childTopicHeld(topic)) followNew(topic);
+            for (const topic of expandSubscriptionTopics(topics)) {
+              if (!childTopicHeld(topic)) followOnly(topic, 0);
+            }
           }),
         ended: (topics) =>
           changedElsewhere(() => {
