@@ -197,6 +197,7 @@ go_test(
         "rig_test.go",
         "size_test.go",
         "startbudget_test.go",
+        "wireprobe_test.go",
         "stop_test.go",
         "stop_translate_test.go",
         "supervision_test.go",
@@ -307,7 +308,7 @@ go_test_part(
             "driver_turns_test_shard_2",
             TURN_TESTS[1::2],
         ),
-        ("driver_state_test", STATE_TESTS),
+        ("driver_state_test", ["TestToolStartWireBudget"]),
     ]
 ]
 

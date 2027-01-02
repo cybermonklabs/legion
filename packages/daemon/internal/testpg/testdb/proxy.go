@@ -43,22 +43,51 @@ func Counted(t testing.TB, dsn string) (string, *atomic.Int64) {
 	listener, upstream, through := listenProxy(t, dsn, "the counting Postgres proxy", false)
 	p := startProxy(t, listener, upstream)
 	sent := new(atomic.Int64)
+	tap := WireTap
+	var conns atomic.Int64
 	p.serve(func(client net.Conn) {
-		p.forward(client, func(client, server net.Conn) {
-			_, _ = io.Copy(countingWriter{client, sent}, server)
+		conn := int(conns.Add(1))
+		p.forwardBoth(client, func(client, server net.Conn) {
+			_, _ = io.Copy(tapWriter{w: server, n: sent, conn: conn, tap: tap}, client)
+		}, func(client, server net.Conn) {
+			_, _ = io.Copy(countingWriter{w: client, n: sent, conn: conn, tap: tap}, server)
 		})
 	})
 	return through, sent
 }
 
+// WireTap, when set before Counted is called, is given each chunk that proxy passes: the
+// connection's number in accept order, whether the chunk goes to the client, the count of server
+// bytes before it, and its bytes. It is a probe's, never merged.
+var WireTap func(conn int, toClient bool, at int64, b []byte)
+
 type countingWriter struct {
-	w io.Writer
-	n *atomic.Int64
+	w    io.Writer
+	n    *atomic.Int64
+	conn int
+	tap  func(conn int, toClient bool, at int64, b []byte)
 }
 
 // Write counts b before the client can read it, so the count is never behind what a client has read.
 func (c countingWriter) Write(b []byte) (int, error) {
-	c.n.Add(int64(len(b)))
+	at := c.n.Add(int64(len(b))) - int64(len(b))
+	if c.tap != nil {
+		c.tap(c.conn, true, at, b)
+	}
+	return c.w.Write(b)
+}
+
+type tapWriter struct {
+	w    io.Writer
+	n    *atomic.Int64
+	conn int
+	tap  func(conn int, toClient bool, at int64, b []byte)
+}
+
+func (c tapWriter) Write(b []byte) (int, error) {
+	if c.tap != nil {
+		c.tap(c.conn, false, c.n.Load(), b)
+	}
 	return c.w.Write(b)
 }
 
