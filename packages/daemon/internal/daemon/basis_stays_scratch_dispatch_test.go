@@ -41,7 +41,7 @@ func (r *personHandoverRig) launches(token string) int {
 func (r *personHandoverRig) basisWorkflow(key string) dispatch.WorkflowSnapshot {
 	r.t.Helper()
 	var snapshot dispatch.WorkflowSnapshot
-	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v2/issues/"+key+"/workflow", nil, &snapshot, asPerson)
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/internal/issues/"+key+"/workflow", nil, &snapshot, asPerson)
 	if snapshot.Issue != key {
 		r.t.Fatalf("Dispatch returned the workflow of %q for %s", snapshot.Issue, key)
 	}

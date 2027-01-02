@@ -34,7 +34,7 @@ import (
 const dispatchToken = "dispatch-test-token"
 
 func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
-	const path = "/api/v2/issues/LEGION-208/tasks/default%2Fwork/take"
+	const path = "/api/internal/issues/LEGION-208/tasks/default%2Fwork/take"
 	input := TaskTake{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
 		RequestID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
 	returned := input
@@ -85,8 +85,8 @@ func TestTaskTakeMarksEveryReturnAndKeepsItsBody(t *testing.T) {
 }
 
 func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
-	const launchPath = "/api/v2/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
-	const durableCatalogue = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const launchPath = "/api/internal/issues/LEGION-208/runs/da744dc4-98bb-43b1-88a5-ae2606370011/launches/1"
+	const durableCatalogue = `{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`
 	binding := report.Binding{TeamRun: "d4fadf1f-93d1-42ba-ae2b-e3d77b14beb7",
 		BindingID: "4639ffd5-d7d4-4a0f-864d-136ef2fc4c3c", ReadinessRevision: 7}
 	for _, tc := range []struct {
@@ -96,7 +96,7 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 		answer     string
 		durable    bool
 	}{
-		{"prior catalogue refuses before binding", `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`, 0, "", false},
+		{"prior catalogue refuses before binding", `{"paths":{"/api/internal/issues/{key}/runs/{run}/reports/{receipt}":{"get":{}}}}`, 0, "", false},
 		{"mixed replica refuses the marked bind", durableCatalogue, http.StatusBadRequest, "", false},
 		{"an unmarked answer cannot deliver the launch", durableCatalogue, http.StatusOK, `{"placement":{"workspace":"issue","place_key":"LEGION-208"}}`, false},
 		{"durable producer confirms the first launch", durableCatalogue, http.StatusOK, `{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`, true},
@@ -129,7 +129,7 @@ func TestConfirmTaskLaunchRequiresMarkedReportBinding(t *testing.T) {
 			defer server.Close()
 			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
 			got, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, binding)
-			wantCalls := []string{"GET /api/v2/openapi"}
+			wantCalls := []string{"GET /api/internal/openapi"}
 			if tc.bindStatus != 0 {
 				wantCalls = append(wantCalls, "PUT "+launchPath+"?report_write_route=reports")
 			}
@@ -157,7 +157,7 @@ func TestConfirmTaskWorkerKeyCannotUseTheLegacyQueryOnAMixedReplica(t *testing.T
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet:
-			writeJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+			writeJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 		case r.URL.Query().Get("report_write_route") == "reports":
 			wroteLegacyLaunch = true
 			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
@@ -189,7 +189,7 @@ func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *t
 			sent := make(chan report.Binding, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Method == http.MethodGet {
-					writeJSON(t, w, json.RawMessage(`{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`))
+					writeJSON(t, w, json.RawMessage(`{"paths":{"/api/internal/issues/{key}/runs/{run}/reports":{"post":{}}}}`))
 					return
 				}
 				var got report.Binding
@@ -746,8 +746,8 @@ func TestTheRoutersNoRouteAnswerReadsTheSameInEitherForm(t *testing.T) {
 				refusal.Code != tc.code || refusal.Message != tc.message {
 				t.Fatalf("the workflow read answered %s = %v, want 404 %s: %s", tc.file, err, tc.code, tc.message)
 			}
-			if got := NoRouteAtV2(err); got != tc.noRoute {
-				t.Fatalf("NoRouteAtV2 of the answer %s (%v) = %v, want %v", tc.file, err, got, tc.noRoute)
+			if got := NoRoute(err); got != tc.noRoute {
+				t.Fatalf("NoRoute of the answer %s (%v) = %v, want %v", tc.file, err, got, tc.noRoute)
 			}
 		})
 	}
@@ -793,8 +793,8 @@ func TestAReportsReceiptTimeIsAbsentInTheSnapshotOfAnOlderDispatch(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Method != http.MethodGet || r.URL.Path != "/api/v2/issues/ACME-1/workflow" {
-					t.Errorf("the daemon called %s %s, want GET /api/v2/issues/ACME-1/workflow", r.Method, r.URL.Path)
+				if r.Method != http.MethodGet || r.URL.Path != "/api/internal/issues/ACME-1/workflow" {
+					t.Errorf("the daemon called %s %s, want GET /api/internal/issues/ACME-1/workflow", r.Method, r.URL.Path)
 					http.NotFound(w, r)
 					return
 				}
@@ -956,7 +956,7 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 		case "/api/internal/repositories/acme/gadgets":
 			writeJSON(t, w, map[string]bool{"installed": false})
 		default:
-			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NO_ROUTE", "error": "no route for " + r.Method + " " + r.URL.Path})
 		}
 	}))
 	defer server.Close()
@@ -968,8 +968,8 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 			t.Fatalf("WebhookAppInstalled(%s) = %v, %v; want %v", repo, installed, err, want)
 		}
 	}
-	if _, err := client.WebhookAppInstalled(context.Background(), "acme/older"); !Missing(err) {
-		t.Fatalf("WebhookAppInstalled on a Dispatch without the route = %v, want a 404 Missing reports", err)
+	if _, err := client.WebhookAppInstalled(context.Background(), "acme/older"); !NoRoute(err) {
+		t.Fatalf("WebhookAppInstalled on a Dispatch without the route = %v, want its NO_ROUTE", err)
 	}
 }
 
@@ -1335,6 +1335,8 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 				"markdown": markdown, "number": 3, "named": true, "summary": "Name the requirement", "authors": []any{},
 				"created_at": "2026-11-13T18:00:00Z", "size": len(markdown), "sha256": "abc",
 			})
+		case "/api/v2/artifacts/artifact-6/versions/4":
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "VERSION_NOT_FOUND", "error": "version not found"})
 		case "/api/v2/artifacts/artifact-7/versions/1":
 			w.Header().Set("Content-Type", "image/png")
 			w.Header().Set("Content-Disposition", `attachment; filename="diagram.png"; filename*=UTF-8''diagram.png`)
@@ -1348,7 +1350,7 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 		case "/api/v2/artifacts/artifact-9/versions/2":
 			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
 		default:
-			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
+			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NO_ROUTE", "error": "no route for " + r.Method + " " + r.URL.Path})
 		}
 	}))
 	defer server.Close()
@@ -2364,7 +2366,7 @@ func clientWrites() []clientWrite {
 			body: `{"design_gates":[{"step":"spec","artifact_id":"6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b","holds":null}],"design_gates_open":true,"actor":{"kind":"session","id":"legion-daemon:OTHER"}}`,
 		},
 		{
-			method: "PutRoleHolders", route: "PUT /api/v2/issues/OTHER-7/role-holder-session-set",
+			method: "PutRoleHolders", route: "PUT /api/internal/issues/OTHER-7/role-holders",
 			call: func(ctx context.Context, client *HTTPClient) error {
 				return client.PutRoleHolders(ctx, "OTHER-7", []RoleHolder{{Role: "implementer", Session: "ses-implementer"}})
 			},

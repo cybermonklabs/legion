@@ -76,7 +76,7 @@ func TestTakeTaskProvesSourceAccessBeforeThePersistedTake(t *testing.T) {
 			view.Tasks = []dispatch.WorkflowTaskSlot{slot, {ID: "unrelated", Key: "untaken", Ready: true}}
 			writeOutsideTaskTestJSON(t, w, view)
 			return true
-		case req.Method == http.MethodPost && req.URL.Path == "/api/v2/issues/"+source+"/tasks/"+key+"/take":
+		case req.Method == http.MethodPost && req.URL.Path == "/api/internal/issues/"+source+"/tasks/"+key+"/take":
 			var input dispatch.TaskTake
 			if err := json.NewDecoder(req.Body).Decode(&input); err != nil {
 				t.Errorf("decode Dispatch take: %v", err)

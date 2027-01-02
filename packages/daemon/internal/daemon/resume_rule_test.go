@@ -422,7 +422,7 @@ func TestABootResumesASuspendedClaimThatOwnsItsIssuesPhase(t *testing.T) {
 		Attempts: []dispatch.WorkflowAttempt{{ID: attempt, TaskKey: task, Task: task, Definition: definition,
 			TeamRun: take.TeamRun, TeamProject: r.cfg.Project, PlanID: "selected", Current: true}},
 	}
-	launchPath := "/api/v2/issues/" + root + "/runs/" + attempt + "/launches/1"
+	launchPath := "/api/internal/issues/" + root + "/runs/" + attempt + "/launches/1"
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		var body any
 		switch {
