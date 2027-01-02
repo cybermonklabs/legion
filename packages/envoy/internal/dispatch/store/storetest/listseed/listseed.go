@@ -631,7 +631,7 @@ const (
 	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
 	from generate_series(0, $3::int - 1) i`
 	issueMarksStatement = `
-	insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
+	insert into user_issue_state (login, issue_key, pinned, last_read_seq, pinned_items, seq)
 	select $1::text, '` + SecondProject + `-' || (n + 2), n % 10 = 0, n % 5,
 	       case when n % 7 = 0 then '["b-1"]' else '[]' end::jsonb, n
 	from generate_series(1, $2::int) n`
@@ -646,9 +646,14 @@ const (
 	       case when n % 9 = 0 then $4::timestamptz + n * interval '1 second' + interval '1 hour' end
 	from (select n from generate_series(1, $2::int) n where n % 10 <> 5 and n % 25 <> 0 order by n limit $3::int) roots`
 	askMarksStatement = `
-	insert into user_ask_snooze (login, ask_id, snoozed_until)
-	select $1::text, md5('` + idPrefix + `ask/' || k)::uuid, $3::timestamptz + interval '40 days' + k * interval '1 minute'
-	from generate_series(0, $2::int - 1) k`
+	insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id, snoozed_until)
+	select $1::text, a.id, 'ask', coalesce(i.project_key, d.project_key), a.issue_key, case when a.issue_key is null then a.artifact_id end,
+	       $3::timestamptz + interval '40 days' + k * interval '1 minute'
+	from generate_series(0, $2::int - 1) k
+	join asks a on a.id = md5('` + idPrefix + `ask/' || k)::uuid
+	left join issues i on i.key = a.issue_key
+	left join artifacts d on d.id = a.artifact_id
+	on conflict (login, thread_id) do update set snoozed_until = excluded.snoozed_until`
 )
 
 const storeRosterStatement = `
