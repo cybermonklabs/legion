@@ -35,3 +35,4 @@ sleep 60; for i in 0 1; do curl -fsS -m 10 "http://127.0.0.1:$(server_port $i)/m
 look series-head # 022c5d2a3
 o report # 022c5d2a3
 for r in series-head series-head-cdd3f42d series-base; do python3 -I "$here/job/overload_lab.py" pods "$OV/pods-events.jsonl" "$RUNS/$r" || true; done
+for r in series-head series-head-cdd3f42d series-base; do [ ! -s "$RUNS/$r/verdict.json" ] || jq -r --arg r "$r" '.lines[] | select(.limits) | "margin \($r) (\(.line)) \(.step): " + (.limits | map("\(.of) \(.p95_ms)/\(.p99_ms)") | join(", "))' "$RUNS/$r/verdict.json"; done
