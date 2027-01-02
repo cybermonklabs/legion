@@ -212,7 +212,7 @@ func checkDeployEntry(entry DeployEntry) error {
 		return fmt.Errorf("the recorder path %q must name a literal .yml or .yaml file in .github/workflows/, or be %s for a job written in the caller itself", entry.Recorder, TopLevelRecorder)
 	}
 	if topLevel && len(entry.Environments) == 0 {
-		return fmt.Errorf("the recorder %[1]s, a job written in the caller itself, must list the environments it runs in, as %[1]s:<environment>[,<environment>]...: a workflow runs many jobs, and only the environment tells its deploying job from the others", TopLevelRecorder)
+		return fmt.Errorf("the recorder %[1]s, a job written in the caller itself, must list the environments it runs in, as %[1]s:<environment>[,<environment>]...: a workflow runs many jobs, and only the environment tells its deploying job from the others, so list only environments that no other job of the caller runs in", TopLevelRecorder)
 	}
 	for i, environment := range entry.Environments {
 		if !deployEnvironmentPattern.MatchString(environment) {

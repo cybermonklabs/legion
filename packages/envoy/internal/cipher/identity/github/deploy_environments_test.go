@@ -175,6 +175,37 @@ func TestAnEnvironmentListBindsACalledRecorderToo(t *testing.T) {
 	}
 }
 
+func TestEachListedEnvironmentAdmitsItsJob(t *testing.T) {
+	for _, c := range []struct {
+		name, entry, caller string
+		token               func(environment string) map[string]any
+		session             string
+	}{
+		{"a job of the caller", topLevelEntry(passWorkflow, "deploy,seed-root", passSession), passWorkflow,
+			func(environment string) map[string]any { return jobToken(passWorkflow, passWorkflow, environment) }, passSession},
+		{"a called recorder", deployWorkflowEntry + ":production,staging=" + deploySession, deployWorkflow,
+			func(environment string) map[string]any {
+				token := deployToken()
+				token["environment"] = environment
+				return token
+			}, deploySession},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			p := topLevelProvider(t, c.entry)
+			_, list, _ := strings.Cut(strings.SplitN(c.entry, "=", 6)[4], ":")
+			for _, environment := range strings.Split(list, ",") {
+				claims, err := decide(p, c.token(environment), "", nil)
+				if want := deployClaims(c.caller, c.session); err != nil || !reflect.DeepEqual(claims, want) {
+					t.Errorf("a run in %s, listed in %q: decide = %+v, %v; want %+v", environment, list, claims, err, want)
+				}
+			}
+			if _, err := decide(p, c.token("unlisted"), "", nil); !errors.Is(err, exchange.ErrNoEntry) {
+				t.Errorf("a run in an unlisted environment: err = %v, want no entry", err)
+			}
+		})
+	}
+}
+
 func TestTwoTopLevelEntriesOfOneRepositoryStaySeparate(t *testing.T) {
 	p := topLevelProvider(t, topLevelEntry(passWorkflow, "deploy", passSession)+" "+topLevelEntry(rootWorkflow, "seed-root", rootSession))
 	for _, c := range []struct {

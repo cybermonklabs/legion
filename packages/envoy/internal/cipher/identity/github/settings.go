@@ -84,9 +84,11 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	// such as `-:production` or `.github/workflows/record.yaml:production,staging`; the run's
 	// environment claim must then be present and equal one of them exactly, case included. A
 	// `-` recorder must list at least one environment: a workflow runs many jobs, and the
-	// environment is what tells its deploying job from the others. With no list, a run in any
-	// environment, or none, matches. The run's signed repository name and ID, caller and
-	// recorder paths, and ref must match exactly.
+	// environment is what tells its deploying job from the others. Every job of the caller
+	// that runs in a listed environment gets the token, so list only environments that no
+	// other job of the caller runs in. With no list, a run in any environment, or none,
+	// matches. The run's signed repository name and ID, caller and recorder paths, and ref
+	// must match exactly.
 	// The token names the caller as its service, carries the entry's fixed session, and holds
 	// only the `deploys` OAuth and project scopes. Multiple callers may share a recorder. Each
 	// caller path can appear once, and neither path may be used for another type of exchange
