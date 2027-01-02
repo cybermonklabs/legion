@@ -21,6 +21,8 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`projects`|projects, priorities and ranks|
 |`rest`|the server beside its subjects: turns, rooms, sockets and answers|
 |`writes`|what each write does for each caller and each state of its target, the room state that it leaves, and the broker and the listener|
+|`routes`|the routes: their lists, documents, callers and tours; an issue's timeline and the speed of the feeds|
+|`requests`|what a request does on any route: its caller, its key, its reads and writes|
 
 A pattern that takes several of them (`./...`, `./internal/dispatch/...`) runs them beside each other on one database service, so each takes longer than it does alone.
 Every command that runs one of these packages whole, by name or in a pattern, passes `-timeout 20m`:
@@ -138,7 +140,7 @@ When you add, remove, rename or move a package of `packages/daemon` or `packages
 
 Daemon packages run in CI as the `go_test` targets Gazelle writes.
 On a pull request, `.github/workflows/ci.yaml` selects them by the Bazel package of each changed file (`.github/scripts/ci-required.py`): the required `ci` job and its `package-part` jobs run the small tests.
-Full CI runs the medium, large and enormous ones, except the shards of `daemon_test`, which wait for the merge (`.github/scripts/ci-larger-parts.py`); [`CONTRIBUTING.md`](../../CONTRIBUTING.md) says when it runs.
+Full CI runs the medium, large and enormous ones; without the build service it leaves out the shards of `daemon_test`, which then wait for the merge (`.github/scripts/ci-larger-parts.py`); [`CONTRIBUTING.md`](../../CONTRIBUTING.md) says when it runs.
 So a new, renamed or moved daemon package needs no CI edit beyond its `BUILD.bazel`.
 
 Envoy's Go tests run the same way: each package's tests are the targets of its `BUILD.bazel`, which CI selects the same way, so a new, renamed or moved Envoy package needs no CI edit beyond its `BUILD.bazel` either.
