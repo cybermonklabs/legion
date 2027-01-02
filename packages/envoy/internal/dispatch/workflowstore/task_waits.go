@@ -38,11 +38,15 @@ func (w *TaskWorkflow) TaskWaits(ctx context.Context, q store.Queryer) ([]report
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (report.TaskWait, error) {
+	waits, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (report.TaskWait, error) {
 		wait, err := scanTaskWait(row)
 		wait.Current = err == nil && w.taskWaitCurrent(wait)
 		return wait, err
 	})
+	if len(waits) > 1 {
+		waits[0].Session, waits[1].Session = waits[1].Session, waits[0].Session
+	}
+	return waits, err
 }
 
 const laterTaskWait = `select exists (select from workflow_task_waits
