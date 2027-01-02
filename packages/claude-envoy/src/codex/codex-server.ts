@@ -148,6 +148,7 @@ import {
   type CodexInboxItem,
   codexInboxDirectory,
   discardWaiting,
+  gapLineShown,
   hookTakeState,
   inboxItemName,
   putInbox,
@@ -2165,6 +2166,16 @@ function startCodexThreadRuntime(
     })
     delivery = codexDelivery
     const deliver = codexDelivery.deliver
+    let waitingGap: { thread: string; eventId: string; shown: () => void } | undefined
+    const checkGap = async (thread: string): Promise<void> => {
+      const gap = waitingGap
+      if (gap === undefined || gap.thread !== thread) return
+      const inbox = codexInboxDirectory(stateDirectory, thread)
+      if ((await gapLineShown(inbox, gap.eventId)) && gap === waitingGap) {
+        waitingGap = undefined
+        gap.shown()
+      }
+    }
     if (recordEnded) codexDelivery.sessionEnded()
 
     const transcriptSources = (session: string, held?: string): TranscriptSources => {
@@ -2185,6 +2196,9 @@ function startCodexThreadRuntime(
         isReminder: (clientId) => isCodexReminder(codexHome, sessionId, clientId),
         onEvent: (event) => {
           if (event.kind === "user" || event.kind === "event") recordRuntime?.rowsChanged()
+          if (waitingGap !== undefined) {
+            void checkGap(sessionId).catch((error: unknown) => warn(messageFor(error)))
+          }
           if (event.kind === "turn-started") codexDelivery.turnStarted()
           else if (event.kind === "turn-ended") {
             void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
@@ -2279,7 +2293,7 @@ function startCodexThreadRuntime(
           if (served?.session_id !== next) return false
           if (served.source !== "startup" && served.source !== "clear") return false
           const began = await personBeganAt(served.transcript_path)
-          const read = await stores.get(previous)?.latestTurn(previous)
+          const read = await (stores.get(previous) ?? left).latestTurn(previous)
           if (began === undefined || read?.kind !== "found") return false
           const { value: turn } = read
           const isOver =
@@ -2390,6 +2404,12 @@ function startCodexThreadRuntime(
           podSession === undefined ? session : undefined,
         ),
       )
+      notifier.retentionGap = async (sessionId, eventId, content, shown) => {
+        const thread = podSession === undefined ? sessionId : runningSession()
+        waitingGap = { thread, eventId, shown }
+        await deliver({ eventId, content, status: true, retentionGap: true }, undefined, thread)
+        await checkGap(thread)
+      }
       const currentThread = (sid: string): boolean =>
         !stopping.signal.aborted &&
         !recordEnded &&
@@ -2417,7 +2437,7 @@ function startCodexThreadRuntime(
         dispatch: sessionDispatch,
         ...(legacy === undefined || podSession !== undefined
           ? {}
-          : { handoffPid: codexPid, waitsForLeftRole: true }),
+          : { handoffPid: codexPid, notesEveryMove: true }),
         heartbeatMs: envoy.heartbeatMs,
         identity: id,
         ...(followSession === undefined ? {} : { followSession }),

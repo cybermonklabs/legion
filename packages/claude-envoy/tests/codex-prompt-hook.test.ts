@@ -13,8 +13,10 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { until } from "@legion/test-fixtures/wait"
 import {
   codexInboxDirectory,
+  discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
+  putGapLine,
   putInbox,
 } from "../src/codex/codex-inbox"
 import { processStarted } from "../src/codex/codex-process-reads"
@@ -317,6 +319,56 @@ test.each([
   },
 )
 
+async function killBeforeOutput(
+  killed: HookName,
+  data: string,
+  input: Readonly<Record<string, unknown>>,
+  check: () => Promise<void>,
+) {
+  const reached = join(data, "reached-the-output")
+  const preload = join(data, "stop-before-the-output.ts")
+  writeFileSync(
+    preload,
+    `import { writeFileSync } from "node:fs"
+Bun.write = async () => {
+  writeFileSync(${JSON.stringify(reached)}, "")
+  process.kill(process.pid, "SIGSTOP")
+  return 0
+}
+`,
+  )
+  const child = startHook(killed, data, input, "pipe", ["--preload", preload])
+  try {
+    await until("the hook before its output", () => existsSync(reached))
+    await check()
+  } finally {
+    child.kill("SIGKILL")
+    await child.exited
+  }
+}
+
+test("cleanup keeps shell output and missed notices across a killed prompt hook", async () => {
+  const { data, source } = await onTheFork()
+  startsTurn(source, startedBy("queue"))
+  const own = codexInboxDirectory(data, SOURCE)
+  const input = { transcript_path: source.path }
+  await putInbox(own, { content: "shell before cleanup", status: true, shell: true })
+  await putGapLine(own, "lost-before", "notice before cleanup")
+  await putInbox(own, UNAVAILABLE)
+  expect(await discardWaiting(own)).toBe(1)
+  await killBeforeOutput("prompt", data, input, async () => {
+    expect(waitingIn(data, SOURCE)).toEqual([])
+    await discardWaiting(own)
+    expect(await hook("tool", data, input)).toEqual(SILENT)
+  })
+  const { stdout, stderr, exitCode } = await hook("tool", data, input)
+  expect({ stderr, exitCode }).toEqual({ stderr: "", exitCode: 0 })
+  expect(stdout.match(/notice before cleanup/g)).toHaveLength(1)
+  expect(stdout.match(/shell before cleanup/g)).toHaveLength(1)
+  expect(stdout).not.toContain(UNAVAILABLE.content)
+  expect(await hook("prompt", data, input)).toEqual(SILENT)
+})
+
 test.each([
   ["prompt", "tool"],
   ["tool", "prompt"],
@@ -328,27 +380,10 @@ test.each([
     const own = codexInboxDirectory(data, SOURCE)
     await putInbox(own, UNAVAILABLE)
     const input = { transcript_path: source.path }
-    const reached = join(data, "reached-the-output")
-    const preload = join(data, "stop-before-the-output.ts")
-    writeFileSync(
-      preload,
-      `import { writeFileSync } from "node:fs"
-Bun.write = async () => {
-  writeFileSync(${JSON.stringify(reached)}, "")
-  process.kill(process.pid, "SIGSTOP")
-  return 0
-}
-`,
-    )
-    const child = startHook(killed, data, input, "pipe", ["--preload", preload])
-    try {
-      await until("the hook before its output", () => existsSync(reached))
+    await killBeforeOutput(killed, data, input, async () => {
       expect(waitingIn(data, SOURCE)).toEqual([])
       expect(await hook(next, data, input)).toEqual(SILENT)
-    } finally {
-      child.kill("SIGKILL")
-      await child.exited
-    }
+    })
     expect((await hook(next, data, input)).stdout).toContain(UNAVAILABLE.content)
     expect(await hook(killed, data, input)).toEqual(SILENT)
   },
