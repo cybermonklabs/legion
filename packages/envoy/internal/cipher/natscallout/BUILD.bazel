@@ -96,7 +96,11 @@ LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 # Each raise by one level has a target of its own, so a new level makes no target slower.
 # natscallout_level_moves_test runs a raise that has none.
 LEVEL_RAISES = {
-    "natscallout_level_raise_to_%d_test" % level: "%s/^level_%d_to_%d$$" % (anchored(LEVEL_MOVES), level - 1, level)
+    "natscallout_level_raise_to_%d_test" % level: "%s/^level_%d_to_%d$$" % (
+        anchored(LEVEL_MOVES),
+        level - 1,
+        level,
+    )
     for level in range(2, 11)
 }
 
