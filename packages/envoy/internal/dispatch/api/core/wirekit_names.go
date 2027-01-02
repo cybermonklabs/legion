@@ -27,6 +27,7 @@ import (
 // These names go when their last user names them in core/wirekit.
 type (
 	AmbiguousTargetError    = wirekit.AmbiguousTargetError
+	AnswerTakesPointKey     = wirekit.AnswerTakesPointKey
 	ApiVersion              = wirekit.ApiVersion
 	AsOfQuery               = wirekit.AsOfQuery
 	BodyReadFailure         = wirekit.BodyReadFailure
@@ -428,6 +429,11 @@ func NewPage[T any](items []T, total int, query wirekit.PageQuery) wirekit.Page[
 
 func OutlivingTheClient(r *http.Request) context.Context {
 	return wirekit.OutlivingTheClient(r)
+}
+
+// AnswerTakesPoint says whether the answer of the keyed request of ctx takes the place of the key's recovery point.
+func AnswerTakesPoint(ctx context.Context, takes bool) {
+	wirekit.AnswerTakesPoint(ctx, takes)
 }
 
 func OutsideWriteMayStand(ctx context.Context) {

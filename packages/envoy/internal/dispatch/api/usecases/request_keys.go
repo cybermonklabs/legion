@@ -183,17 +183,19 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				requestkit.Of(s.Server).ReleaseRequestKey(detached, claim)
 			}
 		}()
-		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
+		var dropsAnswer, readChecked, outsideMayStand, takesPoint atomic.Bool
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, core.DropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, RequestClientKey{}, r.Context())
 		runs = context.WithValue(runs, core.OutsideWriteMayStandKey{}, &outsideMayStand)
+		runs = context.WithValue(runs, core.AnswerTakesPointKey{}, &takesPoint)
 		settlement := func(answer *core.KeyedAnswer) core.KeySettlement {
 			return core.KeySettlement{
 				KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 				AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 				OutsideMayStand:         outsideMayStand.Load(),
+				TakesPoint:              takesPoint.Load(),
 				NeedsPoint:              route.NeedsPoint,
 			}
 		}
@@ -206,6 +208,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				dropsAnswer.Store(false)
 				readChecked.Store(false)
 				outsideMayStand.Store(false)
+				takesPoint.Store(false)
 				handed.Forget()
 			},
 			Refuse: func(w http.ResponseWriter, r *http.Request, err error) {

@@ -124,16 +124,16 @@ func (s *Server) answerWithdrawals(
 				if replayed {
 					return errUnseenByRepeat
 				}
-				if err := (core.InterruptPoint{}).Drop(ctx, tx); err != nil {
-					return err
-				}
+				core.AnswerTakesPoint(ctx, true)
 				return core.HandOverWritten(w, r, tx, refuse)
 			}
+			core.AnswerTakesPoint(ctx, false)
 			response.Withdrawn = &withdrawn
 			return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: response, Events: appended})
 		})
 	switch {
 	case err != nil && !errors.Is(err, errUnseenByRepeat):
+		core.AnswerTakesPoint(ctx, false)
 		s.WriteHandlerError(w, r, err)
 	case refuse != nil:
 		refuse(w)

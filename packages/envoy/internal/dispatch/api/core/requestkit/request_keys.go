@@ -874,7 +874,8 @@ func (s *Server) keptAnswerOf(r *http.Request, answer *core.KeyedAnswer, settlem
 
 const (
 	keepsAnswerColumns = `status = $6, headers = $7, response = $8, leased_at = null, answered_before_read_check = $9,
-		recovery = nullif(case when $6 between 200 and 299 or not $10 and recovery->'` + core.PointOutside + `' = to_jsonb(attempt)
+		recovery = nullif(case when $11 then jsonb_build_object('` + core.PointOutside + `', attempt)
+			when $6 between 200 and 299 or not $10 and recovery->'` + core.PointOutside + `' = to_jsonb(attempt)
 			then recovery - '` + core.PointOutside + `' else recovery end - '` + core.PointUnsettled + `', '{}')`
 	keepsUnsettledColumns = `answered_before_read_check = $7,
 		recovery = coalesce(recovery - '` + core.PointOutside + `', '{}') || jsonb_build_object('` + core.PointUnsettled + `', $6::jsonb)`
@@ -899,7 +900,7 @@ func (u UnsettledAnswer) Fill(held *core.HeldRequestKey) {
 func (k KeptAnswer) args(claim core.RequestKeyClaim) []any {
 	return []any{
 		claim.Login, claim.Key, claim.Attempt, claim.CreatedAt, k.session, k.status, k.headers, k.response,
-		k.settlement.AnsweredBeforeReadCheck, k.settlement.OutsideMayStand,
+		k.settlement.AnsweredBeforeReadCheck, k.settlement.OutsideMayStand, k.settlement.TakesPoint,
 	}
 }
 

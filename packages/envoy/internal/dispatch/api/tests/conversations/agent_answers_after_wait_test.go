@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -316,6 +317,73 @@ func TestARepeatOfAStopWhoseCallerLosesTheAgentRecordsNothing(t *testing.T) {
 	if events := apitest.CountRows(t, stop.Database, `
 		select count(*) from events where type = 'comment.withdrawn' and payload->>'comment_id' = $1`, stop.message); events != 1 {
 		t.Errorf("the withdrawal has %d events, want 1", events)
+	}
+}
+
+type lostSettlement struct{}
+
+func (lostSettlement) TraceQueryStart(ctx context.Context, conn *pgx.Conn, query pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(query.SQL, "update request_keys set charged_session") {
+		_ = conn.Close(ctx)
+	}
+	return ctx
+}
+
+func (lostSettlement) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func TestARefusedStopThatWithdrawsNothingIsAskedOnce(t *testing.T) {
+	t.Parallel()
+	for message, unknown := range map[string]bool{"an unknown message": true, "a message withdrawn before": false} {
+		for server, dies := range map[string]bool{"a server that lives": false, "a server that dies before it settles the key": true} {
+			t.Run(message+" on "+server, func(t *testing.T) {
+				t.Parallel()
+				var tracer pgx.QueryTracer
+				if dies {
+					tracer = lostSettlement{}
+				}
+				var stop keyedStop
+				var asked atomic.Int32
+				stop = stopThatWithdraws(t, tracer, func(withdrawn agentstream.Frame) (agentstream.Frame, error) {
+					if asked.Add(1) > 1 {
+						return agentstream.Frame(`{"v":1,"outcome":"nothing_to_stop"}`), nil
+					}
+					stop.unlist(t, access.PrincipalPerson, bob)
+					if unknown {
+						return agentstream.Frame(fmt.Sprintf(`{"v":1,"outcome":"stopped","withdrawn":[%q]}`, uuid.NewString())), nil
+					}
+					return withdrawn, nil
+				})
+				stop.hideVault(t)
+				if !unknown {
+					apitest.SeedExec(t, stop.Database, "an earlier stop withdrew the message",
+						`update comment_deliveries set withdrawn_at = now() - interval '1 hour' where comment_id = $1`, stop.message)
+				}
+
+				first := stop.send(t)
+				if first.Code != http.StatusConflict || apitest.RefusalCode(first.Body.Bytes()) != apicode.AgentNoAnswer.Name() {
+					t.Fatalf("the stop answers %d %s, want 409 %s", first.Code, first.Body, apicode.AgentNoAnswer.Name())
+				}
+				want, body := first.Code, first.Body.String()
+				if dies {
+					if open := apitest.CountRows(t, stop.Database, `
+						select count(*) from request_keys where idempotency_key = $1 and status is null and recovery ? 'withdrawn'`, stop.key); open != 1 {
+						t.Fatalf("%d keys hold the stop's withdrawals and no answer, want 1", open)
+					}
+					apitest.LoseAnswerWithin(t, stop.Database, stop.key, 10*time.Minute)
+					want, body = http.StatusOK, ""
+				}
+				stop.list(t, access.PrincipalPerson, bob)
+				for _, repeat := range []string{"the repeat", "one more repeat"} {
+					again := stop.send(t)
+					if again.Code != want || body != "" && again.Body.String() != body {
+						t.Errorf("%s answers %d %s, want %d %s", repeat, again.Code, again.Body, want, body)
+					}
+				}
+				if requests := asked.Load(); requests != 1 {
+					t.Errorf("the session got %d stop requests under one key, want 1", requests)
+				}
+			})
+		}
 	}
 }
 

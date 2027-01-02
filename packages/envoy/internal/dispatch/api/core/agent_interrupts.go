@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -47,22 +45,6 @@ func (point InterruptPoint) Keep(ctx context.Context, s *Server, stop InterruptR
 	}
 	if kept == 0 {
 		return ErrRequestKeyTakenOver
-	}
-	return nil
-}
-
-// Drop takes the stop from the request's key in tx, whose commit stores a refusal there: each repeat then gets that refusal.
-func (point InterruptPoint) Drop(ctx context.Context, tx pgx.Tx) error {
-	args, keyed, err := point.args(ctx, InterruptRecovery{})
-	if err != nil || !keyed {
-		return err
-	}
-	args[3] = nil
-	if err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, requestKeyRecoveryUpdate+`not recovery ? '`+PointOutside+`'`, args...)
-		return err
-	}); err != nil {
-		return fmt.Errorf("drop the withdrawals of a stop: %w", err)
 	}
 	return nil
 }

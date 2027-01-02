@@ -1988,6 +1988,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - A keyed Stop saves the session's reported withdrawals and the press time on its key before it writes the withdrawal rows, so that a retry can finish those writes without asking the session to stop again.
   The save is best effort: where it fails, the Stop still writes the rows and answers, and a retry asks the session again only where the rows did not commit.
   The transaction that writes the rows reads after its locks whether the caller still sees the session, and stores the answer that follows.
+  A refusal there takes the place of the saved withdrawals in the one statement that stores it, so a process that ends before that statement leaves them for a retry.
   Where that read fails, or a retry finds that its caller no longer sees the session, nothing commits, so a later retry writes the rows.
   An answer that comes after the Stop's own deadline is recorded, and nothing of it is saved on the key.
   Recovery keeps only valid, distinct message IDs in their reported order, and whoever pressed Stop first.
@@ -5785,6 +5786,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The mark asks PostgreSQL for the transaction's id, and it reads no lock table.
   It also stores the answer that the handler handed over for that transaction (`core.HandOver`, or `core.HandOverIn` in the handler of a typed operation), so a repeat gets the first answer where the process ended right after the commit.
   Where a step after the commit gives a part of the answer, the key keeps the answer with that part not known beside its recovery point, and a repeat gets it only once the lease of the key has lapsed.
+  Where the route names that step (`LastStep`), such a repeat takes it itself, and the step can send a notice.
+  The first process can still be alive then, so the step must act once however many processes take it.
   No write of the request commits after the one whose transaction took the answer, except one begun under `store.AsideFromRequest`.
   A commit of a keyed write with no answer logs an error that names the route, and answers `500` in a build with the tag `testhooks`.
   The answer names the events that its transaction stored, those of the documents that it changed too, which `docs.Ledger.CommitReading` gives its last step.

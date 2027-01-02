@@ -184,6 +184,17 @@ func OutsideWriteMayStand(ctx context.Context) {
 	}
 }
 
+// AnswerTakesPointKey is the context key under which a keyed request holds what AnswerTakesPoint said last.
+type AnswerTakesPointKey struct{}
+
+// AnswerTakesPoint says whether the answer of the keyed request of ctx takes the place of the key's recovery point. The
+// statement that stores the answer then leaves PointOutside there, and until it runs the point stays.
+func AnswerTakesPoint(ctx context.Context, takes bool) {
+	if said, ok := ctx.Value(AnswerTakesPointKey{}).(*atomic.Bool); ok {
+		said.Store(takes)
+	}
+}
+
 const PointOutside = "outside"
 
 // PointUnsettled is the member of a recovery point that holds the answer of a write without what a step after its commit
@@ -213,5 +224,5 @@ const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
 const StoredWriter = StoredSuccessorValue + "writer"
 
 type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NeedsPoint bool
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, TakesPoint, NeedsPoint bool
 }
