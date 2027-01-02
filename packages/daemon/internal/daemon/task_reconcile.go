@@ -297,6 +297,7 @@ func (q *taskIssueQueue) readNotifiedEvent(ctx context.Context, hint intake.Issu
 			return notifiedEvent{}, err
 		}
 		if matched {
+			stored.ParentChanged = hint.ParentChanged
 			return notifiedEvent{hint: stored, numbered: true}, nil
 		}
 	}
