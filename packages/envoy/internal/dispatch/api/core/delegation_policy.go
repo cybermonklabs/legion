@@ -1,13 +1,18 @@
 package core
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 func DelegatedCaller(r *http.Request) (bool, error) {
-	caller, _, ok := AdmittedCallerOf(r)
+	return delegatedCallerIn(r.Context())
+}
+
+func delegatedCallerIn(ctx context.Context) (bool, error) {
+	caller, _, ok := AdmittedCallerIn(ctx)
 	if !ok {
 		return false, ErrNoAdmittedCaller
 	}
