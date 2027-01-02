@@ -53,9 +53,13 @@ class Refused(Exception):
 
 
 def run_census(root, args, data, cwd=None):
-    """The standard output of the Go census of root, run with args on data in cwd (root by default)."""
+    """The standard output of the Go census of root, run with args on data in cwd (root by default).
+
+    The census runs by an absolute path, since cwd may be a directory of copies outside root."""
     binary = os.environ.get("LEGION_CASECAP_CENSUS")
-    command = [binary, *args] if binary else ["go", "run", str(root / CENSUS), *args]
+    if binary and os.sep in binary:
+        binary = os.path.abspath(binary)
+    command = [binary, *args] if binary else ["go", "run", str(Path(root).resolve() / CENSUS), *args]
     try:
         census = subprocess.run(
             command, input=data, env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
