@@ -52,6 +52,11 @@ OUTAGE_CASES = {
 }
 
 # keep
+LISTENERS = {
+    "server_group_move_leader_stops_test": "//packages/envoy/cmd/listener:listener_test_short_session_ack",
+}
+
+# keep
 SIDES_CASES = {
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
     "server_listener_signs_in_again_test": "TestASendIsStoredOnceWhenTheListenerSignsInAgain",
@@ -295,7 +300,7 @@ exports_files(
         ],
         data = [
             "//packages/envoy/cmd/cipherd",
-            "//packages/envoy/cmd/listener",
+            LISTENERS.get(name, "//packages/envoy/cmd/listener"),
             "//packages/envoy/cmd/listener:testdata/dispatch-frames.json",
             "//packages/envoy/cmd/role-service",
         ],
@@ -309,7 +314,7 @@ exports_files(
             }
             for command, label in {
                 "broker": "//packages/envoy/cmd/cipherd",
-                "envoy-listener": "//packages/envoy/cmd/listener",
+                "envoy-listener": LISTENERS.get(name, "//packages/envoy/cmd/listener"),
                 "envoy-role-service": "//packages/envoy/cmd/role-service",
             }.items()
         ])},
