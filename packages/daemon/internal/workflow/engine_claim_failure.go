@@ -89,8 +89,9 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		return intake.Result{}, err
 	}
 	if !works {
-		e.logOnCommit(ctx, failedClaimHeldNothing, append(failedClaimFields(*issue, fact), "phase", s.at())...)
-		return intake.Result{}, nil
+		_, err := tx.Exec(ctx, "update issues set phase = $1, held_from = $2, hold_reason = $3 where key = $4",
+			phase.Held, issue.Phase, record.HoldTaskStopped, issue.Key)
+		return intake.Result{}, err
 	}
 	if works, err := e.claimWorksOn(ctx, tx, s, fact.Role, fact.Claim); err != nil || !works {
 		if err != nil {
