@@ -28,18 +28,18 @@ const (
 )
 
 // Process is what one hook run reads and writes. Run fills the zero fields from the running process.
+// ProcRoot is where the process table is read: /proc unless a test moves it, and a directory that
+// does not exist acts as a host with no /proc.
 type Process struct {
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
-	Lookup  func(string) (string, bool)
-	Environ func() []string
-	Getwd   func() (string, error)
-	Now     func() time.Time
-	Getppid func() int
-	Self    []string
-	// ProcRoot is where the process table is read, /proc unless a test moves it; a directory that
-	// does not exist acts as a host with no /proc.
+	Stdin    io.Reader
+	Stdout   io.Writer
+	Stderr   io.Writer
+	Lookup   func(string) (string, bool)
+	Environ  func() []string
+	Getwd    func() (string, error)
+	Now      func() time.Time
+	Getppid  func() int
+	Self     []string
 	ProcRoot string
 }
 

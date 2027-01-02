@@ -46,10 +46,6 @@ type wrapperSpec struct {
 	ParentOut string   `json:"parentOut"`
 }
 
-// runWrapper is the test binary run under the name of a host (a link named codex or claude), so
-// that a hook's parent has that name and those arguments: it notes its pid and start, runs the
-// scenario's setup with ${PPID} and ${PARENT_START} filled in, then runs the hook and gives its
-// exit code.
 func runWrapper(raw string) int {
 	var spec wrapperSpec
 	if err := json.Unmarshal([]byte(raw), &spec); err != nil {
@@ -97,7 +93,6 @@ func runWrapper(raw string) int {
 	}
 }
 
-// procStart is field 22 of /proc/<pid>/stat, the process's start in clock ticks after boot.
 func procStart(pid int) string {
 	raw, err := os.ReadFile(filepath.Join("/proc", strconv.Itoa(pid), "stat"))
 	if err != nil {
@@ -111,8 +106,6 @@ func procStart(pid int) string {
 	return fields[19]
 }
 
-// parentSpec runs the hook under a parent named Name (a link to the test binary) with Args, after
-// Setup, a shell script run by that parent with ${PPID} and ${PARENT_START} filled in.
 type parentSpec struct {
 	Name  string   `json:"name"`
 	Args  []string `json:"args,omitempty"`
@@ -789,9 +782,6 @@ func runScenarioWith(t *testing.T, sc *scenarioFile, record bool, onRoot func(ro
 
 var crashHeader = regexp.MustCompile(`^(?:[A-Z][A-Za-z]*Error|error|E[A-Z]+): `)
 
-// crashLine reduces a crash's stderr to its "<Name>: <message>" block, the part a Go hook can match
-// of Bun's report of an uncaught error: the last line that starts with an error name, up to the
-// first blank or stack line.
 func crashLine(stderr string) string {
 	lines := strings.Split(stderr, "\n")
 	start := -1

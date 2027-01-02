@@ -113,8 +113,6 @@ func percentile(values []float64, p float64) float64 {
 	return sorted[at]
 }
 
-// timedRun runs sc once and gives the hook's logged start-to-exit time and the wall time from its
-// spawn to its exit, in milliseconds.
 func timedRun(t *testing.T, sc *scenarioFile) (float64, float64, bool) {
 	t.Helper()
 	logDir := t.TempDir()
