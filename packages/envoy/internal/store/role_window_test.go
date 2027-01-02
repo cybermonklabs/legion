@@ -45,7 +45,7 @@ func TestARoleClaimAnotherListenerStoredAsTheReadStartsIsHeldOnceTheReadComplete
 
 	reg.roleWatcher.End(t.Context())
 	kv := reg.roleWatcher.KV()
-	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
+	window := kvwatchtest.NewWindowWatch(kvwatchtest.MarkerFirst(kv))
 	waits := &kvwatchtest.ReadWait{}
 	reg.roleWatcher = reg.newRoleWatcher(bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), waits.Option())
 	t.Cleanup(window.LetThrough)

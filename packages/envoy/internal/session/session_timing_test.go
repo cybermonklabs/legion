@@ -2,12 +2,14 @@ package session
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -70,6 +72,37 @@ func TestAStoreGivenNoClockReadsTheMachines(t *testing.T) {
 			t.Errorf("the %s's clock read %v between %v and %v on the machine's", store, read, before, after)
 		}
 	}
+}
+
+func TestAKnownStoreGivenNoClockSweepsItsCopyEachHour(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		known := newKnownSessions(nil, knownSessionsDefaults())
+		defer known.StopWatch()
+		for id, lapsesAfter := range map[string]time.Duration{"ses_first_hour": time.Minute, "ses_second_hour": time.Hour + time.Minute} {
+			value, err := json.Marshal(KnownSession{SessionID: id, LastSeen: time.Now().Add(lapsesAfter - KnownSessionRetention).UnixMilli()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := known.records.Delivered(kvwatch.Entry{Key: id, Value: value, Revision: 1, Op: kvwatch.OpPut}); err != nil {
+				t.Fatalf("give the copy the record of %s: %v", id, err)
+			}
+		}
+		go known.sweepUntilStopped()
+		began := time.Now()
+		for _, row := range []struct {
+			at   time.Duration
+			held int
+		}{{time.Hour - time.Nanosecond, 2}, {time.Hour, 1}, {2*time.Hour - time.Nanosecond, 1}, {2 * time.Hour, 0}} {
+			testwait.Idle(t, time.Until(began.Add(row.at)), "the store's sweep, which its own hourly tick starts")
+			known.mu.RLock()
+			held := known.records.Len()
+			known.mu.RUnlock()
+			if held != row.held {
+				t.Fatalf("%s after the start the copy holds %d records, want %d: a record past the retention goes at the next hour's sweep", row.at, held, row.held)
+			}
+		}
+	})
 }
 
 func TestStartGuardKeepsAbsoluteGiveUp(t *testing.T) {

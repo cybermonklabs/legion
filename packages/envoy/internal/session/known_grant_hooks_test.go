@@ -408,3 +408,51 @@ func lateGrantConn(t *testing.T, uri, seed string) *nats.Conn {
 	t.Cleanup(client.Close)
 	return bustest.Fixture(client.Conn)
 }
+
+// A listener gives its known store no clock. In a testing/synctest bubble the store's default clock is
+// the bubble's, so the attempt's limit shows to the nanosecond on a machine of any speed.
+func TestAKnownStoreGivenNoClockEndsAnUnansweredAttemptAtThirtySeconds(t *testing.T) {
+	t.Parallel()
+	testwait.Bubble(t, func(t testing.TB) {
+		conn, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(testnats.NewPipeServer(func(string) (string, bool) { return "", false })), nats.NoReconnect())
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		defer conn.Close()
+		opening := unansweredOpening{asked: make(chan time.Time, 1), answer: make(chan struct{})}
+		defer close(opening.answer)
+		type end struct {
+			at  time.Time
+			err error
+		}
+		ended := make(chan end, 1)
+		opts := knownSessionsDefaults()
+		opts.log = slog.New(slog.DiscardHandler)
+		opts.openings = func(js nats.JetStreamContext) nats.JetStreamContext {
+			opening.JetStreamContext = js
+			return opening
+		}
+		opts.repairs = func(err error) { ended <- end{time.Now(), err} }
+		known := newKnownSessions(conn, opts)
+		defer known.StopWatch()
+
+		known.armRepair(time.Second)
+		asked := testwait.Receive(t, "the store's own attempt to look its bucket up", opening.asked)
+		got := testwait.Receive(t, "the attempt whose lookup nothing answers to end", ended)
+		if limit := got.at.Sub(asked); limit != 30*time.Second || !errors.Is(got.err, context.DeadlineExceeded) {
+			t.Fatalf("the attempt ended after %s with %v, want 30s and context.DeadlineExceeded: until it ends, a move to a new connection waits for its lock", limit, got.err)
+		}
+	})
+}
+
+type unansweredOpening struct {
+	nats.JetStreamContext
+	asked  chan time.Time
+	answer chan struct{}
+}
+
+func (o unansweredOpening) KeyValue(string) (nats.KeyValue, error) {
+	o.asked <- time.Now()
+	<-o.answer
+	return nil, nats.ErrConnectionClosed
+}
