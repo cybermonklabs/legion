@@ -139,7 +139,7 @@ export function AskAnswerResult({
               {optionText(instruction, only.description_tree)}
             </p>
           )}
-          {picked.length < 2 ? null : (
+          {picked.length < 1 ? null : (
             <div className="col-span-full min-w-0">
               <AskOptionList
                 bare
