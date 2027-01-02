@@ -147,7 +147,7 @@ export function askedOfAnthropic(body: string): Asked {
 
 export type Who = { slot: string; role: string; issue: string };
 export function whoIs(system: string): Who {
-  const token = /`notifications\.role\.([^`]+)`/.exec(system)?.[1] ?? "";
+  const token = /`notifications\.role\.(legion-[^`]+)`/.exec(system)?.[1] ?? "";
   const [, issue = "", slot = ""] =
     /^legion-.+?-([a-z][a-z0-9]*-\d+)-(.+)$/.exec(token) ??
     (token.endsWith("-controller") ? ["", "", "controller"] : []);
