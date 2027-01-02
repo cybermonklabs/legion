@@ -77,7 +77,7 @@ async function followRun(stream: SharedStream, path: string): Promise<void> {
   const following = AbortSignal.any([signal, over.signal]);
   const readAgain = async (last: boolean) => {
     const [first] = stream.callers;
-    await readingAs(backgroundRead(), async () => first?.current?.(last)).catch(() => undefined);
+    await readingAs(backgroundRead(), async () => first?.(last)).catch(() => undefined);
   };
   let opened = false;
   await followStream(

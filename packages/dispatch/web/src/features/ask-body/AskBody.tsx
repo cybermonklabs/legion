@@ -524,7 +524,6 @@ export function AskBody({
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const growing = active && rewriting.running;
   const {
-    handBackScroll,
     onSavedRendered,
     optionWording: placedOptionWording,
     ref: placeQuestion,
@@ -1361,7 +1360,6 @@ export function AskBody({
   );
   return (
     <>
-      {handBackScroll}
       {decisionQuestion}
       {controls}
     </>

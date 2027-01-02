@@ -136,7 +136,7 @@ test("a holder confirmed gone by the issue read has a takeable claim", async () 
 });
 
 test("the header's holder chip has the full radius on one line and 8 px corners on more, by its drawn height", async () => {
-  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  const subscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
   const agents = spyOn(api, "listAgentStates").mockImplementation(
     statesOf([runningAgent({ session_id: "session-one", title: "Implementer" })])
   );

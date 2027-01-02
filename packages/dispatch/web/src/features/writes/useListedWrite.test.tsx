@@ -7,7 +7,7 @@ import { signedInClient } from "../../__tests__/reloaded-write";
 import { askFollowerRequest } from "../../api/client";
 import { unfollowWrite } from "../inbox/unfollow-write";
 import { useListedWrite } from "./useListedWrite";
-import { writesOf } from "./write-store";
+import { writesOf } from "./useWrites";
 
 function renderUnfollow<P extends { readonly list: string }>(
   options: (props: P) => {

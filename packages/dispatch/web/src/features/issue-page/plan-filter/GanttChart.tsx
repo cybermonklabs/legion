@@ -1,6 +1,5 @@
 import {
   type ReactNode,
-  type RefObject,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -152,8 +151,7 @@ export interface GanttChartProps {
   /** A row taking the focus, by the key of the row it stands for. */
   readonly onFocusRow: (key: string) => void;
   /** Lands on `row`, the element of the row the address names (`land`), by that row's key. */
-  readonly onLand: (row: HTMLElement, key: string, acts: AbortSignal | undefined) => void;
-  readonly landActs?: RefObject<AbortController | undefined>;
+  readonly onLand: (row: HTMLElement, key: string) => void;
   /** The row the address names: the row a cycle's row stands for where it is one of its own. */
   readonly reveal: string | undefined;
   /** The marks a row's element spreads, by the key of the row it stands for. */
@@ -239,7 +237,6 @@ export function GanttChart({
   heading,
   holdsEscape,
   land,
-  landActs,
   layout,
   onEnterRow,
   onFocusRow,
@@ -304,8 +301,8 @@ export function GanttChart({
     if (index === -1) return;
     const row = chart.current?.querySelectorAll<HTMLElement>(CHART_ROW).item(index) ?? null;
     if (row === null) return;
-    onLand(row, land, landActs?.current?.signal);
-  }, [land, landActs, onLand, places]);
+    onLand(row, land);
+  }, [land, onLand, places]);
 
   // The arrows, from where the browser laid the rows out, read again whenever the chart's box
   // changes. An arrow whose row is not drawn, or no shape of which meets its end, is not drawn.

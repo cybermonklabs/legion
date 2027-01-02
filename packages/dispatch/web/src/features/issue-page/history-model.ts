@@ -511,6 +511,7 @@ function historyLine(
     case "message.delivery":
     case "message.edited":
     case "message.withdrawn":
+    case "milestone.recorded":
     case "node.changed":
     case "plan.recorded":
     case "priority.updated":

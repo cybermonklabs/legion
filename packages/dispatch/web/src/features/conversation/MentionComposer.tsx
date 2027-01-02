@@ -700,7 +700,7 @@ export function MentionComposer({
   const previousBody = useRef(initial.body);
   const previousReply = useRef<string | undefined>(undefined);
   const prefilled = useRef<string | undefined>(undefined);
-  const mountedHeld = useRef(initial.taken);
+  const mountedHeldRef = useRef(initial.taken);
   const replySeeds = useRef<readonly SeededMention[]>(heldSeeds(outgoing.held?.request));
   const hostSeeds = useRef<readonly SeededMention[]>(initial.seeds);
   const seededFor = useRef(initial.seedPending ? undefined : seedKey);
@@ -884,7 +884,7 @@ export function MentionComposer({
     field,
     focusOnReply,
     holdsSend,
-    mountedHeldRef: mountedHeld,
+    mountedHeldRef,
     keepsReplySeeds,
     prefilledRef: prefilled,
     previousBody,
@@ -977,7 +977,7 @@ export function MentionComposer({
     intake,
     kind,
     listingOf,
-    mountedHeld,
+    mountedHeldRef,
     moves: ownMoves + cancels,
     outgoing,
     owner,

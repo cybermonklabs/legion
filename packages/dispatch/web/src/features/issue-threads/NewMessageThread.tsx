@@ -27,7 +27,7 @@ export function NewMessageThread({
   readonly onSent: (message: Message) => void;
 }): ReactNode {
   const text = useCachedAgentText();
-  const { agents, current: listed, isPending } = useAgentRows();
+  const { agents, current, isPending } = useAgentRows();
   const collaborators = useQuery({ ...issueCollaboratorsQuery(issueKey), ...EVENT_FRESH });
   const [chosen, setChosen] = useState<string>();
   const listId = useId();

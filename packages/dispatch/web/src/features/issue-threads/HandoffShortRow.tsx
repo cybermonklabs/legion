@@ -80,6 +80,7 @@ export function HandoffShortRow({
                 off
               </p>
             ) : null;
+          case "actions":
           case "after":
           case "approval":
           case "check":

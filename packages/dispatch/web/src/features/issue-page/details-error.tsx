@@ -75,7 +75,7 @@ export function useTitlesRetry(
   const drawn = useRef(key);
   drawn.current = key;
   const pressedFor = useRef<string | null>(null);
-  const { retriedRef: pressedRef, retryRef } = useRetryHandOff((left) =>
+  const { retried: pressedRef, retryRef } = useRetryHandOff((left) =>
     pressedFor.current === key ? to(left) : null
   );
   const onRetry = () => {

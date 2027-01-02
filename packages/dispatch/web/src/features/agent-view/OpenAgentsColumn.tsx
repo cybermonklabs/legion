@@ -409,7 +409,7 @@ export function OpenAgentsColumn({
       ? [nextRow, previousRow, openRow, enterRow, rowDown, rowUp, ...(compact ? [] : [openSide])]
       : []
   );
-  const inSheet = () => containerRef.current?.contains(document.activeElement) === true;
+  const inSheet = () => openAgentsSheet()?.contains(document.activeElement) === true;
   useKeymap(
     DIALOG_SCOPE,
     sheetShown
@@ -444,7 +444,8 @@ export function OpenAgentsColumn({
           icon="chevron-left"
           label="Expand open agents"
           onClick={() => {
-            if (measureLimit() >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
+            const max = splitColumnLimit(area.current, null, split);
+            if (max >= MIN_COLUMN_WIDTH) onCollapsedChange(false);
           }}
           ref={toggle}
           {...refusedFor(expandBlocked ? "The column does not fit beside two views." : undefined)}

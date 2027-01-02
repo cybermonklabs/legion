@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 
 import { signedInClient } from "../../__tests__/reloaded-write";
 import { useKeyedWrite } from "./useKeyedWrite";
-import { useWriteSelection, writesOf } from "./write-store";
+import { useWriteSelection, writesOf } from "./useWrites";
 
 test("a selection reads a change of its writes by the select of its newest render", async () => {
   const client = signedInClient();
