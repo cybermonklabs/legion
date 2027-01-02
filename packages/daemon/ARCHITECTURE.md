@@ -735,7 +735,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A root that leaves the workflow, by a close, a park or the loss of its label, passes over each child that the daemon's own record holds as closed, so such a child's retro goes on (`beginLinger` in `internal/workflow/linger.go`).
   On tmux, where no pod pass runs, an agent that such a child still holds stays until a linger of the tree ends.
   A start that the wake pacing holds says at that moment whether it is the issue's own retro (`supervise.TaskStart`), and a close before its turn then leaves its machine in memory until the turn is spent.
-  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds (`keepWaitingRetro` in `internal/daemon/task_launch.go`).
+  Each waiting retro of the issue keeps its machine too while its pod waits for an update round, since a sweep opens that round only for a machine in memory; it goes once a read of the issue succeeds, or as soon as a read shows the retro withdrawn (`keepWaitingRetro` and `letWithdrawnRetrosGo` in `internal/daemon/task_launch.go`).
+  That read takes the over mark of the withdrawn retro's claim again, because a close that could not read it leaves the claim counted among those that wait for the issue's pod.
   Whichever launch builds the issue's next pod gives a slot to each retro whose launch is open then, so one round serves them all (`OpenRetroClaims` in `internal/store/tree_lifecycle.go`).
   The grant route mints for that retro after the close, only for the process that runs its open launch (`lingerKeeps` in `internal/api/credentials.go`).
 
@@ -786,6 +787,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.
   The tmux boot gate and the image probe read the settings of the roles without that file, so where the operator names none their list is `:`, which names no file.
   The answer engine runs no role: it names its one file with `--config`.
+
+- The store holds each open decision about a conversation that is not saved (`internal/daemon/unsaved_conversation.go`).
+  The daemon waits once after a failed save, so that it can tell the controller of many failures together, and then decides once whom to tell.
+  The count that starts the wait commits the failure with its run, its time and its error, so the decision needs no later report from a launcher.
+  They are in the key of a `processed_events` row, and PostgreSQL limits the size of a key, so the error is redacted and cut.
+  The row ends in the transaction of its decision, or of the save that makes the decision needless; a failure that the hour between two notices holds back stays open.
+  A daemon that starts takes up the open decisions of its project before it reads what the launchers told it, so a failure that is also reported again waits once.
+  It waits longer than a launcher's longest pause between two tries to connect (`shimwire.LauncherReconnectCap`), since a launcher can still tell of a save.
+  A run that no launcher has reported since the start can have ended after a save that nobody told, so the notice about it says only what the daemon knew before the restart.
 
 - The worker host checks the current launch authority before exposing a task message.
   A project pause, a project release and a stop each block delivery from the affected launch.
@@ -992,6 +1002,15 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
+
+- A Claude Code launch that names no claim takes no ownership, and its session confirms a host record once the record is on local disk, which can be before the keeper's next save.
+  So before the agent starts, its keeper syncs the directories on the path of each file that it restores or keeps, up to the session's root, the file's own directory included, after the rename where it writes the file; a restore with a claim syncs none, since that launch confirms each record against the session database.
+  The root is the role's `XDG_STATE_HOME` where that is absolute, is not `/` and holds `CLAUDE_CONFIG_DIR`, else `CLAUDE_CONFIG_DIR`; a restore that makes the root or directories above it also syncs the directory that holds each directory that it made, `/` included.
+  Where the keeper keeps the session in the session database, such a launch whose `CLAUDE_CONFIG_DIR` is `/` is refused, and so is a file that is not below the root; a directory that the restore cannot open or sync fails the start.
+  Where the root or a directory above it was already there, the directory that holds it is not synced, even where an earlier start made it and failed before its syncs.
+  The launcher takes no lock on the path: the rename and the last sync reach the file's directory through one walk of the path, and every other sync looks its directory up by path again.
+  A restore that writes the saved transcript first removes the transcript's local source list, so such a restore that fails after the removal leaves the list removed.
+  It syncs a kept file's directories, not its bytes: its own restores sync the bytes that they write, and the host-record writer syncs the records that it reads, and each append, before it confirms them.
 
 - The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
   The first unstorable line and every line after it stay in the local file; later saves do not skip that line to save its suffix.

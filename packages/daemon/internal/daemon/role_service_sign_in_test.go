@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -366,6 +367,67 @@ func TestAMessageSentAgainTheOtherWayReachesItsHolderOnce(t *testing.T) {
 			})
 		}
 	}
+}
+
+type lostAnswer struct{ loses atomic.Bool }
+
+func (l *lostAnswer) RoundTrip(request *http.Request) (*http.Response, error) {
+	response, err := http.DefaultTransport.RoundTrip(request)
+	if err == nil && l.loses.CompareAndSwap(true, false) {
+		_ = response.Body.Close()
+		return nil, errors.New("the connection ended before the answer")
+	}
+	return response, err
+}
+
+func TestARoleMessageWhoseAnswerWasLostEndsAtItsRepeatAndTheNextOneGoesOut(t *testing.T) {
+	t.Parallel()
+	role := string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
+	r := newRealServiceRigFor(t, "LEGION", nil, role)
+	way := &lostAnswer{}
+	runner, pool, _, queue := roleMessageOrderRig(t, notify.NewWithTransport(r.listener.url, way, ""))
+	clock := time.Now().UTC()
+	runner.now = func() time.Time { return clock }
+	const text, next = "words whose first answer is lost", "words that come after them"
+	rows := []record.OutboxRow{queue(record.RoleMessage{Role: role, Body: text}), queue(record.RoleMessage{Role: role, Body: next})}
+	runs := func(when string, row record.OutboxRow, left int) {
+		t.Helper()
+		if err := runner.runRow(t.Context(), row); err != nil {
+			t.Fatalf("%s the run = %v", when, err)
+		}
+		if queued := outboxRows(t, pool); queued != left {
+			t.Fatalf("%s the outbox holds %d messages, want %d: %+v", when, queued, left, outboxRowsAt(t, runner, clock))
+		}
+	}
+	session, epoch := r.claims(t, role)
+
+	way.loses.Store(true)
+	runs("after the lost answer", rows[0], 2)
+	r.wantStored(t, "after the lost answer", text, 0, 1)
+
+	outcomes, err := r.stream.Stream(t.Context(), "KV_"+topology.RoleOutcomesBucket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := outcomes.Purge(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	request, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+		HeldRole: native.HeldRole{Role: role, Project: r.project, HolderEpoch: epoch}, Mode: native.RoleReleaseModeRelease,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if done, err := native.DecodeRoleEndAnswer(r.calls(t, session, native.RoleCallVerbRelease, request)); err != nil || done.Result != native.RoleEndResultDone {
+		t.Fatalf("the release of %s is answered %+v, %v; want it done", session, done, err)
+	}
+
+	clock = clock.Add(time.Hour)
+	runs("after the repeat", rows[0], 1)
+	r.wantStored(t, "after the repeat", text, 0, 1)
+	r.claims(t, role)
+	runs("after the next message", rows[1], 0)
+	r.wantStored(t, "after the next message", next, 0, 1)
 }
 
 func TestADaemonSignsInWithTheRightsOfItsOwnProjectAlone(t *testing.T) {
