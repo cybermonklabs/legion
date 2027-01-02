@@ -10,7 +10,10 @@ go_library(
         "room_signals.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/docs/docstest",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/envoybus",
         "//packages/envoy/internal/dispatch/docs/docspeer",
