@@ -1866,7 +1866,7 @@ func readTaskDependentIssues(ctx context.Context, db store.Queryer, sources, own
 }
 
 func taskDependentDestination(source contracts.Envelope, sourceID int64, target taskDependentIssue) (destination, error) {
-	wake := report.NewTaskDependencyWake(sourceID, target.issue, target.project)
+	wake := report.NewTaskDependencyWake(0, target.issue, target.project)
 	payload, err := json.Marshal(wake)
 	if err != nil {
 		return destination{}, fmt.Errorf("encode task dependency wake for %s: %w", target.issue, err)
