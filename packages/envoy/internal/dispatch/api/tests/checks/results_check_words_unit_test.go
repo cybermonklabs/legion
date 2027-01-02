@@ -39,6 +39,22 @@ func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
 	}
 }
 
+func TestACheckBodyWithAReferenceIsComparedAsWritten(t *testing.T) {
+	t.Parallel()
+	const open = `:::check{#k1 run="go test ./..."}` + "\n"
+	for _, row := range []struct{ name, reference, literal string }{
+		{"a footnote reference", "Run it.[^1]", `Run it.\[^1]`},
+		{"a link reference", "Run [it][b].", `Run \[it\]\[b\].`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if docs.EqualCheckWords(open+row.reference+"\n:::", open+row.literal+"\n:::") {
+				t.Errorf("EqualCheckWords(%q, %q) = true, want false: the reference and the literal text are other words", row.reference, row.literal)
+			}
+		})
+	}
+}
+
 func TestAHistoricalCheckTextReadErrorDoesNotBecomeAComparison(t *testing.T) {
 	t.Parallel()
 	check := &displaymodel.CheckBlock{ArtifactID: "a", BlockID: "k1", Version: 2, SHA256: "digest-2"}

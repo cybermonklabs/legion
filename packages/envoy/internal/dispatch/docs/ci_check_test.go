@@ -307,6 +307,37 @@ func TestAChangeOfACheckMarkAloneDoesNotJudgeTheChecksCICheckAgain(t *testing.T)
 	}
 }
 
+func TestOnlyAChangeOfItsWordsRewordsACICheck(t *testing.T) {
+	t.Parallel()
+	prior, err := pmdoc.Parse(ciCheckOf("c1", `surface="cli" `+ciCheckKept))
+	if err != nil {
+		t.Fatalf("parse the document before the write: %v", err)
+	}
+	words := func(check *pmdoc.Node) *pmdoc.Node { return check.Children[0].Children[0] }
+	for _, row := range []struct {
+		name     string
+		edit     func(check *pmdoc.Node)
+		reworded bool
+	}{
+		{"a comment on its words", func(check *pmdoc.Node) {
+			words(check).Marks = append(words(check).Marks, pmdoc.Mark{Type: "proofComment",
+				Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("comment-1"), By: pmdoc.Some("user:alice")}}})
+		}, false},
+		{"its branches", func(check *pmdoc.Node) { check.Attrs.Block["branches"] = "main" }, false},
+		{"its surface", func(check *pmdoc.Node) { check.Attrs.Block["surface"] = "api" }, true},
+		{"its body", func(check *pmdoc.Node) { words(check).Text = "The server builds at each head." }, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			tree := prior.Clone()
+			row.edit(checkBlockNodes(tree)[0])
+			if reworded := rewordedCIChecks(checkBlockNodes(tree), prior); (len(reworded) == 1) != row.reworded {
+				t.Fatalf("a write that changes %s rewords %+v, want reworded %t", row.name, reworded, row.reworded)
+			}
+		})
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestRepositoryApplicabilityForOrdinaryChecks(t *testing.T) {
 	t.Parallel()
