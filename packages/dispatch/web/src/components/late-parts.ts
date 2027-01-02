@@ -22,6 +22,12 @@ export function lateParts<Parts>(ask: () => Promise<Parts>) {
   };
 }
 
+export function useLoadAfterDraw(ask: () => Promise<void>): void {
+  useEffect(() => {
+    setTimeout(() => void ask().catch(() => undefined), 0);
+  }, [ask]);
+}
+
 export function useLateLoad(
   loaded: boolean,
   ask: () => Promise<void>

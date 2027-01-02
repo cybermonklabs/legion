@@ -24,9 +24,9 @@ import { momentOnPage } from "../agents/delivery-fixture";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { ShellSearch } from "../shell/ShellDialogs";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { SEND_TO_AGENT_OPTION_ID } from "./SendToAgentOffer";
+import { ShellSearch } from "./ShellSearch";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 

@@ -18,10 +18,10 @@ import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
 import { AppShell, signIns, unsentChanges } from "./app-shell";
 import { KeymapProvider } from "./components/KeymapProvider";
 import { MarkdownTableViewsProvider } from "./components/markdown-table-state";
+import { ShellMountProvider } from "./contributions/mount";
 import { DRAFT_STORES } from "./drafts.generated";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
-import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
@@ -32,15 +32,10 @@ import { writesOf } from "./features/writes/useWrites";
 import { identifyBrowserUser } from "./lib/browser-timings";
 import { ShellSkeleton } from "./loading-frames";
 import { ConnectionErrorPage, ShellMessagePage, SignInPage } from "./message-pages";
+import { ShellMounts } from "./mounts";
 import { linkHoverText, linkText, textSecondaryOnSurface } from "./theme/shell-classes";
 
 const noPushUI = () => ({ default: () => null });
-const PushBrowser = lazy(() =>
-  import("./features/push/PushBrowser").then(
-    ({ PushBrowser }) => ({ default: PushBrowser }),
-    noPushUI
-  )
-);
 const CloseFormerPush = lazy(() =>
   import("./features/push/PushBrowser").then(
     ({ CloseFormerPush }) => ({ default: CloseFormerPush }),
@@ -66,19 +61,16 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   useEventFeed();
   return (
     <KeymapProvider>
-      <AgentRegistryPoller />
-      {navigator.serviceWorker ? (
-        <Suspense fallback={null}>
-          <PushBrowser login={login} />
-        </Suspense>
-      ) : null}
-      <TextAskCard.Provider value={TextAskBlockCard}>
-        <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-          <MarkdownTableViewsProvider key={login}>
-            <AppShell user={user} />
-          </MarkdownTableViewsProvider>
-        </StandaloneParagraphClassifier.Provider>
-      </TextAskCard.Provider>
+      <ShellMountProvider>
+        <ShellMounts place="signed-in" />
+        <TextAskCard.Provider value={TextAskBlockCard}>
+          <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
+            <MarkdownTableViewsProvider key={login}>
+              <AppShell user={user} />
+            </MarkdownTableViewsProvider>
+          </StandaloneParagraphClassifier.Provider>
+        </TextAskCard.Provider>
+      </ShellMountProvider>
     </KeymapProvider>
   );
 }

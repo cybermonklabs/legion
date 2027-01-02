@@ -39,7 +39,9 @@ import { expect, test } from "./test";
 import { asUser } from "./users";
 
 const PANELS = /\/assets\/panel-parts-[\w-]+\.js$/;
-const DIALOGS = /\/assets\/dialog-parts-[\w-]+\.js$/;
+const SEARCH = /\/assets\/SearchPalette-[\w-]+\.js$/;
+const CREATE_ISSUE = /\/assets\/CreateIssueDialog-[\w-]+\.js$/;
+const SHORTCUTS = /\/assets\/ShortcutHelp-[\w-]+\.js$/;
 
 test.beforeEach(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -148,10 +150,10 @@ for (const { by, hasTouch, press } of presses) {
   });
 }
 
-for (const { field, key, name } of [
-  { field: "Filter shortcuts", key: "?", name: "Keyboard shortcuts" },
-  { field: "Title", key: "c", name: "Create issue" },
-  { field: "Search", key: "/", name: "Search" },
+for (const { field, key, name, script } of [
+  { field: "Filter shortcuts", key: "?", name: "Keyboard shortcuts", script: SHORTCUTS },
+  { field: "Title", key: "c", name: "Create issue", script: CREATE_ISSUE },
+  { field: "Search", key: "/", name: "Search", script: SEARCH },
 ]) {
   // SLOW(>=2s): the script is held until the dialog has been typed in, then the dialog is closed.
   test(`${key} before the dialogs' script has come opens ${name} once, and keeps what is typed until then @webkit @firefox`, async ({
@@ -160,7 +162,7 @@ for (const { field, key, name } of [
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      const dialogs = await holdPanels(page, DIALOGS);
+      const dialogs = await holdPanels(page, script);
       await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
       await expect(page.getByText("First opening row")).toBeVisible();
       await dialogs.asked;
@@ -191,7 +193,7 @@ for (const { field, key, name } of [
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
-      const dialogs = await holdPanels(page, DIALOGS);
+      const dialogs = await holdPanels(page, script);
       await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
       await expect(page.getByText("First opening row")).toBeVisible();
       await dialogs.asked;
@@ -222,7 +224,7 @@ for (const { field, key, name } of [
       const page = await context.newPage();
       const asked = Promise.withResolvers<void>();
       const failed = Promise.withResolvers<void>();
-      await page.route(DIALOGS, async (route) => {
+      await page.route(script, async (route) => {
         asked.resolve();
         await failed.promise;
         await route.abort();
@@ -273,7 +275,7 @@ test("Enter in the title before the dialogs' script has come creates one issue a
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const dialogs = await holdPanels(page, DIALOGS);
+    const dialogs = await holdPanels(page, CREATE_ISSUE);
     const made: string[] = [];
     page.on("request", (request) => {
       if (request.method() === "POST" && new URL(request.url()).pathname === "/api/v1/issues")
@@ -310,7 +312,7 @@ test("every letter typed at once after / reaches Search before, while and after 
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const dialogs = await holdPanels(page, DIALOGS);
+    const dialogs = await holdPanels(page, SEARCH);
     await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
     await expect(page.getByText("First opening row")).toBeVisible();
     await dialogs.asked;
@@ -318,7 +320,7 @@ test("every letter typed at once after / reaches Search before, while and after 
     await page.keyboard.press("/");
     await page.keyboard.type("cijk? gi x");
     await expect(bar(page).getByText("Loading…")).toBeVisible();
-    const came = page.waitForResponse(DIALOGS);
+    const came = page.waitForResponse(SEARCH);
     dialogs.release();
     await page.keyboard.type("cijk? gp and the words that a person goes on with");
     await (await came).finished();
@@ -342,7 +344,7 @@ test("Enter in Search before its script has come opens the first project of thos
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const dialogs = await holdPanels(page, DIALOGS);
+    const dialogs = await holdPanels(page, SEARCH);
     await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
     await expect(page.getByText("First opening row")).toBeVisible();
     await expect(page.getByRole("link", { name: /Infra/u }).first()).toBeVisible();
@@ -373,7 +375,7 @@ test("Back after Enter in Search before its script has come closes it, and nothi
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    const dialogs = await holdPanels(page, DIALOGS);
+    const dialogs = await holdPanels(page, SEARCH);
     await page.goto("/projects/CORE/issues", { waitUntil: "commit" });
     await dialogs.asked;
     const list = page.url();
@@ -388,7 +390,7 @@ test("Back after Enter in Search before its script has come closes it, and nothi
     await expect(page).toHaveURL(list);
     await expect(bar(page)).toHaveCount(0);
 
-    await scriptComes(page, dialogs.release, DIALOGS);
+    await scriptComes(page, dialogs.release, SEARCH);
     await expect(bar(page), "Search opened by itself").toHaveCount(0);
     await page.keyboard.press("/");
     await expect(bar(page).getByRole("listbox", { name: "Search results" })).toBeVisible();
@@ -423,7 +425,7 @@ test("a refused script of Search leaves the page and the comment that a person t
     });
     const asked = Promise.withResolvers<void>();
     const refused = Promise.withResolvers<void>();
-    await page.route(DIALOGS, async (route) => {
+    await page.route(SEARCH, async (route) => {
       asked.resolve();
       await refused.promise;
       await route.abort();
@@ -434,7 +436,7 @@ test("a refused script of Search leaves the page and the comment that a person t
     await comment.click();
     await page.keyboard.type("A comment that ");
     await asked.promise;
-    const failed = page.waitForEvent("requestfailed", (request) => DIALOGS.test(request.url()));
+    const failed = page.waitForEvent("requestfailed", (request) => SEARCH.test(request.url()));
     refused.resolve();
     await failed;
     await page.keyboard.type("no script takes away");
@@ -442,7 +444,7 @@ test("a refused script of Search leaves the page and the comment that a person t
     await expect(comment).toBeFocused();
     await expect(page.locator("html")).not.toHaveAttribute("data-reload-asked");
 
-    await page.unroute(DIALOGS);
+    await page.unroute(SEARCH);
     await page.keyboard.press(`${await modKey(page)}+k`);
     await expect(bar(page).getByRole("listbox", { name: "Search results" })).toBeVisible();
     await expect(barField(page)).toBeFocused();
@@ -465,7 +467,7 @@ test("Search opened on an issue before its script has come lists the commands th
   try {
     await withIssuePage(context, "alice");
     const page = await context.newPage();
-    const dialogs = await holdPanels(page, DIALOGS);
+    const dialogs = await holdPanels(page, SEARCH);
     await page.goto(`/issues/${issue.key}/conversation`, { waitUntil: "commit" });
     await issueRead(page, `/issues/${issue.key}/conversation`);
     await expectOpeningLanded(page);
@@ -554,7 +556,7 @@ for (const { open, says, where } of [
     const context = await asUser(browser, "alice", { viewport: wide });
     try {
       const page = await context.newPage();
-      const dialogs = await holdPanels(page, DIALOGS);
+      const dialogs = await holdPanels(page, SEARCH);
       await open(page);
       await dialogs.asked;
       await page.keyboard.press(`${await modKey(page)}+k`);
@@ -573,7 +575,7 @@ for (const { open, says, where } of [
       };
       const before = await places();
       await expect(bar(page).getByText("Loading…")).toBeVisible();
-      await scriptComes(page, dialogs.release, DIALOGS);
+      await scriptComes(page, dialogs.release, SEARCH);
       await expect(bar(page).getByText("Loading…")).toHaveCount(0);
       await expect(line).toHaveCount(says.length === 0 ? 0 : 1);
       for (const words of says) await expect(line).toContainText(words);

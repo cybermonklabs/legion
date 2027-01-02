@@ -4,7 +4,6 @@ import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
-import { loadDialogParts } from "./dialog-parts-store";
 import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
 
@@ -12,6 +11,7 @@ export function EarlyDialog({
   bar,
   children,
   field,
+  load,
   maxLength,
   name,
   onClose,
@@ -23,6 +23,7 @@ export function EarlyDialog({
   words,
 }: {
   field: string;
+  load: () => Promise<void>;
   maxLength?: number;
   name: string;
   onClose: () => void;
@@ -39,7 +40,7 @@ export function EarlyDialog({
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let waiting = true;
-    loadDialogParts().catch(() => {
+    load().catch(() => {
       if (!waiting) return;
       setFailed(true);
       say({ entered: false, sendsTo: undefined });
@@ -47,7 +48,7 @@ export function EarlyDialog({
     return () => {
       waiting = false;
     };
-  }, [say]);
+  }, [load, say]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!failed) onEnter?.();

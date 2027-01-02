@@ -248,10 +248,22 @@ export default defineConfig({
       "importDateMentionPicker"
     ),
     nativeImport(
-      "./src/features/shell/dialog-parts-loader.ts",
-      "./src/features/shell/dialog-parts.ts",
-      "dialog-parts",
-      "importDialogParts"
+      "./src/features/issue/create-issue-loader.ts",
+      "./src/features/issue/CreateIssueDialog.tsx",
+      "CreateIssueDialog",
+      "importCreateIssue"
+    ),
+    nativeImport(
+      "./src/features/search/search-palette-loader.ts",
+      "./src/features/search/SearchPalette.tsx",
+      "SearchPalette",
+      "importSearchPalette"
+    ),
+    nativeImport(
+      "./src/features/shell/shortcut-help-loader.ts",
+      "./src/features/shell/ShortcutHelp.tsx",
+      "ShortcutHelp",
+      "importShortcutHelp"
     ),
     nativeImport(
       "./src/features/project/access-panel-loader.ts",

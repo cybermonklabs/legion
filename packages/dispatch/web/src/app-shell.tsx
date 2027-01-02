@@ -18,7 +18,6 @@ import {
   matchRoutes,
   NavigationType,
   useLocation,
-  useNavigate,
   useNavigationType,
 } from "react-router-dom";
 
@@ -26,9 +25,11 @@ import { api, isNoIdentity, type WriteBounds } from "./api/client";
 import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery } from "./api/queries";
 import { removeReaderReads } from "./api/query-client";
-import { armHandOff, endPressOnLeaving } from "./components/focus-place";
+import { armHandOff } from "./components/focus-place";
+import { useLoadAfterDraw } from "./components/late-parts";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
+import { useShellMount } from "./contributions/mount";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -40,9 +41,8 @@ import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { CompactInboxBadge } from "./features/inbox/CompactInboxBadge";
-import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
+import { preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import { useInboxCount, useInboxCountReads } from "./features/inbox/useInboxCount";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -60,11 +60,8 @@ import { continuesExpiredFollowing } from "./features/issue-page/slots/following
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
-import { LinkClickHost } from "./features/refs/link-open";
 import * as markdownEngine from "./features/refs/markdown-engine";
-import { PictureViewerHost } from "./features/refs/PictureViewer";
 import {
-  buildProjectPath,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,
@@ -73,23 +70,23 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
-import { RefPreviewHost } from "./features/refs/RefPreview";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
 import { PageReadTogether } from "./features/refs/reference-reads-together";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { AppDialog } from "./features/shell/AppDialog";
-import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
+import { useGoTo } from "./features/shell/go-to";
 import { LiveUpdatesStopped } from "./features/shell/LiveUpdatesStopped";
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
-import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
+import { Shortcuts } from "./features/shell/Shortcuts";
 import {
   type OpenNavigation,
   type ShellNavigation,
   ShellNavigationContext,
 } from "./features/shell/shell-navigation";
+import { loadShortcutHelp } from "./features/shell/shortcut-help-store";
 import { SignInChannel, type UnsentChange } from "./features/shell/sign-in-channel";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
 import {
@@ -100,9 +97,7 @@ import {
   NAV_WIDTH,
 } from "./features/sidebar/nav-look";
 import { Sidebar } from "./features/sidebar/Sidebar";
-import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import { doubtedNote } from "./features/writes/keyed-write";
-import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { writesOf } from "./features/writes/useWrites";
 import type { Write } from "./features/writes/write-rows";
@@ -113,7 +108,6 @@ import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
-  useCloseOnNavigation,
   useMediaQuery,
 } from "./hooks/useDialog";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
@@ -126,6 +120,7 @@ import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./lib/ref-preview-card";
 import { focusPageMain } from "./lib/roving";
 import { rumTracking } from "./lib/rum";
 import { IssueFrameFallback, PageFallback } from "./loading-frames";
+import { ShellMounts } from "./mounts";
 import { routeAt } from "./route-loaders";
 import { DASHBOARD_ROUTES, ShellRoutes } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
@@ -181,10 +176,7 @@ function NavigationContents({
   closeButtonRef,
   compact,
   onClose,
-  onCreateIssue,
   onHideSidebar,
-  onOpenInboxDrawer,
-  onSearch,
   onSignOut,
   signOutError,
   signOutPending,
@@ -193,15 +185,15 @@ function NavigationContents({
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   compact: boolean;
   onClose: () => void;
-  onCreateIssue: () => void;
   onHideSidebar: () => void;
-  onOpenInboxDrawer: () => void;
-  onSearch: () => void;
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
   user: SignedInUser;
 }): ReactNode {
+  const [, openSearch] = useShellMount("search");
+  const [, openCreateIssue] = useShellMount("create-issue");
+  const [, openInboxDrawer] = useShellMount("inbox-drawer");
   return (
     <PaletteScope name="rail">
       <div className={`bg-surface text-text ${NAV_GROUPS}`} data-palette="rail">
@@ -221,7 +213,7 @@ function NavigationContents({
             label="Search"
             onOpen={() => {
               onClose();
-              onSearch();
+              openSearch(true);
             }}
             shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
           />
@@ -231,7 +223,7 @@ function NavigationContents({
             label="New issue"
             onOpen={() => {
               onClose();
-              onCreateIssue();
+              openCreateIssue(true);
             }}
             shortcut="c"
           />
@@ -239,7 +231,7 @@ function NavigationContents({
         <Sidebar
           onHide={compact ? undefined : onHideSidebar}
           onNavigate={onClose}
-          onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
+          onOpenInboxDrawer={compact ? undefined : () => openInboxDrawer(true)}
           user={user}
         />
       </div>
@@ -290,10 +282,7 @@ function ShellReads(): null {
 export function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
-  const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
-  useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
-  const [barOpen, setBarOpen] = useState(false);
+  const [, openInboxDrawer] = useShellMount("inbox-drawer");
   useRecordRecents();
   useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -412,12 +401,8 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
     if (!routeAt(pathname)?.markdown) return;
     setTimeout(() => void markdownEngine.warmMarkdownRenderer().catch(() => undefined), 0);
   }, [pathname]);
-  useEffect(() => {
-    setTimeout(() => {
-      void loadPanelParts().catch(() => undefined);
-      void loadDialogParts().catch(() => undefined);
-    }, 0);
-  }, []);
+  useLoadAfterDraw(loadPanelParts);
+  useLoadAfterDraw(loadShortcutHelp);
   const writePin = useAgentPinWrite({ unasked: true });
   const migrated = useRef<string | null>(null);
   useEffect(() => {
@@ -458,98 +443,27 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
         : undefined,
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
   );
-  const navigate = useNavigate();
-  const goTo = (path: string) => {
-    if (path !== location.pathname) endPressOnLeaving();
-    navigate(path);
-  };
+  const goTo = useGoTo();
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
-  const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = conversationHere.unknownToShell;
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
       effect: "moves the reader",
-      id: "search",
-      inEditable: true,
-      keys: "$mod+k",
-      label: "Search and actions",
-      run: () => setBarOpen(true),
-    },
-    {
-      effect: "moves the reader",
-      id: "search-only",
-      keys: "/",
-      label: "Search",
-      palette: false,
-      run: () => setBarOpen(true),
-    },
-    {
-      effect: "moves the reader",
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
+      order: 30,
       run: () => setHelpSnapshot(appKeymap.describe()),
-    },
-    {
-      effect: "moves the reader",
-      id: "create",
-      keys: "c",
-      label: "Create issue",
-      run: () => setCreateOpen(true),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-inbox",
-      keys: "g i",
-      label: "Go to Inbox",
-      run: () => goTo("/"),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-agents",
-      keys: "g a",
-      label: "Go to Agents",
-      run: () => goTo("/agents"),
     },
     {
       effect: "moves the reader",
       id: "go-settings",
       keys: "g s",
       label: "Go to Settings",
+      order: 70,
       run: () => goTo("/settings"),
-    },
-    {
-      effect: "moves the reader",
-      id: "go-documents",
-      keys: "g d",
-      label: "Go to Documents",
-      run: () => {
-        if (routeProject !== undefined) {
-          goTo(buildProjectPath({ kind: "documents", project: routeProject }));
-        }
-      },
-      when: () => routeProject !== undefined,
-    },
-    {
-      effect: "moves the reader",
-      id: "go-project",
-      keys: "g p",
-      label: "Go to project…",
-      palette: false,
-      run: () => setBarOpen(true),
-    },
-    {
-      effect: "moves the reader",
-      id: "inbox-drawer",
-      keys: "i",
-      label: "Open the inbox",
-      run: () => {
-        void preloadInboxDrawer();
-        setInboxDrawer((state) => (state === "open" ? "closed" : "open"));
-      },
-      when: () => !routeIsInbox(location.pathname),
     },
     {
       effect: "moves nothing",
@@ -635,10 +549,7 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
       closeButtonRef={closeButtonRef}
       compact={isCompactViewport || issueFrame}
       onClose={() => setNavigationOpen(false)}
-      onCreateIssue={() => setCreateOpen(true)}
       onHideSidebar={() => setSidebarHidden(true)}
-      onOpenInboxDrawer={() => setInboxDrawer("open")}
-      onSearch={() => setBarOpen(true)}
       onSignOut={() => {
         if (askingTabs) return;
         setAskingTabs(true);
@@ -691,8 +602,7 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-over-page) flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
-          <PendingWritesIndicator />
-          <DraftsNotKept />
+          <ShellMounts place="status-corner" />
           {connection === "stuck" ? (
             <LiveUpdatesStopped />
           ) : connection === "reconnecting" ? (
@@ -722,7 +632,7 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
                     <>
                       <Button
                         aria-label="Peek at the inbox without leaving this page"
-                        onClick={() => setInboxDrawer("open")}
+                        onClick={() => openInboxDrawer(true)}
                         onFocus={preloadInboxDrawer}
                         onPointerEnter={preloadInboxDrawer}
                         variant="plain"
@@ -883,28 +793,8 @@ export function AppShell({ user }: { user: SignedInUser }): ReactNode {
             />
           </ErrorBoundary>
         </PageReadTogether>
-        <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
-        {inboxDrawer !== "unopened" ? (
-          <ErrorBoundary
-            onDismiss={() => setInboxDrawer("unopened")}
-            region="the Inbox drawer"
-            resetKey={`${inboxDrawer} ${location.pathname}`}
-          >
-            <Suspense fallback={null}>
-              <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
-            </Suspense>
-          </ErrorBoundary>
-        ) : null}
-        <ShellDialogs
-          creating={createOpen}
-          onCreateClose={() => setCreateOpen(false)}
-          onHelpClose={() => setHelpSnapshot(null)}
-          shortcuts={helpSnapshot}
-        />
-        <LinkClickHost />
-        <RefPreviewHost surface="reference-hover-card" />
-        <PictureViewerHost />
-        <SelectedWordsBar />
+        <ShellMounts place="overlay" />
+        <Shortcuts onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
       </div>
     </ShellProviders>
   );

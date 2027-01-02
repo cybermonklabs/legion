@@ -1388,19 +1388,7 @@
   {
     "rule": "feature-cycle",
     "from": "shell",
-    "to": "issue",
-    "owner": "INFRA-1196"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "shell",
     "to": "refs",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "feature-cycle",
-    "from": "shell",
-    "to": "search",
     "owner": "INFRA-7732"
   },
   {

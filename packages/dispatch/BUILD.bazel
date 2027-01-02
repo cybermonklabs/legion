@@ -88,6 +88,7 @@ genrule(
 _WEB_GENERATED_MODULES = [
     "web/src/contributions/ids.generated.ts",
     "web/src/drafts.generated.ts",
+    "web/src/mounts.generated.ts",
     "web/src/writes.generated.ts",
 ]
 

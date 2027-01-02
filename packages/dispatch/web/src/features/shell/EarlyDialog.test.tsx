@@ -11,29 +11,57 @@ import { issueQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { appKeymap, type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
+import * as createIssueLoader from "../issue/create-issue-loader";
+import { loadCreateIssue, resetCreateIssue } from "../issue/create-issue-store";
+import { NewIssue } from "../issue/NewIssue";
 import { issue as issueFixture } from "../margin/margin-fixture";
 import { setSelectedIssues } from "../search/bar-scope";
 import { recordRecent } from "../search/recents";
+import { ShellSearch } from "../search/ShellSearch";
 import { searchAnswer } from "../search/search-fixture";
+import * as searchLoader from "../search/search-palette-loader";
+import { loadSearchPalette, resetSearchPalette } from "../search/search-palette-store";
 import { AppDialog } from "./AppDialog";
-import * as loader from "./dialog-parts-loader";
-import { loadDialogParts, resetDialogParts } from "./dialog-parts-store";
-import { ShellDialogs, ShellSearch } from "./ShellDialogs";
+import { Shortcuts } from "./Shortcuts";
 import { UNSAVED_HOLD_WORDS } from "./save-before-reload";
+import * as shortcutsLoader from "./shortcut-help-loader";
+import { loadShortcutHelp, resetShortcutHelp } from "./shortcut-help-store";
 
-let code: ReturnType<typeof Promise.withResolvers<loader.DialogParts>>;
-let parts: loader.DialogParts;
-let load: Mock<typeof loader.importDialogParts>;
+async function importDialogs() {
+  return {
+    ...(await createIssueLoader.importCreateIssue()),
+    ...(await searchLoader.importSearchPalette()),
+    ...(await shortcutsLoader.importShortcutHelp()),
+  };
+}
+
+const loadDialogs = () => Promise.all([loadCreateIssue(), loadSearchPalette(), loadShortcutHelp()]);
+
+function resetDialogs(): void {
+  resetCreateIssue();
+  resetSearchPalette();
+  resetShortcutHelp();
+}
+
+type Dialogs = Awaited<ReturnType<typeof importDialogs>>;
+
+let code: ReturnType<typeof Promise.withResolvers<Dialogs>>;
+let parts: Dialogs;
+let loads: readonly { mockRestore: () => void }[];
 let projects: Mock<typeof api.listProjects>;
 let create: Mock<typeof api.createIssue>;
 let find: Mock<typeof api.search>;
 let related: Mock<typeof api.relatedItems>;
 
 beforeEach(async () => {
-  parts = await loader.importDialogParts();
-  resetDialogParts();
+  parts = await importDialogs();
+  resetDialogs();
   code = Promise.withResolvers();
-  load = spyOn(loader, "importDialogParts").mockImplementation(() => code.promise);
+  loads = [
+    spyOn(createIssueLoader, "importCreateIssue").mockImplementation(() => code.promise),
+    spyOn(searchLoader, "importSearchPalette").mockImplementation(() => code.promise),
+    spyOn(shortcutsLoader, "importShortcutHelp").mockImplementation(() => code.promise),
+  ];
   projects = spyOn(api, "listProjects").mockResolvedValue([]);
   create = spyOn(api, "createIssue").mockResolvedValue({ key: "CORE-9" } as unknown as Issue);
   find = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
@@ -42,20 +70,20 @@ beforeEach(async () => {
 
 afterEach(async () => {
   cleanup();
-  load.mockRestore();
+  for (const load of loads) load.mockRestore();
   projects.mockRestore();
   create.mockRestore();
   find.mockRestore();
   related.mockRestore();
-  resetDialogParts();
-  await loadDialogParts();
+  resetDialogs();
+  await loadDialogs();
 });
 
 const arrives = () =>
   act(async () => {
     code.resolve(parts);
     await code.promise;
-    await loadDialogParts();
+    await loadDialogs();
   });
 
 const settled = () =>
@@ -126,12 +154,8 @@ function Shell({ onOne }: { onOne: () => void }): ReactNode {
         <p data-testid="address">{useLocation().pathname}</p>
       </main>
       <ShellSearch onClose={() => setSearching(false)} open={searching} />
-      <ShellDialogs
-        creating={creating}
-        onCreateClose={() => setCreating(false)}
-        onHelpClose={() => setShortcuts(null)}
-        shortcuts={shortcuts}
-      />
+      {creating ? <NewIssue onClose={() => setCreating(false)} /> : null}
+      <Shortcuts onClose={() => setShortcuts(null)} snapshot={shortcuts} />
     </>
   );
 }
@@ -370,7 +394,7 @@ for (const { field, kept, key, most, name, roles } of dialogs) {
     expect(boxOf(field)).toHaveValue("de 1");
 
     code = Promise.withResolvers();
-    const asked = loadDialogParts();
+    const asked = loadDialogs();
     await arrives();
     await act(() => asked);
     expect(boxOf(field)).toHaveFocus();
@@ -534,7 +558,7 @@ test("Enter before the dialog's code has come is given up when the code fails, a
   await user.keyboard(" 1{Enter}2");
   expect(titleField()).toHaveValue("A title 12");
   code = Promise.withResolvers();
-  const asked = loadDialogParts();
+  const asked = loadDialogs();
   await arrives();
   await act(() => asked);
   await settled();
@@ -625,7 +649,7 @@ test("Search: Enter before its code has come opens once what is first in the lis
     { path: KEPT.path, words: "" },
     { path: "/projects/INFRA", words: "infr" },
   ]) {
-    act(resetDialogParts);
+    act(resetDialogs);
     code = Promise.withResolvers();
     const from = address();
     await user.keyboard(`/${words}{Enter}{Enter}`);
@@ -661,7 +685,7 @@ test("Search: Enter before its code has come opens nothing once a person went ba
   await fails();
   await user.keyboard("{Enter}");
   code = Promise.withResolvers();
-  const asked = loadDialogParts();
+  const asked = loadDialogs();
   await arrives();
   await act(() => asked);
   await settled();
@@ -730,7 +754,7 @@ test("Search: opened before its code has come, it lists and runs the commands th
   expect(first).toEqual(listed());
   await user.keyboard("{Escape}");
 
-  act(resetDialogParts);
+  act(resetDialogs);
   code = Promise.withResolvers();
   await user.keyboard("/priority");
   await arrives();

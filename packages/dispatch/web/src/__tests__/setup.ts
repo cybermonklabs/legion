@@ -16,11 +16,13 @@ import { DRAFT_STORES } from "../drafts.generated";
 import { resetSendTakes } from "../features/agent-view/send-takes";
 import { resetTreeLineStores } from "../features/conversation-tree/tree-line-store";
 import { resetFormRefusals } from "../features/doc/form-refusals";
+import { loadCreateIssue } from "../features/issue/create-issue-store";
 import { resetPinState } from "../features/issue/pin-write";
 import { resetRowReferenceReadings } from "../features/issue-page/row-references";
 import { resetKnownSessions } from "../features/refs/known-sessions";
 import { resetOpenedHits } from "../features/search/opened-hits";
-import { loadDialogParts } from "../features/shell/dialog-parts-store";
+import { loadSearchPalette } from "../features/search/search-palette-store";
+import { loadShortcutHelp } from "../features/shell/shortcut-help-store";
 import { resetQuotes } from "../features/threads/quote-reply";
 import { resetDraftStorage } from "../features/writes/draft-store";
 import { resetWriteStorage } from "../features/writes/write-storage";
@@ -41,7 +43,7 @@ import { resetRouteAnswers } from "./send-answers";
 expect.extend(reportableJestDomMatchers());
 
 await loadPanelParts();
-await loadDialogParts();
+await Promise.all([loadCreateIssue(), loadSearchPalette(), loadShortcutHelp()]);
 
 (globalThis as unknown as { jest: typeof jest }).jest = jest;
 

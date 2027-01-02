@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { type ContributionKind, stringField } from "../web/scripts/contributions/kind";
 import { kind as draftKind } from "../web/scripts/contributions/kinds/draft";
+import { kind as mountKind } from "../web/scripts/contributions/kinds/mount";
 import { kind as reviewKind } from "../web/scripts/contributions/kinds/review";
 import { kind as writeKind } from "../web/scripts/contributions/kinds/write";
 import { kind as watchKind } from "../web/scripts/contributions/kinds/write-watch";
@@ -282,6 +283,24 @@ describe("the draft kind", () => {
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain("web/src/features/a/drafts.ts");
     expect(errors[0]).toContain("web/src/features/b/lines.ts");
+  });
+});
+
+describe("the mount kind", () => {
+  test("lists every mount by its order, whatever feature and place it is from", async () => {
+    const mount = (id: string, order: number, place: string) =>
+      `export const contribution = { id: "${id}", Mount, order: ${order}, place: "${place}" } satisfies ShellMountContribution;\n`;
+    const root = tree({
+      "web/src/features/a/side-bar.mount.tsx": mount("side-bar", 20, "overlay"),
+      "web/src/features/b/search.mount.tsx": mount("search", 10, "signed-in"),
+    });
+    const { modules } = await renderIndex({ kinds: [mountKind], packageDir: root });
+    expect(modules.get("web/src/contributions/ids.generated.ts")).toBe(
+      `${HEADER}\nexport type ShellMountId =\n  | "search"\n  | "side-bar";\n`
+    );
+    expect(modules.get("web/src/mounts.generated.ts")).toBe(
+      `${HEADER}\nimport type { ShellMountContribution } from "./contributions/mount";\nimport { contribution as searchMount } from "./features/b/search.mount";\nimport { contribution as sideBarMount } from "./features/a/side-bar.mount";\n\nexport const MOUNTS: readonly ShellMountContribution[] = [\n  searchMount,\n  sideBarMount,\n];\n`
+    );
   });
 });
 
