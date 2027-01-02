@@ -7,9 +7,8 @@ const headNotRead = "its head is not read"
 const noRuleNamed = "no rule of the window's pass names why the admission list leaves it out"
 
 type omission struct {
-	reason              string
-	refused, contingent bool
-	holder              int
+	reason                      string
+	refused, contingent, shared bool
 }
 
 func (w *window) omitting() bool {
@@ -34,11 +33,7 @@ func (w *window) omitShared(h headJudgement, m int) {
 	if !w.omitting() {
 		return
 	}
-	shared := omission{
-		reason:     fmt.Sprintf("it shares its head with #%d, which its head's check does not free", w.prs[h.members[m]].Number),
-		holder:     w.prs[h.members[m]].Number,
-		contingent: true,
-	}
+	shared := omission{reason: sharedHead(w.prs[h.members[m]].Number), contingent: true, shared: true}
 	for k, i := range h.members {
 		switch {
 		case k == m || h.at(k).kind != Free:
@@ -71,12 +66,6 @@ func (w *window) unadmitted(verdicts []HeadVerdict, admissions []Admission) []Un
 	for _, a := range admissions {
 		listed[HeadRef{Number: a.Number, Head: a.Head}] = true
 	}
-	final := make(map[HeadRef]VerdictKind)
-	for _, h := range verdicts {
-		for _, v := range h.PullRequests {
-			final[HeadRef{Number: v.Number, Head: h.Head}] = v.Kind
-		}
-	}
 	var rows []Unadmitted
 	for _, h := range verdicts {
 		for _, v := range h.PullRequests {
@@ -88,8 +77,8 @@ func (w *window) unadmitted(verdicts []HeadVerdict, admissions []Admission) []Un
 			o, found := w.omitted[ref]
 			switch {
 			case found && !(o.contingent && v.Kind != Free):
-				if o.holder != 0 {
-					o.refused = final[HeadRef{Number: o.holder, Head: h.Head}] == Held
+				if o.shared {
+					o = sharedHold(h, v.Number, o)
 				}
 			case v.Kind != Free && v.Line != "":
 				o = omission{reason: v.Line, refused: v.Kind != NotJudged}
@@ -116,4 +105,20 @@ func (w *window) unadmitted(verdicts []HeadVerdict, admissions []Admission) []Un
 		}
 	}
 	return rows
+}
+
+func sharedHead(holder int) string {
+	return fmt.Sprintf("it shares its head with #%d, which its head's check does not free", holder)
+}
+
+func sharedHold(h HeadVerdict, self int, o omission) omission {
+	for _, kind := range []VerdictKind{Held, NotJudged} {
+		for _, s := range h.PullRequests {
+			if s.Number != self && s.Kind == kind {
+				return omission{reason: sharedHead(s.Number), refused: kind == Held, contingent: true, shared: true}
+			}
+		}
+	}
+	o.refused = false
+	return o
 }
