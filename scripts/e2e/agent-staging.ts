@@ -345,6 +345,9 @@ class PassThrough {
   private streamDoor({ door, listen, upstream }: Entrance): net.Server {
     const server = net.createServer({ allowHalfOpen: true }, async (socket) => {
       socket.on("error", () => socket.destroy());
+      // A peer that dies without a word, as a microVM that is killed does, must not stay connected to
+      // the daemon: without a pass-through the daemon's keepalive ends such a connection after 150 s.
+      socket.setKeepAlive(true, 140_000);
       const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
       this.open.set(socket, { door, address });
       socket.on("close", () => this.open.delete(socket));

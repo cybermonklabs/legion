@@ -94,6 +94,15 @@ collect() {
   kind_k_within 60 -n legion logs deployment/legion-daemon --tail=-1 --previous >"$evidence/daemon-previous.log" 2>&1 || true
   kind_k_within 60 -n legion logs deployment/agent-staging --tail=-1 >"$evidence/agent-staging.log" 2>&1 || true
   kind_k_within 60 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project >"$evidence/pods.log" 2>&1 || true
+  # What the daemon knows of each launch and what Kubernetes says of each pod, for a run that must be explained.
+  kind_k_within 60 -n legion get pods -o json | jq '[.items[] | {name: .metadata.name, uid: .metadata.uid,
+    shareProcessNamespace: .spec.shareProcessNamespace, status: {phase: .status.phase, containerStatuses: .status.containerStatuses}}]' \
+    >"$evidence/pod-status.json" 2>/dev/null || true
+  docker exec "$database" psql -XAtq -U postgres -d legion -c 'select to_jsonb(l) from task_agent_launches l' \
+    >"$evidence/launches.jsonl" 2>/dev/null || true
+  docker exec "$database" psql -XAtq -U postgres -d legion -c "select event_id, processed_at from processed_events
+    where source = 'supervise' and event_id like 'launch-started:%' order by processed_at" \
+    >"$evidence/launch-started.txt" 2>/dev/null || true
   kind_k_within 60 -n kube-system logs deployment/coredns --tail=200 >"$evidence/dns.log" 2>&1 || true
   kind_broker_logs "$evidence/broker.log"
   if [ -s "$work/addresses.json" ]; then cp -r "$(jq -r .directory "$work/addresses.json")/logs" "$evidence/services" 2>/dev/null || true; fi
