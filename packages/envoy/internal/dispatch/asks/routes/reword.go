@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strconv"
 
+	askops "github.com/sjawhar/envoy/dispatchops/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -28,22 +29,20 @@ func (input EditAskInput) empty() bool {
 	return input.Question == nil && input.Options == nil && input.Multiple == nil && input.Urgency == nil
 }
 
-// EditAskV2Input rewords an ask, or hands it to another person.
-type EditAskV2Input struct {
-	EditAskInput
-	AskedOf       *string `json:"asked_of"`
-	WordsRevision *string `json:"words_revision" description:"The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none."`
-}
-
-// RefuseTwoEdits refuses a request that both rewords an ask and hands it on, and one that hands it
-// on over a revision of its words.
-func RefuseTwoEdits(input EditAskV2Input) error {
+func refuseTwoEdits(input askops.EditAskV2Input) error {
+	handsOn, closes := input.AskedOf != nil, input.State != nil
 	switch {
-	case input.AskedOf == nil:
-		return nil
-	case !input.empty():
+	case closes && (handsOn || input.Rewords()):
+		return apicode.Refuse(apicode.InvalidAsk, "a PATCH of an ask that closes it (state) neither rewords it nor hands it on (asked_of); send them as separate requests")
+	case closes && (input.WordsRevision != nil || input.DeleteCount != nil):
+		return apicode.Refuse(apicode.InvalidAsk, "words_revision and delete_count go with a reword: a close (state) changes no words")
+	case closes && *input.State != "resolved" && *input.State != "retracted":
+		return apicode.RefuseInput("state", apicode.InvalidResolution, "state must be resolved or retracted, not %s", strconv.Quote(*input.State))
+	case !closes && input.Reason != nil:
+		return apicode.Refuse(apicode.InvalidAsk, "reason goes with state: it says why the ask is closed")
+	case handsOn && input.Rewords():
 		return apicode.Refuse(apicode.InvalidAsk, "a PATCH of an ask rewords it or hands it on (asked_of), not both; send them as two requests")
-	case input.WordsRevision != nil:
+	case handsOn && input.WordsRevision != nil:
 		return apicode.Refuse(apicode.InvalidAsk, "words_revision goes with a reword: a hand-on (asked_of) changes no words")
 	}
 	return nil
@@ -55,90 +54,92 @@ func (h *Routes) Edit(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	ask, ok := h.reword(w, r, input, nil, nil)
-	if !ok {
+	ask, err := h.reword(r, input, nil, nil)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-// EditV2 rewords an ask or hands it on, on /api/v2.
-func (h *Routes) EditV2(w http.ResponseWriter, r *http.Request, input EditAskV2Input) {
-	id, ok := h.readableAsk(w, r)
-	if !ok {
-		return
+// EditV2 rewords an ask, hands it on or closes it, on /api/v2.
+func (h *Routes) EditV2(r *http.Request, input askops.EditAskV2Input) (displaymodel.AskEditV2, error) {
+	id, err := h.readableAsk(r)
+	if err != nil {
+		return displaymodel.AskEditV2{}, err
 	}
 	written := h.NewWritten(r)
-	if err := RefuseTwoEdits(input); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+	if err := refuseTwoEdits(input); err != nil {
+		return displaymodel.AskEditV2{}, err
 	}
 	switch {
-	case input.AskedOf != nil:
-		person, ok := h.personWithCredential(w, r)
-		if !ok {
-			return
+	case input.State != nil:
+		var ask asks.Ask
+		if ask, err = h.Asks.Reads.AskUnchecked(r.Context(), id); err == nil {
+			err = h.putResolution(r, ask, ResolveAskStateInput{State: *input.State, Reason: textOf(input.Reason), Actor: input.Actor}, written)
 		}
-		if !h.handTo(w, r, person, id, *input.AskedOf, written.ReadBack) {
-			return
+	case input.AskedOf != nil:
+		var person model.Actor
+		if person, err = h.Kit.Person(r); err == nil {
+			err = h.handTo(r, person, id, *input.AskedOf, written.ReadBack)
 		}
 	default:
-		if _, ok := h.reword(w, r, input.EditAskInput, input.WordsRevision, written.ReadBack); !ok {
-			return
-		}
+		_, err = h.reword(r, EditAskInput{
+			Question: input.Question, Options: input.Options, Multiple: input.Multiple, Urgency: input.Urgency,
+			Actor: input.Actor, DeleteCount: input.DeleteCount,
+		}, input.WordsRevision, written.ReadBack)
+	}
+	if err != nil {
+		return displaymodel.AskEditV2{}, err
 	}
 	row, err := written.Row(r)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
+		return displaymodel.AskEditV2{}, err
 	}
-	h.Kit.Answer(w, http.StatusOK, displaymodel.AskEditV2{AskWriteV2: row, WordsRevision: strconv.Itoa(row.Revision)})
+	return displaymodel.AskEditV2{AskWriteV2: row, WordsRevision: strconv.Itoa(row.Revision)}, nil
 }
 
-func (h *Routes) reword(w http.ResponseWriter, r *http.Request, input EditAskInput, wordsRevision *string, read asking.ReadBack) (asks.Ask, bool) {
+func (h *Routes) reword(r *http.Request, input EditAskInput, wordsRevision *string, read asking.ReadBack) (asks.Ask, error) {
 	if err := RefuseEmptyEdit(input); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return asks.Ask{}, err
 	}
 	editor := asking.Editor{}
-	var ok bool
-	if editor.Who, _, ok = h.writerOrPerson(w, r, input.Actor); !ok {
-		return asks.Ask{}, false
+	var err error
+	if editor.Who, _, err = h.writerOrPerson(r, input.Actor); err != nil {
+		return asks.Ask{}, err
 	}
-	id, ok := h.askID(w, r)
-	if !ok {
-		return asks.Ask{}, false
+	id, err := pathAskID(r)
+	if err != nil {
+		return asks.Ask{}, err
 	}
 	edit, err := EditOf(input)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return asks.Ask{}, err
 	}
 	edit.WordsRevision = wordsRevision
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return asks.Ask{}, false
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return asks.Ask{}, err
 	}
 	editor.HoldsPerson = caller.Credential.Holds(model.ScopePerson)
 	if caller.Credential.IsPerson() {
-		person, ok := h.personWithAgent(w, r, input.Actor)
-		if !ok {
-			return asks.Ask{}, false
+		person, err := h.personWithAgent(r, input.Actor)
+		if err != nil {
+			return asks.Ask{}, err
 		}
 		editor.AsPerson = &person
 	}
-	if !h.mayRead(w, r) {
-		return asks.Ask{}, false
+	if err := h.mayRead(r); err != nil {
+		return asks.Ask{}, err
 	}
 	reworded, err := h.Asks.Reword(r.Context(), id, edit, editor, read)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return asks.Ask{}, err
 	}
 	ask, previous := reworded.Ask, reworded.Previous
 	h.Kit.Wrote(r.Context(), ask.ID, texttrees.AskWrittenTexts(
 		texttrees.AskWrittenTexts(nil, ask.Question, ask.Options), previous.Question, previous.Options), reworded.CommittedAt, reworded.Events...)
-	return ask, true
+	return ask, nil
 }
 
 // RefuseEmptyEdit refuses a rewording that gives no words.
@@ -195,35 +196,33 @@ func (h *Routes) PutAskedOf(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var handed asks.Ask
-	if !h.handTo(w, r, person, id, input.AskedOf, readInto(&handed)) {
+	if err := h.handTo(r, person, id, input.AskedOf, readInto(&handed)); err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, handed))
 }
 
-func (h *Routes) handTo(w http.ResponseWriter, r *http.Request, person model.Actor, id, named string, read asking.ReadBack) bool {
-	if h.refusePersonPod(w, r, ToHandOn) {
-		return false
+func (h *Routes) handTo(r *http.Request, person model.Actor, id, named string, read asking.ReadBack) error {
+	if err := h.refusePersonPod(r, ToHandOn); err != nil {
+		return err
 	}
 	if err := RefuseNobodyAsked(named); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return false
+		return err
 	}
 	login, err := h.Kit.MayBeAsked(r.Context(), named, func() (string, error) { return h.Asks.Reads.ProjectUnchecked(r.Context(), id) })
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return false
+		return err
 	}
-	if !h.mayRead(w, r) {
-		return false
+	if err := h.mayRead(r); err != nil {
+		return err
 	}
 	written, err := h.Asks.HandTo(r.Context(), id, login, person, read)
 	if err != nil {
-		h.Kit.Refuse(w, r, h.unreadRefused(r.Context(), &named, err))
-		return false
+		return h.unreadRefused(r.Context(), &named, err)
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
-	return true
+	return nil
 }
 
 // RefuseNobodyAsked refuses to hand an ask to a person whom the request does not name.

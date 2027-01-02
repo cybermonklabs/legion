@@ -35,11 +35,30 @@
         "$ref": "#/components/schemas/AskOption"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     },
     "question": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reason": {
+      "description": "Why the ask is closed. It goes with state, which needs it.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "description": "Closes the ask without an answer.",
+      "enum": [
+        "resolved",
+        "retracted",
+        null
+      ],
       "type": [
         "null",
         "string"
@@ -59,7 +78,7 @@
       ]
     },
     "words_revision": {
-      "description": "The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on takes none.",
+      "description": "The revision of the ask's words that the reword was made over, as the conversation tree read's words_revision or the answer of the last reword gave it. A reword that names another one than the ask has now is refused 409 NODE_CHANGED and stores nothing; one that names none is written over whatever the ask holds. A hand-on and a close take none.",
       "type": [
         "null",
         "string"

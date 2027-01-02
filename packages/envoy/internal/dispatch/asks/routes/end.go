@@ -54,12 +54,12 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 		h.Kit.Refuse(w, r, err)
 		return asking.Written{}, false
 	}
-	if h.refusePersonPod(w, r, ToAnswer) {
-		return asking.Written{}, false
+	if err := h.refusePersonPod(r, ToAnswer); err != nil {
+		return refused(err)
 	}
-	person, ok := h.actingSession(w, r, person, input.Actor)
-	if !ok {
-		return asking.Written{}, false
+	person, err := h.actingSession(r, person, input.Actor)
+	if err != nil {
+		return refused(err)
 	}
 	answer, err := AnswerOf(input)
 	if err != nil {
@@ -70,8 +70,8 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 		return asking.Written{}, false
 	}
 	answer.ApproveOnly = caller.Credential.ApproveOnly
-	if !h.mayRead(w, r) {
-		return asking.Written{}, false
+	if err := h.mayRead(r); err != nil {
+		return refused(err)
 	}
 	written, err := h.Asks.Answer(r.Context(), id, answer, person, read)
 	if err != nil {
@@ -144,50 +144,48 @@ func (h *Routes) Resolve(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	closer, ok := h.closer(w, r, input.Actor, func() (model.Actor, bool) {
-		if !h.mayRead(w, r) {
-			return model.Actor{}, false
+	closer, err := h.closer(r, input.Actor, func() (model.Actor, error) {
+		if err := h.mayRead(r); err != nil {
+			return model.Actor{}, err
 		}
 		ask, err := h.Asks.Reads.AskUnchecked(r.Context(), id)
-		if err != nil {
-			h.Kit.Refuse(w, r, err)
-		}
-		return ask.Author, err == nil
+		return ask.Author, err
 	})
-	if !ok {
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
-	ask, ok := h.resolve(w, r, closer, id, input.Kind, input.Reason, nil)
-	if !ok {
+	ask, err := h.resolve(r, closer, id, input.Kind, input.Reason, nil)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-func (h *Routes) closer(w http.ResponseWriter, r *http.Request, supplied *model.Actor, author func() (model.Actor, bool)) (model.Actor, bool) {
-	writer, session, ok := h.writerOrPerson(w, r, supplied)
-	if !ok {
-		return model.Actor{}, false
+func (h *Routes) closer(r *http.Request, supplied *model.Actor, author func() (model.Actor, error)) (model.Actor, error) {
+	writer, session, err := h.writerOrPerson(r, supplied)
+	if err != nil {
+		return model.Actor{}, err
 	}
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return model.Actor{}, false
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return model.Actor{}, err
 	}
 	isPerson := caller.Credential.IsPerson()
 	if CloserActsAsPerson(writer, isPerson, model.Actor{}) {
-		asker, ok := author()
-		if !ok {
-			return model.Actor{}, false
+		asker, err := author()
+		if err != nil {
+			return model.Actor{}, err
 		}
 		if CloserActsAsPerson(writer, isPerson, asker) {
-			return h.personWithAgent(w, r, supplied)
+			return h.personWithAgent(r, supplied)
 		}
 	}
 	if err := h.Kit.ChargeWriter(r, session, supplied); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return model.Actor{}, false
+		return model.Actor{}, err
 	}
-	return writer, true
+	return writer, nil
 }
 
 // CloserActsAsPerson says that writer closes the ask of another as its person: isPerson says that its
@@ -196,28 +194,24 @@ func CloserActsAsPerson(writer model.Actor, isPerson bool, asker model.Actor) bo
 	return isPerson && writer.Kind == "session" && !asker.SameAs(writer)
 }
 
-func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Actor, id, kind, reason string, read asking.ReadBack) (asks.Ask, bool) {
-	refused := func(err error) (asks.Ask, bool) {
-		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
-	}
+func (h *Routes) resolve(r *http.Request, closer model.Actor, id, kind, reason string, read asking.ReadBack) (asks.Ask, error) {
 	kind, reason, err := ResolutionOf(kind, reason)
 	if err != nil {
-		return refused(err)
+		return asks.Ask{}, err
 	}
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return asks.Ask{}, false
+	caller, err := h.Kit.Caller(r)
+	if err != nil {
+		return asks.Ask{}, err
 	}
-	if !h.mayRead(w, r) {
-		return asks.Ask{}, false
+	if err := h.mayRead(r); err != nil {
+		return asks.Ask{}, err
 	}
 	written, err := h.Asks.Resolve(r.Context(), id, kind, reason, closer, caller.Credential.PersonPod, read)
 	if err != nil {
-		return refused(err)
+		return asks.Ask{}, err
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
-	return written.Ask, true
+	return written.Ask, nil
 }
 
 // ResolutionOf is the kind and the reason of a resolution as they are stored, or why a request may not give
@@ -271,25 +265,27 @@ func (h *Routes) Decline(w http.ResponseWriter, r *http.Request) {
 func (h *Routes) decline(
 	w http.ResponseWriter, r *http.Request, person model.Actor, id string, input DeclineAskInput, expectedEditedAt json.RawMessage, read asking.ReadBack,
 ) (asks.Ask, bool) {
-	if h.refusePersonPod(w, r, ToDecline) {
+	refused := func(err error) (asks.Ask, bool) {
+		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
-	person, ok := h.actingSession(w, r, person, input.Actor)
-	if !ok {
-		return asks.Ask{}, false
+	if err := h.refusePersonPod(r, ToDecline); err != nil {
+		return refused(err)
+	}
+	person, err := h.actingSession(r, person, input.Actor)
+	if err != nil {
+		return refused(err)
 	}
 	decline, err := DeclineOf(input.Note, expectedEditedAt)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return refused(err)
 	}
-	if !h.mayRead(w, r) {
-		return asks.Ask{}, false
+	if err := h.mayRead(r); err != nil {
+		return refused(err)
 	}
 	written, err := h.Asks.Decline(r.Context(), id, decline, person, read)
 	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return asks.Ask{}, false
+		return refused(err)
 	}
 	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written.Ask, true
@@ -338,8 +334,9 @@ type (
 // PutStateV2 answers, closes or declines an ask on /api/v2, by the type of body. A body that says
 // again what the ask holds already changes nothing.
 func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
-	id, ok := h.readableAsk(w, r)
-	if !ok {
+	id, err := h.readableAsk(r)
+	if err != nil {
+		h.Kit.Refuse(w, r, err)
 		return
 	}
 	ask, err := h.Asks.Reads.AskUnchecked(r.Context(), id)
@@ -348,12 +345,16 @@ func (h *Routes) PutStateV2(w http.ResponseWriter, r *http.Request, body any) {
 		return
 	}
 	written := h.NewWritten(r)
-	var unchanged bool
+	var unchanged, ok bool
 	switch body := body.(type) {
 	case AnswerAskStateInput:
 		unchanged, ok = h.putAnswer(w, r, ask, body, written)
 	case ResolveAskStateInput:
-		unchanged, ok = h.putResolution(w, r, ask, body, written)
+		if err := h.putResolution(r, ask, body, written); err != nil {
+			h.Kit.Refuse(w, r, err)
+			return
+		}
+		ok = true
 	case DeclineAskStateInput:
 		unchanged, ok = h.putDecline(w, r, ask, body, written)
 	default:
@@ -380,7 +381,11 @@ func (h *Routes) putAnswer(w http.ResponseWriter, r *http.Request, ask asks.Ask,
 	if ask.State == asks.StateAnswered && ask.Answer != nil {
 		apiform.WarnActingSession(r.Context(), person, body.Actor)
 		caller, ok := h.caller(w, r)
-		if !ok || h.refusePersonPod(w, r, ToAnswer) {
+		if !ok {
+			return false, false
+		}
+		if err := RefusePersonPod(caller.Credential, ToAnswer); err != nil {
+			h.Kit.Refuse(w, r, err)
 			return false, false
 		}
 		repeats, err := RepeatsAnswer(ask, body, person, caller.Credential.ApproveOnly)
@@ -416,16 +421,16 @@ func RepeatsAnswer(ask asks.Ask, body AnswerAskStateInput, person model.Actor, a
 	return apiform.ChangesNothing(sent, current, apiform.SetBy(model.CanonicalLogin(held.User)), person.ID), nil
 }
 
-func (h *Routes) putResolution(w http.ResponseWriter, r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) (unchanged, ok bool) {
-	closer, ok := h.closer(w, r, body.Actor, func() (model.Actor, bool) { return ask.Author, true })
-	if !ok {
-		return false, false
+func (h *Routes) putResolution(r *http.Request, ask asks.Ask, body ResolveAskStateInput, written *Written) error {
+	closer, err := h.closer(r, body.Actor, func() (model.Actor, error) { return ask.Author, nil })
+	if err != nil {
+		return err
 	}
 	if ResolutionChangesNothing(ask, body, closer) {
-		return true, true
+		return written.ReadBack(r.Context(), h.Asks.Reads, ask.ID)
 	}
-	_, ok = h.resolve(w, r, closer, ask.ID, body.State, body.Reason, written.ReadBack)
-	return false, ok
+	_, err = h.resolve(r, closer, ask.ID, body.State, body.Reason, written.ReadBack)
+	return err
 }
 
 // ResolutionChangesNothing says that closer resolved the ask in the words of body already.
@@ -446,7 +451,8 @@ func (h *Routes) putDecline(w http.ResponseWriter, r *http.Request, ask asks.Ask
 	}
 	if held := ask.Resolution; ask.State == asks.StateResolved && held != nil && held.Kind == model.AskResolutionDeclined {
 		apiform.WarnActingSession(r.Context(), person, body.Actor)
-		if h.refusePersonPod(w, r, ToDecline) {
+		if err := h.refusePersonPod(r, ToDecline); err != nil {
+			h.Kit.Refuse(w, r, err)
 			return false, false
 		}
 		if DeclineChangesNothing(ask, body, person) {

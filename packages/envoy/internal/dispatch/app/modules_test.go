@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -97,7 +99,7 @@ func TestTheCompositionKnowsTheReadClassOfAnEntry(t *testing.T) {
 }
 
 // TestAServerBuildsEachModuleOnce: a module's Build runs once for a server, whether the server
-// mounts it (MountModules) or a test reads what was composed (apptest.New), so what the module
+// mounts it (Composition.Mount) or a test reads what was composed (apptest.New), so what the module
 // built is what serves.
 func TestAServerBuildsEachModuleOnce(t *testing.T) {
 	t.Parallel()
@@ -106,10 +108,10 @@ func TestAServerBuildsEachModuleOnce(t *testing.T) {
 		built++
 		return app.Built{}
 	}}
-	background := app.MountModules(append(app.Modules(), counted))(http.NewServeMux(), t.Context(), core.Deps{})
+	background := app.Build(append(app.Modules(), counted), core.Deps{}).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	if built != 1 {
-		t.Errorf("MountModules built the module %d times for one server, want once", built)
+		t.Errorf("Build and Mount built the module %d times for one server, want once", built)
 	}
 	built = 0
 	apptest.New(t, apptest.WithModule(counted))
@@ -129,7 +131,7 @@ func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
 			background.RunGitHubSnippetEvictions = func(context.Context, <-chan struct{}) { ran = true }
 		}}
 	}}
-	background := app.MountModules(append(app.Modules(), looping))(http.NewServeMux(), t.Context(), core.Deps{})
+	background := app.Build(append(app.Modules(), looping), core.Deps{}).Mount(http.NewServeMux(), t.Context())
 	testcleanup.Add(t, background.Wait)
 	if !registered {
 		t.Error("the module's Background got no Background of a registered server")
@@ -146,22 +148,13 @@ func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
 func TestTheServerMountsOnlyWhatTheCompositionHolds(t *testing.T) {
 	t.Parallel()
 	const left = "GET /api/v2"
-	leaving := app.Modules()
-	whole := leaving[0].Build
-	leaving[0].Build = func(deps core.Deps) app.Built {
-		built := whole(deps)
-		built.Rows = slices.DeleteFunc(built.Rows, func(route core.Route) bool {
-			return route.Method()+" "+route.Pattern() == left
-		})
-		return built
-	}
 	const want = "the composition leaves out a route of the route table: " + left
-	if refusal := apptest.StartRefusal(t, leaving, core.Deps{}); !strings.HasSuffix(refusal, want) {
+	if refusal := apptest.StartRefusal(t, modulesWithout(left), core.Deps{}); !strings.HasSuffix(refusal, want) {
 		t.Errorf("a server composed without %s refused %q, want it to end %q", left, refusal, want)
 	}
 
 	mux := http.NewServeMux()
-	background := app.MountModules(app.Modules())(mux, t.Context(), core.Deps{})
+	background := app.Build(app.Modules(), core.Deps{}).Mount(mux, t.Context())
 	testcleanup.Add(t, background.Wait)
 	method, path, _ := strings.Cut(left, " ")
 	response := httptest.NewRecorder()
@@ -169,6 +162,48 @@ func TestTheServerMountsOnlyWhatTheCompositionHolds(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Errorf("a server composed with %s answered it %d %s, want 200", left, response.Code, response.Body.String())
 	}
+}
+
+// TestAServerNeverStartsWithAToolThatNoModuleServes: each address that a tool of the going catalogue calls
+// is a row or an operation of a module, or the server refuses to start and names the tool and the address.
+func TestAServerNeverStartsWithAToolThatNoModuleServes(t *testing.T) {
+	t.Parallel()
+	const fault = "the tool dispatch_claim calls PUT /api/v2/issues/{key}/claim, which no module serves under /api/v2"
+	leaving := modulesWithout("PUT /api/v2/issues/{key}/claim")
+	if refusal := apptest.StartRefusal(t, leaving, core.Deps{}); !strings.Contains(refusal, fault) {
+		t.Errorf("a server without the address of a tool refused %q, want it to hold %q", refusal, fault)
+	}
+	type input struct {
+		Key string `path:"key"`
+	}
+	claim := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[input, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPut, Path: "/issues/{key}/claim", Description: "Claim the issue."},
+		Policy: routing.Policy{
+			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2, Sight: routing.SightPath,
+			Resource: "claim", Kind: routing.KindSingleton, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		},
+	})
+	serving := append(leaving, app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
+		return app.Built{Operations: []routing.Binding{
+			routing.Bind(claim, func(context.Context, *input) (*struct{}, error) { return nil, nil }, routing.Hooks{}),
+		}}
+	}})
+	if faults := app.Build(serving, everyRouteDeps).Faults; slices.Contains(faults, fault) {
+		t.Errorf("a module's operation at the address of a tool leaves the fault %q", fault)
+	}
+}
+
+func modulesWithout(address string) []app.Module {
+	leaving := app.Modules()
+	whole := leaving[0].Build
+	leaving[0].Build = func(deps core.Deps) app.Built {
+		built := whole(deps)
+		built.Rows = slices.DeleteFunc(built.Rows, func(route core.Route) bool {
+			return route.Method()+" "+route.Pattern() == address
+		})
+		return built
+	}
+	return leaving
 }
 
 func scratch(route core.Route) app.Module {

@@ -511,6 +511,8 @@ test("the envelope Dispatch publishes for an announcement carries a payload this
     emits: ["step.recorded", "plan.recorded", "milestone.recorded"],
     emits_fields: [
       "handoff.recorded:waits_for",
+      "milestone.recorded:expected_change",
+      "milestone.recorded:status_change",
       "result.recorded:request_id",
       "result.recorded:attempt_id",
       "result.recorded:ran",

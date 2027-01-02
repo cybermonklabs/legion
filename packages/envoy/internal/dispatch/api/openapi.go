@@ -78,8 +78,11 @@ type OpenAPIFile struct {
 // bytes in both builds. Two runs on one tree write identical bytes: every map it walks is sorted and
 // every list it writes is the table's own order. These three are rendered in one call because the
 // emitter's own tables serve them all, and a row of them is stale only when no document reads it.
-func RenderOpenAPI() ([]OpenAPIFile, error) {
-	documents, err := openAPIDocuments()
+// It states the rows alone, and reads from composed, everything that the server serves, what the
+// modules' operations decide for a row (StampRoutes) and which members of a schema that both parts
+// state an operation leaves out at a past time.
+func RenderOpenAPI(composed []core.Route) ([]OpenAPIFile, error) {
+	documents, err := openAPIDocuments(composed)
 	if err != nil {
 		return nil, err
 	}
@@ -91,7 +94,7 @@ func RenderOpenAPI() ([]OpenAPIFile, error) {
 		}
 		files = append(files, OpenAPIFile{Version: document.version, Path: document.path, Bytes: rendered})
 	}
-	return withOpenAPIHooks(files)
+	return withOpenAPIHooks(files, composed)
 }
 
 func encodeOpenAPI(spec *openapi31.Spec) ([]byte, error) {
@@ -126,7 +129,7 @@ type openAPIEmitter struct {
 	failures      []string
 }
 
-func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
+func newOpenAPIEmitter(version core.ApiVersion, routes, operations []core.ApiRoute) (*openAPIEmitter, []reflect.Type) {
 	bodies, bothDirections := openAPIRequestBodyTypes(routes)
 	emitter := &openAPIEmitter{
 		version:       version,
@@ -135,7 +138,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 		rawFragments:  map[rawFieldKeyOf]map[string]any{},
 		rawFieldsSeen: map[rawFieldKeyOf]bool{},
 		requestBodies: bodies,
-		leftOutAtACut: membersLeftOutAtACut(routes),
+		leftOutAtACut: membersLeftOutAtACut(slices.Concat(routes, operations)),
 		schemas:       map[reflect.Type]map[string]any{},
 		declared:      map[string]bool{},
 		declaredAs:    map[reflect.Type]string{},
@@ -144,7 +147,7 @@ func newOpenAPIEmitter(version core.ApiVersion, routes []core.ApiRoute) (*openAP
 	emitter.reflector.InlineDefinition(pmdoc.BlockValues{})
 	emitter.reflector.DefaultOptions = append(emitter.reflector.DefaultOptions,
 		jsonschema.InterceptDefName(emitter.defName),
-		jsonschema.InterceptProp(emitter.interceptProp),
+		jsonschema.InterceptProp(emitter.textedProp),
 		jsonschema.InterceptSchema(emitter.referDeclared),
 	)
 	if version == core.ApiV2 {
@@ -366,6 +369,16 @@ func openAPIStructOf(t reflect.Type) reflect.Type {
 	return t
 }
 
+func (e *openAPIEmitter) textedProp(p jsonschema.InterceptPropParams) error {
+	if err := e.interceptProp(p); err != nil {
+		return err
+	}
+	if text := p.Field.Tag.Get("doc"); text != "" && p.Processed && p.PropertySchema != nil {
+		p.PropertySchema.WithDescription(text)
+	}
+	return nil
+}
+
 func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 	if p.Field.Tag.Get("jsonschema") == "-" {
 		return jsonschema.ErrSkipProperty
@@ -410,6 +423,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 		}
 		openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 		openAPIAllowNullEnum(p.PropertySchema)
+		openAPIAllowNullArms(p.PropertySchema)
 		if p.PropertySchema != nil && p.Field.Tag.Get("nullable") == "false" {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
@@ -422,6 +436,7 @@ func (e *openAPIEmitter) interceptProp(p jsonschema.InterceptPropParams) error {
 			}
 			openAPIAllowNullRef(p.PropertySchema, p.Field.Type)
 			openAPIAllowNullEnum(p.PropertySchema)
+			openAPIAllowNullArms(p.PropertySchema)
 		} else if !openAPIStatesItsSchema(p.Field.Type) {
 			p.PropertySchema.RemoveType(jsonschema.Null)
 		}
@@ -586,6 +601,17 @@ func openAPIAllowNullEnum(schema *jsonschema.Schema) {
 		return
 	}
 	schema.Enum = append(schema.Enum, nil)
+}
+
+func openAPIAllowNullArms(schema *jsonschema.Schema) {
+	if schema == nil || len(schema.AnyOf) == 0 || schema.Type == nil || schema.Type.SimpleTypes == nil || *schema.Type.SimpleTypes != jsonschema.Null {
+		return
+	}
+	stated := jsonschema.Schema{Description: schema.Description, AnyOf: schema.AnyOf}
+	null := jsonschema.Schema{}
+	null.AddType(jsonschema.Null)
+	schema.Type, schema.Description, schema.AnyOf = nil, nil, nil
+	schema.WithAnyOf(stated.ToSchemaOrBool(), null.ToSchemaOrBool())
 }
 
 func (e *openAPIEmitter) rawFieldKey(p jsonschema.InterceptPropParams) (bool, rawFieldKeyOf) {
@@ -1291,8 +1317,13 @@ func (e *openAPIEmitter) writeItemUnions() error {
 			continue
 		}
 		union := itemUnions[goType]
-		if properties, _ := own["properties"].(map[string]any); properties[union.Key] == nil {
+		properties, _ := own["properties"].(map[string]any)
+		key, _ := properties[union.Key].(map[string]any)
+		if key == nil {
 			return fmt.Errorf("itemUnions keys %s by %s, which is no member of it", routing.GoTypeName(goType), union.Key)
+		}
+		if _, enumerated := key["enum"]; !enumerated {
+			key["enum"] = slices.Sorted(maps.Keys(union.Arms))
 		}
 		arms, mapping, err := e.unionArms(union.Arms)
 		if err != nil {
@@ -1313,12 +1344,12 @@ func itemUnionTypes() []reflect.Type {
 }
 
 func answerSetOf(shape core.RouteShape) routing.AnswerSet {
-	return routing.AnswerSet{
-		Status: shape.Status, Response: shape.Response, Headers: shape.Headers, Nullable: shape.Nullable,
+	return routing.AnswerSet{Status: shape.Status, Response: shape.Response, AnswerForm: routing.AnswerForm{
+		Headers: shape.Headers, Nullable: shape.Nullable,
 		Advice: shape.Advice, OtherAdvice: shape.OtherAdvice, Also: shape.Also, Refusals: shape.Refusals,
 		Opaque: shape.Opaque, OpaqueContentTypes: shape.OpaqueContentTypes,
 		NoETag: shape.NoETag, TaggedAtV1: shape.TaggedAtV1,
-	}
+	}}
 }
 
 func ResponseSet(set routing.AnswerSet, facts RouteFacts) []routing.ResponseEntry {

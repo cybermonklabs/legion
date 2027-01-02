@@ -40,8 +40,8 @@
     }
   },
   "required": [
-    "question",
     "options",
+    "question",
     "multiple",
     "urgency"
   ],

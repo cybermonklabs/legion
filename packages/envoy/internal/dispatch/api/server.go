@@ -96,6 +96,7 @@ type DepsInput struct {
 	PushPublicKey       string
 	PushEndpointOrigins []string
 	EnvoyURL            string
+	EnvoyDirectory      func(*envoy.Client) envoy.Directory
 	AgentRelay          acpview.Dial
 	// EnvoyToken is the bearer the listener client sends (cmd/dispatch: ENVOY_TOKEN); empty sends
 	// none.
@@ -241,7 +242,11 @@ func NewDeps(input DepsInput) (core.Deps, error) {
 		if input.Clock != nil {
 			options = append(options, envoy.WithClock(input.Clock))
 		}
-		directory = envoy.New(envoyURL, options...)
+		client := envoy.New(envoyURL, options...)
+		directory = client
+		if input.EnvoyDirectory != nil {
+			directory = input.EnvoyDirectory(client)
+		}
 	}
 	agents := core.AgentsDeps(input.AgentsDepsInput)
 	if directory != nil && input.AgentRelay != nil {
@@ -410,10 +415,11 @@ func (s *server) background() Background {
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
-		Mux:     s.mux,
-		Server:  s.Server,
-		Chain:   s.operationChain,
-		Request: s.requestValue,
+		DeclaredRoutes: s.declared,
+		Mux:            s.mux,
+		Server:         s.Server,
+		Chain:          s.operationChain,
+		Request:        s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -430,6 +436,8 @@ func (s *server) background() Background {
 // of the table. Chain is the layers that each row of the table has, around the handler that Huma's
 // policy layer gives, for the operation of facts at the version served, which the composition that
 // the server registered with holds. Request is what the handler of an operation reads of r.
+// DeclaredRoutes is the address of each route of the server, those operations among them, and of each
+// route that Dispatch mounts beside them.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
 // which joins the work in flight, and closes the pools last.
@@ -519,6 +527,7 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	DeclaredRoutes   []MountedRoute
 	Mux              RouteMux
 	// Server is the server itself, for the operations whose handlers are still in a package under api.
 	Server  *core.Server
@@ -699,6 +708,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
+	s.declared = mountedRoutes(routes)
 	s.operations = operationsByName(routes)
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
@@ -736,11 +746,11 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 	s.RouteIndexV2 = requestkit.RouteIndexV2Entries(servedV2)
 	s.V2Routes = servedV2
 	s.openAPI = ServedOpenAPI{
-		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument, join: s.Deps.JoinOpenAPI,
+		root: core.VersionPrefix(core.ApiV2), render: renderV2OpenAPIDocument(s.Deps.Routes), join: s.Deps.JoinOpenAPI,
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
@@ -860,7 +870,23 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
+	if route.DryRunKey != "" {
+		return s.writeOrDryRun(route)
+	}
 	return s.routeLayers(route)
+}
+
+func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
+	trial := route.ForDryRuns()
+	write := s.routeLayers(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if route.AsksDryRun(r) {
+			dryRun(w, r)
+			return
+		}
+		write(w, r)
+	}
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {

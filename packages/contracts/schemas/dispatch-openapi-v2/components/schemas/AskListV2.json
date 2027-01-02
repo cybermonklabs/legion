@@ -36,14 +36,14 @@
     }
   },
   "required": [
-    "items",
-    "total",
-    "limit",
-    "offset",
     "count",
     "waiting_on_human",
     "waiting_on_agent",
-    "as_of"
+    "as_of",
+    "items",
+    "total",
+    "limit",
+    "offset"
   ],
   "type": "object"
 }

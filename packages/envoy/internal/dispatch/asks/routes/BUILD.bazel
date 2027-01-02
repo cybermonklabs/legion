@@ -17,11 +17,14 @@ go_library(
         "v2.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asks/routes",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
-        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchops/asks",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

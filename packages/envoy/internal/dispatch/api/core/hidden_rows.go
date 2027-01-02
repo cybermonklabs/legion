@@ -10,23 +10,32 @@ import (
 )
 
 func (s *Server) RequireCallerReads(w http.ResponseWriter, r *http.Request, missing error, of routing.ProjectPath) bool {
-	caller, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return false
+	hidden, err := s.RefuseHiddenRow(r, missing, of)
+	if err == nil {
+		return true
 	}
-	readable, err := s.CallerReadsRow(r, caller, of)
-	if err == nil && !readable {
-		if replay, keyed := w.(*ReplayedRefusal); keyed {
-			replay.Hidden = true
-		}
-		err = s.hiddenRowRefusal(r, missing)
+	if replay, keyed := w.(*ReplayedRefusal); keyed && hidden {
+		replay.Hidden = true
 	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
+	s.WriteHandlerError(w, r, err)
+	return false
+}
+
+// RefuseHiddenRow refuses a caller who may not read the row that the path names. hidden says that
+// this is why, and that the error is no failure of the check.
+func (s *Server) RefuseHiddenRow(r *http.Request, missing error, of routing.ProjectPath) (hidden bool, err error) {
+	caller, _, admitted := AdmittedCallerOf(r)
+	if !admitted {
+		return false, ErrNoAdmittedCaller
+	}
+	switch readable, err := s.CallerReadsRow(r, caller, of); {
+	case err != nil:
+		return false, err
+	case !readable:
+		return true, s.hiddenRowRefusal(r, missing)
 	}
 	MarkReadCheckPassed(r.Context())
-	return true
+	return false, nil
 }
 
 func (s *Server) RequireReadV2(w http.ResponseWriter, r *http.Request, id string, missing error, of routing.ProjectPath) bool {

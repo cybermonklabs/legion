@@ -299,7 +299,7 @@ func assertCLIFault(t *testing.T, routes []core.ApiRouteForTest, want string) {
 
 func cliMemberOperations(t *testing.T, version core.ApiVersionForTest, routes []core.ApiRouteForTest) map[string]map[string]json.RawMessage {
 	t.Helper()
-	emitter, spec, err := api.OpenAPIDocumentForForTest(version, routes)
+	emitter, spec, err := api.OpenAPIDocumentForForTest(version, routes, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

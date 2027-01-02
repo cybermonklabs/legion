@@ -206,3 +206,18 @@ func TestHTTPAnswerFinishesCompressionAndConditionalResponses(t *testing.T) {
 		t.Fatalf("conditional response = %d %q %v", notModified.StatusCode, body, err)
 	}
 }
+
+// TestAnEmptyWriteAfterA304NamesNoType: Huma writes the empty body of an operation's answer after the
+// status, and the header that a 304 was sent with stays as it is.
+func TestAnEmptyWriteAfterA304NamesNoType(t *testing.T) {
+	t.Parallel()
+	answered := httptest.NewRecorder()
+	requestkit.TagAnswersForTest(requestkit.CompressAnswersForTest(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("ETag", `"held"`)
+		w.WriteHeader(http.StatusNotModified)
+		_, _ = w.Write([]byte{})
+	}))(answered, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil))
+	if stated, named := answered.Header()["Content-Type"]; named || answered.Code != http.StatusNotModified {
+		t.Errorf("the answer is %d and names the Content-Type %q, want 304 and none", answered.Code, stated)
+	}
+}
