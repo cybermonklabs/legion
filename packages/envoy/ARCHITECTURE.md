@@ -2172,13 +2172,16 @@ The six share one module, which pins their dependency versions, and one image; t
   `workflowstore.IssuesRuns` answers each run of an issue once, whichever form holds it, and leaves out each run that the reader may not see.
   An issue's page takes its runs from the same read (`workflowstore.IssueStoredRuns`).
   A caller who may see one form alone of a run that both hold reads that form, and nothing of the other: no end, session, role or pull request.
+  The workflow answer alone also gives the attempt to a caller who sees only the step node, because it names each attempt of the issue, but without its agent, its session and the place that it ran at.
   The export of the issue records (`internal/dispatch/issuerecords`) keeps the run of both forms and hides its agent and its session.
   Seven readers have statements of their own, because they page, count or cut the runs: the read of an issue's runs, now or at a past time (`workflowstore.IssueNativeRuns`), the issue lists, the list of plans with the plan facts of the issue lists, the changes of a day, the workflow answer, the estimates of the timeline with the newest runs of its large children, and the list of finished tasks that those estimates are made from (`core.ReadFinishedTaskWindow`).
-  They keep the same rules.
-  An attempt is a run from its first start that has a session.
+  They keep the same rules, which the next item gives.
+
+- An attempt is a run from its first start that has a session.
   Only `GET /api/v2/issues/{key}/runs` and `GET /api/v2/issues/{key}/workflow` also give an attempt that no session took up yet, from the moment the attempt is taken.
   Such an attempt counts for the number of a later one in every answer, so a run has the same number in all of them.
-  A start that has no session yet changes nothing of the run: the newest start that has one, or the one that the run's report came from, gives the run its agent, its end and the result `stopped`.
+  The start that the run's report came from, or else the newest start that has a session, gives the run its agent, its end and the result `stopped`, so a start that has no session yet changes nothing of a run that has such a start.
+  Where no start of an imported run has a session, its newest start gives them.
   A run that both forms hold is its step node until the attempt ends it, and a node that has an end of its own stays as it is.
   An attempt that ended or that its task let go before any session took it up is no run of its own, but it ends its step node.
   Where the attempt gives the end, each fact that the attempt names takes the place of the node's: the agent, the session, the type, the model and the pull request of the start that ended the run, the two commits, the report and the rating.

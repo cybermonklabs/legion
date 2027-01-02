@@ -5,10 +5,12 @@ package legion_test
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -25,6 +27,7 @@ type keptRunAnswers struct {
 	live     int64
 	updated  time.Time
 	events   int64
+	page     string
 }
 
 func keptRunAnswersOf(t *testing.T, rig testserver.TaskWorkflowRig) keptRunAnswers {
@@ -42,6 +45,7 @@ func keptRunAnswersOf(t *testing.T, rig testserver.TaskWorkflowRig) keptRunAnswe
 	if err := pool.QueryRow(ctx, `select updated_at, last_seq from issues where key = $1`, rig.Issue.Key).Scan(&kept.updated, &kept.events); err != nil {
 		t.Fatal(err)
 	}
+	kept.page = apitest.WantStatus(t, "read the runs on the page", rig.Call(t, http.MethodGet, "/steps?limit=200", testserver.TourPerson("alice"), nil), http.StatusOK).Body.String()
 	return kept
 }
 
@@ -50,7 +54,8 @@ func keptRunAnswersOf(t *testing.T, rig testserver.TaskWorkflowRig) keptRunAnswe
 // live view and the time of its last change have all moved, and the same request again moves none. An
 // update of the issue appends an event each time, so there the live view alone must stay. A write that
 // tells of a run with an event of its own also announces each event that it stored, or an open page
-// would not hear of it.
+// would not hear of it. A write that changes the runs on the issue's page appends an event that tells of
+// a run, whatever the row expects.
 func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 	t.Parallel()
 	type runWrite struct {
@@ -88,12 +93,38 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		launch(s, "1", s.binding)(t)
 		return s
 	}
-	imported := func(t *testing.T) start {
+	recorded := func(t *testing.T) start {
 		t.Helper()
 		s := taken(t)
 		s.WriteStep(t, s.Issue, s.attempt, apitest.ImplementerStart(apitest.DaemonSessionOf(core.LegionProjectOfForTest(s.Issue.Key))))
+		return s
+	}
+	imported := func(t *testing.T) start {
+		t.Helper()
+		s := recorded(t)
 		launch(s, "1", s.binding)(t)
 		return s
+	}
+	execution := func(s start) func(*testing.T) {
+		return send(s.TaskWorkflowRig, http.MethodPut, "/runs/"+s.attempt+"/launches/1/execution",
+			report.LaunchExecution{TeamRun: s.Team, BindingID: s.binding.BindingID, EndedAt: new(time.Now().UTC().Truncate(time.Microsecond))})
+	}
+	correct := func(t *testing.T, s start) func(*testing.T) {
+		t.Helper()
+		const corrected = "acme/gadgets"
+		s.ServeRepositoryRead(corrected)
+		return func(t *testing.T) {
+			t.Helper()
+			apitest.WantStatus(t, "correct the issue's repository", s.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+				map[string]string{"repo": corrected}), http.StatusOK)
+		}
+	}
+	release := func(t *testing.T, s start, ends ...report.LaunchEnd) func(*testing.T) {
+		t.Helper()
+		closed := apitest.DecodeBody[workflowstore.TaskRelease](t, apitest.WantStatus(t, "close the held task", s.Call(t, http.MethodPost,
+			"/tasks/work/release/close", s.Daemon, map[string]string{"team_run": s.Team, "attempt": s.attempt}), http.StatusOK))
+		return send(s.TaskWorkflowRig, http.MethodPost, "/tasks/work/release/open",
+			report.TaskOpenInput{TeamRun: s.Team, ReleaseID: closed.ReleaseID, Ended: append([]report.LaunchEnd{}, ends...)})
 	}
 	retire := func(s start, number string) func(*testing.T) {
 		return send(s.TaskWorkflowRig, http.MethodDelete, "/runs/"+s.attempt+"/launches/"+number+"?cancel=true", nil)
@@ -160,10 +191,15 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "the end of a release", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			closed := testserver.CloseReportedTask(t, s.TaskSettlementFixture, "work", s.attempt)
-			return s.TaskWorkflowRig, send(s.TaskWorkflowRig, http.MethodPost, "/tasks/work/release/open", report.TaskOpenInput{
-				TeamRun: s.Team, ReleaseID: closed.ReleaseID, Ended: []report.LaunchEnd{{Attempt: s.attempt, Number: 1, BindingID: s.binding.BindingID}},
-			})
+			return s.TaskWorkflowRig, release(t, s, report.LaunchEnd{Attempt: s.attempt, Number: 1, BindingID: s.binding.BindingID})
+		}},
+		{name: "the end of the release of an imported run", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := imported(t)
+			return s.TaskWorkflowRig, release(t, s, report.LaunchEnd{Attempt: s.attempt, Number: 1, BindingID: s.binding.BindingID})
+		}},
+		{name: "the end of the release of an imported run without a start", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := recorded(t)
+			return s.TaskWorkflowRig, release(t, s)
 		}},
 		{name: "a first start without a session", silent: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := taken(t)
@@ -200,8 +236,11 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "the execution of a start", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			return s.TaskWorkflowRig, send(s.TaskWorkflowRig, http.MethodPut, "/runs/"+s.attempt+"/launches/1/execution",
-				report.LaunchExecution{TeamRun: s.Team, BindingID: s.binding.BindingID, EndedAt: new(time.Now().UTC().Truncate(time.Microsecond))})
+			return s.TaskWorkflowRig, execution(s)
+		}},
+		{name: "the execution of an imported run's start without a session", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := imported(t)
+			return s.TaskWorkflowRig, execution(s)
 		}},
 		{name: "the retirement of a start", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
@@ -231,13 +270,15 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 		}},
 		{name: "a corrected repository", tells: 1, updates: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
-			const corrected = "acme/gadgets"
-			s.ServeRepositoryRead(corrected)
-			return s.TaskWorkflowRig, func(t *testing.T) {
-				t.Helper()
-				apitest.WantStatus(t, "correct the issue's repository", s.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
-					map[string]string{"repo": corrected}), http.StatusOK)
-			}
+			return s.TaskWorkflowRig, correct(t, s)
+		}},
+		{name: "a corrected repository under an imported run", tells: 1, updates: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := imported(t)
+			return s.TaskWorkflowRig, correct(t, s)
+		}},
+		{name: "a corrected repository under an imported run without a start", tells: 1, updates: true, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := recorded(t)
+			return s.TaskWorkflowRig, correct(t, s)
 		}},
 		{name: "a report", arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s := running(t)
@@ -284,11 +325,20 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 			continuation := testserver.PrepareTaskContinuation(t, rig, rig.Worker(t, "session-of-the-run").Token, testserver.TesterRunning)
 			return rig, send(rig, http.MethodPut, "/workflow/import/continuation", continuation.Body(continuation.Attempt))
 		}},
+		{name: "a plan that leaves out the task of an imported run without a start", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s := recorded(t)
+			return s.TaskWorkflowRig, plan(s.TaskWorkflowRig, 2, []map[string]any{{"id": "other", "role": "implementer"}}, "work")
+		}},
+		{name: "a plan that takes the cancelled task of an imported run back", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
+			s, other := imported(t), map[string]any{"id": "other", "role": "implementer"}
+			plan(s.TaskWorkflowRig, 2, []map[string]any{other}, "work")(t)
+			execution(s)(t)
+			return s.TaskWorkflowRig, plan(s.TaskWorkflowRig, 3, []map[string]any{other, work})
+		}},
 		{name: "a plan that takes a cancelled task back", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
 			s, other := running(t), map[string]any{"id": "other", "role": "implementer"}
 			plan(s.TaskWorkflowRig, 2, []map[string]any{other}, "work")(t)
-			send(s.TaskWorkflowRig, http.MethodPut, "/runs/"+s.attempt+"/launches/1/execution",
-				report.LaunchExecution{TeamRun: s.Team, BindingID: s.binding.BindingID, EndedAt: new(time.Now())})(t)
+			execution(s)(t)
 			return s.TaskWorkflowRig, plan(s.TaskWorkflowRig, 3, []map[string]any{other, work})
 		}},
 		{name: "a plan that ends the wait of a failure round", tells: 1, arrange: func(t *testing.T) (testserver.TaskWorkflowRig, func(*testing.T)) {
@@ -328,6 +378,19 @@ func TestEachWriteOfARunMovesEachKeptAnswer(t *testing.T) {
 					t.Errorf("the write appended %d %s events, want %d", got, report.TaskChangedEvent, row.tells)
 				}
 				tally.Require(t, row.name, stored)
+			}
+			if after.page != before.page {
+				rows, err := rig.Database.Pool.Query(t.Context(), `select type from events where issue_key = $1 and seq > $2`, rig.Issue.Key, before.events)
+				if err != nil {
+					t.Fatal(err)
+				}
+				types, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !slices.ContainsFunc(types, workflowstore.TellsOfRun) {
+					t.Errorf("the write changed the runs on the page from %s to %s, and none of its events tells of a run: %v", before.page, after.page, types)
+				}
 			}
 			write(t)
 			again := keptRunAnswersOf(t, rig)

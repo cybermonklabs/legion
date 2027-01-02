@@ -223,8 +223,14 @@ func RestartTasksForRepository(ctx context.Context, tx pgx.Tx, issue, corrected 
 			if err := RetireRunLaunch(ctx, tx, issue, a.ID, launch.Number, report.RepositoryCorrected); err != nil {
 				return nil, err
 			}
-			if slices.ContainsFunc(a.Launches, func(launch AttemptLaunch) bool { return launch.Session != "" }) {
-				ended = append(ended, slot.ID)
+		}
+		if launch == nil || !launch.Retired {
+			run, err := RunTask(ctx, tx, issue, a.ID)
+			if err != nil {
+				return nil, err
+			}
+			if run != "" {
+				ended = append(ended, run)
 			}
 		}
 		unsettled := a.Report == nil || a.Decision == report.TaskWaiting

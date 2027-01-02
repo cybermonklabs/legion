@@ -60,21 +60,13 @@ func (run StepRead) StartsAt(session string, at time.Time) []RunStart {
 
 // HiddenFrom answers whether the agents of a project that the reader does not see made the run.
 func (run StepRead) HiddenFrom(sees func(project string) bool) bool {
-	return run.attemptHiddenFrom(sees) || run.recordHiddenFrom(sees)
-}
-
-// NamedPullRequest is a pull request that a run names. Hidden is whether the reader does not learn
-// of it from the run.
-type NamedPullRequest struct {
-	StepPullRequest
-	Hidden bool
+	return run.TeamProject != "" && !sees(run.TeamProject) || run.MadeBy.WorkflowActor().HiddenFrom("", sees)
 }
 
 // NamedPullRequests answers each pull request that the run names, once: the one that the run shows,
 // then those of its starts, the newest start first, then one that a start was placed on and its report
-// does not name, and then the one of its step record. A reader learns of those that a form of the run
-// names which the reader sees: the step record or the attempt.
-func (run StepRead) NamedPullRequests(sees func(project string) bool) []NamedPullRequest {
+// does not name, and then the one of its step record.
+func (run StepRead) NamedPullRequests() []StepPullRequest {
 	pulls := []*StepPullRequest{run.PullRequest}
 	for _, start := range slices.Backward(run.Starts) {
 		pulls = append(pulls, start.PullRequest)
@@ -82,25 +74,13 @@ func (run StepRead) NamedPullRequests(sees func(project string) bool) []NamedPul
 	for i := range run.PullRequests {
 		pulls = append(pulls, &run.PullRequests[i])
 	}
-	recordHidden, attemptHidden := run.recordHiddenFrom(sees), run.attemptHiddenFrom(sees)
-	var named []NamedPullRequest
+	var named []StepPullRequest
 	for _, pull := range append(pulls, run.recorded) {
-		if pull != nil && !slices.ContainsFunc(named, func(held NamedPullRequest) bool { return held.StepPullRequest == *pull }) {
-			ofRecord := run.recorded != nil && *run.recorded == *pull
-			ofAttempt := !ofRecord || slices.Contains(run.PullRequests, *pull)
-			named = append(named, NamedPullRequest{StepPullRequest: *pull,
-				Hidden: (recordHidden || !ofRecord) && (attemptHidden || !ofAttempt)})
+		if pull != nil && !slices.Contains(named, *pull) {
+			named = append(named, *pull)
 		}
 	}
 	return named
-}
-
-func (run StepRead) attemptHiddenFrom(sees func(project string) bool) bool {
-	return run.TeamProject != "" && !sees(run.TeamProject)
-}
-
-func (run StepRead) recordHiddenFrom(sees func(project string) bool) bool {
-	return run.MadeBy.WorkflowActor().HiddenFrom("", sees)
 }
 
 // IssuesRuns answers, for each issue of keys, each run that Dispatch holds of it, once, in the
@@ -189,16 +169,21 @@ func nodeRun(step Step) StepRead {
 // order of nodes, and native the attempts that no node holds. An attempt that no session took up is
 // not one of native, and it changes its node only if it ended.
 func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
-	runs, native = slices.Clone(nodes), slices.Clone(attempts)
-	for i := range runs {
-		if at := slices.IndexFunc(native, func(attempt StepRead) bool { return attempt.ID == runs[i].ID }); at >= 0 {
-			if native[at].begun() || native[at].Ended() {
-				runs[i] = OverNode(runs[i], native[at])
-			}
-			native = slices.Delete(native, at, at+1)
+	recorded := make(map[string]int, len(nodes))
+	runs = slices.Clone(nodes)
+	for i, node := range nodes {
+		recorded[node.ID] = i
+	}
+	for _, attempt := range attempts {
+		at, held := recorded[attempt.ID]
+		switch {
+		case held && (attempt.begun() || attempt.Ended()):
+			runs[at] = OverNode(runs[at], attempt)
+		case !held && attempt.begun():
+			native = append(native, attempt)
 		}
 	}
-	return runs, slices.DeleteFunc(native, func(attempt StepRead) bool { return !attempt.begun() })
+	return runs, native
 }
 
 // OverNode gives the one run that a node and the attempt of its id make. The node holds until the
@@ -302,6 +287,9 @@ func (stored *storedTaskRun) run() StepRead {
 	run.TeamProject, run.Document = a.TeamProject, stored.document
 	if shown.ExecutionModel != nil {
 		run.Model = *shown.ExecutionModel
+	}
+	if run.PullRequest != nil {
+		names(*run.PullRequest)
 	}
 	if shown.Placement != nil {
 		run.StartCommit = shown.Placement.Revision

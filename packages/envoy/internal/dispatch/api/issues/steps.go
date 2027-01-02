@@ -607,7 +607,7 @@ type issueStepsFacts struct {
 	passes                  map[string]workflowstore.RecordedStepPass
 	visiblePositionalPasses map[string]*time.Time
 	allRuns                 map[string][]model.StepRecord
-	pulls                   map[string][]workflowstore.NamedPullRequest
+	pulls, visiblePulls     map[string][]workflowstore.StepPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
@@ -640,12 +640,16 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 		if err != nil {
 			return issueStepsFacts{}, err
 		}
-		facts.allRuns, facts.pulls = make(map[string][]model.StepRecord), make(map[string][]workflowstore.NamedPullRequest)
+		facts.allRuns = make(map[string][]model.StepRecord)
+		facts.pulls, facts.visiblePulls = make(map[string][]workflowstore.StepPullRequest), make(map[string][]workflowstore.StepPullRequest)
 		ended := make(map[string]*time.Time)
 		for _, run := range stored.Runs(nil) {
 			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
 			ended[run.ID] = run.EndedAt
-			facts.pulls[run.Task] = append(facts.pulls[run.Task], run.NamedPullRequests(core.ReferenceSeen(ctx))...)
+			facts.pulls[run.Task] = append(facts.pulls[run.Task], run.NamedPullRequests()...)
+		}
+		for _, run := range slices.Concat(steps, native) {
+			facts.visiblePulls[run.Task] = append(facts.visiblePulls[run.Task], run.NamedPullRequests()...)
 		}
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
 		for task, steps := range facts.allRuns {

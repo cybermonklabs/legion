@@ -8,7 +8,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -336,41 +335,24 @@ func TestAnAttemptChangesOnlyTheRecordOfANodeWithNoEnd(t *testing.T) {
 func TestTheNamedPullRequestsOfARun(t *testing.T) {
 	t.Parallel()
 	pull := func(number int) *StepPullRequest { return &StepPullRequest{Repo: acceptanceRepo, Number: number} }
-	imported := StepRead{
-		Step:        Step{PullRequest: pull(1), MadeBy: model.Actor{Kind: "session", ID: "legion-daemon:LEG"}},
-		TeamProject: "TEAM", Starts: []RunStart{{PullRequest: pull(2)}, {PullRequest: pull(3)}, {PullRequest: pull(2)}, {}}, recorded: pull(1),
-	}
+	imported := StepRead{Step: Step{PullRequest: pull(1)}, Starts: []RunStart{{PullRequest: pull(2)}, {PullRequest: pull(3)}, {PullRequest: pull(2)}, {}}, recorded: pull(1)}
 	attempt := imported
 	attempt.Step, attempt.recorded = Step{PullRequest: pull(2)}, nil
 	shared := imported
 	shared.Starts, shared.PullRequests = nil, []StepPullRequest{*pull(1), *pull(2)}
-	reported := StepRead{Step: Step{PullRequest: pull(9)}, TeamProject: "TEAM", Starts: []RunStart{{PullRequest: pull(9)}}, PullRequests: []StepPullRequest{*pull(7), *pull(9)}}
+	reported := StepRead{Step: Step{PullRequest: pull(9)}, Starts: []RunStart{{PullRequest: pull(9)}}, PullRequests: []StepPullRequest{*pull(7), *pull(9)}}
 	for name, test := range map[string]struct {
 		run  StepRead
-		sees []string
-		want string
+		want []StepPullRequest
 	}{
-		"both forms, to a reader who sees both":                                {imported, []string{"LEG", "TEAM"}, "1 2 3"},
-		"both forms, to a reader who does not see the team":                    {imported, []string{"LEG"}, "1 2-hidden 3-hidden"},
-		"both forms, to a reader who does not see the writer of the record":    {imported, []string{"TEAM"}, "1-hidden 2 3"},
-		"a record and an attempt that name one, to a reader who sees the team": {shared, []string{"TEAM"}, "1 2"},
-		"a record and an attempt that name one, to a reader who sees neither":  {shared, nil, "1-hidden 2-hidden"},
-		"an attempt alone, to a reader who sees the team":                      {attempt, []string{"TEAM"}, "2 3"},
-		"an attempt alone, to a reader who does not see the team":              {attempt, nil, "2-hidden 3-hidden"},
-		"a start whose report names another, to a reader who sees the team":    {reported, []string{"TEAM"}, "9 7"},
-		"a start whose report names another, to a reader who does not":         {reported, nil, "9-hidden 7-hidden"},
-		"a run that names none": {StepRead{}, nil, ""},
+		"both forms":                           {imported, []StepPullRequest{*pull(1), *pull(2), *pull(3)}},
+		"a record and an attempt that name one": {shared, []StepPullRequest{*pull(1), *pull(2)}},
+		"an attempt alone":                     {attempt, []StepPullRequest{*pull(2), *pull(3)}},
+		"a start whose report names another":   {reported, []StepPullRequest{*pull(9), *pull(7)}},
+		"a run that names none":                {StepRead{}, nil},
 	} {
-		var got []string
-		for _, named := range test.run.NamedPullRequests(func(project string) bool { return slices.Contains(test.sees, project) }) {
-			text := strconv.Itoa(named.Number)
-			if named.Hidden {
-				text += "-hidden"
-			}
-			got = append(got, text)
-		}
-		if text := strings.Join(got, " "); text != test.want {
-			t.Errorf("%s: the run names the pull requests %q, want %q", name, text, test.want)
+		if got := test.run.NamedPullRequests(); !slices.Equal(got, test.want) {
+			t.Errorf("%s: the run names the pull requests %v, want %v", name, got, test.want)
 		}
 	}
 }
@@ -511,7 +493,7 @@ func TestAReaderOfOneFormOfAnImportedRunReadsThatFormAlone(t *testing.T) {
 		minutes := func(at *time.Time) int { return int(at.Sub(minute(0)) / time.Minute) }
 		for _, run := range runs["LEG-1"] {
 			var pulls []int
-			for _, pull := range run.NamedPullRequests(test.sees) {
+			for _, pull := range run.NamedPullRequests() {
 				pulls = append(pulls, pull.Number)
 			}
 			end := fmt.Sprintf("open from %d", minutes(run.StartedAt))

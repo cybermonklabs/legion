@@ -350,11 +350,12 @@ func (answer *issueTimeline) readFacts(ctx context.Context, q pgx.Tx, viewer mod
 			visibleRuns[task.Task] = task.Steps
 		}
 	}
-	for task, named := range facts.pulls {
-		if i, ok := index[task]; ok {
-			for _, pull := range named {
-				addTimelinePull(pulls, i, pull.Repo, pull.Number, !pull.Hidden)
-			}
+	for task, i := range index {
+		for _, pull := range facts.pulls[task] {
+			addTimelinePull(pulls, i, pull.Repo, pull.Number, false)
+		}
+		for _, pull := range facts.visiblePulls[task] {
+			addTimelinePull(pulls, i, pull.Repo, pull.Number, true)
 		}
 	}
 	completion, err := answer.readPulls(ctx, q, viewer, pulls, reviewRepos)

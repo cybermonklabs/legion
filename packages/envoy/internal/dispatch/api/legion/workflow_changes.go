@@ -65,8 +65,8 @@ var workflowChangesStatement = `
 	left join workflow_nodes n on n.kind = 'step' and n.id = a.id::text and n.attributes ->> 'issue' = a.issue_key
 	  and ` + access.WorkflowWriterClause("n.made_by", "$3") + `
 	where coalesce(n.attributes ->> 'role', a.task ->> 'role') = '` + workflowstore.RoleAcceptance + `'
-	  and ` + workflowstore.AttemptStarted("a.issue_key", "a.id") + `
-	  and (n.id is null or run.ended and n.attributes ->> 'ended_at' is null)
+	  and case when n.id is null then ` + workflowstore.AttemptStarted("a.issue_key", "a.id") + `
+	    else run.ended and n.attributes ->> 'ended_at' is null end
 	  and (a.team_project in ('', i.project_key) or ` + access.ProjectClause("a.team_project", "$3") + `)
 	  and ` + access.ProjectClause("i.project_key", "$3") + `
 	order by 4, 2, 1`

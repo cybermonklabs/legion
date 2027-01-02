@@ -115,12 +115,6 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 	if err != nil {
 		return nil, err
 	}
-	overNodes := make(map[string]workflowstore.StepRead)
-	for _, runs := range imported {
-		for _, run := range runs {
-			overNodes[run.ID] = run
-		}
-	}
 	tasks := make(map[string][]string, len(keys))
 	for _, key := range keys {
 		tasks[key.Issue] = append(tasks[key.Issue], key.Task)
@@ -129,19 +123,11 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 	if err != nil {
 		return nil, err
 	}
-	native := make(map[estimateTask][]workflowstore.StepRead, len(keys))
-	for issue, runs := range attempts {
-		for _, run := range runs {
-			key := estimateTask{Issue: issue, Task: run.Task}
-			native[key] = append(native[key], run)
-		}
-	}
 	clocks := make(map[estimateTask]estimateTaskClocks, len(keys))
-	for _, key := range keys {
-		for _, run := range append(nodes[key], native[key]...) {
-			if attempt, ok := overNodes[run.ID]; ok {
-				run = workflowstore.OverNode(run, attempt)
-			}
+	for issue := range tasks {
+		runs, _ := workflowstore.OverNodes(nodes[issue], imported[issue])
+		for _, run := range append(runs, attempts[issue]...) {
+			key := estimateTask{Issue: issue, Task: run.Task}
 			start, end := run.StartedAt, run.EndedAt
 			if start == nil || start.After(asOf) {
 				continue
@@ -163,22 +149,21 @@ func readEstimateClocks(ctx context.Context, q store.Queryer, project string, vi
 	return clocks, nil
 }
 
-func readEstimateNodes(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, keys []estimateTask) (map[estimateTask][]workflowstore.StepRead, map[string]workflowstore.IssueFirstRuns, error) {
+func readEstimateNodes(ctx context.Context, q store.Queryer, project string, viewer model.Viewer, keys []estimateTask) (map[string][]workflowstore.StepRead, map[string]workflowstore.IssueFirstRuns, error) {
 	rows, err := q.Query(ctx, estimateNodesSQL, keys, project, access.SeesEveryRow(viewer), viewer.Sees)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 	}
 	defer rows.Close()
-	nodes, open := make(map[estimateTask][]workflowstore.StepRead), make(map[string]workflowstore.IssueFirstRuns)
+	nodes, open := make(map[string][]workflowstore.StepRead), make(map[string]workflowstore.IssueFirstRuns)
 	for rows.Next() {
-		var key estimateTask
 		var run workflowstore.StepRead
-		if err := rows.Scan(&key.Issue, &key.Task, &run.ID, &run.Kind, &run.Role, &run.Type, &run.StartedAt, &run.EndedAt); err != nil {
+		if err := rows.Scan(&run.Issue, &run.Task, &run.ID, &run.Kind, &run.Role, &run.Type, &run.StartedAt, &run.EndedAt); err != nil {
 			return nil, nil, fmt.Errorf("read runs of finished estimate tasks: %w", err)
 		}
-		nodes[key] = append(nodes[key], run)
+		nodes[run.Issue] = append(nodes[run.Issue], run)
 		if run.EndedAt == nil {
-			open[key.Issue] = workflowstore.IssueFirstRuns{Steps: append(open[key.Issue].Steps, run)}
+			open[run.Issue] = workflowstore.IssueFirstRuns{Steps: append(open[run.Issue].Steps, run)}
 		}
 	}
 	if err := rows.Err(); err != nil {

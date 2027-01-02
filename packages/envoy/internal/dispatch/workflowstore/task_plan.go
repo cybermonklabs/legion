@@ -605,8 +605,8 @@ func taskWaitName(wait taskWait) string {
 // SyncTaskPlan updates task slots for a selected plan while the caller holds the issue lock.
 // It preserves attempts, reports and archives, and refuses to reopen custody that has not ended.
 // reasons gives the cancel reason of each removed task by its id.
-// It answers the tasks whose run it changed: one whose start it retired, or whose passed report it
-// made stale.
+// It answers the tasks whose run it changed: one whose start it retired, whose passed report it made
+// stale, or whose imported run it let go before any start.
 //
 // Each slot this sync cancels is stamped with the write that cancelled it: the selected plan and
 // its version, zero for a plan with no document (report.TaskCancellation). A plan node changes its
@@ -699,14 +699,26 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		if selected.Document != nil {
 			version = selected.Document.Version
 		}
-		_, err = tx.Exec(ctx, `
-			update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
-				cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
-			where issue_key = $1 and not cancelled and task_key = any($2::text[])
+		rows, err := tx.Query(ctx, `
+			with cancelled as (
+				update workflow_task_slots set cancelled = true, readiness_revision = readiness_revision + 1,
+					cancel_reason = $3::jsonb->>task_id, cancellation_plan_id = $4::uuid, cancellation_plan_version = $5
+				where issue_key = $1 and not cancelled and task_key = any($2::text[])
+				returning attempt
+			)
+			select a.task_id from cancelled c join workflow_task_attempts a on a.issue_key = $1 and a.id = c.attempt
+			where `+AttemptShown("a.issue_key", "a.id")+` and not exists (
+				select from workflow_run_launches l where l.issue_key = a.issue_key and l.run_id = a.id
+			)
 		`, issue, removed, given, selected.ID, version)
 		if err != nil {
 			return nil, err
 		}
+		letGo, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return nil, err
+		}
+		runs = append(runs, letGo...)
 		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
 			return nil, err

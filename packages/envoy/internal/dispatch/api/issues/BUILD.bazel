@@ -31,6 +31,7 @@ go_library(
         "decode_v2.go",
         "deps_issues.go",
         "document_test_hooks.go",
+        "estimate_clocks_testhooks.go",
         "events.go",
         "gate_joined_landed.go",
         "going_catalogue.go",
