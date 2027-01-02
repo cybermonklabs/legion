@@ -254,7 +254,7 @@ func (guard *keyFillGuard) refuses(name string, rows countedRows) string {
 	return ""
 }
 
-const keyFillFaultTries = 3
+const keyFillFaultTries = 2
 
 func (fill keyFill) faulted(err error) string {
 	state := ReadSQLState(err)
