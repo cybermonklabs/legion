@@ -372,12 +372,13 @@ const (
 )
 
 type LauncherVolumeSize struct {
-	Path          string `json:"path"`
-	Bytes         int64  `json:"bytes"`
-	BytesOverHour int64  `json:"bytesOverHour"`
-	BytesOverDay  int64  `json:"bytesOverDay"`
-	Refused       string `json:"refused,omitempty"`
-	Refusals      int    `json:"refusals,omitempty"`
+	Path                 string `json:"path"`
+	Bytes                int64  `json:"bytes"`
+	BytesOverHour        int64  `json:"bytesOverHour"`
+	BytesOverDay         int64  `json:"bytesOverDay"`
+	Refused              string `json:"refused,omitempty"`
+	Refusals             int    `json:"refusals,omitempty"`
+	HardLinkLimitReached bool   `json:"hardLinkLimitReached,omitempty"`
 }
 
 type LauncherVolumeMissing struct {
@@ -414,6 +415,10 @@ const (
 // largest of the others as it goes, fifty in all, still in the order it measured them, and counts
 // the rest, and the report carries those fifty and that count (`walkResult.keep`,
 // `packages/daemon/internal/launcher/volumewalk.go`).
+//
+// Sizes count allocated bytes. Within a size, the walk counts each hard-linked inode
+// with at least 1 MiB allocated once, up to 4096 inodes. If the walk encounters more eligible
+// inodes, it counts their links separately and marks that size with HardLinkLimitReached.
 //
 // Only a walk that its one-minute budget or the container's stop ended before it reached every path
 // is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the

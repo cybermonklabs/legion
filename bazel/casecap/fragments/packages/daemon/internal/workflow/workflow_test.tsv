@@ -191,7 +191,6 @@
 ["TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted"]	300
 ["TestANewerVersionAnswersAGateWaitOnlyWhenItFollowsIt"]	300
 ["TestANonImplementingChainWaitsForItsResolvedImplementationInputs"]	300
-["TestANoticeSaysOnceThatItsSizesAreApparentSizes"]	300
 ["TestAPacedReadysCatchUpIsWrittenHeldForTheWakePacing"]	300
 ["TestAParentOfTwoTasksAtTwoPhasesWaitsHoldingTheStartOfOne"]	300
 ["TestAParentOfTwoTasksOfTwoRolesWaitsHoldingTheStartOfOne"]	300
