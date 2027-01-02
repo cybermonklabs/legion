@@ -1,7 +1,7 @@
 """replay.py count|time <replay.json> <out.jsonl> <name=port> ...: production's table of past-time searches, on database S."""
 from twice import counted_twice
 from limits import timed_out, why
-import concurrent.futures, collections, hashlib, json, math, os, re, sys, time, urllib.parse as u, urllib.request as r
+import concurrent.futures, collections, hashlib, json, math, os, random, re, sys, time, urllib.parse as u, urllib.request as r
 if sys.argv[1] == 'oracle':  # oracle <time.jsonl> <time.jsonl of the exact build>: every answer of the timed servers against the one of main made exact
     exact, shas, rc = {}, collections.defaultdict(lambda: collections.defaultdict(set)), 0
     for one in map(json.loads, open(sys.argv[3])): exact.setdefault(one['n'], set()).add((str(one['status']), one['sha']))
@@ -55,14 +55,20 @@ def kinds_of(rows):
     if left or not all(kinds.values()): sys.exit(f"PROVES NOTHING: rows of no kind {left}, kinds of no row {[k for k, v in kinds.items() if not v]}")
     return kinds
 DEADLINE = int(os.environ.get('DEADLINE', 10))  # what a timed search may take; one that is asked for its answer alone has longer
+SPENT = {}
+def spent(body, headers):
+    """Keeps what the probe says of the time of the request's own statements, by the id of the search."""
+    found = headers.get('Z-Statements') and re.search(r'"search_id":"([^"]*)"', body)
+    if found: SPENT[found.group(1)] = (headers['Z-Statements'], headers.get('Z-Spans'))
+    return body
 def get(port, path, timeout=900, headers={}):
     try:
-        with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers=headers), timeout=timeout) as a: return a.status, a.read().decode(), a.headers.get('Z-Elapsed'), a.headers.get('Z-Embedded')
+        with r.urlopen(r.Request(f'http://127.0.0.1:{port}{path}', headers=headers), timeout=timeout) as a: return a.status, spent(a.read().decode(), a.headers), a.headers.get('Z-Elapsed'), a.headers.get('Z-Embedded')
     except r.HTTPError as e: return e.code, e.read().decode(), e.headers.get('Z-Elapsed'), e.headers.get('Z-Embedded')
     except TimeoutError: return 'closed', '', None, None
     except OSError as e: return ('closed' if isinstance(getattr(e, 'reason', None), TimeoutError) else 'gone'), '', None, None  # cut off by the client's own limit, or a server that is not there
 def ask(name, port, target, row, embed=None):
-    status, body, ms, held = get(port, target + '&' + u.urlencode({'as_of': row['as_of']}), DEADLINE if mode == 'time' else 900, {'Z-Embed': str(row['embedding_ms'] if embed is None else embed)} if row['mode'] == 'meaning' and 'keywords_only' not in target else {})
+    status, body, ms, held = get(port, target + '&' + u.urlencode({'as_of': row['as_of']}), DEADLINE if mode == 'time' else 900, ({'Z-Embed': str(row['embedding_ms'] if embed is None else embed)} if row['mode'] == 'meaning' and 'keywords_only' not in target else {}) | {'Z-Row': f"{globals().get('turn', 'warm')}/{row['n']}"})
     return (DEADLINE * 1000 if status in ('closed', 'gone') or ms is None else round(float(ms))), status, body, held and float(held)
 def hits(body):
     try: return [(h['kind'], h['id']) for h in json.loads(body)['results']]
@@ -114,7 +120,7 @@ def report(last):
         groups = [('all', held), ('by meaning', [h for h in held if h[1]['mode'] == 'meaning']), ('by words alone', [h for h in held if h[1]['mode'] != 'meaning']), ('asks alone, by meaning', [h for h in held if h[1]['kinds'] == 'ask' and h[1]['mode'] == 'meaning']),
                   ('by meaning, every project', [h for h in held if h[1]['mode'] == 'meaning' and h[1]['project'] == 'none']), ('by meaning, one project', [h for h in held if h[1]['mode'] == 'meaning' and h[1]['project'] != 'none'])]
         groups += [('route ' + route, [h for h in held if h[1]['route'] == route]) for route in sorted({h[1]['route'] for h in held})]
-        groups += [('SUPPLEMENTARY messages alone, by meaning', [h for h in every if extra(h[1])])]
+        groups += [('SUPPLEMENTARY messages alone, by meaning', [h for h in every if extra(h[1]) and 'named' not in h[1]]), ('NAMING AN ISSUE, as production asks', [h for h in every if 'mix' in h[1]]), ('NAMING AN ISSUE, the others', [h for h in every if 'named' in h[1] and 'mix' not in h[1]]), ('NAMING AN ISSUE, asks and comments of every project', [h for h in every if h[1].get('what', '').startswith('asks and comments')])]
         for what, some in groups:
             ms = [h[0] for h in some]; failed = sum(h[3] != 200 for h in some)
             if ms: print(f"REPLAY {name} {together} at a time, {what}: {len(ms)} reads, {failed} failed, median {at(ms, .5)}, p95 {at(ms, .95)}, p99 {at(ms, .99)}, slowest {max(ms)} ms; less the embedding median {at([h[0] - h[1]['embedding_ms'] for h in some], .5)}, p95 {at([h[0] - h[1]['embedding_ms'] for h in some], .95)}", flush=True)
@@ -129,23 +135,33 @@ for n, p in ports.items(): print(f'PROCESSES {n}: {len(p)}')
 turns, together = int(os.environ.get('TURNS', 3)), int(os.environ.get('TOGETHER', 1)); shas, pages = collections.defaultdict(dict), collections.defaultdict(dict)
 def seen(port):
     status, text, *_ = get(port, '/_count', 5); return json.loads(text) if status == 200 else None
-fast, embedded = [], 0; long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
+fast, embedded, unasked = [], 0, collections.Counter(); long_before, ended, broke = {p: (seen(p) or {}).get('long', 0) for held in ports.values() for p in held}, collections.Counter(), []
+EACH = os.environ.get('EACH')  # a command that is run right before and right after each pass of each program, with '<pass>-before' or '<pass>-after'
+SHUFFLE = os.environ.get('SHUFFLE', '')  # a seed: each pass asks all searches in one new order, the same for each program
+if SHUFFLE: print(f'ORDER: all {len(rows)} searches together, a new order in each pass from seed {SHUFFLE} and the pass, the same for each program')
 for turn in range(turns + 1):
     for name, port in (servers if turn % 2 else servers[::-1]):
         if turn > int(FEW.get(name, turns)): continue
-        with concurrent.futures.ThreadPoolExecutor(together) as pool: answers = list(pool.map(lambda one: ask(name, ports[name][one[0] % len(ports[name])], one[1]['target'], one[1]), enumerate(rows)))
+        if EACH and os.system(f'{EACH} {turn}-before'): print('PROVES NOTHING: the command before a pass failed')
+        answers = []; mixed = list(enumerate(rows)); SHUFFLE and random.Random(f'{SHUFFLE} {turn}').shuffle(mixed); place = {i: at_place for at_place, (i, _) in enumerate(mixed)} if SHUFFLE else {}
+        for part in [mixed] if SHUFFLE else ([r for r in enumerate(rows) if 'named' not in r[1]], [r for r in enumerate(rows) if 'mix' in r[1]], [r for r in enumerate(rows) if 'named' in r[1] and 'mix' not in r[1]]):  # the recorded ones, then those that name an issue as production asks them, then the others that name one
+            if not part: continue
+            with concurrent.futures.ThreadPoolExecutor(together) as pool: answers += zip((i for i, _ in part), pool.map(lambda one: ask(name, ports[name][one[0] % len(ports[name])], one[1]['target'], one[1]), part))
+        if EACH and os.system(f'{EACH} {turn}-after'): print('PROVES NOTHING: the command after a pass failed')
+        answers = [a for _, a in sorted(answers, key=lambda a: a[0])]
         for i, (row, (ms, status, body, embedded_for)) in enumerate(zip(rows, answers)):
             if status == 'closed' or ms >= 9_950: ended[ports[name][i % len(ports[name])]] += 1
             if status == 'gone': broke.append(f'the server {name} was gone at row {row["n"]}, pass {turn}')
             if turn: took[name].append((ms, row, turn, status))
             if row['mode'] == 'meaning' and 'keywords_only' not in row['target'] and status == 200 and '"degraded"' not in body:
-                embedded += 1
-                if ms + 1 < row['embedding_ms']: fast.append(f'{name} row {row["n"]}, pass {turn}: {ms} of {row["embedding_ms"]} ms')
+                if 'named' in row and not embedded_for: unasked[name, row['n']] += 1  # a key alone over one kind is answered without the embedder: the server names no wait, so it owes none
+                elif (embedded := embedded + 1) and ms + 1 < row['embedding_ms']: fast.append(f'{name} row {row["n"]}, pass {turn}: {ms} of {row["embedding_ms"]} ms')
             if status != 200 or '"degraded"' in body: bad[(name, status, re.sub(r'\d', '#', body[:80]) if status != 200 else 'degraded')] += 1
             sha = hashlib.sha256(re.sub(r'"took_ms":[0-9]+,?|"search_id":"[^"]*",?', '', body).encode()).hexdigest()[:16]; shas[row['n']][name] = sha; pages[row['n']][name] = hits(body)
             found = re.search(r'"search_id":"([^"]*)"', body)
-            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for)) + '\n')
+            out.write(json.dumps(dict(server=name, turn=turn, n=row['n'], ms=ms, status=status, sha=sha, total=total(body), search=found and found.group(1), degraded='"degraded"' in body, why=why(status, body), embedded=embedded_for, **({'place': place[i]} if SHUFFLE else {}), **dict(zip(('statements', 'spans'), SPENT.get(found and found.group(1)) or (None, None))))) + '\n')
     out.flush(); print(f'TURN {turn} done'); report(turn == turns)
+    if turn == 0 and os.environ.get('AFTER_FIRST') and os.system(os.environ['AFTER_FIRST']): print('PROVES NOTHING: the command after the first pass failed')
 differ = [n for n, held in shas.items() if len(set(held.values())) > 1]
 print(f"SAME {len(shas) - len(differ)} of {len(shas)} rows answer the same on {', '.join(n for n, _ in servers)}; others: {differ[:30]}")
 for n in differ:
@@ -164,6 +180,8 @@ for port in long_before:  # a search that was cut off ran at the server for its 
     if now is None: broke.append(f'the server at port {port} does not answer after the lane')
     elif now['long'] - long_before[port] < ended[port]: broke.append(f'{ended[port]} searches took 10 s or were cut off at port {port}, and the server ran {now["long"] - long_before[port]} for 10 s')
 print(f'EMBEDDING {embedded - len(fast)} of {embedded} reads by meaning took at least the embedding delay of their row')
+if unasked: print(f'NOT EMBEDDED, searches that name an issue and never asked the embedder: {dict(sorted((f"{a} row {b}", c) for (a, b), c in unasked.items()))}')
+if unasked and len({tuple(sorted(b for a, b in unasked if a == name)) for name, _ in servers}) > 1: broke.append('the programs do not leave the embedder out at the same searches')
 if fast: broke.append(f'{len(fast)} reads by meaning were over before their own embedding delay, so the lane leaves it out: {fast[:3]}')
 if broke: print('PROVES NOTHING:', '; '.join(broke[:6])); sys.exit(1)
 if os.environ.get('BLOCKS'):  # for information: the time of each kind of search at each server, and the kinds that are slower than at the first
