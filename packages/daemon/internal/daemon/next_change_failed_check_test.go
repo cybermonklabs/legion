@@ -540,7 +540,7 @@ func startDispatchSends(t *testing.T) (*dispatchSends, string) {
 			s.mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"event_id": fmt.Sprintf("dispatch-send-%d", n), "recipient": sent.Target, "state": "connected"})
 		case req.Method == http.MethodGet && strings.HasPrefix(req.URL.Path, "/v1/registry/"):
-			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": strings.TrimPrefix(req.URL.Path, "/v1/registry/"), "capabilities": []string{"btw", "steer"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"session_id": strings.TrimPrefix(req.URL.Path, "/v1/registry/"), "capabilities": []string{"aside", "btw", "steer"}})
 		case req.Method == http.MethodGet && req.URL.Path == "/v1/sessions":
 			_, _ = w.Write([]byte("[]"))
 		default:
