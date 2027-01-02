@@ -151,8 +151,8 @@ func groupRecords(t *testing.T, r *rig, client *nats.Conn) {
 		"the rest was deleted":                  {small: small, rest: "-", fails: true},
 		"the small group has none":              {rest: rest},
 		"the small group was deleted":           {small: "-", rest: rest, fails: true},
-		"a later release wrote the small group": {small: `{"v":2}`, rest: rest},
-		"a later release wrote the rest":        {small: small, rest: `{"v":2,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
+		"a later release wrote the small group": {small: `{"v":3}`, rest: rest},
+		"a later release wrote the rest":        {small: small, rest: `{"v":3,"side":"service"}`, want: roleservice.Groups{Small: service, InSmall: inSmall}},
 		"the small group is unreadable":         {small: rest, rest: rest, fails: true},
 		"the rest is unreadable":                {small: small, rest: small, fails: true},
 	} {
