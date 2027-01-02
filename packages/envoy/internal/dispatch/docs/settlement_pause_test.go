@@ -109,9 +109,10 @@ func TestTheSweepOfMarksKeepsTheTimeOfAnEditMadeDuringItsSettlement(t *testing.T
 	before := l.version(t)
 	l.service.afterSettleRead = func(string) {
 		l.service.afterSettleRead = nil
-		l.edit(t, appendUnidentifiedBlocks(t, "typed during the settlement"))
+		editLiveTree(t, l.service, l.document, appendUnidentifiedBlocks(t, "typed during the settlement"))
 	}
 	l.fake.Advance(DefaultSettle)
+	waitForLandedAppends(t, l.service, l.document)
 	first := l.version(t)
 	if first == before {
 		t.Fatalf("the document is still at version %d after the settlement that was due", before)
