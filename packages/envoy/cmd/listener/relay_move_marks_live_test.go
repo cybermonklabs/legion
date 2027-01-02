@@ -217,6 +217,12 @@ func TestAnEntryWriteHeldAcrossALossAndAGainCountsAMachineMove(t *testing.T) {
 	requireProcessMoves(t, listener, 1, 0)
 }
 
+// T3, the pre-write pass. registration-after-mark-before-entry-write holds a marked registration's
+// entry write on a listener that holds the binding, while a pass of its relay loop reads the
+// session's earlier entry, another machine's, which that machine writes again: the pass finds the
+// session not this listener's (relayCancelNotOurs). Released, the write starts the session's relay
+// here, held at listener-before-ownership-drain until the registration has answered, and that
+// relay's start counts a machine move.
 func TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -247,6 +253,11 @@ func TestAPassThatReadsTheEarlierEntryBeforeTheWriteLeavesTheMachineMove(t *test
 	requireProcessMoves(t, listener, 1, 0)
 }
 
+// T4, a departed session. A session whose entry names another machine registers through a listener
+// that holds the binding, which stamps its mark, while listener-before-ownership-drain holds the
+// relay loop, so its relay has not started. The session's clean stop (DELETE /v1/sessions/<id>)
+// takes its record out of the listener's cache, which drops the stamped mark. A fresh registration
+// of the session, whose previous entry is gone, starts a relay that counts no move.
 func TestADepartedSessionsMarkCountsNoMoveForItsNextRegistration(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

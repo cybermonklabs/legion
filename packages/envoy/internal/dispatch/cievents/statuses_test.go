@@ -397,6 +397,16 @@ func TestTheFirstStatusOfAnAnswerIsHeldOnlyByAGapAfterItsRead(t *testing.T) {
 	}
 }
 
+// A status marker is an incomplete read of its context (plan D5): a marker of ci/legacy stores the
+// context body_omitted with no status, and Touched("ci/legacy") names the marker's gap; a held
+// success of a context is kept in the record under a later marker, for the repair to compare with,
+// but Read serves no status of it while the marker's gap stands (Verification v19 c-one-writer (5)),
+// nor after an answer with no status of the context or a failed answer; another context is
+// untouched; a later delivery, or an answer begun after the marker that holds the context's status,
+// clears the mark. GitHub's GraphQL read of one context gives no status id: such an answer at the
+// held status's created_at, begun at the marker, is the newer read and keeps the held id (plan §5).
+// Mutants: the marker dropped (the context reads whole; fails); an answer with no id ordered by id
+// (the held success stays; fails); the held status served under its marker (fails).
 func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -479,6 +489,8 @@ func TestAStatusMarkerIsAnIncompleteReadOfItsContext(t *testing.T) {
 	}
 }
 
+// A status answer the intake parked counts as a read of its context (plan D6, D7): RecordParkedRead
+// writes the context's read_at with read_status 0, and nothing for another context.
 func TestAParkedStatusAnswerIsRecordedAsAReadOfItsContext(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)

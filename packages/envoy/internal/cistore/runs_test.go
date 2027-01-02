@@ -116,6 +116,7 @@ func TestEachRunOfANameIsKeptWithItsSuite(t *testing.T) {
 	}
 }
 
+// A record this build's listener creates starts whole, as one the reconcile's writer creates does.
 func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -137,6 +138,9 @@ func TestARecordTheListenerCreatesStartsWhole(t *testing.T) {
 	}
 }
 
+// A record that a writer of the build before rewrote, which drops the runs and their mark, reads
+// as not whole, and this build's next write keeps it so, since the runs it adds are only the runs
+// written since.
 func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -158,6 +162,10 @@ func TestARecordAnEarlierWriterRewroteIsNotWhole(t *testing.T) {
 	}
 }
 
+// Runs that a writer of the build before dropped stay out of the record: that writer drops Runs
+// and writes a newer run of the name into Checks, and this build's next run of the name keeps
+// only the run Checks held, so the record reads as not whole. A whole listing of the head's check
+// runs (Writer.RecordHeadRuns) puts each run back and marks the runs whole.
 func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -197,6 +205,8 @@ func TestRunsThatAnEarlierWriterDroppedAreNotWhole(t *testing.T) {
 	}
 }
 
+// A whole listing of a head's check runs marks a record whose runs are not whole as whole also
+// where it lists no run, and refuses a run of another head before it writes anything.
 func TestAWholeListingOfAHeadsRunsMakesTheRunsWhole(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

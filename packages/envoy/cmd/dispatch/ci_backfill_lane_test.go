@@ -18,6 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A run, full or --statuses-only, starts only more than 10 minutes after the CI lane's latest
+// activation by the database's clock: before any activation, while the lane
+// is suspended, and within 10 minutes of an activation it exits 2, names why and reads nothing; 11
+// minutes after the activation it runs.
 func TestTheBackfillStartsOnlyMoreThanTenMinutesAfterTheActivation(t *testing.T) {
 	rig := newBackfillRig(t, backfillStart)
 	rig.github.installation("acme", 7, 15000)
@@ -191,8 +195,6 @@ func TestTheFullRunPermitsServingOnceTheOpenHeadsAreRead(t *testing.T) {
 	}
 }
 
-// Production starts its full backfill right after the activation, so nothing that a commit's record
-// holds yet proves it whole.
 func (r *backfillRig) activatedElevenMinutesAgo() {
 	r.t.Helper()
 	r.exec(`update ci_lane_controls set recorded_at = clock_timestamp() - interval '11 minutes'`)
@@ -229,7 +231,6 @@ func TestARunThatWasStartedAgainIsReadWhole(t *testing.T) {
 	}
 }
 
-// startedAgainHead is a commit whose one run failed at its first attempt and passed at its second.
 func startedAgainHead(sha string) *fakeHead {
 	failed := fakeCheckRun(101, 11, sha, "build", "completed", "failure")
 	passed := fakeCheckRun(102, 11, sha, "build", "completed", "success")

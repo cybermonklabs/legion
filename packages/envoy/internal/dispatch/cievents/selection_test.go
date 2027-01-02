@@ -12,6 +12,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
+// SelectionInput gives the selection each run the record holds, field by field, and for each
+// check-run name the gap of the record that touches it, worded with its suite: a name no gap
+// touches reads none, so its runs decide. A head the record holds no row of touches every name, so
+// missing evidence reads unread, never absent. Mutants: a gap read as one mark of the whole head
+// (CodeQL reads touched; fails); the runs left out (fails); a head with no row read as holding no
+// gap (fails).
 func TestTheSelectionInputCarriesTheRecordsRunsAndEachNamesGap(t *testing.T) {
 	t.Parallel()
 	started := time.Date(2026, 12, 18, 9, 58, 0, 0, time.UTC)
@@ -135,6 +141,10 @@ func TestARunDispatchWritesIsNoCIEvidence(t *testing.T) {
 	}
 }
 
+// A name whose only runs at a head are ones Dispatch writes reads as a name with no run: so a gap
+// of a suite that names no check run, which touches every name with no run of its own, touches it
+// too, and it reads unread, never absent. Mutant: the gap check built from every run of the head,
+// Dispatch's own included (merge-window reads absent beside the running suite; fails).
 func TestAGapTouchesANameWhoseOnlyRunsAreDispatchs(t *testing.T) {
 	t.Parallel()
 	const windowApp = 5341305
@@ -158,6 +168,14 @@ func TestAGapTouchesANameWhoseOnlyRunsAreDispatchs(t *testing.T) {
 	}
 }
 
+// A gap of a suite the record knows touches only a name whose CI App is that suite's App: a queued
+// suite of another App, which GitHub opens on every head and never completes (legion-reviewer's,
+// say), leaves every name of GitHub Actions decided, while a gap of the name's own App's suite
+// still touches it, and a gap of a suite the record holds no facts of touches every name, since
+// nothing says whose it is. The selection reads the name's App of its own map, so lint, which no
+// run of the head holds, reads absent beside the queued suite of another App and unread beside its
+// own App's. Mutants: the App not read (the GitHub Actions name reads unread beside the queued
+// suite; fails); the selection asking with no App (fails).
 func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	t.Parallel()
 	const actions, reviewer = 15368, 57790
@@ -207,6 +225,18 @@ func TestASuiteOfAnotherAppDoesNotTouchANamesRuns(t *testing.T) {
 	}
 }
 
+// The selection reads the record's check-only view (Head.Checks), which the results routes, the
+// merge gate's choice of a check's CI and the check states settler share: a commit status proves no
+// check (INFRA-7179 spec v28). Before any evidence of the head a name reads the head's missing
+// evidence; once a commit status of the name arrives and no check run of it, the name reads not
+// known because a commit status proves no check. A name a check run and a later commit status share
+// is decided by the check run alone, whatever the status says and whatever gap the status alone
+// holds (Gap.FromStatus); a head whose only facts are statuses (Head.StatusOnly) reads as one whose
+// checks the record holds nothing of. A gap of the head a check fact holds still touches every name.
+//
+// Mutants: the status rule removed (ci/lint reads absent after its status; fails); the view keeping
+// the gaps a status alone holds (review reads unread beside the later status; fails); StatusOnly
+// ignored (unit-tests reads absent at a status-only head; fails).
 func TestTheSelectionReadsTheRecordWithoutWhatACommitStatusAloneHolds(t *testing.T) {
 	t.Parallel()
 	const actions = 15368
@@ -263,6 +293,11 @@ func successRun(id int64, name string, app int64) cievidence.CheckRun {
 		StartedAt: started, CompletedAt: started.Add(time.Minute), CheckSuiteID: id + 1000}
 }
 
+// Each gap reason the record gives reads as words of its own in a name's detail, never as the bare
+// reason nor as the words of a reason with no case; a gap of a status context names the context
+// rather than a check suite, and a gap of the whole lane or head names no check suite. Mutant: a
+// reason with no case (repair_gave_up, status_before_lane_gap or lane_not_active read as "the
+// record lacks a fact of ...").
 func TestEachGapReasonIsWorded(t *testing.T) {
 	t.Parallel()
 	for _, gap := range []Gap{

@@ -7,6 +7,10 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+// Applied.Changed says a reader's view of the record changed, so the settler reads the head again.
+// A suite's runs listing that places a held run in an attempt, with its state unchanged, changes
+// Head.Placed and so whether the suite is short (Suite.Short): it is a change. Mutant: the listed
+// attempt left out of what a run's row serves (Changed false; fails).
 func TestAListingThatPlacesAHeldRunReportsAChange(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
@@ -24,6 +28,8 @@ func TestAListingThatPlacesAHeldRunReportsAChange(t *testing.T) {
 	}
 }
 
+// An attempt that GitHub answers 404 to its own read is gone, which the reader serves: it is a
+// change. Mutant: gone left out of what an attempt's row serves (Changed false; fails).
 func TestAnAttemptGitHubNoLongerHasReportsAChange(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)

@@ -294,6 +294,8 @@ func servedLabel(t *testing.T, served map[string]*servedBy) (string, string) {
 	return "", ""
 }
 
+// Each rule's expression aggregates away the scrape's target labels: no result of it carries pod
+// or instance, as far as targetLabelsKept can show from the expression's syntax.
 func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	t.Parallel()
 	_, rules := freshRender(t)
@@ -308,6 +310,12 @@ func TestEveryRuleAggregatesAwayTargetLabels(t *testing.T) {
 	}
 }
 
+// The rule tests name the committed render and evaluate every 30 s, each group gives one program's
+// series at that program's scrape interval (scrapeIntervals), and each rule has a
+// group whose input passes its production threshold, where its alert fires after an empty alert
+// list at every evaluation before, and a group whose input stands at that threshold, where its
+// alert list is empty. A group shows where its input stands by a promql_expr_test of the expression
+// the rule compares with its threshold, at the evaluation its alert_rule_test names.
 func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	t.Parallel()
 	file, rules := freshRender(t)
@@ -385,6 +393,9 @@ func TestEveryRuleHasARuleTestThatFiresAndOneThatDoesNot(t *testing.T) {
 	}
 }
 
+// The PromQL parser this module links is the release of the promtool the promtool row of
+// .github/ci-tools.yaml installs: Prometheus tags its library v0.<minor+300>.<patch> for the
+// release v3.<minor>.<patch>, so the tests parse as the rule tests' promtool evaluates.
 func TestThePromQLParserIsTheReleaseOfThePromtoolRow(t *testing.T) {
 	t.Parallel()
 	row := promtoolVersion(t)

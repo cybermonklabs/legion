@@ -55,14 +55,11 @@ type Snapshot struct {
 	GitHubReadinessCompleteAt    *time.Time `json:",omitempty"`
 	readAt                       *time.Time
 	owedReadDue                  time.Time
-	// rulesRead is whether the decision read the rules of the default branch (WithBranchRules),
-	// rulesRetryAt when a read that failed is tried again, and rulesWaiting whether the decision
-	// waits for that time without a read of its own (Evaluator.ReadBranchRules).
-	rulesRead    bool
-	rulesRetryAt time.Time
-	rulesWaiting bool
-	Published    []string
-	Bot          *BotFacts `json:",omitempty"`
+	rulesRead                    bool
+	rulesRetryAt                 time.Time
+	rulesWaiting                 bool
+	Published                    []string
+	Bot                          *BotFacts `json:",omitempty"`
 }
 
 // BranchRules is what a read of a branch's rules found beside the names they require: by required
@@ -101,21 +98,15 @@ type window struct {
 	strictQueueUnread []bool
 	atHead            map[string][]int
 	flying            []bool
-	// staleLandings is each landing the conflict worker could not judge because the layer's own
-	// stack is not up to date (staleAnswers), which a run reads of itself (judgeRun).
-	staleLandings map[landingChange]bool
-	running       []runningHold
-	replayed      int
-	factReads     int
-	// peer is, of each pull request, whether a run may ask about a conflict with it (mayBeAsked),
-	// read by refreshRanks once the window's facts are set.
-	peer          []bool
-	takes         []botAnswer
-	informed      Answers
-	informedHeads map[string]bool
-	// index is the window's completion index once read (completionIndex); refreshRanks clears it,
-	// so a world reads its own.
-	index *completionIndex
+	staleLandings     map[landingChange]bool
+	running           []runningHold
+	replayed          int
+	factReads         int
+	peer              []bool
+	takes             []botAnswer
+	informed          Answers
+	informedHeads     map[string]bool
+	index             *completionIndex
 	windowHooks
 }
 
@@ -201,9 +192,6 @@ func awaitsAnswer(r Readiness) bool {
 	return r.Fact == UnreadReviews || r.Fact == UnreadMergeability
 }
 
-// withBestAnswers is pull request p as GitHub's best answers would leave it, where unread waits for
-// its review or its conflict result: approved, with no conflict. GitHub's test merge comes with the
-// conflict result, so until that answer the checks at the head are taken for the ones that count.
 func (p PullRequest) withBestAnswers(unread Readiness) PullRequest {
 	best := *p.GitHubReadiness
 	best.Conflict, best.Review = MergeableYes, "APPROVED"
@@ -271,8 +259,6 @@ func (w *window) readyOnDefault(i int) bool {
 	return !w.prs[i].Draft && w.readiness[i].Ready && w.trunkKnown[i] && w.trunk[i] == w.s.DefaultBranch && !w.stackUnread(i) && w.botTakes(i)
 }
 
-// mayLendRank is whether pull request i's own facts let its rank count: it is ready, only required
-// checks that still run keep it from ready (runningHoldOf), or its readiness waits on a read.
 func (w *window) mayLendRank(i int) bool {
 	return (!w.prs[i].IssueBacklog || w.queued(i)) && w.readinessMayLend(i)
 }
@@ -334,16 +320,10 @@ func (w *window) botUnread(i int) string {
 	return take.Unread
 }
 
-// inFlight is whether pull request i is a member of a group that the merge bot tests or merges,
-// and so holds at any rank: a draft holds nobody.
 func (w *window) inFlight(i int) bool {
 	return w.flying[i] && w.mayLandOnDefault(i) && !w.prs[i].Draft
 }
 
-// memberDraftUnread is whether pull request i is a member of such a group that was last read as a
-// draft and whose state is not read now (StateUnread): whether it holds (inFlight) waits on that
-// read, so a conflict with it leaves the pull request it may hold Not judged, as a queued draft's
-// does (draftUnread).
 func (w *window) memberDraftUnread(i int) bool {
 	p := w.prs[i]
 	return w.flying[i] && w.mayLandOnDefault(i) && p.Draft && StateUnread(p) && w.unreadLayer[i].Unread != ""
@@ -407,9 +387,6 @@ func (w *window) mayLand(i int) bool {
 	return false
 }
 
-// refusedOutsideQueue is whether a refusal no read can clear keeps pull request i out of every
-// landing but the queue's. A required check that still runs is no such refusal: where only checks
-// that run keep i from ready (runningHoldOf), only the merge bot can rule it out.
 func (w *window) refusedOutsideQueue(i int) bool {
 	if w.running[i].ok {
 		return w.botLeavesOut(i)

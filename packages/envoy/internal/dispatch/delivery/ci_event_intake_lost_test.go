@@ -272,6 +272,13 @@ func TestAGapRowStaysOpenUntilAQuietCheckAndCountsOnce(t *testing.T) {
 	})
 }
 
+// A gap of the CI lane the watch records changes what an open head reads with no fact of the head:
+// a status the record holds from before the gap's end reads status_before_lane_gap, so its name
+// reads unread. So the watch marks owed every issue with an open head in the transaction that
+// stores the gap, and the settler reads those heads again; a check that records no gap, or only
+// closes a row, marks nothing.
+//
+// Mutant: the watch marks nothing (the issue is unmarked after the stall's gap; fails).
 func TestAGapTheWatchRecordsMarksEveryOpenHeadOwed(t *testing.T) {
 	t.Parallel()
 	pool := storetest.Open(t).Pool

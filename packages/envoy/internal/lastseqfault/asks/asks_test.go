@@ -83,6 +83,9 @@ func seenProblem(d Declaration, fsys fs.FS) error {
 	return fmt.Errorf("%s holds no two runs of the trial at one head, one with harm of a kind in %v and one with none", d.SeenIn, d.Varies)
 }
 
+// Every declaration of a varying trial rests on two recorded runs of it at one head, one with harm
+// of a kind it names and one with none, in the file it names. The rows below show what fails such
+// a file, beside the file that passes.
 func TestEveryVaryingDeclarationRestsOnTwoRecordedRunsAtOneHead(t *testing.T) {
 	t.Parallel()
 	for _, d := range Declared {

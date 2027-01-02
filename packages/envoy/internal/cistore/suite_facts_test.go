@@ -24,6 +24,9 @@ func suiteEvent(suite string, attempt int, startedAt string) contracts.SuiteEven
 	}
 }
 
+// A record holds every suite where each GitHub Actions suite of a run in Checks or in Runs has its
+// facts or the listed mark: a suite of another App needs neither, and an Actions run that names no
+// suite fails it, since no fact of its suite can be found.
 func TestARecordHoldsEverySuiteOnlyWithEachActionsSuitesFactsOrListing(t *testing.T) {
 	t.Parallel()
 	actions := Check{Name: "test", CheckRunID: 2, AppID: contracts.GithubActionsAppID, SuiteID: "100"}
@@ -54,6 +57,10 @@ func TestARecordHoldsEverySuiteOnlyWithEachActionsSuitesFactsOrListing(t *testin
 	}
 }
 
+// A workflow_run delivery folds its suite's facts into the record of the pull request it lists:
+// the workflow file, cut to 1,000 bytes on a UTF-8 boundary, the event, the run's id and the
+// attempt with its start. Facts that change no run's standing move neither the listener's settlement
+// nor its quiet period, and a delivery whose facts the record holds writes nothing.
 func TestAWorkflowRunFoldsItsSuitesFactsIntoTheRecord(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -107,6 +114,10 @@ func TestAFoldOfSuiteFactsLeavesASettledRecordSettled(t *testing.T) {
 	}
 }
 
+// An attempt keeps the first start any write gave it: each action of one attempt (requested,
+// in_progress, completed) keeps the first start, a second attempt adds its own and keeps the
+// first's, attempt 2 before attempt 1 leaves both, a delivery with no start records its attempt
+// with none and a later start sets it, and the record keeps the newest 100 attempts.
 func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)
@@ -148,6 +159,12 @@ func TestAnAttemptKeepsItsFirstStart(t *testing.T) {
 	}
 }
 
+// A listing of the head's workflow runs writes each run's facts, an attempt keeping the start the
+// record holds, and holds as listed with no facts each GitHub Actions suite of the record's runs
+// that it did not give, and each suite the caller names of the check runs the same read writes,
+// which the record holds no run of yet; so the record holds every suite. A suite of another App is
+// never listed, and a suite whose facts the record holds is not marked. A later delivery of a
+// listed suite fills it and takes the mark away.
 func TestAListingOfWorkflowRunsHoldsEachSuiteItDidNotGiveAsListed(t *testing.T) {
 	t.Parallel()
 	conn, cleanup := connectNATS(t)

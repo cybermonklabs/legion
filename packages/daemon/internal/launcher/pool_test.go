@@ -97,6 +97,12 @@ func newTestPoolLink(t *testing.T, dir string) *poolLink {
 	return link
 }
 
+// The pool launcher writes the git cache's token and CA into the store-token directory under the
+// roles directory, where the vws sidecar's mount of the same volume reads them, each role's
+// launcher token and gh files under that role's own directory, every file owner-only, and runs the
+// workspace provision once with the environment the adoption names. A second adoption of the same
+// issue writes each file anew and provisions nothing again. The control: before the adoption the
+// directories hold the pool token alone, so the files read afterwards are the adoption's.
 func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -159,6 +165,11 @@ func TestPoolLauncherWritesTheStoreTokenAndRoleFiles(t *testing.T) {
 	}
 }
 
+// A pool launcher adopted for one issue refuses an adoption of another, writing nothing: every
+// file under the roles directory is the first issue's afterwards, and the provision does not run
+// again. It refuses too, writing nothing, an adoption whose roles are not the roles the pod runs,
+// and one Validate refuses. The control is the same launcher's adoption of its own issue again,
+// which does write, so the comparison sees a write where there is one.
 func TestPoolLauncherWritesNoSecretOfAnotherIssue(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -192,6 +203,11 @@ func TestPoolLauncherWritesNoSecretOfAnotherIssue(t *testing.T) {
 	}
 }
 
+// The adoption's workspace provision runs within a bound, workspace.ProvisionBound in a pod: one
+// that runs past it is stopped, its process group with it, and the adoption is refused with the
+// bound named, the pod staying adopted for its issue and serving no role, so the daemon's next
+// adoption runs the provision again. The control is a provision that ends within the same short
+// bound, which the next adoption runs and the launcher answers OK.
 func TestPoolLauncherBoundsTheProvision(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -221,6 +237,8 @@ func TestPoolLauncherBoundsTheProvision(t *testing.T) {
 	}
 }
 
+// A provision that fails leaves the pod adopted for its issue and serving no role, and the next
+// adoption of the issue runs it again; the control is that second run, which succeeds.
 func TestPoolLauncherRetriesAFailedProvision(t *testing.T) {
 	t.Parallel()
 	dir := poolRolesDir(t)
@@ -274,9 +292,6 @@ func newFakePoolDaemon(t *testing.T, adoption shimwire.LauncherAdopt) *fakePoolD
 	return d
 }
 
-// newFakeTLSPoolDaemon is newFakePoolDaemon behind the daemon's TLS worker stream: it answers the
-// launcher's connections on wss://<its address>/stream, and writes the CA file a launcher trusts
-// it by.
 func newFakeTLSPoolDaemon(t *testing.T, adoption shimwire.LauncherAdopt) (d *fakePoolDaemon, address, caFile string) {
 	t.Helper()
 	d = &fakePoolDaemon{adoption: adoption, hellos: make(chan shimwire.LauncherHello, 16), answers: make(chan shimwire.LauncherAdoptResult, 4)}
@@ -458,6 +473,7 @@ func checkPoolLauncherServesRolesAfterAdoption(t *testing.T, dir string, d *fake
 	}
 }
 
+// A launcher in --pool mode needs the roles-dir form and names no workspace of its own.
 func TestPoolLauncherConfigRefusals(t *testing.T) {
 	t.Parallel()
 	base := Config{Connect: "tcp://127.0.0.1:1", Sandbox: "pool-x-0", PodUID: "uid", RolesDir: "/roles", Roles: poolRoles, Pool: true}

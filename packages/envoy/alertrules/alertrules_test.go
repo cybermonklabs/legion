@@ -76,6 +76,9 @@ func requireRefused(t *testing.T, err error, identifiers ...string) {
 	}
 }
 
+// A render replaces each placeholder by its parameter's production value, or by a caller's value
+// for that parameter of that rule alone, keeps every other $ of an expression as it is, and refuses
+// a placeholder or a caller's value that names no parameter of its rule.
 func TestTheRenderSubstitutesEachParameterAndRefusesAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Parse([]byte(twoRules))
@@ -149,6 +152,7 @@ func TestTheRenderSubstitutesEachParameterAndRefusesAnUnknownOne(t *testing.T) {
 	})
 }
 
+// A parameter whose reason is missing, empty or blank is refused, naming the parameter and its rule.
 func TestAParameterWithNoReasonIsRefused(t *testing.T) {
 	t.Parallel()
 	const reasonLine = "        reason: Ten is the first rule's floor.\n"
@@ -165,6 +169,8 @@ func TestAParameterWithNoReasonIsRefused(t *testing.T) {
 	}
 }
 
+// A parameter that no placeholder of its rule's expression uses is refused, even when another
+// rule's expression uses a parameter of that name.
 func TestAParameterNoPlaceholderUsesIsRefused(t *testing.T) {
 	t.Parallel()
 	_, err := alertrules.Parse([]byte(strings.Replace(twoRules, "max(second_seconds) > ${count}", "max(second_seconds) > 2.5", 1)))
@@ -215,6 +221,8 @@ func TestTheRenderWritesTheOwnerAnnotation(t *testing.T) {
 	}
 }
 
+// A file outside the schema is refused, naming what is wrong: a key the schema does not have, a
+// field left out, a value left out, two rules of one name, and a file with no rule.
 func TestAFileOutsideTheSchemaIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -235,6 +243,9 @@ func TestAFileOutsideTheSchemaIsRefused(t *testing.T) {
 	}
 }
 
+// A rules file is one YAML document: a second document after it, or content after it that does not
+// parse, is refused rather than dropped, and one document with its own start and end markers reads
+// as the same file without them.
 func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct{ name, file string }{
@@ -261,6 +272,9 @@ func TestAFileOfMoreThanOneDocumentIsRefused(t *testing.T) {
 	})
 }
 
+// The committed render of the rules file, delivery.rules.rendered.yaml, is byte for byte a fresh
+// render with the production values, so a change to the rules file that does not commit its render
+// fails here. With -update the test writes the committed render instead.
 func TestTheCommittedRenderIsAFreshRender(t *testing.T) {
 	t.Parallel()
 	f, err := alertrules.Load(rulesFile)

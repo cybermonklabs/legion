@@ -123,10 +123,14 @@ func (p PreparedAsk) Served(e *Evaluator, repo string, answers Answers, sent []c
 	e.served(repo, p.base, p.sets, answers, sent, len(sent) < planned)
 }
 
+// AskSequence is the questions a pass of repo by e sends for s, in the order it sends them
+// (askSequence), known being the answers the pass already holds at s.BaseSHA, for those tests.
 func AskSequence(e *Evaluator, repo string, s Snapshot, known Answers) []conflicts.Question {
 	return PrepareAsk(s).Sequence(e, repo, known)
 }
 
+// FirstTier is the numbers of the subjects of s in a pass's first tier (askSequence), in the order
+// the window may admit them, for those tests.
 func FirstTier(s Snapshot) []int {
 	var out []int
 	for _, g := range newWindow(s).subjectSets() {
@@ -137,10 +141,17 @@ func FirstTier(s Snapshot) []int {
 	return out
 }
 
+// Served records a pass of repo by e for s, with answers, every answer it holds at s.BaseSHA; sent,
+// the questions it sent in the order it sent them; and planned, the length of the order it had
+// (served), as the pass that sent AskSequence's questions does, for those tests. A pass that sent
+// fewer than it planned is one its send-stop cut, as the deadline cuts a pass (ask).
 func Served(e *Evaluator, repo string, s Snapshot, answers Answers, sent []conflicts.Question, planned int) {
 	PrepareAsk(s).Served(e, repo, answers, sent, planned)
 }
 
+// Ask is a pass of e asking the conflict worker (ask) every question s needs, with token and the
+// deadline by, under a pass context made from parent as judge makes it (errPassDeadline), and
+// answers the answers it got, for those tests.
 func Ask(parent context.Context, e *Evaluator, s Snapshot, token string, by time.Time) Answers {
 	ctx, cancel := e.clock().WithDeadlineCause(parent, by, errPassDeadline)
 	defer cancel()
@@ -211,6 +222,7 @@ func PeerReadDeferred(s Snapshot, a Answers) map[int]bool {
 	return deferred
 }
 
+// Budget is repo's pass budget at e and whether a pace has set it (askState), for those tests.
 func Budget(e *Evaluator, repo string) (int, bool) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -221,6 +233,8 @@ func Budget(e *Evaluator, repo string) (int, bool) {
 	return st.budget, st.paced
 }
 
+// QuestionsOf is every conflict question the verdict of pull request number reads in s
+// (window.questions), each once, for those tests.
 func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 	w := newWindow(s)
 	var out []conflicts.Question

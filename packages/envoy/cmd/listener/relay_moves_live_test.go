@@ -255,6 +255,8 @@ func TestAFirstBindWithNoHolderCountsTheSessionsAnEndedProcessRelayed(t *testing
 	requireProcessMoves(t, d, 0, 2)
 }
 
+// A reconnect while the new process's first bind is held preserves the older session's consumer.
+// With no holder seen at the bind, its earlier creation still counts one binding move.
 func TestAnOlderSessionThatReconnectsBeforeTheFirstBindCountsAMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
@@ -281,6 +283,10 @@ func TestAnOlderSessionThatReconnectsBeforeTheFirstBindCountsAMove(t *testing.T)
 	requireProcessMoves(t, d, 0, 1)
 }
 
+// Two processes start unbound after an earlier holder ended. A new session registered at the
+// second has a consumer newer than the first process's start, with no deliveries; the first
+// process's first bind sees no holder and counts no move for it. The earlier session is a positive
+// control: its older consumer counts one move.
 func TestANewSessionOfASecondUnboundProcessCountsNoMove(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)

@@ -303,6 +303,10 @@ func TestAReplacementBacklogLeavesHalfTheBudget(t *testing.T) {
 	}
 }
 
+// TestAnOrdinaryPatchLeavesHalfTheHourToAConclusionUpdate: with half of the hour's writes spent,
+// a conclusion change at one head still posts, on the whole bound, while a title-only patch at
+// another is refused with the time the half frees a write, so patches never take the writes a
+// create or a conclusion change needs.
 func TestAnOrdinaryPatchLeavesHalfTheHourToAConclusionUpdate(t *testing.T) {
 	f := newPublisher(t)
 	titled := f.post("success")
@@ -322,6 +326,11 @@ func TestAnOrdinaryPatchLeavesHalfTheHourToAConclusionUpdate(t *testing.T) {
 	}
 }
 
+// TestACorrectedSuccessIsNotHeldBehindAFailureTitlePatch (the quality review's
+// TestProbeCorrectedSuccessBehindAFailureTitlePatch): with half of the hour's writes spent, a
+// title-only patch of a failure, which sorts before a success, is refused, and a conclusion
+// change to success at another head still posts on the whole bound: a refused half-bound write
+// never stops a write the whole bound admits.
 func TestACorrectedSuccessIsNotHeldBehindAFailureTitlePatch(t *testing.T) {
 	f := newPublisher(t)
 	titled := f.post("failure")
@@ -341,6 +350,9 @@ func TestACorrectedSuccessIsNotHeldBehindAFailureTitlePatch(t *testing.T) {
 	}
 }
 
+// TestALiveGroupsOutputPatchReservesAtTheFullBound: a live merge group's run keeps the whole
+// bound for every write, a patch of its output included, so with half of the hour's writes spent
+// the patch of an existing group run still posts.
 func TestALiveGroupsOutputPatchReservesAtTheFullBound(t *testing.T) {
 	f := newPublisher(t)
 	post := f.post("failure")
@@ -357,6 +369,9 @@ func TestALiveGroupsOutputPatchReservesAtTheFullBound(t *testing.T) {
 	}
 }
 
+// TestAnOrdinaryPatchNeverReservesAboveTheHalf: with the attempts of the last hour held at the
+// half bound, a title-only patch is refused, and still is at 59 minutes, at 61 and two hours on:
+// an ordinary patch reserves within the half however long it waits.
 func TestAnOrdinaryPatchNeverReservesAboveTheHalf(t *testing.T) {
 	f := newPublisher(t)
 	post := f.post("failure")
@@ -386,6 +401,10 @@ func TestAnOrdinaryPatchNeverReservesAboveTheHalf(t *testing.T) {
 	}
 }
 
+// TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot (the deep review's two-pass probe at
+// 59374646): a title patch the half refused an hour ago, at one attempt short of the hour's
+// bound, is refused again, so the merge group's success of the next publish takes the last
+// attempt of the hour.
 func TestAnOldTitlePatchLeavesTheNextPassesGroupCreateItsSlot(t *testing.T) {
 	f := newPublisher(t)
 	post := f.post("failure")
@@ -433,6 +452,9 @@ func stalePatches(f publisherFixture) (older, newer mergewindow.HeadPost) {
 	return older, newer
 }
 
+// TestTheHalfPatchesTheRunPostedLongestAgoFirst: with one attempt of the half left, the title
+// patch of the run posted longest ago posts, and the newer run's waits, though the newer is a
+// failure, which goes first among patches posted at once.
 func TestTheHalfPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
 	f := newPublisher(t)
 	older, newer := stalePatches(f)
@@ -442,6 +464,9 @@ func TestTheHalfPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
 	}
 }
 
+// TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst: a publisher with no memory of the
+// first's publishes, as another replica of the server, orders the half by the posting times the
+// database holds, so with one attempt of the half left it too patches the run posted longest ago.
 func TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
 	f := newPublisher(t)
 	older, newer := stalePatches(f)
@@ -454,6 +479,9 @@ func TestAnotherPublisherPatchesTheRunPostedLongestAgoFirst(t *testing.T) {
 	}
 }
 
+// TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour: the line of a refused write gives the
+// installation's attempts of the last minute and of the last hour that the reservation read found,
+// so a reader of the log tells a refusal at the half from one at the whole bound.
 func TestARefusalLogsTheAttemptsOfTheMinuteAndTheHour(t *testing.T) {
 	f := newPublisher(t)
 	var logged bytes.Buffer

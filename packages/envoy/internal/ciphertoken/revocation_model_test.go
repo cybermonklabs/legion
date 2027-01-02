@@ -5,8 +5,6 @@
 // did not sample.
 package ciphertoken_test
 
-//ci:reads packages/envoy/internal/ciphertoken/revocation.qnt TestTheRevocationModelHoldsItsBound and TestAModelCountingFromTheAnswerBreaksTheBound pass it to Quint to generate ITF traces
-
 import (
 	"context"
 	"errors"
@@ -40,6 +38,21 @@ var (
 	breaksBound = modelreplay.RunOptions{Main: revocationModel, Module: "countFromAnswer", Seed: "0x7125", Traces: 1, Samples: 1, Steps: 40}
 )
 
+// TestTheRevocationModelHoldsItsBound: every state of every trace of the model of the holders
+// as built keeps the bound, checked here on the state itself: no holder admits the revoked token
+// more than 10 s after the revocation's commit, the airlock admits no request of the revoked grant
+// after it, and an introspection sent after the commit is answered not live. Each state's seconds
+// of Dispatch's and the listener's verifier are replayed against an actual ciphertoken.Verifier,
+// whose elapsed clock is the holder's clock (SetElapsed): the stub broker answers as the model's
+// broker does in that second, and the transport holds each answer until the second it arrives in
+// the model. The verifier's decisions must be the model's: a request admitted at an answer's
+// arrival or from the cache, refused not live or ran out, and an introspection sent exactly where
+// the model sends one. The traces must keep an answer that was on its way across the commit and
+// admit a request on it after the commit, and must commit a revocation after the reconciler
+// stopped, so the bound is checked where it is tightest and where no sweep helps.
+//
+// Control: count validity from the answer's arrival in ciphertoken's known, and the verifier keeps
+// an answer past the second the model sends again, so the replay fails naming the second.
 func TestTheRevocationModelHoldsItsBound(t *testing.T) {
 	t.Parallel()
 	opts := holdsBound

@@ -65,6 +65,13 @@ type contextEnding struct{ err, cause error }
 
 func (e contextEnding) String() string { return fmt.Sprintf("Err %v, Cause %v", e.err, e.cause) }
 
+// WithDeadlineCause ends as context.WithDeadlineCause does, on the fake as on the real clock: at
+// its deadline with context.DeadlineExceeded as its error and the cause it was given, or
+// context.DeadlineExceeded as its cause too when that cause is nil; with context.Canceled as both
+// once its cancel runs first; and with its parent's error and cause where the parent's earlier
+// deadline ends it, though one move of the fake goes past both deadlines, which is how
+// mergewindow's ask tells the pass's deadline from a parent's. The real clock's deadlines here
+// are a millisecond or two, each waited for on its own Done.
 func TestWithDeadlineCauseEndsAsTheContextPackagesDoes(t *testing.T) {
 	cause := errors.New("the pass's deadline")
 	type ending = contextEnding
@@ -149,6 +156,14 @@ var fakeClockVariants = [...]struct {
 	}},
 }
 
+// One advance past a parent's earlier deadline and its child's later deadline gives the child
+// the parent's error and cause. On one processor, the context package's goroutine that watches
+// the parent cannot run inside the advance. The test also covers:
+//   - deadlines at the same moment: the parent's end wins.
+//   - a context of the context package's between them: the child still takes the parent's.
+//   - a grandparent's deadline before a parent's and a child's later than it: the grandparent's.
+//   - a parent cancelled before the move: the child ends cancelled, not at its deadline.
+//   - control: a child whose own deadline is the earlier one ends with its own cause.
 func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's later deadline")
@@ -225,6 +240,9 @@ func TestAParentsEarlierDeadlineEndsItsChildAcrossOneMove(t *testing.T) {
 	}
 }
 
+// A child under context.WithoutCancel, directly or under a WithValue, stays live after the fake
+// parent's deadline or cancellation. The child's own timer stays armed and ends it with its
+// own cause at its deadline.
 func TestAChildWithoutCancelDetachedKeepsItsOwnDeadline(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	parentCause, childCause := errors.New("the parent's earlier deadline"), errors.New("the child's own deadline")
@@ -385,6 +403,9 @@ func TestTheClockCancelsAStandardContextBeforeAdvanceReturns(t *testing.T) {
 	}
 }
 
+// Cancelling a child must return even when its fake parent has not processed cancellation of
+// the outer context. This holds directly under the fake parent and under a
+// clock.WithShownDeadline view.
 func TestACancelUnderAnUnsettledFakeParentReturns(t *testing.T) {
 	defer runtimeGOMAXPROCS(1)()
 	cause := errors.New("the request was cancelled")

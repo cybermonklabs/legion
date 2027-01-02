@@ -49,6 +49,8 @@ func seedOlderBuildsView(t *testing.T, ctx context.Context, pool *store.Pool) {
 	}
 }
 
+// Only the canonical generation orders views. A view of the current generation can still
+// change when the rule that selects checks changes.
 func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -87,6 +89,9 @@ func TestALaneViewOfAHigherGenerationReplacesTheHeldOne(t *testing.T) {
 	}
 }
 
+// A view an older build wrote from the listener's record is replaced by the first view of the
+// record, whatever generation each holds, since the listener's generations do not compare with the
+// record's. Mutant: the held source not read (generation 50 keeps build failed; fails).
 func TestAnOlderBuildsViewIsReplacedByTheFirstLaneView(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -713,8 +718,6 @@ func (w *eventWindowTest) exec(query string, args ...any) {
 	}
 }
 
-// apply applies e as a message of ENVOY_NOTIFICATIONS: the intake takes a receipt on a
-// notifications subject only from that stream.
 func (w *eventWindowTest) apply(e contracts.Envelope, seq uint64, published time.Time) {
 	w.t.Helper()
 	data, err := json.Marshal(e)

@@ -89,6 +89,19 @@ var (
 	startingStarts    = "TL-38\t12-18 10:00\nTL-39\t12-18 12:00"
 )
 
+// TestAStatusFirstSeenOnALaterWriteIsNoMove: an issue's first status, where the event that carries
+// it is not its issue.created, is its starting state and no move. TL-31, whose first stored event
+// is a write of its priority on 12-19 with the whole issue done, has as done_at its closed_at
+// (11-05), done_count 0, and is no finish in events.issues_finished or
+// events.issue_type_summaries, on 12-19 or on 11-05; its stored timeline ends at its close. The
+// controls count their moves as before: TL-32 filed and done in the window, TL-33 done twice, TL-34
+// first seen open and done in the window, TL-35 first seen done, opened again and done in the
+// window (one move to done, not two). TL-36, a done starting state with no closed_at, has no
+// done_at, and stays done: its timeline ends at its first event, and its open stage visit is of a
+// done issue. An in_progress starting state is no start: TL-37, first seen in_progress by such a
+// write, and TL-40, first seen in_progress by a claim and moved back into in_progress later, have no
+// first start in events.first_starts, while TL-38, created in the store, and TL-39, first seen
+// open, keep their move into in_progress as their first start.
 func TestAStatusFirstSeenOnALaterWriteIsNoMove(t *testing.T) {
 	store := migratedStore(t)
 	holdTimelineRefreshes(t, store)

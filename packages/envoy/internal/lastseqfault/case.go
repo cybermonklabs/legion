@@ -178,99 +178,31 @@ var Faults = []Fault{LeaderCopy, EveryCopy, Transient}
 // A Case is one write of Envoy's that expects its subject to be empty, run through Envoy's own
 // code.
 type Case struct {
-	// Row is the write's row of the inventory of such writes (A4, C1, B9), Writer the program that
-	// writes it there (asks.WriterListener, asks.WriterCatchUp, asks.WriterFanOut or
-	// asks.WriterRoleService), Record what the write stores, and Issue the issue that records the row.
-	// A row is keyed by its label and its writer together, since two programs write rows of one
-	// label: the listener's A4 and the role service's A4 are two rows.
-	Row, Writer, Record, Issue string
-	// NamedOutcome is the outcome that the row's issue names, one of the three harms or the
-	// row's own effect, and NamedOutcomeSource where the issue names it. Each trial's record
-	// carries both, so a reader of the report knows what the case's planted controls must show.
+	Row, Writer, Record, Issue       string
 	NamedOutcome, NamedOutcomeSource string
-	// ControlsShow is the harm, one of harmNames, that the case's planted controls together must
-	// show on a build without the fix, the outcome its issue names (NamedOutcome) as a harm; ""
-	// for a case whose every control shows no harm (Expectation.None), which needs no control.
-	ControlsShow string
-	// Account, Stream and Subject are where the write stores the record: the account's name ("$G"
-	// on the rig's servers, which admit every client to it), the stream's name (KV_<bucket> for a
-	// bucket) and the record's subject ($KV.<bucket>.<key> for a key).
-	Account, Stream, Subject string
-	// Reads are the subjects whose last message the case's second writer loads, by a read or by
-	// its write's expected-last-subject-sequence check: Subject, and any other it reads, such as a
-	// lane it reads before it writes. A failed load counts as that writer's fault landing only on
-	// one of them (landed).
-	Reads []string
-	// Provision makes the case's stores on the rig through Envoy's own code, at three copies.
-	Provision func(t *testing.T, rig *Rig)
-	// Contenders answers the two writers of the record for trial. The first writes first and is
-	// acknowledged; the second's write is the one the fault meets. Each runs on a connection of
-	// its own, to the member the rig names for it (Rig.ContenderURL), named Contender.Name. A
-	// case whose record no writer acts on as its holder (no Gate) plants its own change for the
-	// PlantedNoGate trial here, a writer or a reader that acts on its own answer without the check
-	// Envoy's code makes, since the harness's own plant there drops the Gate alone.
-	Contenders func(t *testing.T, rig *Rig, trial Trial) (first, second *Contender)
-	// Skipped reports, once the fault has cleared and the stream has recovered, whether a role
-	// message stored before the fault is one no recipient will be given and no gap is told for,
-	// through Envoy's own readers, and why. Nil for a record that carries no role message.
-	Skipped func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) (bool, string)
-	// Read, when not nil, reads the record through the read Envoy's code makes before it acts on
-	// it, such as the claim read of role delivery, and answers each reading. Run calls it once the
-	// fault has cleared and every member's own store holds the stream's last write, so whichever
-	// copy answers the read, it reads the same. The outcome records the readings.
-	Read func(ctx context.Context, first, second *Contender) []Reading
-	// Bound says what ends the interval in which a writer whose record was replaced still acts,
-	// such as the renewal period of a claim. Where two contenders with a Gate were each told their
-	// writes landed, both act as the holder on those answers within it, which the outcome records
-	// as two holders (heldOnAnswers).
-	Bound string
-	// Effects, when not nil, reports the record's own effects once the fault has cleared, through
-	// Envoy's own readers, beside the three questions: a cursor that went back, copies a pass will
-	// forward again.
-	Effects func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) []string
-	// Shape is when the second writer's reads come against the first record's landing: after it
-	// (AfterLanding), as a resend, a re-claim or a second session's claim made once the first
-	// stands; or before it (BeforeLanding), as two writes in flight together. Every case names
-	// one, and it fixes the case's trials (trialSets) and the report's guard prediction
-	// (guardPrediction).
-	Shape Shape
-	// NoRead says why the case's second writer makes no read of a message get by subject before
-	// its write, the read the faulted-read control fails; "" where it makes one, which that
-	// control must then meet.
-	NoRead string
-	// Expect is what each planted control shows: the kind of harm its plant produces, or None.
-	// Harm of Envoy's code is declared in asks.Declared alone, by row, issue and shape, which Run
-	// adds here; by default Envoy's code and the faulted read show no harm. The judge fails a trial
-	// whose outcome differs from its expectation, either way.
-	Expect map[Trial]Expectation
+	ControlsShow                     string
+	Account, Stream, Subject         string
+	Reads                            []string
+	Provision                        func(t *testing.T, rig *Rig)
+	Contenders                       func(t *testing.T, rig *Rig, trial Trial) (first, second *Contender)
+	Skipped                          func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) (bool, string)
+	Read                             func(ctx context.Context, first, second *Contender) []Reading
+	Bound                            string
+	Effects                          func(ctx context.Context, t *testing.T, rig *Rig, trial Trial, first, second *Contender) []string
+	Shape                            Shape
+	NoRead                           string
+	Expect                           map[Trial]Expectation
 }
 
 // An Expectation is what one trial must show where it is not the default.
 type Expectation struct {
-	// Harms are the outcomes the trial shows, of "two_holders", "skipped" and "lost": all of them
-	// and no other. A planted control that can act states here the kind its plant produces.
-	Harms []string
-	// Ask is, for harm Envoy's code shows, the link of the record of asks.Asks it rests on. Harm of
-	// Envoy's code fails the trial unless that record holds the person's answer and each of its
-	// kinds, so no change can declare a harm of its own and pass.
-	Ask string
-	// Writer is, for harm Envoy's code shows, the writer of the case's row (Case.Writer), which its
-	// declaration names too: a patch or a minimum record holds a service only through a row a
-	// service writes.
-	Writer string
-	// Varies is, for a trial of Envoy's code whose outcome varies inside nats-server, the kinds of
-	// harm it may show (asks.Declaration.Varies): it passes on none of them or any, once its fault
-	// landed (landed), and fails on any other kind.
-	Varies []string
-	// None is, for a planted control that shows no harm, why no planted change can act in that
-	// trial.
-	None string
-	// EveryBuild marks a None control that the shared design expects to show no harm on every
-	// build: on a build with the fix, where every other planted control may show harm or not, it
-	// must still show none.
+	Harms      []string
+	Ask        string
+	Writer     string
+	Varies     []string
+	None       string
 	EveryBuild bool
-	// NoRead is, for the faulted read, the case's NoRead.
-	NoRead string
+	NoRead     string
 }
 
 func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, error) {
@@ -362,143 +294,73 @@ func (c Case) expectations(declared []asks.Declaration) (map[Trial]Expectation, 
 
 // A Reading is one read a Case's Read made.
 type Reading struct {
-	// Reader names whose read it was, and Holder the contender it named: a contender's Name, ""
-	// for none, or the read's error.
 	Reader, Holder string
 }
 
 // A Contender is one writer of a case's record.
 type Contender struct {
-	// Name is the name of the contender's connection: the seam holds the publish of the
-	// connection so named.
-	Name string
-	// Write makes the contender's write through Envoy's own code and answers its error. A second
-	// writer whose write goes on after its send has its answer (a claim's handover, a walk past its
-	// first cursor write) calls answered at that answer. The trial reads that moment for the second
-	// writer alone, and takes Write's return where answered is not called.
-	Write func(ctx context.Context, answered func()) error
-	// Owns reports whether data, a message stored on the case's subject, is this contender's
-	// write. Owns accepts no record that is not this writer's own: the trial counts a success that
-	// came after the send gave up as the write's own only when the record the stream's leader then
-	// answers is owned by this writer alone.
-	Owns func(data []byte) bool
-	// SendDeadline answers when the contender's send gives up and Envoy answers from a read-back
-	// of the record in place of the write, given the write's start and its context's deadline, as
-	// the code that arms that bound computes it from the write's start. The trial takes the
-	// earlier of it and the context's deadline, and the context's deadline alone where it is nil.
-	// A trial fails by name unless its release of a held send ends more than releaseMargin before
-	// the moment it takes.
+	Name         string
+	Write        func(ctx context.Context, answered func()) error
+	Owns         func(data []byte) bool
 	SendDeadline func(start, deadline time.Time) time.Time
-	// MayDecline reports that the contender's write reads first and may, by what it read, answer
-	// without writing. A write that always publishes and answers before reaching the seam fails
-	// its trial by name.
-	MayDecline bool
-	// Gate is the check Envoy's code makes before a writer that was told its write landed acts
-	// on the record: a renewal of a claim, a fence. It answers whether the contender may act,
-	// and why. Nil for a record no writer acts on as its holder.
-	Gate func(ctx context.Context) (bool, string)
+	MayDecline   bool
+	Gate         func(ctx context.Context) (bool, string)
 }
 
 // Outcome is what one run of a case recorded.
 type Outcome struct {
-	// Test is the full name of the test that ran the trial, its subtest path included.
-	Test   string `json:"test"`
-	Row    string `json:"row"`
-	Writer string `json:"writer"`
-	Record string `json:"record"`
-	Issue  string `json:"issue"`
-	// NamedOutcome and NamedOutcomeSource are the case's (Case.NamedOutcome).
-	NamedOutcome       string `json:"named_outcome"`
-	NamedOutcomeSource string `json:"named_outcome_source"`
-	Fault              Fault  `json:"fault"`
-	Placement          string `json:"placement"`
-	Variant            string `json:"variant"`
-	Head               string `json:"head"`
-	// Subject and Reads are the case's (Case.Subject, Case.Reads).
-	Subject string   `json:"subject"`
-	Reads   []string `json:"reads"`
-	// NATSServer is the release the run's servers announce, the hooked copy's VERSION, and
-	// HeadRelease the release the head's files link (window.Head.Release): the cut's VERSION under
-	// a replace, and otherwise the release Envoy's go.mod requires.
-	NATSServer  string `json:"nats_server"`
-	HeadRelease string `json:"head_release"`
-	// NATSVersion is the module version the run's build links, as forced-order.sh names it
-	// (window.EnvNATSVersion), since the test binary names only the hooked copy's directory, and
-	// NATSCommit its commit, in the 7 hex digits a server's INFO gives as git_commit
-	// (linkedCommit), "" where none is readable.
-	NATSVersion string `json:"nats_version,omitempty"`
-	NATSCommit  string `json:"nats_commit,omitempty"`
-	// Build is the run's build in the two-build window (window.EnvBuild): window.BuildLinked, build
-	// (1), or window.BuildWithoutFix, build (2); "" outside the window, where one build runs.
-	// PatchSHA256, ModuleSum and Reverted are build (2)'s identity as forced-order.sh hands it (the
-	// window package's Env names): the sha256 of the member's patch it reversed, the h1: sum of
-	// the release it copied and the full hashes of the commits it reverted, joined by commas, each
-	// "" where it has none.
-	Build       string `json:"build,omitempty"`
-	PatchSHA256 string `json:"patch_sha256,omitempty"`
-	ModuleSum   string `json:"module_sum,omitempty"`
-	Reverted    string `json:"reverted,omitempty"`
-	// SourceDigest is the digest of the source tree the hook built, compiled into the hooked
-	// server, so a restart within the trial keeps it.
-	SourceDigest string `json:"source_digest,omitempty"`
-	// FirstContender and SecondContender are the names of the two writers' connections, and
-	// Answers each one's answer, by that name.
-	FirstContender  string            `json:"first_contender"`
-	SecondContender string            `json:"second_contender"`
-	Answers         map[string]string `json:"answers"`
-	// WroteNothing is set where the second writer of an AfterLanding case, by what it read, wrote
-	// nothing, so no fault at the seam met its write. A fault that landed before its reads must
-	// still have failed one of them.
-	WroteNothing bool `json:"wrote_nothing,omitempty"`
-	// FaultedCalls are the loads of a block's per-subject state that failed during the run.
-	FaultedCalls []FaultedCall `json:"faulted_calls"`
-	// FaultedTheCheck is set where the transient fault's failure was taken by the leader's
-	// expected-last-subject-sequence check of the subject, and FaultedTheRead where the faulted
-	// read's failure was taken by the second writer's own message get by subject.
-	FaultedTheCheck bool `json:"faulted_the_check"`
-	FaultedTheRead  bool `json:"faulted_the_read"`
-	// Outage is what the fault looked like before it cleared: the servers that turned
-	// JetStream off and the answers that were errors.
-	Outage []string `json:"outage"`
-	// Stored is the copies of the subject each server's own store held once the fault cleared,
-	// each "<seq>:<owner>".
-	Stored map[string][]string `json:"stored"`
-	// Acting are the contenders that acted as the record's holder once the fault cleared, and
-	// Gates what each one's Gate answered, by connection name.
-	Acting []string          `json:"acting"`
-	Gates  map[string]string `json:"gates,omitempty"`
-	// Window is what the case's Read read once the fault cleared, ActedAfterReplaced why two
-	// contenders acted as the holder on their writes' answers (heldOnAnswers), "" where they did
-	// not, and Bound what ends the interval in which a replaced writer still acts.
-	Window             []string `json:"window,omitempty"`
-	ActedAfterReplaced string   `json:"acted_after_replaced,omitempty"`
-	Bound              string   `json:"bound,omitempty"`
-	// Effects are the case's own effects of the run (Case.Effects).
-	Effects []string `json:"effects,omitempty"`
-	// Shape is the case's (Case.Shape), which fixes its trials, and ObservedShape the shape the
-	// trial ran, by its hook events (Rig.order), which Order gives in words; a trial whose observed
-	// shape is not its case's fails. GuardPrediction is whether the expected-empty guard closes this
-	// run's harm, read from the shape alone (guardPrediction); where the case's writer runs the
-	// guard, the harm that its own trial shows is the measurement.
-	Shape             Shape  `json:"shape"`
-	ObservedShape     Shape  `json:"observed_shape"`
-	Order             string `json:"order"`
-	GuardPrediction   string `json:"guard_prediction"`
-	TwoHolders        bool   `json:"two_holders"`
-	MessageSkipped    bool   `json:"message_skipped"`
-	MessageSkippedWhy string `json:"message_skipped_why,omitempty"`
-	Lost              bool   `json:"lost"`
-	LostWhy           string `json:"lost_why,omitempty"`
-	Harm              bool   `json:"harm"`
-	Interpreted       string `json:"interpreted"`
-	// Expected is the trial's expectation in words, and ControlExpects, for a planted control, what
-	// that expectation has it show on the run's build, which a reader checks in place of the words.
-	// Ask and Answer are, for expected harm of Envoy's code, the link of the record of asks.Asks it
-	// rests on and the answer that record holds.
-	Expected       string                     `json:"expected"`
-	ControlExpects *window.ControlExpectation `json:"control_expects,omitempty"`
-	Ask            string                     `json:"ask,omitempty"`
-	Answer         string                     `json:"answer,omitempty"`
+	Test               string                     `json:"test"`
+	Row                string                     `json:"row"`
+	Writer             string                     `json:"writer"`
+	Record             string                     `json:"record"`
+	Issue              string                     `json:"issue"`
+	NamedOutcome       string                     `json:"named_outcome"`
+	NamedOutcomeSource string                     `json:"named_outcome_source"`
+	Fault              Fault                      `json:"fault"`
+	Placement          string                     `json:"placement"`
+	Variant            string                     `json:"variant"`
+	Head               string                     `json:"head"`
+	Subject            string                     `json:"subject"`
+	Reads              []string                   `json:"reads"`
+	NATSServer         string                     `json:"nats_server"`
+	HeadRelease        string                     `json:"head_release"`
+	NATSVersion        string                     `json:"nats_version,omitempty"`
+	NATSCommit         string                     `json:"nats_commit,omitempty"`
+	Build              string                     `json:"build,omitempty"`
+	PatchSHA256        string                     `json:"patch_sha256,omitempty"`
+	ModuleSum          string                     `json:"module_sum,omitempty"`
+	Reverted           string                     `json:"reverted,omitempty"`
+	SourceDigest       string                     `json:"source_digest,omitempty"`
+	FirstContender     string                     `json:"first_contender"`
+	SecondContender    string                     `json:"second_contender"`
+	Answers            map[string]string          `json:"answers"`
+	WroteNothing       bool                       `json:"wrote_nothing,omitempty"`
+	FaultedCalls       []FaultedCall              `json:"faulted_calls"`
+	FaultedTheCheck    bool                       `json:"faulted_the_check"`
+	FaultedTheRead     bool                       `json:"faulted_the_read"`
+	Outage             []string                   `json:"outage"`
+	Stored             map[string][]string        `json:"stored"`
+	Acting             []string                   `json:"acting"`
+	Gates              map[string]string          `json:"gates,omitempty"`
+	Window             []string                   `json:"window,omitempty"`
+	ActedAfterReplaced string                     `json:"acted_after_replaced,omitempty"`
+	Bound              string                     `json:"bound,omitempty"`
+	Effects            []string                   `json:"effects,omitempty"`
+	Shape              Shape                      `json:"shape"`
+	ObservedShape      Shape                      `json:"observed_shape"`
+	Order              string                     `json:"order"`
+	GuardPrediction    string                     `json:"guard_prediction"`
+	TwoHolders         bool                       `json:"two_holders"`
+	MessageSkipped     bool                       `json:"message_skipped"`
+	MessageSkippedWhy  string                     `json:"message_skipped_why,omitempty"`
+	Lost               bool                       `json:"lost"`
+	LostWhy            string                     `json:"lost_why,omitempty"`
+	Harm               bool                       `json:"harm"`
+	Interpreted        string                     `json:"interpreted"`
+	Expected           string                     `json:"expected"`
+	ControlExpects     *window.ControlExpectation `json:"control_expects,omitempty"`
+	Ask                string                     `json:"ask,omitempty"`
+	Answer             string                     `json:"answer,omitempty"`
 }
 
 // A FaultedCall is one load of a block's per-subject state that failed during a run: the hook
@@ -559,12 +421,6 @@ const (
 	BeforeLanding Shape = "before-landing"
 )
 
-// guardPrediction is whether the expected-empty guard (bus.ReadSubject, bus.CreateIfAbsent) closes
-// the harm of a case of shape, whether or not the case's writer runs the guard. The shape alone
-// decides it, under every fault and placement, since the guard's filtered STREAM.INFO lists a
-// subject from the store's subject index, which neither fault point touches: MeasureBlockFault
-// drops one block's file, cache and per-subject state, and the transient fault fails one block's
-// load inside lastSeqLocked (testdata/hooked/v2.15.4/zz_measure_write.go).
 func guardPrediction(shape Shape) string {
 	if shape == BeforeLanding {
 		return "predicted from the shape: not closed by the guard: the second writer reads before the first record lands, so its guard finds the subject absent and writes; only its expected-last-subject-sequence check stands between the two writes"

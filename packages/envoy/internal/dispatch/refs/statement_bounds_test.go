@@ -19,6 +19,11 @@ import (
 
 const callersStatementTimeout = 7 * time.Second
 
+// The edges a reference read lists (readEdgeRows, through Edges and ReferencedBy) are read under
+// edgesStatementTimeout, not the role's default, and the statements after that read - the node
+// loaders, a caller's - run under the bound in force before it. The bound is read in the read's own
+// pipeline, just after the statement (boundProbe), on the pool and in a caller's transaction with a
+// bound of its own.
 func TestTheEdgesReadRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -104,6 +109,11 @@ func TestTheSettingOfTheEdgesReadEndsWithIt(t *testing.T) {
 	}
 }
 
+// The window write (writeWindows) runs its one statement under windowsStatementTimeout, not the
+// role's default, in the caller's transaction, and gives that transaction back its own bound
+// after it. A statement-level trigger on embedding_window_states, which the statement stamps,
+// records the statement_timeout in force inside it: the stamp's insert … on conflict do update
+// fires the insert's and the update's statement-level triggers, both inside the one statement.
 func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -125,6 +135,10 @@ func TestTheWindowWriteRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.
 	}
 }
 
+// A document's block_refs stamp (queueStamp) runs its update under blockRefsStampStatementTimeout,
+// not the role's default, in the caller's transaction, and gives that transaction back its own
+// bound after it. A statement-level trigger on block_refs records the statement_timeout in force
+// inside the update, which fires it whether or not the update names a row.
 func TestTheBlockRefsStampRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -143,6 +157,12 @@ func TestTheBlockRefsStampRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testi
 	}
 }
 
+// The reconciliation's record (RecordExcerpts) and the marking's owe of a stale document
+// (markStaleDocumentStatement) each write every mention row of one document, so each runs under
+// excerptWriteStatementTimeout, not the role's default. The record, in a caller's transaction with
+// a bound of its own, gives that transaction its bound back after it. The marking owes two
+// documents in one batch, whose second owe shows the bound still in force after the first. A
+// statement-level trigger on refs records the statement_timeout in force inside each update.
 func TestTheExcerptWritesRunUnderTheirOwnBound(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

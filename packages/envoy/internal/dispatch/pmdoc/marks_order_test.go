@@ -49,6 +49,12 @@ func byRank(left, right Mark) int {
 	return cmp.Compare(renderMarkRank(left.Type), renderMarkRank(right.Type))
 }
 
+// A text's marks keep the writing order the exchange sort gives them at every length, ties
+// included, although that sort is not stable: the reordering of a list too long for the sort
+// itself (rankExchanges) leaves each generated list, and each list of marks a text of the corpus
+// holds, in the exchange sort's order. Lists of one kind, of every kind and of links are generated
+// at every length below 300, and lists cycling one, three or six kinds at 17 and 1,000 marks. Some
+// of them reorder ties, so a stable sort by rank fails here.
 func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	t.Parallel()
 	kinds := []string{"link", "strong", "emphasis", "strike_through", "inlineCode", "anchor"}
@@ -115,6 +121,10 @@ func TestEveryMarkListKeepsTheExchangeSortsOrder(t *testing.T) {
 	}
 }
 
+// visibleMarks sorts a text's marks by type name (sortMarks) before it orders them by rank, so a
+// list of one kind, or of kinds whose names already sort by rank, reorders no tie, and a stable sort
+// in place of orderByRank gives the exchange sort's order there. Marks cycling strong, emphasis and
+// strike_through reorder ties, and 17 of them are the fewest that rankExchanges orders.
 func TestVisibleMarksKeepsTheExchangeSortsOrderOfMarksCyclingThreeKinds(t *testing.T) {
 	t.Parallel()
 	cycle := []string{"strong", "emphasis", "strike_through"}
@@ -256,6 +266,14 @@ var neighbourMarks = []Mark{
 	{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}},
 }
 
+// Runs of two and three neighbouring texts that share marks are ordered as scanOrderMarks orders
+// them, in each order that reads a neighbour's marks (marksKeptOpen, marksByReach,
+// marksReopened), and are found to close or open a delimiter beside each other as a scan finds
+// them: the lookups that read a neighbour's marks (markLookup) answer as a scan of them does.
+// Among the runs are texts under fewer marks than a lookup scans and under more, which it files
+// by key; a text after one that shares fewer than all of its open marks from the outermost, where
+// keepingOpen and byReach keep open only those it shares; and marks that the next two texts both
+// carry, which byReach ranks equally far.
 func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 	t.Parallel()
 	random := rand.New(rand.NewPCG(3417, 3829))
@@ -326,6 +344,12 @@ func TestOrderMarksMatchesAScanForNeighbouringTexts(t *testing.T) {
 	}
 }
 
+// One marksAhead serves every spelling of a run's marks (writeInlineNodes), so what it counts
+// for one spelling must not answer another: a bare www link is written without its link mark
+// where wwwBare holds, and a bare email link where the spelling's bareEmails holds. And where a
+// mark's key is not exact, its reach is scanned, so two marks that share such a key but that
+// sameMark tells apart reach apart. byReach orders each text of such runs as a scan of the texts
+// after it does, under each spelling in turn on one marksAhead.
 func TestOrderMarksByReachMatchesAScanUnderEverySpelling(t *testing.T) {
 	t.Parallel()
 	www := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("http://www.a.example")}}}
@@ -404,6 +428,13 @@ func TestOrderMarksByReachWithInterleavedRuns(t *testing.T) {
 	}
 }
 
+// TestRenderWritesATextUnderManyMarksInNLogNWork guards against writing a paragraph under many
+// marks in work that grows faster than n log n: by the exchange sort that orderByRank keeps for
+// short lists, over the marks of one long text; by a lookup of a neighbour's marks that scans the
+// marks under one key, over two texts whose marks each carry a value of their own or alternate
+// between two values a coarser key would merge; by counting, for each text, how far its marks
+// reach by reading the texts after it, over a staircase of texts; and by copying the text merged
+// so far for each run merged, over many one-character texts under one mark.
 func TestRenderWritesATextUnderManyMarksInNLogNWork(t *testing.T) {
 	runLinearRow(t)
 }

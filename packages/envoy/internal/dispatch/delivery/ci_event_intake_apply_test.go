@@ -492,7 +492,6 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 		return failed, failed > 0
 	})
 	conflicting.Store(false)
-	// A replay that failed while the conflict lasted tries again no sooner than its pause.
 	r.awaitFetches(1)
 	setClockOffset(t, r.tuning, parkAge+ciReplayRetryPause)
 	testwait.Until(t, "the replayer to apply message 7's lock_conflict row", func() (ciParked, bool) {
@@ -741,6 +740,13 @@ func TestTheIntakeMarksTheIssueAtAHeadOwedOnlyWhenItsBatchChangedTheHead(t *test
 	}
 }
 
+// A bind that takes the hold and then cannot bind the durable marks nothing: while NATS cannot
+// answer for the stream, the intake retries its bind every bindEvery, and a mark at each try would
+// write a row and a notification for every issue with an open head each time, and settle each of
+// them again, for as long as the outage lasts. The mark comes once the durable is bound.
+//
+// Mutant: the mark made right after the hold is taken (the issue is marked at each failed try;
+// fails).
 func TestABindThatCannotBindTheDurableMarksNothing(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{noDurable: true})

@@ -124,8 +124,6 @@ func answer(s mergewindow.Snapshot, edges ...edge) mergewindow.Answers {
 	return answerOf(s.BaseSHA, mergewindow.Needed(s), edges...)
 }
 
-// answerOf is answer of the questions needed, at base: a table that asks and evaluates one window
-// (mergewindow.PassWindow) answers what that window needs.
 func answerOf(base string, needed []conflicts.Question, edges ...edge) mergewindow.Answers {
 	a := mergewindow.Answers{}
 	for _, q := range needed {
@@ -687,8 +685,6 @@ func holders(v mergewindow.PullRequestVerdict) []int {
 	return numbers
 }
 
-// requireKind checks a single pull request's head. Cases with shared heads or a base
-// conflict displayed over an unread judgment supply a conclusion to requireHeadKind.
 func requireKind(t *testing.T, verdicts []mergewindow.HeadVerdict, n int, kind mergewindow.VerdictKind, title string, holding ...int) {
 	t.Helper()
 	if head, _ := verdictOf(t, verdicts, n); len(head.PullRequests) != 1 {
@@ -953,6 +949,9 @@ func TestADraftIsNeverTheRunningHolder(t *testing.T) {
 	}
 }
 
+// The window ranks two projects' issues in the one board order, and a start prerequisite at the
+// rank of each unfinished issue that waits on it: each row's #1 and #2 are ready and conflict both
+// ways, and #1 holds #2, which holds nothing of #1.
 func TestWindowRanksIssuesOfAnyProjectsInOneOrder(t *testing.T) {
 	t.Parallel()
 	first, later := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), time.Date(2026, 12, 1, 9, 5, 0, 0, time.UTC)
@@ -981,6 +980,13 @@ func TestWindowRanksIssuesOfAnyProjectsInOneOrder(t *testing.T) {
 	}
 }
 
+// A hold for conflict compares effective ranks alone: a pull request of equal or lower effective
+// rank holds nothing, so an issue and an unfinished prerequisite that inherits its rank hold
+// nothing for each other, nor do two prerequisites of one issue, in one project or two. Each row's
+// #1 and #2 are ready and conflict both ways. The last row is the boundary: Z, above the rank X
+// inherits, holds X, so the rule compares ranks and spares no inheritor. Negative control: counts
+// and outranks comparing by CompareRank, whose own rank orders two issues of one effective rank,
+// hold X by #2 in the first row.
 func TestWindowHoldsNothingAtOneEffectiveRank(t *testing.T) {
 	t.Parallel()
 	y := issueAt("ACME", 10)
@@ -2123,6 +2129,13 @@ func requireGiveWayVerdict(t *testing.T, verdicts []mergewindow.HeadVerdict, n i
 	}
 }
 
+// The window gives way when the last completed repository read's start time is over 15 minutes
+// old (GitHubReadBound). Before any complete read, it counts from merge_window_passes.not_read_since,
+// the time of the first pass that found the repository not read, which a pass that finds it read clears.
+// An unqueued head gets action_required during the gap, and a queued pull request stays queued
+// while its merge group lands. After a fresh complete read, every head is judged again.
+//
+// Keeping the earlier hold during the gap or still giving way after recovery fails a row.
 func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
@@ -2234,6 +2247,15 @@ func TestWindowGivesWayWhenItCannotRead(t *testing.T) {
 	})
 }
 
+// No event marks the moment a repository gives way, so the evaluator's pass is due then: a pass
+// before that moment answers it as its next pass, the first moment past GitHubReadBound after the
+// start of the last complete read or, before any complete read, after not_read_since, whether the pass
+// judged the repository or skipped its unchanged input; and the pass at that moment posts the
+// give-way. A complete read before it wakes the evaluator itself (dispatch_merge_window).
+// Negative control: answering PassInterval alone, the pass at minute 14 answers minute 19, four
+// minutes after the window should have given way, and the first two rows fail; dropping the wake of
+// a repository once its judgement in the pass fails answers a later moment, and the third row
+// fails.
 func TestEvaluatorGivesWayAtTheBound(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -2517,6 +2539,11 @@ func TestAPullRequestNotReadyByItsReviewsStillGetsAVerdict(t *testing.T) {
 	requireKind(t, verdicts, 3, mergewindow.Free, freeTitle(3))
 }
 
+// A pull request whose reviews were not read may hold an approval no read has returned yet, as
+// when a writer's later review event overwrote the approval a writers-only read returned: it gets
+// a verdict, Not judged, so the head it shares with #2 posts no success on #2's verdict alone.
+// Negative control: a subject rule that asks for an approval read gives #1 no verdict, and the
+// shared head succeeds on #2.
 func TestAPullRequestWhoseReviewsAreUnreadIsNotJudged(t *testing.T) {
 	t.Parallel()
 	s := window(pull(1, issueAt("ACME", 10), unreadReview), pull(2, issueAt("ACME", 20), atHead(headOf(1))))
@@ -2525,6 +2552,15 @@ func TestAPullRequestWhoseReviewsAreUnreadIsNotJudged(t *testing.T) {
 	requireHeadKind(t, verdicts, 2, "action_required", mergewindow.Free, "")
 }
 
+// A status that waits on a fact of another pull request names that pull request, the fact and the
+// answer of the read that left the fact unread, as the pull request's own status does, and shows
+// no answer against another fact. #2 (P1) is approved, and its change conflicts with #1's (P2), so
+// #1's verdict waits on #2's. Each row leaves facts of #2 unread with their answers: the lines of
+// #1 and, where #2 is a subject of the window, of #2 name the fact that decides #2's readiness and
+// that fact's answer alone, cut at 200 characters, and each title names its pull request and that
+// fact alone, #2 saying "its" of its own, and #1's naming #2 as the pull request that may hold it
+// unless #2's trunk is read and is not the default branch. Negative control: a judge that names
+// "the state of #2", or shows the answer of one fact of #2 beside another, fails its row.
 func TestWindowNamesTheUnreadFactAndItsCause(t *testing.T) {
 	t.Parallel()
 	const (
@@ -3701,7 +3737,6 @@ func TestAHolderSettledNotReadyByAReadFactHoldsNothing(t *testing.T) {
 func TestAKnownRefusalBesideAnUnreadAnswerHoldsNothing(t *testing.T) {
 	t.Parallel()
 	type change = func(*mergewindow.PullRequest)
-	// Every writer of GitHub's facts drops the test merge and its checks with an UNKNOWN answer.
 	conflictUnread := func(p *mergewindow.PullRequest) {
 		p.GitHubReadiness.Conflict = mergewindow.MergeableUnknown
 		p.GitHubReadiness.MergeCommit, p.GitHubReadiness.MergeChecks = "", nil

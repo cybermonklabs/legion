@@ -81,6 +81,8 @@ func TestGoalEvidenceReadsTheAttemptTheBotJudged(t *testing.T) {
 	}
 }
 
+// A run whose answer carries no run_attempt has no attempt goal can read: an error naming it, never
+// a read of some attempt.
 func TestGoalEvidenceRefusesARunWithNoAttempt(t *testing.T) {
 	t.Parallel()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

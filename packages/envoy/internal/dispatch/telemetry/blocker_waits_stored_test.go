@@ -42,6 +42,9 @@ func changedBlockerRules(t *testing.T, store *telemetrytest.Store, view string, 
 	}
 }
 
+// The migration stores each first snapshot with its refresh's own query: each INSERT's query, from
+// its SELECT on, is the text of its refreshable view's query, so a read right after the migration
+// answers as a refresh would. Control: the comparison finds a query that differs by one character.
 func TestTheBlockerWaitsMigrationStoresItsFirstSnapshotsWithTheRefreshQueries(t *testing.T) {
 	t.Parallel()
 	text, err := telemetry.SchemaFiles.ReadFile("schema/" + blockerWaitsStoredMigration)
@@ -179,6 +182,12 @@ func openWaitsEndOutsideRead(t *testing.T, store *telemetrytest.Store, view stri
 	return ""
 }
 
+// The stored edges answer as the live view of 20261222075634_prerequisite_edges does, made again in
+// the control database, over the edges' fixture once a refresh has stored it: every row and column
+// of events.issue_blocked_by_edges, both ways, for each filter below, the recorded pull request
+// waits among them. An edge written after the newest snapshot reaches the view at the next refresh,
+// not before. The controls: the fixture holds a recorded wait, and a snapshot of rules that read no
+// recorded wait differs from the live view.
 func TestTheStoredBlockedByEdgesEqualTheLiveView(t *testing.T) {
 	store, differences := storedBlockersStore(t, prerequisiteEdgesFixture(t))
 	for _, filter := range []string{"1", "project = 'TL'", "project = 'TL' AND issue_key = 'TL-41'", "project = 'TL' AND issue_key = 'TL-42'", "project = 'PV'"} {

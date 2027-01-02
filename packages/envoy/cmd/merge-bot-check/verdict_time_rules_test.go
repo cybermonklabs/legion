@@ -89,10 +89,14 @@ func contexts(required requiredSet) []string {
 	return names
 }
 
+// TestHoldsLeavesOutExactlyTheMergeOutputChecks holds the check to the journal's rule: Dispatch's
+// journal records a required run unless mergewindow.IsMergeOutputRun names it, which under rules
+// that pin no App is mergewindow.IsMergeOutputCheck, so a name added to that set leaves the
+// check's facts of a verdict too. Each expectation is written here rather than read from that
+// function, so a change to what it classifies fails this test instead of moving with it.
 func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	cases := []struct {
 		name string
-		// held says the journal records a required run of this check as a fact of a verdict.
 		held bool
 	}{
 		{"ci-ok", true},
@@ -100,7 +104,6 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 		{checknames.DispatchVerificationCheck, true},
 		{checknames.LegionVerificationCheck, true},
 		{checknames.LegionVerdictCheck, true},
-		// The window writes these three itself, so they are its output, not its input.
 		{checknames.MergeOrderCheck, false},
 		{checknames.MergeWindowCheck, false},
 		{checknames.MergeBotCheck, false},
@@ -131,6 +134,10 @@ func TestHoldsLeavesOutExactlyTheMergeOutputChecks(t *testing.T) {
 	}
 }
 
+// The journal takes merge-bot only from an App other than the bot's own that the rules take it
+// from (mergewindow.IsMergeOutputRun), and holds asks the same of the operator's own bot App:
+// under rules that take merge-bot from App 15368 and from the bot's App 903, a run of App 15368
+// is a fact of a verdict, and a run of App 903 or of an App the rules do not name is not.
 func TestHoldsTakesMergeBotOnlyFromAnotherPinnedApp(t *testing.T) {
 	actions, bot := int64(15368), int64(903)
 	required := requiredSet{{Context: checknames.MergeBotCheck, IntegrationID: &actions}, {Context: checknames.MergeBotCheck, IntegrationID: &bot}}
@@ -146,6 +153,8 @@ func TestHoldsTakesMergeBotOnlyFromAnotherPinnedApp(t *testing.T) {
 	}
 }
 
+// TestRequiredAtReadsTheVersionInForce holds requiredAt to the version of each ruleset in force at
+// the time it reads, the last one written at or before it, and to no ruleset made after it.
 func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
@@ -178,6 +187,8 @@ func TestRequiredAtReadsTheVersionInForce(t *testing.T) {
 	}
 }
 
+// TestNeededVersionsAreTheOneInForceAndTheDays holds the collection to the versions a day needs:
+// the one in force when it began, and each one written during it.
 func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
@@ -207,6 +218,8 @@ func TestNeededVersionsAreTheOneInForceAndTheDays(t *testing.T) {
 	}
 }
 
+// TestOnBranchAppliesTheConditions holds each condition the check applies to whether a ruleset's
+// rules hold on the operator's branch of acme/widgets, and refuses the ones it cannot apply.
 func TestOnBranchAppliesTheConditions(t *testing.T) {
 	t.Parallel()
 	refs := func(include, exclude []string) *githubapp.RulesetRefNameCondition {
@@ -251,7 +264,6 @@ func TestOnBranchAppliesTheConditions(t *testing.T) {
 				`"wid**"`},
 		}
 		if branch.name == "main" {
-			// Character sets, read against main's own name.
 			cases = append(cases, []onBranchCase{
 				{"a negated set includes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!z]ain"}, nil)}}, true, ""},
 				{"a negated set excludes main", rulesetState{Enforcement: "active", Conditions: rulesetConditions{RefName: refs([]string{"refs/heads/[!m]ain"}, nil)}}, false, ""},
@@ -272,6 +284,9 @@ func TestOnBranchAppliesTheConditions(t *testing.T) {
 	}
 }
 
+// TestRulesetFaultsNameWhatTheDayCannotRead holds the check to UNKNOWN where the record cannot say
+// what main's rules required: a ruleset that stood when the day began with no version then, a
+// version with no state, and conditions the check cannot apply.
 func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	t.Parallel()
 	day := verdictDayAt("00:00")
@@ -292,6 +307,7 @@ func TestRulesetFaultsNameWhatTheDayCannotRead(t *testing.T) {
 	}
 }
 
+// TestHistoryPathByTheRulesetsSource holds the history read to the path of the ruleset's source.
 func TestHistoryPathByTheRulesetsSource(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

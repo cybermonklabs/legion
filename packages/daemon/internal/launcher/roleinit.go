@@ -30,9 +30,6 @@ func (c Config) fixedRoot() string {
 	return FixedRoot
 }
 
-// onRealRoot gives path with the symlinks of root resolved, where path is root or lies below it. Only the image and
-// the pod decide what root leads to, and in the image /var/run is a symlink. A walk that follows no symlink takes
-// the path from here.
 func onRealRoot(root, path string) string {
 	resolved, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -51,9 +48,6 @@ func (c Config) controllerPod() bool {
 	return slices.Equal(c.Roles, []string{string(claim.RoleController)})
 }
 
-// homeLayers is the directory on the pod's volume that holds the home layer of each role of this
-// pod: <volume>/.role-homes/<pod UID>. A volume that outlives its pod gives the next pod's roles no
-// home layer of the last one's, which would shadow what a newer image ships under the home.
 func (c Config) homeLayers() string {
 	root := c.roleHomeLayers
 	if root == "" {
@@ -278,12 +272,8 @@ func (c RoleCover) replaced() []roleReplacement {
 	return append(replaced, roleReplacement{path: c.systemPath("proc"), kind: roleProc})
 }
 
-// homeLayersRoot is the directory that holds every pod's home layers on the volume, which the cover
-// hides whole, so a role sees neither a sibling's home layer nor what a pod before it left there.
 func (c RoleCover) homeLayersRoot() string { return filepath.Dir(filepath.Clean(c.HomeLayers)) }
 
-// homeLayerOf is the directory that holds role's home layer outside a microVM: its overlay's upper
-// directory and a work directory for each generation.
 func (c RoleCover) homeLayerOf(role string) string { return filepath.Join(c.HomeLayers, role) }
 
 func makeUnlinked(root string, names ...string) error {
@@ -548,8 +538,6 @@ func RoleInitArgv(cfg RoleInitConfig) ([]string, error) {
 	return argv, err
 }
 
-// overlaps tells whether a and b are one directory or one lies in the other, compared as clean
-// paths, so a trailing slash or a dot segment does not hide an overlap.
 func overlaps(a, b string) bool {
 	a, b = filepath.Clean(a), filepath.Clean(b)
 	under := func(child, parent string) bool { return parent == "/" || strings.HasPrefix(child, parent+"/") }

@@ -33,6 +33,12 @@ func postStatus(t *testing.T, handler http.Handler, logged *capturedLog, body []
 	return response, logged.String()
 }
 
+// A signed `status` delivery is recorded only where the webhook of the App the listener serves
+// delivered it: the hook target type integration, with that App's id as the target id. Through a
+// repository's webhook whose id is the App's, through another App's webhook, or to a listener that
+// names no App, it is answered 200 `ok`, its outcome is logged ignored, and nothing records it. No
+// delivery publishes anything. Each row that records nothing fails a gate that leaves out one of
+// its terms: the target type, the target id, or an App named at all.
 func TestAStatusIsRecordedOnlyFromTheWebhookOfTheListenersApp(t *testing.T) {
 	body, err := json.Marshal(githubFixture(t, "status-example"))
 	if err != nil {

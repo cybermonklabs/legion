@@ -473,6 +473,20 @@ func TestMergeWindowReadsTheDesignGateForANonSelectedLegionPullRequest(t *testin
 	}
 }
 
+// TestMergeWindowVerdictForEveryPullRequest holds one case for each fault of c-verdict's control:
+// for a repository whose bot mode is not off, each open pull request gets a verdict, approved or
+// not, draft or not (a loader or a window that leaves drafts out gives a draft none), and a draft
+// holds nothing until it is ready for review; a held verdict names each holder; a pull request
+// holds others only while the bot would take it at its current head (not excluded at it, and every
+// fact of R1 holding there); a member of a group in flight holds at any rank; a ready pull request
+// of lower rank holds nothing of higher rank; a pull request whose rank was not read is unread,
+// which the bot does not take; and a pull request whose results could not be read leaves a lower
+// one that conflicts with it not judged rather than free. R11's cases move a held pull request's
+// issue to position 0 of the board (moveToTop): the next decision frees it of a ready pull request
+// of higher rank, a member of a group in flight still holds it, and it and an unfinished
+// prerequisite of its issue, which then share one effective rank, hold nothing for each other
+// outside a group in flight (INFRA-6648's R3), while that prerequisite's pull request, as a member
+// of a group in flight, still holds it.
 func TestMergeWindowVerdictForEveryPullRequest(t *testing.T) {
 	t.Parallel()
 

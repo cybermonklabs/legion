@@ -78,6 +78,18 @@ func windowFactsCounts(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	return line
 }
 
+// Each of GitHub's events the window reads moves the window's state from the body it carries, with
+// no read of GitHub at all: a synchronize moves #7's head and records the counts its files are keyed
+// by, an approval records the reviewer's opinion (unconfirmed until a writers-only read answers it),
+// and a push to the base moves the base and owes the CODEOWNERS file a read, since it touched it.
+// Each envelope carries its body alone, as a listener whose capped payload has gone publishes it.
+// Each event's write is claimed for its delivery (applied_deliveries, effect merge_window) in its
+// transaction, so the same deliveries again write nothing more: the facts, the opinion, the journal
+// and the claims stand as they were. A marker, the stand-in for a body too large for one message,
+// builds no fact and owes one read of the pull request it names.
+//
+// Fails at the base: route drops an envelope with no payload before the window sees it, so #7 stays
+// at head-7, no opinion or base moves, and no column holds the counts.
 func TestAWindowEventMovesTheStateWithNoFullRead(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -193,7 +205,6 @@ func TestAPushWithoutItsBodyMarksTheBaseOfABranchAndNoneForATag(t *testing.T) {
 					head = ""
 					body["deleted"], body["head_commit"], body["commits"] = true, nil, []any{}
 				}
-				// A decoded body holds its numbers as float64, the type the envelope reads a push time from.
 				body["repository"].(map[string]any)["pushed_at"] = float64(pushedAt)
 				if !tc.keepFlag {
 					delete(body, contracts.GithubPushForcedField)

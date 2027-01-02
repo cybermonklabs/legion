@@ -35,9 +35,6 @@ type recordedReach struct {
 	account, repo  string
 }
 
-// recordingPushes stands for the architecture importer: it records each push the intake hands it
-// (Pushed), each import the intake starts for one (the start Pushed answers), and each source a
-// grant reaches (MarkGranted), whose mark fails with markError when that is set.
 type recordingPushes struct {
 	mu        sync.Mutex
 	pushes    []recordedPush
@@ -425,7 +422,6 @@ func TestTheIntakeRetriesABaseForcePushWithinItsDeliveryBound(t *testing.T) {
 			}
 			var heldAsked []string
 			if row.oldBaseHeld {
-				// The shared fake answers GET /repos/{owner}/{repo}/commits/{sha}; record which commits were asked.
 				fake.mu.Lock()
 				fake.recordRequest = func(req *http.Request) {
 					if sha, ok := strings.CutPrefix(req.URL.Path, "/repos/acme/widgets/commits/"); ok && req.Method == http.MethodGet && !strings.Contains(sha, "/") {
@@ -514,6 +510,12 @@ func windowTestPushEnvelope(t *testing.T, branch, before, after, forced string) 
 	return envelope
 }
 
+// A repair pass whose read of the queue finds the base moved writes no record of a lost base move
+// where a push event applied the move while the queue was read: the confirmed record of a forced
+// push stays confirmed, and an ordinary push leaves no record.
+//
+// Fails where the repair writes its record on the base it read before the query
+// (markWindowLostBaseMove without its check under the base lock).
 func TestARepairWritesNoLostBaseMoveOverAPushAppliedDuringItsRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

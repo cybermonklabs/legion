@@ -112,6 +112,13 @@ func windowViewRow(t *testing.T, ctx context.Context, pool *store.Pool, repo str
 	return view, true
 }
 
+// The CI intake records the window's view of each open window head a committed batch changed, from
+// the committed record, under the window's own spelling of the repository: a failed run of a
+// required check reads failed, the view's source is the lane and its generation the record's, and
+// the journal holds the run at its completed_at. A head of a repository outside the window, and a
+// head no open pull request has, write nothing. Mutants: apply that never calls recordWindow (no
+// row; fails); recordWindow matching the repository with case (no row; fails); RecordHead writing
+// for a head no open pull request has (the closed head's row; fails).
 func TestTheCIIntakeRecordsTheWindowViewOfEachOpenWindowHeadItsBatchChanged(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})

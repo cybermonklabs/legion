@@ -154,8 +154,6 @@ func TestMergeWindowRunningHolderLabelExpiresAtTheOriginalLimit(t *testing.T) {
 	r.at(r.firstRead, time.Hour)
 	r.read(1, r.a, holderRead{runs: []holderRun{queuedRun("ci-ok", holderActions), queuedRun("ci-ok", holderOther)}})
 	r.h.PinChecks(holderOther, "ci-ok")
-	// The facts read under the rules before the switch are unread under the new ones: a read of
-	// them again, as a ruleset wake owes, lets the window judge both pull requests.
 	r.h.ReadGitHub(1, 2)
 	r.pass(false)
 	requireLabel("after the rules switch to the second App", true)
@@ -203,6 +201,11 @@ func TestMergeWindowPeerReadKeepsHeldLabel(t *testing.T) {
 	requireWrites(t, "past the peer read bound", labels, "remove "+mergewindowtest.Repo+" #2")
 }
 
+// TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel: in a repository of the CI gate, after
+// each decision the window sets merge-window:held to match the verdict, also where another writer
+// changed the label: a held verdict adds it, a free or unread one removes it, and a pull request
+// whose label already matches gets no write. A write GitHub refused is sent again by the next pass,
+// though nothing changed. A repository outside the gate gets no write.
 func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 	t.Parallel()
 	holderAndHeld := func(r *verdictRig) {
@@ -315,6 +318,10 @@ func TestMergeWindowVerdictForEveryPullRequestSetsTheHeldLabel(t *testing.T) {
 	})
 }
 
+// TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff: once a repository
+// leaves the CI gate, the window removes each label whose last journalled write GitHub took was its
+// own add, once, a removal GitHub refused again at the next pass, and leaves every other label as
+// it stands, one another writer added among them.
 func TestMergeWindowVerdictForEveryPullRequestRemovesItsLabelsWhenTheGateGoesOff(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
@@ -352,6 +359,10 @@ func takenSorted(l *heldLabels) []string {
 	return taken
 }
 
+// TestMergeWindowVerdictForEveryPullRequestBoundsItsLabelWrites: a pass spends at most its label
+// budget (Evaluator.LabelBudget) on label writes, so a GitHub that answers none of them stalls no
+// pass: the pass ends, the window still records its verdicts, and the next pass sends each label
+// that did not stand again.
 func TestMergeWindowVerdictForEveryPullRequestBoundsItsLabelWrites(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
@@ -382,6 +393,9 @@ func TestMergeWindowVerdictForEveryPullRequestBoundsItsLabelWrites(t *testing.T)
 	requireJournalledLabelWrite(t, r, 3, "add", "written")
 }
 
+// TestMergeWindowVerdictForEveryPullRequestCountsAnAddOfUnknownOutcomeAsItsOwn: an add the label
+// budget cut before GitHub answered may have landed, so the journal keeps its outcome as unknown,
+// not failed, and once the repository leaves the CI gate the window removes the label as its own.
 func TestMergeWindowVerdictForEveryPullRequestCountsAnAddOfUnknownOutcomeAsItsOwn(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
@@ -405,6 +419,10 @@ func TestMergeWindowVerdictForEveryPullRequestCountsAnAddOfUnknownOutcomeAsItsOw
 	requireJournalledLabelWrite(t, r, 2, "remove", "written")
 }
 
+// TestMergeWindowVerdictForEveryPullRequestResendsALabelInARetryWait: a pass whose check posts
+// GitHub refused leaves its repository in a retry wait, which the next pass does not judge; that
+// pass still sends again the label write the failed pass left unmatched, from the decisions it
+// recorded.
 func TestMergeWindowVerdictForEveryPullRequestResendsALabelInARetryWait(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
@@ -427,6 +445,10 @@ func TestMergeWindowVerdictForEveryPullRequestResendsALabelInARetryWait(t *testi
 	requireJournalledLabelWrite(t, r, 2, "add", "written")
 }
 
+// TestMergeWindowVerdictForEveryPullRequestRemovesItsOwnLabelsOfOpenPullRequests: once a repository
+// leaves the CI gate, the window reads its label journal for the open pull requests alone, so the
+// read does not grow with the pull requests that closed: a closed pull request's label the window
+// added stays, and is removed once the pull request opens again.
 func TestMergeWindowVerdictForEveryPullRequestRemovesItsOwnLabelsOfOpenPullRequests(t *testing.T) {
 	t.Parallel()
 	r, labels := gatedRig(t)
@@ -482,6 +504,9 @@ func (l *answeredLabels) taken() []string {
 	return taken
 }
 
+// TestMergeWindowVerdictForEveryPullRequestResendsALabelWhenTheJudgementStops: a held repository
+// that a pass judges because its installation's sibling is due, and whose judgement stops at the
+// pass row's write, still has its labels matched to the decisions it recorded in that pass.
 func TestMergeWindowVerdictForEveryPullRequestResendsALabelWhenTheJudgementStops(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)

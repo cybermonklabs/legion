@@ -43,6 +43,17 @@ func windowReadAt(t *testing.T, ctx context.Context, pool *store.Pool) (readAt, 
 	return readAt, complete
 }
 
+// The repair pass stamps a repository's read_at, the time the window's state is current as of,
+// with the pass's start, only where the delivery durable is bound and its acknowledgement floor has
+// reached the stream's last sequence at that start (every event published before it applied): the
+// window then gives way (mergewindow.GitHubReadBound) while its events stall. A floor one short of
+// that sequence stamps nothing, however briefly the durable lags, and has the next pass read the
+// repository whole (windowLeftEvents), which stamps read_at whatever the durable says; a floor past
+// it stamps, though more messages came since, which no empty queue at one instant could show. More
+// owed than the bound (windowRepairReads) reads the bound, the longest owed first, and still stamps:
+// a read still owed makes only its own pull request unread, once it has been owed for longer than
+// the bound (mergewindow.PullRequest.ReadOwedSince). A marker ends only for a pull request read whole
+// (cost.readWholly), its head row settled, so no marker the pass ends leaves a state read owed.
 func TestTheRepairPassStampsReadAtOnlyWhileTheWindowsEventsAreCaughtUp(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -562,6 +573,20 @@ func windowRepairNumbers(t *testing.T, r *WindowReconcile) []int {
 	return numbers
 }
 
+// The caught-up rule over each state of the delivery durable, as a WindowEventFeed answers it (the
+// real durable's reading is TestTheWindowsEventsCountAsAppliedWhereTheDurableHoldsNothing): the
+// window's events count as applied where the delivery durable is bound and the stream holds
+// nothing for it, undelivered or unacknowledged, even where its acknowledgement floor lies below
+// the stream's last sequence: the floor moves only when a message the durable's filters take
+// arrives, and ENVOY_NOTIFICATIONS carries the agent, Dispatch, Slack and CI subjects its filters
+// leave out, so one message of another lane after the last window event leaves a caught-up durable
+// below that sequence for as long as the lane is quiet. Measured on the build cluster (run
+// 20261220T220830Z-134c80c33b70-701d): after one notifications.dispatch.* message, the stream's
+// last sequence 2, the durable's floor 1, nothing pending or unacknowledged. A repair pass then
+// stamps the repository read. A durable with a message still pending, or one unacknowledged, below
+// the stream's last sequence stamps nothing, and neither does one no holder is bound to.
+//
+// Fails where the floor alone decides: the pass stamps no read_at.
 func TestTheCaughtUpRuleReadsEachStateOfTheDurable(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1117,6 +1142,16 @@ func TestACompleteReadBroughtForwardStaysOwedUntilOneSucceeds(t *testing.T) {
 	}
 }
 
+// Each way events of the window's stream can be lost before the window applies them records a gap,
+// and a gap owes each repository a cold start, a complete read, at the next repair pass, once: the
+// stream created again (its identity, bus.StreamIDMetadataKey, changed); the delivery durable
+// created again at the stream's next message with no start of its own while the window holds
+// events it applied (Intake.recordTipCreateGap); the durable not caught up for the stream's MaxAge
+// less windowGapAgeMargin; and an envelope of the repository that does not decode. A loss no gap
+// records is bounded by the slow reconcile: a repository whose last complete read began more than
+// an hour ago, by the database's clock, owes one too (windowColdReadAge). The pass after the cold
+// start, the loss over, makes no complete read. Negative control: the same passes with nothing lost
+// read no list.
 func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -1196,6 +1231,9 @@ func TestEachLossOfTheWindowsEventsOwesAColdStart(t *testing.T) {
 	}
 }
 
+// A push to the base owes the CODEOWNERS file a read only where its body shows a commit touched a
+// path GitHub reads the file at, or says too little to tell: a forced push, a created or deleted
+// branch, no commit list, one as long as GitHub lists at most, and a commit that names no paths.
 func TestAPushOwesTheCodeOwnersFileOnlyWhereItMayHaveChangedIt(t *testing.T) {
 	t.Parallel()
 	commit := func(paths ...string) map[string]any {

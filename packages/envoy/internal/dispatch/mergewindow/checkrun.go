@@ -273,10 +273,6 @@ func layerWaitText(below int) string {
 	return fmt.Sprintf("#%d, a layer below it, to enter first: that layer of its stack is neither in the merge queue nor freed, and it cannot enter the merge queue before that layer", below)
 }
 
-// summary is the lines of a head's pull requests, one each, within MaxSummaryBytes. Where every
-// line fits, each pull request's information (PullRequestVerdict.Information) follows its line as
-// far as room is left: in full, else in brief, else not at all, so information never pushes a line
-// out. Otherwise it is the lines that fit whole, then how many were left out.
 func summary(verdicts []PullRequestVerdict) string {
 	return summaryWithin(verdicts, MaxSummaryBytes)
 }

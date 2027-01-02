@@ -16,17 +16,14 @@ import (
 const RefsFormsLease = "refs-forms-one-source"
 
 type RefsFormsTick struct {
-	Texts     int
-	Documents int
-	Gone      int
-	LiveAhead int
-	Unindexed int
-	OwedTexts int
-	Cursor    refs.Owed
-	Full      bool
-	// Unfinished says that the pass of a document ended with batches left, so that the next tick
-	// comes soon. The cursor moves on past the document all the same: a queue whose ticks have a
-	// budget would else stand still until its pass is complete.
+	Texts      int
+	Documents  int
+	Gone       int
+	LiveAhead  int
+	Unindexed  int
+	OwedTexts  int
+	Cursor     refs.Owed
+	Full       bool
 	Unfinished bool
 }
 
@@ -37,9 +34,6 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 	})
 }
 
-// formsDutyIdleWait is the forms duty's wait after a pass that left no batch full, and after a
-// pass that could not run: BlockIndexReconcileInterval, unless a test set Service.formsDutyIdle.
-// Production leaves that field zero.
 func (s *Service) formsDutyIdleWait() time.Duration {
 	return cmp.Or(s.formsDutyIdle, BlockIndexReconcileInterval)
 }
@@ -49,10 +43,6 @@ type formsDrain struct {
 	cursor    refs.Owed
 	liveAhead formsLiveAhead
 	logged    RefsFormsTick
-	// oneShot says nothing writes the queue but its seed, so a pass that finds it empty is the
-	// last: done is then set, and the tick reads the queue no more. A bootstrap queue the duty
-	// seeds itself is drained only once its seed is finished (oneSourcePass), so a pass of it
-	// reads a queue nothing will write again.
 	// kept for one release: decisions-ref-repair
 	// kept for one release: one-source-ref-repair
 	oneShot bool
@@ -69,10 +59,6 @@ type formsDuty struct {
 	one *oneSourceWork
 }
 
-// oneSourceWork is the one source rule's work in the forms duty: the drain of its live queue,
-// refs_one_source_owed, the seed that owes its bootstrap queue every text stored before this
-// release (oneSourceSeeder), and that queue's drain. One pass of the three holds one budget
-// between them (oneSourcePass, oneSourceTickBudget).
 // kept for one release: one-source-ref-repair
 type oneSourceWork struct {
 	live, bootstrap *formsDrain
@@ -126,9 +112,6 @@ func (s *Service) refsFormsTick(ctx context.Context, duties *formsDuty) time.Dur
 	return wait
 }
 
-// oneSourcePass shares budget, timed on clk, among the live drain, the seed and the bootstrap
-// drain: the live drain first, then the seed with what it left, then the bootstrap drain, once the
-// seed is finished, with what is left after that.
 // kept for one release: one-source-ref-repair
 func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork, budget time.Duration, clk clock.Clock) bool {
 	more, spent := s.formsDrainPass(ctx, w.live, budget, clk)
@@ -141,7 +124,6 @@ func (s *Service) oneSourcePass(ctx context.Context, w *oneSourceWork, budget ti
 	}
 	if !w.seeder.done {
 		seeded, err := s.seedOneSource(ctx, w.seeder, left)
-		// A context that ended stops the seed as it stops a drain (formsDrainPass): no failure.
 		if ctx.Err() != nil {
 			return false
 		}
@@ -189,24 +171,12 @@ func (s *Service) formsDrainPass(ctx context.Context, drain *formsDrain, budget 
 	return tick.Full || tick.Unfinished, spent
 }
 
-// reconcileRefsForms takes queue from after, bounded by budget as well as by its batches: once the
-// rows it has taken have run for budget on clk, timed from the pass's start, it ends after the row
-// it is on, reports itself full and leaves its cursor there, so the next pass, which comes after
-// blockIndexStep, takes the rows after it. A zero budget bounds nothing.
-//
-// Why a time and not a count. A row's cost is that of the text it indexes again, a document's its
-// whole markdown and blocks, and a count that keeps one queue's passes short holds another's long;
-// a fixed 200 texts every 2 s has no measured cost behind it (INFRA-4847's ruling on #10408). The
-// time the one source work may take is the duty's own share of the database (oneSourceTickBudget,
-// oneSourcePass). The pass ends after the row that crossed it, so a pass takes at least one row and a
-// row is never cut.
 // kept for one release: one-source-ref-repair
 func (s *Service) reconcileRefsForms(ctx context.Context, queue refs.OwedQueue, after refs.Owed, liveAhead formsLiveAhead, budget time.Duration, clk clock.Clock) (RefsFormsTick, time.Duration, error) {
 	if liveAhead.documents == nil {
 		liveAhead = newFormsLiveAhead()
 	}
 	started := clk.Now()
-	// elapsed is the time the pass has run on clk, which every return reports once, at its end.
 	elapsed := func() time.Duration { return clk.Now().Sub(started) }
 	tick := RefsFormsTick{Cursor: after}
 	owed, err := refs.ListOwedAfter(ctx, s.store.Pool, queue, after, blockIndexItemBatch)

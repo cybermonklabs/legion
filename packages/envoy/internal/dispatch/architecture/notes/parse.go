@@ -59,6 +59,9 @@ type dependsOn struct {
 	hasFormProblem bool
 }
 
+// UnmarshalYAML reads depends_on from its node, and answers one problem for each bad edge rather
+// than an error, so the decode goes on and Parse names every one. yaml.v3 refuses a key written
+// twice only in the mappings it decodes itself, so this refuses one here.
 func (d *dependsOn) UnmarshalYAML(node *yaml.Node) error {
 	switch {
 	case node.Kind == yaml.SequenceNode && len(node.Content) > 0:

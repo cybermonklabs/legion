@@ -24,6 +24,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// A pass sends each request to the conflict worker with its own deadline, the moment it stops
+// waiting on the evaluator's clock, and keeps no error answer: the pull request whose question the
+// worker answered with the deadline's error is Not judged, and the next pass asks that question
+// again, and it alone.
 func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T) {
 	t.Parallel()
 	requireDatabaseInCI(t)
@@ -95,6 +99,12 @@ func TestAPassSendsItsDeadlineAndAsksAgainWhatTheWorkerDidNotAnswer(t *testing.T
 	}
 }
 
+// A pass sends no request the worker cannot work on: the worker answers a request that reaches it
+// less than conflicts.DeadlineMargin before its deadline at once, with the deadline's error for
+// every question, so such a request would only mark its questions sent and move the next pass's
+// cursor past them unasked. The worker here answers the first request once the evaluator's clock
+// is 3 s before the pass's deadline: the pass, with 14 requests' worth of questions, sends no
+// request after the four already in flight.
 func TestAPassSendsNoRequestTheWorkerCannotWorkOn(t *testing.T) {
 	t.Parallel()
 	t.Run("large_question_model", checkChurnQuestionCount)
@@ -174,8 +184,6 @@ func checkChurnQuestionCount(t *testing.T) {
 	}
 	s := windowAt(strings.Repeat("b", 40), prs...)
 	s.Repo, s.Bot = mergewindowtest.Repo, bot
-	// Everyone asks about each other in-flight head. Lower-ranked subjects ask about all the
-	// ranked holders, and each pair of ranked holders contributes one more question.
 	const want = inFlight*(open-1) + (top-holders)*holders + holders*(holders-1)/2
 	if n := len(mergewindow.Needed(s)); n != want {
 		t.Fatalf("a pass for %d open pull requests asks %d questions, want %d", open, n, want)
@@ -500,7 +508,6 @@ func TestTheWindowKeepsAdmittingWhileTheBaseMovesAndFetchesStall(t *testing.T) {
 					default:
 					}
 					t.Logf("pass %d: independent comparison finished before its lazy fetch stalled", pass)
-					// Keep the first request paused for the second move; another can now fetch.
 					close(p.startFetch)
 				}
 				if !bothBefore(hold, p.paused, done) {
@@ -743,7 +750,7 @@ func waitForChurnPass(watchdog context.Context, done <-chan struct{}, advanceClo
 
 type pausedWork struct {
 	base       string
-	startFetch chan struct{} // if set, later requests wait here before starting the held fetch
+	startFetch chan struct{}
 	paused     chan struct{}
 	release    chan struct{}
 }

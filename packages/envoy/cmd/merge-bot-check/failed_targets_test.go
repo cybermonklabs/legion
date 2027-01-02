@@ -397,6 +397,11 @@ func rewrite(t *testing.T, name, old, replacement string) {
 	}
 }
 
+// A failed test that can read a state no input shows (one that runs outside Bazel's sandbox, by the
+// no-sandbox or local tag or the rule's local = True; one tagged requires-network; one tagged
+// external, whose result its inputs do not decide; one tagged job-service=<service>, a server the
+// job's tests share) keeps its target, so a member whose change reaches it still leaves, but the
+// file is not complete, so no group lands on it.
 func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.T) {
 	t.Parallel()
 	rule := func(attributes string) string {
@@ -439,6 +444,9 @@ func TestFailedTargetsIsIncompleteForATestThatCanReadUndeclaredState(t *testing.
 	}
 }
 
+// A failed target whose inputs did not all read would name a member alone where a second member's
+// change reaches it through what did not read: the file leaves the target out and is not complete,
+// so the group splits rather than removing the wrong member.
 func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -481,6 +489,11 @@ func TestFailedTargetsLeavesOutATargetWhoseInputsDoNotReadWhole(t *testing.T) {
 	}
 }
 
+// Only a target the verdict shows failing goes into the file. A test that never ran (a run cut or
+// crashed before it) or a pass whose evidence is incomplete failed
+// nothing the file can show, so a member whose change reaches it caused nothing there: kept, it
+// would name that member alone beside the one that broke the build. The file leaves it out and is
+// not complete.
 func TestFailedTargetsKeepsOnlyTargetsThatFailed(t *testing.T) {
 	t.Parallel()
 	const passed = `{"label":"//b:b_test","outcome":"PASS","complete":true,"reasons":[],"status":"PASSED"}`
@@ -674,6 +687,9 @@ func TestFailedTargetsLimitedDropsTheExecutedFilesFirst(t *testing.T) {
 	}
 }
 
+// The reader refuses a file past mergebotgithub.FailedTargetsLimit and holds the run as a read error
+// it retries. Past the limit the file keeps whole the failed targets whose entries are smallest that
+// fit, as compact JSON, and is not complete: the reader still reads it, and no group lands on it.
 func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	t.Parallel()
 	w := newLegWorkspace(t)
@@ -737,6 +753,44 @@ func TestFailedTargetsCapsTheFileBelowTheReadersLimit(t *testing.T) {
 	}
 }
 
+// A target that failed to build carries the verdict's failure class and log line into the file,
+// with whether its class is infrastructure: every class but the action's own error,
+// spawn.NON_ZERO_EXIT. Of these, only a fault of the remote cache names no member, and only where
+// no member's change reaches the target: Bazel 8.9.0 gives spawn.REMOTE_CACHE_EVICTED when it
+// cannot fetch a blob the cache lost (AbstractSpawnStrategy, ActionExecutionFunction), but also
+// when it cannot write a parameter file whose name the rule's BUILD file decides
+// (RemoteActionInputFetcher), execution.ACTION_INPUT_LOST for an input the cache lost
+// (LostInputsExecException), and actionRewinding.LOST_INPUT_TOO_MANY_TIMES when the same input is
+// lost again after rewinding (ActionRewindStrategy). Each is read with its log line kept, so a
+// stderr that reads like an error still names no member where no member reaches the target, and
+// is an unknown cause where a member changes its BUILD file. Every other class is one an action's
+// own work can cause: a persistent worker that gave no response or could not be borrowed (an
+// undeclared flagfile), one that could not be prepared or prefetched, an I/O error of the spawn or
+// of reading its input, a failed Docker command, a timeout, a lack of memory and a class Bazel
+// 8.9.0 does not name. A test that failed carries none. The reader names the member a compile
+// error reaches.
+//
+// One rule decides the mark for the whole verdict (legInfrastructure), and the table holds every
+// path by which a failure that names no member reaches the reader: an exit of none of 0, 1 and 3,
+// an infrastructure class, no class, no log line, such a target that the writer leaves out for
+// inputs that did not read whole, one that the cut to the reader's size drops, a spawn a signal
+// ended (exit 128 or more), a run during which the kernel's out-of-memory killer ended a process,
+// on the machine's count or the job cgroup's, as when it kills the compiler that rules_go's
+// builder runs and the builder exits 1, and a run whose two counts did not read, or whose counts'
+// file is missing, so that such a kill cannot be ruled out. In each, a failed test //b:b_test that
+// #8 alone reaches stays in the file, and #7 reaches //a:a_test, so each is an unknown cause for
+// the group. A class of the build service's own fault names no member where no member reaches it,
+// so #8 alone leaves, and a group whose members reach no failed target merges. An exit of the
+// build service, which the file keeps as its exit, has no result where no member reaches a failed
+// target, also beside the cache's eviction, so the run goes again with no departure; but where the
+// writer left the eviction's target out, for inputs that did not read whole or to fit the reader's
+// size, no member can be shown not to reach it, so the exit is an unknown cause. Every other path
+// is an unknown cause, for the group, for #8 alone and for a member that reaches no failed target,
+// so no member leaves: a class an action's own work can cause, such as a timeout or a lack of
+// memory, and an exit of 2, a bad option. The controls, a compile error with its log line, with the
+// counts unchanged or with one of them unread and the other unchanged, and two failed tests beside
+// a kill or beside unread counts, which R5 leaves to the members they reach, name #7 and #8, and the
+// file records an unread count as null, never as 0.
 func TestFailedTargetsRecordsTheFailureClassAndALogExcerpt(t *testing.T) {
 	t.Parallel()
 	const line = "a/a_test.sh:1: syntax error"
