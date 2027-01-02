@@ -1878,13 +1878,16 @@ func (d *listenerDeps) followedBeforeRemoval(ctx context.Context, sessionID stri
 	return before, unread
 }
 
-func (d *listenerDeps) restoredTopics(sessionID string, topics []string, before session.KnownSession, unread error, logger *logging.Logger) *session.RestoredTopics {
-	if len(topics) == 0 {
-		return nil
-	}
-	if unread != nil {
+func warnStartsFromCopy(logger *logging.Logger, sessionID string, topics []string, unread error) {
+	if len(topics) > 0 && unread != nil {
 		logger.Warn("listener gives topics back to a known-session record with the starts that its own copy holds, because the bucket's leader did not answer before they were taken off",
 			slog.String("session_id", sessionID), slog.Any("topics", topics), slog.String("error", unread.Error()))
+	}
+}
+
+func (d *listenerDeps) restoredTopics(topics []string, before session.KnownSession) *session.RestoredTopics {
+	if len(topics) == 0 {
+		return nil
 	}
 	return &session.RestoredTopics{Allowed: d.allowedByRecord(topics), Before: before}
 }

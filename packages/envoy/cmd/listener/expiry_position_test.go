@@ -813,6 +813,8 @@ func TestAQuietSessionOnOneServerIsToldOfWhatItLostAlone(t *testing.T) {
 				back.resume = &last
 			case row.relayed:
 				standIn.receive(t, 1)
+			default:
+				rig.awaitRelayStarted(t)
 			}
 			rig.awaitStartJudged(t)
 			relayed = true
@@ -1098,9 +1100,16 @@ func (r *readingRig) plantFalseRecord(t *testing.T, due bool) {
 	})
 }
 
-type heldPulls struct{ release <-chan struct{} }
+type heldPulls struct {
+	held    chan<- struct{}
+	release <-chan struct{}
+}
 
 func (h heldPulls) BeforeRequest(ctx context.Context, _ bus.PullRequest) {
+	select {
+	case h.held <- struct{}{}:
+	default:
+	}
 	select {
 	case <-h.release:
 	case <-ctx.Done():
@@ -1598,7 +1607,7 @@ func TestMailThatWaitsWhileItsRelayStartsIsOwed(t *testing.T) {
 	pull := sync.OnceFunc(func() { close(release) })
 	rig.nextListens(t, func(next *expiryRig) {
 		t.Cleanup(pull)
-		next.deps.consumers.consumers.SetPullObserver(heldPulls{release})
+		next.deps.consumers.consumers.SetPullObserver(heldPulls{release: release})
 		next.comeBack(t, rig.back)
 	})
 	rig.walksBesideTheStart(t)

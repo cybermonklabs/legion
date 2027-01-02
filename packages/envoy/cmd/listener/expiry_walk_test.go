@@ -474,6 +474,26 @@ func (r *expiryRig) startsJudged(sessions int) bool {
 	return r.relays.runs.n == sessions
 }
 
+func (r *expiryRig) awaitRelayStarted(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the session's relay to have its consumer", func() bool {
+		r.relays.framesMu.Lock()
+		defer r.relays.framesMu.Unlock()
+		for record := range r.relays.records {
+			if run := record.owner; run != nil && run.stands() {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func (r *relayRun) stands() bool {
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	return r.standing != nil
+}
+
 func (r *expiryRig) requireGaps(t *testing.T, when string, back expiryReturn, want ...bool) {
 	t.Helper()
 	told := make([]bool, 0, len(want))
@@ -2608,7 +2628,7 @@ func TestALostGitHubMessageIsToldOnlyWhereTheProjectHoldsItsRepository(t *testin
 
 func TestAStopKeepsUnreadMailAcrossConsumerReplacement(t *testing.T) {
 	t.Parallel()
-	for _, timing := range []string{"same_consumer_control", "consumer_replaced_between_observations", "consumer_replaced_before_first_answer"} {
+	for _, timing := range []string{"same_consumer_control", "consumer_replaced_before_the_deletes_read", "consumer_replaced_before_first_answer"} {
 		t.Run(timing, func(t *testing.T) {
 			t.Parallel()
 			probe := &bucketWriteProbe{}
@@ -2655,7 +2675,7 @@ func TestAStopKeepsUnreadMailAcrossConsumerReplacement(t *testing.T) {
 			}
 			stop.begin(t)
 			consumerName := fixedConsumerName(t, rig.sessionID)
-			firstRead, secondRead := newCausePause(t, consumerName), newCausePause(t, consumerName)
+			positionRead, deleteRead := newCausePause(t, consumerName), newCausePause(t, consumerName)
 			var calls atomic.Int32
 			rig.deps.consumers.consumers.SetInfoFault(func(consumer string) error {
 				if consumer != consumerName {
@@ -2663,15 +2683,15 @@ func TestAStopKeepsUnreadMailAcrossConsumerReplacement(t *testing.T) {
 				}
 				switch calls.Add(1) {
 				case 1:
-					firstRead.hold(consumer)
+					positionRead.hold(consumer)
 				case 2:
-					secondRead.hold(consumer)
+					deleteRead.hold(consumer)
 				}
 				return nil
 			})
 			t.Cleanup(func() { rig.deps.consumers.consumers.SetInfoFault(nil) })
 			stop.before.release()
-			testwait.Receive(t, "first INFO after original relay capture", firstRead.reached)
+			testwait.Receive(t, "the stop's position read after original relay capture", positionRead.reached)
 			stop.endRelay(t)
 			js := rig.harness.client.JS()
 			original, err := js.ConsumerInfo(bus.Stream, consumerName)
@@ -2699,12 +2719,12 @@ func TestAStopKeepsUnreadMailAcrossConsumerReplacement(t *testing.T) {
 			if timing == "consumer_replaced_before_first_answer" {
 				replace()
 			}
-			firstRead.release()
-			testwait.Receive(t, "second INFO after first position observation completed", secondRead.reached)
-			if timing == "consumer_replaced_between_observations" {
+			positionRead.release()
+			testwait.Receive(t, "the delete's own INFO after the stop's position read", deleteRead.reached)
+			if timing == "consumer_replaced_before_the_deletes_read" {
 				replace()
 			}
-			secondRead.release()
+			deleteRead.release()
 			stop.finish(t)
 			rig.deps.consumers.consumers.SetInfoFault(nil)
 			after := rig.readExpiry(t, rig.sessionID)
