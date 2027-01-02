@@ -3,6 +3,7 @@
 package testserver
 
 import (
+	"cmp"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -51,7 +52,7 @@ func (s *UnreadableRowSender) SendWith(t *testing.T, caller apitest.UnreadableRo
 	if body != nil {
 		named := maps.Clone(body)
 		if write.namesSession && caller.NamesSession || caller.Scopeless {
-			named["actor"] = map[string]any{"kind": "session", "id": apitest.UnreadableRowSession}
+			named["actor"] = map[string]any{"kind": "session", "id": cmp.Or(caller.Session, apitest.UnreadableRowSession)}
 		}
 		sent = named
 	}

@@ -593,9 +593,9 @@ func newestSessionOwners(session string) string {
 `
 }
 
-// SessionOfAnotherPersonSQL is SessionOfAnotherPerson as an SQL condition over two SQL
-// expressions, session and login, for a statement that judges many sessions at once (the event
-// log's reads of a direct conversation's events). A null session names no session and is false.
+// SessionOfAnotherPersonSQL is an SQL condition over two SQL expressions, session and login: whether a newest tie of
+// session names a person other than login. It is for a statement that judges many sessions at once (the event
+// log's reads of a direct conversation's events). A null session names no session and is false, and so is an untied one.
 // It answers for a session of a hidden project as for any other, also in a request: the row that names
 // the person is hidden there, and a statement that read the table itself would take the session for one
 // that is nobody's.
@@ -603,15 +603,23 @@ func SessionOfAnotherPersonSQL(session, login string) string {
 	return `public.dispatch_session_of_another(` + session + `, ` + login + `)`
 }
 
-// SessionOfAnotherPerson reports whether any newest tie names a person other than login.
-// An untied session answers false. If different people share the newest timestamp, each
-// is refused until a new proof records one owner. login is canonical (model.CanonicalLogin).
-func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
-	var another bool
-	if err := q.QueryRow(ctx, `select `+SessionOfAnotherPersonSQL("$1", "$2"), session, login).Scan(&another); err != nil {
+// SessionClosedToSQL is SessionClosedTo as an SQL condition over two SQL expressions, session and login. Like
+// SessionOfAnotherPersonSQL it answers for a session of a hidden project as for any other.
+func SessionClosedToSQL(session, login string) string {
+	return `public.dispatch_session_closed_to(` + session + `, ` + login + `)`
+}
+
+// SessionClosedTo reports whether a credential of login that only names session may not act as it. The newest person whose
+// sign-in proved the session may, and nobody else. If different people share the newest timestamp, each
+// is refused until a new proof records one owner. A session that nobody proved is closed where login or the session's
+// recorded person is a limited member and somebody else has used it, and is otherwise open.
+// login is canonical (model.CanonicalLogin).
+func SessionClosedTo(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
+	var closed bool
+	if err := q.QueryRow(ctx, `select `+SessionClosedToSQL("$1", "$2"), session, login).Scan(&closed); err != nil {
 		return false, fmt.Errorf("read whose session %q is: %w", session, err)
 	}
-	return another, nil
+	return closed, nil
 }
 
 // SessionOfPersonSQL is SessionOfPerson as an SQL condition over two SQL expressions, session and login.
@@ -626,7 +634,7 @@ func SessionOfPersonInRequestSQL(session, login string) string {
 }
 
 // SessionOfPerson reports whether the newest ties of session all name login. An untied session
-// answers false, so this is not the opposite of SessionOfAnotherPerson. login is canonical
+// answers false, so this is not the opposite of SessionOfAnotherPersonSQL. login is canonical
 // (model.CanonicalLogin).
 func SessionOfPerson(ctx context.Context, q store.Queryer, session, login string) (bool, error) {
 	defer Span(ctx)()
