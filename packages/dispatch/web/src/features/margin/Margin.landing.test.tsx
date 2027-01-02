@@ -548,8 +548,6 @@ for (const { linked, site, title } of lateLandings) {
       commentThreadPage(await read.promise)
     );
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
       entries: [],
       open_questions: [],
     });
@@ -637,8 +635,6 @@ test.each([
   async ({ by, lands, linked }) => {
     const leave = by === "a link" ? undefined : comeBackFromAnotherPage();
     const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
       entries: [],
       open_questions: [],
     });
@@ -1218,8 +1214,6 @@ test("a press in the document takes over once the document has reported an empty
   const scrollTo = stubScrollTo();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const getIssueDecisions = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
-    document: null,
     entries: [],
     open_questions: [],
   });

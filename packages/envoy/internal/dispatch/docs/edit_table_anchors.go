@@ -185,9 +185,9 @@ func (s *Service) rejectUnindexedTableMarks(ctx context.Context, artifactID, axi
 	return &ErrInvalidOp{Field: "index", Reason: fmt.Sprintf("%s index %d has unindexed anchor marks: %s", axis, index, strings.Join(missing, ", "))}
 }
 
-func tableSnapshotsOf(tree *pmdoc.Node, ops []model.EditOp, working stillWorking) []tableAnchorSnapshot {
+func tableSnapshotsOf(start *batchTree, ops []model.EditOp, working stillWorking) []tableAnchorSnapshot {
 	var snapshots []tableAnchorSnapshot
-	if _, err := runBatch(newBatchTree(tree), ops, func(current *batchTree, op model.EditOp) error {
+	if _, err := runBatch(start, ops, func(current *batchTree, op model.EditOp) error {
 		snapshot, _, table, err := tableAnchorCheck(current, op)
 		if table {
 			snapshots = append(snapshots, snapshot)

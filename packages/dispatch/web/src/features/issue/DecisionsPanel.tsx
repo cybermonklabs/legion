@@ -354,16 +354,17 @@ export function DecisionsPanel({
       ),
     [besideTree, inTree, view.data?.entries]
   );
-  const rows = useMemo(() => {
-    const documents = { artifacts, key: issueKey, primary_artifact_id: spec?.id ?? "" };
-    return entries
-      .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
-      .map((entry) => ({
-        decision: entry,
-        documentId: decisionDocumentId(documents, entry),
-        shown: withStatementTexts(fromEntry(entry), statementExcerpt),
-      }));
-  }, [artifacts, entries, issueKey, spec?.id, statementExcerpt]);
+  const rows = useMemo(
+    () =>
+      entries
+        .filter((entry) => entry.node.kind !== "ask" || entry.answered_at !== null)
+        .map((entry) => ({
+          decision: entry,
+          documentId: decisionDocumentId(entry),
+          shown: withStatementTexts(fromEntry(entry), statementExcerpt),
+        })),
+    [entries, statementExcerpt]
+  );
   if (besideTree && (treePending || view.isPending)) return null;
   if (view.isPending) {
     return <LoadingSkeleton label="Decisions loading" />;

@@ -109,8 +109,9 @@ func TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent(t *testi
 		{"the block index's window pass (closedVersionBlocks)", declaredWindowPass},
 		{"a settlement whose carry reads the approved version (approvedVersion)", declaredSettlementCarry},
 		{"the reopen's follow (followVersion)", declaredClosedIssueFollow},
-		{"the edit notices (serverStateOnly)", declaredEditNoticeOver(2)},
-		{"the edit notices' earlier version (serverStateOnly)", declaredEditNoticeOver(1)},
+		{"the edit notices (serverStateOnly)", declaredEditNoticeOver(2, true)},
+		{"the edit notices' earlier version (serverStateOnly)", declaredEditNoticeOver(1, true)},
+		{"the edit notices over a question's state alone (serverStateOnly)", declaredEditNoticeOver(2, false)},
 		{"the stored-order check (judgeRespelledVersions)", declaredStoredOrder},
 		{"the block index's dating of a block's text (refs' textSince)", declaredBlockTextSince},
 		{"the block index's owed-document pass (indexOwedDocument)", declaredOwedDocumentIndex},
@@ -288,15 +289,20 @@ func declaredClosedIssueFollow(t *testing.T, v backgroundVariant) {
 	}
 }
 
-func declaredEditNoticeOver(number int) func(t *testing.T, v backgroundVariant) {
-	return func(t *testing.T, v backgroundVariant) { declaredEditNotice(t, v, number) }
+func declaredEditNoticeOver(number int, respelled bool) func(t *testing.T, v backgroundVariant) {
+	return func(t *testing.T, v backgroundVariant) { declaredEditNotice(t, v, number, respelled) }
 }
 
-func declaredEditNotice(t *testing.T, v backgroundVariant, number int) {
+func declaredEditNotice(t *testing.T, v backgroundVariant, number int, respelled bool) {
 	service, _ := newTestService(t)
-	const block = ":::ask{#wave urgency=\"med\" multiple=\"false\"%s}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
-	document := createIssueDocument(t, service.store, 7, "Intro.\n\n"+fmt.Sprintf(block, ""))
-	addPersonsVersion(t, service.store, document, 2, "Intro.\n\n"+fmt.Sprintf(block, ` state="answered" answered_by="alice@example.com"`),
+	const block = ":::ask{#wave %s}\nHow many regions take the first wave?\n\n- Two: The two with the fewest tenants.\n- Five: Half of them.\n:::\n"
+	const written, otherOrder = `urgency="med" multiple="false"`, `multiple="false" urgency="med"`
+	after := written
+	if respelled {
+		after = otherOrder
+	}
+	document := createIssueDocument(t, service.store, 7, "Intro.\n\n"+fmt.Sprintf(block, written))
+	addPersonsVersion(t, service.store, document, 2, "Intro.\n\n"+fmt.Sprintf(block, after+` state="answered" answered_by="alice@example.com"`),
 		model.Actor{Kind: "user", ID: "alice@example.com"})
 	declareVersion(t, service.store, document, number, v)
 	sent, err := service.sendDueEditNotices(context.Background())
@@ -304,9 +310,10 @@ func declaredEditNotice(t *testing.T, v backgroundVariant, number int) {
 		t.Fatalf("sweep the edit notices over %s: %v", v.name, err)
 	}
 	edits := humanEdits(t, service.store, document)
-	if v.newer {
-		if sent != 1 || len(edits) != 1 || !strings.Contains(edits[0].payload.Diff, "answered") {
-			t.Errorf("the sweep over %s sent %d notices, %+v; want one, whose diff holds the answer", v.name, sent, edits)
+	if v.newer && (respelled || v.unknown) {
+		if sent != 1 || len(edits) != 1 || strings.Contains(edits[0].payload.Diff, otherOrder) != respelled ||
+			strings.Contains(edits[0].payload.Diff, "test_newer_block") != v.unknown || strings.Contains(edits[0].payload.Diff, "answered") {
+			t.Errorf("the sweep over %s sent %d notices, %+v; want one, whose diff holds the change and not the state of the question", v.name, sent, edits)
 		}
 		return
 	}

@@ -7,16 +7,13 @@ import (
 )
 
 type Decision struct {
-	BlockID string `json:"block_id"`
-	// kept for one release: compat-objects
-	Heading string `json:"heading"`
-	Ref     string `json:"ref"`
-	Text    string `json:"text"`
-	// kept for one release: compat-objects
-	TextTree   DisplayTree `json:"text_tree,omitempty"`
-	TextSHA256 string      `json:"text_sha256"`
-	Kind       string      `json:"kind"`
-	// kept for one release: compat-objects
+	BlockID        string              `json:"block_id"`
+	Heading        string              `json:"heading"`
+	Ref            string              `json:"ref"`
+	Text           string              `json:"text"`
+	TextTree       DisplayTree         `json:"text_tree,omitempty"`
+	TextSHA256     string              `json:"text_sha256"`
+	Kind           string              `json:"kind"`
 	Unsure         bool                `json:"unsure"`
 	Replaced       bool                `json:"replaced"`
 	Asks           []string            `json:"asks"`

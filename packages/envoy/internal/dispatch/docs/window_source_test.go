@@ -115,7 +115,7 @@ func TestWindowTextChoosesTheTextAndTheBlocksOfADocumentsWindows(t *testing.T) {
 			if test.live != nil {
 				source.live, source.liveBlocks = namedBlocks(t, test.live.markdown, test.live.ids...)
 				source.readable = true
-				source.judged = judgeLive(source.latest().holds(source.schema, source.live), source.settling)
+				source.judged = judgeLive(source.latest().sameUnder(source.schema)(source.stored, source.live), source.settling)
 			}
 			if test.rows.markdown != "" {
 				text, blocks := namedBlocks(t, test.rows.markdown, test.rows.ids...)

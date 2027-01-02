@@ -1,12 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "document": {
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "entries": {
       "items": {
         "$ref": "#/components/schemas/DecisionEntry"
@@ -45,8 +39,7 @@
     "items",
     "total",
     "limit",
-    "offset",
-    "document"
+    "offset"
   ],
   "type": "object"
 }

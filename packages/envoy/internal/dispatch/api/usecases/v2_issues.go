@@ -190,18 +190,14 @@ func (s *Server) listIssueDecisionsV2(w http.ResponseWriter, r *http.Request) {
 	if query.View != "" {
 		readDecisions = nodes.Of(s.Server).SpecMarkDecisions
 	}
-	entries, decisions, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
+	entries, err := readDecisions(r.Context(), s.RequestReader(r), key, reader)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	document, err := nodes.Of(s.Server).StandingDecisionsDocument(r.Context(), key)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
+	decided := nodes.DecidedOf(entries, reader)
 	reader.Resolve()
-	answer := nodes.IssueDecisionsV2{Page: core.PageOf(decisions, query.PageQuery), Document: document, IndexOwed: owed}
+	answer := nodes.IssueDecisionsV2{Page: core.PageOf(decided, query.PageQuery), IndexOwed: owed}
 	if slices.Contains(query.Include, "entries") {
 		answer.Entries = &entries
 	}

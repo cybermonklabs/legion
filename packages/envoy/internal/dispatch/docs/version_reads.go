@@ -110,26 +110,29 @@ func holdsRenderingUnder(schema pmdoc.Schema, stored string, stamp *int, declare
 var versionTextRead = `
 		select case when $3::integer is null then ''
 		            when ` + versions.DocumentSizeOf("v") + ` = $3 or v.renderer_version is distinct from $4
-		                 or ` + versions.SchemaDigestOf("v") + ` <> $5
+		                 or ` + versions.SchemaDigestOf("v") + ` <> $5 or $6::boolean
 		            then ` + versions.TextOf("v") + ` end,
-		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `
+		       v.renderer_version, coalesce(` + versions.SchemaVersionOf("v") + `, 0), ` + versions.SchemaDigestOf("v") + `, v.created_at
 		from artifact_versions v
 		where v.artifact_id = $1 and v.number = $2 and ` + versions.IsDocument("v")
 
-func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored *string, stamp *int, declared int, digest string, err error) {
+func readVersionText(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendering *string) (stored savedText, read bool, err error) {
 	var size any
+	anySize := false
 	if rendering != nil {
-		size = len(*rendering)
+		size, anySize = len(*rendering), pmdoc.HoldsWaitingOpener(*rendering)
 	}
-	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest()).
-		Scan(&stored, &stamp, &declared, &digest)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, 0, "", nil
+	var markdown *string
+	err = tx.QueryRow(ctx, versionTextRead, artifactID, number, size, pmdoc.RendererVersion, pmdoc.ServedSchema().Digest(), anySize).
+		Scan(&markdown, &stored.stamp, &stored.declared, &stored.digest, &stored.at)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && markdown == nil {
+		return savedText{}, false, nil
 	}
 	if err != nil {
-		return nil, nil, 0, "", fmt.Errorf("read document version %d: %w", number, err)
+		return savedText{}, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return stored, stamp, declared, digest, nil
+	stored.markdown = *markdown
+	return stored, true, nil
 }
 
 type latestVersionRow struct {
@@ -139,10 +142,6 @@ type latestVersionRow struct {
 	rendererVersion  *int
 	schemaVersion    int
 	taskRunStarts    map[string]int
-}
-
-func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
 }
 
 func (v latestVersionRow) stored() versions.Stored {
@@ -232,7 +231,18 @@ func (s *Service) ChangedSinceVersion(ctx context.Context, artifactID, markdown 
 	if err != nil {
 		return false, err
 	}
-	return !latest.holds(markdown), nil
+	held, err := latest.holds(ctx, s.store.Pool, artifactID, markdown)
+	return !held, err
+}
+
+// NewestVersionHolds reports whether the latest version of a document holds markdown, by the rule on which a
+// settlement writes a version.
+func (s *Service) NewestVersionHolds(ctx context.Context, artifactID, markdown string) (bool, error) {
+	latest, err := newestVersionRow(ctx, s.store.Pool, artifactID)
+	if err != nil {
+		return false, err
+	}
+	return latest.holds(ctx, s.store.Pool, artifactID, markdown)
 }
 
 func (s *Service) editedSinceVersion(ctx context.Context, artifactID string) (bool, error) {

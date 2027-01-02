@@ -94,8 +94,6 @@ let readDecisions: ReturnType<typeof spyDecisions>;
 
 const spyDecisions = () =>
   spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
-    document: null,
     entries: [],
     open_questions: [],
   });
@@ -262,8 +260,6 @@ test("comments and asks that arrive during a press are drawn once it has ended",
 
 test("a pressed decision card keeps its place and its turn while the comments above it and the document move", async () => {
   readDecisions.mockResolvedValue({
-    decisions: [],
-    document: null,
     entries: [decision],
     open_questions: [],
   });

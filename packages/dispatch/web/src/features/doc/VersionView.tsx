@@ -32,7 +32,12 @@ import { embedHighlight } from "./highlight";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
-import { type AskBlockHost, recordsAnswerState, type ServedAsk } from "./typed-block-drawing";
+import {
+  type AskBlockHost,
+  recordedAnswer,
+  recordsAnswerState,
+  type ServedAsk,
+} from "./typed-block-drawing";
 
 export interface VersionViewProps {
   artifactId: string;
@@ -69,6 +74,15 @@ export function VersionView({
 }: VersionViewProps): ReactNode {
   const root = useRef<HTMLDivElement>(null);
   const [askBlockHosts, setAskBlockHosts] = useState<readonly AskBlockHost[]>([]);
+  const recordedAsks = useMemo(() => {
+    const recorded = new Map<number, ServedAsk>();
+    for (const { key, node } of askBlockHosts) {
+      if (recordsAnswerState(node.attrs)) {
+        recorded.set(key, { rendered: recordedAnswer(node.attrs) });
+      }
+    }
+    return recorded;
+  }, [askBlockHosts]);
   const [editorHandle, setEditorHandle] = useState<EditorHandle | undefined>(undefined);
   const [highlightMissing, setHighlightMissing] = useState(false);
   const [renderError, setRenderError] = useState<string | undefined>(undefined);
@@ -278,7 +292,7 @@ export function VersionView({
                 owner={owner}
                 readOnly
                 rowResolution={false}
-                served={recordsAnswerState(host.node.attrs) ? undefined : servedAsk?.(blockId)}
+                served={recordedAsks.get(host.key) ?? servedAsk?.(blockId)}
               />
             );
           })}

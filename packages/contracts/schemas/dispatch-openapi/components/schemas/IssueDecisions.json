@@ -1,20 +1,5 @@
 {
   "properties": {
-    "decisions": {
-      "items": {
-        "$ref": "#/components/schemas/Decision"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
-    "document": {
-      "type": [
-        "null",
-        "string"
-      ]
-    },
     "entries": {
       "items": {
         "$ref": "#/components/schemas/DecisionEntry"
@@ -39,9 +24,7 @@
   },
   "required": [
     "entries",
-    "document",
-    "open_questions",
-    "decisions"
+    "open_questions"
   ],
   "type": "object"
 }

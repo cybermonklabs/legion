@@ -46,8 +46,8 @@ func TestAnAnsweredAskBlockIndexesAsALiveNodeAndTheCensusAgrees(t *testing.T) {
 	`, document).Scan(&indexed); err != nil {
 		t.Fatalf("read the ask block's indexed text: %v", err)
 	}
-	if !strings.Contains(indexed, `state="answered"`) {
-		t.Fatalf("the block index holds the ask block's text %q, want the answered block", indexed)
+	if !strings.HasPrefix(indexed, ":::ask{#decision ") || !strings.Contains(indexed, "Ship on Monday?") {
+		t.Fatalf("the block index holds the ask block's text %q, want the question", indexed)
 	}
 
 	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, nodeKind, address)

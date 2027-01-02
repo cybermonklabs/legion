@@ -25,7 +25,7 @@ import { shownEvents } from "../activity/activity-model";
 import type { ComposerOwner } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
-import { type DecisionDocuments, decisionDocumentId } from "../decision-card/change-anchor";
+import { decisionDocumentId } from "../decision-card/change-anchor";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useAsksTakenOut } from "../inbox/outstanding-answers";
@@ -396,7 +396,6 @@ export function useMarginItems(
     asksRead,
     documentShown = false,
     held = NO_THREADS,
-    issue,
     issueClosed,
     newPage = false,
     pathname = "",
@@ -404,8 +403,6 @@ export function useMarginItems(
     readonly asksRead?: MarginAsksRead;
     readonly documentShown?: boolean;
     readonly held?: ReadonlySet<string>;
-    // kept for one release: compat-objects
-    readonly issue?: DecisionDocuments;
     readonly issueClosed?: boolean;
     readonly newPage?: boolean;
     readonly pathname?: string;
@@ -664,8 +661,7 @@ export function useMarginItems(
           nodes.set(link.to.id, blockId);
         }
       }
-      // kept for one release: compat-objects
-      const documentId = decisionDocumentId(issue, decision);
+      const documentId = decisionDocumentId(decision);
       return [...nodes]
         .filter(([, blockId]) => blockFilterId === undefined || blockId === blockFilterId)
         .map(([node, blockId]) => ({
@@ -686,7 +682,6 @@ export function useMarginItems(
     blockFilterId,
     blockPlacements,
     decisionsView.data,
-    issue,
     markPlacements,
     showsDecisions,
     specRefKey,

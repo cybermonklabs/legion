@@ -83,8 +83,6 @@ function entry(blockId: string, shaped: DecisionLink[], replaced = false): Decis
 }
 
 const decisions: IssueDecisions = {
-  decisions: [],
-  document: null,
   entries: [
     entry("d-1", [link("p-plan", true), link("p-scope", false)]),
     entry(

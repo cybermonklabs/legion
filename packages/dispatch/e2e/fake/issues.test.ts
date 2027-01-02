@@ -1276,7 +1276,7 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
       status: 200,
     });
     expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?view=spec-marks`)).toEqual({
-      body: { decisions: [], document: null, entries: [], open_questions: [] },
+      body: { entries: [], open_questions: [] },
       status: 200,
     });
     expect(await call(running, "GET", `/api/v1/me/documents/${spec}/read`)).toEqual({
@@ -1304,8 +1304,6 @@ test("the Decisions tab reads the stock lease question and its saved selection",
 
   expect(read).toMatchObject({
     body: {
-      decisions: [{ asks: [LEASE_ASK], kind: "person", ref, text: question }],
-      document: null,
       entries: [
         {
           answer_state: "answered",
@@ -1329,8 +1327,6 @@ test("full Decisions keeps issue questions separate from Spec marks and refuses 
   const path = "/api/v1/issues/CORE-21/decisions";
   expect(await call(running, "GET", path)).toMatchObject({
     body: {
-      decisions: [{ asks: ["q-answered"], kind: "person" }],
-      document: null,
       entries: [
         { answer_state: "open", node: { id: "q-open", kind: "ask" }, question: "Open?" },
         {
@@ -1345,7 +1341,7 @@ test("full Decisions keeps issue questions separate from Spec marks and refuses 
     status: 200,
   });
   expect(await call(running, "GET", `${path}?view=spec-marks`)).toEqual({
-    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    body: { entries: [], open_questions: [] },
     status: 200,
   });
   for (const unsupported of [`${path}?limit=1`, "/api/v1/issues/CORE-404/decisions"]) {
@@ -1406,7 +1402,7 @@ test("the Dashboard and Spec tab reads leave unanswered what the world does not 
       .status
   ).toBe(501);
   expect(await call(running, "GET", "/api/v1/issues/CORE-2/decisions?view=spec-marks")).toEqual({
-    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    body: { entries: [], open_questions: [] },
     status: 200,
   });
   const seen = await report(running);

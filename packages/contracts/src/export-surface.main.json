@@ -212,7 +212,6 @@
     "DOCUMENT_SCHEMA_CLOSE_REASON": "constant",
     "DOC_EDIT_OPS": "constant",
     "DashboardBuilds": "type",
-    "Decision": "type",
     "DecisionBlockCheck": "type",
     "DecisionKeep": "type",
     "DecisionKeptEventPayload": "type",

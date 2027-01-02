@@ -108,9 +108,8 @@ func (h *ReviewHash) UnmarshalJSON(raw []byte) error {
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it
 // played until its retirement cleared it ("" for none), why it was retired, the approval the
-// retirement superseded, nil where the document held none standing, and the retirement's version
-// mark, the document's newest version number when it was retired (artifact_retirements'
-// versions_through), which a read at a past cut takes from the latest retirement at the cut.
+// retirement superseded, nil where the document held none standing, and the document's newest version
+// number when it was retired, which a page and a build of an earlier release require.
 type DocumentRetiredEventPayload struct {
 	ArtifactID         string              `json:"artifact_id"`
 	RefKey             string              `json:"ref_key"`
@@ -288,7 +287,8 @@ type AskApprovalApproved struct {
 	By             Actor  `json:"by"`
 }
 
-// BlockRepairedEventPayload records one server-owned typed-block repair in a version.
+// BlockRepairedEventPayload records that a version mended a typed block: it took off a flag that marked the block as
+// invalid, or it wrote the decided words of an ask back. A copy of an ask's state that Dispatch writes is no repair.
 type BlockRepairedEventPayload struct {
 	BlockID     string `json:"block_id"`
 	Version     int    `json:"version"`

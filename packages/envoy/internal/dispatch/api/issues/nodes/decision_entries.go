@@ -69,6 +69,8 @@ type decisionEntry struct {
 	model.NamedDocument
 
 	openedAt time.Time
+	decision displaymodel.Decision
+	source   core.BlockTreeSource
 }
 
 type decisionEntryNode struct {
@@ -215,14 +217,14 @@ func decisionEntriesSQL(scope string) string {
 		order by m.kind, m.id`
 }
 
-func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, []displaymodel.Decision, error) {
+func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader) ([]decisionEntry, error) {
 	return s.decisionEntriesForSpec(ctx, who, key, reader, "")
 }
 
-func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
+func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, error) {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
 	query := decisionEntriesRead()
@@ -233,7 +235,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	}
 	rows, err := tx.Query(ctx, query, args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
 	entries := []decisionEntry{}
 	for rows.Next() {
@@ -254,7 +256,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
 			&facts, &readings, &scope); err != nil {
 			rows.Close()
-			return nil, nil, fmt.Errorf("read a decision of %s: %w", key, err)
+			return nil, fmt.Errorf("read a decision of %s: %w", key, err)
 		}
 		if document && holds {
 			place := decisionEntryDocument{
@@ -302,13 +304,13 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		}
 		if err := entry.readReadings(readings); err != nil {
 			rows.Close()
-			return nil, nil, fmt.Errorf("read the readings of %s %s: %w", entry.Node.Kind, entry.Node.ID, err)
+			return nil, fmt.Errorf("read the readings of %s %s: %w", entry.Node.Kind, entry.Node.ID, err)
 		}
 		entries = append(entries, entry)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
 	nodes := make([]decisionread.Node, len(entries))
 	for index, entry := range entries {
@@ -316,13 +318,13 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	}
 	decided, err := decisionread.Decisions(ctx, tx, who, nodes)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := s.decisionDeciderTitles(ctx, tx, entries); err != nil {
-		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
 	}
 	byNode := make(map[decisionEntryNode]displaymodel.Decision, len(decided))
 	for _, decision := range decided {
@@ -341,6 +343,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			entry.KeptBy, entry.KeptTextSum = &keptBy, &keptSum
 		}
 		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decision.Links
+		entry.decision = decision
 		entry.FromAsk = []string{}
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
@@ -352,24 +355,14 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(specRefKey) })
 	}
 	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
-	// kept for one release: compat-objects
-	decisions := []displaymodel.Decision{}
-	// kept for one release: compat-objects
-	compatNodes := []decisionEntryNode{}
-	// kept for one release: compat-objects
-	for _, entry := range entries {
-		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered) {
-			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
-			compatNodes = append(compatNodes, entry.Node)
-		}
-	}
 	called, prefixes, err := s.entryBlockSources(ctx, entries, reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
 	}
 	for index := range entries {
 		entry := &entries[index]
-		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, called[entry.Node])
+		entry.source = called[entry.Node]
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text, entry.source)
 		texttrees.RegisterAskTexts(reader, entry.askContent(), entry.treeField)
 		texttrees.RegisterSelectedLabels(reader, entry.Selected, &entry.SelectedTrees)
 		for at := range entry.Readings {
@@ -389,18 +382,39 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			}
 		}
 	})
-	// kept for one release: compat-objects
-	for index := range decisions {
-		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+	return entries, nil
+}
+
+// DecidedOf returns the entries that hold a decision, each as the row that /api/v2 pages.
+func DecidedOf(entries []decisionEntry, reader *texttrees.Reader) []displaymodel.Decision {
+	decided := make([]displaymodel.Decision, 0, len(entries))
+	sources := make([]core.BlockTreeSource, 0, len(entries))
+	for _, entry := range entries {
+		if entry.isDecided() {
+			decided, sources = append(decided, entry.decidedRow()), append(sources, entry.source)
+		}
 	}
-	return entries, decisions, nil
+	for index := range decided {
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decided[index].TextTree, decided[index].Text, sources[index])
+	}
+	return decided
+}
+
+func (entry decisionEntry) isDecided() bool {
+	return entry.Kind == "agent" || entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered
+}
+
+func (entry decisionEntry) decidedRow() displaymodel.Decision {
+	row := entry.decision
+	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && row.Kept == nil {
+		row.Kind = "person"
+	}
+	row.NamedDocument = entry.NamedDocument
+	return row
 }
 
 func (entry decisionEntry) shapedSpec(refKey string) bool {
-	if entry.Kind != "agent" && (entry.AnswerState == nil || *entry.AnswerState != asks.StateAnswered) {
-		return false
-	}
-	return slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
+	return entry.isDecided() && slices.ContainsFunc(entry.Shaped, func(link displaymodel.DecisionLink) bool {
 		return strings.HasPrefix(link.To.ID, refKey+"#")
 	})
 }
@@ -479,15 +493,6 @@ func (s *Server) entryBlockSources(
 	}
 	maps.Copy(prefixes, placed)
 	return called, prefixes, nil
-}
-
-// kept for one release: compat-objects
-func compatDecision(entry decisionEntry, decision displaymodel.Decision) displaymodel.Decision {
-	if entry.Node.Kind == refs.BlockNodeKind && entry.DecidedBy != nil && entry.DecidedBy.Kind == graphstore.KindPerson && decision.Kept == nil {
-		decision.Kind = "person"
-	}
-	decision.NamedDocument = entry.NamedDocument
-	return decision
 }
 
 func (entry decisionEntry) before(other decisionEntry) bool {

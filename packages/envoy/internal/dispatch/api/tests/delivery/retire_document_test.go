@@ -80,18 +80,15 @@ func TestRetireDocument(t *testing.T) {
 	if err := json.Unmarshal(payload, &written); err != nil {
 		t.Fatalf("decode the document.retired payload %s: %v", payload, err)
 	}
-	var mark, newest int64
-	if err := database.Pool.QueryRow(ctx, `
-		select r.versions_through, (select max(v.number) from artifact_versions v where v.artifact_id = r.artifact_id)
-		from artifact_retirements r where r.artifact_id = $1
-	`, verification.ID).Scan(&mark, &newest); err != nil {
-		t.Fatalf("read the retirement's version mark: %v", err)
+	var newest int64
+	if err := database.Pool.QueryRow(ctx, `select max(number) from artifact_versions where artifact_id = $1`, verification.ID).Scan(&newest); err != nil {
+		t.Fatalf("read the retired document's newest version: %v", err)
 	}
 	if retirements != 1 || written.Reason != "The test retires it." || written.Role != model.ArtifactRoleVerification ||
 		written.SupersededApproval == nil || written.SupersededApproval.ReviewID != approval.ID || retirement.Event.Type != model.DocumentRetiredEventType ||
-		written.VersionsThrough != mark || mark != newest {
-		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and the version mark %d of the row, its newest version %d",
-			retirements, written, retirement.Event.Type, mark, newest)
+		written.VersionsThrough != newest {
+		t.Fatalf("the retirement appended %d document.retired event(s) with %+v (returned %s), want one naming the reason, the role, alice's approval and its newest version %d",
+			retirements, written, retirement.Event.Type, newest)
 	}
 
 	if state := apitest.ApprovalStateOf(t, handler, verification.ID); state == "approved" || state != "stale" {

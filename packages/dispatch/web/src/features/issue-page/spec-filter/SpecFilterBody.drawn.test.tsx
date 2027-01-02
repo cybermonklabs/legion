@@ -2,7 +2,6 @@ import { beforeAll, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type {
   Actor,
   CheckBlock,
-  Decision,
   DecisionLink,
   IssueCheckResults,
   IssueCoverage,
@@ -40,7 +39,7 @@ import { KeymapProvider } from "../../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { useKeymapScope } from "../../../hooks/keymap";
 import { pageFocusedRow } from "../../../theme/classes";
-import { KEY } from "../../decision-card/decision-fixture";
+import { KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
@@ -162,7 +161,7 @@ beforeAll(async () => {
 
 function drawBody(
   tree: TreeNode,
-  made: readonly Decision[] = [],
+  made: readonly MadeDecision[] = [],
   {
     asks = "answered",
     blocks = "answered",
@@ -946,8 +945,6 @@ function holdTreeReads(client: QueryClient): void {
   client.setQueryData(issueCoverageQuery(KEY).queryKey, coverageRead([]));
   client.setQueryData(issueResultsQuery(KEY).queryKey, resultsOf([]));
   client.setQueryData(issueDecisionsQuery(KEY, true).queryKey, {
-    decisions: [],
-    document: null,
     open_questions: [],
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);

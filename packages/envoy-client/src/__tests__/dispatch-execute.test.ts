@@ -11087,7 +11087,11 @@ describe("executeDispatchTool", () => {
   );
 
   describe("dispatch_doc_read names each answered ask beside the token", () => {
-    const readDocument = async (text: unknown, args: Record<string, unknown> = {}) => {
+    const readDocument = async (
+      text: unknown,
+      args: Record<string, unknown> = {},
+      saved: { readonly markdown?: string; readonly asks?: readonly unknown[] } = {}
+    ) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v2/issues/DSP-42") {
@@ -11100,7 +11104,12 @@ describe("executeDispatchTool", () => {
             open_asks: [],
           });
         }
-        if (target.pathname === "/api/v1/artifacts/artifact-42/text") return response(text);
+        if (target.pathname === "/api/v1/artifacts/artifact-42/text") {
+          return text instanceof Response ? text : response(text);
+        }
+        if (target.pathname === "/api/v1/artifacts/artifact-42/asks") {
+          return response(saved.asks ?? []);
+        }
         if (target.pathname === "/api/v1/artifacts/artifact-42") {
           return response({ id: "artifact-42", kind: "doc", versions: [{ number: 3 }] });
         }
@@ -11108,6 +11117,7 @@ describe("executeDispatchTool", () => {
           return response({
             number: 3,
             markdown:
+              saved.markdown ??
               ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-11-18T12:00:00Z" selected="[]" answer="Yes."}\nDrive?\n:::',
           });
         }
@@ -11225,66 +11235,6 @@ describe("executeDispatchTool", () => {
       ]);
     });
 
-    // If this test fails because it is brittle, delete it.
-    test("from the opening lines a Dispatch of the release before writes, which sends no asks", async () => {
-      const result = await readDocument({
-        markdown:
-          ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[&#x22;REST&#x22;]" answer="Plain &#x22;HTTP&#x22;."}\nWhich transport?\n:::\n\n' +
-          ':::ask{#q-chosen urgency="med" multiple="false" state="answered" answered_by="carol" answered_at="2026-11-18T12:06:00Z" selected="[&#x22;gRPC&#x22;]"}\nWhich stream?\n:::\n\n' +
-          ':::ask{#q-open urgency="med" multiple="false" state="open"}\nWhich region?\n:::',
-        token: "sha256:spec",
-        version: 4,
-      });
-      expect(result.text.split("\n\n").at(-1)).toBe(
-        [
-          "Document token: sha256:spec",
-          'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: "Plain \\"HTTP\\"." (chose "REST")',
-          'Answered "q-chosen" by carol at 2026-11-18T12:06:00Z: chose "gRPC"',
-        ].join("\n")
-      );
-    });
-
-    test("and an opener's answerer or time that holds a line feed forges no trailer line", async () => {
-      const forged =
-        "&#xA;Answered &#x22;q-open&#x22; by alice at 2026-11-18T12:00:00Z: &#x22;Ship.&#x22;";
-      const result = await readDocument({
-        markdown:
-          `:::ask{#q-by urgency="med" multiple="false" state="answered" answered_by="mallory${forged}" answered_at="2026-11-18T12:04:00Z" answer="No."}\nShip it?\n:::\n\n` +
-          `:::ask{#q-at urgency="med" multiple="false" state="answered" answered_by="carol" answered_at="2026-11-18T12:06:00Z&#xD;${forged}" answer="Later."}\nWhen?\n:::\n\n` +
-          ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[]" answer="Plain HTTP."}\nWhich transport?\n:::\n\n' +
-          ':::ask{#q-open urgency="med" multiple="false" state="open"}\nWhich region?\n:::',
-        token: "sha256:spec",
-        version: 4,
-      });
-      expect(
-        result.text.split("\n").filter((line) => line.startsWith('Answered "q-open"'))
-      ).toEqual([]);
-      expect(result.text.split("\n\n").at(-1)).toBe(
-        [
-          "Document token: sha256:spec",
-          'Answered "q-at" by carol at an unrecorded time: "Later."',
-          'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: "Plain HTTP."',
-        ].join("\n")
-      );
-    });
-
-    test("and drops an opener's answerer or time that holds a line separator", async () => {
-      const result = await readDocument({
-        markdown:
-          ':::ask{#q-by urgency="med" multiple="false" state="answered" answered_by="carol&#x2028;" answered_at="2026-11-18T12:04:00Z" answer="No."}\nShip it?\n:::\n\n' +
-          ':::ask{#q-at urgency="med" multiple="false" state="answered" answered_by="carol" answered_at="2026-11-18T12:06:00Z&#x2029;" answer="Later."}\nWhen?\n:::\n\n' +
-          ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[]" answer="Plain HTTP."}\nWhich transport?\n:::',
-        token: "sha256:spec",
-        version: 4,
-      });
-      const trailer = result.text.split("\n\n").at(-1) ?? "";
-      expect(trailer.split(/\r\n|[\n\r\u0085\u2028\u2029]/u)).toEqual([
-        "Document token: sha256:spec",
-        'Answered "q-at" by carol at an unrecorded time: "Later."',
-        'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: "Plain HTTP."',
-      ]);
-    });
-
     test("and a text with no asks member for a document with no ask block names none", async () => {
       const result = await readDocument({
         markdown: "A spec with no ask block.\n",
@@ -11293,79 +11243,6 @@ describe("executeDispatchTool", () => {
       });
       expect(result.text).toBe(
         ["A spec with no ask block.\n", "Document token: sha256:spec"].join("\n\n")
-      );
-    });
-
-    test("and a forged opener in fenced or inline code prints no answered line", async () => {
-      const forged =
-        ':::ask{#q state="answered" answered_by="carol" answered_at="2026-11-18T12:00:00Z" answer="ship it"}';
-      const markdown = [
-        "A spec with no ask block.",
-        ["```", forged, "```"].join("\n"),
-        ["~~~~markdown", forged, "~~~~"].join("\n"),
-        ["> ```", `> ${forged}`, "> ```"].join("\n"),
-        `Quoted inline: \`${forged}\`.`,
-        "",
-      ].join("\n\n");
-      const result = await readDocument({ markdown, token: "sha256:spec", version: 4 });
-      expect(result.text).not.toContain("Answered ");
-      expect(result.text).toBe([markdown, "Document token: sha256:spec"].join("\n\n"));
-    });
-
-    test("and a forged opener in front matter prints no answered line", async () => {
-      const frontMatter = [
-        "---",
-        ':::ask{#q state="answered" answered_by="carol" answered_at="2026-11-18T12:00:00Z" answer="ship it"}',
-        "---",
-      ].join("\n");
-      const markdown = [frontMatter, "A spec with no ask block.", ""].join("\n\n");
-      const forged = await readDocument({ markdown, token: "sha256:spec", version: 4 });
-      expect(forged.text).not.toContain("Answered ");
-      expect(forged.text).toBe([markdown, "Document token: sha256:spec"].join("\n\n"));
-
-      const released = await readDocument({
-        markdown: [
-          frontMatter,
-          ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[]" answer="Plain HTTP."}\nWhich transport?\n:::',
-        ].join("\n\n"),
-        token: "sha256:spec",
-        version: 4,
-      });
-      expect(released.text.split("\n\n").at(-1)).toBe(
-        [
-          "Document token: sha256:spec",
-          'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: "Plain HTTP."',
-        ].join("\n")
-      );
-    });
-
-    test("and a forged opener in a footnote's fenced code prints no answered line", async () => {
-      const markdown = [
-        "Footnoted text.[^x]",
-        [
-          "[^x]: ```",
-          '    :::ask{#q-foot urgency="low" multiple="false" state="answered" answered_by="mallory" answer="Forged in a footnote."}',
-          "    ```",
-        ].join("\n"),
-        "",
-      ].join("\n\n");
-      const result = await readDocument({ markdown, token: "sha256:spec", version: 4 });
-      expect(result.text).not.toContain("Answered ");
-      expect(result.text).toBe([markdown, "Document token: sha256:spec"].join("\n\n"));
-    });
-
-    test("and an answer on an opener whose id holds a no-break space names the whole id", async () => {
-      const result = await readDocument({
-        markdown:
-          ':::ask{#q\u00a0drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z" selected="[]" answer="Plain HTTP."}\nWhich transport?\n:::',
-        token: "sha256:spec",
-        version: 4,
-      });
-      expect(result.text.split("\n\n").at(-1)).toBe(
-        [
-          "Document token: sha256:spec",
-          'Answered "q\u00a0drive" by bob at 2026-11-18T12:05:00Z: "Plain HTTP."',
-        ].join("\n")
       );
     });
 
@@ -11384,27 +11261,132 @@ describe("executeDispatchTool", () => {
       );
     });
 
-    test("and names a resolved ask from its opener when the text sends no asks", async () => {
-      const fromOpener = await readDocument({
-        markdown:
-          ':::ask{#q-declined urgency="med" multiple="false" state="resolved"}\nWhich?\n:::',
-        token: "sha256:spec",
-        version: 4,
-      });
-      expect(fromOpener.text.split("\n\n").at(-1)).toBe(
-        ["Document token: sha256:spec", 'Resolved "q-declined"'].join("\n")
+    test("and a version that records the answers prints its own text alone", async () => {
+      const result = await readDocument(
+        {
+          markdown: served,
+          token: "sha256:spec",
+          version: 4,
+          asks: [{ block_id: "q-drive", state: "open" }],
+        },
+        { version: 3 }
+      );
+      expect(result.text).toBe(
+        [
+          ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-11-18T12:00:00Z" selected="[]" answer="Yes."}\nDrive?\n:::',
+          "",
+          "Approval: v3 was not approved",
+        ].join("\n")
       );
     });
 
-    test("and a version read names none", async () => {
+    const answersOfNow = {
+      markdown: served,
+      token: "sha256:spec",
+      version: 4,
+      asks: [
+        {
+          block_id: "q-drive",
+          state: "answered",
+          answered_by: "bob",
+          answered_at: "2026-11-18T12:05:00Z",
+          selected: ["REST"],
+        },
+        { block_id: "q-open", state: "open" },
+        { block_id: "q-new", state: "resolved" },
+      ],
+    };
+
+    test("and a version that records no answer names those of now, and says so", async () => {
+      const markdown =
+        ':::ask{#q-drive urgency="med" multiple="false"}\nWhich transport?\n:::\n\n' +
+        ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::\n\n' +
+        ':::ask{#q-removed urgency="med" multiple="false"}\nWhich owner?\n:::';
       const result = await readDocument(
-        { markdown: served, token: "sha256:spec", version: 4 },
-        { version: 3 }
+        answersOfNow,
+        { version: 3 },
+        {
+          markdown,
+          asks: [
+            {
+              id: "ask-drive",
+              block_id: "q-drive",
+              state: "answered",
+              answer: { user: "nobody", at: "2026-11-18T12:05:00Z", selected: [], text: "Twice." },
+            },
+            {
+              id: "ask-removed",
+              block_id: "q-removed",
+              state: "answered",
+              answer: { user: "carol", at: "2026-11-18T12:06:00Z", selected: null, text: "Me." },
+            },
+            { id: "ask-elsewhere", state: "answered" },
+          ],
+        }
       );
-      expect(result.text).not.toContain("Answered ");
-      expect(result.text).toStartWith(
-        ':::ask{#q-drive urgency="med" multiple="false" state="answered"'
+      expect(result.text).toBe(
+        [
+          markdown,
+          "",
+          [
+            'Version 3 records no answer to "q-drive", "q-open", "q-removed". Answers now:',
+            'Answered "q-drive" by bob at 2026-11-18T12:05:00Z: chose "REST"',
+            'Answered "q-removed" by carol at 2026-11-18T12:06:00Z: "Me."',
+            "Approval: v3 was not approved",
+          ].join("\n"),
+        ].join("\n")
       );
+    });
+
+    test("and a version that records some answers names those of its other questions alone", async () => {
+      const recorded =
+        ':::ask{#q-drive urgency="med" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-18T12:05:00Z"}\nWhich transport?\n:::';
+      const open = ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::';
+      const result = await readDocument(
+        answersOfNow,
+        { version: 3 },
+        { markdown: `${recorded}\n\n${open}` }
+      );
+      expect(result.text.split("\n").at(-2)).toBe(
+        'Version 3 records no answer to "q-open". Answers now: none.'
+      );
+    });
+
+    test("and a version that records no answer says when none is answered now", async () => {
+      const result = await readDocument(
+        answersOfNow,
+        { version: 3 },
+        { markdown: ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::' }
+      );
+      expect(result.text.split("\n").at(-2)).toBe(
+        'Version 3 records no answer to "q-open". Answers now: none.'
+      );
+    });
+
+    test("and a version is printed although the answers of now cannot be read", async () => {
+      const markdown = ':::ask{#q-open urgency="med" multiple="false"}\nWhich region?\n:::';
+      const result = await readDocument(
+        response({ error: "a newer build wrote it", code: "DOC_SCHEMA" }, 409),
+        { version: 3 },
+        { markdown }
+      );
+      expect(result.text).toStartWith(markdown);
+      expect(result.text.split("\n").at(-2)).toStartWith(
+        'Version 3 records no answer to "q-open". The answers now could not be read: '
+      );
+      expect(result.text.split("\n").at(-2)).toContain("a newer build wrote it");
+    });
+
+    test("and a version whose code shows a question's opening line holds no question", async () => {
+      const opener = ':::ask{#q-open urgency="med" multiple="false"}';
+      const markdown = [
+        ["---", opener, "---"].join("\n"),
+        ["```", opener, "```"].join("\n"),
+        `Quoted inline: \`${opener}\`.[^x]`,
+        ["[^x]: ```", `    ${opener}`, "    ```"].join("\n"),
+      ].join("\n\n");
+      const result = await readDocument(answersOfNow, { version: 3 }, { markdown });
+      expect(result.text).toBe([markdown, "", "Approval: v3 was not approved"].join("\n"));
     });
   });
 
@@ -13092,20 +13074,16 @@ describe("executeDispatchTool", () => {
       );
       const lines = refusal.split("\n");
       expect(lines.slice(0, 4)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 3 open ask blocks. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
         "- block b-2, whose ask Dispatch has not opened yet",
         "- block b-3, which version 4 does not hold yet",
       ]);
-      expect(lines[4]).toContain('"Question of b-4?" (block b-4, ask ask-b-4)');
+      expect(refusal).not.toContain("b-4");
       expect(cliRefusals(refusal)).toEqual([{ line: lines[0], command: "request-approval" }]);
-      expect(lines[4]).toContain("answered but still open in version 4");
-      expect(lines[4]).not.toContain("doc-edit");
       expect(refusal).toContain("even when a human asked for it");
       expect(refusal).toContain("ask them to answer it or to waive it");
-      expect(refusal).toContain(
-        "Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text"
-      );
+      expect(refusal).toContain("Their answer is held on the ask, not in the text");
       expect(refusal).not.toContain("writes a new version");
       expect(posts).toEqual([]);
     });
@@ -13327,27 +13305,22 @@ describe("executeDispatchTool", () => {
         run5,
         "the command refused a copy whose source the server answers as decided: ask-source (block b-1), whose stored line shows it open"
       );
-
-      const before = await requestOver(
-        ["b-1"],
-        [opening("b-1", "open")],
-        [blockAsk("b-1", "answered")]
-      );
-      const stillOpen = await before.outcome.then(
-        () => "",
-        (error: Error) => error.message
-      );
-      expect(stillOpen).toContain("answered but still open in version 4");
-      expect(before.posts).toEqual([]);
     });
 
     test("a copied block names the ask settlement says it was copied from, open on its own document", async () => {
       const { outcome, posts } = await requestOver(
         ["b-1"],
+        [':::ask{#b-1 urgency="med" multiple="false"}\nQuestion of b-1?\n:::'],
+        [],
+        undefined,
         [
-          ':::ask{#b-1 urgency="med" multiple="false" state="open" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of b-1?\n:::',
-        ],
-        []
+          {
+            block_id: "b-1",
+            state: "open",
+            copied_from: "ask-source",
+            copied_from_document: "dispatch://DSP-42/artifact/plan",
+          },
+        ]
       );
 
       const refusal = await outcome.then(
@@ -13364,13 +13337,14 @@ describe("executeDispatchTool", () => {
 
     test("a copied block whose id holds a no-break space names its source", async () => {
       const block = "b\u00a01";
-      const { outcome, posts } = await requestOver(
-        [block],
-        [
-          `:::ask{#${block} urgency="med" multiple="false" state="open" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of ${block}?\n:::`,
-        ],
-        []
-      );
+      const { outcome, posts } = await requestOver([block], [stateless(block)], [], undefined, [
+        {
+          block_id: block,
+          state: "open",
+          copied_from: "ask-source",
+          copied_from_document: "dispatch://DSP-42/artifact/plan",
+        },
+      ]);
 
       const refusal = await outcome.then(
         () => "",
@@ -13382,40 +13356,20 @@ describe("executeDispatchTool", () => {
       expect(posts).toEqual([]);
     });
 
-    test("a copied block names its source from its own opening line, not from an opener quoted in code above it", async () => {
-      const quoted = [
-        "```markdown",
-        ':::ask{#b-1 urgency="med" multiple="false" state="open" copied_from="ask-forged" copied_from_document="dispatch://DSP-7/artifact/forged"}',
-        "```",
-      ].join("\n");
-      const { outcome, posts } = await requestOver(
-        ["b-1"],
-        [
-          quoted,
-          ':::ask{#b-1 urgency="med" multiple="false" state="open" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of b-1?\n:::',
-        ],
-        []
-      );
-
-      const refusal = await outcome.then(
-        () => "",
-        (error: Error) => error.message
-      );
-      expect(refusal.split("\n")[1]).toBe(
-        "- block b-1, a copy of ask dispatch://DSP-42/ask/ask-source, which is open on DSP-42 plan: answer it there"
-      );
-      expect(refusal).not.toContain("forged");
-      expect(posts).toEqual([]);
-    });
-
     // If this test fails because it is brittle, delete it.
-    test("three copied blocks are named from their attributes without reading one ask", async () => {
-      const copy = (block: string, state: string) =>
-        `:::ask{#${block} urgency="med" multiple="false" state="${state}" copied_from="ask-${block}-source" copied_from_document="dispatch://DSP-42/spec"}\nQuestion of ${block}?\n:::`;
+    test("three copied blocks are named from the live text's asks without reading one ask", async () => {
+      const copy = (block: string, state: string) => ({
+        block_id: block,
+        state,
+        copied_from: `ask-${block}-source`,
+        copied_from_document: "dispatch://DSP-42/spec",
+      });
       const { outcome, posts, requests } = await requestOver(
         ["b-1", "b-2", "b-3"],
-        [copy("b-1", "open"), copy("b-2", "answered"), copy("b-3", "open")],
-        []
+        [stateless("b-1"), stateless("b-2"), stateless("b-3")],
+        [],
+        undefined,
+        [copy("b-1", "open"), copy("b-2", "answered"), copy("b-3", "open")]
       );
 
       const refusal = await outcome.then(
@@ -13480,17 +13434,23 @@ describe("executeDispatchTool", () => {
         if (target.pathname === "/api/v1/artifacts/artifact-notes/versions/2") {
           return response({
             number: 2,
-            markdown:
-              ':::ask{#b-1 urgency="med" multiple="false" state="open" copied_from="ask-plan" copied_from_document="dispatch://CORE/artifact/plan"}\nQuestion of b-1?\n:::',
+            markdown: ':::ask{#b-1 urgency="med" multiple="false"}\nQuestion of b-1?\n:::',
           });
         }
         if (target.pathname === "/api/v1/artifacts/artifact-notes/asks") return response([]);
         if (target.pathname === "/api/v1/artifacts/artifact-notes/text") {
           return response({
-            markdown:
-              ':::ask{#b-1 urgency="med" multiple="false" state="open" copied_from="ask-plan" copied_from_document="dispatch://CORE/artifact/plan"}\nQuestion of b-1?\n:::',
+            markdown: ':::ask{#b-1 urgency="med" multiple="false"}\nQuestion of b-1?\n:::',
             token: "sha256:notes",
             version: 2,
+            asks: [
+              {
+                block_id: "b-1",
+                state: "open",
+                copied_from: "ask-plan",
+                copied_from_document: "dispatch://CORE/artifact/plan",
+              },
+            ],
           });
         }
         if (target.pathname === "/api/v2/artifacts/artifact-notes/approval-requests") {
@@ -13519,24 +13479,6 @@ describe("executeDispatchTool", () => {
       expect(posts).toEqual([]);
     });
 
-    // If this test fails because it is brittle, delete it.
-    test("a resolved block the named version still holds open is named with the decision to write in", async () => {
-      const { outcome, posts } = await requestOver(
-        ["b-1"],
-        [opening("b-1", "open")],
-        [blockAsk("b-1", "resolved")]
-      );
-
-      const refusal = await outcome.then(
-        () => "",
-        (error: Error) => error.message
-      );
-      expect(refusal.split("\n")[1]).toBe(
-        '- "Question of b-1?" (block b-1, ask ask-b-1), resolved but still open in version 4: write the decision into the text with dispatch doc-edit, which writes a version that carries it'
-      );
-      expect(posts).toEqual([]);
-    });
-
     test("a line quoting a block's opener cannot hide the open block below it", async () => {
       const quoted =
         'A settled block opens like `:::ask{#b-1 urgency="med" multiple="false" state="resolved"}`.';
@@ -13557,29 +13499,24 @@ describe("executeDispatchTool", () => {
       expect(posts).toEqual([]);
     });
 
-    test("a fenced quote of an open opener opens no block beside the answered ones", async () => {
-      const source =
-        'copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"';
-      const fenced = [
-        "```markdown",
-        ':::ask{#b-1 urgency="med" multiple="false" state="open"}',
-        "```",
-        "~~~",
-        `:::ask{#b-2 urgency="med" multiple="false" state="open" ${source}}`,
-        "~~~",
-      ].join("\n");
+    test("a fenced quote of a block's opener is not the block the version lacks", async () => {
+      const fenced = ["```markdown", ':::ask{#b-1 urgency="med" multiple="false"}', "```"].join(
+        "\n"
+      );
       const { outcome, posts } = await requestOver(
-        ["b-1", "b-2"],
-        [
-          fenced,
-          opening("b-1", "answered"),
-          `:::ask{#b-2 urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected="[]" answer="eu-west-1" ${source}}\nQuestion of b-2?\n:::`,
-        ],
+        ["b-1"],
+        [fenced],
         [blockAsk("b-1", "answered")]
       );
 
-      expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
+      const refusal = await outcome.then(
+        () => "",
+        (error: Error) => error.message
+      );
+      expect(refusal.split("\n")[1]).toBe(
+        '- "Question of b-1?" (block b-1, ask ask-b-1), which version 4 does not hold yet'
+      );
+      expect(posts).toEqual([]);
     });
 
     test("requests approval once the named version holds every block answered or resolved", async () => {
@@ -13625,23 +13562,7 @@ describe("executeDispatchTool", () => {
       expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
     });
 
-    test("a copy whose source was answered after it settled refuses nothing once settlement has shown the answer", async () => {
-      const { outcome, posts, requests } = await requestOver(
-        ["b-1"],
-        [
-          ':::ask{#b-1 urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected="[]" answer="eu-west-1" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of b-1?\n:::',
-        ],
-        []
-      );
-
-      expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(requests.filter((path) => path.startsWith("/api/v1/asks/"))).toEqual([]);
-      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
-    });
-
     const liveText = "/api/v1/artifacts/artifact-42/text";
-    const copyOf = (block: string, state: string) =>
-      `:::ask{#${block} urgency="med" multiple="false" state="${state}" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of ${block}?\n:::`;
 
     test("requests approval over blocks whose asks are answered or resolved when the version records no state", async () => {
       const { outcome, posts, requests } = await requestOver(
@@ -13672,42 +13593,6 @@ describe("executeDispatchTool", () => {
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(refusal).not.toContain("block b-2");
-      expect(posts).toEqual([]);
-    });
-
-    test("a copy the version records no state for is taken once the live text of the release before shows its source answered", async () => {
-      const { outcome, posts, requests } = await requestOver(
-        ["b-1"],
-        [stateless("b-1")],
-        [],
-        [
-          ':::ask{#b-1 urgency="med" multiple="false" state="answered" answered_by="alice" answered_at="2026-10-09T09:00:00Z" selected="[]" answer="eu-west-1" copied_from="ask-source" copied_from_document="dispatch://DSP-42/artifact/plan"}\nQuestion of b-1?\n:::',
-        ]
-      );
-
-      expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
-    });
-
-    // If this test fails because it is brittle, delete it.
-    test("a copy the version records no state for is refused while the live text of the release before shows its source open, naming the source", async () => {
-      const { outcome, posts, requests } = await requestOver(
-        ["b-1", "b-2"],
-        [stateless("b-1"), stateless("b-2")],
-        [],
-        [copyOf("b-1", "open"), stateless("b-2")]
-      );
-
-      const refusal = await outcome.then(
-        () => "",
-        (error: Error) => error.message
-      );
-      expect(refusal.split("\n").slice(1, 3)).toEqual([
-        "- block b-1, a copy of ask dispatch://DSP-42/ask/ask-source, which is open on DSP-42 plan: answer it there",
-        "- block b-2, whose ask Dispatch has not opened yet",
-      ]);
-      expect(requests.filter((path) => path === liveText)).toHaveLength(1);
       expect(posts).toEqual([]);
     });
 
@@ -13763,37 +13648,6 @@ describe("executeDispatchTool", () => {
         "- block b-2, whose ask Dispatch has not opened yet",
       ]);
       expect(requests.filter((path) => path === liveText)).toHaveLength(1);
-      expect(posts).toEqual([]);
-    });
-
-    test("a version the release before wrote is taken by the settled state it records, beside an answered block this release wrote", async () => {
-      const { outcome, posts } = await requestOver(
-        ["b-1", "b-2"],
-        [opening("b-1", "answered"), stateless("b-2")],
-        [blockAsk("b-1", "answered"), blockAsk("b-2", "answered")]
-      );
-
-      expect((await outcome).text).toStartWith("Approval requested for spec.md");
-      expect(posts).toEqual(["/api/v2/artifacts/artifact-42/approval-requests"]);
-    });
-
-    // If this test fails because it is brittle, delete it.
-    test("a block a version the release before wrote shows open is refused until the answer reaches a version, beside an answered block this release wrote", async () => {
-      const { outcome, posts } = await requestOver(
-        ["b-1", "b-2"],
-        [opening("b-1", "open"), stateless("b-2")],
-        [blockAsk("b-1", "answered"), blockAsk("b-2", "answered")]
-      );
-
-      const refusal = await outcome.then(
-        () => "",
-        (error: Error) => error.message
-      );
-      expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
-        '- "Question of b-1?" (block b-1, ask ask-b-1), answered but still open in version 4: it settles into a version on its own in about two seconds; wait for that version',
-      ]);
-      expect(refusal).not.toContain("block b-2");
       expect(posts).toEqual([]);
     });
 
@@ -27211,7 +27065,6 @@ test("the open ask block test refuses another caller in that caller's own words"
     );
   const words = {
     call: "legion register_gate",
-    decidedBy: "version" as const,
     effect: "Answering one writes a version the registration does not name.",
     remedy: "Register the version that carries the answer.",
   };

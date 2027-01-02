@@ -72,7 +72,7 @@ func (s *Server) DocumentText(ctx context.Context, artifactID, place string, wit
 		}
 	}
 	// kept for one release: stored-ask-state
-	version, unsettled, err := versionOfText(ctx, s.Deps.Store.Pool, artifactID, text.Kept)
+	version, unsettled, err := s.versionOfText(ctx, artifactID, text.Kept)
 	if err != nil {
 		return ArtifactText{}, err
 	}
@@ -128,8 +128,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 	type textRead struct {
 		references map[string]model.BlockReferences
 		embedding  map[string]string
-		version    *int
-		unsettled  bool
+		versions   versionsOfText
 	}
 	reads := make([]textRead, len(texts))
 	batch := &pgx.Batch{}
@@ -145,7 +144,7 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 		// kept for one release: stored-ask-state
 		batch.Queue(versionOfTextStatement, artifactID, texts[index].Kept).QueryRow(func(row pgx.Row) error {
 			var err error
-			reads[index].version, reads[index].unsettled, err = scanVersionOfText(row)
+			reads[index].versions, err = scanVersionsOfText(row)
 			return err
 		})
 	}
@@ -157,15 +156,23 @@ func (s *Server) describedTexts(ctx context.Context, artifactIDs []string, texts
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
 		return nil, err
 	}
+	if err := tx.Rollback(ctx); err != nil {
+		return nil, err
+	}
 	answers := make([]ArtifactText, len(texts))
 	for index, text := range texts {
 		read := &reads[index]
+		// kept for one release: stored-ask-state
+		version, unsettled, err := s.versionHolding(ctx, artifactIDs[index], text.Kept, read.versions)
+		if err != nil {
+			return nil, err
+		}
 		var blocks *[]model.ArtifactBlock
 		if withBlocks {
 			describeBlocksFrom(text.Blocks, read.references, read.embedding)
 			blocks = textBlocks(text.Blocks)
 		}
-		answers[index] = answeredText(text, blocks, read.version, read.unsettled)
+		answers[index] = answeredText(text, blocks, version, unsettled)
 	}
 	return answers, nil
 }

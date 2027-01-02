@@ -21,9 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"or a decision a person decided that nobody kept, the asks it came from, its uncertainty, whether it is " +
 			"replaced, the version its words last changed in, the keep a person recorded, whether it waits for review, " +
 			"and one link per spec node it shaped, each stale when the decision's words changed after the tie and the " +
-			"node's text has not changed since. No read answers from the text of a decisions document. limit 1 to 200 " +
-			"(default 50) and offset; document is the dispatch:// address of the issue's decisions document, or null if none stands. " +
-			"A retired document stands again if it has a version newer than its latest retirement, or a content-changing update or checkpoint above its retirement's update mark. " +
+			"node's text has not changed since. limit 1 to 200 (default 50) and offset. " +
 			"include=open_questions adds open_questions beside them, its open asks whose " +
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. " +
 			"include=entries adds entries beside them, always whole: limit and offset page items alone, so a caller that " +
@@ -50,8 +48,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"state but gone, whose part_of reaches it, with its state and its authored_by, null where it holds none). An " +
 			"entry whose stored value does not parse is left out and logged. " +
 			"view=spec-marks narrows items, total and entries to the decisions and the answered asks that shaped a block of " +
-			"the issue's spec, each with every link it holds, and an issue with no spec answers none; it changes neither " +
-			"document nor open_questions. " +
+			"the issue's spec, each with every link it holds, and an issue with no spec answers none; it does not " +
+			"change open_questions. " +
 			"index_owed names the documents whose block index is behind, as GET /api/v1/issues/{key}/decisions answers it. 404 ISSUE_NOT_FOUND.",
 		Handler:  (&Server{Server: s}).listIssueDecisionsV2,
 		Resource: "decisions", Kind: core.KindCollectionForAPI, Key: "{block_id}",

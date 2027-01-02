@@ -12,9 +12,10 @@ import (
 )
 
 type respellCandidate struct {
-	block              pmdoc.BlockOffset
-	body, sum, excerpt string
-	storedAt           int
+	block                pmdoc.BlockOffset
+	body, sum, excerpt   string
+	storedAt             int
+	otherRenderer, alone bool
 }
 
 // KeptVersions answers the version of each block of ids that the next indexing of markdown, a
@@ -32,7 +33,7 @@ func KeptVersions(ctx context.Context, q store.Queryer, artifactID, markdown str
 		if !other || !slices.Contains(ids, block.ID) || !nodes.node(position) {
 			continue
 		}
-		candidates = append(candidates, respellCandidate{block: block, body: markdown[block.From:block.To], storedAt: storedAt})
+		candidates = append(candidates, respellCandidate{block: block, body: markdown[block.From:block.To], storedAt: storedAt, otherRenderer: true})
 	}
 	kept, err := respelledBlocks(ctx, q, versions.HeadForm, artifactID, aloneCandidates(blocks, candidates))
 	if err != nil {
@@ -54,7 +55,8 @@ func aloneCandidates(blocks []pmdoc.BlockOffset, candidates []respellCandidate) 
 				untypedEnd = blocks[next].To
 			}
 		}
-		if candidate.block.From > untypedEnd {
+		candidate.alone = candidate.block.From > untypedEnd
+		if candidate.otherRenderer && candidate.alone || pmdoc.HoldsWaitingOpener(candidate.body) {
 			kept = append(kept, candidate)
 		}
 	}
@@ -96,11 +98,19 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 		return nil, fmt.Errorf("read the recorded texts of the blocks of %s: %w", artifactID, err)
 	}
 	rows.Close()
-	readsAlone := candidates[:0]
+	var kept, readsAlone []respellCandidate
 	var numbers []int
 	markdowns := make(map[int]string)
 	for _, candidate := range candidates {
-		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
+		stored, held := recorded[candidate.block.ID]
+		if !held {
+			continue
+		}
+		bareStored, bare := pmdoc.WithoutAskState(stored), pmdoc.WithoutAskState(candidate.body)
+		switch {
+		case bareStored == bare:
+			kept = append(kept, candidate)
+		case candidate.otherRenderer && candidate.alone && pmdoc.FragmentReadsAs(bareStored, bare):
 			readsAlone = append(readsAlone, candidate)
 			if _, named := markdowns[candidate.storedAt]; !named {
 				markdowns[candidate.storedAt] = ""
@@ -109,7 +119,7 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 		}
 	}
 	if len(readsAlone) == 0 {
-		return nil, nil
+		return kept, nil
 	}
 	stored, err := form.Texts(ctx, q, artifactID, numbers)
 	if err != nil {
@@ -118,7 +128,6 @@ func respelledBlocks(ctx context.Context, q store.Queryer, form versions.Form, a
 	for number, version := range stored {
 		markdowns[number] = version.Text
 	}
-	kept := readsAlone[:0]
 	for _, candidate := range readsAlone {
 		if startsLinesOnly(markdowns[candidate.storedAt], recorded[candidate.block.ID]) {
 			kept = append(kept, candidate)

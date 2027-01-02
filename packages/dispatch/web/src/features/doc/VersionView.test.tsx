@@ -2,7 +2,7 @@ import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AuthenticatedUser, DisplayTree } from "@legion/contracts";
 import type { Definition } from "@legion/contracts/dispatch-api-v2";
 import type { ChangeDecorations, DocumentJSON } from "@legion/proof-editor";
-import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
@@ -22,6 +22,7 @@ import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { type CreateEditor, createEditor, type EditorHandle } from "./editor";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";
+import type { ServedAsk } from "./typed-block-drawing";
 import { VersionView } from "./VersionView";
 
 beforeAll(async () => {
@@ -75,7 +76,10 @@ function renderVersionView({
     number: 1,
     summary: null,
   });
-  const tree = (shown: { by: string; id: string; quote: string } | undefined) => (
+  const tree = (
+    shown: { by: string; id: string; quote: string } | undefined,
+    servedAsk?: (blockId: string) => ServedAsk | undefined
+  ) => (
     <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <DocumentRuntime.Provider value={runtime.runtime}>
@@ -89,6 +93,7 @@ function renderVersionView({
             issueKey="CORE-1"
             keyScope="document"
             owner={undefined}
+            servedAsk={servedAsk}
             version={1}
           />
         </DocumentRuntime.Provider>
@@ -98,12 +103,14 @@ function renderVersionView({
   const view = render(tree(highlight));
   const rerender = (shown: { by: string; id: string; quote: string } | undefined) =>
     view.rerender(tree(shown));
+  const serve = (servedAsk: (blockId: string) => ServedAsk | undefined) =>
+    view.rerender(tree(highlight, servedAsk));
   const setWhoAmI = (user: AuthenticatedUser) => {
     act(() => {
       queryClient.setQueryData<AuthenticatedUser>(["whoami"], user);
     });
   };
-  return { ...runtime, queryClient, rerender, setWhoAmI, view };
+  return { ...runtime, queryClient, rerender, serve, setWhoAmI, view };
 }
 
 test("VersionView keeps its editor when the parent renders again with an equal highlight, and builds a new one for another comment", async () => {
@@ -428,6 +435,112 @@ test("VersionView renders a typed callout with the manifest the page was built w
     await waitFor(() => expect(editors).toHaveLength(1));
     expect(editors[0]?.options.blockSchema).toBe(compiledBlockSchema);
     expect(editors[0]?.documentJSON).toEqual(markdownTree as DocumentJSON);
+  } finally {
+    view.unmount();
+  }
+});
+
+const askSchema = new Schema({
+  nodes: {
+    doc: { content: "block+" },
+    paragraph: { content: "inline*", group: "block" },
+    text: { group: "inline" },
+    ask: {
+      attrs: {
+        answer: { default: undefined },
+        answered_at: { default: undefined },
+        answered_by: { default: undefined },
+        blockId: { default: null },
+        invalid: { default: undefined },
+        multiple: { default: false },
+        selected: { default: undefined },
+        state: { default: undefined },
+        urgency: { default: "med" },
+      },
+      content: "paragraph+",
+      group: "block",
+    },
+  },
+});
+
+test("VersionView shows the state a version's question records, and the server's only for one that records none, once it is read", async () => {
+  const { editors, serve, view } = renderVersionView({
+    highlight: undefined,
+    markdown: "The saved version",
+  });
+
+  try {
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const editor = editors[0];
+    if (editor === undefined) throw new Error("the version's editor is missing");
+    const nodeViews = editor.viewProps.nodeViews as Record<
+      string,
+      (node: ProseMirrorNode) => { dom: HTMLElement }
+    >;
+    const construct = nodeViews.ask;
+    if (construct === undefined) throw new Error("the ask node view was not installed");
+    const draw = (attrs: Record<string, unknown>) => {
+      const frame = document.createElement("div");
+      editor.root.append(frame);
+      act(() => {
+        frame.append(
+          construct(
+            askSchema.node("ask", attrs, [
+              askSchema.node("paragraph", undefined, [askSchema.text("Should we ship?")]),
+            ])
+          ).dom
+        );
+      });
+      const section = frame.querySelector<HTMLElement>("[data-dispatch-ask-block]");
+      if (section === null) throw new Error("the ask block was not drawn");
+      return section;
+    };
+    const answered = draw({
+      answer: "Ship it.",
+      answered_at: "2026-11-16T09:00:00Z",
+      answered_by: "bob",
+      blockId: "answered",
+      state: "answered",
+    });
+    const resolved = draw({ blockId: "resolved", state: "resolved" });
+    const unrecorded = draw({ blockId: "unrecorded" });
+    const wordless = draw({ answered_by: "bob", blockId: "wordless", state: "answered" });
+    const shown = (section: HTMLElement) => ({
+      answer: section.querySelector("[data-dispatch-ask-answer]")?.textContent ?? null,
+      label: section.querySelector("[data-ask-state-label]")?.textContent ?? null,
+      stamp: section.getAttribute("data-dispatch-ask-state"),
+    });
+    const recorded = () => {
+      expect(shown(answered)).toEqual({ answer: "Ship it.", label: "Answered", stamp: "answered" });
+      expect(answered).toHaveTextContent("Answered by bob");
+      expect(shown(resolved)).toEqual({ answer: null, label: "Resolved", stamp: "resolved" });
+    };
+    await within(unrecorded).findByText("Decision");
+    recorded();
+    for (const unread of [unrecorded, wordless]) {
+      expect(shown(unread)).toEqual({ answer: null, label: null, stamp: null });
+      expect(unread).not.toHaveTextContent("Answered by");
+    }
+
+    serve(() => ({
+      rendered: {
+        answerText: "Wait a week.",
+        answeredAt: "2026-11-17T09:00:00Z",
+        answeredBy: "carol",
+        copiedFrom: undefined,
+        selected: [],
+        state: "answered",
+      },
+    }));
+    recorded();
+    for (const read of [unrecorded, wordless]) {
+      expect(shown(read)).toEqual({
+        answer: "Wait a week.",
+        label: "Answered",
+        stamp: "answered",
+      });
+      expect(read).toHaveTextContent("Answered by carol");
+    }
   } finally {
     view.unmount();
   }

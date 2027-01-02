@@ -75,7 +75,6 @@ const ISSUE: IssueDetails = {
   conversation_nodes: true,
   created_at: "2026-12-20T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  decisions_artifact_id: "",
   design_gates: [],
   due_date: null,
   external_links: [],

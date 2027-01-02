@@ -44,7 +44,7 @@ import { useCardLineFit } from "./card-line-fit";
 
 export interface AskHeaderBlock {
   readonly malformed: boolean;
-  readonly state: string;
+  readonly state: string | undefined;
   readonly urgency: AskUrgency;
 }
 
@@ -186,7 +186,12 @@ export function BlockAskHeader({
               <UrgencyBlockPill urgency={block.urgency} />
             )}
             <strong className={textPrimaryOnSurface}>{ASK_LINE_WORDS.decision}</strong>
-            {carded || block.malformed ? null : (
+            {carded || block.malformed ? null : block.state === undefined ? (
+              <span
+                aria-hidden="true"
+                className="inline-block py-1 text-xs before:content-['\200b']"
+              />
+            ) : (
               <AskStateLabel
                 look="pill"
                 palette={tooltips ? "main" : "page"}

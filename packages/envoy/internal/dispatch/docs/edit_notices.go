@@ -232,7 +232,7 @@ func (s *Service) readEditNotice(ctx context.Context, q store.Queryer, artifactI
 	if beforeFound && afterFound {
 		notice.serverStateOnly = serverStateOnly(before, after)
 		if !notice.serverStateOnly {
-			notice.payload.Diff, notice.payload.DiffTruncated = text.UnifiedDiffCut(before.Text, after.Text, editNoticeDiffBytes)
+			notice.payload.Diff, notice.payload.DiffTruncated = text.UnifiedDiffCut(pmdoc.WithoutAskState(before.Text), pmdoc.WithoutAskState(after.Text), editNoticeDiffBytes)
 		}
 	}
 	return notice, true, nil
@@ -329,6 +329,9 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 }
 
 func serverStateOnly(before, after versions.Stored) bool {
+	if pmdoc.WithoutAskState(before.Text) == pmdoc.WithoutAskState(after.Text) {
+		return true
+	}
 	beforeTree, err := before.Tree()
 	if err != nil {
 		return false

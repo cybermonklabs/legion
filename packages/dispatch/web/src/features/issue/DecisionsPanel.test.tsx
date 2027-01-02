@@ -29,7 +29,6 @@ import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference } from "../refs/routes";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { DecisionsPanel } from "./DecisionsPanel";
-import type { DecisionsRead } from "./decision-entries";
 
 const documentId = "dddddddd-dddd-4ddd-8ddd-dddddddddddd";
 const askId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -147,7 +146,7 @@ function issueView(): IssueDecisions {
     text: "Which index should the table carry?",
     text_tree: undefined,
   });
-  return { decisions: [], document: null, entries: [open, table, named, file], open_questions: [] };
+  return { entries: [open, table, named, file], open_questions: [] };
 }
 
 beforeAll(async () => {
@@ -273,8 +272,6 @@ test("Keep records the decision and moves it from Waiting for your review to You
 test("a decision block a person decided is drawn under Your decisions", async () => {
   const words = "Cap each table at a million rows";
   const view: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [
       entry({
         block: "cap",
@@ -394,8 +391,6 @@ test("Change opens the comment composer on notes.md, quoting the decision's firs
 
 test("an agent's decision links each ask its from_ask settles", async () => {
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
-    document: null,
     entries: [
       entry({
         block: "store",
@@ -418,145 +413,9 @@ test("an agent's decision links each ask its from_ask settles", async () => {
   }
 });
 
-const decisionsDocumentId = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee";
-
-const beforeArtifacts = [
-  ...artifacts,
-  {
-    id: decisionsDocumentId,
-    issue_key: "CORE-1",
-    kind: "doc",
-    name: "decisions.md",
-    primary: false,
-    project: "",
-    slug: "decisions-md",
-  },
-] as unknown as Artifact[];
-
-function beforeView(): DecisionsRead {
-  const section = (
-    block: string,
-    text: string,
-    fields: Partial<NonNullable<DecisionsRead["decisions"]>[number]>
-  ) => ({
-    asks: [],
-    block_id: block,
-    changed_at: "2026-11-01T00:00:00Z",
-    changed_version: 3,
-    heading: "",
-    kept: null,
-    kind: "agent",
-    links: [],
-    ref: `dispatch://CORE-1/artifact/decisions-md#b-${block}`,
-    replaced: false,
-    text,
-    text_sha256: `sum-${block}`,
-    text_tree: displayTree(text),
-    unsure: false,
-    waiting_review: false,
-    ...fields,
-  });
-  return {
-    decisions: [
-      section(
-        "h-store",
-        "## Store notices in a table\n\nA table keeps them queryable.\n\nUnsure: the index may be slow.",
-        {
-          heading: "Store notices in a table",
-          links: [shapedLink("p1", false)],
-          unsure: true,
-          waiting_review: true,
-        }
-      ),
-      section("h-name", "## Name them notices\n\nThe person chose the name.", {
-        asks: [askId],
-        heading: "Name them notices",
-        kind: "person",
-      }),
-      section("h-file", "## Keep them in a file\n\nA file was simpler.", {
-        heading: "Keep them in a file",
-        replaced: true,
-      }),
-    ],
-    document: "dispatch://CORE-1/artifact/decisions-md",
-    open_questions: [
-      {
-        block_id: "q1",
-        id: questionId,
-        issue_key: "CORE-1",
-        kind: "question",
-        multiple: false,
-        options: [],
-        question: "Which index should the table carry?",
-        state: "open",
-        urgency: "normal",
-      } as unknown as IssueAskRow,
-    ],
-  };
-}
-
-test("a Decisions read of the release before, with no entries, is drawn from its own lists", async () => {
-  const user = userEvent.setup();
-  const read = spyOn(api, "getIssueDecisions").mockResolvedValue(beforeView() as IssueDecisions);
-  const keep = spyOn(api, "keepDecision").mockResolvedValue({
-    artifact_id: decisionsDocumentId,
-    block_id: "h-store",
-    changed_version: 3,
-    kept_at: "2026-11-02T00:00:00Z",
-    kept_by: "alice",
-  } satisfies DecisionKeep);
-  try {
-    renderPanel(undefined, beforeArtifacts);
-    await screen.findByRole("region", { name: "Open questions" });
-    expect(screen.queryByText("This issue has no decisions yet.")).not.toBeInTheDocument();
-    expect(
-      within(list("Open questions")).getByRole("link", {
-        name: "Which index should the table carry?",
-      })
-    ).toHaveAttribute("href", `/issues/CORE-1/asks/${questionId}`);
-
-    const waiting = list("Waiting for your review");
-    expect(within(waiting).getByText("Store notices in a table")).toBeDefined();
-    await waitFor(() =>
-      expect(within(waiting).getByTestId("decision-unsure")).toHaveTextContent(
-        "the index may be slow."
-      )
-    );
-    expect(
-      within(waiting)
-        .getAllByRole("link")
-        .map((link) => link.getAttribute("href"))
-    ).toEqual(["/issues/CORE-1/artifacts/decisions-md#b-h-store", "/issues/CORE-1/spec#b-p1"]);
-
-    const mine = list("Your decisions");
-    expect(within(mine).getByText("Name them notices")).toBeDefined();
-    expect(within(mine).getByRole("link", { name: "The ask it answers" })).toHaveAttribute(
-      "href",
-      `/issues/CORE-1/asks/${askId}`
-    );
-    expect(within(list("Replaced")).getByText("Keep them in a file")).toBeDefined();
-
-    await user.click(within(waiting).getByRole("button", { name: "Keep" }));
-    await waitFor(() => expect(keep).toHaveBeenCalled());
-    expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([
-      decisionsDocumentId,
-      "h-store",
-      "sum-h-store",
-    ]);
-    await waitFor(() =>
-      expect(within(list("Your decisions")).getByText("Store notices in a table")).toBeDefined()
-    );
-  } finally {
-    read.mockRestore();
-    keep.mockRestore();
-  }
-});
-
 function answeredView(fields: Partial<DecisionEntry>): IssueDecisions {
   const question = "Name them notices";
   return {
-    decisions: [],
-    document: null,
     entries: [
       entry({
         answer_state: "answered",
@@ -620,8 +479,6 @@ test("an open question and the Change's name read their text's plain-text projec
   const user = userEvent.setup();
   const question = "**Which** index does dispatch://CORE-2 need?";
   const view: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [
       entry({
         answer_state: "open",
@@ -891,8 +748,6 @@ test.each(lateEndings)(
 
 function waitingView(fields: Partial<DecisionEntry> & Pick<DecisionEntry, "text">): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: [entry({ block: "only", waiting_review: true, ...fields })],
     open_questions: [],
   };
@@ -1042,8 +897,6 @@ test("a decision whose first paragraph holds a link keeps that paragraph, its li
 test("a decision whose first block holds inline code, emphasis, a mention, an image, or a list keeps that block in its body", async () => {
   const ask = spyOn(api, "getAsk").mockRejectedValue(new Error("the ask is not read here"));
   const read = spyOn(api, "getIssueDecisions").mockResolvedValue({
-    decisions: [],
-    document: null,
     entries: [
       entry({
         block: "code",
@@ -1147,8 +1000,6 @@ test("a decision with no reading whose first paragraph holds a link keeps that p
 
 test("a #id in an open question and in a decision's name names the question of its record", async () => {
   const view: IssueDecisions = {
-    decisions: [],
-    document: null,
     entries: [
       entry({
         answer_state: "open",

@@ -499,12 +499,12 @@
   },
   "GET /api/v1/issues/{key}/decisions trees": {
     "cold": {
-      "statements": 19,
-      "round_trips": 24
+      "statements": 18,
+      "round_trips": 22
     },
     "warm": {
-      "statements": 19,
-      "round_trips": 13
+      "statements": 18,
+      "round_trips": 12
     }
   },
   "GET /api/v1/issues/{key}/events [an issue whose spec is reserved] trees": {
@@ -1579,12 +1579,12 @@
   },
   "GET /api/v2/issues/{key}/decisions [open questions and entries] trees": {
     "cold": {
-      "statements": 22,
-      "round_trips": 26
+      "statements": 21,
+      "round_trips": 24
     },
     "warm": {
-      "statements": 22,
-      "round_trips": 14
+      "statements": 21,
+      "round_trips": 13
     }
   },
   "GET /api/v2/issues/{key}/events [an issue whose spec is reserved] trees": {

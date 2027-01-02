@@ -1043,7 +1043,10 @@ html[data-issue-page-drawn]
 }
 
 .dispatch-doc:not([data-read-only="true"])
-  .proof-typed-block-ask[data-dispatch-ask-options="rows"][data-dispatch-ask-state="open"][data-dispatch-ask-editing="true"]
+  .proof-typed-block-ask[data-dispatch-ask-options="rows"][data-dispatch-ask-editing="true"]:not(
+    [data-dispatch-ask-state="answered"],
+    [data-dispatch-ask-state="resolved"]
+  )
   > [data-proof-block-content]
   > ul {
   display: block;

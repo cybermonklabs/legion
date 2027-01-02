@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 
@@ -33,21 +34,45 @@ func SettledVersionNumber(ctx context.Context, q core.Queryer, artifactID string
 	return *latest, nil
 }
 
-func versionOfText(ctx context.Context, q core.Queryer, artifactID, markdown string) (version *int, unsettled bool, err error) {
-	return scanVersionOfText(q.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+func (s *Server) versionOfText(ctx context.Context, artifactID, markdown string) (version *int, unsettled bool, err error) {
+	found, err := scanVersionsOfText(s.Deps.Store.Pool.QueryRow(ctx, versionOfTextStatement, artifactID, markdown))
+	if err != nil {
+		return nil, false, err
+	}
+	return s.versionHolding(ctx, artifactID, markdown, found)
+}
+
+func (s *Server) versionHolding(ctx context.Context, artifactID, markdown string, found versionsOfText) (version *int, unsettled bool, err error) {
+	if found.newest == nil {
+		return nil, true, nil
+	}
+	if found.same != nil && *found.same == *found.newest {
+		return found.same, false, nil
+	}
+	if pmdoc.HoldsWaitingOpener(markdown) {
+		held, err := s.Deps.Docs.NewestVersionHolds(ctx, artifactID, markdown)
+		if err != nil {
+			return nil, false, err
+		}
+		if held {
+			return found.newest, false, nil
+		}
+	}
+	if found.same != nil {
+		return found.same, false, nil
+	}
+	return found.newest, true, nil
 }
 
 const versionOfTextStatement = versions.MatchStatement
 
-func scanVersionOfText(row pgx.Row) (version *int, unsettled bool, err error) {
-	var matched, latest *int
-	if err := row.Scan(&matched, &latest); err != nil {
-		return nil, false, fmt.Errorf("read the version of the document's text: %w", err)
+type versionsOfText struct{ same, newest *int }
+
+func scanVersionsOfText(row pgx.Row) (found versionsOfText, err error) {
+	if err := row.Scan(&found.same, &found.newest); err != nil {
+		return versionsOfText{}, fmt.Errorf("read the version of the document's text: %w", err)
 	}
-	if matched != nil {
-		return matched, false, nil
-	}
-	return latest, true, nil
+	return found, nil
 }
 
 func (s *Server) QueueApprovalReviews(

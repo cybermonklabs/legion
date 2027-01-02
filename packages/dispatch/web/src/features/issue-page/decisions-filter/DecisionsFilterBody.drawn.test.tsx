@@ -1,12 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Actor,
-  ArtifactText,
-  Comment,
-  Decision,
-  DecisionKeep,
-  IssueDecisions,
-} from "@legion/contracts";
+import type { Actor, ArtifactText, Comment, DecisionKeep, IssueDecisions } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -22,7 +15,7 @@ import { useKeymapScope } from "../../../hooks/keymap";
 import { focusPageMain } from "../../../lib/roving";
 import { pageFocusedRow, pageOwnWordsRule, pageStateText } from "../../../theme/classes";
 import { pageInkText } from "../../../theme/shell-classes";
-import { decision, KEY } from "../../decision-card/decision-fixture";
+import { decision, KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import { actorLabelText } from "../../refs/AgentName";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import type { PublishedReferences } from "../../refs/reference-names";
@@ -103,7 +96,7 @@ const READING = node({
 function wholeIssue(): {
   asks: DecisionsAsk[];
   children: TreeNode[];
-  made: Decision[];
+  made: MadeDecision[];
 } {
   return {
     asks: [
@@ -217,7 +210,7 @@ function changeOf(block: string, at: string, body: string): Comment {
   } as Comment;
 }
 
-function decisionsText(made: readonly Decision[]): string {
+function decisionsText(made: readonly MadeDecision[]): string {
   return [
     `# Spec of ${KEY}`,
     "## Decisions",
@@ -263,7 +256,7 @@ function renderBody(
     asks?: DecisionsAsk[] | null;
     children: TreeNode[];
     comments?: Comment[];
-    made?: Decision[] | null;
+    made?: MadeDecision[] | null;
   },
   props: BodyProps = {},
   {
@@ -1114,7 +1107,7 @@ test("a closed issue draws the review list with no Keep and no Change", () => {
 test("a focused entry that another person deletes gives the focus to its neighbour", async () => {
   const deleted = async (
     view: Drawn,
-    issue: { children: TreeNode[]; made: Decision[] },
+    issue: { children: TreeNode[]; made: MadeDecision[] },
     block: string
   ) => {
     await act(async () => {

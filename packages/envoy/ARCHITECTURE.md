@@ -1602,6 +1602,13 @@ The six share one module, which pins their dependency versions, and one image; t
   An update that waited for a missing edit was measured on no document, so it names them also where it sets a mark or takes out more than the values that it sets can replace.
   An update that only sets attributes, as a page does by itself for a heading's id or a list item's label, names nobody.
 
+- A question's state stands on the question, and the copy that the opening line of its block can hold is no part of a document's words.
+  So a version holds each text that differs from its own in such copies alone (`internal/dispatch/docs/ask_state_in_version.go`), and a save of that text writes no version.
+  There is one exception, for programs that still read the copy in a version: where a question was answered, resolved or reopened after the version was saved, the next save writes one.
+  A version takes its text before an answer given at the same moment commits, so an answer of up to one minute before the version counts as given after it where the version records no state.
+  A notice of an edit and the event of a named version leave the copies out of both texts that they compare (`pmdoc.WithoutAskState`).
+  The source of a copied question comes from the graph, or for a version that is not written yet from its settlement (`refs.Pending`), before the copy in the text.
+
 - Both builds in a roll must support the room bus, the room state row and its owner fence.
   The rollback floor in `docs/site/src/content/docs/dispatch/server/processes.md` keeps out a release that lacks one of them.
 
@@ -5832,6 +5839,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Such a write notifies `dispatch_block_index_owed` in its transaction, so the pass starts at the commit; the tick every 30 seconds finds what a lost notice left.
   While the index stands behind the newest version, coverage, an issue's decisions, an approval request's answer and the issue tree name the document in `index_owed`, a reference's target carries `index_owed` beside its name, and a recorded result counts for a check only by the words of the stored version.
   The pass that completes such an index appends `references.published`, also where it has no link to publish, and an open page then reads those answers again.
+
+- A block that holds a question keeps the version of its row where only the question's state changed in its text, and its row takes the sum of the whole new text (`BlockIndexing.KeepRespelled`).
+  An older build compares a block's whole text with that sum, so the sum is not one of the text without the state.
 
 - The server writes the search windows of a document in batches too, by rules of their own (`writeSourceWindows` in `internal/dispatch/docs/window_source.go`).
   Each batch writes or deletes at most 2,000 windows in a commit of its own under the owner's lock, and every write comes before the first delete, so a search between two batches still finds the text that stands.

@@ -41,7 +41,7 @@ applied_deliveries event | the deliveries from GitHub and Envoy whose effect was
 architecture_snapshots observation | the architecture notes of a repository as one commit holds them
 architecture_sources setting | the repositories from which the architecture notes are read, and the last reading of each
 artifact_deletions judgement | whether a document is deleted now, by whom and since when, and how many times it was deleted
-artifact_retirements judgement | that a document was taken out of use, when, and the newest change and version that it had then
+artifact_retirements judgement | that a document was taken out of use, and when
 artifact_reviews judgement | each review of a version of a document, approved or changes wanted, by a person, a plan review or the owner of the issue above
 artifact_version_counts view | how many versions a document has | from artifact_versions
 artifact_version_forms text | for each version of a document: whether its text is stored whole or as its difference from the next version, and what the text was read to hold

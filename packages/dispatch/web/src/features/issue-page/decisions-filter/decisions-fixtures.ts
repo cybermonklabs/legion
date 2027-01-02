@@ -2,7 +2,6 @@ import type {
   Actor,
   Artifact,
   AskResolutionWithTrees,
-  Decision,
   DecisionEntry,
   DecisionLink,
   IssueDecisions,
@@ -57,7 +56,6 @@ export function issueDetails(): IssueDetails {
     components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
     created_at: "2026-11-05T00:00:00Z",
     created_by: READER_ACTOR,
-    decisions_artifact_id: "",
     design_gates: [],
     due_date: null,
     external_links: [],
@@ -198,7 +196,7 @@ export function shaped(ref: string, stale = false): DecisionLink {
   };
 }
 
-export function personDecision(id: string, partial: Partial<Decision> = {}): Decision {
+export function personDecision(id: string, partial: Partial<MadeDecision> = {}): MadeDecision {
   return decision("", {
     asks: [id],
     heading: `Question ${id}?`,
@@ -267,8 +265,6 @@ export function decisionsRead(
   spec: SpecDocument = SPEC_DOCUMENT
 ): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((row) => entryOf(row, spec)),
     open_questions: [],
   };

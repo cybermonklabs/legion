@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The old forms of an issue's decisions are gone from Dispatch's API. An issue has no
+  `decisions_artifact_id` any more. `GET /api/v1/issues/{key}/decisions` answers `entries` and
+  `open_questions`, without `document` and `decisions`. `GET /api/v2/issues/{key}/decisions` answers
+  `items`, without `document`. The web page reads `entries` and `items`.
+
+  The server no longer writes the mark of a follower row whose session has no node, and no longer reads
+  the two marks of a retirement, `artifact_retirements.updates_through` and `versions_through`. The
+  event `document.retired` keeps `versions_through`, which the server works out from the versions.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10566

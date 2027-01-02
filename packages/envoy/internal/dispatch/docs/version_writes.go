@@ -61,7 +61,11 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 		}
 		return VersionResult{Version: latest.Version}, nil
 	}
-	if latest.holds(rendered.markdown) {
+	held, err := latest.holds(ctx, tx, artifactID, rendered.markdown)
+	if err != nil {
+		return VersionResult{}, err
+	}
+	if held {
 		return unwritten()
 	}
 	if !pmdoc.OtherRenderer(latest.rendererVersion) {

@@ -54,14 +54,8 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 		return Following{}, err
 	}
 	plan := plannedFollow{askID: id, sessionID: session, who: who, at: at}
-	if row.named && graphstore.AddressFits(session) {
-		switch {
-		case !row.held:
-			plan.marks, plan.since = true, row.now
-		// kept for one release: follower-row-mark
-		case !row.marked && row.since != nil:
-			plan.marks, plan.since = true, *row.since
-		}
+	if row.named && !row.held && graphstore.AddressFits(session) {
+		plan.marks, plan.since = true, row.now
 	}
 	following := row.following(u, session, who, true)
 	following.Changed = !row.held
@@ -101,7 +95,6 @@ type followerRow struct {
 	ask                 Ask
 	scope               *string
 	named, held, marked bool
-	since               *time.Time
 	now                 time.Time
 }
 
@@ -121,12 +114,12 @@ func (u *Unsent) follower(ctx context.Context, lock store.OwnerLock, id, session
 	if err := u.writes.Tx().QueryRow(ctx, `
 		select a.id::text, a.issue_key, a.artifact_id::text, `+refs.AskScopeColumn("a", "sp")+`::text,
 		       exists (select 1 from graph_nodes node where node.kind = $3 and node.id = a.id::text),
-		       f.ask_id is not null, coalesce(f.node_kind is not null, false), f.since, now()
+		       f.ask_id is not null, coalesce(f.node_kind is not null, false), now()
 		from asks a
 		`+refs.AskScopeJoin("a", "sp")+`
 		left join ask_followers f on f.ask_id = a.id and f.session_id = $2
 		where a.id = $1::uuid
-	`, id, session, graphstore.KindAsk).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.named, &row.held, &row.marked, &row.since, &row.now); err != nil {
+	`, id, session, graphstore.KindAsk).Scan(&row.ask.ID, &row.ask.IssueKey, &row.ask.ArtifactID, &row.scope, &row.named, &row.held, &row.marked, &row.now); err != nil {
 		return followerRow{}, fmt.Errorf("read the follow of ask %q: %w", id, err)
 	}
 	if err := lock.Covers(u.writes.Tx(), ownerOf(row.ask)); err != nil {
@@ -182,9 +175,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 				(select node.kind from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
 				(select node.id from graph_nodes node where $4 and node.kind = $3 and node.id = $1::uuid::text),
 				coalesce($5::timestamptz, now()))
-			on conflict (ask_id, session_id) do update -- kept for one release: follower-row-mark
-				set node_kind = excluded.node_kind, node_address = excluded.node_address
-				where ask_followers.node_kind is null and excluded.node_kind is not null
+			on conflict (ask_id, session_id) do nothing
 			returning node_kind is not null as marked, since
 		)
 		select coalesce((select marked from followed), false), (select since from followed)`,

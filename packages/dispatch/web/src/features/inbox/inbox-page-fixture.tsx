@@ -87,7 +87,6 @@ export function narrowIssueOf(row: InboxRow, assignee: string | null): Issue {
     blocked_by: [],
     needs: [],
     plan_artifact_id: "artifact-plan",
-    decisions_artifact_id: "",
     primary_artifact_id: "artifact-3",
     priority: null,
     priority_from: null,

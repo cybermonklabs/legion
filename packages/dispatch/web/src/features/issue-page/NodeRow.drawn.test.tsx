@@ -1,12 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type {
-  Actor,
-  Agent,
-  Decision,
-  DisplayTree,
-  IssueChild,
-  ReferenceTarget,
-} from "@legion/contracts";
+import type { Actor, Agent, DisplayTree, IssueChild, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -31,7 +24,7 @@ import { pageKindBullet, pageKindTag } from "../../theme/classes";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { heldSends } from "../conversation/held-sends";
 import type { SentRequest } from "../conversation/send-request";
-import { decision, KEY } from "../decision-card/decision-fixture";
+import { decision, KEY, type MadeDecision } from "../decision-card/decision-fixture";
 import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { namesValues } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -352,7 +345,7 @@ test("an agent's decision draws the session its entry names as its decider, by t
   };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   seedChunk(queryClient, namesValues({ sessions: [AGENT.id] }), [registered]);
-  const drawn = (made: Decision) => {
+  const drawn = (made: MadeDecision) => {
     const id = blockNodeId(SPEC_SLUG, made.block_id);
     const shown = root.children.find((child) => child.id === id);
     if (shown === undefined) throw new Error(`the tree draws no decision ${id}`);

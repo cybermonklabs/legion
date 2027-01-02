@@ -3443,8 +3443,6 @@
   },
   "GET /api/v1/issues/{key}/decisions": {
     "body": {
-      "decisions": [],
-      "document": null,
       "entries": [
         {
           "answer": null,

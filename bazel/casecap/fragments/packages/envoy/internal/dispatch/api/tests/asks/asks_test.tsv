@@ -160,7 +160,6 @@
 ["TestAskSnoozeSurfacesOnTheSnoozersInboxOnly"]	300
 ["TestBlockAskIndexedAfterEditKeepsTheWritingActor"]	300
 ["TestBlockRemovedFromTheDocumentRetractsAsTheSystemActorAndUndoRestores"]	300
-["TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments"]	300
 ["TestChangingBlockAskReplacesTheAnswerItsTextAnswers"]	300
 ["TestCommentOnMovedApprovalAskReportsItsDerivedWaitingOn"]	300
 ["TestCommentTurnRequiresAnAskReply"]	300
@@ -242,6 +241,8 @@
 ["TestTheCensusHoldsTheAuthorOfAnAskPastTheBound"]	300
 ["TestTheCensusReadsAReadingInAnAnsweredAskAsTheAskBlocksChild"]	300
 ["TestTheDaemonsIDIsNoWriterButAsASession"]	300
+["TestTheDecisionsItemsAnswerAPersonsUnkeptDecisionAsAPersons"]	300
+["TestTheDecisionsItemsAreEachDecisionAndEachAnsweredAsk"]	300
 ["TestTheDecisionsReadAnswersEveryDecisionInOrder"]	300
 ["TestTheDecisionsReadCarriesTheFootnoteReferencesTheDocumentHolds"]	300
 ["TestTheDecisionsReadListsADecisionAnAskAndAReadingAtEveryStateButGone"]	300
@@ -249,8 +250,6 @@
 ["TestTheDeclinedAskReminderStaysBoundedWhateverThePeopleWrote"]	300
 ["TestTheEditRouteCountsNoQuoteMatchThatSpansBlocks"]	300
 ["TestTheNextAskOnTheIssueNamesTheDeclinedAsk"]	300
-["TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons"]	300
-["TestTheOldDecisionsMembersAnswerFromTheStore"]	300
 ["TestTheReadOfAProjectCountsStepsOnTheirSetModel"]	300
 ["TestTheReadOfAProjectListsEachFinishedIssue"]	300
 ["TestTheReadOfAProjectNamesEachIssuesVariant"]	300

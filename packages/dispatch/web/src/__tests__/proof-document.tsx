@@ -53,8 +53,6 @@ export function decisionsAndReadMarkHandlers(): RequestHandler[] {
   return [
     http.get("/api/v1/issues/:key/decisions", () =>
       Response.json({
-        decisions: [],
-        document: null,
         entries: [],
         open_questions: [],
       } satisfies IssueDecisions)

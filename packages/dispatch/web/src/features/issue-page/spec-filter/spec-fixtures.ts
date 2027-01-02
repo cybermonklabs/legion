@@ -1,14 +1,13 @@
 import type {
   Actor,
   Artifact,
-  Decision,
   DecisionEntry,
   DecisionLink,
   IssueCoverage,
   IssueDecisions,
   IssueDetails,
 } from "@legion/contracts";
-import { KEY } from "../../decision-card/decision-fixture";
+import { KEY, type MadeDecision } from "../../decision-card/decision-fixture";
 import {
   askRef,
   issueDetails as decisionsIssueDetails,
@@ -48,8 +47,8 @@ export function shaped(ref: string): DecisionLink {
 }
 
 export function decision(
-  partial: Partial<Decision> & { block_id: string; kind: "agent" | "person" }
-): Decision {
+  partial: Partial<MadeDecision> & { block_id: string; kind: "agent" | "person" }
+): MadeDecision {
   const askId = partial.kind === "person" ? partial.asks?.[0] : undefined;
   return {
     asks: [],
@@ -68,10 +67,8 @@ export function decision(
   };
 }
 
-export function decisionsRead(made: readonly Decision[]): IssueDecisions {
+export function decisionsRead(made: readonly MadeDecision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: made.map((row): DecisionEntry => entryOf(row, SPEC_DOCUMENT)),
     open_questions: [],
   };

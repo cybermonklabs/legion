@@ -46,7 +46,7 @@
 ["TestACarriedApprovalTellsNoNamedParty"]	300
 ["TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove"]	300
 ["TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved"]	300
-["TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone"]	300
+["TestACarryOverAnAskThatRepeatsItsAnswerSaysTheTextStandsUnchanged"]	300
 ["TestACatchUpDivertsAGuardedPartThatAnotherProcessStored"]	300
 ["TestACatchUpForADocumentWithNoRoomHereDoesNothing"]	300
 ["TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing"]	300
@@ -435,6 +435,7 @@
 ["TestASettlementStartingAsASettlementRoomRetiresTakesUpNoRoomTheCloseTakesAway"]	300
 ["TestASettlementThatAbandonsAfterWritingItsVersionReleasesWhatItRemembered"]	300
 ["TestASettlementThatOpensAnAskAndWritesAVersionStatesItsShapedTie"]	300
+["TestASettlementThatWritesTheStateOfAnAskRepairsNoBlock"]	300
 ["TestASettlementWhileTheRefusedAppendIsHeldStoresNothingOfTheRoom"]	300
 ["TestASettlementWhoseRoomACloseRetiredBeforeItsReadIsArmedAgain"]	300
 ["TestASettlementWhoseRoomClosedBeforeItsCatchUpIsArmedAgain"]	300
@@ -1146,7 +1147,6 @@
 ["TestSettlementRepairKeepsAnEditMadeAfterItsRead"]	300
 ["TestSettlementRepairOfAnAskAPeerDeletedWritesNothing"]	300
 ["TestSettlementRepairThatRendersTheSameMarkdownRecordsNoContentChange"]	300
-["TestSettlementRepairsServerOwnedAskAttributesOncePerVersion"]	300
 ["TestSettlementReusesTheRenderOnlyOfAnUntouchedRead"]	300
 ["TestSettlementSkipsACraftedTreeOutsideTheSchema"]	300
 ["TestSettlementSkipsADocumentHoldingNewerContent"]	300

@@ -269,16 +269,6 @@ func (r *settlementReconciliation) repair(node *pmdoc.Node, blockID string, set 
 	return true
 }
 
-func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, set func(*pmdoc.Node) bool, event *model.Event) bool {
-	if !r.repair(node, blockID, set) {
-		return false
-	}
-	if event != nil {
-		r.events = append(r.events, settlementEvent{event: *event})
-	}
-	return true
-}
-
 func (r *settlementReconciliation) changedTree() bool {
 	return len(r.wordings) > 0 || len(r.repairs) > 0
 }
@@ -504,7 +494,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		ask, exists := rows[block.id]
 		if !exists {
 			if source, copied := sources[block.id]; copied {
-				if reconciled.repairAsk(block.node, block.id, askReadableWrite(shown(source.ask), source.document), nil) {
+				if reconciled.repair(block.node, block.id, askReadableWrite(shown(source.ask), source.document)) {
 					reconciled.copied = append(reconciled.copied, copiedBlock{blockID: block.id, source: source})
 				}
 				continue
@@ -549,7 +539,7 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 			}
 			reconciled.opened[block.id], reconciled.openings[ask.ID] = ask.ID, opening
 			reconciled.events = append(reconciled.events, settlementEvent{ask: opening})
-			reconciled.repairAsk(block.node, block.id, askReadableWrite(ask, ""), nil)
+			reconciled.repair(block.node, block.id, askReadableWrite(ask, ""))
 			continue
 		}
 		reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
@@ -582,12 +572,11 @@ func (s *Service) reconcileAskBlocksWith(ctx context.Context, tx pgx.Tx, artifac
 		if !stated {
 			kept = shown(ask)
 		}
-		if slices.ContainsFunc(wordings, func(wording wordingRepair) bool { return wording.blockID == block.id }) {
+		_, flagged := pmdoc.AskOf(block.node).Invalid()
+		if flagged || slices.ContainsFunc(wordings, func(wording wordingRepair) bool { return wording.blockID == block.id }) {
 			reconciled.events = append(reconciled.events, settlementEvent{event: repaired})
-			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), nil)
-		} else {
-			reconciled.repairAsk(block.node, block.id, askReadableWrite(kept, ""), &repaired)
 		}
+		reconciled.repair(block.node, block.id, askReadableWrite(kept, ""))
 	}
 	if issueClosed || owner.Retired || unasked != nil {
 		if err := recordChosenAskAuthors(ctx, tx, artifactID, reconciled.askAuthors); err != nil {

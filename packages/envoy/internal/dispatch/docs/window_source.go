@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -31,6 +32,7 @@ type windowSource struct {
 	judged     liveText
 
 	stored           string
+	storedAt         time.Time
 	number, declared int
 	renderer         *int
 	digest           string
@@ -82,13 +84,17 @@ func judgeLive(latest, settling bool) liveText {
 	return liveIsStray
 }
 
-func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, schema pmdoc.Schema, live renderedDocument, latest versionRendering, cursor int64, settling bool) (liveText, error) {
-	judged := judgeLive(latest.holds(schema, live.markdown), settling)
+func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, schema pmdoc.Schema, live renderedDocument, latest savedText, cursor int64, settling bool) (liveText, error) {
+	same, err := latest.holdsText(ctx, q, artifactID, live.markdown, latest.sameUnder(schema))
+	if err != nil {
+		return liveIsStray, err
+	}
+	judged := judgeLive(same, settling)
 	loaded, held := live.loaded, live.loaded.Version == 0 && live.tokenErr == nil
 	if held {
 		loaded.Version = max(cursor, 1)
 	}
-	if judged != liveIsStray || !olderRendering(latest, cursor, loaded) {
+	if judged != liveIsStray || !olderRendering(latest.versionRendering, cursor, loaded) {
 		return judged, nil
 	}
 	changed, err := contentChangedSinceVersion(ctx, q, artifactID, cursor)
@@ -101,8 +107,11 @@ func judgeDocument(ctx context.Context, q store.Queryer, artifactID string, sche
 	return liveIsLatest, nil
 }
 
-func (source windowSource) latest() versionRendering {
-	return versionRendering{markdown: source.stored, stamp: source.renderer, declared: source.declared, digest: source.digest}
+func (source windowSource) latest() savedText {
+	return savedText{
+		versionRendering: versionRendering{markdown: source.stored, stamp: source.renderer, declared: source.declared, digest: source.digest},
+		at:               source.storedAt,
+	}
 }
 
 // kept for one release: window-membership-repair
@@ -257,7 +266,7 @@ func (s *Service) readWindowSource(ctx context.Context, artifactID string, liveI
 	source.readable, source.readErr = readErr == nil && hasState, readErr
 	var cursor int64
 	err = s.store.Pool.QueryRow(ctx, latestDocumentText, artifactID).Scan(&source.stand, &source.stored, &source.declared, &source.number,
-		&source.renderer, &source.digest, &cursor, &source.known, &source.indexed, &source.settling)
+		&source.renderer, &source.digest, &cursor, &source.storedAt, &source.known, &source.indexed, &source.settling)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return source, nil
 	}
@@ -316,7 +325,7 @@ var latestDocumentStand = `
 		select ` + documentStand + fromLatestDocument
 
 var latestDocumentText = `
-		select ` + documentStand + `, ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, ` + versions.SchemaDigestOf("v") + `, v.doc_update_version,
+		select ` + documentStand + `, ` + versions.TextOf("v") + `, coalesce(` + versions.SchemaVersionOf("v") + `, 0), v.number, v.renderer_version, ` + versions.SchemaDigestOf("v") + `, v.doc_update_version, v.created_at,
 			b.artifact_id is not null, b.version, ` + settlementComes + fromLatestDocument
 
 var fromLatestDocument = `

@@ -1,9 +1,10 @@
 import { beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { Artifact, Ask, IssueAskRow } from "@legion/contracts";
+import type { Artifact, Ask, AskRead, IssueAskRow } from "@legion/contracts";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import type { FakeEditor } from "../../__tests__/document-runtime";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -15,7 +16,7 @@ import {
 } from "../../__tests__/proof-document";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { answerAskAnswers, answerIssueComments } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 
 beforeAll(async () => {
@@ -69,6 +70,56 @@ function askNode(attrs: Record<string, unknown>): ProseMirrorNode {
     ]),
   ]);
 }
+
+function drawAsk(
+  editor: FakeEditor | undefined,
+  attrs: Record<string, unknown>
+): {
+  block: ReturnType<typeof within>;
+  section: HTMLElement;
+  update: (node: ProseMirrorNode) => boolean;
+} {
+  if (editor === undefined) throw new Error("editor missing");
+  const nodeViews = editor.viewProps.nodeViews as Record<
+    string,
+    (node: ProseMirrorNode) => { dom: HTMLElement; update(node: ProseMirrorNode): boolean }
+  >;
+  const construct = nodeViews.ask;
+  if (construct === undefined) throw new Error("the ask node view was not installed");
+  const views: ReturnType<typeof construct>[] = [];
+  act(() => {
+    const drawn = construct(askNode(attrs));
+    editor.root.append(drawn.dom);
+    views.push(drawn);
+  });
+  const [view] = views;
+  if (view === undefined) throw new Error("the ask block was not drawn");
+  return {
+    block: within(view.dom),
+    section: view.dom,
+    update: (node) => view.update(node),
+  };
+}
+
+function stateOn(section: HTMLElement) {
+  return {
+    answered: section.textContent?.includes("Answered by") ?? false,
+    asks: section.querySelector("form, input, textarea") !== null,
+    chosen: section.querySelectorAll('[data-selected="true"]').length,
+    label: section.querySelector("[data-ask-state-label]")?.textContent ?? null,
+    stamp: section.getAttribute("data-dispatch-ask-state"),
+  };
+}
+
+const NO_STATE = { answered: false, asks: false, chosen: 0, label: null, stamp: null };
+
+const RECORDS_ANSWERED = {
+  answer: "Hold for the review.",
+  answered_at: "2026-11-16T09:00:00Z",
+  answered_by: "carol",
+  selected: ["Hold"],
+  state: "answered",
+};
 
 const blockAsk: Ask = {
   anchor: null,
@@ -241,6 +292,120 @@ test("after Ask back on a decision block, the hosted card's turn label follows t
     createComment.mockRestore();
     getAsk.mockRestore();
     listIssueAsks.mockRestore();
+    view.unmount();
+  }
+});
+
+function threadOf(ask: Ask): AskRead {
+  return {
+    ask,
+    answers: [],
+    edits: [],
+    claimant: null,
+    followers: [],
+    route: null,
+    route_status: null,
+    route_holder: null,
+    route_status_reason: null,
+    replies: [],
+  };
+}
+
+const answeredBlockAsk: Ask = {
+  ...blockAsk,
+  answer: { at: "2026-11-16T09:00:00Z", selected: ["Ship"], text: "Ship on Friday.", user: "bob" },
+  state: "answered",
+};
+
+test.each([
+  {
+    attrs: {},
+    name: "an answered question whose block holds no state",
+    served: answeredBlockAsk,
+    shown: { answered: true, asks: false, chosen: 1, label: "Answered", stamp: "answered" },
+  },
+  {
+    attrs: RECORDS_ANSWERED,
+    name: "an open question whose block says it is answered",
+    served: blockAsk,
+    shown: { answered: false, asks: true, chosen: 0, label: "Open", stamp: "open" },
+  },
+])(
+  "$name shows no state until its document's asks are read, then the one the server holds",
+  async ({ attrs, served, shown }) => {
+    const read = Promise.withResolvers<IssueAskRow[]>();
+    const listIssueAsks = spyOn(api, "listIssueAsks").mockReturnValue(read.promise);
+    const getAsk = spyOn(api, "getAsk").mockResolvedValue(threadOf(served));
+    const { editors, sync, view } = renderProofDocument();
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const { block, section } = drawAsk(editors[0], { ...attrs, urgency: "high" });
+      await block.findByText("Decision");
+      expect(listIssueAsks).toHaveBeenCalled();
+      expect(stateOn(section)).toEqual(NO_STATE);
+      await act(async () => read.resolve([{ ...served, last_reply: null }]));
+      await block.findByTestId("ask-ask-1");
+      await waitFor(() => expect(stateOn(section)).toEqual(shown));
+      expect(block.queryByText(/carol/)).not.toBeInTheDocument();
+    } finally {
+      getAsk.mockRestore();
+      listIssueAsks.mockRestore();
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  { attrs: {}, name: "no state" },
+  { attrs: RECORDS_ANSWERED, name: "an answer" },
+  { attrs: { state: "resolved" }, name: "a resolution" },
+])(
+  "a question whose block records $name shows no state where its document's asks cannot be read",
+  async ({ attrs }) => {
+    const listIssueAsks = spyOn(api, "listIssueAsks").mockRejectedValue(
+      new ApiError(503, { error: "Dispatch could not read the asks." })
+    );
+    const queryClient = createQueryClient();
+    const { editors, sync, view } = renderProofDocument({ queryClient });
+    try {
+      await sync();
+      await waitFor(() => expect(editors).toHaveLength(1));
+      const { block, section } = drawAsk(editors[0], { ...attrs, urgency: "high" });
+      await block.findByText("Decision");
+      await waitFor(() =>
+        expect(
+          queryClient
+            .getQueryCache()
+            .findAll({ queryKey: ["asks", "CORE-1"] })
+            .map((query) => query.state.status)
+        ).toContain("error")
+      );
+      expect(stateOn(section)).toEqual(NO_STATE);
+      expect(block.getByText("High")).toBeDefined();
+    } finally {
+      listIssueAsks.mockRestore();
+      view.unmount();
+    }
+  }
+);
+
+test("an edit of a question leaves the state the server holds on its block, whatever the edited opening line says", async () => {
+  issueAskRows = [{ ...answeredBlockAsk, last_reply: null }];
+  const getAsk = spyOn(api, "getAsk").mockResolvedValue(threadOf(answeredBlockAsk));
+  const { editors, sync, view } = renderProofDocument();
+  try {
+    await sync();
+    await waitFor(() => expect(editors).toHaveLength(1));
+    const { section, update } = drawAsk(editors[0], { urgency: "high" });
+    await waitFor(() => expect(stateOn(section).stamp).toBe("answered"));
+    act(() => {
+      expect(update(askNode({ state: "open", urgency: "low" }))).toBe(true);
+      expect(stateOn(section).stamp).toBe("answered");
+    });
+    expect(stateOn(section).stamp).toBe("answered");
+  } finally {
+    getAsk.mockRestore();
     view.unmount();
   }
 });
@@ -699,15 +864,6 @@ test.each([
           copied_from_document: "dispatch://CORE/artifact/plan",
         },
       ],
-    },
-  },
-  {
-    name: "the opening line the release before renders",
-    text: {
-      markdown:
-        ':::ask{#b-1 urgency="high" multiple="false" state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[&#x22;Ship&#x22;]" answer="After the fix &amp; the review." copied_from="ask-source" copied_from_document="dispatch://CORE/artifact/plan"}\nShould we ship?\n\n- Ship: Release it\n- Hold\n:::\n',
-      token: "sha256:notes",
-      version: 2,
     },
   },
 ])(

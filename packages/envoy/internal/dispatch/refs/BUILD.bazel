@@ -187,7 +187,6 @@ go_test(
         "closure_summary_test.go",
         "closure_test.go",
         "decision_nodes_test.go",
-        "decisions_document_test.go",
         "derived_test.go",
         "direct_post_party_test.go",
         "document_windows_owed_test.go",
@@ -366,7 +365,6 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
-        "@com_github_reearth_ygo//crdt",
     ],
 )
 

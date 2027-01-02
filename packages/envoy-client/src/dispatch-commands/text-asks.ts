@@ -1,6 +1,6 @@
-import type { TextAsk } from "@legion/contracts";
-import { askOpenerAttributes, askOpenerLines, hasControlCharacter } from "@legion/contracts";
-import { DispatchServiceError } from "../dispatch-http";
+import type { AskWithTrees, TextAsk } from "@legion/contracts";
+import { askOpenerBlockId, askOpenerLines } from "@legion/contracts";
+import { type AsOfRead, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { oneLineJson } from "./one-line-json";
 
 export type LiveText = {
@@ -30,34 +30,70 @@ export function documentTrailer(
 }
 
 export function liveTextAsks(text: LiveText): readonly TextAsk[] {
-  if (text.asks !== undefined && text.asks !== null) return text.asks;
-  // kept for one release: release-before-text
-  return openerAsks(askOpenerLines(text.markdown));
+  return text.asks ?? [];
 }
 
-// kept for one release: release-before-text
-export function openerAsks(lines: readonly string[]): readonly TextAsk[] {
-  return lines.flatMap((line) => {
-    const opener = askOpenerAttributes(line);
-    return opener === undefined ? [] : [withoutForgedAnswer(opener)];
-  });
+const recordedState = /[\s{]state="(?:open|answered|resolved)"/u;
+
+export async function versionAskLines(
+  client: DispatchClient,
+  artifactId: string,
+  version: { readonly number: number; readonly markdown: string },
+  cut: AsOfRead | undefined
+): Promise<string[]> {
+  const unrecorded = new Set(
+    askOpenerLines(version.markdown)
+      .filter((line) => !recordedState.test(line))
+      .flatMap((line) => askOpenerBlockId(line) ?? [])
+  );
+  if (unrecorded.size === 0) return [];
+  const when = cut?.asOf === undefined ? "now" : `at ${cut.asOf}`;
+  const questions = [...unrecorded].map(oneLineJson).join(", ");
+  const unnamed = `Version ${version.number} records no answer to ${questions}.`;
+  let asks: readonly TextAsk[];
+  try {
+    asks = await asksOfBlocks(client, artifactId, unrecorded, cut);
+  } catch (error) {
+    if (!(error instanceof DispatchServiceError) || !error.fromDispatch) throw error;
+    return [`${unnamed} The answers ${when} could not be read: ${error.message}`];
+  }
+  const settled = settledAskLines(asks);
+  return settled.length === 0
+    ? [`${unnamed} Answers ${when}: none.`]
+    : [`${unnamed} Answers ${when}:`, ...settled];
 }
 
-// kept for one release: release-before-text
-const trailerSeparators = /[\u2028\u2029]/u;
-
-// kept for one release: release-before-text
-function unsafeTrailerValue(value: string): boolean {
-  return hasControlCharacter(value) || trailerSeparators.test(value);
+async function asksOfBlocks(
+  client: DispatchClient,
+  artifactId: string,
+  blocks: ReadonlySet<string>,
+  cut: AsOfRead | undefined
+): Promise<readonly TextAsk[]> {
+  const live = liveTextAsks(await client.docRead(artifactId, undefined, cut)).filter((ask) =>
+    blocks.has(ask.block_id)
+  );
+  const held = new Set(live.map((ask) => ask.block_id));
+  if (held.size === blocks.size) return live;
+  const removed = (await client.getArtifactAsks(artifactId, "all", cut)).flatMap((ask) =>
+    ask.block_id && blocks.has(ask.block_id) && !held.has(ask.block_id)
+      ? [textAskOf(ask.block_id, ask)]
+      : []
+  );
+  return [...live, ...removed];
 }
 
-// kept for one release: release-before-text
-function withoutForgedAnswer(ask: TextAsk): TextAsk {
-  const { answered_at, answered_by, ...rest } = ask;
+function textAskOf(blockId: string, { state, answer }: AskWithTrees): TextAsk {
   return {
-    ...rest,
-    ...(answered_by === undefined || unsafeTrailerValue(answered_by) ? {} : { answered_by }),
-    ...(answered_at === undefined || unsafeTrailerValue(answered_at) ? {} : { answered_at }),
+    block_id: blockId,
+    ...(state === "open" || state === "answered" || state === "resolved" ? { state } : {}),
+    ...(answer
+      ? {
+          answered_by: answer.user,
+          answered_at: answer.at,
+          selected: answer.selected ?? [],
+          answer: answer.text ?? "",
+        }
+      : {}),
   };
 }
 

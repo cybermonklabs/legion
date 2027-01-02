@@ -186,3 +186,83 @@ test("two versions that hold the same text show the document, unmarked and unfol
     view.unmount();
   }
 });
+
+const ANSWERED =
+  ' state="answered" answered_by="bob" answered_at="2026-11-16T09:00:00Z" selected="[&#x22;Ship&#x22;]" answer="Ship it: state=&#x22;open&#x22; {now}." copied_from="ask-1" copied_from_document="dispatch://CORE-1/spec"';
+
+function askText(stored: string, question: string): string {
+  const opening = `:::ask{#q1 urgency="high"${stored} multiple="false"}`;
+  return [
+    opening,
+    question,
+    "",
+    "- Ship",
+    "- Hold",
+    ":::",
+    "",
+    `> ${opening}`,
+    `> ${question}`,
+    "> :::",
+    "",
+    `- ${opening}`,
+    `  ${question}`,
+    "  :::",
+    "",
+    `[^note]: ${opening}`,
+    `    ${question}`,
+    "    :::",
+    "",
+  ].join("\n");
+}
+
+test.each([
+  { after: ANSWERED, before: "", name: "answered" },
+  { after: "", before: ANSWERED, name: "opened again" },
+  { after: ANSWERED, before: ' state="resolved"', name: "answered after it was resolved" },
+])(
+  "a question $name between two versions is no change, and an edit of it shows its words alone",
+  ({ after, before }) => {
+    const asked = "Should we ship today?";
+    const same = render(
+      <ChangeView after={askText(after, asked)} before={askText(before, asked)} />
+    );
+    try {
+      const shown = blocks(same.container);
+      expect(shown.map(([change]) => change)).toEqual(Array(4).fill("unchanged"));
+      expect(shown[0]?.[1]).toBe(askText("", asked).split("\n\n>")[0]);
+    } finally {
+      same.unmount();
+    }
+    const edited = render(
+      <ChangeView
+        after={askText(after, "Should we ship on Friday?")}
+        before={askText(before, asked)}
+      />
+    );
+    try {
+      const shown = [...edited.container.querySelectorAll("[data-change]")];
+      expect(shown.map((block) => block.getAttribute("data-change"))).toEqual(
+        Array(4).fill("changed")
+      );
+      for (const block of shown) {
+        expect(marks(block)).toEqual(["today", "on Friday"]);
+        expect(block.textContent).toContain('{#q1 urgency="high" multiple="false"}');
+      }
+    } finally {
+      edited.unmount();
+    }
+  }
+);
+
+test("a question's opening line that a code block quotes is text, so a change of its state shows", () => {
+  const quoted = (state: string) => `\`\`\`\n:::ask{#q1 state="${state}"}\nShip?\n:::\n\`\`\`\n`;
+  const view = render(<ChangeView after={quoted("answered")} before={quoted("open")} />);
+  try {
+    expect(marks(view.container.querySelector('[data-change="changed"]'))).toEqual([
+      "open",
+      "answered",
+    ]);
+  } finally {
+    view.unmount();
+  }
+});

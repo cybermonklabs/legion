@@ -3,7 +3,6 @@ import type {
   Artifact,
   ArtifactText,
   Comment,
-  Decision,
   DecisionEntry,
   DecisionKeep,
   IssueDecisions,
@@ -33,6 +32,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { DECISION_ACT_WORDS } from "../decision-card/decision-card-words";
+import type { MadeDecision } from "../decision-card/decision-fixture";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -74,7 +74,7 @@ function decisionText(blockId: string, own: string): string {
   return `:::decision{#${blockId}}\n${own}\n:::\n`;
 }
 
-const decision: Decision = {
+const decision: MadeDecision = {
   asks: [],
   block_id: "d1",
   changed_at: null,
@@ -94,7 +94,7 @@ const decision: Decision = {
   waiting_review: true,
 };
 
-function entryOf(row: Decision): DecisionEntry {
+function entryOf(row: MadeDecision): DecisionEntry {
   const node = `${document_.ref_key}#${row.block_id}`;
   return {
     answer: null,
@@ -137,10 +137,8 @@ function entryOf(row: Decision): DecisionEntry {
   };
 }
 
-function readOf(rows: readonly Decision[]): IssueDecisions {
+function readOf(rows: readonly MadeDecision[]): IssueDecisions {
   return {
-    decisions: [],
-    document: null,
     entries: rows.map(entryOf),
     open_questions: [],
   };
@@ -740,7 +738,7 @@ test("the Change form is named after the heading's plain words", async () => {
     "d1",
     "## **One** tree, five presets\n\nThe presets are queries over the one tree."
   );
-  const marked: Decision = {
+  const marked: MadeDecision = {
     ...decision,
     heading: "**One** tree, five presets",
     text,
@@ -760,14 +758,14 @@ test("the Change form is named after the heading's plain words", async () => {
   }
 });
 
-const ABOVE: Decision = {
+const ABOVE: MadeDecision = {
   ...decision,
   block_id: "d0",
   heading: "Keep the model pure",
   ref: `dispatch://${KEY}/spec#b-d0`,
   text: decisionText("d0", "## Keep the model pure\n\nKeep the model pure. Draw it once."),
 };
-const OWN: Decision = {
+const OWN: MadeDecision = {
   ...decision,
   heading: "Draw it once",
   text: decisionText("d1", "## Draw it once\n\nDraw it once."),
@@ -819,7 +817,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-async function quoteOf(fields: Pick<Decision, "text" | "text_tree">): Promise<string> {
+async function quoteOf(fields: Pick<MadeDecision, "text" | "text_tree">): Promise<string> {
   const user = userEvent.setup();
   const { unmount } = renderActions(readOf([{ ...decision, ...fields }]));
   try {
@@ -857,7 +855,7 @@ test("a decision whose answer carried no reading quotes its first paragraph's ma
 test("the Change quotes its block's plain-text projection and anchors to the document's own words", async () => {
   const written = "The presets read dispatch://CORE-7 first.";
   const text = decisionText("d1", `## One tree, five presets\n\n${written}`);
-  const cited: Decision = { ...decision, text, text_tree: displayTree(text) };
+  const cited: MadeDecision = { ...decision, text, text_tree: displayTree(text) };
   const answer = readOf([cited]);
   const names = publishedNames(new Map([["dispatch://CORE-7", "Draw the rows"]]));
   const createComment = answerIssueComments().mockImplementation(

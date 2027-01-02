@@ -146,18 +146,16 @@ func keepBlock(t *testing.T, handler http.Handler, artifactID, blockID, sum stri
 	return apitest.DecodeBody[model.DecisionKeep](t, response)
 }
 
-const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transport.\n:::\n\n" +
+const decidedRowsSpec = ":::requirement{#r1}\nThe service answers over one transport.\n:::\n\n" +
 	":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"low\" multiple=\"false\"}\nWhich region first?\n\n- East: Near the team\n- West: Near the users\n:::\n"
 
-// If this test fails because it is brittle, delete it.
-func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
+func TestTheDecisionsItemsAreEachDecisionAndEachAnsweredAsk(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
-	ctx := context.Background()
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", oldMembersSpec)
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", decidedRowsSpec)
 	if issue.Key != "CORE-1" {
 		t.Fatalf("the seeded issue is %s, want CORE-1, which the answered ask's shaped link names", issue.Key)
 	}
@@ -170,24 +168,18 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 		"markdown": ":::decision{#d1 shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWe ship one region first.\n:::\n",
 	})
 
-	byRef := func(view nodes.IssueDecisionsForTest) map[string]displaymodel.Decision {
-		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
-		for _, decision := range view.Decisions {
+	agentRef, personRef := "dispatch://CORE-1/spec#b-d1", "dispatch://CORE-1/ask/"+answered
+	requireRows := func(when string) {
+		t.Helper()
+		rows := testserver.ReadDecidedRows(t, handler, issue.Key)
+		decisions := make(map[string]displaymodel.Decision, len(rows))
+		for _, decision := range rows {
 			decisions[decision.Ref] = decision
 		}
-		return decisions
-	}
-	agentRef, personRef := "dispatch://CORE-1/spec#b-d1", "dispatch://CORE-1/ask/"+answered
-	requireOld := func(when string, view nodes.IssueDecisionsForTest) {
-		t.Helper()
-		decisions := byRef(view)
 		agent, person := decisions[agentRef], decisions[personRef]
-		if len(view.Decisions) != 2 || agent.Kind != "agent" || person.Kind != "person" {
-			t.Fatalf("%s the old decisions member = %s, want the decision %s (agent) and the answered ask %s (person) and nothing else",
-				when, apitest.AsJSON(t, view.Decisions), agentRef, personRef)
-		}
-		if _, listed := decisions["dispatch://CORE-1/ask/"+open]; listed {
-			t.Fatalf("%s the old decisions member lists the open ask %s", when, open)
+		if len(rows) != 2 || agent.Kind != "agent" || person.Kind != "person" {
+			t.Fatalf("%s the decisions items = %s, want the decision %s (agent) and the answered ask %s (person) and nothing else",
+				when, apitest.AsJSON(t, rows), agentRef, personRef)
 		}
 		for _, decision := range []displaymodel.Decision{agent, person} {
 			if len(decision.Links) != 1 || decision.Links[0].To.ID != spec.Address("r1") {
@@ -199,48 +191,19 @@ func TestTheOldDecisionsMembersAnswerFromTheStore(t *testing.T) {
 			t.Errorf("%s the decision waits %t and the answered ask %t, want true and false, and the decision's sum is its words'",
 				when, agent.WaitingReview, person.WaitingReview)
 		}
-		for _, entry := range view.Entries {
-			if entry.Node.Kind == graphstore.KindAsk && entry.Node.ID == open {
-				return
-			}
-		}
-		t.Errorf("%s the entries hold no open ask %s: the old member leaves out what entries keep", when, open)
+		testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), when+" the open ask", graphstore.KindAsk+":"+open)
 	}
 
-	view := testserver.ReadIssueDecisions(t, handler, issue.Key)
-	requireOld("with no decisions document", view)
-	if view.Document != nil {
-		t.Fatalf("the old document member = %q with no decisions document, want null", *view.Document)
-	}
-	apitest.RequireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions", "decisions.0.text", "decisions.0.text_tree")
-
+	requireRows("with no decisions document")
+	apitest.RequireDisplayTree(t, handler, "/api/v2/issues/"+issue.Key+"/decisions", "items.0.text", "items.0.text_tree")
 	standing := apitest.SeedDecisionsDocument(t, database, documents, issue.Key,
 		"# Decisions\n\n## Transport\n\nHTTP it is.\n\n## Regions\n\nOne region first. This shapes dispatch://CORE-1/spec#b-r1.\n")
-	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1`, standing); err != nil {
-		t.Fatalf("clear the stored role: %v", err)
-	}
-	view = testserver.ReadIssueDecisions(t, handler, issue.Key)
-	requireOld("while a decisions document stands", view)
-	if want := "dispatch://CORE-1/artifact/decisions-md"; view.Document == nil || *view.Document != want {
-		t.Fatalf("the old document member = %v while the decisions document stands, want %s", view.Document, want)
-	}
-	if named := apitest.ReadIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != standing {
-		t.Fatalf("the issue read names decisions_artifact_id %q while the roleless decisions document stands, want %s, found by its slug",
-			named.DecisionsArtifactID, standing)
-	}
-
+	requireRows("while a decisions document stands")
 	apitest.RetireTestDocument(t, database, standing)
-	view = testserver.ReadIssueDecisions(t, handler, issue.Key)
-	requireOld("once the decisions document is retired", view)
-	if view.Document != nil {
-		t.Fatalf("the old document member = %q once the decisions document is retired, want null", *view.Document)
-	}
-	if named := apitest.ReadIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != "" {
-		t.Fatalf("the issue read names decisions_artifact_id %q once the decisions document is retired, want \"\"", named.DecisionsArtifactID)
-	}
+	requireRows("once the decisions document is retired")
 }
 
-func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing.T) {
+func TestTheDecisionsItemsAnswerAPersonsUnkeptDecisionAsAPersons(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
@@ -250,13 +213,13 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	requireDecidedBy(t, database, "the person's decision", spec.Address("p1"), "alice")
 	read := func() (map[string]displaymodel.Decision, map[string]nodes.DecisionEntryForTest) {
 		t.Helper()
-		view := testserver.ReadIssueDecisions(t, handler, issue.Key)
-		decisions := make(map[string]displaymodel.Decision, len(view.Decisions))
-		for _, decision := range view.Decisions {
+		rows, held := testserver.ReadDecidedRows(t, handler, issue.Key), testserver.ReadEntries(t, handler, issue.Key)
+		decisions := make(map[string]displaymodel.Decision, len(rows))
+		for _, decision := range rows {
 			decisions[decision.BlockID] = decision
 		}
-		entries := make(map[string]nodes.DecisionEntryForTest, len(view.Entries))
-		for _, entry := range view.Entries {
+		entries := make(map[string]nodes.DecisionEntryForTest, len(held))
+		for _, entry := range held {
 			entries[entry.Node.ID] = entry
 		}
 		return decisions, entries
@@ -266,7 +229,7 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	person, agent := decisions["p1"], decisions["a1"]
 	if len(decisions) != 2 || person.Kind != "person" || person.WaitingReview || person.Kept != nil ||
 		agent.Kind != "agent" || !agent.WaitingReview || agent.Kept != nil {
-		t.Fatalf("the old decisions member = %s, want alice's p1 of kind person waiting for nobody and the agent's a1 of kind agent waiting for review, neither kept",
+		t.Fatalf("the decisions items = %s, want alice's p1 of kind person waiting for nobody and the agent's a1 of kind agent waiting for review, neither kept",
 			apitest.AsJSON(t, decisions))
 	}
 	if entry, found := entries[spec.Address("p1")]; !found || entry.Kind != "agent" || entry.DecidedBy == nil || entry.DecidedBy.Kind != graphstore.KindPerson {
@@ -276,32 +239,7 @@ func TestTheOldDecisionsMemberAnswersAPersonsUnkeptDecisionAsAPersons(t *testing
 	keepBlock(t, handler, spec.Id, "p1", person.TextSHA256)
 	decisions, _ = read()
 	if kept := decisions["p1"]; kept.Kind != "agent" || kept.Kept == nil || kept.Kept.KeptBy != "alice" || kept.WaitingReview {
-		t.Errorf("after alice's Keep the old decisions member answers p1 as %s, want kind agent with alice's Keep, waiting for nobody", apitest.AsJSON(t, kept))
-	}
-}
-
-func TestBothOldMembersNameTheOldestOfAnIssuesTwoDecisionsDocuments(t *testing.T) {
-	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	ctx := context.Background()
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
-	const older, younger = "ffffffff-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at)
-		select v.id::uuid, i.key, i.project_key, v.slug, v.name, 'doc', false, v.role,
-		       '{"kind":"session","id":"`+apitest.DecidingSession+`"}', v.at
-		from issues i, (values ($2, 'decided-md', 'decided.md', 'decisions', now() - interval '1 hour'),
-		                       ($3, 'decisions-md', 'decisions.md', null, now())) v (id, slug, name, role, at)
-		where i.key = $1
-	`, issue.Key, older, younger); err != nil {
-		t.Fatalf("store the issue's two decisions documents: %v", err)
-	}
-	if named := apitest.ReadIssueRoleDocuments(t, handler, issue.Key); named.DecisionsArtifactID != older {
-		t.Fatalf("the issue read names decisions_artifact_id %q, want %s, the older of its two decisions documents", named.DecisionsArtifactID, older)
-	}
-	if view := testserver.ReadIssueDecisions(t, handler, issue.Key); view.Document == nil || !strings.HasSuffix(*view.Document, "/artifact/decided-md") {
-		t.Fatalf("the Decisions read's document = %v, want the address of decided-md, the document decisions_artifact_id names", view.Document)
+		t.Errorf("after alice's Keep the decisions items answer p1 as %s, want kind agent with alice's Keep, waiting for nobody", apitest.AsJSON(t, kept))
 	}
 }
 
@@ -475,9 +413,9 @@ func TestIssueDecisionsListTheSpecsOpenQuestions(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: 20 * time.Millisecond})
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::ask{#decide_first}\nWhich store?\n:::\n\nA paragraph.\n")
-	view, _ := waitForOpenQuestions(t, handler, issue.Key, 1)
-	if view.Document != nil || len(view.Decisions) != 0 {
-		t.Fatalf("an issue with no decisions document and no decision = %#v, want a null document and no decisions", view)
+	waitForOpenQuestions(t, handler, issue.Key, 1)
+	if rows := testserver.ReadDecidedRows(t, handler, issue.Key); len(rows) != 0 {
+		t.Fatalf("an issue with one open ask and no decision answers the items %s, want none", apitest.AsJSON(t, rows))
 	}
 
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{

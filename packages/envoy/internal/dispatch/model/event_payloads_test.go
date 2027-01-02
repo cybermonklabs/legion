@@ -76,6 +76,7 @@ func TestDeployWrittenHoldsEachStoredMemberOfADeploy(t *testing.T) {
 
 var retiredPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[CommentEventPayload]():               {"suppressed_authors"},
+	reflect.TypeFor[IssueEventPayload]():                 {"decisions_artifact_id"},
 	reflect.TypeFor[ProjectUpdatedEventPayload]():        {ProjectRankOrderField},
 	reflect.TypeFor[CheckResultSupersededEventPayload](): {"commit_sha"},
 }

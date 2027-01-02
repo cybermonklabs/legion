@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `dispatch doc-read --version <n>` prints the `Answered` and `Resolved` lines of the version's asks also
+  where the version's own text does not record them. It then names those asks, prints their answers of now and says so.
+  `dispatch doc-read` reads which asks are answered from the asks themselves, not from the text.
+time: 2027-01-02T09:02:00Z
+custom:
+  Issue: INFRA-10566

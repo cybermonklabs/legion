@@ -72,7 +72,7 @@ go_test(
         "answer_act_test.go",
         "answer_event_test.go",
         "follow_caused_test.go",
-        "follower_row_mark_test.go",
+        "follow_plan_test.go",
         "followers_lock_steps_test.go",
         "lock_test.go",
         "main_test.go",

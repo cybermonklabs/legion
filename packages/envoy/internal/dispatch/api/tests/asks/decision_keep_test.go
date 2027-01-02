@@ -322,7 +322,7 @@ func (rig agreementRig) requireKept(t *testing.T, when, login string, waiting bo
 
 func (rig agreementRig) decision(t *testing.T) displaymodel.Decision {
 	t.Helper()
-	for _, decision := range testserver.ReadIssueDecisions(t, rig.handler, rig.issue).Decisions {
+	for _, decision := range testserver.ReadDecidedRows(t, rig.handler, rig.issue) {
 		if decision.BlockID == rig.block {
 			return decision
 		}

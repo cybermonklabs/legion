@@ -98,12 +98,10 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 				if err != nil {
 					t.Fatalf("%s: %v", row.name, err)
 				}
-				for id, state := range row.states {
-					held := typedBlockWithID(tree, id)
-					if held == nil {
+				for id := range row.states {
+					if typedBlockWithID(tree, id) == nil {
 						t.Fatalf("%s: the parsed tree holds no block %s", row.name, id)
 					}
-					pmdoc.AskOf(held).SetState(pmdoc.AskState(state))
 				}
 				moved := blockIDOfText(t, tree, row.move)
 				if row.lift != "" {
@@ -120,7 +118,12 @@ func TestAnOptionMovedOutOfAnOpenBlockOfAWaitingTypeIsRefused(t *testing.T) {
 					}
 					moved = path.Path[at].ID
 				}
-				_, err = applyAlone(tree, model.EditOp{Op: "move", Block: moved, Before: row.before})
+				start := newBatchTree(tree)
+				start.askIsOpen = func(ask *pmdoc.Node) (bool, error) {
+					state, stored := row.states[ask.ID()]
+					return !stored || state == "open", nil
+				}
+				_, err = applyBatch(start, []model.EditOp{{Op: "move", Block: moved, Before: row.before}}, nil, notInTransaction)
 				var invalid *ErrInvalidOp
 				switch {
 				case row.refused != "" && (!errors.As(err, &invalid) || !strings.Contains(err.Error(), fmt.Sprintf("open ask %q", row.refused))):

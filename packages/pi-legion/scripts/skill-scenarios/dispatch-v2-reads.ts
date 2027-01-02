@@ -59,7 +59,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
     },
   },
   "/issues/{key}/checks": { v1: "/issues/{key}/results", under: "checks" },
-  "/issues/{key}/decisions": { under: "decisions" },
   "/issues/{key}/role-holder-set": { v1: "/issues/{key}/role-holders" },
   "/issues/{key}/step-tasks": { v1: "/issues/{key}/steps", under: "tasks" },
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
@@ -822,9 +821,13 @@ function threads(read: Read, template: string): Json {
 }
 
 function decisionList(read: Read, template: string): Json {
-  const { open_questions: questions, entries, ...page } = movedRead(read, template);
+  const { listed, extra } = read.list(template, read.query, "entries");
+  const entries = rows(listed);
+  if (entries.some(({ kind, answer_state: answer }) => kind === "agent" || answer === "answered"))
+    throw new Ended(undefined);
+  const { open_questions: questions, ...rest } = extra;
   return {
-    ...page,
+    ...read.page([], { ...picked(rest, read.declared.members ?? []), total: 0 }),
     ...(read.include.has("entries") ? { entries } : {}),
     ...(read.include.has("open_questions")
       ? {

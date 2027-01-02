@@ -16,7 +16,7 @@ export function dispatch_doc_read() {
       "Use --blocks for IDs, block tokens and table indexes.\n\n" +
       "Live Markdown omits ask states and answers. `Answered` names the block, answerer, time, selected options and answer. `Resolved` names the block. " +
       "After the Markdown, Dispatch prints every open comment or ask thread anchored to the document. It omits answered and resolved asks. " +
-      "Read a version for the stored Markdown that the approval hash describes. A version read has no separate `Answered` or `Resolved` lines.\n\n" +
+      "Read a version for the stored Markdown that the approval hash describes. Its Markdown can record ask states. For asks without one, Dispatch prints the `Answered` and `Resolved` lines of now and says so.\n\n" +
       "For uploaded files and pictures, use the latest `Document token:` to guard a replacement with dispatch artifact. " +
       "A version read prints `Content: sha256:…` instead. Text keeps its stored bytes except for a final line feed Dispatch adds if missing. " +
       "Claude Code and Codex name a file containing the full output when they cut it at 25,000 characters. " +

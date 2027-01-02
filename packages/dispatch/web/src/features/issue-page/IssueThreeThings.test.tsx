@@ -746,7 +746,6 @@ function issueDetails(): IssueDetails {
     components: { ids: [], inherited_from: null, mode: "inherit", reason: null, unknown: [] },
     created_at: "2026-11-05T00:00:00Z",
     created_by: { id: "alice", kind: "user" },
-    decisions_artifact_id: "",
     design_gates: [],
     due_date: null,
     external_links: [],
@@ -992,7 +991,6 @@ test("an issue with no spec still draws the two rows", async () => {
   const noSpec: IssueDetails = {
     ...issueDetails(),
     artifacts: [],
-    decisions_artifact_id: "",
     primary_artifact_id: "",
   };
   const names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never);

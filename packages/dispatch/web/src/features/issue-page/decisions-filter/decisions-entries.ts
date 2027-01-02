@@ -47,7 +47,7 @@ export function useDecisionsEntries({
   const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
   const asks = asksRead.data;
   const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
-  const decided = changeDocumentIds(issue, decisions);
+  const decided = changeDocumentIds(decisions);
   const documentIds = treeDocumentIds(issue).filter((id) => decided.has(id));
   const documents = useQueries({
     combine: (answers): DocumentBlocks[] =>
@@ -93,8 +93,8 @@ export function useDecisionsEntries({
     [refetchAsks, refetchDecisions]
   );
   const changes = useMemo(
-    () => decisionChanges(decisions, comments, issue, documents),
-    [decisions, comments, issue, documents]
+    () => decisionChanges(decisions, comments, documents),
+    [decisions, comments, documents]
   );
   const nodeIdOf = useMemo(() => treeContext({ issue }).nodeIdOf, [issue]);
   const restating = useMemo(() => {

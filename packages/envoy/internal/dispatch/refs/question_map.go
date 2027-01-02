@@ -427,13 +427,19 @@ func (r documentQuestionsRead) scan(row pgx.Row, before ...any) (QuestionMapMeta
 			stated[blockID] = ask
 		}
 	}
+	var pending map[string]string
+	if r.queued {
+		pending = r.pending.PendingCopies(r.doc)
+	}
 	copyOf := map[string]int{}
 	for _, block := range blocks {
 		if _, own := questions[block.ID]; own {
 			continue
 		}
 		source := block.CopiedFrom
-		if copied, held := stated[block.ID]; held && (!r.queued || source == "") {
+		if copied, known := pending[block.ID]; known {
+			source = copied
+		} else if copied, held := stated[block.ID]; held && (!r.queued || source == "") {
 			source = copied
 		} else if source != "" {
 			meta.NoTagOpeningLineOnly = true

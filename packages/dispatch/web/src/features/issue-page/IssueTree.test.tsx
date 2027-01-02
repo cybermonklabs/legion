@@ -2,7 +2,6 @@ import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:
 import {
   type Artifact,
   type Comment,
-  type Decision,
   type DisplayTree,
   ID_AMBIGUOUS,
   type IDCandidate,
@@ -71,6 +70,7 @@ import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { focusPageMain } from "../../lib/roving";
 import { pageFocusedRow } from "../../theme/classes";
+import type { MadeDecision } from "../decision-card/decision-fixture";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
 import { writePin } from "../issue/pin-write";
@@ -162,7 +162,7 @@ const specDocument: Artifact = {
   versions: [],
 };
 
-const decision: Decision = {
+const decision: MadeDecision = {
   asks: [],
   block_id: "d1",
   changed_at: null,

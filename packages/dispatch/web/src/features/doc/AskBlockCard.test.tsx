@@ -36,6 +36,7 @@ import type { DocumentOwner } from "../refs/routes";
 import { AskBlockCard } from "./AskBlockCard";
 import {
   type AskBlockHost,
+  recordedAnswer,
   type ServedAsk,
   servedAskOf,
   servedAskOfBlock,
@@ -92,6 +93,11 @@ function askNode(
           ),
         ]),
   ]);
+}
+
+function recorded(attrs: Record<string, unknown>): { node: ProseMirrorNode; served: ServedAsk } {
+  const node = askNode(attrs);
+  return { node, served: { rendered: recordedAnswer(node.attrs) } };
 }
 
 const ask: Ask = {
@@ -201,7 +207,7 @@ function renderCard({
   owner,
   readOnly = false,
   rowResolution = false,
-  served,
+  served = hasIndexedAsk ? { ask: indexed } : undefined,
   thread = threadRead(indexed),
   withPageReads = false,
 }: {
@@ -361,7 +367,7 @@ test.each([
   (state, there) => {
     const card = renderCard({
       indexed: false,
-      node: askNode({
+      ...recorded({
         copied_from: "ask-source",
         copied_from_document: "dispatch://CORE-1/artifact/plan",
         state,
@@ -384,7 +390,7 @@ test.each([
 test("a block copied from an issue's spec links to the spec", () => {
   const card = renderCard({
     indexed: false,
-    node: askNode({ copied_from: "ask-source", copied_from_document: "dispatch://CORE-1/spec" }),
+    ...recorded({ copied_from: "ask-source", copied_from_document: "dispatch://CORE-1/spec" }),
   });
   try {
     const link = card.header.getByRole("link", { name: "the spec" });
@@ -397,7 +403,7 @@ test("a block copied from an issue's spec links to the spec", () => {
 test("a copied block's link names its block as encodeBlockId writes it", () => {
   const card = renderCard({
     indexed: false,
-    node: askNode({
+    ...recorded({
       blockId: "ship_it",
       copied_from: "ask-source",
       copied_from_document: "dispatch://CORE-1/artifact/plan",
@@ -414,7 +420,7 @@ test("a copied block's link names its block as encodeBlockId writes it", () => {
 test("a project document's copied block links to its source under the project", () => {
   const card = renderCard({
     indexed: false,
-    node: askNode({
+    ...recorded({
       copied_from: "ask-source",
       copied_from_document: "dispatch://CORE/artifact/plan",
     }),
@@ -435,7 +441,7 @@ test.each([
   const slug = "a".repeat(2683);
   const card = renderCard({
     indexed: false,
-    node: askNode({
+    ...recorded({
       copied_from: "ask-source",
       copied_from_document: `dispatch://${owner}/artifact/${slug}`,
     }),
@@ -452,7 +458,7 @@ test("three copied blocks render their sources without reading one ask", () => {
   const cards = ["open", "answered", "resolved"].map((state) =>
     renderCard({
       indexed: false,
-      node: askNode({
+      ...recorded({
         copied_from: `ask-${state}`,
         copied_from_document: "dispatch://CORE-1/spec",
         state,
@@ -472,7 +478,7 @@ test("three copied blocks render their sources without reading one ask", () => {
 test("a copy whose source was answered after it settled shows the answer settlement wrote into it", () => {
   const card = renderCard({
     indexed: false,
-    node: askNode({
+    ...recorded({
       answer: "After the fix lands.",
       answered_at: new Date(Date.now() - 60_000).toISOString(),
       answered_by: "bob",
@@ -592,19 +598,6 @@ test("a block whose live text names no source takes no other document's ask unde
   expect(own).toEqual({ ask: sameIdElsewhere });
 });
 
-test("a copy on a text of the release before reads the source its opening line names", () => {
-  const asks = [sameIdElsewhere, copySource];
-  const named = {
-    markdown: `:::ask{#b-1 urgency="high" state="answered" answered_by="bob" copied_from="ask-source" copied_from_document="dispatch://CORE-1/artifact/plan"}\n${COPY_BODY}`,
-  };
-  expect(servedAskOfBlock(asks, named, "artifact-copy", "b-1")).toEqual({
-    ask: copySource,
-    copiedFrom: "dispatch://CORE-1/artifact/plan",
-  });
-  const unnamed = { markdown: `:::ask{#b-1 urgency="high" state="open"}\n${COPY_BODY}` };
-  expect(servedAskOfBlock(asks, unnamed, "artifact-copy", "b-1")).toEqual(openRead);
-});
-
 test("a read-only block reads who answered, when and what from the server, whatever its attributes hold", () => {
   const card = renderCard({
     node: askNode({ state: "open" }),
@@ -635,26 +628,43 @@ test("the frame stamps the state the server reads, so an answered block's source
   }
 });
 
-test("without the server's read the frame stamps the state the block records", () => {
-  const card = renderCard({ indexed: false, node: askNode({ state: "resolved" }), readOnly: true });
-  try {
-    expect(card.section.getAttribute("data-dispatch-ask-state")).toBe("resolved");
-  } finally {
-    card.unmount();
+test.each([
+  ["no state", {}],
+  ["that it is open", { state: "open" }],
+  [
+    "an answer",
+    {
+      answer: "After the fix lands.",
+      answered_at: "2026-11-16T09:00:00Z",
+      answered_by: "bob",
+      copied_from: "ask-source",
+      copied_from_document: "dispatch://CORE-1/spec",
+      selected: ["Ship"],
+      state: "answered",
+    },
+  ],
+  ["a resolution", { state: "resolved" }],
+] as const)(
+  "a block the server has given no state for shows none where its opening line records %s",
+  (_records, attrs) => {
+    const card = renderCard({ indexed: false, node: askNode({ ...attrs, urgency: "high" }) });
+    try {
+      expect(card.header.getByText("Decision")).toBeDefined();
+      expect(card.header.getByText("High")).toBeDefined();
+      expect(card.section).not.toHaveAttribute("data-dispatch-ask-state");
+      expect(card.section.querySelector("[data-ask-state], [data-ask-state-label]")).toBeNull();
+      expect(card.section.textContent).not.toMatch(/Answered|Copied from|After the fix/);
+      expect(card.recordRows()).toEqual([
+        ["false", "ShipRelease it"],
+        ["false", "Hold"],
+      ]);
+      expect(card.section.querySelector("form, input, textarea, button")).toBeNull();
+      expect(getAsk).not.toHaveBeenCalled();
+    } finally {
+      card.unmount();
+    }
   }
-});
-
-test("a block that records no state reads as open where no server read is given", () => {
-  const card = renderCard({ indexed: false, node: askNode({}), readOnly: true });
-  try {
-    expect(card.section.getAttribute("data-dispatch-ask-state")).toBe("open");
-    expect(card.header.queryByText("Closed")).not.toBeInTheDocument();
-    expect(card.header.queryByText("Resolved")).not.toBeInTheDocument();
-    expect(card.header.queryByText(/^Answered by/)).not.toBeInTheDocument();
-  } finally {
-    card.unmount();
-  }
-});
+);
 
 test("the hosted card offers the options as the shared choice rows, plus Other, and answers through the ask route", async () => {
   answerAsk.mockImplementation(async (_id, input) => ({
@@ -1059,7 +1069,7 @@ test("a read-only block whose ask has no recorded author still says when it was 
 
 test("a read-only answered decision names who answered and when, ticks the chosen option, and shows the note", async () => {
   const card = renderCard({
-    node: askNode({
+    ...recorded({
       answer: "Ship it after the fix lands.",
       answered_at: new Date(Date.now() - 2 * 60 * 60_000).toISOString(),
       answered_by: "bob",
@@ -1090,7 +1100,7 @@ test("a read-only answered decision names who answered and when, ticks the chose
 
 test("a read-only Other answer is recorded under an Other label", () => {
   const card = renderCard({
-    node: askNode({ answer: "Neither.", answered_by: "bob", selected: [], state: "answered" }),
+    ...recorded({ answer: "Neither.", answered_by: "bob", selected: [], state: "answered" }),
     readOnly: true,
   });
   try {
@@ -1102,7 +1112,7 @@ test("a read-only Other answer is recorded under an Other label", () => {
 });
 
 test("a read-only resolved decision shows its state and no form", () => {
-  const card = renderCard({ node: askNode({ state: "resolved" }), readOnly: true });
+  const card = renderCard({ ...recorded({ state: "resolved" }), readOnly: true });
   try {
     expect(card.section.querySelector("form")).toBeNull();
     expect(card.header.getByText("Resolved")).toBeDefined();
@@ -1143,7 +1153,7 @@ test("a closed issue's resolved block shows its withdrawn row's record and no co
   }
 });
 
-test("a closed issue's block still reading open keeps its own attributes over a withdrawn row", () => {
+test("a closed issue's block that still says it is open shows its withdrawn row's record", () => {
   const card = renderCard({
     ask: withdrawnAsk,
     node: askNode({ state: "open" }),
@@ -1151,8 +1161,8 @@ test("a closed issue's block still reading open keeps its own attributes over a 
     rowResolution: true,
   });
   try {
-    expect(card.footer.queryByTestId("ask-resolution-badge")).not.toBeInTheDocument();
-    expect(card.recordRows().map(([selected]) => selected)).toEqual(["false", "false"]);
+    expect(card.footer.getByTestId("ask-resolution-badge").textContent).toBe("Withdrawn");
+    expect(card.section.getAttribute("data-dispatch-ask-state")).toBe("resolved");
   } finally {
     card.unmount();
   }
@@ -1161,7 +1171,7 @@ test("a closed issue's block still reading open keeps its own attributes over a 
 test("a version view's resolved block reads its own attributes, not its row's withdrawal", () => {
   const card = renderCard({
     ask: withdrawnAsk,
-    node: askNode({ state: "resolved" }),
+    ...recorded({ state: "resolved" }),
     readOnly: true,
   });
   try {
