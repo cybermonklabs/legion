@@ -2575,9 +2575,10 @@ setup that ran an earlier Compose file gets it with its next `up`, which starts 
 same volume, with its messages.
 
 NATS reads `single-node.nats.conf` from the checkout at each start, also when Docker or the machine
-starts again, so keep the checkout where it is. After you move the checkout, or change its version,
-run the `up` command from it again. After a change of `single-node.nats.conf` alone, run
-`docker compose -f single-node.compose.yml restart nats`.
+starts again. Without that file NATS doesn't start, so keep the checkout where it is, and run the
+`up` command again after you move it. After you change its version, run the `up` command and then
+`docker compose -f single-node.compose.yml restart nats`: `up` alone leaves NATS on the old settings
+where only the text of that file changed.
 
 A restart keeps the last 72 hours of events, and the subscriptions and role claims of every
 session still running; once NATS is back, each session shows what was sent to it, or published on

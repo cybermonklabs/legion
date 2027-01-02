@@ -35,21 +35,18 @@ const (
 	readyBound = 2 * time.Minute
 )
 
-type setup struct {
-	imageTag string
-	files    []string
-}
+// setup is the override files with which Compose starts single-node.compose.yml.
+type setup []string
 
 // TestTheOneMachineSetup starts the setup with Docker Compose on a machine that holds none.
 // scripts/e2e/one-machine-setup.sh runs it, keeps the containers' logs and removes the setup.
 func TestTheOneMachineSetup(t *testing.T) {
-	tag := os.Getenv("ONE_MACHINE_IMAGE_TAG")
-	require.NotEmpty(t, tag, "ONE_MACHINE_IMAGE_TAG names the Envoy image of this checkout")
-	current := setup{imageTag: tag, files: []string{"testdata/limits.compose.yml"}}
-	earlier := setup{imageTag: tag, files: append([]string{"testdata/earlier.compose.yml"}, current.files...)}
+	require.NotEmpty(t, os.Getenv("ENVOY_IMAGE_TAG"), "ENVOY_IMAGE_TAG names the Envoy image of this checkout")
+	current := setup{"testdata/limits.compose.yml"}
+	earlier := setup{"testdata/limits.compose.yml", "testdata/earlier.compose.yml"}
 
 	earlier.compose(t, "up", "-d", "--wait")
-	require.False(t, syncsEachWrite(t), "the earlier setup already forces each message to disk, so the move shows nothing")
+	require.False(t, readHub(t).syncsEachWrite, "the earlier setup already forces each message to disk, so the move shows nothing")
 	register(t, sender)
 	register(t, receiver)
 
@@ -60,38 +57,32 @@ func TestTheOneMachineSetup(t *testing.T) {
 		{"move-in-place", func(t *testing.T) {
 			send(t, "before the move")
 			current.compose(t, "up", "-d", "--wait")
-			require.True(t, syncsEachWrite(t), "NATS answers a write before it is on disk")
+			require.True(t, readHub(t).syncsEachWrite, "NATS answers a write before it is on disk")
 			attend(t).receive(t, "before the move")
-		}},
-		{"message", func(t *testing.T) {
-			session := attend(t)
-			send(t, "to a running session")
-			session.receive(t, "to a running session")
 		}},
 		{"second-up", func(t *testing.T) {
 			send(t, "before the second up")
-			started, before := hubStart(t), current.bucketLog(t)
+			before, second := readHub(t), time.Now().UTC().Format(time.RFC3339Nano)
 			current.compose(t, "up", "-d", "--wait")
-			require.Equal(t, started, hubStart(t), "the second up started NATS anew")
-			after := current.bucketLog(t)
+			require.Equal(t, before, readHub(t), "the second up started NATS anew")
+			log := current.compose(t, "logs", "--no-log-prefix", "--since", second, "buckets")
 			for _, bucket := range []string{"envoy_interests", "envoy_roles", "envoy_sessions", "envoy_known_sessions"} {
-				kept := bucket + " present at 1 copies with its own configuration: left as it is"
-				require.Equal(t, strings.Count(before, kept)+1, strings.Count(after, kept), "the second up says once of %s that it left it as it is:\n%s", bucket, after)
+				require.Equal(t, 1, strings.Count(log, bucket+" present at 1 copies with its own configuration: left as it is"), "the second up says once of %s that it left it as it is:\n%s", bucket, log)
 			}
 			attend(t).receive(t, "before the second up")
 		}},
 		{"docker-restart", func(t *testing.T) {
 			send(t, "before Docker stopped")
-			started := hubStart(t)
+			before := readHub(t)
 			command(t, upBound, "sudo", "-n", "systemctl", "restart", "docker")
 			eventually(t, "the setup runs again after Docker's restart", func(ctx context.Context) error {
-				if now, err := readHubStart(ctx); err != nil || now == started {
-					return fmt.Errorf("NATS still runs from %s, or does not answer: %w", started, err)
+				if now, err := askHub(ctx); err != nil || now.start == before.start {
+					return fmt.Errorf("NATS still runs from %s, or does not answer: %w", before.start, err)
 				}
-				_, err := get(ctx, listenerURL+"/readyz")
+				_, err := answer(ctx, http.MethodGet, listenerURL+"/readyz", nil)
 				return err
 			})
-			require.True(t, syncsEachWrite(t), "NATS lost its settings file with Docker's restart")
+			require.True(t, readHub(t).syncsEachWrite, "NATS lost its settings file with Docker's restart")
 			session := attend(t)
 			session.receive(t, "before Docker stopped")
 			send(t, "after Docker's restart")
@@ -107,15 +98,10 @@ func TestTheOneMachineSetup(t *testing.T) {
 func (s setup) compose(t *testing.T, args ...string) string {
 	t.Helper()
 	all := []string{"compose", "-f", filepath.Join(composeDir, "single-node.compose.yml")}
-	for _, file := range s.files {
+	for _, file := range s {
 		all = append(all, "-f", file)
 	}
-	return command(t, upBound, "env", append([]string{"ENVOY_IMAGE_TAG=" + s.imageTag, "ENVOY_MACHINE_ID=one-machine", "docker"}, append(all, args...)...)...)
-}
-
-func (s setup) bucketLog(t *testing.T) string {
-	t.Helper()
-	return s.compose(t, "logs", "--no-log-prefix", "buckets")
+	return command(t, upBound, "docker", append(all, args...)...)
 }
 
 func command(t *testing.T, bound time.Duration, name string, args ...string) string {
@@ -173,42 +159,34 @@ func answer(ctx context.Context, method, url string, body any) ([]byte, error) {
 	return got, nil
 }
 
-func get(ctx context.Context, url string) ([]byte, error) {
-	return answer(ctx, http.MethodGet, url, nil)
+type runningHub struct {
+	start          string
+	syncsEachWrite bool
 }
 
-func syncsEachWrite(t *testing.T) bool {
-	t.Helper()
-	data, err := get(t.Context(), monitorURL+"/varz")
-	require.NoError(t, err)
+func askHub(ctx context.Context) (runningHub, error) {
+	data, err := answer(ctx, http.MethodGet, monitorURL+"/varz", nil)
+	if err != nil {
+		return runningHub{}, err
+	}
 	var varz struct {
+		Start     string `json:"start"`
 		JetStream struct {
 			Config struct {
 				SyncAlways bool `json:"sync_always"`
 			} `json:"config"`
 		} `json:"jetstream"`
 	}
-	require.NoError(t, json.Unmarshal(data, &varz))
-	return varz.JetStream.Config.SyncAlways
+	err = json.Unmarshal(data, &varz)
+	return runningHub{start: varz.Start, syncsEachWrite: varz.JetStream.Config.SyncAlways}, err
 }
 
-func readHubStart(ctx context.Context) (string, error) {
-	data, err := get(ctx, monitorURL+"/varz")
-	if err != nil {
-		return "", err
-	}
-	var varz struct {
-		Start string `json:"start"`
-	}
-	return varz.Start, json.Unmarshal(data, &varz)
-}
-
-func hubStart(t *testing.T) string {
+func readHub(t *testing.T) runningHub {
 	t.Helper()
-	start, err := readHubStart(t.Context())
+	hub, err := askHub(t.Context())
 	require.NoError(t, err)
-	require.NotEmpty(t, start)
-	return start
+	require.NotEmpty(t, hub.start)
+	return hub
 }
 
 func register(t *testing.T, session string) {
@@ -245,7 +223,7 @@ func attend(t *testing.T) attending {
 	session := attending{frames: make(chan string, 64)}
 	_, err = conn.Subscribe(bus.DeliverSubject(receiver), func(msg *nats.Msg) {
 		if msg.Header.Get(bus.ConnectionProbeHeader) == "" {
-			session.frames <- string(msg.Data)
+			defer func() { session.frames <- string(msg.Data) }()
 		}
 		_ = msg.Respond([]byte(bus.RelayReplyDone))
 	})

@@ -28,7 +28,7 @@ type hubService struct {
 
 var composeDefault = regexp.MustCompile(`\$\{[A-Z_]+:-([^}]*)\}`)
 
-func readHub(t *testing.T) hubService {
+func readHubService(t *testing.T) hubService {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(composeDir, "single-node.compose.yml"))
 	require.NoError(t, err)
@@ -86,6 +86,7 @@ func (h hubService) start(t *testing.T, store string) (server *natsserver.Server
 	natsserver.FlagSnapshot = nil
 	require.NoError(t, err)
 	require.Equal(t, "127.0.0.1", opts.Host, "only this machine reaches the setup's server, which takes connections without a credential")
+	require.Contains(t, []string{"", opts.Host}, opts.HTTPHost, "only this machine reaches the server's monitoring port")
 	opts.NoSigs = true
 	server, stop = testnats.StartOptions(t, opts)
 	return server, testnats.Connect(t, server.ClientURL()), stop
@@ -94,7 +95,7 @@ func (h hubService) start(t *testing.T, store string) (server *natsserver.Server
 //nolint:paralleltest // natsserver.ConfigureOptions writes nats-server's package-level FlagSnapshot.
 func TestTheHubWritesEachMessageToDiskAndKeepsAnEarlierSetupsMessages(t *testing.T) {
 	store := t.TempDir()
-	hub := readHub(t)
+	hub := readHubService(t)
 	earlier := hubService{
 		command: []string{"--name=envoy-nats", "--addr=127.0.0.1", "--port=4222", "--http_port=8222", "--jetstream", "--store_dir=/data"},
 		mounts:  map[string]string{"/data": "nats-data"},

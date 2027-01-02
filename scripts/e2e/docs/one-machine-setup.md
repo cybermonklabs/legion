@@ -21,18 +21,17 @@ A change of the listener or of `envoy-infra` alone starts no run: most changes o
 The driver is `TestTheOneMachineSetup` in `packages/envoy/internal/singlenodetest/setup_test.go`.
 Two sessions register at the listener, and one sends to the other.
 The driver receives as a session does: it subscribes to the subject on which the listener delivers to the receiver, answers each delivery, and registers the receiver again each time it comes back.
-In each case but `message`, the receiver is away when the message is sent, so the message waits in NATS.
+In each case the receiver is away when the message is sent, so the message waits in NATS.
 The first case that fails ends the run.
 
 `testdata/limits.compose.yml` beside the driver limits each container: NATS has 1 CPU and 512 MiB, `buckets` 1 CPU and 256 MiB, and the listener 2 CPUs and 1 GiB.
-The evidence directory gets the script's transcript, the image build's log, the containers' logs (`compose.log`) and their settings (`containers.json`).
+The evidence directory gets the script's transcript, the image build's log, the containers' logs (`compose.log`) and how each container stood at the end (`containers.json`).
 
 | case | what it holds |
 | :--- | :--- |
 | `move-in-place` | the setup first runs as it did before its server had a settings file; after the next `up`, NATS reports that it forces each message to disk before it answers, and the message that waited arrives |
-| `message` | a message to a running session arrives |
 | `second-up` | NATS runs on, `buckets` leaves each bucket as it is, and the message that waited arrives |
-| `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and the message that waited arrives |
+| `docker-restart` | `systemctl restart docker` alone brings NATS and the listener back, with the settings file, and both the message that waited and a new one arrive |
 
 `move-in-place` starts NATS and `buckets` anew.
 The listener runs on, since both setups use the same image, while an operator who also takes a later version of Envoy gets a new listener.

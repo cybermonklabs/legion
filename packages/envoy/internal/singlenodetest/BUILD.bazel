@@ -1,3 +1,4 @@
+load("@bazel_skylib//rules:build_test.bzl", "build_test")  # keep
 load("//bazel/go:defs.bzl", "go_tagged_inner", "go_test")
 
 # gazelle:build_tags onemachine
@@ -28,4 +29,11 @@ go_tagged_inner(
     of = "singlenodetest_test",
     standalone = True,
     tag = "onemachine",
+)
+
+# keep
+build_test(
+    name = "onemachine_build_test",
+    size = "small",
+    targets = [":onemachine_program"],
 )

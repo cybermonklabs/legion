@@ -1,3 +1,5 @@
+name: envoy-single-node
+
 services:
   nats:
     command: !override

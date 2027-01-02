@@ -29,9 +29,8 @@ cleanup() {
   local status=$?
   if [ -n "$made" ]; then
     docker compose -p "$project" logs --timestamps >"$evidence/compose.log" 2>&1 || :
-    of_project ps -aq | xargs -r docker inspect >"$evidence/containers.json" || :
-    of_project ps -aq | xargs -r docker rm -f -v >/dev/null || :
-    of_project volume ls -q | xargs -r docker volume rm -f >/dev/null || :
+    docker compose -p "$project" ps --all --format json >"$evidence/containers.json" || :
+    docker compose -p "$project" down --volumes || :
     docker image rm -f "$image" >/dev/null 2>&1 || :
   fi
   run_verdict "$status" "one machine setup e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
@@ -58,7 +57,7 @@ echo "the Envoy image built after $((SECONDS - started))s"
 check=setup
 (
   cd "$root/packages/envoy"
-  ONE_MACHINE_IMAGE_TAG=$tag \
+  ENVOY_IMAGE_TAG=$tag ENVOY_MACHINE_ID=one-machine \
     go test -tags onemachine -count=1 -timeout 45m -run '^TestTheOneMachineSetup$' -v ./internal/singlenodetest
 )
 

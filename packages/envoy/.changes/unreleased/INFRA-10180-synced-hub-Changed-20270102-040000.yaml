@@ -6,7 +6,8 @@ body: |-
   `sync_interval: always`, is in the new file `single-node.nats.conf` beside the Compose file. The
   next `docker compose -f single-node.compose.yml up -d --wait` starts NATS anew on the same volume,
   with its messages. From then on NATS reads that file from the checkout at each start, so keep the
-  checkout where it is, and run the same command again after you move it or change its version.
+  checkout where it is, and run the same command again after you move it. After you change its
+  version, run that command and then `docker compose -f single-node.compose.yml restart nats`.
 time: 2027-01-02T04:00:00Z
 custom:
   Issue: INFRA-10180
