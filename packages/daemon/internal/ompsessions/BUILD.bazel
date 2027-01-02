@@ -53,6 +53,7 @@ go_test(
         "repair_test.go",
         "scan_test.go",
         "searchpath_test.go",
+        "servername_test.go",
         "session_fixture_test.go",
         "store_test.go",
     ],
