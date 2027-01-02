@@ -33,50 +33,13 @@ const TEXT_FIELD = [
   'input:not([type="button"], [type="checkbox"], [type="radio"], [type="reset"], [type="submit"])',
 ].join(", ");
 
-const OPENING_LANDED = "landed";
-
-const CARET_LATE_MS = 5_000;
-
-async function openingLandedForShiftM(page: Page): Promise<boolean> {
-  return expect
-    .poll(
-      () =>
-        page.evaluate((landed) => {
-          const conversation = document.querySelector<HTMLElement>("#issue-conversation-panel");
-          if (conversation === null || !conversation.checkVisibility()) return landed;
-          const tree = conversation.querySelector<HTMLElement>('[data-testid="tree-tab"]');
-          if (tree === null) {
-            return conversation.querySelector('[role="tree"], textarea') === null
-              ? "the conversation is not drawn yet"
-              : landed;
-          }
-          if (tree.querySelector('[role="treeitem"], [data-tree-line]') !== null) return landed;
-          if (tree.querySelector("[data-tree-blank]") === null) return landed;
-          if (window.matchMedia("(pointer: coarse)").matches) return landed;
-          const active = document.activeElement;
-          if (active !== null && active !== document.body) return landed;
-          return "the empty conversation has not put its caret in Row words yet";
-        }, OPENING_LANDED),
-      { timeout: CARET_LATE_MS }
-    )
-    .toBe(OPENING_LANDED)
-    .then(
-      () => true,
-      () => false
-    );
-}
-
-async function pressShiftMOnceOutsideTextFields(page: Page, control: Locator): Promise<string> {
-  const landed = await openingLandedForShiftM(page);
+async function pressShiftMOnceOutsideTextFields(page: Page, control: Locator): Promise<void> {
   const inField = await page.evaluate(
     (field) => document.activeElement?.matches(field) === true,
     TEXT_FIELD
   );
   if (inField) await control.focus();
   await page.keyboard.press("Shift+M");
-  return landed
-    ? ""
-    : `, though the conversation had not drawn itself or put its caret in Row words within ${CARET_LATE_MS} ms`;
 }
 
 export async function openDetailsDrawer(page: Page): Promise<Locator> {
@@ -89,12 +52,10 @@ export async function openDetailsDrawer(page: Page): Promise<Locator> {
   }
   const control = page.getByTestId("issue-details-control");
   await expect(control, "the head draws no Details control").toBeVisible();
-  const late = (await details.isVisible())
-    ? ""
-    : await pressShiftMOnceOutsideTextFields(page, control);
+  if (!(await details.isVisible())) await pressShiftMOnceOutsideTextFields(page, control);
   await expect(
     details,
-    `Details is not open after one Shift+M, pressed once the opening landed and outside a text field${late}`
+    "Details is not open after one Shift+M, pressed outside a text field"
   ).toBeVisible();
   return details;
 }
