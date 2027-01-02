@@ -9,7 +9,7 @@ export function stubWindowScroll(): WindowScroll {
   return {
     moveTo: (top) => {
       Object.defineProperty(window, "scrollY", { configurable: true, value: top });
-      window.dispatchEvent(new Event("scroll"));
+      document.dispatchEvent(new Event("scroll", { bubbles: true }));
     },
     restore: () => {
       if (before === undefined) Reflect.deleteProperty(window, "scrollY");
