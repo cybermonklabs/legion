@@ -367,6 +367,14 @@ runtime:
       google_apis: [storage.googleapis.com]   # each a host under googleapis.com: inspected
       # build_endpoints: []            # the build clusters' Kubernetes API endpoints: inspected
       # grade_endpoints: []            # the grade clusters' Kubernetes API endpoints: inspected
+    # plugins:                         # optional: the exact pi-legion and pi-envoy pair a stale-plugin
+    #                                  # relaunch installs into an actor's role, in place of the template
+    #                                  # image's own copies. Each is an exact version (N.N.N), an absolute
+    #                                  # tarball path, or an http(s) URL the actor reaches through its
+    #                                  # egress, never a dist-tag or a range. Without the block, a relaunch
+    #                                  # installs the pair the release workflow linked into the binary
+    #   pi_legion: 1.2.3
+    #   pi_envoy: 1.2.3
     # operators:                       # optional: the operator route beside the worker stream, for the
     #                                  # actor owner's requests (suspend, resume, reach-resume, rescue,
     #                                  # move and return) and a rescue's claim writer and copy pod
