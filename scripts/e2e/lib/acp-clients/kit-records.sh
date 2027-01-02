@@ -60,17 +60,26 @@ answer_requests() {
   return $any
 }
 
+turn_state() {
+  jq -rs '(map(select(.frame != null))) as $r
+    | [.[] | select(.dir == "exit")] as $exits
+    | [$r[] | select(.dir == "c2a" and .frame.method == "session/prompt" and .frame.id != null)] as $p
+    | [$p[] | . as $q | select(any($r[]; .dir == "a2c" and .file == $q.file and (.frame | has("method") | not) and .frame.id == $q.frame.id) | not)] as $open
+    | [$open[] | select(.file as $f | any($exits[]; .file == $f))] as $cut
+    | [$exits[] | select(.file as $f | any($cut[]; .file == $f)) | .exit] as $codes
+    | "\($p | length) \(($open | length) - ($cut | length)) \($cut | length) \($codes | map(tostring) | join(",") | if . == "" then "-" else . end)"'
+}
+
 wait_turns() {
   local deadline=$((SECONDS + $1)) started=$SECONDS state
   while :; do
     answer_requests || true
-    state=$(records peek | jq -rs '(map(select(.frame != null))) as $r
-      | (map(select(.dir == "exit") | .file)) as $ended
-      | [$r[] | select(.dir == "c2a" and .frame.method == "session/prompt" and .frame.id != null)] as $p
-      | [$p[] | . as $q | select(($ended | index($q.file)) == null)
-          | select(any($r[]; .dir == "a2c" and .file == $q.file and (.frame | has("method") | not) and .frame.id == $q.frame.id) | not)] as $open
-      | "\($p | length) \($open | length)"')
+    state=$(records peek | turn_state)
     set -- $state
+    if [ "$3" -gt 0 ]; then
+      note agent_exit "$(jq -nc --arg c "$4" '$c | split(",") | map(tonumber)')"
+      return 4
+    fi
     [ "$1" -gt 0 ] && [ "$2" -eq 0 ] && return 0
     [ "$1" -eq 0 ] && [ $((SECONDS - started)) -ge 60 ] && return 2
     client_exited && return 3
@@ -108,7 +117,7 @@ wait_tool() {
 turn() {
   local rc=0
   wait_turns "$1" || rc=$?
-  note turns "$(jq -n --argjson rc $rc '["answered", "deadline", "no prompt", "client exited"][$rc]')"
+  note turns "$(jq -n --argjson rc $rc '["answered", "deadline", "no prompt", "client exited", "agent exited"][$rc]')"
   case $rc in
     1) timed_out "a prompt had no answer within $1 s" ;;
     2) timed_out "no prompt was sent within 60 s" ;;

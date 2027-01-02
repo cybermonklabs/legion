@@ -32,7 +32,8 @@ legion_pg_start() {
 
 legion_model_start() {
   local dir=$1 url=''
-  jq --arg n "$KIT_NONCE" '.rules = [{name: "again", match: "Reply with the word again-", steps: [{text: ("kit again reply: again-" + $n)}]}] + .rules' \
+  jq --arg n "$KIT_NONCE" '.rules = [{name: "again", match: "Reply with the word again-", steps: [{text: ("kit again reply: again-" + $n)}]}]
+    + [("a", "b", "c") as $s | {name: "ok-\($s)", match: "Reply with the word ok-\($n)\($s)", steps: [{text: "kit reply: ok-\($n)\($s)"}]}] + .rules' \
     "${ACP_KIT_MOCK_SCENARIO:-$KIT_LIB/mock-scenario.json}" >"$dir/scenario.json" || return 1
   "$ACP_KIT_MOCKMODEL" --scenario "$dir/scenario.json" --listen 127.0.0.1:0 \
     --record "$dir/model-requests.jsonl" >"$dir/model.out" 2>"$dir/model.err" &

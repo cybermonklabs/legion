@@ -63,8 +63,18 @@ catalog_step() {
   tmx kill-session -t kit 2>/dev/null || true
 }
 
+s7_elapsed() {
+  local idle=$1 rec file tns start
+  rec=$(records peek | jq -rs --arg id "$history_session" 'first(.[] | select(.dir == "c2a" and .frame.method == "session/load"
+    and .frame.params.sessionId == $id) | "\(.file) \(.t_ns)") // empty')
+  [ -n "$rec" ] || { echo null && return 0; }
+  read -r file tns <<<"$rec"
+  [ -s "$pair/pids/${file%.jsonl}.start" ] || { echo null && return 0; }
+  start=$(cat "$pair/pids/${file%.jsonl}.start")
+  awk -v s="$start" -v t="$tns" -v i="$idle" 'BEGIN { printf "%.3f", i - (s + t / 1e9) }'
+}
+
 s7_step() {
-  local t0
   [ -n "${ACP_KIT_HISTORYFIXTURE:-}" ] || return 0
   [ -n "$(client_launch "$agent_cmd" "$work" "$sid")" ] || return 0
   "$ACP_KIT_HISTORYFIXTURE" --dsn-file "$pair/agent-home/dsn" --owner "$KIT_ACTOR" --agent "$KIT_DEFAULT_AGENT" \
@@ -73,9 +83,8 @@ s7_step() {
   history_session=$(head -n 1 "$pair/history-session-id")
   [ -n "$history_session" ] || { echo "harness-acp-clients: historyfixture printed no session id" >&2 && return 1; }
   step_begin s7
-  t0=$EPOCHREALTIME
   if reopen_saved s7 "$history_session"; then
-    note elapsed_s "$(awk -v a="$t0" -v b="$EPOCHREALTIME" 'BEGIN { printf "%.3f", b - a }')"
+    note elapsed_s "$(s7_elapsed "$EPOCHREALTIME")"
     step_end
     quit_step s7-end
   else

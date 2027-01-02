@@ -48,21 +48,22 @@ S5 runs two more sessions with frames from `scripts/e2e/lib/acp-clients/inject/`
 
 `scripts/e2e/lib/acp-clients/score.jq`, with `score-defs.jq` and `score-legion.jq`, writes one row per item.
 An item with nothing to read is `UNKNOWN` and says what it could not read.
+An item is `NA` only where its step does not apply to that agent by design.
 
 | Item | Passes when |
 | --- | --- |
-| C1 | The client sends `initialize` and `session/new`, and `session/new` has a result. |
+| C1 | The client sends `initialize` and `session/new`, `session/new` has a result, and the agent wrote no malformed line. |
 | C2 | `session/new` names the kit's work directory. |
 | C3 | One submit makes one `session/prompt`. |
-| C4 | The pane shows the reply. |
+| C4 | The reply holds the prompt's `ok-<nonce>`, and the pane shows it. |
 | C5 | A message during a turn steers it or joins it. |
 | C6 | Cancel reaches the agent and ends the turn as `cancelled`. |
 | C7 | The client still sends prompts after injected Legion frames. |
 | C8 | The reopened client loads the S2 session after the restart, with no `session/list` during the reopen. |
-| C9 | The reopened session shows the S2 reply. |
+| C9 | The reopened session shows the S2 reply with its `ok-<nonce>`. |
 | C10 | The client answers no agent notification with an error whose id is null. |
 | C11 | Each quit ends the client, and the agent exits within 5 s with an `exit` record. |
-| C12 | S7 loads the large history from a checkpoint; `observed` holds the seconds. |
+| C12 | S7 loads the large history from a checkpoint; `observed` holds the seconds from the `session/load` request in the tap to the idle pattern. |
 | C13 | After C8's reopen, the same session answers `again-<nonce>` and the pane shows it. |
 | C14 | `session/list` lists the session as open, and the catalog probe too. |
 | C15 | The killed tool call ends as `ok` in `legion-split`, or `may_have_run` in `legion`. |

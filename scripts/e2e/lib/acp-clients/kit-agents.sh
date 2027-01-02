@@ -76,6 +76,7 @@ name=\$base n=1
 until mkdir "\$pair/pids/\$name.claim" 2>/dev/null; do n=\$((n + 1)) && name=\$base-\$n; done
 echo \$\$ "\$(sed 's/.*) //' /proc/\$\$/stat | cut -d' ' -f20)" >"\$pair/pids/\$name.tap"
 printf '=== %s %s\n' "\$(date -u +%Y-%m-%dT%H:%M:%SZ)" "\$name" >>"\$pair/agent.stderr"
+date +%s.%N >"\$pair/pids/\$name.start"
 exec $(printf %q "$ACP_KIT_HARNESS_LEGION") tap --log "\$pair/\$name.jsonl" \${inject:+--inject "after-response:session/prompt=\$inject"} -- \\
   sh -c 'echo \$\$ "\$(sed "s/.*) //" /proc/\$\$/stat | cut -d" " -f20)" >"\$0" && exec "\$@"' "\$pair/pids/\$name.agent" "\$@" 2>>"\$pair/agent.stderr"
 EOF

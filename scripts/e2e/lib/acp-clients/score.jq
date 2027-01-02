@@ -12,12 +12,13 @@
 | ("ok-" + $e.nonces.run1) as $token
 | ($run1 | map(select(.dir == "c2a")) | length) as $c2aCount
 | ($run1 | map(select(.bad != null)) | map(at)) as $bad
+| (($s2prompts | length) == 1 and (answer($s2prompts[0]; recs("s2")).frame.result != null)) as $s2ok
 | [
   (if $c2aCount == 0 then
      row("C1"; "UNKNOWN"; {why: "no c2a line in run 1's tap logs", bad_lines: $bad, agent_error: agent_error($run1; $e.agent_stderr)}; $bad)
    else
      ($init.frame.params.clientCapabilities // null) as $caps
-     | row("C1"; (if $init != null and $new != null and $newAnswer.frame.result != null then "PASS" else "FAIL" end);
+     | row("C1"; (if $init != null and $new != null and $newAnswer.frame.result != null and ($bad | length) == 0 then "PASS" else "FAIL" end);
          {initialize: ($init != null), session_new: ($new != null), session_new_error: ($newAnswer.frame.error // null), bad_lines: $bad,
           capabilities: (if $caps == null then null else
             {fs: $caps.fs, terminal: $caps.terminal, session: $caps.session, subagents: $caps.subagents,
@@ -41,10 +42,11 @@
      row("C4"; "UNKNOWN"; {why: "the agent sent no reply text in S2", agent_error: agent_error(recs("s2"); $e.agent_stderr),
        answer: (answer($s2prompts[0]; recs("s2")).frame // null | {result, error})}; [($s2prompts[0] | at), pane_ref("s2")])
    else shows_reply($e.steps.s2.pane; $s2prompt; $token; $s2reply) as $shown
-     | row("C4"; (if $shown.shown then "PASS" else "FAIL" end); $shown + {reply: ($s2reply | .[0:200])}; [pane_ref("s2")])
+     | row("C4"; (if ($s2reply | contains($token)) and $shown.shown then "PASS" else "FAIL" end); $shown + {reply: ($s2reply | .[0:200])}; [pane_ref("s2")])
    end),
 
-  (if ($e.holds_turn | not) then row("C5"; "NA"; {why: "\($e.agent) holds no turn"}; [])
+  (if ($e.holds_turn | not) and $s2ok then row("C5"; "NA"; {why: "\($e.agent) holds no turn"}; [])
+   elif $e.holds_turn | not then row("C5"; "UNKNOWN"; {why: "S2 has no answered prompt, so nothing shows whether \($e.agent) holds a turn"}; [pane_ref("s2")])
    elif ran("s3") | not then row("C5"; "UNKNOWN"; {why: "S3 did not run"}; [])
    else recs("s3") as $rs
      | ($rs | frames | requests("session/prompt")) as $ps
@@ -71,7 +73,8 @@
        end
    end),
 
-  (if ($e.holds_turn | not) then row("C6"; "NA"; {why: "\($e.agent) holds no turn"}; [])
+  (if ($e.holds_turn | not) and $s2ok then row("C6"; "NA"; {why: "\($e.agent) holds no turn"}; [])
+   elif $e.holds_turn | not then row("C6"; "UNKNOWN"; {why: "S2 has no answered prompt, so nothing shows whether \($e.agent) holds a turn"}; [pane_ref("s2")])
    elif ran("s4") | not then row("C6"; "UNKNOWN"; {why: "S4 did not run"}; [])
    else recs("s4") as $rs
      | ($rs | frames | requests("session/prompt")) as $ps
@@ -136,7 +139,7 @@
   | (if ($mine | length) == 0 then row("C9"; "UNKNOWN"; {why: "C8 did not pass", injected: $injected}; [pane_ref("s5b")])
      elif $s2reply == "" then row("C9"; "UNKNOWN"; {why: "S2 had no reply text to look for", injected: $injected}; [pane_ref("s6"), pane_ref("s5b")])
      else shows_reply($e.steps.s6.pane; $s2prompt; $token; $s2reply) as $shown
-       | row("C9"; (if $shown.shown then "PASS" else "FAIL" end); $shown + {injected: $injected,
+       | row("C9"; (if ($s2reply | contains($token)) and $shown.shown then "PASS" else "FAIL" end); $shown + {injected: $injected,
            load_answer: (answer($mine[0]; recs("s6")).frame // null | {result: (.result != null), error})};
            [($mine[0] | at), pane_ref("s6"), pane_ref("s5b")])
      end),

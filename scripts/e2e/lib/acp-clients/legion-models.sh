@@ -11,7 +11,7 @@ legion_model_selectors() {
     FNR == 1 { front = ($0 == "---"); key = ""; next }
     !front { next }
     $0 == "---" { front = 0; next }
-    key != "" && /^[ \t]+-[ \t]*/ { item = $0; sub(/^[ \t]+-[ \t]*/, "", item); emit(item); next }
+    key != "" && /^[ \t]+-[ \t]*/ { item = $0; sub(/^[ \t]+-[ \t]*/, "", item); sub(/(^|[ \t]+)#.*$/, "", item); emit(item); next }
     /^[^ \t#][^:]*:/ {
       name = $0
       sub(/:.*/, "", name)
@@ -19,6 +19,7 @@ legion_model_selectors() {
       if (key == "") next
       value = $0
       sub(/^[^:]*:[ \t]*/, "", value)
+      sub(/(^|[ \t]+)#.*$/, "", value)
       if (value ~ /^\[/) { sub(/^\[/, "", value); sub(/\][ \t]*$/, "", value) }
       n = split(value, parts, ",")
       for (i = 1; i <= n; i++) emit(parts[i])

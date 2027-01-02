@@ -36,7 +36,7 @@ pair_setup() {
   holds_turn=false turn_timeout=60 harness=false
   case $agent in omp | claude | legion | legion-split) holds_turn=true turn_timeout=240 ;; esac
   case $agent in legion | legion-split) harness=true ;; esac
-  nonce=$(od -An -N3 -tx1 /dev/urandom | tr -d ' \n')
+  nonce=$KIT_NONCE
   n1=${nonce}a n2=${nonce}b n3=${nonce}c
   p2="Reply with the word ok-$n1."
   p3="Run sleep 20 with your shell tool, then reply done-$n1."
