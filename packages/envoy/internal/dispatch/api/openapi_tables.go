@@ -49,8 +49,11 @@ var schemaNames = map[reflect.Type]string{
 
 	reflect.TypeOf(apiissues.IssueSummary{}):                 "IssueReferenceSummary",
 	reflect.TypeOf(askroutes.OpenAskOwner{}):                 "OpenAskItemOwner",
-	reflect.TypeOf(displaymodel.MyAnswerV2{}):                "MyAnswerRow",
-	reflect.TypeOf(core.Page[displaymodel.MyAnswerV2]{}):     "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}):               "MyAnswerRow",
+	reflect.TypeOf(core.Page[askroutes.MyAnswerItemV2]{}):    "PageOfMyAnswerRow",
+	reflect.TypeOf(askroutes.MyAnswerV2{}):                   "MyAnswerRowAnswer",
+	reflect.TypeOf(askroutes.MyReplyV2{}):                    "MyAnswerRowReply",
+	reflect.TypeOf(askroutes.MyAgreementV2{}):                "MyAnswerAgreement",
 	reflect.TypeOf(issues.Actor{}):                           "IssueStateActor",
 	reflect.TypeOf(issues.ActorAct{}):                        "IssueStateActorAct",
 	reflect.TypeOf(issues.ActorOrigin{}):                     "IssueStateActorOrigin",
@@ -223,7 +226,8 @@ type itemUnion struct {
 }
 
 var itemUnions = map[reflect.Type]itemUnion{
-	reflect.TypeOf(apiinbox.MarkItemV2{}): {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(apiinbox.MarkItemV2{}):      {Key: "kind", Arms: apiinbox.MarkArms},
+	reflect.TypeOf(askroutes.MyAnswerItemV2{}): {Key: "kind", Arms: askroutes.MyAnswerArms()},
 }
 
 var (

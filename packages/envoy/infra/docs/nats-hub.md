@@ -29,6 +29,67 @@ its identity recheck and purge are not atomic. Dispatch checks that the copy str
 retained sequence passed the recorded gap before it spends a GitHub read. The purge does not
 touch `ENVOY_CI_RECEIPTS` or `ENVOY_NOTIFICATIONS`; do not delete individual copies.
 
+## The stores of the role service
+
+[The role service](../../cmd/role-service/README.md) keeps nine stores, and `envoy-infra topology apply` makes them before its first start:
+
+| The run | The stores that it makes |
+| --- | --- |
+| `--set native` | the buckets `envoy_role_leases`, `envoy_role_succession` and `envoy_role_outcomes`, and the streams `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` |
+| `--set today`, the default | the buckets `envoy_role_groups` and `envoy_role_groups_copy` |
+| `--set one` | all nine |
+
+Go in this order:
+
+1. Deploy this release's auth service on every deployment that answers the hub's sign-ins.
+   The run's rights come from the one that answers it, and an older one refuses the calls on these stores, which ends the run with an error.
+2. Deploy the servers with [`accountLayout: native`](#the-layout-of-new-servers) from this release.
+   Their accounts file gets the imports for the run's calls on the seven stores there.
+   The two `envoy_role_groups` buckets can be made only on a hub with no layout step.
+   At the step `first-hold` the run makes them but cannot write their records, so it fails, and so does each later one.
+   At `containment` it cannot make them.
+3. Set [the login level](#the-login-level) to 4 or higher.
+   From level 1 on, `notifications.envoy.mailbox.>` is denied to every client that is no writer of it, and only from level 4 on are both `envoy_role_groups` buckets denied to every other login too.
+   No run looks at the level.
+4. Run `envoy-infra topology apply` on each set of servers, and give the run that makes the two `envoy_role_groups` buckets `ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups` in its environment.
+5. Start the role service ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+   On a hub with two sets of servers this waits for a release whose role service connects to both: this one opens all nine stores over the connection to `NATS_URLS`.
+6. On a hub with two sets of servers, take the variable out before a group moves to the role service.
+   With `--set one` it can stay.
+
+**Why the two buckets need the variable.** They hold the record of each role group, which says who serves its roles.
+With the variable, a run that finds no store of the role service on its servers makes the two buckets first and writes the first record of each group, which names the listener.
+Only then it makes the other stores of its row.
+Without the variable, such a run makes none of them, prints a line that says so and ends with exit code 0, and so does `check`.
+A run with `--set native` needs no variable, since the two buckets are not on its servers.
+
+After a group has moved to the role service, a new record that names the listener gives each of its roles a second holder.
+So no run may take a loss of both buckets for a first time:
+
+- **On one set of servers,** a run with `--set one` makes both buckets before any other of the nine.
+  Where another one stands without them, they are lost: a run makes neither, with or without the variable and whatever its `--set` is, names the two and ends with exit code 1.
+  Where all nine are lost, no record of a role is left, and a run with the variable makes them as on a new hub.
+- **With two sets,** the run for today's servers finds no other store of the role service there, and cannot tell the two apart.
+  So there a person says which it is, and takes the variable out after the first run.
+
+More about the two buckets:
+
+- Never make the two buckets by hand without their records: a listener takes such a bucket for a lost one and serves no role.
+- Where one of the two stands, each run makes the other, empty, with or without the variable, and the role service copies the records into it.
+- A run that is stopped before it has written both records leaves `envoy_group_keys` at `unwritten` in the metadata of `KV_envoy_role_groups`.
+  The next run writes the records that are missing and takes that entry out, with or without the variable.
+- The variable can also hold a list with `first:envoy_role_groups` as its last word, behind a comma.
+  This release reads no other word of it.
+- `--stores` takes the two buckets only together.
+- Do not make one of the other seven alone on a hub with one set, as `--stores` can: each later run then takes the two buckets for lost.
+
+Each run with `--set native`, and each with `--set one` where the two buckets stand or are lost, makes each of the other seven that is missing, also one that the hub has lost, and it comes back empty.
+So while one of them is lost, keep the topology Job from running until you have followed [When one store is lost](../../cmd/role-service/README.md#when-one-store-is-lost).
+While both `envoy_role_groups` buckets are lost, keep it from running until you have followed [The two buckets of the groups' records](../../cmd/role-service/README.md#the-two-buckets-of-the-groups-records).
+
+The seven add 27.41 GiB of file store on each native server, and the two buckets 0.14 GiB on each of today's servers.
+`--max-store-bytes` makes them smaller where a run makes them.
+
 ## Deleting the role service's nine stores
 
 The role service keeps its data in nine streams (`natsgrant.RoleServiceStores`). The operator that
@@ -47,15 +108,16 @@ The phase counts when the login signs in.
 An open connection keeps its rights until it ends, ten minutes at most, also when a hold starts or the row can no longer be read.
 
 Use this when one of the nine is lost, but not when it is only `envoy_role_groups` or only `envoy_role_groups_copy`.
-These two hold the same keys, so a lost one comes back alone while the other stands: a reviewed change sets `ENVOY_COPIED_BUCKET_REPAIR` to `create:<name>`, and the deploy makes that store again.
+These two hold the same keys, so a lost one comes back alone while the other stands: the next run of the deploy job makes that store again, and the role service copies the keys.
 Delete nothing then.
 
 The deploy job is the provisioning Job that runs `envoy-infra topology apply`.
-Both ways need a release whose deploy job makes the nine stores and reads `ENVOY_COPIED_BUCKET_REPAIR`.
-The deploy job of this release does neither, so with this release stop nothing and delete nothing.
+Both ways need a release whose deploy job makes one of the nine again only where `ENVOY_COPIED_BUCKET_REPAIR` names it with `create:`.
+The deploy job of this release reads no such value, and it makes a lost store of the native servers again at each run.
+So with this release stop nothing and delete nothing, and keep that job from running while one is lost ([The stores of the role service](#the-stores-of-the-role-service)).
 
 The steps are for [the clustered hub](#the-clustered-hub-gcpclusterednatshub): `envoy-infra barrier-read`, which they need, refuses a hub on one machine.
-Without the setting the deploy job makes none of the nine again.
+Without the setting, the deploy job of such a release makes none of the nine again.
 **Before you stop or delete anything,** check each of these.
 While one does not hold, stop nothing, delete nothing, and wait:
 
@@ -245,8 +307,8 @@ It refuses:
   `projects/<p>/secrets/<s>` is refused) or is the hub's own `<h>-tailnet-auth-key`, or whose
   `nkey` is empty. The hub also refuses a `listener.senderMessagesPerMinute` outside 1 to 60000,
   a `listener.senderMessageBurst` below 1, and a `listener.senderMessageBurst` with no rate, as
-  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the listener
-  refuses a burst with no rate when it boots`
+  `listener.senderMessageBurst is given without listener.senderMessagesPerMinute, and the service
+  refuses a burst with no rate when it starts`
   ([The listener's sender limit](#the-listeners-sender-limit));
 - a `listener` on a hub with no `tailnetDnsName`, since the hub renders the address its listener
   answers on from it, as `tailnetDnsName is required for a hub with a listener: …`. Pulumi
@@ -644,11 +706,8 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for nine stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups`, `envoy_role_groups_copy` and `envoy_role_outcomes`, and the streams
-`ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`. Before you set the two settings to `true`, the hub must hold every store that
-a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's nine is missing later:
+make them. Before you set the two settings to `true`, the hub must hold every one of these stores that
+a running program needs. When one of them except `envoy_session_consumers` is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -670,14 +729,9 @@ No program's start makes `envoy_session_consumers`, with the settings on or off:
 grant holds its create, and only while the hold is held. A listener needs that bucket only with
 `ENVOY_CONSUMER_NAMES=fresh`.
 
-Nor does a program's start make the role service's nine stores, and no grant in this repository holds
-their create, the operator's while the hold is held included. So make them with a login of your
-deployment that may, before the role service starts
-([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
-The service is not ready until each store is there in the right form: its `/readyz` names a store that
+Nor does a program's start make the role service's nine stores. The topology Job makes them, before the
+role service starts ([The stores of the role service](#the-stores-of-the-role-service)). The service is not ready until each store is there in the right form: its `/readyz` names a store that
 is missing or wrong ([Connections and stores](../../cmd/role-service/README.md#connections-and-stores)).
-The buckets of the leases, the succession and the groups must keep 3 values of a key, and a bucket
-keeps 1 unless you say otherwise.
 
 After the stores of the topology table, the Job makes fan-out's sixteen readers of `ENVOY_NOTIFICATIONS`, `fanout-log-<slice>` and `fanout-oldlog-<slice>`, each by its name.
 With `--set native` it makes none of them, and with `--stores` only where `--set` is given too.
@@ -886,7 +940,7 @@ On a hub with a `loginLevel` or an account layout, the entry `envoy-file` change
 
 ### The cut of a connection
 
-The hub closes a connection when its login ends, 10 to 15 minutes after it began.
+The hub closes a connection when its login ends: 10 to 15 minutes after it began, or sooner where its token ends sooner.
 A login of the operator or of the broker's own `connection-cut` entry lasts one minute at most where the broker could not read whether its pod or account has ended.
 To cut one sooner, within 10 seconds of the end of its right, the auth service lists and ends connections by a login of its own in the hub's system account (`natsgrant.ConnectionCut`).
 A connection on servers [where the broker does not look](#two-sets-of-servers) stays until its login ends.
@@ -2850,13 +2904,115 @@ Unset or `false`, the hub renders no `sync_interval`, and nats-server syncs its 
 - With it, a server syncs each write of a replicated store's Raft log to disk: the leader before it sends the write, a follower before it answers.
   So an acknowledged write to a store of three copies is on disk on two of the three servers, and survives the failure of one server's machine.
 - It makes every write slower.
-- On a hub with more than one server, no nats-server build released so far may have it on: neither the official 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`).
-  With this setting, a server that was killed cuts each replicated stream back at its next start, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
-  Turn it on only with a later release of `sjawhar/nats-server` whose notes say that it repairs this.
+- **On a hub with more than one server, turn it on only with our builds of 2.15.4 that report `ef3146f`, `4eafb22` or `c9a39b0`, or with a later build made from one of them.**
+  Neither NATS's own 2.15.4 nor a release of `sjawhar/nats-server` up to `release-v2.15-2026-12-30.1` (commit `79eeb311ff14`) may have it on.
+  With this setting, such a server cuts each replicated stream back at its next start after a kill, and that can leave a wrong entry in the stream's index: a new message then reads as deleted or as not there.
   All these builds report version `2.15.4`.
-  The commit tells them apart: `git_commit` in the server's `/varz`, or `Git:` in its log at the start.
+  `git_commit` in the server's `/varz` tells them apart, and so does `Git:` in its log at the start.
 
 A change of the input restarts the hub's pods one at a time ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+### A start that reads the whole store
+
+A server keeps an index of each stream in the file `index.db`.
+With it, a server opens even a large stream in less than a second.
+It can't use the file after a kill if the stream has newer messages than the file, or if another build wrote the file in a form that this build doesn't know.
+It then reads the whole stream from disk first and writes a new index, without any help.
+Don't delete or move an `index.db`: that only causes such a start.
+
+Measured with one stream of 40 million messages, 132 GB on each of three servers.
+Each server had its own disk and `sync_interval: always`, and all three started at once.
+Two runs with disks of the same kind took very different times:
+
+| Start | First run | Second run |
+|---|---|---|
+| With a usable index | Up to 0.4 seconds | Not read off |
+| Without one, after a normal stop | 10 minutes 19 seconds | 19 minutes 41 seconds |
+| After all three servers were killed: the first read | 10 minutes 21 seconds | 19 minutes 23 seconds |
+| After all three servers were killed: until the stream answered | 19 minutes 44 seconds | 36 minutes 27 seconds |
+
+The time grows with the number of messages.
+By these numbers, the first read takes about 15 to 30 seconds for each million messages.
+
+- **The log names the first read.**
+  It begins with `Starting restore for stream '<account> > <stream>'`.
+  After a kill, `Stream state outdated, last block has additional entries, will rebuild` follows.
+  It ends with `Restored <n> messages for stream`, and then comes `Server is ready`.
+- **After a kill, a second read can follow, and the log says nothing about it.**
+  A server that has to cut the end of its stream reads all of it again.
+  Meanwhile the stream gives no answer, not even to `nats stream info`.
+  Then the stream gets a leader.
+  Just before that, the log has `WriteFullState took <time>` if the new index took more than a minute to write.
+- **Wait for it.**
+  A restart in the middle begins the read again.
+  Kubernetes gives a server of this hub 90 minutes for its start (`NATSStoreStartup` in `core/nats_startup.go`).
+
+### A change of the server's build
+
+**Change one server at a time, and stop the next only when the one before is whole again.**
+This holds on the way to a later build, and above all on the way back to an earlier one.
+Never do it with all three stopped.
+If all three are down, start them with the build that they ran last.
+
+A server is whole again when all of these are true:
+
+- `/healthz` on port 8222, without a parameter, gives 200 and `"status":"ok"`.
+- `git_commit` in `/varz` is that of the new build.
+  Builds of one release all report the same version.
+- `nats stream info <stream> --json` names a `leader` under `cluster` for each replicated stream, and each of its `replicas` has `"current": true`.
+
+**Why not all at once:** a build that doesn't know the form of an `index.db` deletes it, and that can be an earlier or a later build.
+The newest sequence of a stream can stand in that file alone, when its newest messages are deleted.
+One server at a time gets it back from the other two.
+If all three lose it, the stream can stay without a leader, or give a sequence twice.
+
+**Never take a stream with one copy back to a build that doesn't know its `index.db`.**
+It has no other copy to get its newest sequence from.
+In 2,296 of 3,000 histories its state was wrong at once, although the server had been stopped cleanly.
+Mostly the newest sequence was too low, and some replaced messages were back.
+So look for such streams before you go back: `nats stream info <stream> --json` has `"num_replicas": 1` under `config`.
+
+Tested with random histories of writes, deletes and stops, on three servers that went back to a build that doesn't know the newer form:
+
+| The way back | Streams without a leader |
+|---|---|
+| One server at a time, each healthy before the next one stopped | None in four series of 60, 40, 59 and 200 histories |
+| All three killed, then started with the earlier build | 39 of 80 in each of two series, 25 of 25 in a third |
+| All three killed, then started with the build that they ran last | None of 80 |
+
+On the way back one at a time, a server could start with a last sequence that was too low.
+It had the right one from the others within 10 seconds, and `/healthz` didn't say `ok` before that.
+
+#### From NATS's own 2.15.4 to a build with synced writes
+
+**On a hub with a layout step (`accountLayout`), one change is enough:** the new `natsImage` and `syncAlways: true` together.
+Each server gets both by its own restart, since `nats.conf` is part of its pod ([A file with accounts comes by a restart](#a-file-with-accounts-comes-by-a-restart)).
+A server that the roll hasn't reached yet keeps its build and its file, also after a crash.
+The way back is one change too.
+
+**On a hub without a layout step, make two changes, and never one:**
+
+1. Change `natsImage` alone, and leave `syncAlways` unset.
+   Wait until all three servers run the new build and are whole.
+2. Then set `syncAlways: true`.
+   That restarts the servers one at a time once more.
+
+There, `nats.conf` lies in one ConfigMap for all three servers, and the deploy writes it before it restarts the first one.
+With both changes in one, a server that still runs NATS's own build and crashes before its turn would start with `sync_interval: always`.
+That build may not have it on ([Synced writes](#synced-writes)).
+The way back has the other order: first `syncAlways`, then the build.
+
+Look at these besides the list above:
+
+- **The start is short.**
+  A later build reads the `index.db` of NATS's own 2.15.4, so after a normal stop a server doesn't read its whole store.
+  If `Stream state outdated` is in its log, it does, and that takes its time ([A start that reads the whole store](#a-start-that-reads-the-whole-store)).
+- **The setting is on.**
+  After its restart with `syncAlways`, `jetstream.config` in `/varz` has `"sync_always": true` on each server.
+- **Writes get slower with `syncAlways`.**
+  Compare the time of a write, and the use of the disks, with those before it.
+- **A quiet subject is slow once more.**
+  With a build that keeps each subject's newest sequence in its index, the first write with `Nats-Expected-Last-Subject-Sequence` still reads from disk if its subject had no write since the change.
 
 ### The account layout
 
@@ -2914,7 +3070,7 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
-At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
+At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListenerReads`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
 On a hub without a role service those four streams do not exist: `MAILBOXES` answers so, and a listener needs that answer.
 A listener that reads who serves a role needs these imports on every server before it starts: [Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back) has the order.
 While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
@@ -4156,6 +4312,12 @@ The hub is open when each of the three says that it starts with the normal file.
 Where one says that it starts with the recovery file, or that it waits, delete its pod again.
 A server tells its client port at `/varz`, which the metrics give as `nats_varz_port`.
 4322 there is a server that still runs the recovery file.
+
+Right after the opening, run the Job of `envoy-infra topology apply` once more, with the `--set` that it has on this hub.
+A store that was copied back can lack its consumers, and the Job makes each declared one that is missing.
+Without `catchup-old-mail`, the reader of `ENVOY_MAILBOXES`, a session can wait for its old mail without an end, though no mail is lost, and the read service logs an ERROR with the case `reader_silent`.
+The Job makes that reader only with `--set native` or `--set one`.
+It cannot run before the opening, since the closed servers refuse its login, and it must not run at the same time as a recovery.
 
 #### To give up after step 1 or 2
 
