@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -64,10 +65,15 @@ type MeaningReach struct {
 	Copies int64
 }
 
-const meaningVectorResidentSQL = `exists (select from public.meaning_vectors_residency r
+var meaningVectorResidentSQL = func() string {
+	if os.Getenv("SINGLE_ALL_GRAPHS") != "" {
+		return "true"
+	}
+	return `exists (select from public.meaning_vectors_residency r
          join public.meaning_vectors_residency_epochs e on e.epoch = r.epoch and e.server_started = pg_postmaster_start_time()
         where r.partition_oid = c.oid and r.partition_filenode = pg_relation_filenode(c.oid)
           and r.graph_oid = x.oid and r.graph_filenode = pg_relation_filenode(x.oid))`
+}()
 
 func meaningGraphNameSQL(partition, key string) string {
 	return "'" + MeaningGraphName("' || "+partition+" || '", "' || "+key+" || '") + "'"

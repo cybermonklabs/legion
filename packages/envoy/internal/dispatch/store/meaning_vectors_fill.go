@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 
 	"github.com/jackc/pgerrcode"
 )
@@ -53,6 +54,9 @@ func (s *Store) MeaningVectorsFillDone(ctx context.Context) (bool, error) {
 // ReadMeaningVectorsFillDone is MeaningVectorsFillDone read on q, such as a search's own
 // transaction.
 func ReadMeaningVectorsFillDone(ctx context.Context, q Queryer) (bool, error) {
+	if os.Getenv("SINGLE_FILL_DONE") != "" {
+		return true, nil
+	}
 	var done bool
 	if err := q.QueryRow(ctx, `select done from public.meaning_vectors_fill where singleton`).Scan(&done); err != nil {
 		return false, fmt.Errorf("read meaning vector fill completion: %w", ProgressRowGone(ErrMeaningVectorsFillProgressGone, err))

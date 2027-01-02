@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -598,8 +599,12 @@ func searchTotalFilledSQL(projects searchProjectScope, seesEveryRow bool) string
 		sure = fmt.Sprintf(" and (select count(*) <= %d from hidden)", searchKeywordListUnsure)
 		held = "held.items - (select count(*) from hidden where hidden.search @@ quote_literal(held.word)::tsquery)"
 	}
+	removed := "select coalesce(sum(change.removed), 0) as rows from search_word_changes change where " + readable("change.project_key")
+	if os.Getenv("SINGLE_NO_WORD_CHANGES") != "" {
+		removed = "select 0::bigint as rows"
+	}
 	return fmt.Sprintf(`with unsure as materialized (select count(*) as rows from (`+unsure+` limit %[1]d + 1) read),
-     removed as materialized (select coalesce(sum(change.removed), 0) as rows from search_word_changes change where `+readable("change.project_key")+`)`+hidden+`
+     removed as materialized (`+removed+`)`+hidden+`
 select coalesce(max(`+held+`), 0) > %[2]d + (select unsure.rows from unsure) + (select removed.rows from removed)
        and (select unsure.rows <= %[1]d from unsure)`+sure+`
   from (select kept.word, sum(kept.items) as items

@@ -94,6 +94,9 @@ var TestServerPeople = []string{"alice", "bob"}
 
 func SeedPeople(t testing.TB, database *store.Store, emails ...string) {
 	t.Helper()
+	if os.Getenv("SINGLE_LOOKED") != "" {
+		return
+	}
 	people := peoplestore.NewPgPeopleStore(database.Pool, TestSigningKey, nil)
 	for _, email := range emails {
 		if err := people.Record(context.Background(), email); err != nil {
