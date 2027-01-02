@@ -158,6 +158,16 @@ test("issues closed in the same second, or all at once, are all in the list", as
   expect(keysOf(await everyIssue(pages, { status: ["done"] }))).toEqual(inOrder(together));
 });
 
+test("an issue closed where one window of close times ends and the next begins is read in the first walk", async () => {
+  setSystemTime(NOW + MINUTE_MS);
+  const { asked, pages, rows } = server(spread({ done: 750 }));
+  const issues = await everyIssue(pages, { status: ["done"] });
+  expect(keysOf(issues)).toEqual(inOrder(rows()));
+  const ends = asked.map((params) => params.get("closed_to"));
+  expect(rows().filter(({ closed_at }) => ends.includes(closed_at))).toHaveLength(1);
+  expect(asked.filter((params) => params.get("limit") === "0")).toHaveLength(1);
+});
+
 test("an issue closed after this browser's clock says now is in the list", async () => {
   setSystemTime(NOW - 3_000 * MINUTE_MS);
   const { pages, rows } = server(spread({ done: 900 }));
@@ -511,8 +521,8 @@ test("the page's order is the order in which Dispatch lists issues", () => {
     issue(1, { rank: "b", status: issueStatuses[0] }),
     issue(2, { rank: "B", status: "todo" }),
     issue(3, { created_at: `${created}Z`, rank: "a", status: "todo" }),
-    issue(10, { created_at: `${created}.4Z`, rank: "a", status: "todo" }),
-    issue(4, { created_at: `${created}.400001Z`, rank: "a", status: "todo" }),
+    issue(9, { created_at: `${created}.4Z`, rank: "a", status: "todo" }),
+    issue(10, { created_at: `${created}.400001Z`, rank: "a", status: "todo" }),
     issue(5, { created_at: `${created}.4000010Z`, rank: "a", status: "todo" }),
     issue(6, { rank: "A", status: "done" }),
   ];
