@@ -26,7 +26,7 @@ function inServerOrder(view: View, flagged: boolean): boolean {
   );
 }
 
-function useClosedWindow({ filters }: View): ClosedWindow | undefined {
+export function useClosedWindow({ filters }: View): ClosedWindow | undefined {
   const value = filters.find(({ id }) => id === "closed")?.value;
   return useMemo(
     () => (value === undefined ? undefined : readWindow(String(value), Date.now())),
@@ -64,12 +64,14 @@ export interface DoneIssues {
 export function useDoneIssues(
   project: string,
   {
+    closed,
     enabled,
     flagged,
     onNotReadable,
     openFilter,
     view,
   }: {
+    closed: ClosedWindow | undefined;
     enabled: boolean;
     flagged: boolean;
     onNotReadable: (() => void) | undefined;
@@ -77,18 +79,17 @@ export function useDoneIssues(
     view: View;
   }
 ): DoneIssues {
-  const window = useClosedWindow(view);
-  const impossible = holdsNoMoment(window);
+  const impossible = holdsNoMoment(closed);
   const asks = enabled && !impossible;
   const ordered = inServerOrder(view, flagged);
   const paging = asks && ordered;
   const counting = openFilter !== undefined && columnFilterSpec(openFilter)?.kind === "picks";
   const readsEvery = asks && (!ordered || counting);
-  const within = hashKey([project, window]);
+  const within = hashKey([project, closed]);
 
   const { read: page, shown } = useLastShown(
     {
-      ...donePageQuery(project, window, {
+      ...donePageQuery(project, closed, {
         limit: view.pageSize,
         offset: view.page * view.pageSize,
       }),
@@ -96,7 +97,7 @@ export function useDoneIssues(
     },
     within
   );
-  const every = useQuery({ ...everyDoneIssueQuery(project, window), enabled: readsEvery });
+  const every = useQuery({ ...everyDoneIssueQuery(project, closed), enabled: readsEvery });
   const [uncountedIn, setUncountedIn] = useState<string>();
   const uncounted =
     paging && (counting ? every.isError : uncountedIn === within && !every.isSuccess)

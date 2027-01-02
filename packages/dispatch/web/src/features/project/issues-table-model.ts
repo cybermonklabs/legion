@@ -2,7 +2,7 @@ import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import type { LayoutColumns } from "../../components/table-layout";
-import { inWindow, readWindow } from "../../lib/closed-window";
+import { type ClosedWindow, inWindow } from "../../lib/closed-window";
 import { copyAddress, type TableAddressView } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { issuePriority } from "../issue/issue-priority";
@@ -388,14 +388,18 @@ export function facets(item: Item, id: string): string[] {
   const filter = columnFilterSpec(id);
   return filter?.kind === "picks" ? filter.values(item) : [];
 }
-export function matchesFilters(item: Item, filters: ColumnFiltersState, except?: string): boolean {
+export function matchesFilters(
+  item: Item,
+  filters: ColumnFiltersState,
+  closed?: ClosedWindow,
+  except?: string
+): boolean {
   return filters.every(({ id, value }) => {
     if (id === except) return true;
     const filter = columnFilterSpec(id);
     if (filter?.kind === "text")
       return filter.value(item).toLowerCase().includes(String(value).toLowerCase());
-    if (filter?.kind === "range")
-      return inWindow(filter.at(item), readWindow(String(value), Date.now()));
+    if (filter?.kind === "range") return inWindow(filter.at(item), closed);
     if (!Array.isArray(value) || value.length === 0) return true;
     return filter?.kind === "picks" && filter.match === "all"
       ? value.every((picked: string) =>
@@ -427,11 +431,12 @@ export function facetCounts(
   items: readonly Item[],
   id: string,
   filters: ColumnFiltersState,
-  search: string
+  search: string,
+  closed?: ClosedWindow
 ): Map<string, number> {
   const counts = new Map<string, number>();
   for (const item of items)
-    if (matchesFilters(item, filters, id) && matchesSearch(item, search)) {
+    if (matchesFilters(item, filters, closed, id) && matchesSearch(item, search)) {
       for (const value of new Set(facets(item, id)))
         counts.set(value, (counts.get(value) ?? 0) + 1);
     }

@@ -1,0 +1,5 @@
+kind: Fixed
+body: The filter Closed of a project's done issues counts its last days from one moment while the page is open. Before, an issue could leave the list and change its pages while it was read.
+time: 2027-01-02T01:30:00Z
+custom:
+  Issue: INFRA-10522

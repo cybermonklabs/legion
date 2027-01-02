@@ -101,7 +101,6 @@ const rowOf = (key: string) => {
   return row;
 };
 const rowShown = (key: string) => waitFor(() => rowOf(key));
-const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
 const pagesAsked = (server: ReturnType<typeof answerDoneReads>) =>
   pagesWithFacts(server).map((params) => [params.get("offset"), params.get("limit")]);
 
@@ -1016,14 +1015,27 @@ test("a failed read of the facts leaves the rows, and a retry that succeeds clea
 });
 
 test("the last 7 days are one instant for as long as the page shows them", async () => {
-  const server = answerDoneReads({ issues: [doneIssue(1, { closed_at: daysAgo(3) })] });
-  const client = openProject("/projects/CORE/issues?view=done&f.closed=7d");
-  await rowShown("CORE-1");
-  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
-  await waitFor(() => expect(pagesWithFacts(server)).toHaveLength(2));
-  const [first, second] = pagesWithFacts(server).map((params) => params.get("closed_from"));
-  expect(second).toBe(first);
-  expect(first?.slice(0, 10)).toBe(daysAgo(7).slice(0, 10));
+  const opened = Date.parse("2027-01-15T12:00:00Z");
+  const afterTheStart = (ms: number) => new Date(opened - 7 * 86_400_000 + ms).toISOString();
+  setSystemTime(opened);
+  try {
+    const atTheStart = doneIssue(1, { closed_at: afterTheStart(60_000) });
+    const server = answerDoneReads({ issues: [atTheStart] });
+    const client = openProject("/projects/CORE/issues?view=done&sort=key&f.closed=7d");
+    await rowShown("CORE-1");
+
+    setSystemTime(opened + 3_600_000);
+    server.issues = [atTheStart, doneIssue(2, { closed_at: afterTheStart(7_200_000) })];
+    act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+    await rowShown("CORE-2");
+    expect(keysShown()).toEqual(["CORE-1", "CORE-2"]);
+    expect(server.wholes.map((params) => params.get("closed_since"))).toEqual([
+      afterTheStart(0),
+      afterTheStart(0),
+    ]);
+  } finally {
+    setSystemTime();
+  }
 });
 
 test("a range of days that ends before it starts lists nothing and asks nothing", async () => {

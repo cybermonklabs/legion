@@ -54,7 +54,7 @@ import {
 import { setSelectedIssues } from "../search/bar-scope";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { PlanFactsContext } from "./done-issues-columns";
-import { useDoneIssues, usePlanFacts } from "./done-issues-data";
+import { useClosedWindow, useDoneIssues, usePlanFacts } from "./done-issues-data";
 import { DONE_CELLS, DONE_LAYOUT, DONE_PAGE_SIZES } from "./done-issues-table";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -360,7 +360,9 @@ export function IssuesTable({
   // the claim holder of every listed issue (`useIssueTableItems`).
   const wantsFree = claimPicked.includes(UNCLAIMED_FACET);
   const readsRegistry = wantsFree || openFilter === "claim";
+  const closed = useClosedWindow(view);
   const done = useDoneIssues(project ?? "", {
+    closed,
     enabled: inDone,
     flagged: flags.needsYou || flags.unread,
     onNotReadable,
@@ -443,7 +445,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
+    { cells: drawn.cells, closed, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({
@@ -678,8 +680,8 @@ export function IssuesTable({
     done.serverPage?.rowCount ?? (counted ? table.getFilteredRowModel().rows.length : undefined);
   useEffect(() => onCount?.(count, loaded), [count, loaded, onCount]);
   const openFacets = useMemo(
-    () => (openFilter ? facetCounts(items, openFilter, filters, search) : EMPTY_FACETS),
-    [items, openFilter, filters, search]
+    () => (openFilter ? facetCounts(items, openFilter, filters, search, closed) : EMPTY_FACETS),
+    [items, openFilter, filters, search, closed]
   );
   // A header filter's count is drawn once every read it counts has answered, and a read it does
   // not count never hides it. Every count counts the rows the table waits on (`counted`), as the

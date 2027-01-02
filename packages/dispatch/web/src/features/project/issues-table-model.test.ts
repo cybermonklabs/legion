@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { IssueSummary } from "@legion/contracts";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { readWindow } from "../../lib/closed-window";
 import {
   buildItems,
   clearPicked,
@@ -110,7 +111,7 @@ test("the Closed filter keeps the issues closed in its window, and none that nev
   );
   const kept = (value: string) =>
     closes
-      .filter((item) => matchesFilters(item, [{ id: "closed", value }]))
+      .filter((item) => matchesFilters(item, [{ id: "closed", value }], readWindow(value, 0)))
       .map(({ issue }) => issue.key);
   expect(kept("2026-11-03..2026-11-10")).toEqual(["CORE-2"]);
   expect(kept("2026-11-03..")).toEqual(["CORE-2", "CORE-3"]);
