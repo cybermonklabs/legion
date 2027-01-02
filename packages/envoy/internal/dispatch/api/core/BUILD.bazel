@@ -4,6 +4,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 exports_files(
     [
         "legion_fence.go",
+        "project_privacy_state.go",
         "route_callers.go",
         "server.go",
         "server_fence_state.go",

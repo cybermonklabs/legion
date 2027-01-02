@@ -188,7 +188,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 				return WorkflowPeopleSession(actor) == ""
 			}}
 	case routing.CallerPrivacyStore:
-		return CallerKindFacts{Name: "callerPrivacyStore", Auth: "any", code: apicode.PrivacyStoreRequired, Message: "only a listed privacy store can read privacy state",
+		return CallerKindFacts{Name: "callerPrivacyStore", Auth: "any", code: apicode.PrivacyStoreRequired, Message: privacyStoreMessage,
 			Services: serviceListPrivacyStores, LateRefusesUnlisted: true}
 	case routing.CallerReportSession:
 		return CallerKindFacts{Name: "callerReportSession", Auth: "bearer", code: apicode.RunReportForbidden, BrowserLate: true,
