@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,7 @@ type eventPagesV2Query struct {
 	Issue       []string `query:"issue" required:"true"`
 	IssueBefore []string `query:"issue_before"`
 	EventsLimit int      `query:"events_limit" default:"200" min:"1" max:"200"`
+	Include     []string `query:"include,comma" enum:"criteria"`
 }
 
 type eventPagesV2 struct {
@@ -109,6 +111,10 @@ func (s *Server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		arguments = append(arguments, access.VisibilityArgument(viewer))
 		seen = ` and ` + access.ProjectClause("i.project_key", "$"+strconv.Itoa(len(arguments)))
 	}
+	criteria := ""
+	if !slices.Contains(query.Include, core.EventIncludeCriteria) {
+		criteria = ` and ` + core.NoCriterionOnlyNodeChangeSQL
+	}
 	rows, err := s.Deps.Store.Pool.Query(ctx, `
 		select requested.ordinality::int, i.key is not null, page.seq, page.type, page.created_at, page.actor
 		from unnest($1::text[], $2::bigint[]) with ordinality as requested(issue_key, before_seq, ordinality)
@@ -116,7 +122,7 @@ func (s *Server) readIssueEventPagesV2(ctx context.Context, query eventPagesV2Qu
 		left join lateral (
 			select e.seq, `+shown+` as type, e.created_at, e.actor
 			from events e
-			where e.issue_key = i.key and e.seq < requested.before_seq
+			where e.issue_key = i.key and e.seq < requested.before_seq`+criteria+`
 			order by e.seq desc limit $3
 		) page on true
 		order by requested.ordinality, page.seq desc

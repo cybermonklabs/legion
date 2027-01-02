@@ -129,6 +129,7 @@ type OwnerEventsRead struct {
 	ExcludeTypes []string          `json:"-" dispatch:"private"`
 	Sort         routing.QuerySort `json:"-" dispatch:"private"`
 	Page         PageQuery         `json:"-" dispatch:"private"`
+	Criteria     bool              `json:"-" dispatch:"private"`
 }
 
 func OwnerEventsReadOf(r *http.Request, query OwnerEventsV2Query, last int64) (OwnerEventsRead, error) {
@@ -187,6 +188,9 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		kept, arguments = keptTypesSQL(ctx, read.ExcludeTypes, arguments)
 		conditions = append(conditions, kept)
 	}
+	if owner.IssueKey != nil && !read.Criteria {
+		conditions = append(conditions, NoCriterionOnlyNodeChangeSQL)
+	}
 	where = ` where ` + strings.Join(conditions, " and ")
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + SqlDirection(read.Sort) +
@@ -205,6 +209,9 @@ func (s *Server) ReadOwnerEventsV2(ctx context.Context, who model.Actor, owner O
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
 	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+selection, arguments...))
+	if err == nil && !read.Criteria {
+		err = WithoutCriteria(events)
+	}
 	if err != nil {
 		return Page[model.Event]{}, err
 	}

@@ -18,10 +18,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"sequence, the query, the caller and what decides the documents the page's texts resolve against. For a limited member the server recomputes the filtered page and tags the response bytes. " +
 			"If-None-Match answers 304 on a match. An event's actor carries proven: true when the write's " +
 			"credential proved it (a browser's person, a broker-issued token's session), and no proven when the request " +
-			"only named it. " + core.EventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + issuekit.LimitedEventAudience + childEventFeedDescription + " exclude_types takes such a row under that type alone.",
+			"only named it. " + core.EventDocumentsText + " 404 ISSUE_NOT_FOUND for an issue that does not exist." + issuekit.LimitedEventAudience + childEventFeedDescription + " exclude_types takes such a row under that type alone." +
+			core.EventCriteriaText,
 		Handler:  (&Server{Server: s}).listIssueEventsV2,
 		Resource: "events", Kind: routing.KindLog, Position: core.SeqPosition,
-		Query:    core.OwnerEventsV2Query{},
+		Query:    issueEventsV2Query{},
 		List:     routing.ListBounds{Default: core.MaxEventPage, Max: core.MaxEventPage},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ScopedEvent]{}},
 		Refusals: core.ListRefusals(core.PositionRefusal, documentkit.IssueMissingRefusal, core.EventIDsPastCapRefusal, core.EventTypesInvalidRefusal),

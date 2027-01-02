@@ -64,6 +64,11 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	criteria, err := core.CriteriaAskedV1(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	through, _, err := s.SinceHorizon(asof.WithoutCut(r.Context()), core.ReferencesSinceWait)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -77,7 +82,7 @@ func (s *Server) listEventLog(w http.ResponseWriter, r *http.Request) {
 		}
 		through = min(through, newest)
 	}
-	events, err := s.ReadEventsAfterID(r.Context(), who, after, through, limit)
+	events, err := s.ReadEventsAfterID(r.Context(), who, after, through, limit, criteria)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -196,12 +201,22 @@ func directConversationEventVisibleSQL(caller model.Actor, arguments *[]any) (st
 	return `(case when ` + directConversationEventSQL + ` then coalesce((` + kept + `), false) else true end)`, true
 }
 
-func (s *Server) ReadEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int) ([]model.Event, error) {
+func (s *Server) ReadEventsAfterID(ctx context.Context, who model.Actor, after, through int64, limit int, criteria bool) ([]model.Event, error) {
 	prefix, visible, arguments, err := eventLogRecordVisibility(ctx, who, []any{after, through, limit})
 	if err != nil {
 		return nil, err
 	}
-	return core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
+	if !criteria {
+		visible += ` and ` + core.NoCriterionOnlyNodeChangeSQL
+	}
+	events, err := core.AnswerEvents(s.ReadEventLog(ctx, who, core.EventsAfterIDSQL(prefix, visible), arguments...))
+	if err == nil && !criteria {
+		err = core.WithoutCriteria(events)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 func (s *Server) eventLogUnbrokenThrough(ctx context.Context) (int64, error) {

@@ -17,3 +17,14 @@ type issueResolveQuery struct {
 type handoffBodiesQuery struct {
 	IDs string `query:"ids"`
 }
+
+type issueEventListQuery struct {
+	After        int    `query:"after"`
+	Before       int    `query:"before"`
+	IDs          string `query:"ids"`
+	Order        string `query:"order"`
+	Limit        int    `query:"limit"`
+	ExcludeTypes string `query:"exclude_types"`
+	AsOf         string `query:"as_of"`
+	Include      string `query:"include" enum:"criteria"`
+}

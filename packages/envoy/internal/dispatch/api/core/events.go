@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 
@@ -104,6 +106,91 @@ type EventListOptions struct {
 	Ids          []int64  `json:"-" dispatch:"private"`
 	Limit        int      `json:"-" dispatch:"private"`
 	ExcludeTypes []string `json:"-" dispatch:"private"`
+	Criteria     bool     `json:"-" dispatch:"private"`
+}
+
+// EventIncludeCriteria is the include of an event list that answers each node.changed as it is
+// stored, with the criteria it names.
+const EventIncludeCriteria = "criteria"
+
+// NoCriterionOnlyNodeChangeSQL is a condition over the events e that leaves out each node.changed
+// whose nodes are all criteria, for an event list read without include=criteria. An event that
+// names no criterion, or any node of another kind, passes it.
+const NoCriterionOnlyNodeChangeSQL = `not (e.type = '` + model.NodeChangedEventType + `'
+	and jsonb_path_exists(e.payload, '$.nodes[*] ? (@.kind == "` + graphstore.KindCriterion + `")')
+	and not jsonb_path_exists(e.payload, '$.nodes[*] ? (!(@.kind == "` + graphstore.KindCriterion + `"))'))`
+
+// EventCriteriaText is what an event list says of include=criteria.
+const EventCriteriaText = " Without include=criteria, a node.changed lists no criterion among its nodes, and a node.changed whose nodes " +
+	"are all criteria is not in the answer, and no limit or total counts it; include=criteria answers each node.changed as it is stored."
+
+// CriteriaAskedV1 reads the include of an /api/v1 event list: include=criteria once, or no include.
+func CriteriaAskedV1(r *http.Request) (bool, error) {
+	values := r.URL.Query()["include"]
+	switch {
+	case len(values) == 0:
+		return false, nil
+	case len(values) == 1 && values[0] == EventIncludeCriteria:
+		return true, nil
+	}
+	return false, Errorf(apicode.InvalidQuery, "include must be given once, as %s", EventIncludeCriteria)
+}
+
+func criteriaCondition(owner Owner, criteria bool) string {
+	if criteria || owner.IssueKey == nil {
+		return ""
+	}
+	return " and " + NoCriterionOnlyNodeChangeSQL
+}
+
+// WithoutCriteria takes each criterion out of the nodes of each node.changed of events, as an event
+// list answers a reader who did not ask for include=criteria. The stored event keeps them.
+func WithoutCriteria(events []model.Event) error {
+	for index := range events {
+		if events[index].Type != model.NodeChangedEventType {
+			continue
+		}
+		payload, err := withoutCriterionNodes(events[index].Payload)
+		if err != nil {
+			return fmt.Errorf("leave the criteria out of event %d: %w", events[index].ID, err)
+		}
+		events[index].Payload = payload
+	}
+	return nil
+}
+
+func withoutCriterionNodes(payload any) (any, error) {
+	stored, raw := payload.(json.RawMessage)
+	if !raw {
+		encoded, err := json.Marshal(payload)
+		if err != nil {
+			return nil, err
+		}
+		stored = encoded
+	}
+	start, end, found := TopLevelMember(stored, "nodes")
+	if !found {
+		return payload, nil
+	}
+	var nodes []json.RawMessage
+	if err := json.Unmarshal(stored[start:end], &nodes); err != nil {
+		return payload, nil
+	}
+	kept := make([][]byte, 0, len(nodes))
+	for _, node := range nodes {
+		var named struct {
+			Kind string `json:"kind"`
+		}
+		if json.Unmarshal(node, &named) == nil && named.Kind == graphstore.KindCriterion {
+			continue
+		}
+		kept = append(kept, node)
+	}
+	if len(kept) == len(nodes) {
+		return payload, nil
+	}
+	list := slices.Concat([]byte("["), bytes.Join(kept, []byte(", ")), []byte("]"))
+	return json.RawMessage(slices.Concat(stored[:start], list, stored[end:])), nil
 }
 
 func (options EventListOptions) excludeTypesCondition(ctx context.Context, arguments ...any) (string, []any) {
@@ -149,10 +236,11 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 	default:
 		return "", nil, Errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
+	criteria := criteriaCondition(owner, options.Criteria)
 	if len(options.Ids) > 0 {
 		exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.Ids)
 		return `
-			where ` + predicate + ` and e.id = any($2)` + exclude + `
+			where ` + predicate + ` and e.id = any($2)` + exclude + criteria + `
 			order by e.seq asc
 		`, arguments, nil
 	}
@@ -160,19 +248,19 @@ func EventPage(ctx context.Context, owner Owner, options EventListOptions) (stri
 		if options.HasBefore {
 			exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.Before, options.Limit)
 			return `
-				where ` + predicate + ` and e.seq < $2` + exclude + `
+				where ` + predicate + ` and e.seq < $2` + exclude + criteria + `
 				order by e.seq desc limit $3
 			`, arguments, nil
 		}
 		exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.Limit)
 		return `
-			where ` + predicate + exclude + `
+			where ` + predicate + exclude + criteria + `
 			order by e.seq desc limit $2
 		`, arguments, nil
 	}
 	exclude, arguments := options.excludeTypesCondition(ctx, ownerValue, options.After, options.Limit)
 	return `
-		where ` + predicate + ` and e.seq > $2` + exclude + `
+		where ` + predicate + ` and e.seq > $2` + exclude + criteria + `
 		order by e.seq asc limit $3
 	`, arguments, nil
 }
@@ -183,7 +271,14 @@ func (s *Server) ReadEvents(ctx context.Context, who model.Actor, owner Owner, o
 		return nil, err
 	}
 	arguments = append(arguments, refs.VisibilityArg(who))
-	return AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+page, arguments...))
+	events, err := AnswerEvents(s.ReadEventPage(ctx, who, scopedEventRows, eventScopedSelect.At(len(arguments))+page, arguments...))
+	if err == nil && !options.Criteria {
+		err = WithoutCriteria(events)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return events, nil
 }
 
 func AnswerEvents(events []model.Event, err error) ([]model.Event, error) {

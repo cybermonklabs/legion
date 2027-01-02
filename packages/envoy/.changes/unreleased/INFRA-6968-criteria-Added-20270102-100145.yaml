@@ -11,8 +11,12 @@ body: |-
   /api/v2/issues/{key}/tree?view=conversation&include=criteria` lists each criterion under its post with
   its author, words, state and revision, and the requirements under it. Without `include=criteria` no
   criterion is listed and a node under one is listed under the criterion's own parent, so an issue with
-  no criterion reads the same either way. `node.changed` names a criterion with the kind `criterion`,
-  and the issue read's `conversation_nodes` counts a criterion as it counts a requirement or a check.
+  no criterion reads the same either way. The stored and published `node.changed` names a criterion with
+  the kind `criterion`. The event lists (`GET /api/v1/issues/{key}/events`, `GET /api/v2/issues/{key}/events`,
+  `GET /api/v1/events/log`, `GET /api/v2/events` and `GET /api/v2/events/pages`) answer it so only with
+  `include=criteria`: without it a `node.changed` lists no criterion among its nodes, and one whose nodes
+  are all criteria is not in the answer, so no limit, total or page counts it. The issue read's
+  `conversation_nodes` counts a criterion as it counts a requirement or a check.
 time: 2027-01-02T10:01:45Z
 custom:
   Issue: INFRA-6968

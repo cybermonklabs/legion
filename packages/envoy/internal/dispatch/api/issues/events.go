@@ -32,6 +32,9 @@ func (s *Server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	options, err := core.ParseEventListOptions(r)
+	if err == nil {
+		options.Criteria, err = core.CriteriaAskedV1(r)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -100,6 +103,9 @@ func (s *Server) eventFeedETag(who model.Actor, basis EventFeedBasis, options co
 	}
 	for _, kind := range options.ExcludeTypes {
 		_, _ = fmt.Fprintf(hash, "exclude_type=%s\n", kind)
+	}
+	if options.Criteria {
+		_, _ = fmt.Fprintf(hash, "include=%s\n", core.EventIncludeCriteria)
 	}
 	writeReaderScopes(hash, who, basis.scopes)
 	return s.ListETag(hash, trees)
