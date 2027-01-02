@@ -317,7 +317,7 @@ async function seedInbox(issue: string): Promise<{ readonly anchored: string; re
   const line = "The mirror replays the ledger on a cold start, window by window.";
   const notes = Array.from({ length: 20 }, (_, index) => [`Note ${index + 1}: the ledger keeps a clock.`, ""]).flat();
   const document = await createProjectDocument("ROWS", {
-    content: ["# Mirror runbook", "", ...notes, line, "", ...notes].join("\n"),
+    content: ["# Mirror runbook", "", ...notes, line, "", ...notes.map((note) => note.replace("Note", "Later note"))].join("\n"),
     name: "mirror-runbook.md",
   });
   const head = await createArtifactComment(document.artifact.id, {
@@ -333,11 +333,12 @@ async function seedInbox(issue: string): Promise<{ readonly anchored: string; re
   }
   for (let index = 1; index <= 12; index += 1) {
     await createArtifactComment(document.artifact.id, {
-      anchor: { artifact: document.artifact.slug, quote: `Note ${index + 1}: the ledger` },
+      anchor: { artifact: document.artifact.slug, quote: `Later note ${index + 1}: the ledger` },
       body: `Note ${index}: see dispatch://${issue}/comment/${root.id} and dispatch://${issue}.`,
     });
   }
   const session = sessionActor();
+  await setLiveSessions([listedSession(session.id, "Release bot")]);
   for (let index = 1; index <= 8; index += 1) {
     const asked = await createDirectPost(
       session.id,
@@ -346,7 +347,6 @@ async function seedInbox(issue: string): Promise<{ readonly anchored: string; re
     );
     await replyToDirectPost(asked.id, { attempt: 1, body: `Answer ${index}, as dispatch://${issue} says.` }, session);
   }
-  await setLiveSessions([listedSession(session.id, "Release bot")]);
   return { anchored: head.id, slug: document.artifact.slug, thread: root.id };
 }
 
