@@ -313,6 +313,11 @@ describe("what a session follows when its plugin runs again after envoy-agent", 
 describe("the save of a repeated ask", () => {
   const followed = { added: { topics: [NEW], asked: [NEW] }, removed: {} };
   const left = { added: {}, removed: { topics: [NEW] } };
+  const sent = (kind: "follow" | "unfollow") => ({
+    added: {},
+    removed: {},
+    native: { changes: [{ id: kind, topic: NEW, kind }] },
+  });
   test.each([
     {
       where: "the saved ask is older",
@@ -326,6 +331,13 @@ describe("the save of a repeated ask", () => {
       where: "the topic was left meanwhile",
       askedAt: T0 + 2,
       changes: [followed, left],
+      lines: 0,
+      time: undefined,
+    },
+    {
+      where: "the topic was left meanwhile, before Envoy's first list",
+      askedAt: T0 + 2,
+      changes: [sent("follow"), { added: { asked: [NEW] }, removed: {} }, sent("unfollow")],
       lines: 0,
       time: undefined,
     },
