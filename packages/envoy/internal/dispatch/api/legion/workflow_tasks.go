@@ -95,6 +95,13 @@ func (s *Server) getIssueWorkflow(w http.ResponseWriter, r *http.Request) {
 	if reader.ProvesProjectDaemon(project) {
 		answer.TaskWorkflow.ProjectFailureRoundFacts()
 	}
+	if viewer, _ := core.ViewerFrom(r.Context()); viewer.Restricted {
+		for i := range answer.TaskWorkflow.Attempts {
+			if held := answer.TaskWorkflow.Attempts[i].Report; held != nil {
+				held.Summary = ""
+			}
+		}
+	}
 	slots := answer.TaskWorkflow.VisibleTaskSlots(reader.ProvesProjectDaemon(project))
 	if reader.ProvesProjectDaemon(project) && needsLegacyTaskTake(r) && !slices.Contains(model.IssueStatusesParked, answer.TaskWorkflow.Status) {
 		for i := range slots {
