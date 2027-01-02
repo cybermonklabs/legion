@@ -596,7 +596,10 @@ func (m *oldMover) runs(ctx context.Context, among *oldMovers, wrote *atomic.Int
 		if m.last = m.Decide(ctx, time.Now); m.last.End != "" {
 			return
 		}
-		wait := max(time.Until(m.last.Until), sendPace)
+		wait := time.Until(m.last.Until)
+		if len(m.last.Actions) == 0 {
+			wait = max(wait, sendPace)
+		}
 		real := time.After(wait)
 		if wait > longestRealWait {
 			select {
@@ -624,7 +627,7 @@ func (o *oldMovers) requireEnded(t *testing.T) {
 	}
 	for _, m := range o.gone {
 		testwait.Receive(t, "a mover that went on to end", m.ended)
-		t.Logf("the mover that went on at %s ends: %q %s", m.since, m.last.End, m.last.Cause)
+		t.Logf("the mover that went on at %s ends at step %d: %q %s", m.since, m.State.Step, m.last.End, m.last.Cause)
 		require.Contains(t, []rolemove.EndReason{rolemove.EndSuperseded, rolemove.EndDone}, m.last.End, "%s", m.last.Cause)
 		require.Empty(t, m.changed, "what the mover that went on at %s changed once another one had shut it out", m.since)
 	}

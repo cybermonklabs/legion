@@ -1235,7 +1235,7 @@ func (p *programs) standby(t *testing.T) {
 	stored()
 }
 
-func (s sender) asks(t *testing.T, role string) native.RoleLeaseRead {
+func (s sender) question(t *testing.T, role string) *nats.Msg {
 	t.Helper()
 	contextID := ""
 	if s.kind == native.RoleCallerSession {
@@ -1249,15 +1249,13 @@ func (s sender) asks(t *testing.T, role string) native.RoleLeaseRead {
 	require.NoError(t, err)
 	question, err := native.EncodeRoleLeaseReadRequest(native.RoleLeaseReadRequest{Role: role, Project: openProject})
 	require.NoError(t, err)
-	reply := s.replies + "." + id.New()
-	answers, err := s.conn.SubscribeSync(reply)
-	require.NoError(t, err)
-	defer func() { _ = answers.Unsubscribe() }()
-	require.NoError(t, s.conn.PublishMsg(&nats.Msg{Subject: subject, Reply: reply, Data: question, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}}))
-	require.NoError(t, s.conn.FlushWithContext(testnats.Context(t)))
-	require.NoError(t, s.conn.LastError(), "the hub's grant for a question of %s %s", s.kind, s.identity)
-	message, err := answers.NextMsgWithContext(testwait.Context(t))
-	require.NoError(t, err)
+	return &nats.Msg{Subject: subject, Data: question, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}}
+}
+
+func (s sender) asks(t *testing.T, role string) native.RoleLeaseRead {
+	t.Helper()
+	message, err := s.ask(t, s.question(t, role))
+	require.NoError(t, err, "a question of %s %s", s.kind, s.identity)
 	answer, err := native.DecodeRoleLeaseRead(message.Data)
 	require.NoError(t, err, "%s", message.Data)
 	return answer

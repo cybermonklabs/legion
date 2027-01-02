@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -137,7 +138,7 @@ func TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill(t *testing.T) {
 func (p *programs) movesWithoutALeader(t *testing.T, stops func(leader string, awaitNext func(nats.JetStreamContext)) (comesBack func()), at ...placeOfAnOutage) {
 	t.Helper()
 	p.awaitEveryCopy(t)
-	p.reconnects = true
+	p.reconnects, p.canStop = true, true
 	admin, err := testnats.ConnectSeed(t, p.hub, p.adminSeed, keepsTrying)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -158,6 +159,7 @@ func (p *programs) movesWithoutALeader(t *testing.T, stops func(leader string, a
 			comesBack()
 			p.awaitEveryCopy(t)
 			p.awaitReady(t, "the role service", p.serviceURL)
+			p.awaitStores(t, b.here.role)
 			p.awaitReady(t, "the listener", p.listener.URL)
 			p.awaitReady(t, "the second listener", b.second.listener.URL)
 			for _, listener := range []*programs{p, b.second} {
@@ -398,6 +400,19 @@ var (
 	}}
 )
 
+func (p *programs) awaitStores(t *testing.T, role string) {
+	t.Helper()
+	asks := p.newDispatch(t)
+	testwait.Until(t, "the role service to have its stores again", func() (string, bool) {
+		message, err := asks.ask(t, asks.question(t, role))
+		if err != nil {
+			return err.Error(), false
+		}
+		answer, err := native.DecodeRoleLeaseRead(message.Data)
+		return fmt.Sprintf("%+v %v", answer, err), err == nil && answer.Result != native.LeaseResultUnavailable
+	})
+}
+
 func beginsTheStop(d rolemove.Decision) bool {
 	return d.Actions[0].Kind == rolemove.ActionNote && d.Actions[0].Note.Record.Side == roles.GroupMoving
 }
@@ -425,7 +440,7 @@ func (b *moveBench) outlives(t *testing.T, others []*programs, stops func(at rol
 				}
 				return false
 			})
-			t.Logf("the mover to the %s ends: %q %s", goal, end.End, end.Cause)
+			t.Logf("the mover to the %s ends at %s: %q %s", goal, time.Now().UTC().Format("05.000"), end.End, end.Cause)
 			require.Contains(t, []rolemove.EndReason{"", rolemove.EndDone, rolemove.EndStops, rolemove.EndUnanswered, rolemove.EndHolderLost}, end.End, "%s", end.Cause)
 			require.False(t, end.End == rolemove.EndDone && end.Alarm, "%s", end.Cause)
 		}
