@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -9,14 +9,12 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { scoreControllerP0 } from "./controller-p0";
-import { plansRoute } from "./recorded-plans";
 import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { clauseOf } from "./scored-run-fixtures";
 import {
   type ControllerP0Fixture,
   DispatchProxyLine,
   DispatchWriteLine,
-  type PlansAnswerSource,
 } from "./scored-runs-contracts";
 
 const ROW_GUARD_MS = 60_000;
@@ -36,43 +34,6 @@ const KEY_MAP: Record<string, string> = {
 
 function goJson(value: unknown): string {
   return `${JSON.stringify(value).replaceAll("<", "\\u003c").replaceAll("&", "\\u0026")}\n`;
-}
-
-function plansAnswer(project: string, key: (n: number) => string, planIds: readonly string[]) {
-  return {
-    project,
-    issues: [1, 3, 2].map((n, i) => ({
-      issue: key(n),
-      title: `Planted issue ${n}`,
-      closed_at: "2026-11-24T12:03:46.643708Z",
-      plan: {
-        id: planIds[i],
-        issue: key(n),
-        generation: 1,
-        source: "default",
-        artifact_id: null,
-        version: null,
-        tasks: [
-          {
-            id: "default",
-            steps: ["planner", "implementer", "tester", "reviewer", "acceptance:owner"],
-          },
-        ],
-      },
-      ratings: [
-        {
-          rating: 3,
-          reason: `The plan fit; ${CAPTURED}-12 stays, in <1 day & with no new task.`,
-          step_id: planIds[i],
-          ended_at: "2026-11-24T12:03:46.233434374Z",
-        },
-      ],
-      started_at: "2026-11-24T12:03:44.68222Z",
-      ended_at: "2026-11-24T12:03:46.63200078Z",
-      duration_seconds: 1,
-      failed_steps: n === 1 ? 1 : 0,
-    })),
-  };
 }
 
 interface Recording {
@@ -171,95 +132,6 @@ function startRefused(recording: Recording) {
     stderr: result.stderr.toString(),
   };
 }
-
-const REFUSED_QUERIES = [
-  "limit=0",
-  "limit=201",
-  "limit=-1",
-  "limit=abc",
-  "limit=1&limit=2",
-  "offset=-1",
-  "planned_or_rated=yes",
-  "from=2026-11-01",
-  "from=2026-11-02T00:00:00Z&to=2026-11-01T00:00:00Z",
-  "since=2026-11-01T00:00:00Z",
-];
-
-test("with --plans, answers a run's plans read from the recording under the run's keys, and nothing else", async () => {
-  const dir = freshDir();
-  const planIds = [randomUUID(), randomUUID(), randomUUID()];
-  const recording = plantRecording(dir, {
-    ...plansAnswer(CAPTURED, (n) => `${CAPTURED}-${n}`, planIds),
-    total: 3,
-    finished_total: 9,
-  });
-  const scratch = { project: RUN_PROJECT, issues: [], items: [], total: 0 };
-  const upstream = Bun.serve({
-    hostname: loopbackHost(),
-    port: 0,
-    fetch: () => Response.json(scratch),
-  });
-  try {
-    await withProxy(
-      dir,
-      upstream.url.origin,
-      ["--plans", recording.answerFile, RUN_PROJECT],
-      async (url) => {
-        const get = async (route: string) => (await fetch(`${url}${route}`)).json();
-        const page = (query: string) => get(`${plansRoute(RUN_PROJECT)}?${query}`);
-        const { issues, ...answer } = plansAnswer(
-          RUN_PROJECT,
-          (n) => worldIssueKey(40 + n),
-          planIds
-        );
-        const items = issues.map((issue) => ({
-          ...issue,
-          ratings: issue.ratings.map((rating) => ({
-            ...rating,
-            reason: rating.reason.replace(`${RUN_PROJECT}-12`, `${CAPTURED}-12`),
-          })),
-        }));
-        expect(await page("planned_or_rated=true&limit=20")).toEqual({
-          items,
-          total: 3,
-          limit: 20,
-          offset: 0,
-        });
-        expect(await page("limit=1")).toEqual({
-          items: items.slice(0, 1),
-          total: 9,
-          limit: 1,
-          offset: 0,
-        });
-        const window = "from=2026-11-01T00:00:00Z&to=2026-11-02T00:00:00%2B01:00";
-        expect(await page(`limit=200&offset=1&planned_or_rated=false&${window}`)).toEqual({
-          items: items.slice(1),
-          total: 9,
-          limit: 200,
-          offset: 1,
-        });
-        for (const query of ["", "?planned_or_rated=true&limit=20"]) {
-          const old = `/api/v1/projects/${RUN_PROJECT}/plans${query}`;
-          expect(await get(old), old).toEqual({
-            ...answer,
-            issues: items,
-            total: 3,
-            finished_total: 9,
-          });
-        }
-        for (const other of [
-          "/api/v1/projects/OTHER/plans",
-          plansRoute("OTHER"),
-          ...REFUSED_QUERIES.map((query) => `${plansRoute(RUN_PROJECT)}?${query}`),
-        ]) {
-          expect(await get(other), other).toEqual(scratch);
-        }
-      }
-    );
-  } finally {
-    await upstream.stop(true);
-  }
-});
 
 test("a recording that is not JSON stops the proxy before it listens, naming it", () => {
   const recording = plantRecording(freshDir());

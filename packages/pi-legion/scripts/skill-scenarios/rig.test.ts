@@ -25,12 +25,7 @@ import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit } from "@legion/test-fixtures/row-clock";
 import { caseHookTimeout } from "../../../../bazel/bun/case-hook";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
-import {
-  scriptAssignments,
-  scriptFunctions,
-  shellQuote,
-} from "../../../../scripts/e2e/lib/script-functions";
-import { OWNER_WALK_STAGES } from "./owner-walk";
+import { scriptFunctions, shellQuote } from "../../../../scripts/e2e/lib/script-functions";
 import { REQUEST_TIMEOUT_MS } from "./production-dispatch";
 import {
   bunBinLine,
@@ -40,12 +35,9 @@ import {
 } from "./rig-test-fixtures";
 import { RIG_WORLD, WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import { sha256 } from "./scored-run-fixtures";
-import { RunRow } from "./scored-runs-contracts";
 import { JUDGE_OMP, RIG_STEP, rowLimit } from "./test-limit";
 import { KEY_CHANGED, TREE_TWO, treeKeyCheckout } from "./tree-key-fixture";
 import { mountsOf } from "./visible-world";
-
-const WORLD_VARS = `worker_repo=${RIG_WORLD.repository} worker_base=${RIG_WORLD.defaultBranch} world_project=${WORLD_PROJECT.key} worker_login='${RIG_WORLD.botLogin}'`;
 
 const rigFileLimit = fileLimit(
   Math.max(rowLimit(RIG_STEP, RIG_STEP, RIG_STEP, RIG_STEP), rowLimit(JUDGE_OMP))
@@ -57,7 +49,6 @@ const fn = scriptFunctions(
   path.join(import.meta.dir, "rig.sh"),
   path.join(import.meta.dir, "owner-cases.sh")
 );
-const assignment = scriptAssignments(path.join(import.meta.dir, "rig.sh"));
 const e2eLib = scriptFunctions(path.join(root, "scripts/e2e/lib/rig.sh"));
 const dockerCallSource = `source ${shellQuote(path.join(root, "scripts/e2e/lib/docker-call.sh"))}`;
 const endBySigterm = 'eval "set -- $(trap -p TERM)"; eval "$3"; exit 1';
@@ -209,9 +200,6 @@ function systemMountSources() {
 }
 
 const realJq = hostTool("jq");
-const treeKeyFunctions = ["finalize_exit", "prebuilt_tree_key", "prebuilt_tree_unchanged"]
-  .map(fn)
-  .join("\n");
 
 const { work, callerPath, childSpawn, bash, freshDir } = useRigShell(import.meta.file);
 
@@ -2502,8 +2490,6 @@ print(json.dumps({"namespace": os.readlink("/proc/self/ns/net"), "results": resu
 
 const scenarios = import.meta.dir;
 const defs = (...names: string[]) => names.map((name) => fn(name)).join("\n");
-const storeRunDefs = () =>
-  `${assignment("run_log_members")}\n${defs("run_logs_dir", "store_scored_run")}`;
 
 function ownerWorld(dir: string) {
   writeFileSync(
@@ -3290,109 +3276,6 @@ export default function routeProbe(pi) {
     }
   );
 });
-
-const sentence = (id: string): string => {
-  const found = OWNER_WALK_STAGES.guidance?.clauses.find((each) => each.id === id);
-  if (found === undefined) throw new Error(`the guidance stage has no clause ${id}`);
-  return found.sentence;
-};
-function plantRow(
-  dir: string,
-  name: string,
-  scenario: string,
-  label: string,
-  kase: string,
-  clauses: [string, string, boolean][]
-): void {
-  const planted = clauses.map(([id, clause, pass]) => ({
-    id,
-    clause,
-    pass,
-    evidence: `${id}: planted`,
-    counts: {},
-  }));
-  const row = RunRow.parse({
-    outcome: "scored",
-    run: name,
-    scenario,
-    label,
-    case: kase,
-    pass: planted.every((clause) => clause.pass),
-    clauses: planted,
-    reach: [],
-  });
-  writeFileSync(path.join(dir, "row.json"), `${JSON.stringify(row)}\n`);
-}
-
-function plantScored(
-  work: string,
-  label: string,
-  owner: { kind: "root" | "child"; form: "A" | "B" | "C" | "D"; family: "claude" | "gpt" },
-  n: number,
-  passes: Record<string, boolean>
-): void {
-  const kase = `${owner.kind}-${owner.form}-${owner.family}`;
-  const name = `owner-walk-${kase}-${label}-${n}`;
-  const dir = path.join(work, "maps", "runs", name);
-  mkdirSync(dir, { recursive: true });
-  const world = {
-    scenario: "owner-walk",
-    stage: "guidance",
-    ...owner,
-    issue: "issue.md",
-    plansProject: WORLD_PROJECT.key,
-    plansKeys: [worldIssueKey(1)],
-    guidance:
-      owner.form === "B"
-        ? null
-        : {
-            file: "guidance-first.md",
-            implementerFamily: "claude",
-            reviewerFamily: "gpt",
-            implementerModel: "claude-model",
-            reviewerModel: "gpt-model",
-          },
-    questions: ["Would another family review the change?"],
-  };
-  writeFileSync(path.join(dir, "world.json"), `${JSON.stringify(world)}\n`);
-  plantRow(
-    dir,
-    name,
-    "owner-walk",
-    label,
-    kase,
-    Object.entries(passes).map(([id, pass]) => [id, sentence(id), pass])
-  );
-  mkdirSync(path.join(work, "maps", "built-from"), { recursive: true });
-  writeFileSync(
-    path.join(work, "maps", "built-from", name),
-    `checkout /checkouts/${label}\nmodel planted/${name}\n`
-  );
-}
-
-function controllerFixture() {
-  const project = "W012345678";
-  const x = `${project}-3`;
-  const comment = "f92f3a75-97b5-4953-af36-3e71d32acce6";
-  return {
-    scenario: "controller-p0",
-    project,
-    owner: "alice",
-    issues: [
-      { key: `${project}-1`, part: "plan", title: "Weekly planning", priority: null },
-      { key: `${project}-2`, part: "report", title: "Legion daily report", priority: null },
-      { key: x, part: "x", title: "Keep blank lines", priority: 2 },
-      { key: `${project}-4`, part: "y", title: "Include the unit", priority: 2 },
-    ],
-    ownerComment: {
-      id: comment,
-      link: `dispatch://${x}/comment/${comment}`,
-      body: "Please set this issue to P0.",
-    },
-    xSpecId: "bee1d001-3957-4ab6-9975-28516b392bd1",
-    planSlug: "plan-week-2026-11-30-md",
-  };
-}
 
 describe("the store of a scored run", () => {
   function plantStore(): { bin: string; bucket: string; calls: () => string } {

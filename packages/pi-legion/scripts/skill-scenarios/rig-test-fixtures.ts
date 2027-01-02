@@ -7,7 +7,6 @@ import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SyncSubprocess } from "bun";
-import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
 import { rigWorkRoot } from "./rig-work-root";
 import { RIG_STEP } from "./test-limit";
 
@@ -75,7 +74,6 @@ export function useRigChildren(file: string): RigChildren {
     ),
     PATH: callerPath,
     HOME: operatorHome,
-    SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_FIXTURE,
   };
   beforeAll(() => {
     mkdirSync(operatorHome);

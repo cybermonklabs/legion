@@ -924,7 +924,7 @@ if ((route.exit ?? 0) === 0 && (route.status ?? 0) < 400) {
     const head =
       typeof request.commit_id === "string" && restReview !== undefined
         ? request.commit_id
-        : (pushed?.head ?? initialHead());
+        : undefined;
     if (event !== undefined && head !== undefined) {
       const number = restReview === undefined ? pullNumber : Number(restReview);
       const comments = ReviewComments.safeParse(request.comments ?? []);

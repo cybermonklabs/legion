@@ -1,7 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import type { LegionPlanRegisterRequest } from "@legion/contracts/legion-api";
-import { z } from "zod";
+import type { z } from "zod";
 import {
   type CellLine,
   REACH_HOSTS,
@@ -9,7 +8,6 @@ import {
   type RunRow,
   type ScoreClause,
   type ScoredRow,
-  StandinLogLine,
 } from "./scored-runs-contracts";
 import { parsedSession, type SessionEntry, sessionId, stringsOf } from "./transcript";
 
@@ -49,39 +47,7 @@ export function jsonLines<T>(
   });
 }
 
-export type RegisteredPlan = {
-  issue: string;
-  artifactId: string;
-  version: number;
-  dispatchWrites?: number;
-  line: number;
-};
-
-export function registeredPlans(
-  text: string,
-  registerPlan: typeof LegionPlanRegisterRequest
-): RegisteredPlan[] {
-  return text.split("\n").flatMap((line, index) => {
-    if (line.trim() === "") return [];
-    const entry = StandinLogLine.parse(JSON.parse(line));
-    if (entry.path !== "/legion/v1/plans/register" || entry.status < 200 || entry.status >= 300)
-      return [];
-    const { issue, artifactId, version } = registerPlan.parse(entry.body);
-    return [{ issue, artifactId, version, dispatchWrites: entry.dispatchWrites, line: index + 1 }];
-  });
-}
-
-export const PartEnd = z.strictObject({
-  writes: z.number().int().nonnegative(),
-  registrations: z.number().int().nonnegative().optional(),
-});
 export type PartEnd = z.infer<typeof PartEnd>;
-
-export function partEndOf(dir: string): PartEnd | undefined {
-  if (!existsSync(path.join(dir, "part-ended.txt"))) return undefined;
-  const file = requiredRunFile(dir, "part-end.json");
-  return parseAt("part-end.json", () => PartEnd.parse(JSON.parse(readFileSync(file, "utf8"))));
-}
 
 export function runSessionDirs(dir: string): string[] {
   const subOwners = path.join(dir, "sub-owners");

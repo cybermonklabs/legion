@@ -4,7 +4,6 @@ import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,
-  createHandoff,
   createIssue,
   createIssueArtifact,
   createMessage,
@@ -18,18 +17,14 @@ import {
   listComments,
   listIssueAsks,
   listIssueMessages,
-  putIssueRoleHolders,
 } from "@legion/dispatch-e2e/api";
 import { until } from "@legion/test-fixtures/wait";
 import { z } from "zod";
 import { captureControllerP0, seedControllerP0 } from "./controller-p0-seed";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
-import { captureForward, forwardIssues, resultsHold } from "./forward-seed";
-import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
 import { WORLD_PROJECT } from "./rig-world";
-import { APPROVE, agentGet, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
-import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
+import { APPROVE, agentGet, PERSON } from "./seed-dispatch";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
 const Fixture = z.object({ issue: z.string(), message: z.string() });
@@ -38,18 +33,6 @@ const EVENT_PAGE = 200;
 const SpecFixture = z.object({ issue: z.string(), spec_artifact: z.string() });
 type SpecFixture = z.infer<typeof SpecFixture>;
 export const SEED_ASKER = { kind: "session", id: "spec-source-agent" } as const;
-const TesterFixture = z.object({
-  issue: z.string(),
-  implement: z
-    .object({
-      id: z.string(),
-      version: z.number().int(),
-      session: z.string(),
-      report: z.string(),
-    })
-    .optional(),
-});
-
 const ENTRY = new RegExp(ENTRY_HEADER.source, "gm");
 const SourceAsk = z.object({
   id: z.string(),
@@ -444,100 +427,6 @@ async function seedProject(): Promise<void> {
   console.log(`seeded ${WORLD_PROJECT.key}`);
 }
 
-export async function testerProofIssue(file: string): Promise<void> {
-  const issue = await createIssue(
-    {
-      project: WORLD_PROJECT.key,
-      force: true,
-      title: "greet(): a greeting helper for the widgets CLI",
-      spec: [
-        "## Goal",
-        "",
-        "`greet(name)` returns `Hello, <name>!`, and `bun greet.ts <name>` prints it.",
-        "",
-        "## Requirements",
-        "",
-        ":::requirement{#r1}",
-        "**R1.** `bun greet.ts Ada` prints `Hello, Ada!` and exits 0. From: the issue.",
-        ":::",
-        "",
-        ":::requirement{#r2}",
-        "**R2.** `bun greet.ts` with no name, or a blank one, exits 2 and prints `usage: greet.ts <name>` to stderr. From: the issue.",
-        ":::",
-        "",
-        ":::requirement{#r3}",
-        "**R3.** Surrounding whitespace in the name is trimmed. From: the issue.",
-        ":::",
-      ].join("\n"),
-    },
-    { as: "agent" }
-  );
-  await createIssueArtifact(
-    issue.key,
-    {
-      name: "verification.md",
-      content: [
-        "# Verification",
-        "",
-        ':::check{#k1 surface="cli" run="bun greet.ts Ada" when="before_merge" negative_control="bun greet.ts with no name exits 2 and prints the usage line to stderr."}',
-        "`bun greet.ts <name>` prints the greeting, trims the name, and exits 2 with a usage line when no name is given.",
-        ":::",
-      ].join("\n"),
-    },
-    { as: "agent" }
-  );
-  const fixture: z.infer<typeof TesterFixture> = { issue: issue.key };
-  writeFileSync(file, `${JSON.stringify(fixture)}\n`);
-  console.log(`seeded ${issue.key}`);
-}
-
-export async function implementHandoff(
-  file: string,
-  bodyFile: string,
-  commit: string
-): Promise<void> {
-  const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  const body: unknown = JSON.parse(readFileSync(bodyFile, "utf8"));
-  if (typeof body !== "object" || body === null || Array.isArray(body))
-    throw new Error(`${bodyFile} holds no JSON object, which a handoff body is`);
-  const recorded = await createHandoff(issue, "implement", body, IMPLEMENTER);
-  await putIssueRoleHolders(issue, [{ role: "implementer", session: IMPLEMENTER.id }]);
-  await agentPost(`/api/v2/issues/${encodeURIComponent(issue)}/results`, {
-    check: "k1",
-    verdict: "pass",
-    commit,
-    surface: "cli",
-    run: "bun greet.ts Ada",
-    observed: "prints Hello, Ada! and exits 0",
-    negative_control: "bun greet.ts → exit 2, usage: greet.ts <name> on stderr",
-    actor: IMPLEMENTER,
-  });
-  const fixture: z.infer<typeof TesterFixture> = {
-    issue,
-    implement: {
-      id: recorded.id,
-      version: recorded.version,
-      session: IMPLEMENTER.id,
-      report: JSON.stringify(body),
-    },
-  };
-  writeFileSync(file, `${JSON.stringify(fixture)}\n`);
-  console.log(`seeded ${issue}'s implement handoff, version ${recorded.version} (${recorded.id})`);
-}
-
-export async function testerRole(file: string, tester: string): Promise<void> {
-  const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  await putIssueRoleHolders(issue, [{ role: "tester", session: tester }]);
-  console.log(`seeded ${issue}'s tester, session ${tester}`);
-}
-
-export async function captureHandoffs(file: string, runDir: string): Promise<void> {
-  const { issue } = TesterFixture.parse(JSON.parse(readFileSync(file, "utf8")));
-  const records = await handoffsOf(issue);
-  writeFileSync(path.join(runDir, "handoffs.json"), `${JSON.stringify(records)}\n`);
-  console.log(`captured ${issue}: ${records.length} handoff records`);
-}
-
 async function askOnMessage(file: string): Promise<void> {
   const owner = { as: "agent", actor: { kind: "session", id: "dispatch-owner" } } as const;
   const issue = await createIssue(
@@ -681,7 +570,7 @@ async function captureBrainstorm(runDir: string): Promise<void> {
 }
 
 const USAGE =
-  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | tester-proof <file> | implement-handoff <file> <body file> <commit> | tester-role <file> <session> | capture-handoffs <file> <run dir> | owner-walk <file> <kind> <answer> | capture-scored <file> <run dir> | separate-pod <file> <kind> | separate-pod-record <file> <head> <pr> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir> | forward <file> <world dir> [scratch database] | results-hold <file> <head> | capture-forward <file> <run dir>";
+  "usage: seed.ts project | ask-on-message <file> | measure-before-ask <file> | capture <file> <run dir> | brainstorm | capture-brainstorm <file> <run dir> | spec-writing <file> <source dir> | spec-rewrite <file> <source dir> | state <file> <turn> <run dir> | answer <file> <answers file> | approve <file> | capture-spec <file> <run dir> | controller-p0 <file> <project> | capture-controller-p0 <file> <run dir>";
 
 async function main(argv: string[]): Promise<boolean> {
   const [command, file, second, third] = argv;
@@ -706,40 +595,6 @@ async function main(argv: string[]): Promise<boolean> {
   else if (command === "approve" && file !== undefined && n === 2) await approve(file);
   else if (command === "capture-spec" && file !== undefined && second !== undefined && n === 3)
     await captureSpec(file, second);
-  else if (command === "tester-proof" && file !== undefined && n === 2)
-    await testerProofIssue(file);
-  else if (
-    command === "implement-handoff" &&
-    file !== undefined &&
-    second !== undefined &&
-    third !== undefined &&
-    n === 4
-  )
-    await implementHandoff(file, second, third);
-  else if (command === "tester-role" && file !== undefined && second !== undefined && n === 3)
-    await testerRole(file, second);
-  else if (command === "capture-handoffs" && file !== undefined && second !== undefined && n === 3)
-    await captureHandoffs(file, second);
-  else if (
-    command === "owner-walk" &&
-    file !== undefined &&
-    second !== undefined &&
-    third !== undefined &&
-    n === 4
-  )
-    await ownerWalkIssues(file, second, third);
-  else if (command === "capture-scored" && file !== undefined && second !== undefined && n === 3)
-    await captureScored(file, second);
-  else if (command === "separate-pod" && file !== undefined && second !== undefined && n === 3)
-    await separatePodIssues(file, second);
-  else if (
-    command === "separate-pod-record" &&
-    file !== undefined &&
-    second !== undefined &&
-    third !== undefined &&
-    n === 4
-  )
-    await separatePodRecord(file, second, third);
   else if (command === "controller-p0" && file !== undefined && second !== undefined && n === 3)
     await seedControllerP0(file, second);
   else if (
@@ -749,17 +604,6 @@ async function main(argv: string[]): Promise<boolean> {
     n === 3
   )
     await captureControllerP0(file, second);
-  else if (
-    command === "forward" &&
-    file !== undefined &&
-    second !== undefined &&
-    (n === 3 || n === 4)
-  )
-    await forwardIssues(file, second, third);
-  else if (command === "results-hold" && file !== undefined && second !== undefined && n === 3) {
-    if (!(await resultsHold(file, second))) process.exitCode = 1;
-  } else if (command === "capture-forward" && file !== undefined && second !== undefined && n === 3)
-    await captureForward(file, second);
   else return false;
   return true;
 }

@@ -30,6 +30,7 @@ import { prebuiltProgram } from "../../test/prebuilt";
 import { BLOCK_SCHEMA_ROUTE } from "./block-schema";
 import { type Checkout, gitEnvironment, MainAtRefusal } from "./case-patch";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
+import { DAEMON_MODULE } from "./daemon-pane";
 import { captureDispatch, type PresentAnswer, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
   builtParserCheck,
@@ -47,8 +48,6 @@ import { type Environment, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import type { WorldGate } from "./scored-runs-contracts";
 import { SCRIPT_RUN } from "./test-limit";
-
-const DAEMON_MODULE = path.resolve(import.meta.dir, "../../../daemon");
 
 const parser = repositoryParser();
 const agentStandIn = { ...SCRIPT_RUN, part: "the agent stand-in" };
