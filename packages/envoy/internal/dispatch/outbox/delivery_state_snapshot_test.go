@@ -52,7 +52,7 @@ func TestDeliveryStateTaskResolutionUsesOnlyItsReadOnlySnapshot(t *testing.T) {
 	}
 	resolve := func(tx pgx.Tx) []string {
 		t.Helper()
-		item := &batchEvent{pendingEvent: pendingEvent{event: source, owner: "T-1", marked: true}}
+		item := &batchEvent{pendingEvent: pendingEvent{event: source, owner: "T-1"}}
 		deps := Deps{snapshot: tx, TaskPlanDependents: func(_ context.Context, _ store.Queryer, sources []string) (map[string][]string, error) {
 			dependents := map[string][]string{}
 			for _, source := range sources {

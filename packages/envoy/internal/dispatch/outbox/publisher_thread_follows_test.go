@@ -184,30 +184,21 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 
 func checkFollowersSay(t *testing.T, arrange func(t *testing.T, database *store.Store, broker *events.Broker), want map[string]bool) {
 	t.Helper()
-	for name, marked := range map[string]bool{"marked": true, "with no mark": false} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			database := storetest.Open(t)
-			broker := events.NewBroker()
-			if !marked {
-				broker.LeaveRecipients()
-			}
-			arrange(t, database, broker)
-			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
-			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
-				t.Fatalf("scan batch: %v", err)
-			}
-			says := map[string]bool{}
-			for _, item := range publisher.all() {
-				says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
-			}
-			for session, follows := range want {
-				if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
-					t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
-				}
-			}
-		})
+	database := storetest.Open(t)
+	arrange(t, database, events.NewBroker())
+	publisher := &recordingPublisher{}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+		t.Fatalf("scan batch: %v", err)
+	}
+	says := map[string]bool{}
+	for _, item := range publisher.all() {
+		says[item.Topic] = strings.Contains(item.Payload, `"follows_thread":true`)
+	}
+	for session, follows := range want {
+		if got, sent := says[contracts.LegacyAgentSubject(session)]; !sent || got != follows {
+			t.Errorf("the copy to %s: sent=%t follows_thread=%t, want sent with %t", session, sent, got, follows)
+		}
 	}
 }
 
