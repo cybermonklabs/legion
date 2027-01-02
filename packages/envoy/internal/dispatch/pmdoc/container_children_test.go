@@ -404,7 +404,7 @@ func TestAContainerIsReadWholeWhereAChildHasNoID(t *testing.T) {
 func TestAContainerIsReadWholeWhereAnUnreadChildHoldsLinesOfHTML(t *testing.T) {
 	t.Parallel()
 	before := parsedDoc(t, ":::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\nSecond.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n:::\n").Children[0]
-	wide := "<i>\n\n" + strings.Repeat("| a ", 200) + "|\n" + strings.Repeat("| - ", 200) + "|" + strings.Repeat("\n| x |", 60)
+	wide := "<i>\n\n" + strings.TrimSuffix(tablePaddingBomb(350), "\n")
 	before.Children[4].Children = append(before.Children[4].Children, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(wide)}}})
 	after := cloneNode(before)
 	after.Children[1].Children[0].Text = "Changed."
