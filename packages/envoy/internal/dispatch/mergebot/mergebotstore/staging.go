@@ -474,11 +474,18 @@ func stagingLeftRow(repo string, staging uuid.UUID, l mergebot.StagingLeft) []an
 }
 
 func runVerdictRefused(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID, n int, verdict mergebot.StagingVerdict) (bool, error) {
-	if !slices.Contains(runVerdicts, verdict) {
+	const pushLost = `exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3)`
+	var query string
+	switch {
+	case slices.Contains(runVerdicts, verdict):
+		query = `select ` + pushLost + ` or ` + firstResultFull
+	case verdict == mergebot.StagingStalled:
+		query = `select not ` + pushLost + ` and ` + firstResultFull
+	default:
 		return false, nil
 	}
 	var refused bool
-	err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_cancels where repo=$1 and staging=$2 and n=$3) or `+firstResultFull, repo, id, n).Scan(&refused)
+	err := tx.QueryRow(ctx, query, repo, id, n).Scan(&refused)
 	return refused, err
 }
 

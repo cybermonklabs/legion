@@ -84,7 +84,9 @@ func (s *Store) EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID
 }
 
 // EndStalledStaging ends staging id stalled while its progress is still expected. It writes
-// cooldown_count for the release before, as EndStaging does.
+// cooldown_count for the release before, as EndStaging does. Under the staging's row it refuses
+// where the first result of the expected push says that the build service was full and no lost
+// work of the push is stored: that push ends full (EndFullStaging), which owes the page.
 func (s *Store) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string, issues map[int]string) (bool, error) {
 	return s.endUnclassifiedStaging(ctx, repo, id, expected.Push, expected.Run, mergebot.StagingStalled, reason, nil, mode, &expected, issues)
 }

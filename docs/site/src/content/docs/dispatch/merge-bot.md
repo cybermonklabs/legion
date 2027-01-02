@@ -739,10 +739,11 @@ loss, the push's result of none carries the mark and a reason that starts with
 infrastructure cooldown below. The staging's reason, which each member's comment gives, is that
 result's reason. The push's first result decides, under the staging's row: where it is such a
 result of none, the store refuses the push's lost work, by a run again or by a loss at the test
-limit, and the verdict of a run, and ends the staging full (`EndFullStaging`); where lost work of
-the push is stored first, as by a pod of the release before, it refuses the full end, and that
-lost work goes on. So every bot that reads that result, after a restart, after an end that did not
-commit, or with no build tester, ends the staging the same way. The end checks the push and its
+limit, the verdict of a run and an ordinary stalled end, such as the end of a staging that no bot
+read for 30 minutes, and ends the staging full (`EndFullStaging`); where lost work of the push is
+stored first, as by a pod of the release before, it refuses the full end, and that lost work goes
+on. So every bot that reads that result, after a restart, after an end that did not commit, or with
+no build tester, ends the staging the same way. The end checks the push and its
 run, as the verdict of a run does, and not the push's progress, which each good read of the build
 stamps. In the end's transaction the store records that the staging owes the ERROR line
 `dispatch: merge bot: the build service is full` (`BuildServiceFullMessage`), with `repo`,
