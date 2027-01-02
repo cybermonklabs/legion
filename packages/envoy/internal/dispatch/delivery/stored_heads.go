@@ -191,26 +191,33 @@ func pullRequestReadVia(ctx context.Context, db store.Queryer, repoFull string, 
 	return readVia, own, nil
 }
 
-func openHeadBefore(ctx context.Context, tx pgx.Tx, head PullRequestHead) (string, error) {
+// readReplaced is the head a read of GitHub found replaced, and the event time of the stored row
+// that held it: the head left after that time, at a moment the read does not give.
+type readReplaced struct {
+	head  string
+	after *time.Time
+}
+
+func openHeadBefore(ctx context.Context, tx pgx.Tx, head PullRequestHead) (readReplaced, error) {
 	if head.EventAt == nil {
-		return "", nil
+		return readReplaced{}, nil
 	}
-	var stored string
+	var stored readReplaced
 	err := tx.QueryRow(ctx, `
-		select head_sha from pull_request_heads
+		select head_sha, event_at from pull_request_heads
 		where repo = $1 and number = $2 and state = 'open' and head_sha <> $3
 			and (event_at is null or event_at < $4::timestamptz)
-	`, head.Repo, head.Number, head.HeadSHA, head.EventAt).Scan(&stored)
+	`, head.Repo, head.Number, head.HeadSHA, head.EventAt).Scan(&stored.head, &stored.after)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
+		return readReplaced{}, nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("read the head %s#%d holds before its read: %w", head.Repo, head.Number, err)
+		return readReplaced{}, fmt.Errorf("read the head %s#%d holds before its read: %w", head.Repo, head.Number, err)
 	}
 	return stored, nil
 }
 
-func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead, replaced string) error {
+func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead, replaced readReplaced) error {
 	if head.State != "open" || head.Reopened {
 		if _, err := tx.Exec(ctx, endHeadLifetime, head.Repo, head.Number, head.State, head.Reopened, head.EventAt); err != nil {
 			return fmt.Errorf("bound the open lifetime of %s#%d: %w", head.Repo, head.Number, err)
@@ -221,8 +228,8 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead, rep
 			return fmt.Errorf("record the head %s#%d left: %w", head.Repo, head.Number, err)
 		}
 	}
-	if replaced != "" {
-		if _, err := tx.Exec(ctx, recordReadFormerHead, head.Repo, head.Number, replaced, head.EventAt); err != nil {
+	if replaced.head != "" {
+		if _, err := tx.Exec(ctx, recordReadFormerHead, head.Repo, head.Number, replaced.head, head.EventAt, replaced.after); err != nil {
 			return fmt.Errorf("record the head %s#%d held before its read: %w", head.Repo, head.Number, err)
 		}
 	}
@@ -230,7 +237,10 @@ func writeHeadLifetime(ctx context.Context, tx pgx.Tx, head PullRequestHead, rep
 }
 
 const endHeadLifetime = `
-	with bounds as (
+	with before as (
+		select greatest(h.closed_at, h.opened_at) as cutoff from pull_request_heads h
+		where h.repo = $1 and h.number = $2
+	), bounds as (
 		update pull_request_heads h set
 			closed_at = case when $3::text <> 'open'
 				then greatest(coalesce(h.closed_at, '-infinity'::timestamptz), coalesce($5::timestamptz, now()))
@@ -248,19 +258,33 @@ const endHeadLifetime = `
 	delete from pull_request_former_heads f using bounds
 	where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
 		and $3::text <> 'merged'
-		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
+		and bounds.cutoff is not null and (f.event_at is null
+			or (f.replaced_after is null and f.event_at <= bounds.cutoff)
+			or (f.replaced_after <= bounds.cutoff and bounds.cutoff > coalesce((select b.cutoff from before b), '-infinity'::timestamptz)))`
 
 const formerHeadOfOpenLifetime = `
-	insert into pull_request_former_heads (repo, number, head_sha, event_at)
-	select h.repo, h.number, $3, $4::timestamptz from pull_request_heads h
+	from pull_request_heads h
 	where h.repo = $1 and h.number = $2 and h.state = 'open'
 		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))`
 
-const recordFormerHead = formerHeadOfOpenLifetime + `
+// recordFormerHead keeps the before of a push at the push's time. Over a head a read kept, whose
+// time is the read's, a push after the moment the head can have left first gives the exact time.
+const recordFormerHead = `
+	insert into pull_request_former_heads (repo, number, head_sha, event_at)
+	select h.repo, h.number, $3, $4::timestamptz` + formerHeadOfOpenLifetime + `
 	on conflict (repo, number, head_sha) do update
-		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
+		set event_at = case
+				when pull_request_former_heads.replaced_after is null
+					then greatest(pull_request_former_heads.event_at, excluded.event_at)
+				when excluded.event_at > pull_request_former_heads.replaced_after then excluded.event_at
+				else pull_request_former_heads.event_at end,
+			replaced_after = case
+				when excluded.event_at > pull_request_former_heads.replaced_after then null
+				else pull_request_former_heads.replaced_after end`
 
-const recordReadFormerHead = formerHeadOfOpenLifetime + `
+const recordReadFormerHead = `
+	insert into pull_request_former_heads (repo, number, head_sha, event_at, replaced_after)
+	select h.repo, h.number, $3, $4::timestamptz, coalesce($5::timestamptz, '-infinity'::timestamptz)` + formerHeadOfOpenLifetime + `
 		and h.head_sha <> $3
 	on conflict (repo, number, head_sha) do nothing`
 

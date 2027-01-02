@@ -506,16 +506,21 @@ func TestADeliveryReconcileReadKeepsTheHeadItReplaced(t *testing.T) {
 		}
 	})
 
-	t.Run("a push that names the head the read kept gives its exact time", func(t *testing.T) {
+	t.Run("a push that names the head the read kept gives its exact time, and a close and a reopen it saw remove nothing", func(t *testing.T) {
 		t.Parallel()
 		rig := newFormerHeadsRig(t, 427)
-		for number, push := range map[int]bool{127: false, 128: true} {
+		for number, then := range map[int]string{127: "late", 128: "push", 129: "again"} {
 			rig.deliver(repo, number, opened(formerH1, at(0)))
 			rig.deliver(repo, number, closedUnmerged(formerH1, at(5)))
 			rig.deliver(repo, number, reopened(formerH1, at(10)))
 			rig.read(repo, number, opened(formerH2, at(20)))
-			if push {
+			switch then {
+			case "push":
 				rig.deliver(repo, number, pushed(formerH1, formerH2, at(18)))
+			case "again":
+				rig.deliver(repo, number, closedUnmerged(formerH1, at(5)))
+				rig.deliver(repo, number, reopened(formerH1, at(10)))
+				continue
 			}
 			rig.deliver(repo, number, closedUnmerged(formerH1, at(12)))
 			rig.deliver(repo, number, reopened(formerH1, at(14)))
@@ -525,6 +530,9 @@ func TestADeliveryReconcileReadKeepsTheHeadItReplaced(t *testing.T) {
 		}
 		if got, want := rig.formerHeads(repo, 128), []string{formerAt(formerH1, at(18))}; !slices.Equal(got, want) {
 			t.Fatalf("#128 keeps the former heads %v, want %v: the push at %s, after the reopen at %s, names %.4s", got, want, at(18).Format(time.TimeOnly), at(14).Format(time.TimeOnly), formerH1)
+		}
+		if got, want := rig.formerHeads(repo, 129), []string{formerAt(formerH1, at(20))}; !slices.Equal(got, want) {
+			t.Fatalf("#129 keeps the former heads %v, want %v: the close and the reopen delivered again are the ones the read came after", got, want)
 		}
 	})
 }

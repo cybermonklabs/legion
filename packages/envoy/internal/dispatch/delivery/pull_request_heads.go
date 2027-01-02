@@ -263,8 +263,13 @@ const storeWindowClaim = `
 // head stays the open head, and a push one second later keeps its former head. A read of GitHub
 // that moves an open pull request's head, as the delivery reconcile's refresh and a read-through
 // do, which carry no `before`, keeps the head the row held as a former head at the read's event
-// time by the same rule: only where the read is newer than the row and the row was open before
-// it too, and a former head already kept keeps its time. An event without `before` keeps none.
+// time: only where the read is newer than the row, the row was open before it too, and the read
+// is strictly after the later of closed_at and opened_at; a former head already kept keeps its time.
+// The read does not tell when that head left, only that it left after the row's event time, which
+// the former head keeps too (replaced_after). So a close or a reopen delivered after the read that
+// moves the bound of the lifetime to that time or later removes it, as the head may have left
+// before the bound, and a push that names it as its `before` after that time gives its exact time.
+// An event without `before` keeps none.
 // A merge ends settlement at those heads but keeps them as sources for carried passes.
 //
 // After an error nothing of the row, the seed and the events was written, and the caller may write
@@ -438,9 +443,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 			applied = true
 		}
 		written := headWritten{repo: head.Repo, applied: applied, overtaken: overtaken}
-		return written, writeHeadLifetime(ctx, tx, head, "")
+		return written, writeHeadLifetime(ctx, tx, head, readReplaced{})
 	}
-	var replaced string
+	var replaced readReplaced
 	if !head.FromEvent {
 		if replaced, err = openHeadBefore(ctx, tx, head); err != nil {
 			return headWritten{}, err
@@ -464,7 +469,7 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		return written, nil
 	}
 	if !applied {
-		replaced = ""
+		replaced = readReplaced{}
 	}
 	if err := writeCommitReadMark(ctx, tx, head, applied, idsBefore); err != nil {
 		return headWritten{}, err

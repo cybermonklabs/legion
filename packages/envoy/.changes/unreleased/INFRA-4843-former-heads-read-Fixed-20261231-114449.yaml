@@ -7,7 +7,11 @@ body: |-
   head: the merge bot's waiver of a check with no result there did not find the fail, and a carry
   from that head was refused. A read keeps the head only where it is newer than the stored row,
   the pull request was open before the read and stays open, and the read comes after the pull
-  request last closed or reopened; a former head already kept keeps its time.
+  request last closed or reopened; a former head already kept keeps its time. Since a read does not
+  tell when the head left, only that it left after the stored row's event, a close or a reopen
+  delivered after the read, whose time is that event's or later, removes the head it kept, and a
+  push that names the head gives its exact time. Migration `20270102105230` adds the column
+  `pull_request_former_heads.replaced_after` for that moment; the release before ignores it.
 time: 2026-12-31T11:44:49Z
 custom:
   Issue: INFRA-4843
