@@ -32,7 +32,7 @@ import (
 
 var matrixRowsHiddenAtTheGate = map[string]bool{
 	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
-	"dispatch_edit_message": true, "dispatch_delete_message": true, "dispatch_edit_ask": true, "dispatch_resolve_ask": true,
+	"dispatch_edit_ask": true, "dispatch_resolve_ask": true,
 }
 
 func unreadableStateOnTheRoutes(each writeMatrixCase) bool {
@@ -89,8 +89,6 @@ var unreadableStateV1Rows = map[string]core.GoingRoute{
 	"dispatch_edit_comment":    {Method: http.MethodPatch, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
 	"dispatch_delete_comment":  {Method: http.MethodDelete, Pattern: "/api/v1/comments/{id}", Path: map[string]string{"id": "comment"}},
 	"dispatch_resolve_comment": {Method: http.MethodPost, Pattern: "/api/v1/comments/{id}/resolve", Path: map[string]string{"id": "comment"}},
-	"dispatch_edit_message":    {Method: http.MethodPatch, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
-	"dispatch_delete_message":  {Method: http.MethodDelete, Pattern: "/api/v1/messages/{id}", Path: map[string]string{"id": "message"}},
 	"dispatch_result":          {Method: http.MethodPost, Pattern: "/api/v1/results/{id}/retract", Path: map[string]string{"id": "retract"}},
 }
 
@@ -604,12 +602,6 @@ func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfCommen
 	fillWriteMatrixAlone(t, "comments")
 	t.Parallel()
 	requireUnreadableStatesAnswerAsMissing(t, "comments")
-}
-
-func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfMessages(t *testing.T) {
-	fillWriteMatrixAlone(t, "messages")
-	t.Parallel()
-	requireUnreadableStatesAnswerAsMissing(t, "messages")
 }
 
 func TestARowItsCallerMayNotReadAnswersAsAnIDNoRowHoldsInEachMatrixStateOfRecords(t *testing.T) {

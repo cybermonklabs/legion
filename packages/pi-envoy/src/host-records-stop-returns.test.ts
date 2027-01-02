@@ -67,21 +67,21 @@ async function staysAway(
   expect(recorded(host.journal())).toBe(outcome);
 }
 
-async function retryReachesOnce(host: ReturningHost, post = false): Promise<void> {
-  const retry = host.relay(20, personMail({ attempt: 2, post }));
+async function retryReachesOnce(host: ReturningHost): Promise<void> {
+  const retry = host.relay(20, personMail({ attempt: 2 }));
   await settlement(host, retry);
   expect(host.settled(retry)).toEqual(["done"]);
   expect(reached(host)).toBe(1);
 }
 
-async function stoppedInQueue(label: string, raw: string, store: "down" | "up", post = false) {
+async function stoppedInQueue(label: string, raw: string, store: "down" | "up") {
   const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch: service() });
   await host.startTurn();
   const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
   if (store === "down") host.journal().fail(new Error("the journal's store did not answer"));
   const withdrawn = await host.pressStop();
   await host.abortTurn();
-  if (store === "down") await leftOut(host, post);
+  if (store === "down") await leftOut(host);
   else {
     await settlement(host, inbox);
     await until(
@@ -93,8 +93,8 @@ async function stoppedInQueue(label: string, raw: string, store: "down" | "up", 
   return { host, withdrawn };
 }
 
-const notice = (error: string, post = false) => ({
-  ...toldNotKnown(RECORDED_MESSAGE, post),
+const notice = (error: string) => ({
+  ...toldNotKnown(),
   body: expect.objectContaining({ attempt: 1, error }),
 });
 
@@ -130,45 +130,40 @@ describe("a message whose person was told of a Stop does not come back", () => {
     "a direct post that was told as not known stays away after %s with no second accept, and a Retry reaches the agent once",
     async (way) =>
       await inRow(async () => {
-        const raw = personMail({ post: true });
+        const raw = personMail();
         const label = `told-post-${way.length}`;
-        const { host } = await stoppedInQueue(label, raw, "down", true);
+        const { host } = await stoppedInQueue(label, raw, "down");
         const accepted = [`${RECORDED_MESSAGE}#1`];
         expect(host.dispatch.accepts).toEqual(accepted);
 
         const back = await comeBack(way, host, `${label}-back`);
         await staysAway(back, raw, "stop-not-known");
         expect(back.dispatch.accepts).toEqual(back === host ? accepted : []);
-        await retryReachesOnce(back, true);
-        expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, true)]);
+        await retryReachesOnce(back);
+        expect(host.dispatch.replies).toEqual([toldNotKnown()]);
         if (back !== host) expect(back.dispatch.replies).toEqual([]);
       })()
   );
 
-  test.each([
-    ["message", false],
-    ["direct post", true],
-  ] as const)(
-    "a %s whose accept Dispatch refuses as withdrawn ends in the records, and the next start asks nothing",
-    async (_kind, post) =>
-      await inRow(async () => {
-        const raw = personMail({ post });
-        const dispatch = service();
-        dispatch.refusesWithdrawn = true;
-        dispatch.stores(raw);
-        dispatch.takesStop([RECORDED_MESSAGE]);
-        const label = `refused-withdrawn-${post}`;
-        const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
-        await staysAway(host, raw, "withdrawn");
-        expect(dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#1`]);
+  test(
+    "a message whose accept Dispatch refuses as withdrawn ends in the records, and the next start asks nothing",
+    inRow(async () => {
+      const raw = personMail();
+      const dispatch = service();
+      dispatch.stores(raw);
+      dispatch.takesStop([RECORDED_MESSAGE]);
+      const label = "refused-withdrawn";
+      const host = await bootRecordedHost(label, new ConfirmedJournal(), { dispatch });
+      await staysAway(host, raw, "withdrawn");
+      expect(dispatch.accepts).toEqual([`${RECORDED_MESSAGE}#1`]);
 
-        const back = await comeBack("the process is killed", host, `${label}-back`);
-        await staysAway(back, raw, "withdrawn");
-        expect(back.dispatch.accepts).toEqual([]);
-        expect(back.dispatch.reads).toEqual([]);
-        expect([...dispatch.replies, ...back.dispatch.replies]).toEqual([]);
-        await retryReachesOnce(back, post);
-      })()
+      const back = await comeBack("the process is killed", host, `${label}-back`);
+      await staysAway(back, raw, "withdrawn");
+      expect(back.dispatch.accepts).toEqual([]);
+      expect(back.dispatch.reads).toEqual([]);
+      expect([...dispatch.replies, ...back.dispatch.replies]).toEqual([]);
+      await retryReachesOnce(back);
+    })
   );
 
   test.each(RETURNS)(
@@ -303,7 +298,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const dispatch = service();
       const answer = dispatch.answer.bind(dispatch);
       dispatch.answer = (url, init) =>
-        dispatch.silent && url.pathname.endsWith("/accept")
+        dispatch.silent && url.pathname.endsWith("/state")
           ? Response.json({ code: "UNAVAILABLE", error: "no answer" }, { status: 503 })
           : answer(url, init);
       dispatch.silent = true;
@@ -494,7 +489,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
       const answer = dispatch.answer.bind(dispatch);
       let isDown = true;
       dispatch.answer = (url, init) =>
-        isDown && url.pathname.endsWith("/reply")
+        isDown && url.pathname.endsWith("/direct-replies")
           ? Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
           : answer(url, init);
       const host = await bootRecordedHost("refused-at-bound", new ConfirmedJournal(), { dispatch });
@@ -519,7 +514,7 @@ describe("a message whose person was told of a Stop does not come back", () => {
         const error = expect.stringContaining(`already holds ${most} pending Dispatch messages`);
         expect(dispatch.replies).toEqual([
           {
-            path: `/api/v1/messages/${message}/reply`,
+            path: `/api/v1/comments/${message}/direct-replies`,
             body: expect.objectContaining({ attempt: 1, error }),
           },
         ]);
@@ -566,7 +561,7 @@ async function afterAnUnsavedCard(label: string, body = WORDS) {
   dispatch.stores(raw);
   const answer = dispatch.answer.bind(dispatch);
   dispatch.answer = (url, init) =>
-    /\/deliveries\/\d+\/(?:accept|state)$/.test(url.pathname)
+    /\/deliveries\/\d+\/state$/.test(url.pathname)
       ? Response.json({ code: "FORBIDDEN", error: "not yet" }, { status: 403 })
       : answer(url, init);
   const journal = new ConfirmedJournal();
@@ -721,7 +716,7 @@ test(
     );
     await settle();
     expect(withdrawn()).toEqual([]);
-    expect(dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
+    expect(dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, 2)]);
     expect(saidOf(host)).toEqual([]);
   })
 );
@@ -793,7 +788,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
       const mode = kind === "possible repeat in another mode" ? "aside" : "steer";
       const raw = personMail({ attempt: 2, mode });
       dispatch.stores(raw);
-      const tell = holdRequest(dispatch, "/reply");
+      const tell = holdRequest(dispatch, "/direct-replies");
       const host = await bootRecordedHost(`repeat-stop-queued-${kind.length}`, journal, {
         dispatch,
       });
@@ -878,7 +873,7 @@ test.each(["possible repeat", "possible repeat in another mode", "first copy"] a
       expect(recorded(kept, 2)).toBe("stop-not-known");
       expect(next.replies).toEqual([
         {
-          path: `/api/v1/messages/${RECORDED_MESSAGE}/reply`,
+          path: `/api/v1/comments/${RECORDED_MESSAGE}/direct-replies`,
           body: expect.objectContaining({
             attempt: 2,
             error: isRepeat ? expect.stringContaining("not known") : STOP_NOT_SAVED,
@@ -895,7 +890,7 @@ test(
     const dispatch = new RecordedDispatch();
     const raw = personMail({ attempt: 2 });
     dispatch.stores(raw);
-    const tell = holdRequest(dispatch, "/reply");
+    const tell = holdRequest(dispatch, "/direct-replies");
     const host = await bootRecordedHost("one-stop-limit", journal, { dispatch });
     await host.startTurn();
     host.relay(2, raw);
@@ -925,7 +920,7 @@ test(
     const raw = personMail();
     const journal = new ConfirmedJournal();
     const dispatch = new RecordedDispatch();
-    const tell = holdRequest(dispatch, "/reply");
+    const tell = holdRequest(dispatch, "/direct-replies");
     const host = await bootRecordedHost("taken-stop", journal, { dispatch });
     await host.startTurn();
     const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
@@ -1131,17 +1126,16 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
     readonly dispatch?: RecordedDispatch;
     readonly first?: "aside" | "steer";
     readonly journal?: ConfirmedJournal;
-    readonly post?: boolean;
   }
 
   async function bothQueued(label: string, sent: Sent = {}) {
-    const { dispatch = service(), first = "steer", journal, post = false } = sent;
+    const { dispatch = service(), first = "steer", journal } = sent;
     const host = await bootRecordedHost(label, journal ?? new ConfirmedJournal(), { dispatch });
     await host.startTurn();
-    const raw = personMail({ mode: first, post });
+    const raw = personMail({ mode: first });
     const { inbox } = await bringTo("queued by Oh My Pi", host, 1, raw, RECORDED_MESSAGE);
     const mode = first === "steer" ? "aside" : "steer";
-    const retry = host.relay(2, personMail({ attempt: 2, mode, post }));
+    const retry = host.relay(2, personMail({ attempt: 2, mode }));
     await until(
       "Oh My Pi to queue the Retry's card",
       rowProbe(() => host.queuedCards() > 0)
@@ -1175,16 +1169,14 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
   }
 
   test.each([
-    { sent: "a message in steer, then in aside", first: "steer", post: false },
-    { sent: "a message in aside, then in steer", first: "aside", post: false },
-    { sent: "a direct post in steer, then in aside", first: "steer", post: true },
+    { sent: "a message in steer, then in aside", first: "steer" },
+    { sent: "a message in aside, then in steer", first: "aside" },
   ] as const)(
     "names $sent, tells of the first attempt, and neither shows or starts a turn",
-    async ({ sent, first, post }) =>
+    async ({ sent, first }) =>
       await inRow(async () => {
         const { host, inbox, retry } = await bothQueued(`both-${sent.length}-${first}`, {
           first,
-          post,
         });
         const typedBefore = host.typed.length;
         const withdrawn = await host.pressStop();
@@ -1201,7 +1193,7 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
         expect(host.typed).toHaveLength(typedBefore);
         expect([inbox, retry].map(host.settled)).toEqual([["done"], ["done"]]);
         expect(outcomes(host)).toEqual(["withdrawn", "withdrawn"]);
-        expect(host.dispatch.replies).toEqual([toldWithdrawn(post)]);
+        expect(host.dispatch.replies).toEqual([toldWithdrawn()]);
       })()
   );
 
@@ -1222,9 +1214,9 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
       await settle();
       expect(back.dispatch.replies).toEqual([]);
       expect(outcomes(back)).toEqual(["withdrawn", "withdrawn"]);
-      const url = new URL(`http://dispatch.test/api/v2/messages/${RECORDED_MESSAGE}`);
+      const url = new URL(`http://dispatch.test/api/v2/comments/${RECORDED_MESSAGE}`);
       expect(await (await back.dispatch.answer(url, undefined))?.json()).toMatchObject({
-        message: {
+        comment: {
           deliveries: [
             { attempt: 1, state: "failed", error: STOP_WITHDREW },
             { attempt: 2, state: "sent", withdrawn_at: expect.any(String) },
@@ -1246,11 +1238,12 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
         const journal = new ConfirmedJournal();
         const { host, inbox, retry } = await bothQueued(label, { dispatch, journal });
         if (isRefused) dispatch.refusesReplies = { status: 503, code: "UNAVAILABLE" };
-        else holdRequest(dispatch, "/reply");
+        else holdRequest(dispatch, "/direct-replies");
         const answersAtReply: number[] = [];
         const answer = dispatch.answer.bind(dispatch);
         dispatch.answer = (url, init) => {
-          if (url.pathname.endsWith("/reply")) answersAtReply.push(host.stopAnswers().length);
+          if (url.pathname.endsWith("/direct-replies"))
+            answersAtReply.push(host.stopAnswers().length);
           return answer(url, init);
         };
         journal.hold((row) => withdrawnIn([row]).length > 0);
@@ -1309,7 +1302,7 @@ describe("a Stop of a message and its Retry in the other mode, both behind one r
       tag: `${RECORDED_MESSAGE}#2`,
       named: [],
       ends: ["withdrawn", "stop-not-known"],
-      told: [toldWithdrawn(), toldNotKnown(RECORDED_MESSAGE, false, 2)],
+      told: [toldWithdrawn(), toldNotKnown(RECORDED_MESSAGE, 2)],
     },
   ])(
     "says not known of the $taken, which a run had taken, and withdrawn only of the other one",
@@ -1432,7 +1425,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         expect(reached(host)).toBe(0);
         expect(othersShown(host)).toEqual([1, 1]);
         expect(host.dispatch.replies).toEqual(
-          isReturned ? [toldNotKnown(RECORDED_MESSAGE, false, 2)] : []
+          isReturned ? [toldNotKnown(RECORDED_MESSAGE, 2)] : []
         );
         expect(recorded(host.journal(), 2)).toBe(isReturned ? "stop-not-known" : "withdrawn");
       })()
@@ -1476,9 +1469,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         expect(host.queuedCards()).toBe(0);
         expect(reached(host)).toBe(0);
         expect(host.shown("Where is the new dashboard?")).toEqual([]);
-        expect(host.dispatch.replies).toEqual(
-          isTaken ? [toldNotKnown(RECORDED_MESSAGE, false, 2)] : []
-        );
+        expect(host.dispatch.replies).toEqual(isTaken ? [toldNotKnown(RECORDED_MESSAGE, 2)] : []);
       })()
   );
 
@@ -1506,7 +1497,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
         await settle();
       }
       expect(reached(host)).toBe(1);
-      expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, false, 2)]);
+      expect(host.dispatch.replies).toEqual([toldNotKnown(RECORDED_MESSAGE, 2)]);
       await settlement(host, inbox);
       expect(recorded(host.journal(), 2)).toBe("stop-not-known");
     })
@@ -1540,7 +1531,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
   }
 
   test.each([
-    { request: "not sent", told: [toldNotKnown(RECORDED_MESSAGE, false, 2)] },
+    { request: "not sent", told: [toldNotKnown(RECORDED_MESSAGE, 2)] },
     { request: "announced", told: [] },
     { request: "answered", told: [] },
   ] as const)(
@@ -1581,7 +1572,7 @@ describe("a Stop where a person's card waits beside another agent's and an issue
     {
       refusal: { status: 503, code: "UNAVAILABLE" },
       ends: "once Dispatch answers",
-      told: [toldNotKnown(RECORDED_MESSAGE, false, 2)],
+      told: [toldNotKnown(RECORDED_MESSAGE, 2)],
     },
     { refusal: { status: 403, code: "FORBIDDEN" }, ends: "no more once it refuses", told: [] },
   ] as const)(
@@ -1637,18 +1628,6 @@ describe("a withdrawal that was saved and never told is told at the next start",
         expect(third.dispatch.reads).toEqual([]);
         expect(third.dispatch.replies).toEqual([]);
       })()
-  );
-
-  test(
-    "at the comment that a direct post is",
-    inRow(async () => {
-      const raw = personMail({ post: true });
-      const { host } = await stoppedInQueue("untold-post", raw, "up", true);
-      const back = await comeBack("the process is killed", host, "untold-post-back");
-      await told(back);
-      expect(back.dispatch.replies).toEqual([notice(STOP_NOT_SAVED, true)]);
-      await staysAway(back, raw, "stop-not-known");
-    })
   );
 
   test(

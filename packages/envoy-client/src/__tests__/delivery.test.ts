@@ -10,6 +10,7 @@ import { bearerCredential } from "../bearer";
 import {
   type DispatchDelivery,
   INBOUND_CARD_MAX_BYTES,
+  isPersonsTurn,
   postDeliveryReply,
   renderInbound,
   replyWith,
@@ -20,6 +21,8 @@ import {
   DispatchWriteUnsettledError,
   writeStillRunning,
 } from "../dispatch-http";
+import { mayRepeat } from "../host/identity";
+import { decodeHostRecord, type HostRecord } from "../host/records";
 import { objectChainPastTheEncoder } from "./deep-json";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
@@ -31,6 +34,32 @@ const targetedDispatchPayload = readFileSync(
   new URL("../../../contracts/fixtures/dispatch-targeted-delivery.json", import.meta.url),
   "utf8"
 );
+
+const releaseOnePosts: readonly {
+  readonly kind: string;
+  readonly frame: { readonly event: { readonly payload: { readonly id: string } } };
+}[] = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../../envoy/cmd/listener/testdata/release_one_direct_post_frames.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+);
+
+const frameVerdicts: readonly { readonly name: string; readonly payload: string }[] = JSON.parse(
+  readFileSync(
+    new URL("../../../contracts/fixtures/dispatch-frame-verdicts.json", import.meta.url),
+    "utf8"
+  )
+);
+
+const lateMessages = ["targeted message", "conversation message"].map((name) => {
+  const found = frameVerdicts.find((verdict) => verdict.name === name);
+  if (found === undefined) throw new Error(`the verdicts hold no "${name}"`);
+  return [name, found.payload] as const;
+});
 
 const sessionNames: {
   readonly vectors: readonly {
@@ -694,7 +723,7 @@ describe("renderInbound dispatch events", () => {
     expect(decoded.envoy["reply_with"]).toBeUndefined();
   });
 
-  test("renders a targeted Dispatch message with its reply command", () => {
+  test("renders a targeted direct post with its reply command", () => {
     const rendered = renderInbound(
       JSON.stringify(
         envelope({
@@ -707,23 +736,24 @@ describe("renderInbound dispatch events", () => {
     const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
 
     expect(decoded.envoy["dispatch"]).toMatchObject({
-      owner: "CORE-1",
-      type: "message.created",
+      type: "comment.created",
       actor: { kind: "user", id: "alice" },
       payload: { body: "Can this ship?" },
     });
+    expect(decoded.envoy["dispatch"]).not.toHaveProperty("owner");
     expect(decoded.envoy["dispatch"]).not.toHaveProperty("issue_key");
     expect(decoded.envoy["reply_with"]).toEqual({
-      command: `dispatch message --issue CORE-1 --body ... --in-reply-to ${targetedMessageID}`,
+      command: `dispatch comment --body ... --reply-to ${targetedMessageID}`,
     });
     expect(rendered.delivery).toEqual({
-      resource: "message",
+      resource: "comment",
       id: targetedMessageID,
       attempt: 1,
       mode: "btw",
-      replyFields: {},
-      issueKey: "CORE-1",
+      replyFields: { target: "session:ses_target" },
+      issueKey: null,
       body: "Can this ship?",
+      direct: true,
     });
   });
 
@@ -848,6 +878,117 @@ describe("renderInbound dispatch events", () => {
     });
   });
 
+  test.each(releaseOnePosts.map(({ kind, frame }) => [kind, frame] as const))(
+    "a release 1 frame names one command, which answers its comment: %s",
+    (_, frame) => {
+      const { content } = renderInbound(
+        JSON.stringify(envelope({ source: "dispatch", payload: JSON.stringify(frame) })),
+        reader,
+        `notifications.agent.${reader}`
+      );
+
+      expect(content.match(/dispatch (?:comment|message)\b.*/g)).toEqual([
+        `dispatch comment --body ... --reply-to ${frame.event.payload.id}`,
+      ]);
+    }
+  );
+
+  test.each(lateMessages)(
+    "a late message frame is a plain card with or without its delivery: %s",
+    (_, payload) => {
+      const { event } = JSON.parse(payload) as {
+        readonly event: { readonly payload: { readonly body: string } };
+      };
+      const [targeted, alone] = [payload, JSON.stringify(event)].map((text) =>
+        renderInbound(
+          JSON.stringify(envelope({ source: "dispatch", payload: text })),
+          reader,
+          `notifications.agent.${reader}`
+        )
+      );
+      if (targeted === undefined || alone === undefined) throw new Error("a card is missing");
+
+      expect(alone.content).toContain(event.payload.body);
+      expect(alone.content).not.toMatch(/reply_with|dispatch message/);
+      expect(targeted.content).toBe(alone.content);
+      expect(targeted.malformedDelivery).toBeUndefined();
+      expect(targeted.delivery).toBeUndefined();
+      expect(isPersonsTurn(targeted)).toBe(false);
+    }
+  );
+
+  test("a record saved for a message is read as the comment that it is now", async () => {
+    const id = targetedMessageID;
+    const target = `session:${reader}`;
+    const identityOf = (person: object, dedupeKey: string) => ({
+      sessionId: reader,
+      source: "dispatch",
+      eventId: `event-${dedupeKey}`,
+      dedupeKey,
+      person: { id, target, mode: "steer", ...person },
+    });
+    const savedFor = (kind: object): HostRecord<"owed"> => {
+      const decoded = decodeHostRecord({
+        format: 1,
+        required: false,
+        sessionId: reader,
+        journalId: "journal-1",
+        id: "record-1",
+        recordedAt: 1,
+        kind: "owed",
+        payload: {
+          identity: identityOf({ ...kind, attempt: 1 }, "first"),
+          debt: {
+            kind: "answer",
+            key: "key-1",
+            reply: { body: "Done." },
+            delivery: {
+              ...kind,
+              id,
+              attempt: 1,
+              mode: "steer",
+              replyFields: {},
+              issueKey: null,
+              body: "Look at the build.",
+            },
+          },
+        },
+      });
+      const record = decoded.kind === "found" ? decoded.value.record : undefined;
+      if (record?.kind !== "owed") throw new Error("the record was not read");
+      return record as HostRecord<"owed">;
+    };
+    const saved = savedFor({ resource: "message" });
+    const comment = savedFor({ resource: "comment", direct: true });
+    const { debt } = saved.payload;
+    if (debt.kind !== "answer" || debt.delivery === undefined) throw new Error("no owed answer");
+    const posted: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch: keyedLayer((request: Request) => {
+        posted.push(new URL(request.url).pathname);
+        return Response.json({});
+      }),
+    });
+    try {
+      await postDeliveryReply(
+        { url: `http://127.0.0.1:${server.port}`, credential: bearerCredential(REPLY_TOKEN) },
+        reader,
+        debt.delivery,
+        debt.reply
+      );
+    } finally {
+      server.stop(true);
+    }
+    const later = identityOf({ resource: "comment", direct: true, attempt: 2 }, "second");
+
+    expect(posted).toEqual([`/api/v1/comments/${id}/direct-replies`]);
+    expect(mayRepeat(saved.payload.identity, later as never)).toBe(
+      mayRepeat(comment.payload.identity, later as never)
+    );
+    expect(mayRepeat(saved.payload.identity, later as never)).toBe(true);
+  });
+
   test("reports malformed targeted comments through their delivery-derived reply address", async () => {
     const replies: Array<{ readonly path: string; readonly body: unknown }> = [];
     const server = Bun.serve({
@@ -907,13 +1048,15 @@ describe("renderInbound dispatch events", () => {
         return Response.json({});
       }),
     });
-    const message = JSON.parse(targetedDispatchPayload) as {
+    const post = JSON.parse(targetedDispatchPayload) as {
       event: { payload: { id: string } };
+      delivery: { comment_id: string };
     };
-    message.event.payload.id = "../comments/comment-1";
+    post.event.payload.id = "../comments/comment-1";
+    post.delivery.comment_id = "../comments/comment-1";
     const frames = [
       targetedCommentFrame(targetedComment, { comment_id: "../messages/message-1" }),
-      JSON.stringify(message),
+      JSON.stringify(post),
     ];
 
     try {
@@ -941,7 +1084,7 @@ describe("renderInbound dispatch events", () => {
     }
   });
 
-  test("constructs encoded reply paths from the declared delivery resource", async () => {
+  test("constructs encoded reply paths from the id of a direct post and of a mention", async () => {
     const paths: string[] = [];
     const server = Bun.serve({
       port: 0,
@@ -952,13 +1095,14 @@ describe("renderInbound dispatch events", () => {
     });
     const deliveries: DispatchDelivery[] = [
       {
-        resource: "message",
+        resource: "comment",
         id: "../comments/comment-1",
         attempt: 1,
         mode: "aside",
-        replyFields: {},
-        issueKey: "CORE-1",
-        body: "message",
+        replyFields: { target: "session:ses_target" },
+        issueKey: null,
+        body: "direct post",
+        direct: true,
       },
       {
         resource: "comment",
@@ -985,7 +1129,7 @@ describe("renderInbound dispatch events", () => {
       }
 
       expect(paths).toEqual([
-        "/api/v1/messages/..%2Fcomments%2Fcomment-1/reply",
+        "/api/v1/comments/..%2Fcomments%2Fcomment-1/direct-replies",
         "/api/v1/comments/..%2Fmessages%2Fmessage-1/reply",
       ]);
     } finally {
@@ -1014,13 +1158,14 @@ describe("renderInbound dispatch events", () => {
           { url: "http://dispatch.test", credential: bearerCredential(REPLY_TOKEN) },
           reader,
           {
-            resource: "message",
+            resource: "comment",
             id: "message-1",
             attempt: 1,
             mode: "btw",
-            replyFields: {},
+            replyFields: { target: `session:${reader}` },
             issueKey: null,
             body: "status?",
+            direct: true,
           },
           { body: "green" }
         ).then(
@@ -1048,46 +1193,11 @@ describe("renderInbound dispatch events", () => {
     }
   );
 
-  test("renders an issue-less targeted BTW with an issue-less reply hint", () => {
-    const frame = JSON.parse(targetedDispatchPayload) as {
-      event: { issue_key: string | null; payload: { issue_key: string | null; target: string } };
-    };
-    frame.event.issue_key = null;
-    frame.event.payload.issue_key = null;
-    frame.event.payload.target = `session:${reader}`;
-    const rendered = renderInbound(
-      JSON.stringify(
-        envelope({
-          source: "dispatch",
-          topic: `notifications.agent.${reader}`,
-          payload: JSON.stringify(frame),
-        })
-      ),
-      reader,
-      `notifications.agent.${reader}`
-    );
-    const decoded = decode(rendered.content) as { envoy: Record<string, unknown> };
-
-    expect(rendered.delivery).toMatchObject({
-      resource: "message",
-      id: targetedMessageID,
-      attempt: 1,
-      mode: "btw",
-      replyFields: {},
-      issueKey: null,
-    });
-    expect(decoded.envoy["reply_with"]).toEqual({
-      command: `dispatch message --body ... --in-reply-to ${targetedMessageID}`,
-    });
-  });
-
   test("marks only the matching shared-prefix session as an issue-less message recipient", () => {
     const otherSession = "01a02222-3333-7444-8555-666666666666";
-    const frame = JSON.parse(targetedDispatchPayload) as {
-      event: { issue_key: string | null; payload: { issue_key: string | null; target: string } };
-    };
-    frame.event.issue_key = null;
-    frame.event.payload.issue_key = null;
+    const late = lateMessages.find(([name]) => name === "conversation message");
+    if (late === undefined) throw new Error("no late conversation message");
+    const frame = JSON.parse(late[1]) as { event: { payload: { target: string } } };
     frame.event.payload.target = `session:${reader}`;
     const raw = JSON.stringify(
       envelope({
@@ -1148,7 +1258,7 @@ describe("renderInbound dispatch events", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("keeps rendering a targeted Dispatch message when its payload grows", () => {
+  test("keeps rendering a targeted direct post when its payload grows", () => {
     const extendedPayload = JSON.parse(targetedDispatchPayload) as {
       event: { payload: Record<string, unknown> };
     };
@@ -1163,7 +1273,7 @@ describe("renderInbound dispatch events", () => {
     );
 
     expect(rendered.malformedDelivery).toBeUndefined();
-    expect(rendered.content).toBe(unchanged.content);
+    expect(rendered.content).toStartWith(unchanged.content);
     expect(rendered.delivery).toEqual(unchanged.delivery);
   });
 
@@ -2482,34 +2592,8 @@ describe("renderInbound dispatch events", () => {
         },
         delivery: { attempt, mode: "steer", comment_id: targetedCommentDeliveryID, target },
       });
-    const directMessage = (attempt: number, edited_at: string | null) => ({
-      event: {
-        id: 0,
-        issue_key: null,
-        artifact_id: null,
-        project: "",
-        seq: 0,
-        type: "message.created",
-        actor: author,
-        notify: false,
-        created_at: "2026-12-21T00:00:01Z",
-        payload: {
-          id: targetedMessageID,
-          issue_key: null,
-          author,
-          body: "Can this ship?",
-          target: session,
-          in_reply_to: null,
-          created_at: "2026-12-21T00:00:00Z",
-          edited_at,
-          deliveries: [],
-        },
-      },
-      delivery: { attempt, mode: "steer" },
-    });
     const kinds = [
       ["a direct post", commentPost({ direct_session_id: reader }), targetedCommentDeliveryID],
-      ["a direct message", directMessage, targetedMessageID],
       ["a mention of a session", commentPost({ issue_key: "CORE-1" }), targetedCommentDeliveryID],
       [
         "a mention of a role",
@@ -4424,10 +4508,12 @@ describe("renderInbound pictures", () => {
     expect(renderInbound(dispatchEvent(type, payload), reader).pictures).toEqual([shot, chart]);
   });
 
-  test("a targeted message carries its pictures whether or not its attempt is listed", () => {
+  test("a targeted direct post carries its pictures whether or not its attempt is listed", () => {
     const messageID = "44444444-4444-4444-8444-444444444444";
+    const target = `session:${reader}`;
     const attempt = {
-      message_id: messageID,
+      comment_id: messageID,
+      target,
       attempt: 1,
       delivery: "btw",
       session_id: reader,
@@ -4435,6 +4521,7 @@ describe("renderInbound pictures", () => {
       duplicate: false,
       state: "pending",
       error: null,
+      resolve_error: null,
       reply_id: null,
       created_at: "2026-10-04T10:00:00Z",
       requested_by: { kind: "user", id: "alice" },
@@ -4451,32 +4538,43 @@ describe("renderInbound pictures", () => {
               event: {
                 id: 9,
                 issue_key: null,
+                artifact_id: null,
+                project: "",
                 seq: 9,
-                type: "message.created",
+                type: "comment.created",
                 actor: { kind: "user", id: "alice" },
                 notify: false,
                 created_at: "2026-10-04T10:00:00Z",
                 payload: {
                   id: messageID,
                   issue_key: null,
-                  author: { kind: "user", id: "alice" },
-                  body: `Look:\n\n${shown(shot)}`,
-                  target: `session:${reader}`,
-                  in_reply_to: null,
+                  artifact_id: null,
+                  artifact_name: "",
+                  direct_session_id: reader,
                   broadcast_id:
                     deliveries.length === 0 ? null : "55555555-5555-4555-8555-555555555555",
+                  author: { kind: "user", id: "alice" },
+                  body: `Look:\n\n${shown(shot)}`,
+                  reply_to: null,
+                  answers: null,
+                  ask_id: null,
                   created_at: "2026-10-04T10:00:00Z",
+                  edited_at: null,
+                  deleted_at: null,
+                  deleted_by: null,
+                  mentions: [{ target, delivery: "btw", session_id: reader }],
                   deliveries,
+                  reply_block: null,
                 },
               },
-              delivery: { attempt: 1, mode: "btw" },
+              delivery: { attempt: 1, mode: "btw", comment_id: messageID, target },
             }),
           })
         ),
         reader,
         `notifications.agent.${reader}`
       );
-      expect(rendered.delivery?.resource).toBe("message");
+      expect(rendered.delivery?.id).toBe(messageID);
       expect(rendered.pictures).toEqual([shot]);
     }
   });
@@ -4531,7 +4629,7 @@ describe("a body an event carried only in part", () => {
       read: `GET /api/v1/comments/${targetedCommentID}`,
     },
     {
-      name: "a message",
+      name: "a direct post",
       frame: (() => {
         const frame = JSON.parse(targetedDispatchPayload) as {
           event: { payload: Record<string, unknown> };
@@ -4544,7 +4642,7 @@ describe("a body an event carried only in part", () => {
         return JSON.stringify(frame);
       })(),
       id: targetedMessageID,
-      read: `GET /api/v1/messages/${targetedMessageID}`,
+      read: `GET /api/v1/comments/${targetedMessageID}`,
     },
   ])(
     "a delivery of $name whose payload was left out names the read of its body",

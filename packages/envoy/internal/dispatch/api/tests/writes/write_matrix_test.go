@@ -219,8 +219,8 @@ func matrixWantOf(each writeMatrixCase, class apitest.CredentialClass) apitest.C
 }
 
 func matrixAsksNoProject(each writeMatrixCase, want apitest.CallWant) bool {
-	return want.Code == "ISSUE_CREATE_SCOPE_REQUIRED" || each.tool == "dispatch_artifact_delete" || each.tool == "dispatch_send_to_agent" ||
-		each.tool == "dispatch_message" && each.targets["in_reply_to"] != ""
+	return want.Code == "ISSUE_CREATE_SCOPE_REQUIRED" || each.tool == "dispatch_artifact_delete" ||
+		each.tool == "dispatch_comment" && each.targets["session"] != ""
 }
 
 const (

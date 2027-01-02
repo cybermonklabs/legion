@@ -1169,13 +1169,16 @@ function printedCard(identity: HandledIdentity): string {
 
 export function repeatLineConformance(factory: RepeatLineFactory): void {
   const addressed = (identity: HandledIdentity, { sessionId }: Binding): HandledIdentity => {
-    const { person } = identity;
-    const target =
-      person?.target === `session:${identity.sessionId}` ? `session:${sessionId}` : person?.target;
+    const { person, lateMessage } = identity;
+    const toHarness = <Post extends { readonly target: string }>(post: Post): Post =>
+      post.target === `session:${identity.sessionId}`
+        ? { ...post, target: `session:${sessionId}` }
+        : post;
     return {
       ...identity,
       sessionId,
-      ...(person === undefined || target === undefined ? {} : { person: { ...person, target } }),
+      ...(person === undefined ? {} : { person: toHarness(person) }),
+      ...(lateMessage === undefined ? {} : { lateMessage: toHarness(lateMessage) }),
     };
   };
   const leave = async (

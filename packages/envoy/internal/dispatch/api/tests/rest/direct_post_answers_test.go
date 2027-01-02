@@ -544,7 +544,7 @@ func TestAReplyOnAnIssueThatNamesADirectPostNamesTheCommandToItsSession(t *testi
 		{"document", "/api/v1/artifacts/" + document + "/comments"},
 	} {
 		command := post + " is a direct post to your session, not a comment on this " + place.noun +
-			": answer it with dispatch message --in-reply-to " + post + " --body ..."
+			": answer it with dispatch comment --reply-to " + post + " --body ..."
 		for _, row := range []struct {
 			name    string
 			send    func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder

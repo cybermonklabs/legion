@@ -1,5 +1,4 @@
 import { MOVED_SESSION_REASON } from "@legion/contracts/agent-stream";
-import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import {
   type HandledIdentity,
   SHOWN_BEFORE_UPDATE_REFUSAL,
@@ -23,10 +22,10 @@ export interface AcceptedUserTurn {
   readonly mode: "aside" | "steer";
 }
 
-export function isTargetedPost<
-  Post extends Pick<DispatchDelivery, "resource"> & { readonly direct?: true | undefined },
->(post: Post | undefined): post is Post {
-  return post?.resource === "message" || post?.direct === true;
+export function isTargetedPost<Post extends { readonly direct?: true | undefined }>(
+  post: Post | undefined
+): post is Post {
+  return post?.direct === true;
 }
 
 export const MOVED_BTW_REFUSAL = `The message was not sent: ${MOVED_SESSION_REASON}`;

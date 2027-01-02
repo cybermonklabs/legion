@@ -1,5 +1,6 @@
 import { lstat, readFile } from "node:fs/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { postOf } from "@legion/envoy-client/host/identity"
 import { type ProjectedCompletion, projectRecords } from "@legion/envoy-client/host/records"
 import { claudeHostRecordsFile, isNativeClaudeSessionId } from "./claude-session"
 
@@ -46,7 +47,7 @@ export async function readRecordedTakesFile(
     throw new Error(view.kind === "unavailable" ? view.reason : "the host records are missing")
   }
   for (const { identity, outcome, shown } of view.value.completions) {
-    const post = identity.person?.id ?? identity.postId
+    const post = postOf(identity)?.id ?? identity.postId
     if (post !== undefined && (shown === true || reachedAgent(outcome))) taken.add(post)
   }
   return taken

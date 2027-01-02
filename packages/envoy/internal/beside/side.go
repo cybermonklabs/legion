@@ -43,21 +43,15 @@ type Errand struct {
 }
 
 func (e dispatchEvent) sideQuestion() bool {
-	return e.Delivery != nil && e.Delivery.Mode == modeSideQuestion && (e.Payload.ID != "" || e.Delivery.Comment != "")
+	return e.Delivery != nil && e.Delivery.Mode == modeSideQuestion && e.Delivery.Comment != ""
 }
 
 func (e dispatchEvent) errand() Errand {
-	errand := Errand{Text: e.text(), Reply: "messages/" + url.PathEscape(e.Payload.ID) + "/replies", Attempt: e.Delivery.Attempt}
-	if e.Delivery.Comment == "" {
-		return errand
-	}
 	comment := "comments/" + url.PathEscape(e.Delivery.Comment)
 	if e.Payload.Direct != "" && e.IssueKey == nil && e.Payload.Artifact == nil {
-		errand.Reply = comment + "/direct-replies"
-		return errand
+		return Errand{Text: e.text(), Reply: comment + "/direct-replies", Attempt: e.Delivery.Attempt}
 	}
-	errand.Reply, errand.Target = comment+"/replies", e.Delivery.Target
-	return errand
+	return Errand{Text: e.text(), Reply: comment + "/replies", Attempt: e.Delivery.Attempt, Target: e.Delivery.Target}
 }
 
 // commandOf is shellCommandFrom of packages/contracts/src/agent-stream.ts.

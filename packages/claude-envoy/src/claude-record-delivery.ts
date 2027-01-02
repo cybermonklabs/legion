@@ -1079,6 +1079,7 @@ export function createClaudeRecordDelivery(
       let isNoted = false
       let isGivenBack = false
       const target = rendered.delivery
+      const named = target ?? rendered.lateDelivery
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
       const isLateQuestion = late === true && target?.mode === "btw"
       const by = cameBy(rendered, frame, identity.sessionId)
@@ -1283,7 +1284,7 @@ export function createClaudeRecordDelivery(
           return { kind: "handled" }
         }
         const owed = owedAnswer(view, identity)
-        const answered = target ?? rendered.rejectedDelivery
+        const answered = named ?? rendered.rejectedDelivery
         if (answered !== undefined && owed !== undefined) {
           const work = () => settledWork(sendAgain(answered, owed))
           return { kind: "turn", turn: { kind: "stopped", work } }
@@ -1527,10 +1528,10 @@ export function createClaudeRecordDelivery(
       const recoverCommand = (command: CommandPayload): DeliveryWork<ConfirmedOutcome> =>
         settledWork(
           (async (): Promise<ConfirmedOutcome> => {
-            if (target === undefined) throw new Error("a recorded command names no Dispatch item")
+            if (named === undefined) throw new Error("a recorded command names no Dispatch item")
             const view = await runtime.read(identity)
             const owed = owedAnswer(view, identity)
-            if (owed !== undefined) return await sendAgain(target, owed)
+            if (owed !== undefined) return await sendAgain(named, owed)
             const stopped = await input.router()?.stopOutcome?.(identity, view)
             check()
             if (stopped !== undefined) return stopped
@@ -1539,8 +1540,8 @@ export function createClaudeRecordDelivery(
               slashCommandFrom(command.command) ??
               (command.command.startsWith("!") ? "Shell command" : "Command")
             const answer = { body: `${name}: ${COMMAND_RESULT_NOT_KNOWN}`, followUp: true }
-            return await runtime.answerOnce(identity, target, answer, (result, client) =>
-              input.reply(target, result, recipient, client),
+            return await runtime.answerOnce(identity, named, answer, (result, client) =>
+              input.reply(named, result, recipient, client),
             )
           })(),
         )
@@ -1697,7 +1698,7 @@ export function createClaudeRecordDelivery(
                     },
                   },
                 }),
-            ...(target === undefined ? {} : { recoverCommand }),
+            ...(named === undefined ? {} : { recoverCommand }),
             ...(candidate === undefined
               ? {}
               : { tellHidden: () => tell(candidate, { error: SHOWN_BEFORE_UPDATE_REFUSAL }) }),

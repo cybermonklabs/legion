@@ -227,10 +227,10 @@ describe("a second copy of a message on record", () => {
 
   test("a Retry under a key of its own may repeat a message that is a comment now", () => {
     const held = attempt(2);
-    const before = {
+    const before = HandledIdentitySchema.parse({
       ...held,
       person: { ...PERSON.person, attempt: 2, resource: "message" },
-    } as const;
+    });
     expect(mayRepeat(before, { ...attempt(3), dedupeKey: "another-key" })).toBe(true);
   });
 

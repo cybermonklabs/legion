@@ -98,6 +98,7 @@ wirekit.CommentInput ask_id none
 wirekit.CommentInput body none
 wirekit.CommentInput delivery none
 wirekit.CommentInput mentions[].target none
+wirekit.CommentInput note none
 wirekit.CommentInput occurrence none
 wirekit.CommentInput quote none
 wirekit.CommentInput reply_to none

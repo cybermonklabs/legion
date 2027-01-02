@@ -3,7 +3,6 @@ import { appendFile } from "node:fs/promises"
 import { IDEMPOTENCY_KEY_COMMITTED, legacyAgentSubject } from "@legion/contracts"
 import { DispatchNoRouteError, DispatchWriteLandedError } from "@legion/envoy-client/dispatch-http"
 import {
-  asMessageFrame,
   cardCommand,
   DIRECT_POST,
   type DirectReplyStandIn,
@@ -27,7 +26,7 @@ import {
 } from "./answering-session"
 import { FakeNotifier, storeCalls, useScratchState } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const QUESTION = "What blocks the release?"
 const COMMAND = "/model anthropic/opus"
@@ -629,12 +628,11 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
     expect(notice?.text).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
   })
 
-  test("an answer to a post in the form of a message is told after Dispatch refused it, with the command of its card", async () => {
+  test("an answer to a post that Dispatch does not know is told after Dispatch refused it, with the command of its card", async () => {
     const standIn = directReplyStandIn(() => "unknown post")
     const { notices, relay } = await start(machineWithoutRecords(), standIn)
-    const raw = asMessageFrame(SIDE_QUESTION)
 
-    relay(raw)
+    relay(SIDE_QUESTION)
     await turnsUntil("the notice", () => notices().length > 0)
     await noMore()
 
@@ -643,7 +641,7 @@ describe("an answer that Dispatch did not store, in Claude Code without host rec
     const [notice] = notices()
     expect(notice?.text).toContain("did not store your answer")
     expect(notice?.text).toContain(ANSWER)
-    expect(notice?.text).toEndWith(`: ${cardCommand(raw, SESSION)}`)
+    expect(notice?.text).toEndWith(`: ${cardCommand(SIDE_QUESTION, SESSION)}`)
   })
 
   test("an answer that a later try stores brings no notice", async () => {
@@ -793,10 +791,10 @@ for (const { what, raw, error, settlement, notice } of [
   },
   {
     what: "landed in a direct message is told",
-    raw: personSendFrame({
+    raw: personPostFrame({
       session: SESSION,
       eventId: "evt-lost",
-      messageId: DIRECT_POST,
+      postId: DIRECT_POST,
       body: COMMAND,
     }),
     error: LANDED,

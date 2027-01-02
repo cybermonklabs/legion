@@ -35,6 +35,10 @@ import (
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
+//   - moved-posts: the moved posts' tick (docs.MovedPostsLease), which the block-index loop runs
+//     beside its own on its goroutine and its one connection, each tick under its own lease. Under
+//     the block index's name, a worker of the release before, which runs no such tick, could hold
+//     the marks back for a whole rollout.
 //   - object-nodes: the object pass (docs.ObjectNodesLease), apart from the block index because it can
 //     hold its lease for more than a minute.
 //   - refs-forms-one-source: the reference forms drain (docs.RefsFormsLease), at the block index's

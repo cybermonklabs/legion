@@ -16,11 +16,10 @@ export function dispatch_read() {
     order: 4200,
     example: { issue: "DSP-1" },
     description:
-      "Read an issue, a document summary, an ask, a comment thread, a message conversation or a block. Use dispatch doc-read for document text and versions. " +
+      "Read an issue, a document summary, an ask, a comment thread or a block. Use dispatch doc-read for document text and versions. " +
       "Use issue alone for its summary, or add artifact to summarize one document. Project alone lists documents not attached to an issue. " +
       "Add artifact to project for one document. Use ref to name a specific item. " +
       "Use comment alone to read a comment thread or a direct conversation by its root ID. " +
-      "A message is stored as a comment with the same ID, so comment reads it too. " +
       "Documents lists artifacts. Progress shows completed and total spec checkboxes, including nested ones, and direct children. " +
       "Priority shows the resolved level, with (from KEY) only if inherited. No resolved priority means no line. " +
       "Coverage reports missing checks for marked requirements other than proposals. Once there is a plan, it also reports missing plan tasks. " +
@@ -62,21 +61,15 @@ export function dispatch_read() {
         .describe(
           "Use a Dispatch reference or its dashboard URL. An issue supports dispatch://KEY and its /spec, /log, and /comments. " +
             "Use /artifact/<slug> without a version under dispatch://KEY or dispatch://PROJECT. For a document version, use dispatch doc-read. " +
-            "Use /ask/<id> and /comment/<id> under an issue or a project document. Use /message/<id> under an issue. " +
+            "Use /ask/<id> and /comment/<id> under an issue or a project document. A /message/<id> under an issue reads the comment with that ID. " +
             "For a block, append #b-<id> to its document or post reference. To pin a document block, add @vN after the block ID. " +
             "Percent-encode everything in the block ID except ASCII letters, digits and hyphens."
-        )
-        .optional(),
-      message: z
-        .string()
-        .describe(
-          "Read the first message and all replies. Give a message UUID or dispatch://KEY/message/<id> without another target selector."
         )
         .optional(),
       comment: z
         .string()
         .describe(
-          "Read a comment and all replies, including a direct conversation by its root. Give a comment UUID without issue, project, artifact, ref or message."
+          "Read a comment and all replies, including a direct conversation by its root. Give a comment UUID without issue, project, artifact or ref."
         )
         .optional(),
       events: z

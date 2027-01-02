@@ -30,7 +30,7 @@ import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../
 import { markCommandStarted, userTurnStateFile } from "../src/user-turn-state"
 import { blockedPaths } from "./blocked-paths"
 import { STORED_VERSIONS, storedRow } from "./claude-stored-rows"
-import { personPostFrame, personSendFrame } from "./dispatch-frames"
+import { personPostFrame } from "./dispatch-frames"
 
 const temp = temporaryDirectories("claude-takeover-")
 const sessionId = "33333333-3333-4333-8333-333333333333"
@@ -114,22 +114,25 @@ test("an older list's id is handled whether its repeat comes as a message or as 
   const result = await takeOverClaudeRecords({ ...f, now: () => shownAt })
   if (result.kind !== "found") throw new Error(JSON.stringify(result))
   const { value } = result
-  const repeat = (id: string, resource: "message" | "comment"): HandledIdentity => ({
+  const repeat = (id: string): HandledIdentity => ({
     sessionId,
     source: "dispatch",
-    eventId: `evt-${resource}`,
+    eventId: "evt-comment",
     dedupeKey: `agent.${sessionId}.${id}:steer`,
-    person: { resource, id, attempt: 1, mode: "steer", target: `session:${sessionId}` },
+    person: {
+      resource: "comment",
+      id,
+      attempt: 1,
+      mode: "steer",
+      target: `session:${sessionId}`,
+      direct: true,
+    },
   })
-  for (const resource of ["message", "comment"] as const) {
-    for (const now of [shownAt + 1, shownAt + 73 * 3_600_000]) {
-      expect(decideDelivery(value, repeat(message, resource), undefined, now).kind).toBe("handled")
-    }
-    expect(decideCommand(value, repeat(command, resource), shownAt + 1).kind).toBe(
-      "result-not-known",
-    )
+  for (const now of [shownAt + 1, shownAt + 73 * 3_600_000]) {
+    expect(decideDelivery(value, repeat(message), undefined, now).kind).toBe("handled")
   }
-  const another = repeat("66666666-6666-4666-8666-666666666666", "comment")
+  expect(decideCommand(value, repeat(command), shownAt + 1).kind).toBe("result-not-known")
+  const another = repeat("66666666-6666-4666-8666-666666666666")
   expect(decideDelivery(value, another, undefined, shownAt + 1).kind).toBe("unseen")
   expect(decideCommand(value, another, shownAt + 1).kind).toBe("launch")
 })
@@ -516,10 +519,10 @@ describe.each(Object.entries(ROUTES))("a row that came %s", (_, stamps) => {
       "hidden",
       "row",
       renderInbound(
-        personSendFrame({
+        personPostFrame({
           session: sessionId,
           eventId: "evt-post",
-          messageId: message,
+          postId: message,
           body: "Go.",
         }),
         sessionId,
@@ -756,7 +759,7 @@ test("the mark of a started command is no change of an older release, and once t
 
   const answer = {
     kind: "dispatch-answer",
-    resource: "message",
+    resource: "comment",
     id: command,
     attempt: 1,
     mode: "steer",
@@ -935,7 +938,8 @@ async function rowAt(
 const otherWords = (row: RowReference): RowReference => ({
   ...row,
   person: {
-    resource: "message",
+    resource: "comment",
+    direct: true,
     id: message,
     attempt: 1,
     mode: "steer",
