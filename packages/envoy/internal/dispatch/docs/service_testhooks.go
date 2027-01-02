@@ -118,6 +118,8 @@ type serviceSeams struct {
 	afterAnchorRefresh          func(artifactID string, refreshed int)
 	checkRendering              func(at string, write *liveWrite)
 	beforePublish               func(write *liveWrite)
+	readsUploadWhole            func() bool
+	afterUploadParts            func(decided bool)
 	afterSettleAuthorsTake      func(room string)
 	afterSettleRead             func(room string)
 	afterSettleTreeRead         func(room string, read *pmdoc.Node)
@@ -229,6 +231,12 @@ func (h *serviceSeams) runAfterCaptureFork(room string) { runHook(h.afterCapture
 func (h *serviceSeams) runAfterForkRead(room string) { runHook(h.afterForkRead, room) }
 
 func (h *serviceSeams) runBeforePublish(write *liveWrite) { runHook(h.beforePublish, write) }
+
+func (h *serviceSeams) runReadsUploadWhole() bool {
+	return h.readsUploadWhole != nil && h.readsUploadWhole()
+}
+
+func (h *serviceSeams) runAfterUploadParts(decided bool) { runHook(h.afterUploadParts, decided) }
 
 func (h *serviceSeams) runAfterSettleAuthorsTake(room string) {
 	runHook(h.afterSettleAuthorsTake, room)

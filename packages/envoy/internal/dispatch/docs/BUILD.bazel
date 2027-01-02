@@ -1057,6 +1057,7 @@ go_test(
         "upload_corpus_base_test.go",
         "upload_corpus_test.go",
         "upload_orphans_test.go",
+        "upload_parts_test.go",
         "upload_rebuild_hooks_test.go",
         "upload_rebuild_plain_test.go",
         "upload_rebuild_test.go",
