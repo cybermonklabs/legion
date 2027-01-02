@@ -39,6 +39,15 @@ type sightGets struct {
 	compared      map[string]map[string]bool
 	telling       map[string]bool
 	lacks         map[string]*sightLack
+	last          *sightWhole
+}
+
+type sightWhole struct {
+	body          string
+	sent          []string
+	present, held []string
+	answer        any
+	within        map[string][]string
 }
 
 type sightLack struct {
@@ -166,13 +175,42 @@ func sightHolds(text, word string) bool {
 	return strings.Contains(text, word) && apitest.WithoutEcho(text, word) != text
 }
 
-func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidden bool) (held bool, lacks map[string][]string) {
-	all, text := apitest.SightText(whole), apitest.SightText(got)
-	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(all, word) })
-	if len(present) == 0 {
+func (g *sightGets) readWhole(call apitest.SightCall, body string) *sightWhole {
+	if g.last != nil && g.last.body == body && slices.Equal(g.last.sent, call.Sent) {
+		return g.last
+	}
+	text := apitest.SightText(body)
+	present := slices.DeleteFunc(slices.Clone(g.words), func(word string) bool { return !sightHolds(text, word) })
+	g.last = &sightWhole{body: body, sent: call.Sent, present: present, within: map[string][]string{}}
+	if len(present) > 0 {
+		g.last.held, g.last.answer = sightHeld(present, call, body), sightDecoded(body)
+	}
+	return g.last
+}
+
+func (w *sightWhole) wordsIn(value string) []string {
+	words, read := w.within[value]
+	if !read {
+		words = slices.DeleteFunc(slices.Clone(w.present), func(word string) bool { return !sightHolds(value, word) })
+		w.within[value] = words
+	}
+	return words
+}
+
+func (g *sightGets) missing(call apitest.SightCall, body, got string, seesHidden bool) (held bool, lacks map[string][]string) {
+	whole := g.readWhole(call, body)
+	if len(whole.present) == 0 {
 		return false, nil
 	}
-	words, given := sightHeld(present, call, whole), sightRowsByList(got)
+	text, given, shown := apitest.SightText(got), sightRowsByList(got), map[string]bool{}
+	shows := func(word string) bool {
+		holds, read := shown[word]
+		if !read {
+			holds = sightHolds(text, word)
+			shown[word] = holds
+		}
+		return holds
+	}
 	lacks = map[string][]string{}
 	lack := func(word, path string) {
 		if field := sightStableField(path); !slices.Contains(lacks[word], field) {
@@ -181,7 +219,7 @@ func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidde
 	}
 	row := func(path string, value any) {
 		name := sightRowName(value)
-		if text, plain := value.(string); name == "" || plain && !slices.Contains(present, text) {
+		if text, plain := value.(string); name == "" || plain && !slices.Contains(whole.present, text) {
 			return
 		}
 		held = true
@@ -209,23 +247,20 @@ func (g *sightGets) missing(call apitest.SightCall, whole, got string, seesHidde
 				tells = true
 			}
 		case string:
-			for _, word := range present {
-				if !sightHolds(value, word) {
-					continue
-				}
+			for _, word := range whole.wordsIn(value) {
 				tells = true
-				if !slices.Contains(words, word) {
+				if !slices.Contains(whole.held, word) {
 					continue
 				}
 				held = true
-				if !sightHolds(text, word) {
+				if !shows(word) {
 					lack(word, path)
 				}
 			}
 		}
 		return tells
 	}
-	walk("", sightDecoded(whole))
+	walk("", whole.answer)
 	return held, lacks
 }
 

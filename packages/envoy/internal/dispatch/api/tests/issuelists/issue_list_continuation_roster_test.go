@@ -139,9 +139,11 @@ func TestAContinuedRouteStatusListAnswersAsThePlainOneWhileTheListenerJudgesNoRo
 
 // TestARefOfAHiddenIssueReadsAsARefOfNothing holds ref= of an issue its reader may not read, by its
 // key or by a GitHub link, with key= beside it or without, to a ref= of no issue: the same answer,
-// an empty page of total 0, with and without continuation=true. A number that links two issues, one
-// by its issue address and one by its pull request address, names the readable one alone, and a
-// reader who sees both projects reads each issue the ref= names.
+// an empty page of total 0, with and without continuation=true, from a listener that answers and
+// from one that is down. Each of the two asks the listener once under route_status and never
+// without it, so their time does not tell them apart. A number that links two issues, one by its
+// issue address and one by its pull request address, names the readable one alone, and a reader who
+// sees both projects reads each issue the ref= names.
 func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -191,20 +193,28 @@ func TestARefOfAHiddenIssueReadsAsARefOfNothing(t *testing.T) {
 		"&include=plan_facts", "&include=plan_facts&continuation=true",
 	} {
 		t.Run("limit=5"+form, func(t *testing.T) {
+			calls := int32(0)
+			if strings.Contains(form, "route_status=") {
+				calls = 1
+			}
 			for _, pair := range []struct{ hidden, missing string }{
 				{"ref=" + hidden, "ref=" + missing},
 				{"ref=" + hiddenLink, "ref=" + noLink},
 				{"key=" + hidden + "&ref=" + hidden, "key=" + missing + "&ref=" + missing},
 				{"key=" + seen + "&ref=" + hidden, "key=" + seen + "&ref=" + missing},
 			} {
-				got, lookups := read(t, corpus.Outsider, "limit=5&"+pair.hidden+form)
-				want, missed := read(t, corpus.Outsider, "limit=5&"+pair.missing+form)
-				page := apitest.DecodeV2IssueListPage(t, got)
-				if len(page.Items) != 0 || page.Total == nil || *page.Total != 0 || got.Body.String() != want.Body.String() {
-					t.Errorf("%s answers\n%s\nwant an empty page of total 0, as %s answers:\n%s", pair.hidden, got.Body, pair.missing, want.Body)
-				}
-				if lookups != missed || lookups != 0 && !strings.Contains(form, "include=") {
-					t.Errorf("%s asked the listener %d times and %s %d times, want the same number, and no call without include: a call more would tell the two apart by their time", pair.hidden, lookups, pair.missing, missed)
+				for _, down := range []bool{false, true} {
+					roster.Down.Store(down)
+					got, lookups := read(t, corpus.Outsider, "limit=5&"+pair.hidden+form)
+					want, missed := read(t, corpus.Outsider, "limit=5&"+pair.missing+form)
+					roster.Down.Store(false)
+					page := apitest.DecodeV2IssueListPage(t, got)
+					if len(page.Items) != 0 || page.Total == nil || *page.Total != 0 || got.Body.String() != want.Body.String() {
+						t.Errorf("%s, the listener down: %t, answers\n%s\nwant an empty page of total 0, as %s answers:\n%s", pair.hidden, down, got.Body, pair.missing, want.Body)
+					}
+					if lookups != calls || missed != calls {
+						t.Errorf("%s, the listener down: %t, asked the listener %d times and %s %d times, want %d each: a call more would tell the two apart by their time", pair.hidden, down, lookups, pair.missing, missed, calls)
+					}
 				}
 			}
 			for _, of := range []struct {

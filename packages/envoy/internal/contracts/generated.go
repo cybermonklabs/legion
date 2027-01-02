@@ -447,6 +447,11 @@ const SpecCheckObservedEnd = 1381
 // one source, whatever that bound becomes.
 const SpecCheckResultBound = 60000 * time.Millisecond
 
+// AskComparisonLimit is how long the comparison of a new ask with the answered ones may take: the
+// server answers then that it is not made. Generated from ASK_COMPARISON_LIMIT_MS in
+// packages/contracts, since `dispatch ask` waits a little longer, to hear that answer.
+const AskComparisonLimit = 15000 * time.Millisecond
+
 // SessionWritesSinceHumanMax is the most writes a write's advice counts in
 // session_writes_since_human: the read stops at it and answers it for any count at or above it,
 // so it means that many writes or more. Generated from SESSION_WRITES_SINCE_HUMAN_MAX in

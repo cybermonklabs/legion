@@ -876,7 +876,7 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 		}
 	}
 	if p.State == "OPEN" && o != nil && o.BaseRef != "" && baseTip != "" {
-		moved, err := recordWindowTaskBase(ctx, tx, repo.full, o.BaseRef, baseTip, baseTipAt)
+		moved, err := RecordTaskBaseTip(ctx, tx, repo.full, o.BaseRef, baseTip, baseTipAt)
 		if err != nil {
 			return false, err
 		}

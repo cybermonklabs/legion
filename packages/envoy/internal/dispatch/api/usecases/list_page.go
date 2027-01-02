@@ -60,5 +60,8 @@ func (d *V2Decoder) openPage(r *http.Request, decoded *core.V2Request) (*keyset.
 	case err != nil:
 		return nil, err
 	}
+	if offset, pages := d.query.Field("offset"); pages {
+		page.Offset = int(query.FieldByIndex(offset.Index).Int())
+	}
 	return &page, nil
 }

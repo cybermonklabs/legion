@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A worker's report on an issue with a blocker no longer reads the whole event log once for each earlier
+  report of the issue. Such a report took more than ten seconds on a large database, and everyone who
+  follows live events waited for it.
+time: 2027-01-01T23:00:00Z
+custom:
+  Issue: INFRA-8862

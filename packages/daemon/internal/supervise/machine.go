@@ -1189,6 +1189,19 @@ func (m *Machine) outsideRow(r rule, from ClaimState) error {
 
 var errOutsideRow = errors.New("outside the states its row names")
 
+type taskProcessAdoption struct{}
+
+func WithTaskProcessAdoption(ctx context.Context, bindings map[string]*runtime.Locator) context.Context {
+	return context.WithValue(ctx, taskProcessAdoption{}, bindings)
+}
+
+func TaskProcessAdoption(ctx context.Context) map[string]*runtime.Locator {
+	bindings, _ := ctx.Value(taskProcessAdoption{}).(map[string]*runtime.Locator)
+	return bindings
+}
+
+var ErrTaskProcessAdoptionStale = errors.New("the claim moved before its task process could be adopted")
+
 func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc runtime.Locator) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1200,8 +1213,9 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	}
 	if m.claim.Locator != nil || (!m.claim.UnfinishedLaunch() && !IsGone(m.claim.State)) ||
 		m.claim.Generation != generation || m.claim.Token != loc.Claim {
-		return errors.New("the claim moved before its task process could be adopted")
+		return ErrTaskProcessAdoptionStale
 	}
+	before := m.claim
 	if loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		repo, err := ghrepo.Parse("the bound task repository", loc.Sandbox.TaskRepository)
 		if err != nil {
@@ -1211,11 +1225,37 @@ func (m *Machine) AdoptTaskProcess(ctx context.Context, generation uint64, loc r
 	}
 	m.claim.Locator, m.claim.State = &loc, StateLaunching
 	m.claim.BootRelaunchOwed = false
+	if TaskProcessAdoption(ctx) != nil {
+		if err := m.putClaim(ctx); err != nil {
+			m.claim = before
+			return err
+		}
+		m.armBoot()
+		return nil
+	}
 	m.armBoot()
 	return m.persist(ctx)
 }
 
 type taskProcessPreparation struct{}
+type refusedTaskStart struct{}
+
+func RefusedTaskStartBinding(ctx context.Context, generation uint64) string {
+	refusal, _ := ctx.Value(refusedTaskStart{}).(taskStartRefusal)
+	if refusal.generation != generation || refusal.checkoutNeedsScopeProof {
+		return ""
+	}
+	return refusal.binding
+}
+
+// UnprovedTaskCheckoutBinding identifies the checkout refusal of a prepared start that still needs scope proof.
+func UnprovedTaskCheckoutBinding(ctx context.Context, generation uint64) string {
+	refusal, _ := ctx.Value(refusedTaskStart{}).(taskStartRefusal)
+	if refusal.generation != generation || !refusal.checkoutNeedsScopeProof {
+		return ""
+	}
+	return refusal.binding
+}
 
 var errTaskPreparation = runtime.ErrTaskPreparation
 
@@ -1284,18 +1324,18 @@ const (
 func (s TaskStart) refuses(c *Claim) bool { return ClaimOver(c) && s != RetroAfterClose }
 
 // StartTaskProcess starts the process of a queued task claim.
-func (m *Machine) StartTaskProcess(ctx context.Context, startBinding string, start TaskStart, prepare func(context.Context, uint64, string) error) error {
-	return m.startTaskProcess(ctx, startBinding, start, nil, nil, prepare)
+func (m *Machine) StartTaskProcess(ctx context.Context, binding string, nativePod bool, start TaskStart, prepare func(context.Context, uint64, string) error) error {
+	return m.startTaskProcess(ctx, binding, nativePod, start, nil, nil, prepare)
 }
 
 // StartTaskProcessWithRecoveryNotice confirms the replacement before clearing its predecessor's process end.
-func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, startBinding string, start TaskStart, matches func(Claim) bool,
+func (m *Machine) StartTaskProcessWithRecoveryNotice(ctx context.Context, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
-	return m.startTaskProcess(ctx, startBinding, start, matches, confirm, prepare)
+	return m.startTaskProcess(ctx, binding, nativePod, start, matches, confirm, prepare)
 }
 
-func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, start TaskStart, matches func(Claim) bool,
+func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePod bool, start TaskStart, matches func(Claim) bool,
 	confirm func(context.Context, string) error, prepare func(context.Context, uint64, string) error,
 ) error {
 	m.mu.Lock()
@@ -1376,9 +1416,14 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 	if loc := m.claim.Locator; loc != nil && loc.Sandbox != nil && loc.Sandbox.TaskRepository != "" {
 		m.forgetSession("the shared slot ended its outside task process")
 	}
-	// letGo forgets the wait for a pod round; the start keeps it, so that a refusal by the same pod continues
-	// that wait rather than beginning a new one.
+	var startBinding string
+	if nativePod {
+		startBinding = binding
+	}
 	awaited := m.awaitsPod
+	if startBinding != "" && m.claim.NativeTaskStartBinding != startBinding {
+		awaited = nil
+	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	m.awaitsPod = awaited
 	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
@@ -1401,24 +1446,42 @@ func (m *Machine) startTaskProcess(ctx context.Context, startBinding string, sta
 		profile.recorded.Store(true)
 		return nil
 	}
+	preparationRefused := errors.Is(err, errTaskPreparation) ||
+		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree)
+	noProcessStarted := errors.Is(err, runtime.ErrNoProcessStarted)
+	checkoutNeedsScopeProof := binding != "" && errors.Is(err, runtime.ErrPreparedCheckoutNeedsScopeProof)
+	refusal := taskStartRefusal{binding: binding, generation: m.claim.Generation, checkoutNeedsScopeProof: checkoutNeedsScopeProof}
 	if starting.Err() != nil {
 		m.recordCutStartWithoutProcess(starting, err)
-		return err
+		if binding == "" || errors.Is(context.Cause(starting), ErrStartCutShort) ||
+			!preparationRefused && !noProcessStarted {
+			if checkoutNeedsScopeProof {
+				recording := context.WithValue(context.WithoutCancel(starting), refusedTaskStart{}, refusal)
+				return errors.Join(err, m.persist(recording))
+			}
+			return err
+		}
+		preparationRefused = true
+		starting = context.WithoutCancel(starting)
 	}
-	if errors.Is(err, runtime.ErrPodFailed) {
+	podFailed := errors.Is(err, runtime.ErrPodFailed)
+	if podFailed {
 		m.claim.LastStartFailure, m.claim.LastStartFailureAt = storetext.FarSideError(err.Error()), m.deps.Clock.Now()
 	}
-	// A start that waits for its pod's update round failed at nothing: it is held, as a start the pod holds
-	// is, and charges no launch, or an issue with several new task agents runs out of launches. A failure of
-	// the pod is counted for the pod.
-	if errors.Is(err, ErrLaunchWaits) || errors.Is(err, runtime.ErrPodFailed) || errors.Is(err, errTaskPreparation) || errors.Is(err, runtime.ErrTaskPodHeld) ||
-		errors.Is(err, runtime.ErrPreviousTreeInUse) || errors.Is(err, runtime.ErrLaunchOfLeftTree) ||
-		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) {
+	held := podFailed || errors.Is(err, ErrLaunchWaits) || preparationRefused || errors.Is(err, runtime.ErrTaskPodHeld) ||
+		errors.Is(err, runtime.ErrAwaitingPodRound) || errors.Is(err, runtime.ErrReportsWait) || errors.Is(err, runtime.ErrProcessStartStopped)
+	if held {
+		ctx = starting
+	}
+	if binding != "" && (preparationRefused || noProcessStarted || checkoutNeedsScopeProof) {
+		ctx = context.WithValue(ctx, refusedTaskStart{}, refusal)
+	}
+	if held {
 		m.claim.State = StateQueued
 		if freshPodWait {
 			m.wantPodRound()
 		}
-		if unwritten := m.persist(starting); unwritten != nil {
+		if unwritten := m.persist(ctx); unwritten != nil {
 			return fmt.Errorf("write the claim of a held start (%v): %w", err, unwritten)
 		}
 		return err
@@ -1656,6 +1719,17 @@ func (m *Machine) ReleaseUnfinishedLaunch(ctx context.Context) (bool, error) {
 func (m *Machine) ReleaseUnfinishedLaunchAt(ctx context.Context, generation uint64) (bool, error) {
 	return m.releaseUnfinishedLaunch(ctx, func(context.Context) (bool, error) {
 		return m.claim.Generation == generation, nil
+	})
+}
+
+// ReleaseUnfinishedTaskLaunchAt checks the task's current process binding before requeuing its claim.
+func (m *Machine) ReleaseUnfinishedTaskLaunchAt(ctx context.Context, generation uint64, unbound func(context.Context) error) (bool, error) {
+	return m.releaseUnfinishedLaunch(ctx, func(ctx context.Context) (bool, error) {
+		if m.claim.Generation != generation {
+			return false, nil
+		}
+		err := unbound(ctx)
+		return err == nil, err
 	})
 }
 
@@ -2966,6 +3040,11 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 }
 
 func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (token string, err error) {
+	if m.owedWrite != nil && m.owedWrite.startRefusal.binding != "" {
+		if err := m.persist(starting); err != nil {
+			return "", err
+		}
+	}
 	m.claim.State, m.claim.BootRelaunchOwed = StateLaunching, false
 	if m.claim.ArchitectExitStep == ArchitectExitRead {
 		m.claim.ArchitectExitStep = ""
@@ -3656,9 +3735,13 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 	if err := m.checkProcessStart(ctx); err != nil {
 		return err
 	}
-	if !spec.TaskScope && spec.Role == claim.RoleArchitect && m.deps.CheckProcessStart != nil {
-		check, standing := m.deps.CheckProcessStart, m.claim
-		spec.OrderProcessStart = m.deps.OrderProcessStart
+	issueArchitect := !spec.TaskScope && spec.Role == claim.RoleArchitect
+	nativeTask := !spec.TaskScope && m.claim.NativeTaskStartBinding != "" && spec.PrepareTaskPodStart != nil
+	if check := m.deps.CheckProcessStart; check != nil && (issueArchitect || nativeTask) {
+		if issueArchitect {
+			spec.OrderProcessStart = m.deps.OrderProcessStart
+		}
+		standing := m.claim
 		spec.CheckProcessStart = func(ctx context.Context) error {
 			return check(ctx, standing)
 		}
@@ -4466,6 +4549,9 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	c := m.stored()
 	err := m.writeClaim(ctx, func(ctx context.Context) (bool, error) { return m.deps.Store.PutClaim(ctx, c) })
+	if err != nil && TaskProcessAdoption(ctx) != nil {
+		return err
+	}
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
 		m.rowWritten(c.State)
@@ -4542,6 +4628,9 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 func (m *Machine) putClaimAndPending(ctx context.Context) error {
 	c, pending := m.stored(), *m.claim.Pending
 	err := m.putClaimAndDelivery(ctx, c, pending)
+	if err != nil && TaskProcessAdoption(ctx) != nil {
+		return err
+	}
 	m.publishAnswered(err)
 	if err == nil {
 		m.wroteCarried()
@@ -4553,7 +4642,13 @@ func (m *Machine) putClaimAndPending(ctx context.Context) error {
 
 func (m *Machine) persist(ctx context.Context) error {
 	method := m.claimWriteMethod()
-	return m.claimWriteFailed(method, m.putClaim(ctx))
+	err := m.claimWriteFailed(method, m.putClaim(ctx))
+	if writeFailureOf(err) == WriteOwed {
+		if refusal, ok := ctx.Value(refusedTaskStart{}).(taskStartRefusal); ok && refusal.generation == m.claim.Generation {
+			m.owedWrite.startRefusal = refusal
+		}
+	}
+	return err
 }
 
 func (m *Machine) claimWriteMethod() string {

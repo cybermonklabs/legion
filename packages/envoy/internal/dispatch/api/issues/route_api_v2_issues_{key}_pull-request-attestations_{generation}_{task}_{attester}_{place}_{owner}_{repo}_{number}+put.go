@@ -27,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		GoingExempt: goingWriteLegionRecord,
 		Refusals:    attestationWriteRefusals(),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

@@ -392,6 +392,7 @@ let roundTrip: (
 ) => Response | Promise<Response> = keptText;
 let issueArtifacts: readonly object[] = [];
 let uploadRefusal: (() => Response) | undefined;
+let settledBy: Record<string, unknown> | undefined;
 
 const server = Bun.serve({
   port: 0,
@@ -433,6 +434,14 @@ const server = Bun.serve({
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
+    if (searchParams.has("dry_run")) {
+      return Response.json({
+        id: body.comparison,
+        ...(settledBy === undefined
+          ? { outcome: "passed" }
+          : { outcome: "refused", matches: [settledBy] }),
+      });
+    }
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === ROUND_TRIP && request.method === "POST") {
       return roundTrip(body.markdown, body);
@@ -709,6 +718,7 @@ beforeEach(() => {
   roundTrip = keptText;
   issueArtifacts = [];
   uploadRefusal = undefined;
+  settledBy = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -3464,6 +3474,33 @@ describe("the dispatch CLI", () => {
     expect(readFileSync(marker?.[2] ?? "", "utf-8")).toBe(written);
   });
 
+  test("a refused question shows the control characters of a long earlier answer and ends with the command to go on with", async () => {
+    const limit = 25_000;
+    settledBy = {
+      ask: "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
+      issue_key: "DSP-2",
+      href: "dispatch://DSP-2/ask/4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
+      question: "May I push\u001b[2K it?",
+      chosen: [],
+      written: `\u001b[1AYes${"x".repeat(limit)}`,
+      answered_at: "2026-10-22T09:12:00Z",
+      answered_by: { user: "dana@example.com" },
+      other_person: false,
+    };
+    const { code, stdout } = await run(["ask", "--issue", "DSP-1", "--question", "May I push?"], {
+      DISPATCH_HOST: "claude",
+      CLAUDE_CODE_SESSION_ID: "ses-long-5",
+    });
+    expect(code).toBe(1);
+    expect(stdout.length).toBeLessThanOrEqual(limit + 1);
+    expect(stdout).toContain("\n   Question: May I push\\x1b[2K it?\n   Answer: \\x1b[1AYesxxx");
+    expect(stdout).not.toMatch(/(?![\t\n])\p{Cc}/u);
+    expect(stdout).toMatch(
+      /\n\(the full result, \d+ characters: .+\)\nIf an answer above settles your question, [\s\S]*\ncommand with --force --refusal [0-9a-f]{8}\n$/
+    );
+    expect(requests.map(({ path }) => path)).not.toContain("/api/v2/issues/DSP-1/asks");
+  });
+
   test("a state write that fails after a cut result still leaves Claude Code's output under the limit", async () => {
     const limit = 25_000;
     const read = ["read", "--message", LONG_THREAD];
@@ -5352,6 +5389,26 @@ describe("fitOutput", () => {
     expect(out.length).toBeLessThanOrEqual(120);
     expect(out).toContain("(the full result, 213 characters: /state/out/213.md)");
     expect(out).toEndWith("\n- picture: a\nfollow notice\nnote");
+  });
+
+  test("keeps the last lines that a result names, and writes them to the full result too", () => {
+    const written: string[] = [];
+    const out = fitOutput(
+      `${"x".repeat(200)}\nrun it again\nwith --force`,
+      [],
+      ["note"],
+      120,
+      (full) => {
+        written.push(full);
+        return "/state/out/full.md";
+      },
+      "run it again\nwith --force"
+    );
+    expect(out.length).toBeLessThanOrEqual(120);
+    expect(out).toEndWith(
+      "\n(the full result, 226 characters: /state/out/full.md)\nrun it again\nwith --force\nnote"
+    );
+    expect(written).toEqual([`${"x".repeat(200)}\nrun it again\nwith --force`]);
   });
 
   test("when the picture lines and notice alone pass the limit, drops picture lines and names them", () => {

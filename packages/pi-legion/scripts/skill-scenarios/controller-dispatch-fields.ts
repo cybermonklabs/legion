@@ -112,6 +112,15 @@ const UPLOAD_FORM = exclusions(
 const SCOPED_BODY = [
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/asks"],
+      ["POST", "/api/v1/issues/{key}/asks"],
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["comparison", "references to other records"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/issues"],
       ["PATCH", "/api/v1/issues/{key}"],
       ["POST", "/api/v2/issues"],
@@ -761,6 +770,13 @@ const SCOPED_QUERY = [
   {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),
     fields: exclusions(["include", "read-only search selector"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v2/artifacts/{id}/asks"],
+      ["POST", "/api/v2/issues/{key}/asks"],
+    ]),
+    fields: exclusions(["dry_run", "the flag that compares a question and opens none"]),
   },
   {
     match: routes([

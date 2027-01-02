@@ -13,6 +13,7 @@ import type {
   ArtifactVersionText,
   AskMentionResponse,
   AskRead,
+  AskVerdict,
   AskWithTrees,
   CarryCheckResultInput,
   CheckResultDryRun,
@@ -24,6 +25,7 @@ import type {
   CommentRead,
   CommentThreadFollowers,
   CommentWriteResponse,
+  ComparedAsk,
   CreateAgentMessageInput,
   CreateArtifactInput,
   CreateAskInput,
@@ -138,11 +140,11 @@ import {
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
-  type AskCreatedV2,
   type AskFollower,
   type AskWriteV2,
   type CheckInReminderRecord,
   type CheckInView,
+  type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
   type FinishedIssue,
@@ -1786,6 +1788,10 @@ export interface DispatchClientOptions {
 
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
+export type AskOwner =
+  | { readonly kind: "issue"; readonly issue: string }
+  | { readonly kind: "document"; readonly id: string };
+
 export type HeldReason = "record_unsaved";
 
 export class DispatchClient {
@@ -1803,7 +1809,7 @@ export class DispatchClient {
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
   readonly writeRetry: DispatchWriteRetry;
-  readonly #madeAt: number;
+  #madeAt: number;
   #deadlineAt: number;
   readonly #fetch: typeof fetch;
 
@@ -2228,10 +2234,34 @@ export class DispatchClient {
     return { issue, events };
   }
 
+  async compareAsk(
+    owner: AskOwner,
+    input: CreateAskInput,
+    signal: AbortSignal
+  ): Promise<AskVerdict> {
+    const target =
+      owner.kind === "issue"
+        ? ["issues", await this.#resolveIssue(owner.issue)]
+        : ["artifacts", owner.id];
+    const url = this.#url(["api", "v2", ...target, "asks"], { dry_run: true });
+    const body = { content: JSON.stringify(input), type: "application/json" };
+    const { answer } = await this.#sendOnce(
+      "POST",
+      url,
+      body,
+      "application/json",
+      signal,
+      undefined,
+      false,
+      []
+    );
+    return this.#response("POST", url, answer, false);
+  }
+
   async ask(
     issue: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskCreatedV2>>> {
+  ): Promise<WithWriteRecipients<Advised<CreatedAskV2 & ComparedAsk>>> {
     return this.#write(
       "POST",
       ["api", "v2", "issues", await this.#resolveIssue(issue), "asks"],
@@ -2606,7 +2636,9 @@ export class DispatchClient {
   async artifactAsk(
     id: string,
     input: CreateAskInput
-  ): Promise<WithWriteRecipients<Advised<AskWithTrees & Pick<AskMentionResponse, "under">>>> {
+  ): Promise<
+    WithWriteRecipients<Advised<AskWithTrees & ComparedAsk & Pick<AskMentionResponse, "under">>>
+  > {
     return this.#write(
       "POST",
       ["api", "v2", "artifacts", id, "asks"],
@@ -4663,6 +4695,19 @@ export class DispatchClient {
     const now = performance.now();
     this.#deadlineAt = Math.max(this.#deadlineAt, now + spanMs);
     this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+  }
+
+  async outsideDeadline<Result>(work: () => Promise<Result>): Promise<Result> {
+    const began = performance.now();
+    const beganRetrying = this.#now();
+    try {
+      return await work();
+    } finally {
+      const now = performance.now();
+      this.#deadlineAt += now - began;
+      this.#madeAt += this.#now() - beganRetrying;
+      this.#signal = requestSignal(this.#stop, Math.max(0, this.#deadlineAt - now));
+    }
   }
 
   #msLeft(): number {

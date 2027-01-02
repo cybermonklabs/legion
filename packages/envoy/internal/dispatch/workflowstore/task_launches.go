@@ -212,10 +212,12 @@ func (w *TaskWorkflow) ConfirmTaskLaunch(ctx context.Context, tx pgx.Tx, a *Task
 		err := tx.QueryRow(ctx, `insert into workflow_run_launches
 			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, agent_key, placement, readiness_revision, review_base, review_comparison, durable_reports)
 			values ($1, $2::uuid, $3, $2::uuid::text, 'task', 0, 1, $4, $5, $6, $7, $8,
-				nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), ''), $10, $11)
+				case when exists (select from merge_window_repositories where repo = lower($7::jsonb->>'repository'))
+					then nullif(coalesce($9::text, (select base_sha from merge_window_repositories where repo = lower($7::jsonb->>'repository'))), '')
+					else coalesce(nullif($9::text, ''), nullif($12::text, '')) end, $10, $11)
 			returning coalesce(review_base, '')`,
 			w.Issue, a.ID, launch.Number, launch.Session, launch.BindingID, launch.AgentKey, launch.Placement, launch.ReadinessRevision,
-			pullBase, comparison, launch.DurableReports).Scan(&confirmation.ReviewBase)
+			pullBase, comparison, launch.DurableReports, launch.DefaultHead).Scan(&confirmation.ReviewBase)
 		confirmation.ReviewComparison = comparison
 		return confirmation, err
 	}

@@ -88,7 +88,7 @@ export {
 } from "./Dialog";
 export { DisclosureButton, type DisclosureButtonProps } from "./DisclosureButton";
 export { DragHandle, type DragHandleProps } from "./DragHandle";
-export { type DialogPlacement, dialogTitleLook } from "./dialog-look";
+export { type DialogPlacement, type DialogWidth, dialogTitleLook } from "./dialog-look";
 export { EarlyDialogPopup, type EarlyDialogPopupProps } from "./EarlyDialogPopup";
 export { EarlyPopoverPopup, type EarlyPopoverPopupProps } from "./EarlyPopoverPopup";
 export {
@@ -101,6 +101,7 @@ export {
   Textarea,
   type TextareaProps,
 } from "./Field";
+export { FIELD_LABEL } from "./field-look";
 export { GrowingTextarea, type GrowingTextareaProps } from "./GrowingTextarea";
 export { Icon } from "./Icon";
 export { IconButton, type IconButtonProps } from "./IconButton";

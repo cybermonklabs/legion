@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -29,7 +30,7 @@ func (s *Server) issueAtTheCut(ctx context.Context, read *IssueDetail, trees boo
 	if read.Components.Mode == "explicit" {
 		asof.LeaveOut(ctx, "/components/ids", "/components/unknown")
 	}
-	tasks, err := s.TasksAtTheCut(ctx, []string{read.Key})
+	tasks, err := TasksAtTheCut(ctx, s.Deps.Store.Pool, []string{read.Key})
 	if err != nil {
 		return err
 	}
@@ -60,12 +61,12 @@ var tasksAtTheCutStatement = `
 		from issues i
 		where i.key = any($1::text[]) and ` + docs.TaskProgressDrift
 
-func (s *Server) TasksAtTheCut(ctx context.Context, keys []string) (map[string]*model.ProgressCount, error) {
+func TasksAtTheCut(ctx context.Context, q core.Queryer, keys []string) (map[string]*model.ProgressCount, error) {
 	tasks := map[string]*model.ProgressCount{}
 	if len(keys) == 0 {
 		return tasks, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, tasksAtTheCutStatement, keys)
+	rows, err := q.Query(ctx, tasksAtTheCutStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the primary documents' versions at the cut: %w", err)
 	}

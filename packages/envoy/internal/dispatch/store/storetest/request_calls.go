@@ -219,6 +219,13 @@ var (
 
 var viewerFunctions = []string{"dispatch_privacy_active", "dispatch_viewer_projects"}
 
+// viewerProjectsAsInstalled takes the place of dispatch_viewer_projects while another function is proved. The real one reads
+// every project to say whether the viewer sees them all, and a counter does not tell that read from one of the function that
+// asks for the list.
+const viewerProjectsAsInstalled = `create or replace function public.dispatch_viewer_projects() returns text[]
+	language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
+	as $$ select string_to_array(current_setting('dispatch.viewer_sees', true), ',') || '*'::text $$`
+
 func (c checkCatalog) reachedFrom(function string) (tables []string, dynamic bool) {
 	if tables, dynamic = c.namedFrom(function, false); !dynamic {
 		tables, _ = c.namedFrom(function, true)
@@ -613,6 +620,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], null)`,
 			`select * from public.dispatch_issue_inherited_values(array['CAT-2'], '2002-01-01 00:00:00+00')`,
 		),
+		Unread: map[string]string{"projects": "projects is the name of a column there, which holds the viewer's list"},
 	},
 	"dispatch_issue_parent_event_keys": {
 		Rows:  []string{catalogueEvents},
@@ -1103,6 +1111,11 @@ func proveOneOwnerFunction(ctx context.Context, tx pgx.Tx, name string, required
 	if len(proof.Rows) > 0 {
 		if err := fnTx.QueryRow(ctx, "select array(select key from projects)").Scan(&projects); err != nil {
 			return nil, fmt.Errorf("read projects for %s: %w", name, err)
+		}
+	}
+	if !slices.Contains(viewerFunctions, name) {
+		if _, err := fnTx.Exec(ctx, viewerProjectsAsInstalled); err != nil {
+			return nil, fmt.Errorf("give %s the viewer's projects as installed: %w", name, err)
 		}
 	}
 	if _, err := fnTx.Exec(ctx, "set local role "+store.RequestRole); err != nil {
