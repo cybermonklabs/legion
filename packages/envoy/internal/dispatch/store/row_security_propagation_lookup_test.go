@@ -19,7 +19,7 @@ import (
 
 var graphRowSecurityTables = []string{
 	"ask_block_refs", "block_refs", "comment_block_refs", "graph_nodes", "graph_tuples", "message_block_refs",
-	"priority_nodes", "priority_tuples", "refs", "workflow_nodes", "workflow_tuples",
+	"priority_nodes", "priority_tuples", "refs", "text_links", "workflow_nodes", "workflow_tuples",
 }
 
 const graphTuplesBlockOwnerIndex = `create index if not exists graph_tuples_block_owner on public.graph_tuples (split_part(to_id, '#', 1) collate "C")
