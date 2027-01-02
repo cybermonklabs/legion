@@ -5,7 +5,6 @@ go_library(
     srcs = [
         "filters.go",
         "keys.go",
-        "terms.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuelist",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -19,5 +18,6 @@ go_test(
     services = ["postgres_dispatch"],
     deps = [
         "//packages/envoy/internal/dispatch/store/storetest",
+        "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

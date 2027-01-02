@@ -318,7 +318,6 @@ type RowSecurityTable struct {
 	CopyChanges                     []string
 	Surface                         string
 	Activated                       bool
-	sessionTuplesBefore             bool
 	FixedKeys                       string
 	StoredAgain                     bool
 	LeavesUnfilled                  bool

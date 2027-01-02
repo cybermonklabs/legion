@@ -45,10 +45,13 @@ func (s Share) since(minute time.Time) time.Time {
 	return minute.Add(-(s.Window - time.Minute))
 }
 
-// Lock takes the lock of the share of key in tx, held until tx ends.
-func Lock(ctx context.Context, tx pgx.Tx, key string) error {
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('github_send_allowances'), hashtext($1))`, key); err != nil {
-		return fmt.Errorf("lock the GitHub send share %s: %w", key, err)
+// Lock takes the lock of share in tx, held until tx ends. It refuses a share that is not whole.
+func Lock(ctx context.Context, tx pgx.Tx, share Share) error {
+	if err := share.check(); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext('github_send_allowances'), hashtext($1))`, share.Key); err != nil {
+		return fmt.Errorf("lock the GitHub send share %s: %w", share.Key, err)
 	}
 	return nil
 }
@@ -68,7 +71,7 @@ func Minute(ctx context.Context, tx pgx.Tx) (time.Time, error) {
 // share has no room, it reads and does not write, so tx stays usable. A use it adds also deletes the
 // share's minutes before that window. After an error, the caller rolls tx back.
 func Take(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) (bool, error) {
-	if err := lock(ctx, tx, share); err != nil {
+	if err := Lock(ctx, tx, share); err != nil {
 		return false, err
 	}
 	// The database compares the sum, so a window that Count has filled past any int64 still answers
@@ -91,17 +94,10 @@ func Take(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) (bool, 
 // Count adds a use of share in minute, however many uses the share's window holds. It also deletes
 // the share's minutes before that window.
 func Count(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
-	if err := lock(ctx, tx, share); err != nil {
+	if err := Lock(ctx, tx, share); err != nil {
 		return err
 	}
 	return add(ctx, tx, minute, share)
-}
-
-func lock(ctx context.Context, tx pgx.Tx, share Share) error {
-	if err := share.check(); err != nil {
-		return err
-	}
-	return Lock(ctx, tx, share.Key)
 }
 
 func add(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
@@ -122,7 +118,7 @@ func add(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
 // GiveBack takes back a use of share, added in minute. Where that minute of the share holds no use, as
 // once it has left the share's window, it takes back nothing.
 func GiveBack(ctx context.Context, tx pgx.Tx, minute time.Time, share Share) error {
-	if err := lock(ctx, tx, share); err != nil {
+	if err := Lock(ctx, tx, share); err != nil {
 		return err
 	}
 	kept, err := tx.Exec(ctx, `

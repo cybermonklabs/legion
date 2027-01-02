@@ -41,7 +41,7 @@ func TestAPrivateProjectIsHiddenWithRowSecurityOffAndOn(t *testing.T) {
 		t.Helper()
 		by := model.Actor{Kind: "user", ID: "alice"}
 		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			if _, err := access.LockForAccessWrite(ctx, tx, project, "", ""); err != nil {
+			if _, err := access.LockForAccessWrite(ctx, tx, project, ""); err != nil {
 				return err
 			}
 			if _, _, err := access.SetOwner(ctx, tx, deps.Events, project, by.ID, by); err != nil {
