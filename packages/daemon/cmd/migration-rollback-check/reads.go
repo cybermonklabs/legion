@@ -116,7 +116,7 @@ func previousReads(found []daemonString, targets []columnChange) (map[column]str
 // daemon puts together at run time.
 func runtimeNames(found []daemonString) map[string]bool {
 	var parsed [][]*pgquery.RawStmt
-	seeds := []map[[2]string]string{{}}
+	seeds := []map[[2]string]indexOwner{{}}
 	for _, s := range found {
 		if !nameWord.MatchString(s.text) {
 			continue
@@ -126,7 +126,7 @@ func runtimeNames(found []daemonString) map[string]bool {
 			continue
 		}
 		parsed = append(parsed, result.GetStmts())
-		seed, indexes, temporary := map[[2]string]string{}, map[[2]string]string{}, map[string]bool{}
+		seed, indexes, temporary := map[[2]string]indexOwner{}, map[[2]string]indexOwner{}, map[string]bool{}
 		for _, statement := range result.GetStmts() {
 			publicNames(statement.GetStmt(), map[string]bool{}, indexes, temporary)
 			for index, table := range indexes {
