@@ -432,6 +432,7 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 		return nil
 	}
 	documents := make(map[int]dispatch.DocumentVersion)
+	unread := make(map[int]error)
 	for _, i := range reads {
 		a := &snapshot.Attempts[i]
 		doc, ok := documents[a.PlanVersion]
@@ -439,9 +440,13 @@ func restoreImportedWorkflowRoles(ctx context.Context, pool *store.Pool, snapsho
 			var err error
 			doc, err = readDocument(ctx, *plan.ArtifactID, a.PlanVersion)
 			if err != nil && !dispatch.Missing(err) {
-				return err
+				unread[a.PlanVersion] = fmt.Errorf("read version %d of plan document %s for the imported role %s: %w", a.PlanVersion, *plan.ArtifactID, a.Definition.Role, err)
 			}
 			documents[a.PlanVersion] = doc
+		}
+		if err := unread[a.PlanVersion]; err != nil {
+			a.Definition.RoleReadError = err
+			continue
 		}
 		if doc.IssueKey != snapshot.Issue || doc.ArtifactID != *plan.ArtifactID || doc.Version != a.PlanVersion {
 			continue
