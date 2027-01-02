@@ -16,7 +16,7 @@ type TaskWaitClient interface {
 }
 
 func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
-	return c.writeTaskWait(ctx, issue, id, "", struct {
+	return c.writeTaskWait(ctx, issue, id, internalWaitPath(issue, id), struct {
 		Wait report.TaskWaitDeclaration `json:"task_wait"`
 	}{input})
 }
@@ -24,20 +24,23 @@ func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, inpu
 // DeclareTaskWaitBody sends the body of the wait with this ID as SubmitRunReportBody sends a report. The ID is the
 // key of the request too.
 func (c *HTTPClient) DeclareTaskWaitBody(ctx context.Context, issue, id string, body []byte) (ReportAnswer, error) {
-	return c.putBody(ctx, workflowIssuePath(issue)+"/workflow/waits/"+url.PathEscape(id), id, body)
+	return c.sendBody(ctx, http.MethodPut, internalWaitPath(issue, id), id, body)
 }
 
 func (c *HTTPClient) EndTaskWait(ctx context.Context, issue, id string, input report.TaskWaitEnd) (report.TaskWait, error) {
-	return c.writeTaskWait(ctx, issue, id, "/acknowledgement", struct {
+	return c.writeTaskWait(ctx, issue, id, workflowIssuePath(issue)+"/workflow/waits/"+url.PathEscape(id)+"/acknowledgement", struct {
 		Wait report.TaskWaitEnd `json:"task_wait"`
 	}{input})
 }
 
-func (c *HTTPClient) writeTaskWait(ctx context.Context, issue, id, suffix string, input any) (report.TaskWait, error) {
+func internalWaitPath(issue, id string) string {
+	return internalIssuePath(issue) + "/waits/" + url.PathEscape(id)
+}
+
+func (c *HTTPClient) writeTaskWait(ctx context.Context, issue, id, path string, input any) (report.TaskWait, error) {
 	var result struct {
 		Wait *report.TaskWait `json:"task_wait"`
 	}
-	path := workflowIssuePath(issue) + "/workflow/waits/" + url.PathEscape(id) + suffix
 	if err := c.request(ctx, http.MethodPut, path, input, &result); err != nil {
 		return report.TaskWait{}, err
 	}

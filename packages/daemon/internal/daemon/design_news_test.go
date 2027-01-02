@@ -411,7 +411,7 @@ func TestAPairADispatchWithoutTheChangesRouteRefusesIsRetriedWithinTheRowsAttemp
 					return documents.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To,
 						Sections: []documents.ArtifactSectionChange{{Heading: "Design", Change: documents.ChangeChanged}}}, nil
 				}
-				return documents.ArtifactChanges{}, fmt.Errorf("%w: NOT_FOUND: no route for GET /api/v2/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
+				return documents.ArtifactChanges{}, fmt.Errorf("%w: NO_ROUTE: no route for GET /api/v2/artifacts/%s/changes", dispatch.ErrNoChangesRoute, reconcileDoc)
 			}
 
 			attempts := min(tc.refused+1, designChangesAttempts)
