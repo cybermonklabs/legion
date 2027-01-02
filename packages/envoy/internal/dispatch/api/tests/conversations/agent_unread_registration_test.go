@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"testing"
@@ -69,7 +70,10 @@ func TestAnUnreadRegistrationDoesNotSayThatNobodyServesTheAgent(t *testing.T) {
 			}
 
 			page := rig.openPage(t)
-			testwait.Receive(t, "the page's first question to end", rig.source.ended)
+			err := testwait.Receive(t, "the page's first question to end", rig.source.ended)
+			if nobody := errors.Is(row.read, envoy.ErrNotFound); errors.Is(err, agentstream.ErrNoResponder) != nobody {
+				t.Errorf("the page's first question ends with %v, want it to say that nobody serves the agent: %t", err, nobody)
+			}
 			if row.waits > 0 {
 				rig.pass(t, row.waits)
 			}
