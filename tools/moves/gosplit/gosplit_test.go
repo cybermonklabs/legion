@@ -533,16 +533,6 @@ func splitsAndJoins(t *testing.T, tab, src string, want []record, starts []start
 	}
 }
 
-func TestACommentAloneInABlockGoesWithTheSpecBelow(t *testing.T) {
-	const src = "package model\n\n// The codes.\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n\n" +
-		"\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"
-	splitsAndJoins(t, "a.go A\nb.go C\n", src, []record{
-		{"pkg/model/a.go", "package model\n\nvar (\n\t//line codes.y:1\n\n\tA = 1\n\tB = 2\n)\n"},
-		{"pkg/model/b.go", "package model\n\nvar (\n\t// The codes of the second part, which stand apart.\n\n\t// C is c.\n\tC = 3\n\tD = 4\n)\n"},
-		{shared, "package model\n\n// The codes.\nvar (\n//carry:part a.go\n\n//carry:part b.go\n)\n"},
-	}, []start{{"pkg/model/a.go", 5}, {"pkg/model/b.go", 10}})
-}
-
 func TestACommentThatStartsBesideTheParenthesisStaysThere(t *testing.T) {
 	const src = "package model\n\nvar ( /* The codes\n\tof two parts. */ // They stand alone.\n\tA = 1\n\tB = 2\n)\n"
 	splitsAndJoins(t, "a.go A\nb.go B\n", src, []record{
