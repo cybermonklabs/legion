@@ -184,7 +184,7 @@ func (s *Server) proveReviewLaunch(ctx context.Context, asked reviewLaunchQuesti
 			token, repositoryID = fetchToken, contentsID
 		}
 	}
-	if repositoryID <= 0 {
+	if repositoryID <= 0 || (asked.assigned && token == "") {
 		return proof
 	}
 	proof.readGitHub = true

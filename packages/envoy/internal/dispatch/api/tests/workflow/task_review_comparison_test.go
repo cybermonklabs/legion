@@ -29,7 +29,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 	for _, scenario := range []string{"exact", "wrong_identity", "wrong_pull_identity", "wrong_head", "provider_base_advanced",
 		"both_replace_original_pull", "legacy_assignment_without_original_ids", "pull_head_write_lock", "observation_advanced",
 		"legacy_assignment_provider_replaced_pull", "legacy_assignment_observation_replaced_pull",
-		"no_worker", "older_worker", "slow_worker", "exact_prior", "prior_receipt_advanced", "prior_from_other_pull"} {
+		"no_worker", "unavailable_contents", "older_worker", "slow_worker", "exact_prior", "prior_receipt_advanced", "prior_from_other_pull"} {
 		t.Run(scenario, func(t *testing.T) {
 			t.Parallel()
 			f := testserver.NewTaskWorkflowRig(t)
@@ -50,15 +50,20 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					http.Error(w, "invalid fixture request", http.StatusBadRequest)
 					return
 				}
-				w.WriteHeader(http.StatusCreated)
 				expires := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
 				if len(requested.IDs) == 0 {
+					w.WriteHeader(http.StatusCreated)
 					fmt.Fprintf(w, `{"token":"ghs_review_installation","expires_at":%q}`, expires)
+					return
+				}
+				if scenario == "unavailable_contents" {
+					http.NotFound(w, r)
 					return
 				}
 				if len(requested.IDs) != 1 || requested.IDs[0] != repositoryID {
 					t.Errorf("scoped contents mint named %v, want only %d", requested.IDs, repositoryID)
 				}
+				w.WriteHeader(http.StatusCreated)
 				fmt.Fprintf(w, `{"token":"ghs_review_contents","expires_at":%q,"permissions":{"contents":"read","metadata":"read"},"repository_selection":"selected","repositories":[{"id":%d,"full_name":%q}]}`, expires, repositoryID, repo)
 			})
 			testserver.SetDefaultRepository(t, f.Handler, core.LegionProjectOfForTest(f.Issue.Key), repo)
@@ -205,6 +210,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 				"opened", "Dispatch: "+f.Issue.Key, func(fields map[string]any) {
 					fields["sha"], fields["ref"] = head, "review-evidence"
 				})
+			input.ReadinessRevision = f.LaunchRevision(t, attempt)
 			apitest.WantStatus(t, "a person cannot ask for the launch comparison", f.Call(t, http.MethodPut, path, testserver.TourPerson("alice"), input), http.StatusForbidden)
 			wrong := input
 			wrong.PullRequest, wrong.Revision = number+1, unassigned
@@ -284,7 +290,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 			}
 			wantRepositoryID, wantPullID := repositoryID, mergewindowtest.PullRequestID(number)
 			wantComparisonReads := int64(1)
-			if scenario == "no_worker" {
+			if scenario == "no_worker" || scenario == "unavailable_contents" {
 				wantComparisonReads = 0
 			}
 			if p := first.Placement; p.RepositoryID != wantRepositoryID || p.PullID != wantPullID {
@@ -324,7 +330,7 @@ func TestAssignedReviewComparisonIsBoundToItsOriginalLaunch(t *testing.T) {
 					t.Fatalf("comparison survived a change to the preceding receipt: %+v", c)
 				}
 			case "wrong_identity", "wrong_pull_identity", "wrong_head", "provider_base_advanced",
-				"legacy_assignment_provider_replaced_pull":
+				"legacy_assignment_provider_replaced_pull", "unavailable_contents":
 				if comparisons.Load() != 0 || c.State != "unavailable" || c.MergeBase != "" {
 					t.Fatalf("comparison used a different pull identity, head or base: %+v, worker reads=%d", c, comparisons.Load())
 				}
