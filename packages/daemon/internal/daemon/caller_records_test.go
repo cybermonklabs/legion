@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,6 +29,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
+	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -36,6 +39,7 @@ import (
 
 const (
 	callerIssuer     = "https://container.googleapis.com/v1/projects/example/locations/example-1/clusters/example"
+	actorIssuer      = "https://issuer.legion.example"
 	callersNamespace = "model-gateway-callers"
 	callersName      = "legion-callers"
 )
@@ -53,12 +57,12 @@ func deployedRecord() *corev1.ConfigMap {
 
 type callerEntry struct{ uid, class, issue string }
 
-func callersJSON(entries ...callerEntry) string {
+func callersJSON(issuer string, entries ...callerEntry) string {
 	sorted := slices.Clone(entries)
 	slices.SortFunc(sorted, func(a, b callerEntry) int { return strings.Compare(a.uid, b.uid) })
 	objects := make([]string, 0, len(sorted))
 	for _, e := range sorted {
-		object := `{"issuer":"` + callerIssuer + `","uid":"` + e.uid + `","class":"` + e.class + `"`
+		object := `{"issuer":"` + issuer + `","uid":"` + e.uid + `","class":"` + e.class + `"`
 		if e.issue != "" {
 			object += `,"issue":"` + e.issue + `"`
 		}
@@ -67,7 +71,7 @@ func callersJSON(entries ...callerEntry) string {
 	return "[" + strings.Join(objects, ",") + "]"
 }
 
-func recordProblems(held []corev1.ConfigMap, want []callerEntry, since time.Time) []string {
+func recordProblems(held []corev1.ConfigMap, issuer string, want []callerEntry, since time.Time) []string {
 	var problems []string
 	var found *corev1.ConfigMap
 	for i := range held {
@@ -89,7 +93,7 @@ func recordProblems(held []corev1.ConfigMap, want []callerEntry, since time.Time
 	if keys := slices.Sorted(maps.Keys(found.Data)); !slices.Equal(keys, []string{"callers", "writtenAt"}) {
 		problems = append(problems, fmt.Sprintf("the record's data keys are %q, want callers and writtenAt alone", keys))
 	}
-	if callers, wanted := found.Data["callers"], callersJSON(want...); callers != wanted {
+	if callers, wanted := found.Data["callers"], callersJSON(issuer, want...); callers != wanted {
 		problems = append(problems, fmt.Sprintf("the record's callers are %s, want %s", callers, wanted))
 	}
 	if writtenAt, ok := found.Data["writtenAt"]; ok {
@@ -110,13 +114,14 @@ func recordProblems(held []corev1.ConfigMap, want []callerEntry, since time.Time
 }
 
 type callerRig struct {
-	pool  *store.Pool
-	st    *store.Store
-	api   *markAPI
-	rt    *sandbox.Runtime
-	kube  *kubefake.Clientset
-	w     *workflowRuntime
-	since time.Time
+	pool   *store.Pool
+	st     *store.Store
+	api    *markAPI
+	rt     *sandbox.Runtime
+	kube   *kubefake.Clientset
+	w      *workflowRuntime
+	since  time.Time
+	issuer string
 }
 
 func newCallerRig(t *testing.T, sandboxes ...map[string]any) *callerRig {
@@ -142,7 +147,7 @@ func newCallerRig(t *testing.T, sandboxes ...map[string]any) *callerRig {
 	}
 	w := &workflowRuntime{pool: rows.pool, dispatchProject: "LEGION", projectID: "legion", log: log, bootRecord: 41, outboxSweep: time.Hour}
 	w.records = projectRecords{Store: record.NewStore(), project: "LEGION", wake: w.wakeOutbox, log: log}
-	return &callerRig{pool: rows.pool, st: rows.st, api: api, rt: rt, kube: kubefake.NewSimpleClientset(deployedRecord()), w: w, since: since}
+	return &callerRig{pool: rows.pool, st: rows.st, api: api, rt: rt, kube: kubefake.NewSimpleClientset(deployedRecord()), w: w, since: since, issuer: callerIssuer}
 }
 
 func (r *callerRig) startLane(t *testing.T, marks runtime.GatewayClassWriter) {
@@ -214,7 +219,7 @@ func (r *callerRig) await(t *testing.T, what string, want ...callerEntry) {
 		}
 	}()
 	testwait.Eventually(t, what, func() bool {
-		problems = recordProblems(r.held(t), want, r.since)
+		problems = recordProblems(r.held(t), r.issuer, want, r.since)
 		return len(problems) == 0
 	})
 	if outside := r.outsideTheGrant(); len(outside) > 0 {
@@ -275,7 +280,7 @@ func TestTheRecordAssertionFailsOnAWrongProjectLabelAnExtraOrDuplicateEntryAndNo
 	want := []callerEntry{{"uid-pod-1", "high", "LEGION-208"}, {"uid-pod-controller", "high", ""}}
 	const callers = `[{"issuer":"` + callerIssuer + `","uid":"uid-pod-1","class":"high","issue":"LEGION-208"},` +
 		`{"issuer":"` + callerIssuer + `","uid":"uid-pod-controller","class":"high"}]`
-	if got := callersJSON(want[1], want[0]); got != callers {
+	if got := callersJSON(callerIssuer, want[1], want[0]); got != callers {
 		t.Fatalf("the test's callers value is %s, want %s", got, callers)
 	}
 	written := func(edit func(*corev1.ConfigMap)) []corev1.ConfigMap {
@@ -286,7 +291,7 @@ func TestTheRecordAssertionFailsOnAWrongProjectLabelAnExtraOrDuplicateEntryAndNo
 		}
 		return []corev1.ConfigMap{*cm}
 	}
-	if problems := recordProblems(written(nil), want, since); len(problems) != 0 {
+	if problems := recordProblems(written(nil), callerIssuer, want, since); len(problems) != 0 {
 		t.Fatalf("the exact record gives %q, want no difference", problems)
 	}
 
@@ -313,9 +318,12 @@ func TestTheRecordAssertionFailsOnAWrongProjectLabelAnExtraOrDuplicateEntryAndNo
 		{"the deployment's record, not yet written", []corev1.ConfigMap{*deployedRecord()}},
 		{"no record", nil},
 	} {
-		if problems := recordProblems(tc.held, want, since); len(problems) == 0 {
+		if problems := recordProblems(tc.held, callerIssuer, want, since); len(problems) == 0 {
 			t.Errorf("%s gives no difference, want the assertion to fail", tc.name)
 		}
+	}
+	if problems := recordProblems(written(nil), actorIssuer, want, since); len(problems) == 0 {
+		t.Errorf("the record read for the issuer %s gives no difference, want the assertion to fail: its entries name %s", actorIssuer, callerIssuer)
 	}
 }
 
@@ -370,6 +378,111 @@ func TestEachRunningPodIsListedWithItsIssuesClassAndTheControllerIsHighWithNoIss
 	}
 }
 
+// Under runtime actors, the keeper that the daemon's own wiring makes over the real actor runtime and
+// the real store lists each actor whose owner record holds its UID, named by the actor issuer of
+// caller_records and that UID: a P0 issue's actor high, a P2 issue's normal, the actor of a P2 child
+// of a P0 parent high, and the controller's actor high with no issue. A record reserved with no UID
+// and a record whose delete is meant list nothing. An issue's move to P0 reaches the same actor's
+// entry through the issue's gateway-class row.
+func TestUnderTheActorRuntimeEachBoundActorIsListedWithItsIssuesClassAndTheActorIssuer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p0, p2, child := p0Record("LEGION-208", record.P0), p0Record("LEGION-209", record.P2), p0Record("LEGION-210", record.P2)
+	child.Resolved = record.Resolved{Priority: record.P0, From: "LEGION-208", Known: true}
+	unbound, deleting := p0Record("LEGION-211", record.P0), p0Record("LEGION-212", record.P0)
+	r := newCallerRig(t)
+	r.issuer = actorIssuer
+	for _, issue := range []record.Issue{p0, p2, child, unbound, deleting} {
+		seedMarkRecord(t, r.pool, issue)
+	}
+	owners := actorOwners{st: r.st, project: "LEGION"}
+	atespace, err := actors.Atespace("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserve := func(kind actors.OwnerKind, key, name, uid string) actors.Owner {
+		t.Helper()
+		reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: name, RequestID: uuid.NewString(),
+			Kind: kind, Key: key, Template: "legion-issue"})
+		if err != nil {
+			t.Fatalf("reserve the actor %s of %s: %v", name, key, err)
+		}
+		if uid == "" {
+			return reserved
+		}
+		bound, err := owners.Bind(ctx, atespace, name, uid)
+		if err != nil {
+			t.Fatalf("bind the actor %s of %s to %s: %v", name, key, uid, err)
+		}
+		return bound
+	}
+	reserve(actors.OwnerIssue, p0.Key, "legion-208-aaaaaaaa", "uid-actor-LEGION-208")
+	reserve(actors.OwnerIssue, p2.Key, "legion-209-bbbbbbbb", "uid-actor-LEGION-209")
+	reserve(actors.OwnerIssue, child.Key, "legion-210-cccccccc", "uid-actor-LEGION-210")
+	reserve(actors.OwnerController, "LEGION", "legion-controller-dddddddd", "uid-actor-controller")
+	reserve(actors.OwnerIssue, unbound.Key, "legion-211-eeeeeeee", "")
+	meant := reserve(actors.OwnerIssue, deleting.Key, "legion-212-ffffffff", "uid-actor-LEGION-212")
+	if _, err := owners.MarkDeleting(ctx, meant.UID, meant.Revision, actors.DeleteCleanup); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := config.Config{Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13375, WorkerStopTimeout: 45 * time.Second,
+		Runtime:       config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+		CallerRecords: &config.CallerRecordsConfig{Issuer: actorIssuer}}
+	reads, err := readActors(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt, err := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: "legion"}).runtime(substrate.New(nil), r.st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keeper, err := callerRecordsOf(cfg, rt, r.st, r.kube, r.w.log)
+	if err != nil || keeper == nil {
+		t.Fatalf("callerRecordsOf the actor runtime = keeper %v, error %v; want a keeper", keeper, err)
+	}
+	if err := r.w.startGatewayClassLane(ctx, nil, keeper); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(r.w.stopGatewayClassMarks)
+	r.await(t, "an entry for each bound actor that is not being deleted: P0 high, P2 normal, a P2 child of a P0 parent high, the controller high with no issue",
+		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
+		callerEntry{"uid-actor-LEGION-209", "normal", "LEGION-209"},
+		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
+		callerEntry{"uid-actor-controller", "high", ""},
+	)
+
+	p2.Priority = record.P0
+	r.standAt(t, p2)
+	r.await(t, "LEGION-209's move to P0, through its gateway-class row, to make the same actor's entry high",
+		callerEntry{"uid-actor-LEGION-208", "high", "LEGION-208"},
+		callerEntry{"uid-actor-LEGION-209", "high", "LEGION-209"},
+		callerEntry{"uid-actor-LEGION-210", "high", "LEGION-210"},
+		callerEntry{"uid-actor-controller", "high", ""},
+	)
+}
+
+// callerRecordsClient makes the record's client for an actors daemon, as for a kubernetes daemon: the
+// actor runtime tells the daemon its callers. The control is the same block under runtime tmux,
+// which tells the daemon no caller and is refused.
+func TestCallerRecordsClientTakesAnActorsDaemonAndRefusesATmuxDaemon(t *testing.T) {
+	t.Parallel()
+	kubeconfig := callerRecordsKubeconfig(t, unreachableCluster, "    token: kube-test-token\n")
+	cfg := config.Config{
+		Project:       "LEGION",
+		Runtime:       config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
+		CallerRecords: &config.CallerRecordsConfig{Issuer: actorIssuer, Kubeconfig: kubeconfig},
+	}
+	if kube, err := callerRecordsClient(cfg); kube == nil || err != nil {
+		t.Errorf("callerRecordsClient of an actors daemon = a client %t, error %v; want a client and no error", kube != nil, err)
+	}
+	cfg.Runtime = config.Runtime{Name: "tmux", Tmux: &config.Tmux{}}
+	const want = "caller_records is set, but the runtime tmux tells the daemon no caller a record can list"
+	if kube, err := callerRecordsClient(cfg); kube != nil || err == nil || err.Error() != want {
+		t.Errorf("control: callerRecordsClient of a tmux daemon = a client %t, error %v; want no client and the refusal %q", kube != nil, err, want)
+	}
+}
+
 type callerSourceRuntime struct{ *fake.Runtime }
 
 func (callerSourceRuntime) Callers(context.Context) ([]runtime.Caller, error) {
@@ -411,7 +524,7 @@ func TestCallerRecordsOfMakesAKeeperOnlyForTheBlockAndACallerSourceAndWritesTheB
 		cancel()
 		<-done
 	})
-	want := callersJSON(callerEntry{"uid-pod-controller", "high", ""})
+	want := callersJSON(callerIssuer, callerEntry{"uid-pod-controller", "high", ""})
 	testwait.Eventually(t, "the keeper to write the controller's entry of the block's issuer in model-gateway-callers/legion-callers", func() bool {
 		for _, action := range kube.Actions() {
 			update, ok := action.(k8stesting.UpdateAction)
