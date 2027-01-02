@@ -66,7 +66,7 @@ const testerWaitsOwed = `
 			select 1 from issue_role_session_holders h
 			where h.issue_key = r.issue_key and h.role = 'architect' and h.daemon_proven)
 		and not exists (
-			select 1 from delivery_intents d where d.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text)`
+			select 1 from delivery_intents d where d.dedupe_id = '` + testerWaitNoticeKeyPrefix + `' || r.id::text and d.created_at > $1)`
 
 var testerWaitsOwedIssues = `select array(select distinct r.issue_key ` + testerWaitsOwed + `)`
 
