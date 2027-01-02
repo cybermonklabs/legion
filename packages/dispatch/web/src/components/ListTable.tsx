@@ -150,11 +150,16 @@ export interface ListTableModel<Row> {
 
 export function useListTable<Row>(
   kind: ListTableKind<Row>,
-  rows: readonly Row[] | undefined
+  rows: readonly Row[] | undefined,
+  drawsActs = true
 ): ListTableModel<Row> {
   const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
     useTableAddress(kind.grammar);
-  const stored = useTableLayout(`dispatch.project-table.${kind.id}`, kind.layout);
+  const columns = useMemo(
+    () => (drawsActs ? kind.layout : { ...kind.layout, trailing: 0 }),
+    [drawsActs, kind]
+  );
+  const stored = useTableLayout(`dispatch.project-table.${kind.id}`, columns);
   const { compact } = stored.responsive;
   const visibility = useMemo(
     () => (compact ? { ...stored.visibility, ...kind.phoneHidden } : stored.visibility),
@@ -346,7 +351,8 @@ export function ListTable<Row>({
 }): ReactNode {
   const { compact, filterCounts, layout, model, openFilter, setOpenFilter } = useListTable(
     kind,
-    rows
+    rows,
+    acts !== undefined
   );
   const { names, noun } = kind;
   const searchRef = useRef<HTMLInputElement>(null);
