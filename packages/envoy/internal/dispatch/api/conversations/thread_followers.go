@@ -302,7 +302,16 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	if !state.Changes(follow) {
+	nothingToLeave := false
+	if !follow && !graphstore.AddressFits(sessionID) {
+		reached, err := threadFollowersUnchecked(ctx, tx, root)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return false
+		}
+		nothingToLeave = !slices.Contains(followingSessions(reached), sessionID)
+	}
+	if nothingToLeave || !state.Changes(follow) {
 		if read != nil {
 			if err := read(ctx, tx, root, sessionID, ""); err != nil {
 				s.WriteHandlerError(w, r, err)
