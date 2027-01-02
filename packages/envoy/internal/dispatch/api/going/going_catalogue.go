@@ -96,10 +96,17 @@ func servedAtV2(routes []core.ApiRoute) map[string]bool {
 	return served
 }
 
+// routeCalledBy is the route of the table that row calls. A row's pattern can carry a query, which
+// names the owner that a list or an upload takes.
+func routeCalledBy(row goingtools.Route) string {
+	route, _, _ := strings.Cut(row.Method+" "+row.Pattern, "?")
+	return route
+}
+
 func toolsServedBy(routes []core.ApiRoute, table map[string][]goingtools.Route) map[string][]goingtools.Route {
 	served, held := servedAtV2(routes), maps.Clone(table)
 	maps.DeleteFunc(held, func(_ string, rows []goingtools.Route) bool {
-		return slices.ContainsFunc(rows, func(row goingtools.Route) bool { return !served[row.Method+" "+row.Pattern] })
+		return slices.ContainsFunc(rows, func(row goingtools.Route) bool { return !served[routeCalledBy(row)] })
 	})
 	return held
 }
@@ -130,10 +137,11 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 		}
 		for _, row := range rows {
 			name := row.Method + " " + row.Pattern
+			route := routeCalledBy(row)
 			switch {
-			case !served[name]:
+			case !served[route]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no row of the route table", tool.Name, name))
-			case !mutating[name]:
+			case !mutating[route]:
 				refusals = append(refusals, fmt.Sprintf("%s: %s is no write of the route table", tool.Name, name))
 			}
 			for _, placeholder := range goingPlaceholders(row.Pattern) {

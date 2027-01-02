@@ -6,8 +6,8 @@ const (
 	Search           = "/api/v2/search-results"
 	Issue            = "/api/v2/issues/{key}"
 	Issues           = "/api/v2/issues"
-	IssueDocuments   = "/api/v2/issues/{key}/artifacts"
-	ProjectDocuments = "/api/v2/projects/{key}/artifacts"
+	IssueDocuments   = "/api/v2/artifacts?issue={key}"
+	ProjectDocuments = "/api/v2/artifacts?project={key}"
 	Document         = "/api/v2/artifacts/{id}"
 	People           = "/api/v2/users"
 )

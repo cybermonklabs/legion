@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -281,18 +282,18 @@ var callRefusals struct {
 	routes   map[string]core.ApiRouteForTest
 }
 
-func holdCallRefusal(t *testing.T, name string, response *httptest.ResponseRecorder) {
+func holdCallRefusal(t *testing.T, served *api.ServerForTest, name string, response *httptest.ResponseRecorder) {
 	t.Helper()
 	callRefusals.mu.Lock()
 	defer callRefusals.mu.Unlock()
 	if callRefusals.contract == nil {
 		callRefusals.contract, callRefusals.routes = NewTourContract(t), map[string]core.ApiRouteForTest{}
-		for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+		for _, route := range ServedRoutes(served) {
 			callRefusals.routes[route.Method+" "+route.Pattern] = route
 		}
 	}
-	route, served := callRefusals.routes[name]
-	if !served {
+	route, held := callRefusals.routes[name]
+	if !held {
 		t.Fatalf("the table holds no %s", name)
 	}
 	callRefusals.contract.HoldStatusOrDefault(t, route, response)
@@ -309,7 +310,8 @@ func (rig WriteRig) MakeCall(t *testing.T, class apitest.CredentialClass, comman
 		call.Body["actor"] = actor
 	}
 	maps.Copy(call.Body, added)
-	return rig.SendCall(t, class, call.Route.Method, call.Route.Pattern, call.Path, call.Body)
+	pattern, _, _ := strings.Cut(call.Route.Pattern, "?")
+	return rig.SendCall(t, class, call.Route.Method, pattern, call.Path, call.Body)
 }
 
 // SendCall sends body to path, which the route of pattern serves, as class.
@@ -325,7 +327,7 @@ func (rig WriteRig) SendRequest(t *testing.T, pattern string, request *http.Requ
 	result := apitest.CallResult{Status: response.Code, Body: response.Body.String(), Method: request.Method, Path: request.URL.EscapedPath()}
 	if response.Code >= http.StatusBadRequest {
 		result.Code = apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code
-		holdCallRefusal(t, request.Method+" "+pattern, response)
+		holdCallRefusal(t, rig.Served, request.Method+" "+pattern, response)
 	}
 	return result
 }

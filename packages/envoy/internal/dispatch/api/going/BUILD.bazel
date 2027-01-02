@@ -68,6 +68,7 @@ go_library(
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",

@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -27,7 +28,7 @@ func TestNoBoundGoingWriteIsUnservedOrLeftOut(t *testing.T) {
 			t.Errorf("the table holds %s, and the catalogue leaves the tool out", tool)
 		}
 		for _, row := range rows {
-			write := row.Method + " " + row.Pattern
+			write, _, _ := strings.Cut(row.Method+" "+row.Pattern, "?")
 			switch exempt, served := exemptions[write]; {
 			case !served:
 				t.Errorf("%s binds %s, which the composed server does not serve", tool, write)
