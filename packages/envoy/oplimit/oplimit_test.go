@@ -36,8 +36,8 @@ func TestCallerPackageUsesTheFunctionNameAndFile(t *testing.T) {
 	for _, test := range []struct {
 		name, function, file, want string
 	}{
-		{"command", "main.init", "/checkout/packages/envoy/cmd/dispatch/x.go", "cmd/dispatch"},
-		{"trimmed command", "main.init", "github.com/sjawhar/envoy/cmd/dispatch/x.go", "cmd/dispatch"},
+		{"command", "main.init", "/checkout/packages/envoy/cmd/dispatchd/x.go", "cmd/dispatchd"},
+		{"trimmed command", "main.init", "github.com/sjawhar/envoy/cmd/dispatchd/x.go", "cmd/dispatchd"},
 		{"module package", "github.com/sjawhar/envoy/internal/dispatch/store.init.0", "", "internal/dispatch/store"},
 		{"escaped path", "github.com/sjawhar/envoy/internal/example%2ev2.init", "", "internal/example.v2"},
 	} {

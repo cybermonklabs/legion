@@ -193,7 +193,7 @@ A run that must show the review App acting as itself takes the broker route.
 
 - `--kit`, optional, names prebuilt `legion`, its sibling `legiond` if `--source` has `packages/daemon/cmd/legiond`, and `envoy-dispatch` (`-tags testhooks`).
   [`lib/built-from.sh`](lib/built-from.md) refuses binaries stamped with another commit or tree.
-  Without it the run builds them from `--source`.
+  Without it the run builds them from `--source`, Dispatch from the server's directory before the move where `--source` predates the move to `cmd/dispatchd`.
 
 - `--control child-left-running`, optional and with `--scenario tree-stop` alone, runs that scenario's control ([The tree-stop scenario](#the-tree-stop-scenario)).
 

@@ -34,7 +34,7 @@ Each item below names an input and its default, then what it means.
 
 - `DISPATCH_BIN` — unset
 
-  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatch` with `-tags testhooks` from this checkout's `packages/envoy`
+  a prebuilt `envoy-dispatch` to run; unset, the script builds `./cmd/dispatchd` with `-tags testhooks` from this checkout's `packages/envoy`
 
 The script drops every inherited `DISPATCH_*`, `ENVOY_*`, `NATS_*` and `FAKE_*` variable (and `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE`) before it starts anything, so a Legion pane's real listener, Dispatch and NATS credentials reach none of it.
 It starts a NATS of its own (`internal/testnats/cmd/natsd`, JetStream on), the harness's fake Envoy listener (`packages/dispatch/e2e/fake-envoy.ts`), and the server with NATS on, dev sign-in, an insecure cookie and an agent token minted for the run, in an environment holding nothing else.
@@ -112,7 +112,9 @@ Built from main at `e3ffe20cd5e`, whose answers read carries no cursor, the same
 ```sh
 mkdir -p "$TMPDIR/main-src"
 git --git-dir=<the checkout's git directory> archive e3ffe20cd5e packages/envoy | tar -x -C "$TMPDIR/main-src"
-go -C "$TMPDIR/main-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-main" ./cmd/dispatch
+pkg=./cmd/dispatchd
+[ -d "$TMPDIR/main-src/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+go -C "$TMPDIR/main-src/packages/envoy" build -o "$TMPDIR/envoy-dispatch-main" "$pkg"
 DATABASE_URL=… DISPATCH_BIN="$TMPDIR/envoy-dispatch-main" bash scripts/e2e/answers-cursor.sh
 # → FAIL full-read: the full read of the present with no max_chars answers no cursor
 #   (members items, session_id, since, total), want one; exit 1

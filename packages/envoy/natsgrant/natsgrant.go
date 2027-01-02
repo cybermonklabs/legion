@@ -535,7 +535,7 @@ func DispatchReservedDurables() []string {
 }
 
 // DispatchOutboxInbox is the inbox prefix of the one connection envoy-dispatch's outbox sends on,
-// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatch's dispatch-outbox client,
+// for the Dispatch whose user holds Dispatch(machineID) (cmd/dispatchd's dispatch-outbox client,
 // bus.DialReplyPath), so every answer its sends wait for arrives under it: the stream's
 // acknowledgement of each topic send and role forward, a fast batch's flow acknowledgements and
 // commit, and the answers to that connection's JetStream API calls. It is the outbox token of

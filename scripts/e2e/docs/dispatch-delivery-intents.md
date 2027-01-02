@@ -221,7 +221,7 @@ It then sends a burst of 10 and a burst of 40 direct messages at once to that sa
 Before each burst it prints a `pools:` line, each pool's open and idle connections to the run's database from `pg_stat_activity` (a separate pool names itself by its `application_name`, such as `dispatch-relay`; `(no name)` is the shared pool with any other pool that names none), and after it a `burst:` line: what its creates answered, counted by state, and p50, p95 and p99 of the server's own time of those creates alone, read from the access lines the burst itself left.
 Those are the numbers to read beside the same burst at the base, the head's p99 at most the base's plus the 1 s a create waits for the relay, each build's burst starting from a server with its pools at their boot size.
 A burst also fails the run at any build, this one or a base one, when the creates left fewer access lines than the burst sent, when an answer is neither an outcome of the relay nor pending, or when a copy does not reach the session exactly once.
-`--build-from <commit>` builds `envoy-dispatch` from that commit instead, in a `git worktree` under `TMPDIR`, for the numbers to read beside this build's;
+`--build-from <commit>` builds `envoy-dispatch` from that commit instead (from the server's directory before the move where it predates the move to `cmd/dispatchd`), in a `git worktree` under `TMPDIR`, for the numbers to read beside this build's;
 those numbers are judged by nothing here, since the bound is this change's to meet, and a base build's bursts are still held to those three faults.
 It is given with `--timing` alone:
 the cases of a build before this change fail by design, and this script claims no negative control.

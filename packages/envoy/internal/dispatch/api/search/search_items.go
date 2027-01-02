@@ -24,8 +24,8 @@ import (
 // events that queued nothing: before each batch a pass reads the queue (store.SearchItemsQueued),
 // which takes no lock, and ends where it holds no row that the pass may take. Between passes it sends
 // no statement. The boot registers wake on the process's listener hub before the hub runs
-// (cmd/dispatch's configureWakes), and the hub signals it after each LISTEN too (pglisten.Hub.Wake).
-// Every process whose roles include worker starts it (cmd/dispatch/roles.go).
+// (cmd/dispatchd's configureWakes), and the hub signals it after each LISTEN too (pglisten.Hub.Wake).
+// Every process whose roles include worker starts it (cmd/dispatchd/roles.go).
 //
 // A pass drains again at once while a batch leaves rows behind (store.SearchItemsBatch's More): one that
 // took every row it asked for, which the time of the one before decides
@@ -201,7 +201,7 @@ const SearchWordCountsFillLease = "search-word-counts-fill"
 
 // RunSearchCounts walks for the search word counts and makes the BM25 counts fill's passes until ctx
 // ends. Every process whose roles include worker runs it, in one job on one lease caller
-// (cmd/dispatch/roles.go), so in one process only one of the two takes the search items lock at a
+// (cmd/dispatchd/roles.go), so in one process only one of the two takes the search items lock at a
 // time.
 //
 // The walk (store.FillSearchWordCounts) runs under SearchWordCountsFillLease at each look that finds a

@@ -6,7 +6,7 @@
 // side_by_side_record_test.go, as its
 // caller worlds serve it (the router, the handlers, the store and the worlds' fakes): the caller
 // record's kinds of caller need the cookie, the Identity-Aware Proxy and the header sign-in on one
-// server, and envoy-dispatch takes one of them (DISPATCH_IDENTITY). So cmd/dispatch's own wiring,
+// server, and envoy-dispatch takes one of them (DISPATCH_IDENTITY). So cmd/dispatchd's own wiring,
 // its settings and its outside services, is not compared; the report says so.
 //
 // The requests are the drives' (callerRequests: the read drives, the write drives, the v2 tour and
@@ -168,7 +168,7 @@ func conclude(out string, found report, err error, stdout, stderr io.Writer) int
 }
 
 var notCoveredByDesign = []notCovered{
-	{What: "cmd/dispatch's wiring", Why: "the servers compared are each commit's API test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
+	{What: "cmd/dispatchd's wiring", Why: "the servers compared are each commit's API test binary as its caller worlds serve it, since the caller record needs the cookie, the Identity-Aware Proxy and the header sign-in on one server and envoy-dispatch takes one (DISPATCH_IDENTITY); envoy-dispatch's settings, its NATS and its outside services are not built or compared"},
 	{What: "what a build without the test hooks holds in their place", Why: "both servers are built with the tag testhooks, as the worlds and the tour need, so a file that only a deployed server compiles (//go:build !testhooks) is on no side"},
 	{What: "the wire to Envoy's listener", Why: "each side's server calls a fake listener of its own, and what it received is not compared; the rows each delivery is recorded in are"},
 	{What: "a call to GitHub", Why: "both sides call the recorder's one GitHub fake, and what each asked it is not compared; the answers and the rows that follow from its answers are"},

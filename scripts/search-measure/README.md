@@ -252,7 +252,7 @@ The edges double, so that each bucket holds a share of the set's agent queries, 
 ## A run, end to end
 
 ```bash
-(cd packages/envoy && go build -o "$TMPDIR/envoy-dispatch" ./cmd/dispatch)
+(cd packages/envoy && go build -o "$TMPDIR/envoy-dispatch" ./cmd/dispatchd)
 python3 scripts/search-measure/harvest.py --out "$TMPDIR/corpus" --workers 24
 python3 scripts/search-measure/load_fixture.py --corpus "$TMPDIR/corpus" \
   --database searchfix --dsn "$LEGION_TEST_PG_DSN" --server "$TMPDIR/envoy-dispatch"

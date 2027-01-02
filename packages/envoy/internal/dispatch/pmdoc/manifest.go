@@ -182,7 +182,7 @@ func Install(value BlockSchema) error {
 //
 // Two of the store's own values cannot stand once the elements they name are gone, and each is
 // answered here rather than left to the validation that would refuse the whole manifest and
-// fail the boot with it (Install, cmd/dispatch's main). An enum default the store moved to a
+// fail the boot with it (Install, cmd/dispatchd's main). An enum default the store moved to a
 // choice added later reads as this build's own default for that attribute
 // (enumDefaultThisBuildReads). A `block[]` attribute every target of which names a typed block
 // this build leaves out goes altogether: an empty target set means "any block"

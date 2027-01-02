@@ -49,7 +49,7 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 	if server == "" {
 		testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
-	binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
+	binary = testbuild.EnvoyBinary(t, "./cmd/dispatchd")
 	template := scratchDispatchTemplateOf(t, server, binary, root)
 	name, err := testdb.RandomName("dispatch_scratch_test")
 	if err != nil {

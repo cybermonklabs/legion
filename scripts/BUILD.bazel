@@ -366,7 +366,7 @@ bun_build(
             ":verification_results_bundle",
             "//:bazel_pins",
             "//packages/dispatch:e2e/fake-listener-account-token",
-            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
             "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
             "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_verification_results",
@@ -375,7 +375,7 @@ bun_build(
         env = {
             "VERIFICATION_RESULTS_BUNDLE_RUNFILE": "$(rlocationpath :verification_results_bundle)",
             "VERIFICATION_RESULTS_CLI_RUNFILE": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)/dispatch.js",
-            "VERIFICATION_RESULTS_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "VERIFICATION_RESULTS_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch_test_plain)",
             "VERIFICATION_RESULTS_E2E_CASES": ",".join(cases),
             "VERIFICATION_RESULTS_NATSD_RUNFILE": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain)",
         },
@@ -433,7 +433,7 @@ _BROKER_PROOFS = {
             "//:bazel_pins",
             "//packages/daemon/internal/daemon:rig_binary",
             "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
-            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
             "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_live_daemon_proof",
         ],
@@ -443,7 +443,7 @@ _BROKER_PROOFS = {
             "LEGION_E2E_BROKER_CLIENTS": "$(rlocationpath :dispatch_broker_clients_bundle)/dispatch-broker-clients.js",
             "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
             "LEGION_TEST_BUILD_BAZEL": "1",
-            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch_test_plain)",
         },
         services = [
             "postgres_dispatch",
@@ -519,7 +519,7 @@ harness_test(
         "//packages/daemon/internal/daemon:all_files",
         "//packages/daemon/internal/runtime/sandbox:all_files",
         "//packages/daemon/internal/runtime/tmux:all_files",
-        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/dispatchd:all_files",
         "//scripts/e2e/lib:all_files",
     ],
 )
@@ -918,7 +918,7 @@ bun_test(
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
-        "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+        "//packages/envoy/cmd/dispatchd:reads_scripts_guides",
     ],
     directory = "",
     script = None,
@@ -1169,7 +1169,7 @@ exports_files(
     ],
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
@@ -1184,7 +1184,7 @@ exports_files(
         "e2e/issue-create-clients.ts",
         "e2e/issue-create-receiver.ts",
     ],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 exports_files(

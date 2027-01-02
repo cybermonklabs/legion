@@ -772,7 +772,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/answerloop:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
     ],
 )
 
@@ -1085,7 +1085,7 @@ filegroup(
     name = "files_schemas_dispatch_openapiany_all",
     srcs = glob(["schemas/dispatch-openapi*/**"]),
     visibility = [
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

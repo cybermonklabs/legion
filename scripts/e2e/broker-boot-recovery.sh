@@ -632,8 +632,9 @@ check=build
 declare -A built
 for name in cipherd dispatch dev-oidc-issuer; do
   tags=()
-  [ "$name" = dispatch ] && tags=(-tags testhooks)
-  go -C "$root/packages/envoy" build "${tags[@]}" -o "$work/bin/$name" "./cmd/$name" || fail "the head's ./cmd/$name did not build"
+  pkg=./cmd/$name
+  [ "$name" = dispatch ] && tags=(-tags testhooks) && pkg=./cmd/dispatchd
+  go -C "$root/packages/envoy" build "${tags[@]}" -o "$work/bin/$name" "$pkg" || fail "the head's $pkg did not build"
   built[$name]=$(sha256sum "$work/bin/$name" | cut -d' ' -f1)
   echo "Built $name, sha256 ${built[$name]}" | tee -a "$evidence/sources.log"
 done

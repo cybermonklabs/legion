@@ -21,12 +21,12 @@ With `LEGION_TEST_PG_DSN` already set, run from the repository root:
 bash scripts/e2e/dispatch-http-answer-shutdown.sh
 ```
 
-The script runs only this named case in `packages/envoy/cmd/dispatch`.
+The script runs only this named case in `packages/envoy/cmd/dispatchd`.
 Use the deployment's capable runner on native Linux for runtime qualification:
 
 ```sh
 "$LEGION_REMOTE_TEST" --ref <full-commit> --class build-nosandbox-spot \
-  --bazel //packages/envoy/cmd/dispatch:dispatch_alone_test \
+  --bazel //packages/envoy/cmd/dispatchd:dispatch_alone_test \
   --test-arg '-test.run=^TestSIGTERMWithBlockedWholeAnswerDrainsBeforeStopGrace$' \
   --out /path/to/new-evidence.log
 ```

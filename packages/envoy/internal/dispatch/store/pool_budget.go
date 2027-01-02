@@ -44,7 +44,7 @@ const HealthRetirementConnections = healthRetirementAllowance
 // DISPATCH_TEST_POOL_BUDGET opens at most that budget instead (ScaledPoolSizes). The server's
 // start check multiplies ConnectionsFor of its roles at its pool sizes by
 // DISPATCH_CONNECTION_PROCESSES and refuses to start when the product passes
-// DISPATCH_CONNECTION_BUDGET (cmd/dispatch, collectConnectionBudget). Five kinds of connection are
+// DISPATCH_CONNECTION_BUDGET (cmd/dispatchd, collectConnectionBudget). Five kinds of connection are
 // not in it. One whose statement still runs 15 s after its connection closes leaves its pool then,
 // so the pool can open another. A connection whose session-level advisory lock could not be
 // released (duty.FreeSessionLock, duty.FreeSessionUnlock), or whose room append could not be rolled

@@ -1150,7 +1150,7 @@ bun_build(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/envoy-client:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
     ],
 )
 
@@ -1692,13 +1692,13 @@ bun_test(
         ":layout_postgres_template",
         ":web_dist",
         "//packages/envoy:dispatch_e2e_binaries",
-        "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/dispatchd:dispatch",
         "//packages/envoy/internal/dispatch/store:files_migrations_any",
         "//scripts/e2e/lib:reads_dispatch",
     ],
     deadline = 59,
     env = _UTF8_LOCALE | _PG_TEMPLATE_RUNFILE | _BROWSER_BUILT_RUNFILES | {
-        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+        "BUN_RUNNER_RUNFILE_ONLY_HOOKLESS_SERVER": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch)",
     },
     overlay = API_GENERATED,
     script = "test:harness",

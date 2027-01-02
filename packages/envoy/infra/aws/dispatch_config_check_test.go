@@ -204,7 +204,7 @@ func TestEnvoyDispatchConfigCheckAcceptsTheRenderedECSEnvironment(t *testing.T) 
 	t.Parallel()
 	legacy := minimalDispatchArgs()
 	legacy.NatsUrl = pulumi.String("nats://legacy:example,credential@example-nats.internal.example:4222")
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatchd")})
 	for _, row := range []struct {
 		name   string
 		args   *envoyaws.DispatchArgs

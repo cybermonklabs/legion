@@ -2,7 +2,7 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 
-cases=(migrate-step historical retired-metrics record-without-key no-metadata migrate-fails readyz-timeout record-readers
+cases=(migrate-step historical retired-metrics build-layouts record-without-key no-metadata migrate-fails readyz-timeout record-readers
   replay-reuse seed-reuse seed-boot-deadline start-dispatch seed-record corpus-options replay-manifest-reuse
   postgres-locks pg-statements step-name nats-module help)
 case ${1:-} in
@@ -109,10 +109,12 @@ launch() { launch_dispatch "$LOGS/dispatch.log" false '' "$BIN/envoy-dispatch" d
 case_migrate_step() (
   rig migrate-step
   printf '2\n' >"$ROOT/help-exit"
-  local row
-  for row in '{"migrate", migrateCommand},' '{name: "migrate", run: migrateCommand},'; do
-    write_fixture_record "$BIN/envoy-dispatch" "$row"
-    jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for the row $row"
+  local row layout
+  for layout in dispatchd dispatch; do
+    for row in '{"migrate", migrateCommand},' '{name: "migrate", run: migrateCommand},'; do
+      write_fixture_record "$BIN/envoy-dispatch" "$row" "cmd/$layout"
+      jq -e '.migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null || fail "writer did not record migrate_step=true for the row $row in cmd/$layout"
+    done
   done
   launch
   expect_trace $'migrate\nlaunch\nreadyz\nreadyz\nreadyz\nhealthz\nhealthz'
@@ -138,11 +140,12 @@ case_migrate_step() (
 )
 
 write_fixture_record() {
-  local tree=$ROOT/tree table_row=$2
-  mkdir -p -- "$tree/cmd/dispatch" "$tree/internal/dispatch/store/migrations"
+  local tree=$ROOT/tree table_row=$2 dir=${3:-cmd/dispatchd}
+  rm -rf -- "$tree"
+  mkdir -p -- "$tree/$dir" "$tree/internal/dispatch/store/migrations"
   : >"$tree/internal/dispatch/store/migrations/0001_first.up.sql"
   printf 'var other = []subcommand{\n\t{"migrate", unused},\n\t{name: "migrate", run: unused},\n}\nvar subcommands = []subcommand{\n\t%s\n}\n' \
-    "$table_row" >"$tree/cmd/dispatch/subcommands.go"
+    "$table_row" >"$tree/$dir/subcommands.go"
   go() { printf '%s: go1.27.3\n' "$2"; }
   write_build_json "$1" "$tree" head tree false '' '' false
 }
@@ -202,6 +205,56 @@ case_retired_metrics() (
   printf '10005 10005\n' >"$ROOT/ephemeral-range"
   stack_sh check_ephemeral_ports "$(recorded_ports)" 2>"$ROOT/range-notes" || fail "the ephemeral-range check covered ports.metrics: $(<"$ROOT/range-notes")"
   if stack_sh check_ephemeral_ports 'metrics 10005' 2>/dev/null; then fail 'the ephemeral-range check passed a port inside the range'; fi
+)
+
+case_build_layouts() (
+  rig build-layouts
+  local layout pkg overlay fixture built old=dispatch
+  PPROF_OVERLAY=$ROOT/pprof-overlay.go.txt
+  printf 'package main\n\nconst overlaid = true\n' >"$PPROF_OVERLAY"
+  git() {
+    case $3 in
+      rev-parse)
+        if [[ $4 == *:packages/envoy ]]; then printf 'tree-%s\n' "${4%%:*}"; else printf '%s\n' "${6%'^{commit}'}"; fi
+        ;;
+      ls-tree) ;;
+      archive) tar -C "$ROOT/commits/$4" -cf - "${@:5}" ;;
+      *) fail "unexpected git: $*" ;;
+    esac
+  }
+  go() {
+    case $1 in
+      build)
+        [ -f "$4/subcommands.go" ] || { printf 'fake go: %s holds no %s/subcommands.go\n' "$PWD" "$4" >&2; return 1; }
+        printf 'build %s\n' "$4" >>"$trace"
+        printf 'envoy-dispatch of %s\n' "$4" >"$3"
+        ;;
+      version) printf '%s: go1.27.3\n' "$2" ;;
+      *) fail "unexpected go: $*" ;;
+    esac
+  }
+  for layout in new old old-pprof; do
+    pkg=cmd/dispatchd overlay=true
+    [ "$layout" = new ] || pkg=cmd/$old
+    [ "$layout" != old-pprof ] || overlay=false
+    fixture=$ROOT/commits/$layout/packages/envoy built=$ROOT/dispatch-src/$layout/packages/envoy
+    mkdir -p -- "$fixture/$pkg" "$fixture/internal/dispatch/store/migrations"
+    printf 'module example.invalid/envoy\n\ngo 1.21\n' >"$fixture/go.mod"
+    : >"$fixture/internal/dispatch/store/migrations/0001_first.up.sql"
+    printf 'var subcommands = []subcommand{\n\t{"migrate", migrateCommand},\n}\n' >"$fixture/$pkg/subcommands.go"
+    [ "$overlay" = true ] || printf 'package main\n' >"$fixture/$pkg/pprof.go"
+    : >"$trace"
+    build_dispatch_at "$layout" "$BIN/dispatch-$layout"
+    expect_trace "build ./$pkg"
+    jq -e --argjson overlay "$overlay" '.migrate_step == true and .dispatch_pprof_overlay == $overlay' "$BIN/dispatch-$layout.json" >/dev/null ||
+      fail "the $layout tree's build record is wrong: $(<"$BIN/dispatch-$layout.json")"
+    if [ "$overlay" = true ]; then
+      cmp -s -- "$PPROF_OVERLAY" "$built/$pkg/zz_loadtest_pprof.go" || fail "the $layout tree's server package got no pprof overlay"
+    else
+      [ ! -e "$built/$pkg/zz_loadtest_pprof.go" ] || fail "the $layout tree got the pprof overlay beside its own pprof.go"
+    fi
+    [ "$layout" = new ] || [ ! -e "$built/cmd/dispatchd" ] || fail "the $layout tree's export gained a cmd/dispatchd"
+  done
 )
 
 case_step_name() (
@@ -380,12 +433,21 @@ BASH
 )
 
 case_nats_module() (
-  local layout=$1 repo=$work/nats-$1 real_go
+  local layout=$1 repo=$work/nats-$1${2:+-$2} dispatch_src="" real_go old=dispatch
   real_go=$(command -v go)
   mkdir -p "$repo/packages/envoy/cmd" "$repo/packages/envoy/internal/testnats/cmd/fixturebuckets" \
     "$repo/packages/envoy/loadtest" "$repo/packages/envoy/internal/dispatch/store/migrations" "$repo/natssrc" "$repo/pgbin"
   export GOWORK=off GOTOOLCHAIN=local GOENV=off GOPROXY=off GOSUMDB=off GOFLAGS='-mod=readonly -buildvcs=false' CGO_ENABLED=0
   export LOADTEST_SRC=$repo LOADTEST_DISPATCH_SRC=$repo LOADTEST_ROOT=$repo/stack LOADTEST_PG_BINDIR=$repo/pgbin
+  if [ "${2:-}" = old-dispatch-src ]; then
+    dispatch_src=$repo-dispatch
+    mkdir -p "$dispatch_src/packages/envoy/cmd/$old" "$dispatch_src/packages/envoy/internal/dispatch/store/migrations"
+    printf 'module example.invalid/old\n\ngo 1.21\n' >"$dispatch_src/packages/envoy/go.mod"
+    printf 'package main\n\ntype subcommand struct {\n\tname string\n\trun  func()\n}\n\nvar subcommands = []subcommand{\n\t{"migrate", nil},\n}\n\nfunc main() { _ = subcommands }\n' \
+      >"$dispatch_src/packages/envoy/cmd/$old/subcommands.go"
+    : >"$dispatch_src/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
+    export LOADTEST_DISPATCH_SRC=$dispatch_src
+  fi
   unset LOADTEST_DISPATCH_COMMIT
   unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
   unset LOADTEST_PG_PORT LOADTEST_PROXY_PORT LOADTEST_PROXY_STATS_PORT LOADTEST_NATS_PORT LOADTEST_NATS_MONITOR_PORT
@@ -426,11 +488,11 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatchd cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
-  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatch/subcommands.go"
+  printf 'package main\n\nvar subcommands = []string{}\n' >"$repo/packages/envoy/cmd/dispatchd/subcommands.go"
   : >"$repo/packages/envoy/internal/dispatch/store/migrations/0001_first.up.sql"
   printf '#!/usr/bin/env bash\nprintf "postgres (PostgreSQL) 18.6\\n"\n' >"$repo/pgbin/postgres"
   chmod +x "$repo/pgbin/postgres"
@@ -447,6 +509,8 @@ EOF
   [[ $("$BIN/nats-server" --version 2>&1) == 'fixture nats-server v2.15.4' ]] ||
     fail "$layout setup did not build the NATS version its module selects"
   [[ $(sha256sum <"$module_file") == "$checksum" ]] || fail "$layout setup changed module metadata"
+  [ -z "$dispatch_src" ] || jq -e --arg src "$dispatch_src/packages/envoy" '.dispatch_src == $src and .migrate_step == true' "$BIN/envoy-dispatch.json" >/dev/null ||
+    fail "$layout setup did not build Dispatch from the server package of $dispatch_src: $(<"$BIN/envoy-dispatch.json")"
 )
 
 case_replay_reuse() (
@@ -1344,6 +1408,7 @@ for name in "${cases[@]}"; do
       for layout in nested root; do
         run_case "nats-module/$layout" case_nats_module "$layout"
       done
+      run_case nats-module/old-dispatch-src case_nats_module root old-dispatch-src
       ;;
     help)
       run_case help/stack.sh case_help stack.sh replay.sh

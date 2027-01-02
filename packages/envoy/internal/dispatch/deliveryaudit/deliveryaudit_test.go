@@ -133,7 +133,7 @@ type rig struct {
 	broker   *events.Broker
 	sent     *recorder
 	// relay is the API server's relay of the delivery intents its writes commit
-	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatch gives it.
+	// (api.Background.RelayIntent), which this rig's outbox is given as cmd/dispatchd gives it.
 	relay model.RelayFunc
 }
 

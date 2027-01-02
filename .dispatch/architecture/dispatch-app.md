@@ -55,7 +55,7 @@ depends_on:
   pgmigrate: build
   weborigin: build
 paths:
-  - packages/envoy/cmd/dispatch
+  - packages/envoy/cmd/dispatchd
   - packages/envoy/cmd/dispatch-loss-test
   - packages/envoy/cmd/dispatch-seed
   - packages/envoy/cmd/dispatch-side-by-side

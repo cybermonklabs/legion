@@ -116,7 +116,7 @@ type holderTransport struct {
 }
 
 // newHolderTransport is a holderTransport over the transport on which the verifiers of Dispatch
-// (brokerTokenVerifier in cmd/dispatch) and of the listener (cmd/listener/brokerauth.go) introspect:
+// (brokerTokenVerifier in cmd/dispatchd) and of the listener (cmd/listener/brokerauth.go) introspect:
 // they pass ciphertoken no HTTP client, so each uses ciphertoken.NewTransport. Proxy is nil here, so no
 // proxy setting of the run's environment is in the path, and nothing else is changed, so tenfold mode
 // measures what those consumers do.

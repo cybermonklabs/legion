@@ -71,7 +71,7 @@ refuse() {
 
 if [[ -z "$binary" ]]; then
   binary="${workdir}/envoy-dispatch"
-  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch)
+  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatchd)
 fi
 root="$(cd "$(dirname "$0")/../../.." && pwd)"
 readonly root

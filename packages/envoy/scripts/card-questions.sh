@@ -84,7 +84,7 @@ check_binary() {
   else
     return 0
   fi
-  unknown "${binary} cannot serve ${command}: ${fault}; build one in packages/envoy with go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatch"
+  unknown "${binary} cannot serve ${command}: ${fault}; build one in packages/envoy with go build -tags testhooks -o <envoy-dispatch> ./cmd/dispatchd"
 }
 
 prepare_binary() {
@@ -93,7 +93,7 @@ prepare_binary() {
     return
   fi
   binary="${workdir}/envoy-dispatch"
-  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatch) || unknown "envoy-dispatch did not build"
+  (cd "$(dirname "$0")/.." && go build -tags testhooks -o "$binary" ./cmd/dispatchd) || unknown "envoy-dispatch did not build"
   [[ -n "$build" ]] || build="$(git -C "$root" describe --always --dirty --abbrev=40)"
 }
 

@@ -150,7 +150,7 @@ func TestAProcessThatStartsBehindAHeldBacklogRepairsACompletedHeadInItsFirstPass
 	h.pacedBound()
 	paced := h.bound.Now()
 	// The restarted process's loop first runs a pass one Interval after the restart, as
-	// cmd/dispatch's loop first ticks, on a clock its paced bound moves from paced on.
+	// cmd/dispatchd's loop first ticks, on a clock its paced bound moves from paced on.
 	h.reconciler.now = func() time.Time { return restarted.Add(Interval + h.bound.Now().Sub(paced)) }
 
 	h.seedHead(gitHubRepository, 7, headSHA, "open", longAgo.Add(-time.Hour))
@@ -540,7 +540,7 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 }
 
 // settlerReader is a reader of the harness's CI bucket opened as the check states settler's is
-// (cmd/dispatch's ciRecordReaders): it folds every key of a head under any case of its
+// (cmd/dispatchd's ciRecordReaders): it folds every key of a head under any case of its
 // repository's name.
 func (h *harness) settlerReader() *cirecord.Reader {
 	h.t.Helper()

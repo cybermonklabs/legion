@@ -198,7 +198,7 @@ type Options struct {
 }
 
 // Seed fills the database Options names and reports every row count, distribution and measurement
-// subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatch's own
+// subject it wrote. It migrates the database with store.Migrate, the way cmd/dispatchd's own
 // subcommands do (openMigrated), rather than by booting a server, whose loops would write to the
 // data set it is building, and then builds the search indexes and drops the retired indexes as a
 // server's boot does. --no-migrate leaves all three to the caller, which is what the two-commit

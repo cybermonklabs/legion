@@ -427,9 +427,9 @@ filegroup(
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch-seed:__pkg__",
         "//packages/envoy/cmd/dispatch-write-counts-test:__pkg__",
+        "//packages/envoy/cmd/dispatchd:__pkg__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/asof:__pkg__",
         "//packages/envoy/internal/dispatch/docs:__pkg__",
@@ -483,7 +483,7 @@ go_control_test(
 # keep
 exports_files(
     ["testdata/dropped_schema.sql"],
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+    visibility = ["//packages/envoy/cmd/dispatchd:__pkg__"],
 )
 
 # keep

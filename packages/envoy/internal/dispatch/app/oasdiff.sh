@@ -8,7 +8,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 GOBIN=$work go install github.com/oasdiff/oasdiff@v1.46.0 || exit 2
-go build -C "$(dirname "$0")/../../.." -o "$work/envoy-dispatch" ./cmd/dispatch || exit 2
+go build -C "$(dirname "$0")/../../.." -o "$work/envoy-dispatch" ./cmd/dispatchd || exit 2
 
 status=0
 "$work/oasdiff" breaking --fail-on WARN "$1" "$2" || status=$?

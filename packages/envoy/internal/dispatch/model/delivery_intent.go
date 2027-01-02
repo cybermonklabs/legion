@@ -257,7 +257,7 @@ type IntentOutcome struct {
 // Envoy listener and settles the intent and its attempt row on the answer (dispatch://INFRA-7343).
 // The outbox calls it for each intent it relays (Deps.Intents in internal/dispatch/outbox), and
 // the API server's relay is the one implementation (api.Background.RelayIntent), which
-// cmd/dispatch hands the outbox.
+// cmd/dispatchd hands the outbox.
 //
 // turn is the intent's turn on its chain or lane, which the relay waits for right before its
 // listener send and hands on once the listener answered a send it will not try again; nil where

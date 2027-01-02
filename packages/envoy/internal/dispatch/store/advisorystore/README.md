@@ -210,7 +210,7 @@ The lift of each of these waits, those that go through `store` included, also se
 ## Timing a take in a batch
 
 The registry times each take it sends (`timers.go`): `envoy_dispatch_advisory_lock_wait_seconds{lock}` and `envoy_dispatch_advisory_lock_hold_seconds{lock}`, labelled by the row's name alone.
-`cmd/dispatch` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
+`cmd/dispatchd` registers the timers (`Instrument`) before it opens the store, so the takes of its boot are timed too.
 A try, or a statement that embeds a take, sent on its own is timed by the client, from its send to its answer.
 A polled try (`PollTry`) is the exception: its refused tries record nothing, and its grant records one wait from its first try's start through the grant, retry pauses included.
 A try of several receipts' `ci-loss` keys (`TryCILosses`) times, holds and records the key of each receipt it answers.

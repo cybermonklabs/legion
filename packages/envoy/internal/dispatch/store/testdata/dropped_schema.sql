@@ -2,7 +2,7 @@
 -- database at this tree's schema: the bridge's triggers and every function that serves only the
 -- message side are dropped, every shared function and view that reads a message table gets a body
 -- that reads comments alone, and then the message tables and the columns that name a message are
--- dropped. cmd/dispatch's TestTheHeadServesOnTheDroppedSchema boots this tree's server on it, and
+-- dropped. cmd/dispatchd's TestTheHeadServesOnTheDroppedSchema boots this tree's server on it, and
 -- TestTheDroppedSchemaReplacesEveryFunctionThatReadsAMessageTable fails on a function or view the
 -- catalog still holds whose body names a message table after it runs, so a function a later
 -- migration adds that reads one is named there before the deletion release ships.

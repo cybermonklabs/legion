@@ -296,7 +296,7 @@ func TestVacuumLeavesAnOpenSessionsTimeoutsAsItFoundThemWhicheverStatementFails(
 // TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt holds the wait a deployment makes:
 // a worker no test configures sends PostgreSQL a 30-second lock_timeout, a worker whose LockWait a
 // test set sends that wait in its place, and the VACUUM leaves the heap when the wait passes.
-// cmd/dispatch's TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater (case d) sets LockWait to
+// cmd/dispatchd's TestHNSWFreezeLeavesWraparoundAutovacuumAndRetriesLater (case d) sets LockWait to
 // 5 s through DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT, so this case is what keeps the 30 seconds.
 func TestTheFreezesLockTimeoutIsThirtySecondsUnlessATestShortensIt(t *testing.T) {
 	t.Parallel()

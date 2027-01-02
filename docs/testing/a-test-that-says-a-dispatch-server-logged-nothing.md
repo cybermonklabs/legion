@@ -2,7 +2,7 @@
 
 A serving Dispatch process writes its log through a queue.
 So a line that it has logged can reach the test after an answer, a database row or another process's line that came later.
-A test of `packages/envoy/cmd/dispatch` that says a line is absent, or that counts lines, first makes sure that each earlier line has arrived.
+A test of `packages/envoy/cmd/dispatchd` that says a line is absent, or that counts lines, first makes sure that each earlier line has arrived.
 Without that, the test can pass although the line is on its way.
 
 It does one of these:

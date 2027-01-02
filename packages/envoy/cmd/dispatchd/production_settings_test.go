@@ -104,7 +104,7 @@ func TestTheProductionSettingsNameEveryGitHubLoopSetting(t *testing.T) {
 		at := production.path + ":" + strconv.Itoa(line.number)
 		switch {
 		case !declared[line.name]:
-			t.Errorf("%s: %s is no setting the server declares (cmd/dispatch/settings_*.go)", at, line.name)
+			t.Errorf("%s: %s is no setting the server declares (cmd/dispatchd/settings_*.go)", at, line.name)
 		case strings.HasPrefix(line.name, "DISPATCH_TEST_"):
 			t.Errorf("%s: %s is a test-only setting, which the server refuses in production", at, line.name)
 		}

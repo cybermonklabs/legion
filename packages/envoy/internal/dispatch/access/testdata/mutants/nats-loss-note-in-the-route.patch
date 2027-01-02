@@ -1,7 +1,7 @@
 # nats-loss-note-in-the-route: SetOwner leaves the note to its caller, so the operator's command writes none
 # package: ./internal/dispatch/access/
 # must fail: TestEachWayToLoseAProjectWritesItsNote/a_private_project_gets_another_owner
-# package: ./cmd/dispatch/
+# package: ./cmd/dispatchd/
 # must fail: TestProjectOwnerCommandGivesTheProject
 --- a/packages/envoy/internal/dispatch/access/store.go
 +++ b/packages/envoy/internal/dispatch/access/store.go

@@ -716,7 +716,7 @@ func (d *dataRig) migrate(t *testing.T) {
 	require.NoError(t, err)
 	at.Host = "127.0.0.1:" + d.port
 	at.RawQuery = url.Values{"sslmode": {"require"}}.Encode()
-	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatch")})
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatchd")})
 	home := t.TempDir()
 	migrate := exec.CommandContext(testwait.Context(t), binary, "migrate")
 	migrate.Dir = home

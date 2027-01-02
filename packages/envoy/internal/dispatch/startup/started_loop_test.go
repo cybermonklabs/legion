@@ -50,7 +50,7 @@ func fakeLoopClock() *clocktest.Fake {
 }
 
 // withHubWakes is deps with the announcer's two wakes registered on a listener hub of the test's
-// own on database (hubtest.Wakes), as cmd/dispatch's configureWakes registers them on the
+// own on database (hubtest.Wakes), as cmd/dispatchd's configureWakes registers them on the
 // process's hub.
 func withHubWakes(t *testing.T, database *store.Store, deps Deps) Deps {
 	t.Helper()

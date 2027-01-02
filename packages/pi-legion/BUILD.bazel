@@ -204,7 +204,7 @@ plugin_pack(name = "rig_plugins")
 _RIG_BINARIES = {
     "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
     "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
-    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
     "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
     "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
     "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
@@ -224,7 +224,7 @@ _RIG_ENV = dict(
 )
 
 _ROW_PROGRAMS = {
-    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+    "LEGION_TEST_DISPATCH_SERVER": "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
     "LEGION_TEST_LEGION": "//packages/daemon/cmd/legion:legion",
     "SKILL_SCENARIOS_DAEMON_PANE": ":daemon_pane_programs",
     "SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM": ":label_features",

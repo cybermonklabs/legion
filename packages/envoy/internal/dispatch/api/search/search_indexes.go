@@ -16,7 +16,7 @@ const SearchIndexBuildRetry = time.Minute
 // they are all built (store.SearchIndexesReady), whichever process builds them, or ctx ends. A
 // step-off boot starts it among the background loops, where it did not build them before serving,
 // and a step-on process once its readiness opens, where any is missing, so the process serves
-// while it builds (cmd/dispatch/startup_search_indexes.go). A try that another session held off,
+// while it builds (cmd/dispatchd/startup_search_indexes.go). A try that another session held off,
 // or that left an index for later (store.ErrIndexBuildDeferred), is logged at INFO and one that
 // failed at ERROR, and each is tried again retry later, a fixed interval, once one read of the catalog says no other process built them meanwhile;
 // a search of the present reads around the ones not built yet (server.searchRead). ctx ending

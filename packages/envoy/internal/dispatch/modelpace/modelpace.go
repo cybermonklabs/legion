@@ -54,7 +54,7 @@ const CharsPerToken = 4
 // characters at CharsPerToken, and replyBound, the reply bound its caller reserves, whole, since
 // the reply's length is not known before it comes. Every caller reserves its calls so
 // (Caller.Reserve). The answerer (package going) reserves a reply bound of 0, though its request
-// bounds each reply, so a call of its is charged its request alone. The boot (cmd/dispatch)
+// bounds each reply, so a call of its is charged its request alone. The boot (cmd/dispatchd)
 // refuses with Charge a quota that no call of a model group, or of the answerer, could fit.
 func Charge(promptRunes, replyBound int) int {
 	return promptRunes/CharsPerToken + replyBound

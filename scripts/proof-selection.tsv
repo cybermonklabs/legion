@@ -4,7 +4,7 @@ TestARoleWritesEveryKindWithItsOwnToken	bazel	//scripts:dispatch_broker_role_tes
 TestATmuxArchitectPaneSetsItsTriageChildToTodoAsItsOwnSession	bazel	//scripts:dispatch_broker_tmux_pane_test
 TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive	bazel	//scripts:parent_waits_held_boot_test
 TestBrokerDaemonPublishesProjectController	bazel	//scripts:dispatch_broker_controller_test
-TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatch -run in packages/envoy runs it by hand
+TestCIStagedCutoverKeepsLegacyUntilOperatorFlipsAndOnRollback	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatchd -run in packages/envoy runs it by hand
 TestCommittedFoldLeavesTheChecksAndTheParentLive	unrun	no script or Bazel target selects it; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestCommittedFoldRecoversAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
 TestCommittedFoldRecoversHeldRetroAfterParentClaimExpiresLive	unrun	it skips without the listener and fixturebuckets binaries in LEGION_E2E_FOLD_LISTENER and LEGION_E2E_FOLD_FIXTURE_BUCKETS, which no script sets
@@ -62,9 +62,9 @@ TestGoalLiveWaitProvesPinnedPullRequest	unrun	a check of a helper of TestGoalChe
 TestGoalLiveWaitReadsOnlyCompletedBashJobs	unrun	a check of a helper of TestGoalCheckLive, the one test scripts/e2e/goal-check-live.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestHandoffRecordIdentityControls	unrun	a check of a helper of TestHandoffRecordsLive, the one test scripts/e2e/handoff-records.sh selects; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestIssueBranchAfterMergeLive	missing	scripts/e2e/issue-branch-after-merge.sh selects it, and packages/daemon/internal/daemon/issue_branch_after_merge_live_test.go holds its helpers but no such test
-TestIssueCreateClientsLive	bazel	//packages/envoy/cmd/dispatch:issue_create_clients_test
-TestIssueCreateReceiverLive	bazel	//packages/envoy/cmd/dispatch:issue_create_receiver_test
-TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatch -run in packages/envoy runs it by hand
+TestIssueCreateClientsLive	bazel	//packages/envoy/cmd/dispatchd:issue_create_clients_test
+TestIssueCreateReceiverLive	bazel	//packages/envoy/cmd/dispatchd:issue_create_receiver_test
+TestKeylessLoginSettlesCurrentHeadsWhenTheirLegacyCIExpires	unrun	no script or Bazel target selects it: go test -tags e2e,testhooks ./cmd/dispatchd -run in packages/envoy runs it by hand
 TestLateCompletionsThroughTheRealClaudeLegionToolLive	bazel	//packages/daemon/internal/daemon:daemon_step_models_chain_test
 TestLiveRigCleanupKeepsTheProofVerdict	unrun	a check of live_rig_cleanup in scripts/e2e/lib/live-rig.sh, the teardown every live rig proof runs; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand
 TestLiveRigScratchOwnership	unrun	a check of newRigWork, the scratch directory of each live rig proof; go test -tags e2e ./internal/daemon -run in packages/daemon runs it by hand

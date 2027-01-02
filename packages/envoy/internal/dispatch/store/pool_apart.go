@@ -91,7 +91,7 @@ func (p *Pool) RoomAppends() (*pgxpool.Pool, error) {
 
 // listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Two
 // connections dial through it - the events outbox's listener and the process's shared listener hub
-// (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatch's woken
+// (pglisten.Hub, on which the document rooms' room sync, the delivery hub and cmd/dispatchd's woken
 // background loops are registered, one connection for all of their channels) - and a third, the
 // test hooks' (api/test_hooks_fanout.go), in dispatchd-test alone, the build with -tags testhooks
 // that production never runs. Each connection is hijacked as its caller gets it, so what one bounds
@@ -218,7 +218,7 @@ const relayApplicationName = "dispatch-relay"
 
 // OpenRelay opens the delivery relay's pool, at Sizes().Relay connections, every one of them
 // opened at once (MinConns at the pool's size), and is a no-op once it is open. The boot opens
-// it before it builds the outbox (cmd/dispatch), rather than leaving it to the first relay,
+// it before it builds the outbox (cmd/dispatchd), rather than leaving it to the first relay,
 // because a pool that builds a connection on demand makes the first relay of a burst wait for that
 // build - the 50 ms of a dial here, and far longer where the burst is itself what the dials queue
 // behind. A failure to open it fails the boot, as the outbox pool's does.

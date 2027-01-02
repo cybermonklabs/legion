@@ -40,7 +40,7 @@ afterEach(() => {
   closeStores();
 });
 
-const TRACES_DIR = new URL("../../envoy/cmd/dispatch/testdata/status-frames/", import.meta.url);
+const TRACES_DIR = new URL("../../envoy/cmd/dispatchd/testdata/status-frames/", import.meta.url);
 const LOWERCASE_HEX = /^[0-9a-f]+$/;
 const CLOSE_FRAME_END = /^closed (\d+) ([!-~]+)$/;
 

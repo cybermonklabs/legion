@@ -181,9 +181,9 @@ A package whose tests each need the same rows names a `storetest.Filled`, a key 
 Under `storetest.Main`, the first test that asks for a template of the binary's own makes it.
 A package whose `TestMain` is `storetest.MainEager(m, filled...)` (or `storetest.RunEager` around another harness's Main) makes each `Filled` template it names in `TestMain`, after Open's, and writes one line to stderr for each (`storetest: template "<key>" made in <d>`).
 The time moves from that test to `TestMain` and is not saved: it stays in the package's time, so a run of one test by name in such a package pays for those templates even where that test opens no database.
-`cmd/dispatch`'s `TestMain` makes only the `Filled` templates whose tests the whole `-test.run` and `-test.skip` patterns select (`selectedTemplates`), so a target that selects its tests by name pays for no corpus that another target's tests open.
+`cmd/dispatchd`'s `TestMain` makes only the `Filled` templates whose tests the whole `-test.run` and `-test.skip` patterns select (`selectedTemplates`), so a target that selects its tests by name pays for no corpus that another target's tests open.
 The choice goes by the test's name alone: a run by hand without `testhooks` makes the template of a test that only a build with that tag holds.
-A shard of `dispatch_test` names only the tests that it skips, so each shard makes the template of every other test, whichever shard runs it.
+A shard of `dispatchd_test` names only the tests that it skips, so each shard makes the template of every other test, whichever shard runs it.
 A `Filled` template that cannot be made fails each test that asks for it, with the error, as under `Main`.
 `storetest.RunBesideFrom` makes a second list of `Filled` templates beside the package's parallel tests instead: none starts until a test first asks for one of them, so no serial test runs beside them, and then all of them start.
 Each test that asks for one of them must call `t.Parallel` first.
@@ -208,7 +208,7 @@ Each writes one line to stderr, `storetest: dropped <n> of the <m> owable indexe
 The name of each such template of Open's and of the store package's newest version ends in `_no_owable`, so it never stands in for one that holds the indexes, and neither kind's sweep drops the other.
 Each database `Open`, `OpenFrom`, `OpenFilled` and `OpenBuilt` hand out is read once opened, and its test fails, naming the index, where an owable index stands on it; `storetest.DropOwableIndexes` drops them again after a test applies more migrations.
 The store package's templates of earlier versions drop them too, with the same line under `store test:`, and the copies `openMigratedTestStore` and `openTestStoreWithPool` hand out are read the same way.
-`cmd/dispatch`'s tests start each Dispatch process whose binary lists `DISPATCH_TEST_INDEX_BUILD_JOB_OFF` with that setting at `1` under the variable, so no process builds the dropped indexes again.
+`cmd/dispatchd`'s tests start each Dispatch process whose binary lists `DISPATCH_TEST_INDEX_BUILD_JOB_OFF` with that setting at `1` under the variable, so no process builds the dropped indexes again.
 
 In a test built with `testhooks`, each store that `storetest` makes gives four bounds of the migration runner an end of its own in place of their durations (`pgmigrate.Locking.Deadline`, set through `store.Store.SetLockingDeadlineForTest`); the store of a template's build gets it with `store.WithLocking`, in a test built without `testhooks` too.
 These bounds are the one second of the lock watch's cutting reading, the reading that cancels a wait at the run's budget cut (pgmigrate's `deadlineCancelTimeout`, read on the wall clock whatever the runner's clock), the one second in which a concurrent build or drop that failed, or a search index build, gives its session's settings back (pgmigrate's `diagnosisCleanupTimeout`), the five seconds of the reads of a lock holder's diagnosis (`pgmigrate.LockTimeout`), and the one second of that diagnosis's rollback and close (`diagnosisCleanupTimeout`).
@@ -237,7 +237,7 @@ Deployments keep the real clock and the five-minute `IndexBuildLockTimeout`, whi
 PostgreSQL judges lock_timeout on its own clock: moving a Go fake clock proves the watch's pool-wait bound, not a five-minute SQL lock wait.
 The permanent holder test uses a short real give-up; a longer real-wait proof can overlay its give-up without changing production's bound.
 
-`cmd/dispatch`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
+`cmd/dispatchd`'s supertag-node tests share one validated disk migration set per binary (`loadStoreMigrations`, `supertag_nodes_test.go`).
 Callers must treat the migrations and their `Replaces` slices as read-only.
 The cache stores no database state, so tests still execute backfills and upgrades on their own database copies.
 

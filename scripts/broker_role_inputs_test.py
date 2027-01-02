@@ -35,7 +35,7 @@ class BrokerInputsTest(unittest.TestCase):
             'bazel/postgres/pg_server_in_memory', 'bazel/postgres/server_dispatch',
             'bazel/postgres/server_dispatch.service_specs.json',
             'packages/daemon/internal/daemon/rig_binary_/rig_binary',
-            'packages/dispatch-client/dispatch_cli_bundle', 'packages/envoy/cmd/dispatch/dispatch_test_plain_/dispatch',
+            'packages/dispatch-client/dispatch_cli_bundle', 'packages/envoy/cmd/dispatchd/dispatch_test_plain_/dispatch',
             'scripts/dispatch_broker_clients_bundle', 'scripts/dispatch_broker_role_test',
             'scripts/dispatch_broker_role_test_run', 'scripts/dispatch_broker_role_test_service',
             'scripts/dispatch_broker_role_test_service.env.json',

@@ -1,6 +1,6 @@
 # issue-create-receiver.sh
 
-`bazel test //packages/envoy/cmd/dispatch:issue_create_receiver_test` runs the receiver against the previous release, the current Dispatch server and broker, and PostgreSQL on loopback.
+`bazel test //packages/envoy/cmd/dispatchd:issue_create_receiver_test` runs the receiver against the previous release, the current Dispatch server and broker, and PostgreSQL on loopback.
 The shell command below also builds and runs the source mutations.
 
 This proof runs the real Dispatch server, the real broker and the repository's `dispatch` command.
@@ -31,6 +31,7 @@ Missing `node_modules` runs `bun install --frozen-lockfile --ignore-scripts`.
 No container, deployed service or outside credential is needed.
 
 `BASE_COMMIT` selects the producer; the script's default is `PREVIOUS_RELEASE_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt`.
+The script builds the producer from that commit's `./cmd/dispatchd`, or from the server's directory before the move where the commit predates the move to `cmd/dispatchd`.
 That binary must support the real consent and personal-token APIs.
 `BASE_BIN`, `DISPATCH_BIN` and `BROKER_BIN` can supply existing executables instead of building those programs.
 The controls still build their own Dispatch binary, or for `pod-name` their own broker binary, from this checkout's sources.
@@ -40,8 +41,10 @@ For prebuilt binaries, the build commands are:
 ```sh
 cd /path/to/checkout
 # The producer tree is an archive of BASE_COMMIT, not a checkout changed by the proof.
-go -C /path/to/producer/packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-base ./cmd/dispatch
-go -C packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-head ./cmd/dispatch
+pkg=./cmd/dispatchd
+[ -d /path/to/producer/packages/envoy/cmd/dispatchd ] || pkg=./cmd/dispatch
+go -C /path/to/producer/packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-base "$pkg"
+go -C packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-head ./cmd/dispatchd
 go -C packages/envoy build -buildvcs=false -o /path/to/bin/broker ./cmd/cipherd
 BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
   bash scripts/e2e/issue-create-receiver.sh

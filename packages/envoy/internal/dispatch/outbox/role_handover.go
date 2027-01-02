@@ -47,7 +47,7 @@ var errHandoverCut = errors.New("cut short")
 // dedupe key, so the holder takes exactly one, in order, without waiting for the sweep. It needs
 // no NATS grant the outbox does not hold, no change to the lane's cursor and no second publisher.
 //
-// The reads are deps.KeptLanes, on the outbox's reply path in cmd/dispatch: a Deps with none makes no
+// The reads are deps.KeptLanes, on the outbox's reply path in cmd/dispatchd: a Deps with none makes no
 // handover at all, and its kept copy waits for the listener's next handover of the lane - the
 // role's next claim, a keep, the registration that makes a session holding the role live again
 // or the claim route's refresh that does (subscribeHandler, roleSetHandler, cmd/listener/api.go),
@@ -351,7 +351,7 @@ func (h *keptHandovers) handed(role, holder string, seq uint64) {
 // of a lane decode one body one way; the lane read differs, a pass reading the lane's last copy
 // and this the first past the cursor. bus.Client answers the lane and cursor reads over the
 // stored-message API, and the lane's message count and the identity with a stream info, both of
-// which the outbox's own grant covers (natsgrant.Dispatch). cmd/dispatch passes the bus.ReplyPath,
+// which the outbox's own grant covers (natsgrant.Dispatch). cmd/dispatchd passes the bus.ReplyPath,
 // which answers them so on the outbox's own connection.
 type KeptLaneReader interface {
 	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)

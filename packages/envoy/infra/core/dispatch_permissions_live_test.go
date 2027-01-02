@@ -54,7 +54,7 @@ const (
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
-	dispatch := buildEnvoyCommand(t, "dispatch")
+	dispatch := cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Dir: filepath.Join("..", "..", "cmd", "dispatchd")})
 	migrated := migratedDispatchDatabase(t, dispatch)
 	t.Run("envoy-dispatch needs no refused permission", func(t *testing.T) {
 		live := startLiveDispatch(t, dispatch, migrated, core.DispatchPermissions(dispatchMachineID))

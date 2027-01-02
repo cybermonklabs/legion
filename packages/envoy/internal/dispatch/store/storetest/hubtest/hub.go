@@ -1,4 +1,4 @@
-// Package hubtest runs a listener hub of a test's own on a test store, as cmd/dispatch's
+// Package hubtest runs a listener hub of a test's own on a test store, as cmd/dispatchd's
 // configureWakes runs the process's one, for tests of loops that wake on its notifications. It is
 // a package of its own, beside storetest, because internal/pglisten's tests import storetest.
 package hubtest
@@ -23,7 +23,7 @@ import (
 // redials, finds its backend by it (Drop).
 const Application = "hubtest listener hub"
 
-// Hub is a listener hub of a test's own on a test store, as cmd/dispatch's configureWakes builds
+// Hub is a listener hub of a test's own on a test store, as cmd/dispatchd's configureWakes builds
 // the process's one: the test registers each wake on it (Wake) before Start, as configureWakes
 // registers every wake before the hub's Run, and hands the wakes to the loops it starts. Its one
 // connection, named Application, comes from the store's pool, and a test can end it and hold its

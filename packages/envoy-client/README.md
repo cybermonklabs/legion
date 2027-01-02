@@ -70,7 +70,7 @@ card-rendering tests, including the deeply nested payload cases.
 `LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory of the Go commands the stacks
 start, each built from this checkout as a regular file named as `go build` names it, but
 `./cmd/cipher`, which is `agent-secrets`: `natsd`, `fixturebuckets` and `listener` for the Envoy
-stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
+stack, `dispatchd` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-proxy-stands` and
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
 suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
 that lacks what it starts or holds it as no regular file. Build them from this checkout in
@@ -81,7 +81,7 @@ they start it with, and the second also takes the flags of `scripts/nats-server-
 
 ```bash
 go build -tags testhooks -o <dir>/ ./cmd/listener \
-  ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
+  ./cmd/dispatchd ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
   ./cmd/spec-check ./internal/testnats/cmd/calloutd
 go build -tags testhooks $(scripts/nats-server-stamp.sh) -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
 go build -o <dir>/agent-secrets ./cmd/cipher

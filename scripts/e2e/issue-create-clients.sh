@@ -117,11 +117,13 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base" || fail 'create producer tree'
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'archive producer'
   base_bin=$work/bin/dispatch-base
-  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch || fail 'build producer'
+  pkg=./cmd/dispatchd
+  [ -d "$work/base/packages/envoy/cmd/dispatchd" ] || pkg=./cmd/dispatch
+  timed build-producer go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" "$pkg" || fail 'build producer'
 else base_bin=$(absolute_binary "$base_bin") || fail 'resolve producer'; fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail 'build Dispatch'
+  timed build-dispatch go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatchd || fail 'build Dispatch'
 else dispatch_bin=$(absolute_binary "$dispatch_bin") || fail 'resolve Dispatch'; fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
@@ -134,7 +136,7 @@ if [ -z "$web_dist" ]; then
 fi
 web_dist=$(cd "$web_dist" && pwd -P) || fail 'resolve actual dashboard directory'
 [ -f "$web_dist/index.html" ] || fail 'dashboard has no index.html'
-timed build-driver go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatch || fail 'compile real-process driver'
+timed build-driver go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/clients.test" ./cmd/dispatchd || fail 'compile real-process driver'
 {
   printf 'candidate_checkout_commit=%s\nproducer_requested_commit=%s\n' "$head_commit" "$base_commit"
   printf 'candidate_and_broker_release=unreleased-source-builds\n'
@@ -165,7 +167,7 @@ run_case() {
     export ISSUE_CREATE_WEB_DIST="$web" ISSUE_CREATE_CLI_ROOT="$cli_root" ISSUE_CREATE_OLD_CLI="$old_cli" ISSUE_CREATE_CHROMIUM="$chromium"
     export ISSUE_CREATE_BROWSER_TMPDIR="$browser_tmp"
     export ISSUE_CREATE_CLIENTS_EVIDENCE_DIR="$evidence/$label" TMPDIR="$work/tmp"
-    cd "$root/packages/envoy/cmd/dispatch" || exit 1
+    cd "$root/packages/envoy/cmd/dispatchd" || exit 1
     "$work/bin/clients.test" -test.v -test.run '^TestIssueCreateClientsLive$' -test.timeout 12m
   ) >"$evidence/$label.log" 2>&1
 }
@@ -212,7 +214,7 @@ for control in signin-scopes old-constraint edit-drops read-beside p0 mint-autho
   esac
   if [ "$control" != settings-drops ]; then
     binary=$work/bin/dispatch-$control
-    timed "$control-dispatch" go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'mutant Dispatch did not compile'
+    timed "$control-dispatch" go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatchd || fail 'mutant Dispatch did not compile'
   fi
   status=0
   timed "$control-live" run_case "$control" "$binary" "$broker" "$web" "$cli_root" || status=$?

@@ -11,15 +11,15 @@ The frame can also come while such a write is still open: once every write older
 No fixed deadline bounds how late the frame can be, and a deadline raised to fit the worst run anyone has seen is the same flake on the day a write is held for a minute.
 
 So no wait on the horizon has a clock of its own.
-`horizontest` (`packages/envoy/internal/dispatch/horizontest`) is an ordinary package so that the tests of `internal/dispatch/api` and of `cmd/dispatch`, the two that use its horizon wait, can share it.
+`horizontest` (`packages/envoy/internal/dispatch/horizontest`) is an ordinary package so that the tests of `internal/dispatch/api` and of `cmd/dispatchd`, the two that use its horizon wait, can share it.
 The event feed's frames are read on a goroutine that sets no read deadline, because a gorilla connection is corrupt after a read timeout.
 `internal/dispatch/routes` instead waits for `events_start` and the replay with `testwait.Receive` over `horizontest.ReadFirstFrame`, and for a persisted horizon with `testwait.Until` over `events.Horizon`'s `Safe` and `Persisted` methods.
 These waits use only the test binary's deadline, with no separate horizon timeout.
 In the tests of `internal/dispatch/api`, `horizontest` also covers the other waits behind the horizon: a live event, the relay's publishing and a subscription reaching it, a persisted horizon, and a pass of the suggestion outcome sweep on a log that holds events, which reads only up to the horizon and awaits it on its first pass (`tests/artifacts/suggestion_outcomes_test.go`; the sweep's own settle is waited out first, on the database's clock, so the wait is on the horizon alone).
 The wait for the delivery hub's event log uses it too (`HubRig.WaitForEventCursor`, through `horizontest.PollInProcess`), for its account of the horizon: the log's position follows the horizon, while the hub itself takes an event with no wait for an older write.
-A sweep over an empty log has nothing above its horizon to wait for, so `tests/rest/sweep_runners_test.go` waits for its fact with `testwait` (no horizon wait, and no bound but the test binary's deadline), and the two-process sweep row in `cmd/dispatch` keeps its own bound (measured under a 45 s and a 75 s hold: both pass at once).
+A sweep over an empty log has nothing above its horizon to wait for, so `tests/rest/sweep_runners_test.go` waits for its fact with `testwait` (no horizon wait, and no bound but the test binary's deadline), and the two-process sweep row in `cmd/dispatchd` keeps its own bound (measured under a 45 s and a 75 s hold: both pass at once).
 
-`cmd/dispatch`'s `waitEventsStart` (`live_events_wait_test.go`, which `openLiveEvents` calls) waits through `horizontest.Wait`,
+`cmd/dispatchd`'s `waitEventsStart` (`live_events_wait_test.go`, which `openLiveEvents` calls) waits through `horizontest.Wait`,
 and its `multiprocess` row that waits on another process's event, on its own process's relay, polls through the same watch (`pollBehindHorizon`, `horizontest.Watch.Poll`).
 Both are the shared wait of `internal/testwait`, with no pace or bound of their own: a hold of any length, in any database, only delays them, and silence ends nothing.
 Such a wait still ends in a named failure, rather than holding the run until the package's timeout: the shared wait gives up 30 s before the test binary's deadline, so its failure prints.

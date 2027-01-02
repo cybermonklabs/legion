@@ -87,7 +87,7 @@ _DISPATCH_BINARY = {
             "-tags",
             "testhooks",
         ],
-        "path": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+        "path": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch_test_plain)",
     }],
     "command": "envoy-dispatch",
 }
@@ -574,7 +574,7 @@ _PARTS = {
         ["removal_request"],
         check = _SKIPS_CHECK,
         data = [
-            "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/cmd/dispatchd:dispatch_test_plain",
             "//packages/envoy/cmd/listener:listener_test_plain",
         ],
         env = {"ENVOY_TEST_BINARIES": json.encode([_DISPATCH_BINARY, _LISTENER_BINARY])},

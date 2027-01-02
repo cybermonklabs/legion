@@ -531,7 +531,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // line is read in. One job (run 42346322118, attempt 1, 2026-11-07) logged the lost line 1.09 s
 // after the process had stopped publishing, with a write of 3.1 s beside it.
 //
-// The pair does, because the reader - cmd/dispatch's two-process row, and anyone reading a
+// The pair does, because the reader - cmd/dispatchd's two-process row, and anyone reading a
 // production log the way it does - decides from these attributes whether this process was
 // publishing at the moment a /healthz read of it was answered, and one bound cannot answer that
 // honestly for every moment. stopped is at or before the real stop and stopped_by is at or after
@@ -584,7 +584,7 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 // store, so a reader could not date the start to better than whatever ran in between.
 //
 // Rows wait on these messages' words (tookHold, releasedHold and lostHold in
-// cmd/dispatch/multiprocess_test.go), so a change to them is a change to those rows too.
+// cmd/dispatchd/multiprocess_test.go), so a change to them is a change to those rows too.
 func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	started := o.holdTime().Now()
 	o.hold.Store(hold)

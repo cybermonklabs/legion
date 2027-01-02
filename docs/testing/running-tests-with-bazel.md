@@ -98,7 +98,7 @@ For a Bun or shell test that invokes the declared Go tool, use `go_srcs` (`bazel
 Include its overlay sources and `//:go_work` in the test's `data` too.
 A test that reads the source files of a package of another module names its import path in `external_importpaths` of a `go_srcs` whose deps build with it, and finds the files through `$(rlocationpaths)` in its `env`, so it reads no module cache.
 A test that needs a build of this repository's Go code that no `go_binary` gives (one with files edited, say) takes it as data from the build graph, not by running `go` itself.
-Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatch/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test`.
+Where the change leaves what importers of the package compile against as it was (another content of an embedded file, a statement added on an existing line of a function the compiler does not inline), link the program again with that one package changed: `link_variant` (`bazel/go/variant.bzl`), as `dispatch_next_release_build` (`packages/envoy/cmd/dispatchd/server_variants.bzl`) makes release N+1 for `//packages/envoy/cmd/dispatchd:dispatch_twobuild_previous_test`.
 A `go build` in an action of its own compiles the whole module from nothing at each change of any of it, minutes of a 4-CPU runner.
 `//packages/daemon/cmd/legion:legion_test` takes its standalone commands and compiled Git stand-ins as `go_binary` runfiles, so the test runs no `go build`.
 For a direct `go test` of a case that starts one of these programs, set the matching `LEGION_TEST_FIXTURE_*` variable from the rule's `env` to the absolute path of the built executable.
@@ -177,12 +177,12 @@ The exception's `from` field records where its cap came from, not where the case
 To locate a `Test…` function in a sharded Go suite, find its one-based line number in `test.outputs/declared-tests.txt` from an unfiltered shard at that commit.
 The one-based shard number is `((line_number - 1) % shards) + 1`, where `shards` is the suite's count in `BUILD.bazel`.
 Each shard receives the full list of `Fuzz…` and `Example…` functions.
-Shard N is the target `<target>_shard_N`, such as `dispatch_test_shard_1`.
+Shard N is the target `<target>_shard_N`, such as `dispatchd_test_shard_1`.
 The test's own log counts from 0, so `wrapper.sh: shard 13 of 48` is `_shard_14`.
 `declared-tests.txt` includes cases the wrapper excludes with `-test.skip`.
 Where a `go_test_part` takes those cases, run them under that part instead.
 For example, the shards of `sandbox_test` skip the cases that `sandbox_postgres_test` runs.
-`bazel query 'tests(//packages/envoy/cmd/dispatch:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
+`bazel query 'tests(//packages/envoy/cmd/dispatchd:all)'` lists the shards and the package's other tests, such as `dispatch_memory_test`.
 
 A case can be in another shard at another commit.
 The shards take the tests by their place in the binary's list, so one test added before a case moves the case to the next shard.

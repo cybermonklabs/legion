@@ -95,7 +95,7 @@ func TestRetainedReassessmentFromTheReleasedPlanWriter(t *testing.T) {
 	github := newDoneByChecksGitHub(t)
 	github.open(receipt.Pull, claim.IssueBranch(receipt.Issue), receipt.Head)
 	github.merge(receipt.Pull, receipt.Merge)
-	board := newScratchDispatch(t, currentRoot, testbuild.EnvoyBinary(t, "./cmd/dispatch"), dispatchDSN, t.TempDir())
+	board := newScratchDispatch(t, currentRoot, testbuild.EnvoyBinary(t, "./cmd/dispatchd"), dispatchDSN, t.TempDir())
 	board.natsURL, board.github = natsURL, github.url
 	board.env = append(sharedScratchBroker().dispatchEnv(), "DISPATCH_GITHUB_API_BASE="+github.url,
 		"DISPATCH_APP_CLIENT_ID=Iv1.scratch", "DISPATCH_APP_PEM_B64="+scratchAppKey(t))

@@ -27,7 +27,7 @@ It requires `bun` on `PATH` and `node_modules` at the checkout root.
 | `driver` | a test binary of `TestHandoffRecordsLive` (`internal/daemon/handoff_records_live_test.go`, `-tags e2e`) |
 | `proof` | the steps below, each printing what it drove and what it read back between its own `== <name>` and `ok <name>` |
 
-The driver builds `packages/envoy/cmd/dispatch`, starts it on its own database, and creates a project with seven fixture issues.
+The driver builds `packages/envoy/cmd/dispatchd`, starts it on its own database, and creates a project with seven fixture issues.
 The body-size cases use the shipped `dispatch` CLI with an isolated home.
 The CLI and the direct write use `POST /api/v2/issues/<KEY>/handoffs`.
 A body over the limit returns HTTP 413 `REQUEST_TOO_LARGE`.

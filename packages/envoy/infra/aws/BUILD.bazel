@@ -152,7 +152,7 @@ go_test(
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
-        "//packages/envoy/cmd/dispatch",  # keep
+        "//packages/envoy/cmd/dispatchd:dispatch",  # keep
         "//packages/envoy/infra:go.mod",  # keep
         "//packages/envoy/infra/cmd/envoy-infra",  # keep
     ],
@@ -162,7 +162,7 @@ go_test(
         {
             "binaries": [{
                 "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                "path": "$(rlocationpath //packages/envoy/cmd/dispatchd:dispatch)",
             }],
             "command": "envoy-dispatch",
         },

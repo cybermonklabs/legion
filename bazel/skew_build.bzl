@@ -15,7 +15,7 @@ fails makes every target that takes the outputs fail to build, with the script's
 
 skew_go_build: one binary of a skew_pack's commit, built offline by scripts/e2e/daemon-dispatch-skew-build.sh.
 The daemon kind is go test -c -race ./internal/daemon in packages/daemon; the dispatch kind is
-go build -tags testhooks ./cmd/dispatch in packages/envoy. GOPROXY is the pack's own files.tar alone,
+go build -tags testhooks ./cmd/dispatchd (its earlier path at a commit from before that move) in packages/envoy. GOPROXY is the pack's own files.tar alone,
 unpacked, and cgo compiles with the Zig cc of //bazel/tools. The outputs are the output groups binary
 and record; the record names the commit, the go version, the environment, the command and the
 binary's sha256. The action may run remotely: its inputs are all declared and it reads no network.

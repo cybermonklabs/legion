@@ -12,7 +12,7 @@ import (
 type IdentityDepsInput struct {
 	OIDC core.ServiceTokenVerifier
 	// BrokerTokens decides a broker-issued DPoP token; nil where no broker is configured. See
-	// Deps.BrokerTokens; cmd/dispatch builds it (brokerTokenVerifier).
+	// Deps.BrokerTokens; cmd/dispatchd builds it (brokerTokenVerifier).
 	BrokerTokens *ciphertoken.Verifier
 	// AgentSecretsURL is the secrets broker's API base URL (DISPATCH_AGENT_SECRETS_URL); empty
 	// means the feature is off. AgentSecretsTokenFile is the file holding Dispatch's own

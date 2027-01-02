@@ -41,7 +41,7 @@ var noEndedFile = map[string]string{
 const (
 	ownFolder      = "packages/envoy/internal/dispatch/api/tests/routes"
 	v2GoingAllowed = "../../../routes/v2/going-allowed.txt"
-	commandDir     = "../../../../../cmd/dispatch"
+	commandDir     = "../../../../../cmd/dispatchd"
 )
 
 // TestTheServedV2RoutesAreTheListedOnes holds the old routes of /api/v2 to routes/v2/going/, which has
@@ -216,7 +216,7 @@ func TestEachAddressBelongsToOneRoot(t *testing.T) {
 // are no plain string. listenerHub takes the channels of the database and no address.
 func TestTheCommandsMountsAreRead(t *testing.T) {
 	t.Parallel()
-	names, faults := mountsIn(map[string]string{"cmd/dispatch/paths.go": `package main
+	names, faults := mountsIn(map[string]string{"cmd/dispatchd/paths.go": `package main
 
 const probes = "/debug/probes"
 
@@ -241,7 +241,7 @@ func mount(mux routing.Mux, address string) {
 	for index, fault := range faults {
 		lines[index], _, _ = strings.Cut(fault, " mounts a route")
 	}
-	if want := []string{"cmd/dispatch/paths.go:14:2", "cmd/dispatch/paths.go:15:2", "cmd/dispatch/paths.go:16:2"}; !slices.Equal(lines, want) {
+	if want := []string{"cmd/dispatchd/paths.go:14:2", "cmd/dispatchd/paths.go:15:2", "cmd/dispatchd/paths.go:16:2"}; !slices.Equal(lines, want) {
 		t.Errorf("the faults are %q, want one for each of %q", faults, want)
 	}
 }
@@ -412,7 +412,7 @@ func commandRoutes(t *testing.T) []string {
 		t.Error(fault)
 	}
 	if len(names) == 0 {
-		t.Fatal("cmd/dispatch mounts nothing that this test can read, not even its health")
+		t.Fatal("cmd/dispatchd mounts nothing that this test can read, not even its health")
 	}
 	return names
 }

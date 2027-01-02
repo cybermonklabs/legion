@@ -165,12 +165,12 @@ _TEST_BINARIES = [
 }]
 
 go_library(
-    name = "dispatch_lib",
+    name = "dispatchd_lib",
     srcs = glob(
         ["*.go"],
         exclude = ["*_test.go"],
     ),  # keep
-    importpath = "github.com/sjawhar/envoy/cmd/dispatch",
+    importpath = "github.com/sjawhar/envoy/cmd/dispatchd",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/acprelay",
@@ -342,14 +342,14 @@ go_library(
 
 go_binary(
     name = "dispatch",
-    embed = [":dispatch_lib"],
+    embed = [":dispatchd_lib"],
     visibility = ["//visibility:public"],
 )
 
 # keep
 go_binary(
     name = "dispatch_audited",
-    embed = [":dispatch_lib"],
+    embed = [":dispatchd_lib"],
     pure = "on",
     race = "off",
     visibility = ["//packages/envoy/internal/storeaudit:__pkg__"],
@@ -579,7 +579,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_fixed_answer_headers_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -591,7 +591,7 @@ _DISPATCH_TEST_PARTS = [
             name = "event_store_refused_boot_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -617,8 +617,8 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_alone_test",
             size = "medium",
             timeout = "moderate",
-            of = "dispatch_test",
-            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_alone_test.tsv",
+            of = "dispatchd_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_alone_test.tsv",
             deadline = 120,
             services = ["postgres_dispatch"],
             shared = True,
@@ -635,7 +635,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_autovacuum_test",
             size = "medium",
             timeout = "moderate",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 120,
             services = ["postgres_autovacuum"],
             shared = True,
@@ -651,7 +651,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_process_bounds_test",
             size = "medium",
             timeout = "moderate",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 120,
             services = ["postgres_dispatch"],
             shared = True,
@@ -663,7 +663,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_waiting_write_stop_test",
             size = "medium",
             timeout = "moderate",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 120,
             services = ["postgres_dispatch"],
             shared = True,
@@ -680,7 +680,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_issue_list_test",
             size = "medium",
             timeout = "moderate",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 120,
             services = ["postgres_dispatch"],
             shared = True,
@@ -700,7 +700,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_migrate_bounds_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -712,7 +712,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_nats_down_start_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -724,7 +724,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_backfill_step_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -736,7 +736,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_migrate_held_saves_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -749,7 +749,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_migrate_prerequisites_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres"],
             shared = True,
@@ -764,7 +764,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_openapi_document_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             data = [
                 ":dispatch",
                 ":dispatch_test_plain",
@@ -842,7 +842,7 @@ _DISPATCH_TEST_PARTS = [
         cases = ["TestMergeBotStagingRuntime"],
         rule = _MERGE_BOT_RUNTIME | dict(
             name = "dispatch_merge_bot_runtime_test",
-            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_merge_bot_runtime_test.tsv",
         ),
     ),
     dict(
@@ -922,7 +922,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_merge_bot_runtime_anchors_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             data = ["//packages/envoy:go_tree"],
             deadline = 60,
             services = [],
@@ -935,7 +935,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_missing_stream_line_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = [],
             shared = True,
@@ -950,7 +950,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_silent_nats_start_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = [],
             shared = True,
@@ -962,7 +962,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_step_without_dashboard_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -974,7 +974,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_statuses_backfill_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -986,7 +986,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_nats_credential_start_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1002,7 +1002,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_blocked_log_pipe_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1014,7 +1014,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_full_log_pipe_write_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1026,7 +1026,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_scheduled_lease_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1038,7 +1038,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_signalled_stop_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1050,7 +1050,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_failed_serve_stop_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1062,7 +1062,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_meaning_prewarm_start_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1074,7 +1074,7 @@ _DISPATCH_TEST_PARTS = [
             name = "dispatch_settings_readers_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1087,7 +1087,7 @@ _DISPATCH_TEST_PARTS = [
             name = name,
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             deadline = 60,
             services = ["postgres_dispatch"],
             shared = True,
@@ -1101,7 +1101,7 @@ _DISPATCH_TEST_PARTS = [
             name = "deploys_test",
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             data = _LIVE_DATA,
             deadline = 60,
             env = _LIVE_ENV | {"ENVOY_TEST_BINARIES": json.encode(_LIVE_BINARIES)},
@@ -1245,7 +1245,7 @@ go_test(
 )
 
 go_test(
-    name = "dispatch_test",
+    name = "dispatchd_test",
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = glob(
@@ -1256,10 +1256,10 @@ go_test(
         "-test.skip",
         anchored([case for _, case, _, _ in _EVENT_STORE_PARTS] + [case for part in _DISPATCH_TEST_PARTS if "subtests" not in part for case in part["cases"]] + _MEASUREMENTS),
     ],  # keep
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_test.tsv",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatchd_test.tsv",
     data = _DISPATCH_TEST_DATA + [":go_files"],  # keep
     deadline = 120,  # keep
-    embed = [":dispatch_lib"],
+    embed = [":dispatchd_lib"],
     embedsrcs = ["ci-backfill-job.jq"],
     env = {
         "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
@@ -1516,14 +1516,14 @@ go_test(
 # keep
 go_test_by_hand(
     name = "dispatch_measurements",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     tests = _MEASUREMENTS,
 )
 
 # keep
 go_tagged_inner(
     name = "issue_create_inner",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     data = [],
     tag = "e2e",
 )
@@ -1539,7 +1539,7 @@ go_tagged_inner(
         ] + (["//packages/dispatch:package.json"] if kind == "clients" else []),
         command = [
             "bash",
-            "packages/envoy/cmd/dispatch/issue-create.sh",
+            "packages/envoy/cmd/dispatchd/issue-create.sh",
             "--bundle",
             kind,
             "bundle",
@@ -1579,14 +1579,14 @@ _ISSUE_CREATE_RECEIVER_CAP = go_case_cap(
     "issue_create_receiver_test",
     {},
     ["//bazel/go:wrapper.sh"],
-    "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_receiver_test.tsv",
+    "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/issue_create_receiver_test.tsv",
 )
 
 _ISSUE_CREATE_CLIENTS_CAP = go_case_cap(
     "issue_create_clients_test",
     {},
     ["//bazel/go:wrapper.sh"],
-    "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/issue_create_clients_test.tsv",
+    "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/issue_create_clients_test.tsv",
 )
 
 # keep
@@ -1604,7 +1604,7 @@ with_tools_test(
         ISSUE_CREATE_SCRIPT = "$(rlocationpath :issue_create_receiver_bundle)/issue-create-receiver.js",
     ) | _ISSUE_CREATE_RECEIVER_CAP.env,
     services = ["postgres"],
-    tags = ["go-case-cap"] + part_of("dispatch_test"),
+    tags = ["go-case-cap"] + part_of("dispatchd_test"),
     test = ":issue-create.sh",
     tools = ["bun"],
 )
@@ -1635,7 +1635,7 @@ with_tools_test(
     tags = [
         "go-case-cap",
         "x86_64",
-    ] + part_of("dispatch_test"),
+    ] + part_of("dispatchd_test"),
     test = ":issue-create.sh",
     tools = [
         "bun",
@@ -1777,12 +1777,12 @@ go_tagged_test(
     name = "dispatch_memory_test",
     size = "medium",
     timeout = "moderate",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     args = [
         "-test.skip",
         anchored([case for cases in _MEMORY_PARTS.values() for case in cases] + [case for _, cases in _MEMORY_SMALL_PARTS.values() for case in cases]),
     ],
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_memory_test.tsv",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_memory_test.tsv",
     deadline = 300,
     local_tag = True,
     shard_count = 4,
@@ -1836,8 +1836,8 @@ go_tagged_test(
     name = "dispatch_multiprocess_test",
     size = "medium",
     timeout = "moderate",
-    of = "dispatch_test",
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_multiprocess_test.tsv",
+    of = "dispatchd_test",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_multiprocess_test.tsv",
     deadline = 300,
     env = {
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
@@ -1852,7 +1852,7 @@ go_tagged_test(
     name = "dispatch_proof_failover_test",
     size = "small",
     timeout = "short",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     check = "//packages/envoy/scripts:require_each_go_test_pass",
     data = [
         ":dispatch",
@@ -1882,7 +1882,7 @@ go_tagged_test(
     name = "dispatch_versions_repack_check_test",
     size = "small",
     timeout = "short",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     check = "//packages/envoy/scripts:require_each_go_test_pass",
     data = [
         ":dispatch",
@@ -1910,7 +1910,7 @@ go_test_part(
     name = "dispatch_equal_versions_test",
     size = "small",
     timeout = "short",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     args = [
         "-test.run",
         anchored(["TestARunOf300EqualVersionsStoresOneBody"]),
@@ -1971,7 +1971,7 @@ go_tagged_test(
     name = "dispatch_event_wakes_test",
     size = "small",
     timeout = "short",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     args = [
         "-test.skip",
         anchored(_EVENT_WAKES_LOAD),
@@ -2006,7 +2006,7 @@ dispatch_test_parts([
             name = name,
             size = "small",
             timeout = "short",
-            of = "dispatch_test",
+            of = "dispatchd_test",
             data = ["//plugins/pi-dispatch:dispatch_cli_bundle"],
             deadline = 60,
             env = {
@@ -2034,7 +2034,7 @@ test_suite(
 # keep
 dispatch_build_inner(
     name = "dispatch_twobuild_inner",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     data = [
         "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",
         "//packages/envoy/internal/dispatch/embedqueue:testdata/main_coverage_query.sql",
@@ -2054,7 +2054,7 @@ dispatch_build_inner(
 # keep
 dispatch_build_inner(
     name = "dispatch_recipient_order_inner",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
         "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -2074,7 +2074,7 @@ dispatch_build_inner(
 # keep
 dispatch_build_inner(
     name = "dispatch_basebuild_inner",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     data = [
         "//packages/envoy/internal/dispatch/api:go_files",
         "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
@@ -2088,7 +2088,7 @@ go_test_part(
     name = "history_reader_qualification_test",
     size = "small",
     timeout = "short",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     args = [
         "-test.run",
         anchored(["TestTheHistoryReaderRunQualifiesOnlyWithAPassingHeadAndAFailingBase"]),
@@ -2109,7 +2109,7 @@ _CURRENT_COMMIT = "1111111111111111111111111111111111111111"
 go_binary(
     name = "dispatch_test_current",
     basename = "dispatch",
-    embed = [":dispatch_lib"],
+    embed = [":dispatchd_lib"],
     gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _CURRENT_COMMIT},
@@ -2119,7 +2119,7 @@ go_binary(
 go_binary(
     name = "dispatch_twobuild_plain",
     basename = "dispatch",
-    embed = [":dispatch_lib"],
+    embed = [":dispatchd_lib"],
     gotags = [SERVER_TAG],
     race = "off",
 )
@@ -2371,7 +2371,7 @@ dispatch_build_test(
     size = "medium",
     apart = {
         "dispatch_twobuild_previous_documents_test": {
-            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_documents_test.tsv",
+            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_twobuild_previous_documents_test.tsv",
             "reads": ["DISPATCH_PREVIOUS_BUILD"],
             "tags": [
                 "cpu:16",
@@ -2387,7 +2387,7 @@ dispatch_build_test(
         "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_twobuild_previous_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
     declare = _CURRENT_DECLARE,
@@ -2434,7 +2434,7 @@ _BASEBUILD_ENV = {
 go_binary(
     name = "dispatch_test_basebuild_head",
     basename = "dispatch",
-    embed = [":dispatch_lib"],
+    embed = [":dispatchd_lib"],
     gotags = [SERVER_TAG],
     race = "off",
     x_defs = {"main.buildCommit": _BASEBUILD_HEAD_STAMP},
@@ -2445,7 +2445,7 @@ go_test_part(
     name = "standalone_version_readers_test",
     size = "small",
     timeout = "short",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     args = [
         "-test.run",
         anchored(["TestStandaloneVersionReadersRefuseStoredFiles"]),
@@ -2595,7 +2595,7 @@ dispatch_build_test(
     size = "medium",
     apart = {
         "dispatch_twobuild_same_documents_test": {
-            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_documents_test.tsv",
+            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_twobuild_same_documents_test.tsv",
             "reads": ["DISPATCH_PREVIOUS_BUILD"],
             "tags": [
                 "cpu:16",
@@ -2610,7 +2610,7 @@ dispatch_build_test(
         "DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build",
         "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
     },
-    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
+    case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatchd/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
     declare = _CURRENT_DECLARE,
@@ -2703,7 +2703,7 @@ _UPKEEP_RESERVATIONS = [
 # keep
 go_tagged_inner(
     name = "dispatch_twobuild_release_one_inner",
-    of = "dispatch_test",
+    of = "dispatchd_test",
     data = [
         "//packages/contracts:release_one_no_route_answers",
         "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
@@ -2894,7 +2894,7 @@ harness_test(
 go_control_test(
     name = "control_issue_create_receiver_unknown_off",
     driver = "//scripts:e2e/issue-create-receiver.sh",
-    library = ":dispatch_lib",
+    library = ":dispatchd_lib",
     patch = "//scripts:e2e/testdata/issue-create-receiver-unknown-off.patch",
 )
 

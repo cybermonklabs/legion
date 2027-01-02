@@ -32,7 +32,7 @@ import (
 var twoBuildsSigningKey = auth.SingleSigningKey("two-builds-asset-test-key")
 
 // newAssetRouter is a Dispatch process serving the build at distDir, with assets behind it for a
-// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as cmd/dispatch
+// file that build does not hold: routes.AppContext's WebDistDir and AssetStore, as cmd/dispatchd
 // wires them (startup_services.go) after it publishes its own build (startup_database.go). A
 // caller signs in by naming itself in identity.UserHeader (identity.HeaderIdentity), which
 // records the person.

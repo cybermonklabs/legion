@@ -155,7 +155,7 @@ func newRoleRigOn(t *testing.T, url string, client *envoybustest.Client, conn *n
 		database: storetest.Open(t), broker: events.NewBroker()}
 }
 
-// deps is the outbox's dependencies as cmd/dispatch wires them: role routes resolved through
+// deps is the outbox's dependencies as cmd/dispatchd wires them: role routes resolved through
 // roleresolution.Buckets on the outbox's own client with the compiled window lengths and the rig's
 // fixed session clock. That client also reads a role's kept lane and its drain cursor, which a
 // keep's handover makes its pass over (Deps.KeptLanes).
@@ -163,8 +163,8 @@ func (r *roleRig) deps() Deps {
 	return r.depsJudgedBy(roleresolution.Windows{})
 }
 
-// depsJudgedBy is deps whose role-route holders are judged by windows, as cmd/dispatch judges
-// them by the two the deployment gave its listeners (roleHolderWindows, cmd/dispatch/boot_config_core.go).
+// depsJudgedBy is deps whose role-route holders are judged by windows, as cmd/dispatchd judges
+// them by the two the deployment gave its listeners (roleHolderWindows, cmd/dispatchd/boot_config_core.go).
 func (r *roleRig) depsJudgedBy(windows roleresolution.Windows) Deps {
 	if windows.Now == nil {
 		windows.Now = roleRigNow
@@ -750,7 +750,7 @@ func TestARoleRouteToAnUnresponsiveHolderStaysPending(t *testing.T) {
 // A role route's holder is judged by the windows Dispatch was given, never by the package's
 // compiled ones. Raising the gone horizon is the answer this change names for a stall longer
 // than an hour, and a deployment raises it in Dispatch as well as in its listeners
-// (ENVOY_SESSION_GONE_HORIZON, cmd/dispatch's roleHolderWindows): a holder silent for longer
+// (ENVOY_SESSION_GONE_HORIZON, cmd/dispatchd's roleHolderWindows): a holder silent for longer
 // than the compiled hour but inside the raised horizon is unresponsive, so its event stays
 // pending with the claim untouched, where the compiled windows call the same holder gone and
 // publish the event with nothing sent.

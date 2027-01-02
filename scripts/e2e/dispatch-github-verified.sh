@@ -438,7 +438,7 @@ static_server_build() {
 }
 
 static_dispatch() {
-  CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" ./cmd/dispatch
+  CGO_ENABLED=0 go build -tags testhooks -ldflags='-s -w' -o "$1" "$dgv_dispatch_package"
 }
 
 static_cipher_fake() {
@@ -454,11 +454,11 @@ verified_binaries() {
   local stamp
   mapfile -t stamp < <(nats_server_stamp . -s -w)
   mkdir -p "$dgv_verified_dir"
-  static_dispatch "$dgv_verified_dir/"
+  static_dispatch "$dgv_verified_dir/dispatch"
   static_build "$dgv_verified_dir/" ./cmd/dev-oidc-issuer
   static_cipher_fake "$dgv_verified_dir"
   static_server_build "$dgv_verified_dir/" ./internal/testnats/cmd/natsd
-  CGO_ENABLED=0 go test -c -tags testhooks "${stamp[@]}" -o "$dgv_verified_dir/dispatch-iap-e2e" ./cmd/dispatch
+  CGO_ENABLED=0 go test -c -tags testhooks "${stamp[@]}" -o "$dgv_verified_dir/dispatch-iap-e2e" "$dgv_dispatch_package"
   if [ -d ./internal/testnats/cmd/fixturebuckets ]; then
     static_server_build "$dgv_verified_dir/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
   else
@@ -493,7 +493,7 @@ listener_build() {
 static_binaries() {
   set -euo pipefail
   mkdir -p "$dgv_static_dir"
-  static_dispatch "$dgv_static_dir/"
+  static_dispatch "$dgv_static_dir/dispatch"
   static_build "$dgv_static_dir/" ./cmd/dev-oidc-issuer ./internal/cipher/ciphertest/requestseed
   static_cipher_fake "$dgv_static_dir"
   static_server_build "$dgv_static_dir/" ./internal/testnats/cmd/natsd
@@ -690,6 +690,9 @@ else
 fi
 trees+=("$dispatch_tree")
 need dispatch-tree "$every" "$dgv_work" add_tree "$dispatch_tree" "$dispatch_commit"
+dgv_dispatch_package=./cmd/dispatchd
+[ -d "$envoy/cmd/dispatchd" ] || dgv_dispatch_package=./cmd/dispatch
+export dgv_dispatch_package
 if [ "$listener_tree" != "$dispatch_tree" ]; then
   trees+=("$listener_tree")
   step listener-tree "$cache" "$dgv_work" add_tree "$listener_tree" "$listener_commit"
@@ -731,7 +734,7 @@ step go-api-read-class c-snippet "$envoy" go_tests -count=1 -v -run 'EveryRead|R
 step go-githuboauth c-github-account "$envoy" go_tests -count=1 -v ./internal/dispatch/githuboauth/
 step go-routes c-github-account "$envoy" go_tests -count=1 -v -run 'GitHubLink|BrowserPrincipal' ./internal/dispatch/routes/
 step go-cmd-dispatch c-github-account "$envoy" go_tests -count=1 -v -run 'Settings|README|GitHub' \
-  -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' ./cmd/dispatch/
+  -skip '^TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository$' "$dgv_dispatch_package/"
 step go-github 'c-snippet, c-github-account, c-snippet-lifetimes' "$envoy" go_tests -count=1 -v "${github_tests[@]}"
 
 spec ui verified c-snippet e2e/github-line-snippets.e2e.ts

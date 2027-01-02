@@ -90,7 +90,7 @@ import (
 
 // buildCommit is the legion commit this binary was built from. The image build stamps it
 // (packages/envoy/docker/Dockerfile passes its LEGION_COMMIT build argument through -ldflags -X,
-// and refuses anything but a full commit sha), as it stamps cmd/dispatch's.
+// and refuses anything but a full commit sha), as it stamps cmd/dispatchd's.
 var buildCommit string
 
 // buildRelease is the build the broker's Dispatch reads name themselves by (judge.Dispatch,
@@ -2122,7 +2122,7 @@ const (
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
 // refused the same way, naming the one that replaced it. The names are few enough that a switch
-// reads as one thing, where cmd/dispatch/subcommands.go, with many more, keeps a table.
+// reads as one thing, where cmd/dispatchd/subcommands.go, with many more, keeps a table.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case endSessionsCommand:
@@ -2252,7 +2252,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 // IAM token minter included (openStore), and it binds no listener. It does not migrate: an image
 // older than this subcommand cannot be allowed to boot and migrate the database because a
 // deployment asked it to end some sessions, so the schema is whatever the servers have already
-// applied (cmd/dispatch's subcommands, in cmd/dispatch/subcommands.go, take the opposite view, and
+// applied (cmd/dispatchd's subcommands, in cmd/dispatchd/subcommands.go, take the opposite view, and
 // say why: each of them exists to work on a schema it brings up to date first).
 func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) int {
 	login = record.CanonicalLogin(login)

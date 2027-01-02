@@ -49,7 +49,7 @@ filegroup(
             package == root or package.startswith(root + "/")
             for root in [
                 "dispatch",
-                "packages/envoy/cmd/dispatch",
+                "packages/envoy/cmd/dispatchd",
                 "packages/envoy/going",
                 "packages/envoy/internal/codesurvival",
                 "packages/envoy/internal/dispatch",

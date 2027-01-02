@@ -26,6 +26,7 @@ Each item below names an input and its default, then what it means.
 - `--commit` — required
 
   the commit whose Dispatch the run builds, which this checkout must hold.
+  The run builds the server's directory before the move where the commit predates the move to `cmd/dispatchd`.
   To check a change before its merge, make the merge of its head with the default branch in the checkout and name that merge.
   To check a deployment, check out the commit it serves and name it.
 
