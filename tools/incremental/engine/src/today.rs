@@ -1,5 +1,6 @@
 //! What is found today, and the layers: answers that are kept with what they rest on.
 
+use crate::ability::ABILITIES;
 use crate::decide::holds;
 use crate::facts::{Facts, Map, Note, NoteNo, Numbers, QuestionNo, Set, step};
 use crate::left::Marks;
@@ -190,6 +191,8 @@ pub struct Today {
     steady: Map<QuestionNo, Found>,
     of_looks: Option<u64>,
     layers: Map<Key, Layer>,
+    /// The abilities of the plug-in that gave them ([`Today::heard_with`]).
+    abilities: String,
     askers: Numbers<String>,
     /// The answers that a host gave, in whatever form it writes them.
     given: Set<Key>,
@@ -271,9 +274,19 @@ impl Today {
     /// Takes the layers that the store kept.
     pub fn open(store: &mut Store, maker: &Maker) -> Result<Self> {
         let mut askers = Numbers::default();
-        let layers = store.layers(maker, |asker| askers.number(asker))?;
+        let (abilities, layers) = store.layers(maker, |asker| askers.number(asker))?;
         let asks_layers = std::env::var_os(ASK_LAYERS).map(PathBuf::from);
-        Ok(Self { layers, askers, asks_layers, ..Self::default() })
+        Ok(Self { layers, abilities, askers, asks_layers, ..Self::default() })
+    }
+
+    /// The plug-in of now has these abilities. What it said of the same version without one of them can lack what that one finds: a list
+    /// of inputs without an input. The run that the ability starts would note that list anew and hold for good. So the layers of a plug-in
+    /// with others are none. An engine without a plug-in doesn't say it: it takes them as they are, and keeps them as they were.
+    pub fn heard_with(&mut self, abilities: &str) {
+        if self.abilities != abilities {
+            self.layers.clear();
+            abilities.clone_into(&mut self.abilities);
+        }
     }
 
     /// Asks each layer that holds anew from now on, as [`ASK_LAYERS`] says, and adds a line of each to this file.
@@ -288,7 +301,8 @@ impl Today {
 
     /// Keeps the layers in the store.
     pub fn close(&self, store: &Store, maker: &Maker) -> Result<()> {
-        store.keep_layers(maker, self.askers.all(), &self.layers)
+        let by = BTreeMap::from([(ABILITIES.to_owned(), self.abilities.clone())]);
+        store.keep_layers(&Maker { by, ..maker.clone() }, self.askers.all(), &self.layers)
     }
 
     /// The number of an asker.
