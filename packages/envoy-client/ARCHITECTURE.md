@@ -590,6 +590,7 @@ Each host supplies the session identity, working directory and shell environment
   Oh My Pi also writes the answer as text.
   Where the session's records do not hold the change yet, Oh My Pi adds `saved: false`, and Claude Code and Codex say it in `warnings`.
   The listener answers each registration with the warnings of every topic that the session follows, so `warnings` holds a listener warning that begins with a topic, or that names a GitHub repository, only where the call named that topic or a topic of that repository (`warningsForNamedTopics`).
+  It reads a topic's repository as the listener does (`parseGithubRepositoryTopic` in `packages/envoy/cmd/listener/api.go`): the tokens after the owner up to the first GitHub topic kind, joined with `_`, so its list of kinds must hold each of `contracts.GithubTopicKinds`.
   A listener warning that names no topic, such as one about the session's consumer, stays.
   Claude Code's fallback server uses the same builders without `registration_error`: it keeps no follows and tries nothing again, so a registration that fails there undoes the change and throws.
   Its unsubscribe request names `<topic>` together with `<topic>.>`, unless it still follows `<topic>` in either spelling.

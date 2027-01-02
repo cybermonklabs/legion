@@ -1,10 +1,12 @@
 kind: Fixed
 body: |-
-  In Claude Code and Codex, `envoy_subscribe` shows only the listener's warnings about the topics that the
-  call names. It no longer repeats, in each answer, a warning for every topic that the session already
-  follows, such as the notice about each pull request topic that an earlier call followed.
-  The listener's notice that a task subagent's reply address is in the old form is not shown, in that answer
-  or in the topic warnings at a start on the relay.
+  In Claude Code and Codex, `envoy_subscribe` shows topic and GitHub repository warnings only
+  for the current call, not for earlier subscriptions. Warnings that do not refer to a topic or
+  repository still appear.
+
+  The old-form notice for a task subagent's reply address is omitted from `envoy_subscribe`
+  answers and from relay startup warnings. Other listener warnings at relay startup still
+  need to begin with the exact spelling of a startup topic.
 time: 2027-01-02T10:16:32Z
 custom:
   Issue: INFRA-9191

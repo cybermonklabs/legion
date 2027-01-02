@@ -209,6 +209,47 @@ describe("the warnings a subscribe tool shows", () => {
     expect(warningsForNamedTopics(warned, [issue])).toEqual([oldIssue]);
   });
 
+  test("show a GitHub wiring check failure only to a call for that repository", () => {
+    const unavailable = "could not verify GitHub wiring for acme/widgets: request timed out";
+    expect(warningsForNamedTopics(answered(unavailable), ["team.deploys"])).toEqual([]);
+    expect(warningsForNamedTopics(answered(unavailable), [pull])).toEqual([unavailable]);
+  });
+
+  test("match the listener's repository keys for dotted names and terminal kinds", () => {
+    const tools =
+      "no GitHub event for acme/widgets_tools in the stream's retention window; is the App installed there?";
+    const body = "could not verify GitHub wiring for acme/widgets_body: request timed out";
+    const warned = answered(unwired, tools, body);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.tools.pr.7"])).toEqual([tools]);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.body.pr.7"])).toEqual([body]);
+    expect(warningsForNamedTopics(warned, ["github.acme.widgets.body"])).toEqual([unwired]);
+  });
+
+  test("keep a colon in a warned topic, but not the colon that separates a GitHub warning", () => {
+    const probe = "notifications.lxspec.probe:";
+    const github = "notifications.github.acme.widgets.tools:";
+    const uncaptured = uncapturedTopicWarning(probe, session);
+    const misspelled = `${github}: "tools:" after acme/widgets is not a GitHub topic kind (pr), and a dot in a repository name is written "_"`;
+    const warned = answered(uncaptured, misspelled);
+    expect(warningsForNamedTopics(warned, [probe, github])).toEqual([uncaptured, misspelled]);
+    expect(
+      warningsForNamedTopics(warned, [
+        "notifications.lxspec.probe",
+        "notifications.github.acme.widgets.tools",
+      ])
+    ).toEqual([]);
+  });
+
+  test("match a short listener refusal to the canonical topic", () => {
+    const refusal =
+      "team.deploys was not registered: the consumer filter carries only topics that begin with notifications.";
+    expect(
+      warningsForNamedTopics({ session_id: session, warnings: [refusal] }, [
+        "notifications.team.deploys",
+      ])
+    ).toEqual([refusal]);
+  });
+
   test("never show the old-form notice of a task subagent's address, which the plugin registers itself", () => {
     const address = taskSubagentAddress(session, "child");
     if (address === undefined) throw new Error("the child has no address");

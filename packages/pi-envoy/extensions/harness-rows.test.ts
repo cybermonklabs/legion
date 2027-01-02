@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, renameSync, rmdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DEFAULT_HEARTBEAT_MS } from "@legion/envoy-client/envoy-settings";
@@ -58,7 +58,10 @@ delete process.env.ENVOY_CONFIG_FILE;
 const entry: EnvoyModule = await import("./envoy.ts?harness-rows").finally(restoreEntryLoad);
 
 useExtensionHarness();
-restoreEnvironment(["ENVOY_ROLE_TOPICS", "ENVOY_ASKED_FILE"]);
+restoreEnvironment(["ENVOY_ROLE_TOPICS", "ENVOY_ASKED_FILE", "ENVOY_INBOUND"]);
+beforeEach(() => {
+  delete process.env.ENVOY_INBOUND;
+});
 
 const scratch = temporaryDirectories("harness-rows");
 

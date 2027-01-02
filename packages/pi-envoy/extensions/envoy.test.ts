@@ -28245,6 +28245,68 @@ describe("envoy OMP extension", () => {
     expect(fixture.commands.map((command) => command.name)).toContain("whoami");
   });
 
+  test("envoy_subscribe beside Envoy's program leaves out warnings for earlier subscriptions", async () => {
+    const session = "ses_beside_warnings";
+    const earlier = "notifications.team.earlier";
+    const current = "notifications.team.deploys";
+    const directory = mkdtempSync(join(tmpdir(), "envoy-beside-"));
+    const socket = join(directory, "program.sock");
+    const followed = new Set<string>();
+    const server = Bun.serve({
+      unix: socket,
+      async fetch(request) {
+        if (request.method !== "POST" || new URL(request.url).pathname !== "/subscribe") {
+          return Response.json({ error: "unexpected request" }, { status: 404 });
+        }
+        const { topics } = (await request.json()) as { topics: string[] };
+        for (const topic of topics) followed.add(topic);
+        return response({
+          added: topics,
+          already: [],
+          refused: [],
+          warnings: [...followed].map((topic) => uncapturedTopicWarning(topic, session)),
+        });
+      },
+    });
+    rowShutdown(async () => {
+      await server.stop(true);
+      rmSync(directory, { recursive: true, force: true });
+    });
+    const restore = captureEnvironment(["ENVOY_INBOUND", "ENVOY_AGENT_SOCKET"]);
+    process.env.ENVOY_INBOUND = "off";
+    process.env.ENVOY_AGENT_SOCKET = socket;
+    const standIn = rowFetch();
+    globalThis.fetch = standInFetch((input, init) =>
+      init?.unix === undefined ? standIn(input, init) : originalFetch(input, init)
+    );
+    try {
+      const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?beside-warnings");
+      const fixture = createPi();
+      await envoyExtension(fixture.pi);
+      const context = sessionContext(session);
+      rowSessionShutdown(fixture, context);
+      await fixture.handlers.get("session_start")?.({}, context);
+      const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+      if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+      const follow = (topic: string) =>
+        subscribe.execute("", { topics: [topic] }, undefined, undefined, context);
+
+      const first = await follow(earlier);
+      expect(first.details).toMatchObject({
+        added: [earlier],
+        warnings: [uncapturedTopicWarning(earlier, session)],
+      });
+      const second = await follow(current);
+      expect(second.details).toMatchObject({
+        added: [current],
+        warnings: [uncapturedTopicWarning(current, session)],
+      });
+      expect(second.content[0]?.text).not.toContain(earlier);
+    } finally {
+      restore();
+    }
+  });
+
   for (const { slug, name, configure, why } of [
     {
       slug: "seed-refused",
