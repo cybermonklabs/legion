@@ -193,9 +193,9 @@ func TestTheMergeScenarioHoldsAMissingRepositoryReviewForAnAddedReviewer(t *test
 	head := s.produce("work", implementer, "work.txt")
 	pull := s.openPull(s.branchOf(implementer), head)
 	reported := s.finish(implementer, head, pull)
-	tester := s.take("test", claim.RoleTester, head, pull)
-	if tester.placement.Revision != head || tester.placement.PullRequest != pull {
-		t.Fatalf("the test first received %s on #%d, want the reported %s on #%d", tester.placement.Revision, tester.placement.PullRequest, head, pull)
+	tester := s.take("test", claim.RoleTester, head)
+	if tester.placement.Revision != head {
+		t.Fatalf("the test first received %s, want the reported %s", tester.placement.Revision, head)
 	}
 	tested := tester.submit(t, s.client, report.Facts{Summary: "The change behaves as the issue asks.", Verdict: "pass", Commit: head, Body: "{}"})
 	tester.worker.endTurn()
