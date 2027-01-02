@@ -66,6 +66,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/core/documentkit",
         "//packages/envoy/internal/dispatch/api/core/legionkit",
         "//packages/envoy/internal/dispatch/api/core/requestkit",
+        "//packages/envoy/internal/dispatch/api/core/sightkit",
         "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/github",

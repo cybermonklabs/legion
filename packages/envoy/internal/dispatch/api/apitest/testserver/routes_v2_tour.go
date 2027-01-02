@@ -36,25 +36,23 @@ import (
 )
 
 type TourStep struct {
-	Method            string
-	Pattern           string
-	Internal          bool
-	Name              string
-	Setup             func(t *testing.T, tour *RouteTour) TourRequest
-	SetupIsolated     func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest)
-	Status            int
-	Missing           []TourMissing
-	NoCredential      apicode.Code
-	ReplayMoves       []string
-	NeverKept         bool
-	RefusesUndeclared bool
-	UndeclaredCode    apicode.Code
-	Unowned           bool
-	File              string
-	Compared          bool
-	Outside           bool
-	Unserved          string
-	Refused           func(body []byte) string
+	Method        string
+	Pattern       string
+	Internal      bool
+	Name          string
+	Setup         func(t *testing.T, tour *RouteTour) TourRequest
+	SetupIsolated func(t *testing.T, register RegisterServer) (*RouteTour, TourRequest)
+	Status        int
+	Missing       []TourMissing
+	NoCredential  apicode.Code
+	ReplayMoves   []string
+	NeverKept     bool
+	Unowned       bool
+	File          string
+	Compared      bool
+	Outside       bool
+	Unserved      string
+	Refused       func(body []byte) string
 }
 
 type TourRequest struct {

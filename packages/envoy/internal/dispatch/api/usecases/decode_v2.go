@@ -19,7 +19,6 @@ import (
 
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -499,33 +498,21 @@ func (d *V2Decoder) readUpload(r *http.Request, decoded *core.V2Request) error {
 	if err != nil {
 		return err
 	}
-	declared := core.MembersDeclaredBy(d.BodyType)
-	var ignored []string
-	for name := range form.Value {
-		if _, ok := declared[name]; !ok && name != contracts.DispatchUploadSourceField {
-			ignored = append(ignored, name)
-		}
-	}
-	for name := range form.File {
-		if name != requestkit.UploadFilePart {
-			ignored = append(ignored, name)
-		}
-	}
+	ignored := routing.UndeclaredParts(form, core.MembersDeclaredBy(d.BodyType))
 	if len(ignored) > 0 {
-		slices.Sort(ignored)
 		if err := d.refuseNamesForTheSwitch(ignored); err != nil {
 			return err
 		}
 		slog.DebugContext(r.Context(), "dispatch: upload fields the route does not declare were ignored", "route", r.Pattern, "fields", ignored)
 	}
-	decoded.Body = body
-	files := form.File[requestkit.UploadFilePart]
+	decoded.Body, decoded.Form, decoded.UndeclaredParts = body, form.Value, ignored
+	files := form.File[routing.UploadFilePart]
 	switch len(files) {
 	case 0:
 		return nil
 	case 1:
 	default:
-		return core.Errorf(apicode.InvalidBody, "an upload holds one %s part; this one holds %d", requestkit.UploadFilePart, len(files))
+		return core.Errorf(apicode.InvalidBody, "an upload holds one %s part; this one holds %d", routing.UploadFilePart, len(files))
 	}
 	file, err := files[0].Open()
 	if err != nil {

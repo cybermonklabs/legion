@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -65,8 +64,6 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //     naming the key and every key the route declares, and writes nothing (R4). The document must
 //     list this refusal on the operation, and those of missing-objects and unauthenticated
 //     (HoldRefusalAnswer).
-//   - undeclared-members: each write step sent with a body member, or an upload's field, the
-//     route does not declare is answered the status the step names, as it is without it (R4).
 //   - missing-objects: each step whose path names a stored object, sent naming one that does not
 //     exist, is answered 404 with that object's code (decision 11, R7).
 //   - refused-writer-on-a-key-of-no-issue: each step of a Legion daemon's write, sent by its own
@@ -99,13 +96,20 @@ func TestV2RouteTour(t *testing.T) {
 					route := tour.StepRoute(t, step)
 					tour, request := step.SetupMethod(t, tour)
 					gates.Taken()
-					response := tour.Send(t, route, request, "")
+					sending := tour.Request(t, route, request, "")
+					if route.ReadsStrictly() {
+						askStrictly(sending)
+					}
+					response := tour.Serve(sending)
 					visits.Add(route)
 					for sender, sql := range gates.UntimedQuestions(t, tour.Database) {
 						t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (sightkit.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
 					}
 					if response.Code != step.Status {
 						t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
+					}
+					if route.ReadsStrictly() && step.Status < http.StatusMultipleChoices {
+						requireReadStrictly(t, response)
 					}
 					contract.Hold(t, route, response)
 				})
@@ -147,42 +151,7 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
-		for _, step := range steps {
-			if step.Method == http.MethodGet {
-				continue
-			}
-			if tour.StepRoute(t, step).Body.Kind == requestkit.BodyNoneForTest {
-				continue
-			}
-			t.Run(step.NameMethod(), func(t *testing.T) {
-				route := tour.StepRoute(t, step)
-				tour, request := step.SetupMethod(t, tour)
-				body := request.Body
-				if body == nil {
-					body = map[string]any{}
-				}
-				request.Body = withUndeclaredMember(t, body)
-				if step.RefusesUndeclared {
-					want := cmp.Or(step.UndeclaredCode, apicode.InvalidJSON)
-					sending := tour.Request(t, route, request, "")
-					before := tour.TablesBeforeRefusal(t)
-					response := tour.Serve(sending)
-					if code, text := testserver.RefusalOf(t, response); response.Code != want.Status() || code != want.Name() ||
-						!strings.Contains(text, "zz_undeclared") {
-						t.Fatalf("with a member the route does not declare: answered %d %s, want %d %s naming zz_undeclared",
-							response.Code, response.Body.String(), want.Status(), want.Name())
-					}
-					before.HoldAfterRefusal(t, tour, request, sending, step.NameMethod()+" with an undeclared member")
-					return
-				}
-				if response := tour.Send(t, route, request, ""); response.Code != step.Status {
-					t.Fatalf("with a member the route does not declare: answered %d %s, want %d as without it",
-						response.Code, response.Body.String(), step.Status)
-				}
-			})
-		}
+		testUndeclaredMembers(t, apptest.ReadOnlyTable())
 	})
 
 	t.Run("missing-objects", func(t *testing.T) {

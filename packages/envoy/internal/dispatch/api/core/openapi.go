@@ -9,7 +9,12 @@ import (
 )
 
 func (route ApiRoute) RichRefusals(shape RouteShape) []routing.StatusBody {
-	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument())
+	return WithLayerRefusals(shape.Refusals, route.Decoded(), route.AnswersAmbiguousID(), route.AnswersDeletedDocument(), route.ReadsStrictly())
+}
+
+// ReadsStrictly is whether a request of the route may ask that an undeclared member be refused.
+func (route ApiRoute) ReadsStrictly() bool {
+	return route.Version == ApiV2 && route.Method != http.MethodGet
 }
 
 // AnswersDeletedDocument is whether the route declares that it refuses a deleted document, whose refusal has a
@@ -21,7 +26,7 @@ func (route ApiRoute) AnswersDeletedDocument() bool {
 	})
 }
 
-func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, deletedDocument bool) []routing.StatusBody {
+func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, deletedDocument, readsStrictly bool) []routing.StatusBody {
 	refusals = slices.Clip(refusals)
 	if decoded {
 		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.QueryKeyUnknownBody{}})
@@ -31,6 +36,9 @@ func WithLayerRefusals(refusals []routing.StatusBody, decoded, ambiguousID, dele
 	}
 	if deletedDocument {
 		refusals = append(refusals, routing.StatusBody{Status: http.StatusGone, Body: ArtifactDeletedBody{}})
+	}
+	if readsStrictly {
+		refusals = append(refusals, routing.StatusBody{Status: http.StatusBadRequest, Body: routing.UndeclaredMembersBody{}})
 	}
 	return refusals
 }

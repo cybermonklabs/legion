@@ -81,15 +81,37 @@ func (capture *WriteEventCapture) withhold() {
 	capture.Ids, capture.closed, capture.Complete = nil, true, false
 }
 
-func WantsWriteRecipients(r *http.Request) bool {
+func WantsWriteRecipients(r *http.Request) bool { return prefers(r, routing.RecipientPreference) }
+
+// PrefersStrictReading reports whether the request asks that its body be refused where it holds a
+// member that the route does not declare.
+func PrefersStrictReading(r *http.Request) bool { return prefers(r, routing.StrictReadingPreference) }
+
+func prefers(r *http.Request, wanted string) bool {
 	for _, value := range r.Header.Values("Prefer") {
 		for _, preference := range strings.Split(value, ",") {
-			if strings.TrimSpace(preference) == routing.RecipientPreference {
+			if strings.TrimSpace(preference) == wanted {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+const preferenceApplied = "Preference-Applied"
+
+// ApplyPreference says in the answer that preference was applied, beside each other that was.
+func ApplyPreference(header http.Header, preference string) {
+	dropPreference(header, preference)
+	header.Add(preferenceApplied, preference)
+}
+
+func dropPreference(header http.Header, preference string) {
+	applied := slices.DeleteFunc(slices.Clone(header[preferenceApplied]), func(held string) bool { return held == preference })
+	header.Del(preferenceApplied)
+	for _, held := range applied {
+		header.Add(preferenceApplied, held)
+	}
 }
 
 type RecipientJSON struct {
@@ -191,7 +213,7 @@ func DeliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 		(status == http.StatusNoContent || recipients != nil || bytes.HasPrefix(bytes.TrimSpace(body), []byte("[")))
 	if nonObject {
 		MergeWriteVary(w.Header(), []string{"Prefer"})
-		w.Header().Del("Preference-Applied")
+		dropPreference(w.Header(), routing.RecipientPreference)
 		if WantsWriteRecipients(r) {
 			if recipients == nil {
 				recipients = &model.WriteRecipients{Items: []model.WriteRecipient{}, EventIDs: []int64{}}
@@ -207,7 +229,7 @@ func DeliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 			body = append(encoded, '\n')
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Del("Content-Length")
-			w.Header().Set("Preference-Applied", routing.RecipientPreference)
+			ApplyPreference(w.Header(), routing.RecipientPreference)
 		}
 	}
 	w.WriteHeader(status)

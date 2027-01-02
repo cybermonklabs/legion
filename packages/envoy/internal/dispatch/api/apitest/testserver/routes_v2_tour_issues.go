@@ -270,12 +270,10 @@ func issuesTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a milestone recorded", Status: http.StatusOK, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: onIssue(nil, func(*testing.T, *RouteTour, apitest.TourIssue) any { return createMilestone }),
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/issues/{key}", Name: "a milestone removed", Status: http.StatusOK, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: onIssue(nil, func(t *testing.T, tour *RouteTour, issue apitest.TourIssue) any {
 				seedMilestone(t, tour, issue)
 				return map[string]any{"milestones": map[string]any{DriveMilestoneID: nil}}
@@ -415,12 +413,10 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Status: http.StatusCreated,
 			Setup: carriesResult, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries/dry-run", Status: http.StatusOK,
 			Setup: carriesResult, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.ResultInput,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/results", Status: http.StatusCreated,

@@ -90,6 +90,14 @@ type QueryKeyUnknownBody struct {
 	Declared []string `json:"declared"`
 }
 
+// UndeclaredMembersBody is the refusal of a write that asked for the strict reading. Undeclared names
+// each member of the body by its path, such as ops[2].titel, and each field of an upload's form.
+type UndeclaredMembersBody struct {
+	Code       string   `json:"code"`
+	Error      string   `json:"error"`
+	Undeclared []string `json:"undeclared"`
+}
+
 // QueryRefusal is a query the query model refuses: the code and the message the decoder answers
 // it with (ReadQuery), the refusal errorf makes of them.
 type QueryRefusal struct {

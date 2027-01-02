@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -116,7 +117,7 @@ func (w *WriteRecipientWriter) WriteJSON(status int, body any) {
 		return
 	}
 	if preferred {
-		w.Header().Set("Preference-Applied", routing.RecipientPreference)
+		sightkit.ApplyPreference(w.Header(), routing.RecipientPreference)
 	}
 	if status == http.StatusNoContent {
 		status = http.StatusOK

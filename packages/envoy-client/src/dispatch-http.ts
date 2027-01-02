@@ -280,6 +280,10 @@ export interface DirectReplyRead {
   readonly duplicate?: boolean;
 }
 
+export interface StrictReading {
+  readonly membersUnchecked?: () => void;
+}
+
 export type RouteAnswer =
   | { readonly status: number; readonly payload: unknown }
   | { readonly status: number; readonly body: Uint8Array; readonly type: string | undefined };
@@ -1804,6 +1808,13 @@ const WRITE_RECIPIENTS_PREFERENCE = 'return=representation; include="dispatch-re
 const MILESTONES_UNSUPPORTED =
   "This Dispatch server does not support milestones yet, so nothing was saved.";
 
+const STRICT_READING_PREFERENCE = "handling=strict";
+
+function readStrictly(response: Response): boolean {
+  const applied = response.headers.get("Preference-Applied") ?? "";
+  return applied.split(",").some((preference) => preference.trim() === STRICT_READING_PREFERENCE);
+}
+
 export interface DispatchClientOptions {
   readonly signal?: AbortSignal | undefined;
   readonly deadlineMs?: number | undefined;
@@ -2457,8 +2468,13 @@ export class DispatchClient {
     return this.#route("GET", path, undefined, read);
   }
 
-  async sendRoute(method: DispatchApiMethod, path: string, body?: string): Promise<RouteAnswer> {
-    return this.#route(method, path, body);
+  async sendRoute(
+    method: DispatchApiMethod,
+    path: string,
+    body?: string,
+    strict?: StrictReading
+  ): Promise<RouteAnswer> {
+    return this.#route(method, path, body, {}, strict);
   }
 
   async myInbox(read: AsOfRead = {}): Promise<MeInbox> {
@@ -4183,7 +4199,8 @@ export class DispatchClient {
     method: "GET" | DispatchApiMethod,
     path: string,
     body?: string,
-    read: CutlessRead = {}
+    read: CutlessRead = {},
+    strict?: StrictReading
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
     const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
@@ -4199,7 +4216,7 @@ export class DispatchClient {
           encoded,
           "application/json",
           undefined,
-          undefined,
+          strict === undefined ? undefined : { Prefer: STRICT_READING_PREFERENCE },
           false,
           []
         ));
@@ -4211,6 +4228,7 @@ export class DispatchClient {
       void response.body?.cancel().catch(() => undefined);
       const message = "Dispatch session move reservation response body omitted";
       if (!response.ok) throw new Error(`${message} (HTTP ${response.status})`);
+      if (!readStrictly(response)) strict?.membersUnchecked?.();
       return { status: response.status, payload: { message, status: response.status } };
     }
     const { answer: response, presentations } = await this.#send(
@@ -4222,7 +4240,10 @@ export class DispatchClient {
       undefined,
       writes
         ? {
-            Prefer: WRITE_RECIPIENTS_PREFERENCE,
+            Prefer:
+              strict === undefined
+                ? WRITE_RECIPIENTS_PREFERENCE
+                : `${WRITE_RECIPIENTS_PREFERENCE}, ${STRICT_READING_PREFERENCE}`,
             ...(keyed ? { [IDEMPOTENCY_KEY_HEADER]: crypto.randomUUID() } : {}),
           }
         : undefined,
@@ -4234,6 +4255,7 @@ export class DispatchClient {
         payload: await this.#response(method, url, response, writes),
       };
     }
+    if (!readStrictly(response)) strict?.membersUnchecked?.();
     const answer = await this.#routeAnswer(method, url, response, presentations, writes);
     this.#answeredAtCut(url, response, read);
     return answer;

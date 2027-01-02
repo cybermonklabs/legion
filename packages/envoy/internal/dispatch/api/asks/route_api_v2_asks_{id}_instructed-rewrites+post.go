@@ -21,8 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "PUT /api/v2/asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader with the person's own instructions, {instructions}, which " +
 			"the rewrite follows within the rules of what a rewrite keeps; it is POST /asks/{id}/rewrites in every other way, " +
 			"and answers as it does: 202 at once with {ask_id, started, rewrite}. The body is optional: no body, {} and " +
-			"instructions of white space alone rewrite with none. A member the body does not declare is 400 INVALID_JSON " +
-			"naming it, and instructions of null 400 INVALID_JSON, before the ask is read. More than " +
+			"instructions of white space alone rewrite with none. Instructions of null are 400 INVALID_JSON, before the ask is read. " +
+			routing.AlwaysRefuses("an undeclared member", "the body", apicode.InvalidJSON) + " More than " +
 			core.RouteDescriptionNumbers.Sprintf("%d", askroutes.MaxInstructions) + " characters, counted as code points once the " +
 			"white space at both ends is trimmed, is 400 REWRITE_INSTRUCTIONS_TOO_LONG before any run starts. A run's " +
 			"instructions are its rewrite's instructions in every ask read, and the reason of its applied rewrite's " +

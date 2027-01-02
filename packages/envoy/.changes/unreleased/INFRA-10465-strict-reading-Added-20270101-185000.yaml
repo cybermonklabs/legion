@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A write of Dispatch's `/api/v2` with `Prefer: handling=strict` is refused where its body holds a
+  member, or its upload a form field, that the route does not declare. The answer is
+  `400 INVALID_INPUT`, `undeclared` names each such member by its path, such as `ops[2].titel`, and
+  nothing is stored. An answer that was read so says `Preference-Applied: handling=strict`. Without
+  the header an unknown member is ignored as before. The description of a route that refuses a
+  member from every caller now says which member, where and with which code.
+time: 2027-01-01T18:50:00Z
+custom:
+    Issue: INFRA-10465

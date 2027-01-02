@@ -16,8 +16,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Description: "Record one result of one check of the spec files, written by the CI job that ran it {commit, check, " +
 			"verdict, observed}: only a results token, which the secrets broker mints for one GitHub Actions run, writes it " +
 			"(403 RESULTS_SCOPE_REQUIRED for every other credential). A commit that is no commit id, a blank check or a " +
-			"verdict that is none of pass, fail and could_not_run is 400 RESULT_INPUT, and a member the body does not " +
-			"declare is ignored, except role in any case, which is 400 RESULT_INPUT, logged as each refusal of a body that names role. A results token writes the results of the project it names alone: any other project's path " +
+			"verdict that is none of pass, fail and could_not_run is 400 RESULT_INPUT. " +
+			routing.AlwaysRefuses("the member role", "the body", apicode.ResultInput) + " Dispatch logs each refusal of a body that names role, in any case. A results token writes the results of the project it names alone: any other project's path " +
 			"is 403 PROJECT_SCOPE, whether or not that project exists, and a person who may not see the project is answered " +
 			"404 PROJECT_NOT_FOUND. " +
 			specResultProofText + " 502 GITHUB_UNREADABLE when GitHub does not answer the read of the spec files or the " +

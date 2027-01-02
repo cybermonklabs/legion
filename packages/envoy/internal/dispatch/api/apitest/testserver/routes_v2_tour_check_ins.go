@@ -96,7 +96,6 @@ func checkInsTourSteps() []TourStep {
 	return []TourStep{
 		{
 			Method: http.MethodPatch, Pattern: issue, Name: "a check-in turned on", Status: http.StatusOK, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(func(t *testing.T, tour *RouteTour) (string, any) {
 				issue := tour.Issue(t)
 				session := tourKnownRecipient(t, tour, issue)
@@ -105,12 +104,10 @@ func checkInsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: issue, Name: "a check-in paused", Status: http.StatusOK, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(checkedIn(map[string]any{"state": "paused"})),
 		},
 		{
 			Method: http.MethodPatch, Pattern: issue, Name: "a check-in moved", Status: http.StatusOK, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(func(t *testing.T, tour *RouteTour) (string, any) {
 				issue, _ := tourCheckedIn(t, tour)
 				return issue.Key, map[string]any{"thread_id": tour.Comment(t, issue)}
@@ -118,7 +115,6 @@ func checkInsTourSteps() []TourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: issue, Name: "a check-in removed", Status: http.StatusOK, Missing: issueMissing,
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
 			Setup: on(checkedIn(nil)),
 		},
 		{

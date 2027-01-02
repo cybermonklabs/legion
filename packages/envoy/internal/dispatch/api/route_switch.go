@@ -59,6 +59,8 @@ type switchCase struct {
 
 type admittedKey struct{}
 
+type servedSwitchKey struct{}
+
 func (s *server) newRouteSwitch(route core.ApiRoute) *routeSwitch {
 	served := &routeSwitch{server: s, route: route, places: map[string]routing.RequestPart{}, whole: map[string]bool{},
 		cases: map[string]*switchCase{}, dry: map[string]*switchCase{}}
@@ -104,6 +106,14 @@ func (served *routeSwitch) fields() []string {
 	}
 	slices.Sort(fields)
 	return slices.DeleteFunc(slices.Compact(fields), func(field string) bool { return slices.Contains(served.route.By.Finds, field) })
+}
+
+func (served *routeSwitch) membersOfCases() []string {
+	members := append(served.fields(), served.route.By.Value)
+	for held := range served.entries() {
+		members = slices.AppendSeq(members, maps.Keys(held.members))
+	}
+	return members
 }
 
 func (served *routeSwitch) placeOf(field string) routing.RequestPart {
@@ -616,7 +626,7 @@ func (served *routeSwitch) takers(takes func(*switchCase) bool) string {
 }
 
 func (served *routeSwitch) entryRequest(r *http.Request, chosen *switchCase, values map[string]string, body []byte, members []core.BodyMember) *http.Request {
-	entry := r.Clone(r.Context())
+	entry := r.Clone(context.WithValue(r.Context(), servedSwitchKey{}, served))
 	entry.Pattern = chosen.entry.Method + " " + chosen.entry.Pattern
 	for wildcard, value := range values {
 		entry.SetPathValue(wildcard, value)

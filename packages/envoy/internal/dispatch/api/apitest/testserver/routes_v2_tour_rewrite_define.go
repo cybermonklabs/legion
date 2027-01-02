@@ -26,8 +26,7 @@ func rewriteDefineTourSteps() []TourStep {
 					Body: map[string]any{"instructions": "Make it shorter."}, As: alice,
 				}
 			},
-			Missing:           []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.AskNotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/asks/{id}/rewrite", Status: http.StatusOK,
@@ -51,8 +50,7 @@ func rewriteDefineTourSteps() []TourStep {
 					Body: map[string]any{"instructions": "Make it shorter."}, As: alice,
 				}
 			},
-			Missing:           []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
-			RefusesUndeclared: true,
+			Missing: []TourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.NotFound}},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/asks/{id}/rewrites/stream", Status: http.StatusOK,

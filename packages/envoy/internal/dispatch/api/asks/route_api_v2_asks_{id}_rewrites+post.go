@@ -43,7 +43,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"owned by a deleted document is 410 ARTIFACT_DELETED, naming " +
 			"who deleted it and when, before any model call. It needs the person scope, and with no model group for Rewrite and Define " +
 			"(DISPATCH_REWRITE_DEFINE_MODEL_*) it is 503 REWRITE_NO_MODEL. A Dispatch-Test-Model header is 400 " +
-			"TEST_MODEL_REFUSED: a deployment serves no test model.",
+			"TEST_MODEL_REFUSED: a deployment serves no test model. " +
+			routing.AlwaysRefuses("an undeclared member", "the body", apicode.InvalidJSON),
 		Handler:     func(w http.ResponseWriter, r *http.Request) { (&Server{Server: s}).AskRoutes().Rewrite(w, r) },
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "rewrites", Kind: routing.KindCollection,

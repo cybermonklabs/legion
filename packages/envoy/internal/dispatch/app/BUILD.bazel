@@ -49,6 +49,7 @@ go_test(
         "scratch_rig_test.go",
         "scratch_write_test.go",
         "sets_test.go",
+        "strict_reading_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/asof:testdata/absent-fields.json",  # keep

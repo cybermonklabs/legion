@@ -1,6 +1,7 @@
 package routing
 
 import (
+	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/absent"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
@@ -483,6 +484,24 @@ type RouteIndexPosition struct {
 }
 
 const RecipientPreference = `return=representation; include="dispatch-recipients"`
+
+const StrictReadingPreference = "handling=strict"
+
+// AlwaysRefuses is the sentence of a route's description that names a member which the route refuses
+// whether its request asked for the strict reading or not. what is "an undeclared member" or, for one
+// member, "the member attempt". place is "the body", "a body with check_in" where only such a body is
+// refused, the member that holds it, such as "artifact_refusal", "an item of milestones" where each
+// object that the member holds under a name does, or the operation of a list that does, such as "a
+// replace in ops".
+func AlwaysRefuses(what, place string, code apicode.Code) string {
+	return fmt.Sprintf("This route always refuses %s of %s, with %d %s.", what, place, code.Status(), code.Name())
+}
+
+const StrictReadingDescription = "A write ignores a member of its body that the route does not declare, unless the operation says that it always refuses one. " +
+	"With Prefer: " + StrictReadingPreference + " the write is refused instead (400 INVALID_INPUT) and stores nothing: undeclared names each such member by its path, such as ops[2].titel, and each such field of an upload's form. " +
+	"Under a value that this document describes as free JSON no member is named. " +
+	"An answer that was read so says Preference-Applied: " + StrictReadingPreference + ". " +
+	"A repeat under an Idempotency-Key gets its kept answer, without that header."
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. " +

@@ -75,6 +75,7 @@ go_test(
         "registry_test.go",
         "schema_names_test.go",
         "test_hook_test.go",
+        "upload_parts_test.go",
         "write_test.go",
     ],
     embed = [":routing"],

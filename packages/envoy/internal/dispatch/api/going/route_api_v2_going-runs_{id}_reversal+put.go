@@ -13,9 +13,10 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/going-runs/{id}/reversal", Caller: routing.Caller{Kind: routing.CallerSignInPerson}, Versions: routing.OnlyV2,
-		Sight:       routing.SightOwn,
-		Description: "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them.",
-		Handler:     (&Server{Server: s}).reverseGoingRun, Resource: "reversal", Kind: routing.KindSingleton,
+		Sight: routing.SightOwn,
+		Description: "Undo the signed-in person's own finished run. No request body. The server writes back only the fields still as the run left them and reports fields kept because a later writer changed them. " +
+			routing.AlwaysRefuses("an undeclared member", "the body", apicode.GoingPlanReviewInput),
+		Handler: (&Server{Server: s}).reverseGoingRun, Resource: "reversal", Kind: routing.KindSingleton,
 		Scope:                  routing.ScopeDeployment,
 		Shape:                  core.RouteShape{Status: http.StatusOK, Response: goingplan.Undo{}, Also: []routing.StatusBody{{Status: http.StatusForbidden}}},
 		AuthorizeBeforeRun:     (&Server{Server: s}).authorizeGoingReversal,

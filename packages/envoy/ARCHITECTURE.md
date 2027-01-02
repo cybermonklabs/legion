@@ -1617,6 +1617,15 @@ The six share one module, which pins their dependency versions, and one image; t
   The server does not start with a row whose internal address names no program, or has other path values than the row.
   That a mount names a program is held by `TestTheInternalCallsStandInTheirOwnDocumentAlone` alone.
 
+- A write of `/api/v2` ignores a member of its body that the route does not declare, and a request with `Prefer: handling=strict` asks that such a write be refused instead.
+  One layer does this for every write (`refuseUndeclaredMembers`, `internal/dispatch/api/undeclared_members.go`), at the public address and at the internal one, so a route states nothing for it.
+  The answer is `400 INVALID_INPUT`, and its `undeclared` names each such member by its path, such as `ops[2].titel`, and each such field of an upload's form.
+  A member is declared where the OpenAPI document declares it, so none is named under a value that the document leaves as free JSON.
+  A write that was read so says `Preference-Applied: handling=strict`, and `dispatch api`, which asks for it on every write, warns where that is missing.
+  The layer stands behind the kept answer of a request key, so a repeat gets its first answer, and after such a refusal of a JSON body the key takes the corrected one.
+  A body that is too large, no JSON or of a wrong type gets the route's own refusal.
+  A route may refuse a member from every caller, and its description then holds the sentence of `routing.AlwaysRefuses`, which names the member, the place and the code: `TestV2RouteTour` sends the member there.
+
 - A Legion worker reads its task with `GET /api/internal/agents/{session_id}/task`, which needs no issue and no launch: the proven session is the whole question, and only that session may ask it.
   A session can have several open launches, and the order in which it gets them is fixed: first the one whose text it has read and not reported, the earliest read first, then the one whose text was saved first.
   So a read that is sent again after a lost answer gives the same launch.

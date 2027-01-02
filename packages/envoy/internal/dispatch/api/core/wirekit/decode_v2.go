@@ -20,15 +20,17 @@ import (
 type PageQuery = routing.PageQuery
 
 type V2Request struct {
-	Query     any                        `json:"-" dispatch:"private"`
-	Values    map[string][]string        `json:"-" dispatch:"private"`
-	Page      *keyset.Page               `json:"-" dispatch:"private"`
-	Body      any                        `json:"-" dispatch:"private"`
-	BodyRead  bool                       `json:"-" dispatch:"private"`
-	Delegated bool                       `json:"-" dispatch:"private"`
-	Members   map[string]json.RawMessage `json:"-" dispatch:"private"`
-	Raw       []byte                     `json:"-" dispatch:"private"`
-	File      *routing.UploadFile        `json:"-" dispatch:"private"`
+	Query           any                        `json:"-" dispatch:"private"`
+	Values          map[string][]string        `json:"-" dispatch:"private"`
+	Page            *keyset.Page               `json:"-" dispatch:"private"`
+	Body            any                        `json:"-" dispatch:"private"`
+	BodyRead        bool                       `json:"-" dispatch:"private"`
+	Delegated       bool                       `json:"-" dispatch:"private"`
+	Members         map[string]json.RawMessage `json:"-" dispatch:"private"`
+	Raw             []byte                     `json:"-" dispatch:"private"`
+	File            *routing.UploadFile        `json:"-" dispatch:"private"`
+	Form            map[string][]string        `json:"-" dispatch:"private"`
+	UndeclaredParts []string                   `json:"-" dispatch:"private"`
 }
 
 type V2RequestKey struct{}

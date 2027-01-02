@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -21,11 +22,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ACTOR_KIND otherwise), and another session and a person are 403 ACTOR_SESSION_MISMATCH. So is a credential that " +
 			"proves no session where a project of the session records proven sessions: the project Dispatch's record of " +
 			"the session places it in, one that a credential of the session listed, or one that it wrote in. Each " +
-			"refusal writes nothing. A body that names no change or a member the route does not take, a count that is " +
+			"refusal writes nothing. A body that names no change, a count that is " +
 			"missing, below 0 or above 2147483647, a count above 0 without a reason Dispatch knows, a count of 0 " +
 			"with a reason, and a session_id that is no session id are 400 INVALID_INPUT. Answers 200 {outcome: set, held_messages}, with the value as it is " +
 			"now stored. 503 SESSION_UNRECORDED where Dispatch holds no record of the session, which it makes at the " +
-			"session's use and which this change never makes: send it again.",
+			"session's use and which this change never makes: send it again. " +
+			routing.AlwaysRefuses("an undeclared member", "the body", apicode.InvalidInput) + " " +
+			routing.AlwaysRefuses("an undeclared member", "held_messages", apicode.InvalidInput),
 		Handler:  (&Server{Server: s}).changeAgent,
 		Resource: "agents", Kind: core.KindItemForAPI, Key: "{session_id}",
 		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: agentChangeInput{}},

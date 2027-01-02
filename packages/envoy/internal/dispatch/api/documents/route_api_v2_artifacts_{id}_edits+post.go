@@ -33,6 +33,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
+			routing.AlwaysRefuses("an undeclared member", "a replace in ops", apicode.ReplaceFields) + " " +
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:    (&Server{Server: s}).editArtifactV2,
 		OwnerRules: []store.OwnerRule{store.OwnerWeighsRelatedTerms},

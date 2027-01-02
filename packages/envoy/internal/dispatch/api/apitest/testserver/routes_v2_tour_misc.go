@@ -132,7 +132,6 @@ func miscTourSteps() []TourStep {
 					As:   PeopleSession(t, tour, tour.Issue(t), session),
 				}
 			},
-			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidInput,
 		},
 		{
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,

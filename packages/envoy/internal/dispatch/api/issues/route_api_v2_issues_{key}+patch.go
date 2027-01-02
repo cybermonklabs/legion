@@ -122,7 +122,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the documents and then be refused. A write that keeps "+
 			"priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue "+
 			"above the issue has is none of its own. "+issueRankText+" "+
-			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText, contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
+			"404 ISSUE_NOT_FOUND."+issuekit.IssueCloseChecksText+checkInPatchText+milestonePatchText+" "+
+			routing.AlwaysRefuses("an undeclared member", "a body with check_in", apicode.InvalidBody)+" "+
+			routing.AlwaysRefuses("an undeclared member", "a body with milestones", apicode.InvalidBody)+" "+
+			routing.AlwaysRefuses("an undeclared member", "an item of milestones", apicode.MilestoneInput), contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers),
 		Handler:  write,
 		Resource: "issues", Kind: routing.KindItem, Key: "{key}",
 		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: PatchIssueV2Input{}},

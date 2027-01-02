@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `dispatch api` asks Dispatch to check the body of each write for unknown members. Dispatch refuses a
+  write with a misspelled member, names the member by its path, such as `ops[2].titel`, and stores
+  nothing. Before, it ignored the member and stored the rest. Where the server does not do this check,
+  as an older server and the addresses under `/api/v1` do not, the command says so in one line on
+  standard error.
+time: 2027-01-01T18:50:00Z
+custom:
+    Issue: INFRA-10465

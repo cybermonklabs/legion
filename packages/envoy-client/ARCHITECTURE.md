@@ -1950,6 +1950,10 @@ A plugin that opens `openSessionMailHost` keeps these rules, which the types do 
   A new field or one-word command is a contracts change; multiword names come from `MULTI_WORD_COMMANDS` in `src/dispatch-command.ts`.
   `src/dispatch-execute.ts` carries the command table, so code bundled by either Oh My Pi plugin imports a Dispatch helper from its defining module to avoid pulling that table into the extension.
 
+- `dispatch api` asks for the strict reading of each write (`Prefer: handling=strict`), and no other command does, because its body is the caller's own text, where a name can be misspelled.
+  Dispatch then refuses a member that the route does not declare.
+  An answer that does not say `Preference-Applied: handling=strict` comes from a server or an address that checked nothing, so the command says that in one line on standard error.
+
 - A removed command keeps its name as data in `src/dispatch-retired-commands.ts`: its route, its method, an example body and, where the server takes the call only from some callers, that rule.
   The parser answers the name with one line that holds the whole `dispatch api` call, so an agent that learned the command from an older text can still do the job.
   Where the caller's shell names no usable session, or a host that the program does not know, the line first says what to set right.

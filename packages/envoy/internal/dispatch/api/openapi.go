@@ -840,6 +840,7 @@ type RouteFacts struct {
 	ReportsRecipients bool
 	AmbiguousID       bool
 	DeletedDocument   bool
+	ReadsStrictly     bool
 	Problem           bool
 }
 
@@ -1009,6 +1010,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound, apicode.WriteConflict)
+		if facts.ReadsStrictly {
+			codes = append(codes, apicode.InvalidInput)
+		}
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)
 		}
@@ -1077,8 +1081,8 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
-		DeletedDocument: route.AnswersDeletedDocument(),
-		Problem:         heldToRefusals(route),
+		DeletedDocument: route.AnswersDeletedDocument(), ReadsStrictly: route.ReadsStrictly(),
+		Problem: heldToRefusals(route),
 	}
 	if query, err := route.QuerySchema(); err == nil {
 		_, facts.Offset = query.Field("offset")
@@ -1356,7 +1360,7 @@ func ResponseSet(set routing.AnswerSet, facts RouteFacts) []routing.ResponseEntr
 		at(http.StatusNotModified).Description = "The answer the caller holds under the ETag it sent in " +
 			"If-None-Match stands: this answer carries that ETag and no body."
 	}
-	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID, facts.DeletedDocument) {
+	for _, refusal := range core.WithLayerRefusals(set.Refusals, facts.Decoded, facts.AmbiguousID, facts.DeletedDocument, facts.ReadsStrictly) {
 		if entry := add(refusal); !entry.Plain {
 			entry.Plain, entry.PlainAt = true, len(entry.Bodies)
 		}

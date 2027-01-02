@@ -3755,6 +3755,31 @@ describe("write recipients negotiation", () => {
     }
   });
 
+  test("a write asks for the strict reading only where its caller passes one", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      jsonResponse({}),
+      jsonResponse({}),
+      jsonResponse({}),
+    ]);
+    const client = new DispatchClient(
+      "http://dispatch.test",
+      bearerCredential("secret"),
+      fetchImpl
+    );
+    await client.closeIssue("DSP-1", {
+      request_id: "01234567-0000-4000-8000-000000000002",
+      expected_revision: 3,
+      reason: "The work was superseded.",
+    });
+    await client.sendRoute("POST", "/api/v2/issues/DSP-1/close", "{}");
+    await client.sendRoute("POST", "/api/v2/issues/DSP-1/close", "{}", {});
+    expect(requests.map(({ init }) => new Headers(init.headers).get("Prefer"))).toEqual([
+      'return=representation; include="dispatch-recipients"',
+      'return=representation; include="dispatch-recipients"',
+      'return=representation; include="dispatch-recipients", handling=strict',
+    ]);
+  });
+
   test("a follow answers the follower with the write's recipients beside it", async () => {
     const follower = {
       session_id: "session-1",

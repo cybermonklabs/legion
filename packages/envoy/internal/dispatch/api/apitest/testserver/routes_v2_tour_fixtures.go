@@ -139,7 +139,8 @@ func (tour *RouteTour) TablesBeforeRefusal(t *testing.T) TourTables {
 	return tour.tables(t)
 }
 
-func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request TourRequest, sent *http.Request, what string) {
+// HoldAfterRefusal fails for each table that the refused request changed, but for those in kept.
+func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request TourRequest, sent *http.Request, what string, kept ...string) {
 	t.Helper()
 	AwaitBackgroundWrites(t, tour.Served)
 	AwaitRelayAndOutboxIdle(t, tour.Database)
@@ -148,7 +149,9 @@ func (before TourTables) HoldAfterRefusal(t *testing.T, tour *RouteTour, request
 	proof, carried := apitest.DpopProofOf(t, sent)
 	for _, problem := range apitest.RefusedWriteProblems(before.all, after.all, before.proofs, after.proofs, before.owners, after.owners,
 		proof, carried, tour.ExpectedTie(request.As.Token)) {
-		t.Errorf("%s %s", what, problem)
+		if !slices.ContainsFunc(kept, func(table string) bool { return problem == "changed table "+table }) {
+			t.Errorf("%s %s", what, problem)
+		}
 	}
 }
 

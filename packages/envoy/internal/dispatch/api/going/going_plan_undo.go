@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -179,7 +180,13 @@ func requireAbsentReversalBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.Body == nil || r.Body == http.NoBody {
 		return true
 	}
-	core.WriteError(w, r, apicode.GoingPlanReviewInput, "reversal does not take a request body")
+	refusal := "reversal does not take a request body"
+	if sent, err := io.ReadAll(io.LimitReader(r.Body, core.MaxJSONRequestBytes)); err == nil {
+		if members, err := core.BodyMembers(sent); err == nil && len(members) > 0 {
+			refusal += ", and this one holds " + members[0].Name
+		}
+	}
+	core.WriteError(w, r, apicode.GoingPlanReviewInput, refusal)
 	return false
 }
 

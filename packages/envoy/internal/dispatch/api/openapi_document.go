@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type openAPIEmit struct {
@@ -144,6 +145,7 @@ func internalOpenAPIInfo() openapi31.Info {
 			"programs, so build no other client on them: the public API is /api/v2. Each operation names the " +
 			"programs that it is for (x-programs). A name gives no right: the operation's x-auth says who may call. " +
 			"Requests, answers, refusals and Idempotency-Key work as at /api/v2. " +
+			routing.StrictReadingDescription + " " +
 			"Generated from the rows of Dispatch's route declarations that state an internal address, and from " +
 			"the calls that no row declares (internal_mounts.go), by `envoy-dispatch openapi`. Edit those, never this document: it is assembled from the entries committed " +
 			"under packages/contracts/schemas, and `envoy-dispatch openapi --check` refuses a tree where the entries are stale.")
@@ -183,6 +185,7 @@ func openAPIInfo(version core.ApiVersion) openapi31.Info {
 				"server built with no store (DATABASE_UNAVAILABLE). " +
 				"The delivery and Legion rows of the INFRA-979 tree refuse no query key that they do " +
 				"not declare but as_of (AS_OF_NOT_SERVED), and their PUT and DELETE take no Idempotency-Key. " +
+				routing.StrictReadingDescription + " " +
 				"components.x-refusal-codes lists every code /api/v2 can answer, once; every object a " +
 				"Go struct answers declares each member it can hold and, unless its type writes its own " +
 				"JSON (such as AskApproval), no other.")

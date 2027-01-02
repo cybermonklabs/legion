@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const UploadFilePart = "file"
-
 func WithDecodedV2(r *http.Request, decoded *core.V2Request) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), core.V2RequestKey{}, decoded))
 }

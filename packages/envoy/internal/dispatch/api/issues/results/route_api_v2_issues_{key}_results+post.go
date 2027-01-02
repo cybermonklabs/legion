@@ -21,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
 			checkkit.WholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
-			"Dispatch refuses and logs a body that names role (400 RESULT_INPUT). The stored role is the role the recording session " +
+			routing.AlwaysRefuses("the member role", "the body", apicode.ResultInput) + " Dispatch logs the refusal. The stored role is the role the recording session " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
 			"the empty string for a session that holds none and for a person. While the project of {key} records " +
 			"proven sessions (PATCH /api/v2/projects/<project>), a credential must prove the session and the daemon " +

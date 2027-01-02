@@ -4,6 +4,7 @@ import {
   dispatchSettingWriteMethods,
 } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
+import { formatDispatchWarning } from "../dispatch-warning";
 import { ReadCut } from "./as-of";
 import {
   type DispatchToolResult,
@@ -230,6 +231,9 @@ export function writeRoute(method: string, path: string): WriteRoute | undefined
   )?.row;
 }
 
+const MEMBERS_UNCHECKED =
+  "this server did not check the body for unknown members. If the name of a member is misspelled, the server ignored that member.";
+
 export async function sendApiCall(
   args: ToolArguments,
   client: DispatchClient
@@ -237,6 +241,7 @@ export async function sendApiCall(
   const path = stringArg(args, "path");
   const method = optionalString(args, "method") as DispatchApiMethod | undefined;
   const cuts: ReadCut[] = [];
+  const unchecked: string[] = [];
   const answer =
     method === undefined
       ? await client
@@ -249,8 +254,12 @@ export async function sendApiCall(
           .catch((error: unknown) => {
             throw searchNotRun(error);
           })
-      : await client.sendRoute(method, path, optionalString(args, "body"));
-  const warnings = cuts.map((cut) => cut.line());
+      : await client.sendRoute(method, path, optionalString(args, "body"), {
+          membersUnchecked: () => {
+            unchecked.push(formatDispatchWarning(MEMBERS_UNCHECKED));
+          },
+        });
+  const warnings = [...cuts.map((cut) => cut.line()), ...unchecked];
   const details = { path, ...defined("method", method) };
   const warned = warnings.length === 0 ? {} : { warnings };
   if ("body" in answer) {

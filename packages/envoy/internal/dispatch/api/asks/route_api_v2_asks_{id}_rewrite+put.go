@@ -20,8 +20,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"The body is optional. Its instructions are the person's own, which the rewrite follows within the rules of what a " +
 			"rewrite keeps; no body, {} and instructions of white space alone rewrite with none. More than " +
 			core.RouteDescriptionNumbers.Sprintf("%d", askroutes.MaxInstructions) + " characters, counted as code points once the " +
-			"white space at both ends is trimmed, is 400 CAP_EXCEEDED, and a member the body does not declare " +
-			"and instructions of null are 400 INVALID_INPUT, before the ask is read.\n\n" +
+			"white space at both ends is trimmed, is 400 CAP_EXCEEDED, and instructions of null are 400 INVALID_INPUT, before the ask is read. " +
+			routing.AlwaysRefuses("an undeclared member", "the body", apicode.InvalidInput) + "\n\n" +
 			"An ask has one rewrite. A PUT while a run of the ask runs joins it: it starts none (started false) and answers that " +
 			"run's rewrite, whose instructions may be another request's or none. A PUT after the run ended starts a new run, whose " +
 			"rewrite takes the place of the one before. A repeat with the Idempotency-Key of an earlier PUT answers as that PUT " +

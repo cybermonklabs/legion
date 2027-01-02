@@ -3,6 +3,7 @@ package results
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -20,7 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a screenshot and a check reworded while the record writes are refused by the record alone. " +
 			"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 " +
 			"NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record " +
-			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND.",
+			"asks it again after 409 ISSUE_CLOSED. 404 ISSUE_NOT_FOUND. " +
+			routing.AlwaysRefuses("the member role", "the body", apicode.ResultInput),
 		Handler:  (&Server{Server: s}).dryRunIssueResultV2,
 		Resource: "dry-run", Kind: routing.KindComputation, DelegationRead: true,
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: checkkit.CheckResultInput{}},
