@@ -126,20 +126,23 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	r.sourceMap = background.SourceMap
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(signInRefusalPages(signInToAskedPage).answering(r.authStart)), shares))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(signInRefusalPages(r.signInToPendingPage).answering(r.authCallback)), shares))
+	timed := func(pattern string, handler http.HandlerFunc) http.HandlerFunc {
+		return background.TimeAuth(accesslog.HandlerFunc(pattern, handler, shares))
+	}
 	write := func(pattern, remedy string, handler http.HandlerFunc) http.HandlerFunc {
-		return background.TimeAuth(accesslog.HandlerFunc(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler), shares))
+		return timed(pattern, background.WrapWriteMount(http.MethodPost, pattern, remedy, handler))
 	}
 	authLogoutPath.HandleFunc(mux, usecases.NameCaller(write(authLogoutPath.Pattern(), api.SendAgain, r.authLogout)))
-	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), githubLinkRefusalPages().answering(
-		background.WrapWriteMount(http.MethodPost, githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)), shares))))
+	githubLinkStartRoute.HandleFunc(mux, usecases.NameCaller(timed(githubLinkStartRoute.Pattern(), githubLinkRefusalPages().answering(
+		background.WrapWriteMount(http.MethodPost, githubLinkStartRoute.Pattern(), api.SendAgain, r.authGitHubStart)))))
 	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), githubLinkRefusalPages().answering(r.authGitHubCallback), shares))
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
-	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
+	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(timed(authWhoamiPath.Pattern(), r.authWhoami)))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
-	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
-	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))
-	githubRESTPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest), shares))))
+	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(timed(rumForwardRoute.Pattern(), r.forwardRUM)))
+	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(timed(internalRUMForwardRoute.Pattern(), r.forwardRUM)))
+	githubRESTPath.HandleFunc(mux, usecases.NameCaller(timed(githubRESTPath.Pattern(), api.TagGitHubCalls(githubapi.GitHubProxyCaller, r.apiGithubRest))))
 	dashboardPath.HandleFunc(mux, r.staticHandler)
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
