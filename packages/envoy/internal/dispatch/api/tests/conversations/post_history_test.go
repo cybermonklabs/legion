@@ -4,6 +4,7 @@ package conversations_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -224,7 +226,7 @@ const (
 // A delete settles each send of its post still pending from what its read found of it, and an
 // attempt's own sender moves a pending row holding no owner lock: it pins the session its send
 // resolved to (recordCommentIntentResolution). The settle therefore holds each row it settles to
-// that read (queueDeletedPostSettlement). A row that stands as the read found it is settled, an
+// that read (attempts.QueueFailDeleted). A row that stands as the read found it is settled, an
 // unresolved comment attempt's null session and resolve error included. One whose session moved
 // after the read refuses the settle, as one the read never found does, with nothing settled.
 func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
@@ -241,8 +243,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 	kinds := []struct {
 		name        string
 		open        func(t *testing.T) string
-		read        func(t *testing.T, id string) conversations.PendingAttemptsReadForTest
-		none        conversations.PendingAttemptsReadForTest
+		read        func(t *testing.T, id string) []model.CommentDelivery
 		move, state string
 	}{
 		{
@@ -252,7 +253,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				exec(t, seedPendingCommentAttempt, comment.ID)
 				return comment.ID
 			},
-			read: func(t *testing.T, id string) conversations.PendingAttemptsReadForTest {
+			read: func(t *testing.T, id string) []model.CommentDelivery {
 				t.Helper()
 				rows, err := database.Pool.Query(ctx, `
 					select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 and state = 'pending'
@@ -266,9 +267,8 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the pending attempts of comment %s: %v", id, err)
 				}
-				return conversations.CommentAttemptsReadForTest(pending)
+				return pending
 			},
-			none:  conversations.CommentAttemptsReadForTest(nil),
 			move:  movePendingCommentAttempt,
 			state: `select state from comment_deliveries where comment_id = $1`,
 		},
@@ -286,7 +286,7 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 				id := kind.open(t)
 				read := kind.read(t, id)
 				if shape.unread {
-					read = kind.none
+					read = nil
 				}
 				if shape.moved {
 					exec(t, kind.move, id)
@@ -297,14 +297,15 @@ func TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound(t *testing.T) {
 					t.Fatalf("begin the delete's transaction: %v", err)
 				}
 				defer tx.Rollback(ctx)
+				changed := errors.New("an attempt is not as the delete read it")
 				settle := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-					conversations.QueueDeletedPostSettlementForTest(b, id, read)
+					attempts.QueueFailDeleted(b, id, read, conversations.DeletedPostDeliveryErrorForTest, changed)
 					return nil
 				})
 				want := model.DeliveryStateFailed
 				if shape.moved || shape.unread {
-					if settle == nil {
-						t.Fatalf("the settle took a row its read did not find as it stands")
+					if !errors.Is(settle, changed) {
+						t.Fatalf("the settle of a row its read did not find as it stands answered %v, want %v", settle, changed)
 					}
 					if err := tx.Rollback(ctx); err != nil {
 						t.Fatalf("roll the refused settle back: %v", err)

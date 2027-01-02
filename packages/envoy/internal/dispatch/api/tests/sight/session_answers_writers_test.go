@@ -2113,7 +2113,7 @@ func otherWriterRows() []answersWriterRow {
 
 // Each writer that can change a session's answers list in this build - a post's own write, the
 // relay's settlements, a Retry, the session's error, reply, acceptance and withdrawal, a
-// successor's reply, the delivery sweep, the outbox's lookup path and adoption, the kept role
+// successor's reply, the delivery sweep, the outbox's lookup path, the kept role
 // copy's expiry and a session's late copy - driven through its real route or pass, keeps three
 // invariants after each step, for every session the step addresses, as a client
 // reads them: one that takes a full read once and then only after reads, each from the cursor of

@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -35,18 +34,16 @@ type mentionFrame struct {
 
 // A mention in a comment on a project document is sent to its session in a frame whose event names
 // the document's project, on every road a send of it takes: the comment's create, whose intent the
-// relay sends from the event it appended, and the three that read that event back from the log
+// relay sends from the event it appended, and the two that read that event back from the log
 // (loadCommentCreatedEvent) - a keyed repeat of the create that finds the mention's one attempt
-// left pending, a retry, and the relay's adoption of an attempt an older build left with no
-// intent of its own (dispatch://INFRA-7343, W6). The event has no issue, so its project is all a
+// left pending, and a retry (dispatch://INFRA-7343, W6). The event has no issue, so its project is all a
 // reader of the frame has to tell whose document it is, and a listener that hands an outside
 // session only the frames of the projects its token lists withholds a frame that names none. A
 // mention in an issue's comment names the issue's project the same way.
 //
 // A process that died between its send and its settle leaves the attempt pending with its intent
 // pending under the claim its write wrote, so each road that resumes one is given its rows as that
-// process leaves them, written here directly (strandIntentsOf). The attempts to adopt are left
-// before the first outbox runs: an outbox adopts when it takes its hold, and then once a minute.
+// process leaves them, written here directly (strandIntentsOf).
 func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 	t.Parallel()
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["steer"]}]`
@@ -132,17 +129,8 @@ func TestACommentsMentionFrameNamesItsOwnersProject(t *testing.T) {
 		}
 	}
 
-	owed := map[string]string{}
-	for name, row := range rows {
-		owed[name] = apitest.DecodeMentionedComment(t, apitest.KeyedRequest(t, handler, http.MethodPost, row.path, body, "alice", "owed-"+row.project)).ID
-		apitest.AsAnOlderBuildsAttempts(t, database, owed[name], 2*time.Minute)
-	}
-
 	for name, row := range rows {
 		t.Run(name, func(t *testing.T) {
-			testserver.SettledCommentDeliveries(t, database, owed[name])
-			requireFrames(t, owed[name], row, []string{"the relay's adoption"}, []int{1})
-
 			key := "mention-" + row.project
 			comment := apitest.DecodeMentionedComment(t, apitest.KeyedRequest(t, handler, http.MethodPost, row.path, body, "alice", key))
 			testserver.SettledCommentDeliveries(t, database, comment.ID)

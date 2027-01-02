@@ -866,8 +866,12 @@ func requireCommentDeliveryPlan(t testing.TB, plan json.RawMessage, windows int,
 			continue
 		}
 		index, cond := node.Index, node.IndexCond
-		if node.Type == "Bitmap Heap Scan" && len(children[at]) == 1 && nodes[children[at][0]].Type == "Bitmap Index Scan" {
-			index, cond = nodes[children[at][0]].Index, nodes[children[at][0]].IndexCond
+		if node.Type == "Bitmap Heap Scan" {
+			for _, child := range children[at] {
+				if nodes[child].Type == "Bitmap Index Scan" {
+					index, cond = nodes[child].Index, nodes[child].IndexCond
+				}
+			}
 		}
 		source := node.Alias == "cd" || node.Alias == "failed"
 		switch {

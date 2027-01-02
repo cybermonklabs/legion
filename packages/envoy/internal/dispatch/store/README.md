@@ -1992,7 +1992,7 @@ Unchanged release and owed snapshots must leave all tables write-free and author
 Repeating a completed outcome writes no row.
 The idle fixture asserts no claim scan and no delivery-table write during twelve seconds at rest, counts the five-second oldest-unsent reader separately, and proves its counters with a later commit/settlement.
 It registers no metrics, so the count by destination does not run there.
-Expiry passes keep their thirty-second cadence; intent adoption is not wired by that fixture and remains a separate production periodic path.
+Expiry passes keep their thirty-second cadence.
 The idle fixture never advances its fake hold clock, so lease renewal activity and cost are unmeasured.
 `outbox/fault_resend_test.go` loses a send, its answer or the record of a batch on a real NATS server.
 It proves that a retry stores a lost copy once and in order, that a resend after the stream's duplicate window keeps its event id and sequence, and that an event past the dead-letter threshold is still published.

@@ -263,8 +263,8 @@ const cursorCheckQuery = `
 // the event no longer holds the cursor's Unsettled. The rows that did
 // not change are named too, which the render then names as the list renders them. The session's
 // delivery intents need no read of their own: a post's own intent adds or removes its item only at
-// the post's event and at an attempt's receipt, both of which name the post, and a Retry's or an
-// adoption's intent lists nothing (pendingIntents). A touched thread's comments are read by an
+// the post's event and at an attempt's receipt, both of which name the post, and a Retry's intent
+// lists nothing (pendingIntents). A touched thread's comments are read by an
 // array of the thread ids, which Postgres reads through comments_ask_id whatever it estimates of
 // named: as a semi join it can hash every comment, and compared as text it can read the whole of
 // that index beside comments_ask_id_text, since the comparison implies its predicate.
