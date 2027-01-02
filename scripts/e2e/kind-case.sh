@@ -244,6 +244,7 @@ if [ -n "$omp" ]; then
   mkdir -p "$work/layer/opt/omp"
   tar -xzf "$work/omp.tar.gz" -C "$work/layer/opt/omp" --strip-components=1 --no-same-owner
   rm "$work/omp.tar.gz"
+  kind_sandbox_deadline 1800 bash "$root/scripts/e2e/scratch-build-omp.sh" "v$omp_version" dbab417257540215dfcbb4c4970cc901bb6f1e0e "$work/layer/opt/omp/bin/omp"
   : >"$work/layer/opt/omp/.wh..wh..opq"
   note "Oh My Pi is $omp_version, of this checkout's .omp-pin"
 fi
