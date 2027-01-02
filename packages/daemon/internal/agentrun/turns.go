@@ -1,6 +1,7 @@
 package agentrun
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -54,6 +55,7 @@ type turn struct {
 	keys         []string
 	notes        []*item
 	compacting   compacting
+	last         lastMessage
 	done         chan struct{}
 }
 
@@ -477,6 +479,9 @@ func (h handler) Update(update acpclient.Update) {
 	if h.own(update) {
 		h.worksWith(update)
 		h.readCall(update)
+		if t := cmp.Or(h.work, h.turn); t != nil {
+			t.last.read(update)
+		}
 		if t := h.turn; t != nil && t.kind == journal.KindCompact {
 			t.compacting.read(update)
 		}

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  For a worker that the launcher runs, the question about a task that its turn left open now begins with a word
+  about a tool call that the model wrote as text in its last message: that call did not run. The Oh My Pi plugin
+  says this to a worker in tmux, and the launcher did not.
+time: 2027-01-02T12:52:36Z
+custom:
+  Issue: INFRA-8609
