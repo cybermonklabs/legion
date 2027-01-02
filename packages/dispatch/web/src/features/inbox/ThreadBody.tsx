@@ -58,7 +58,6 @@ import {
 } from "../../theme/classes";
 import {
   borderDefault,
-  dangerText,
   linkHoverText,
   linkText,
   pageInkText,
@@ -1296,12 +1295,7 @@ function AgentThreadBody({
           {agent === undefined || replyTo === undefined ? null : (
             <div data-inbox-agent-composer="" key={`composer:${thread.thread_id}`}>
               {noDelivery !== undefined ? (
-                <>
-                  <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
-                  <p className={`mt-1 text-sm ${dangerText}`} data-testid="agent-takes-no-messages">
-                    {noDelivery}
-                  </p>
-                </>
+                <p className={`mt-2 text-xs ${textMutedOnCanvas}`}>Takes no messages</p>
               ) : null}
               {}
               <StoredReplies value={replies}>

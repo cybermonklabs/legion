@@ -1890,8 +1890,10 @@ test("a session whose capabilities hold no delivery mode is warned of in its liv
       await selectRow(page, agentRowId(thread));
       const pane = inboxPane(page);
       await expect(pane.getByText("Takes no messages", { exact: true })).toBeVisible();
-      await expect(pane.getByTestId("agent-takes-no-messages")).toHaveText(
-        `${NO_DELIVERY_MODE} ${reason}`
+      const paneReason = pane.getByText(/advertises no delivery mode/);
+      await expect(paneReason).toHaveCount(1);
+      await expect(paneReason).toHaveText(
+        `${session.title} advertises no delivery mode, so sending it records a failed attempt. ${reason}`
       );
 
       await openAgents(page);
