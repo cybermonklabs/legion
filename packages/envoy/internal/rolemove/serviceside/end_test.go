@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -40,6 +41,25 @@ func TestTheHolderHearsOfACopyWhoseOutcomeIsGone(t *testing.T) {
 	}
 	if read := f.read(); len(read.Unreadable) != 1 || !read.Unreadable[0].Ended {
 		t.Errorf("the copy is not ended: %+v", read.Unreadable)
+	}
+}
+
+func TestASilentListOfPrivateProjectsHoldsAnEndNoLongerThanItsCall(t *testing.T) {
+	f := start(t)
+	f.lease(leaseFor("ses_holder"))
+	gone := f.unreadable("a")
+	asked := 0
+	f.side.private = func(ctx context.Context) ([]string, error) {
+		asked++
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	defer cancel()
+	began := time.Now()
+	wrote := f.side.EndUnread(ctx, gone)
+	if took := time.Since(began); took > time.Second || asked != 1 || wrote.State == rolemove.WriteDone || f.logged() != 0 {
+		t.Errorf("the end gives %+v after %s, %d questions and %d letters, want none after half a second and one question", wrote, took, asked, f.logged())
 	}
 }
 

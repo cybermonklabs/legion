@@ -365,7 +365,7 @@ func (m *mover) reads(until time.Time, notes bool, sides ...rolelease.Side) Deci
 		asked = m.receiving()
 	}
 	for _, side := range sides {
-		request := &ReadRequest{Small: m.Small, Place: m.Own.Place}
+		request := &ReadRequest{Small: m.Small, Place: m.Own.Place, Stopped: m.standsStill()}
 		if side == m.Leaving {
 			request.Place = m.leftAt()
 		}

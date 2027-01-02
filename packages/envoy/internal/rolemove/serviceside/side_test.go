@@ -3,6 +3,7 @@ package serviceside
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -94,12 +95,22 @@ func (f *fixture) newSide(dispatch string) *Side {
 		}
 		return ask(ctx, message)
 	}, ask, rolemove.SideOptions{
-		Group: contracts.CutoffSmall, Dispatch: dispatch, Now: func() time.Time { return noon }, Public: func(string) rolelease.Answer { return f.public },
+		Group: contracts.CutoffSmall, Dispatch: dispatch, Now: func() time.Time { return noon }, Private: f.private,
 	})
 	if err != nil {
 		f.Fatal(err)
 	}
 	return side
+}
+
+func (f *fixture) private(context.Context) ([]string, error) {
+	switch f.public {
+	case rolelease.Yes:
+		return nil, nil
+	case rolelease.No:
+		return []string{reviewer.Project}, nil
+	}
+	return nil, errors.New("no answer")
 }
 
 func (f *fixture) store(subject string, header nats.Header, body []byte) uint64 {
@@ -723,7 +734,7 @@ func TestTheSideRefusesWhatLiesInTheLog(t *testing.T) {
 
 func TestTheConnectionsAreReachedAtTheStart(t *testing.T) {
 	f := start(t)
-	options := rolemove.SideOptions{Group: contracts.CutoffSmall, Public: func(string) rolelease.Answer { return rolelease.Yes }, Now: time.Now}
+	options := rolemove.SideOptions{Group: contracts.CutoffSmall, Private: func(context.Context) ([]string, error) { return nil, nil }, Now: time.Now}
 	side, err := New(t.Context(), f.conn, f.conn, options)
 	if err != nil {
 		t.Fatal(err)
@@ -749,12 +760,12 @@ func TestTheConnectionsAreReachedAtTheStart(t *testing.T) {
 
 func TestTheOptionsAreWhole(t *testing.T) {
 	t.Parallel()
-	whole := rolemove.SideOptions{Group: contracts.CutoffRest, Public: func(string) rolelease.Answer { return rolelease.Yes }, Now: time.Now}
+	whole := rolemove.SideOptions{Group: contracts.CutoffRest, Private: func(context.Context) ([]string, error) { return nil, nil }, Now: time.Now}
 	if _, err := newSide(nil, nil, whole); err != nil {
 		t.Errorf("without Dispatch: %v", err)
 	}
 	for what, change := range map[string]func(*rolemove.SideOptions){
-		"group": func(o *rolemove.SideOptions) { o.Group = "" }, "public": func(o *rolemove.SideOptions) { o.Public = nil }, "now": func(o *rolemove.SideOptions) { o.Now = nil },
+		"group": func(o *rolemove.SideOptions) { o.Group = "" }, "public": func(o *rolemove.SideOptions) { o.Private = nil }, "now": func(o *rolemove.SideOptions) { o.Now = nil },
 	} {
 		options := whole
 		change(&options)

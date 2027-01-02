@@ -56,7 +56,7 @@ func (s *Side) EndUnread(ctx context.Context, unread rolemove.Unreadable) rolemo
 		return notSent(err)
 	}
 	now := s.now()
-	letters, err := s.letters(unread, noted, holder, now)
+	letters, err := s.letters(ctx, unread, noted, holder, now)
 	if err != nil {
 		return notSent(err)
 	}
@@ -109,7 +109,7 @@ func (s *Side) holder(ctx context.Context, role rolelease.Role) (string, error) 
 	return lease.Holder.Session, nil
 }
 
-func (s *Side) letters(unread rolemove.Unreadable, noted noted, holder string, now time.Time) ([]*nats.Msg, error) {
+func (s *Side) letters(ctx context.Context, unread rolemove.Unreadable, noted noted, holder string, now time.Time) ([]*nats.Msg, error) {
 	var letters []*nats.Msg
 	add := func(subject, id string, body []byte) {
 		letters = append(letters, &nats.Msg{Subject: subject, Data: body, Header: nats.Header{
@@ -133,13 +133,13 @@ func (s *Side) letters(unread rolemove.Unreadable, noted noted, holder string, n
 		if err != nil {
 			return nil, err
 		}
-		add(s.holdersSubject(unread.Role, holder), key, body)
+		add(s.holdersSubject(ctx, unread.Role, holder), key, body)
 	}
 	return letters, nil
 }
 
-func (s *Side) holdersSubject(role rolelease.Role, holder string) string {
-	if role.Project == contracts.NoProject || s.public(role.Project) == rolelease.Yes {
+func (s *Side) holdersSubject(ctx context.Context, role rolelease.Role, holder string) string {
+	if role.Project == contracts.NoProject || rolemove.PublicBut(s.private(ctx))(role.Project) == rolelease.Yes {
 		return contracts.AgentTopicPrefix + holder
 	}
 	return strings.Replace(bus.RoleNoticeSubjects, "*.*", role.Project+"."+holder, 1)

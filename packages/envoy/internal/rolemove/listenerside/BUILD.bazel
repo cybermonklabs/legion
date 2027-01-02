@@ -42,6 +42,7 @@ go_test(
         "ended_test.go",
         "forwards_test.go",
         "own_copies_test.go",
+        "private_test.go",
         "senders_test.go",
         "side_test.go",
         "silence_test.go",

@@ -40,7 +40,7 @@ type Side struct {
 	request  atleader.Request
 	bus      listeners
 	sessions registrations
-	public   rolelease.Public
+	private  func(context.Context) ([]string, error)
 	dispatch string
 	now      func() time.Time
 
@@ -49,6 +49,7 @@ type Side struct {
 	claims    *claimsRead
 	takeovers []bus.StoredTakeoverRecord
 	known     knownRead
+	public    rolelease.Public
 }
 
 var _ rolemove.Side = (*Side)(nil)
@@ -92,11 +93,11 @@ func newSide(of listeners, ask atleader.Request, sessions registrations, options
 	switch {
 	case options.Group != contracts.CutoffSmall && options.Group != contracts.CutoffRest:
 		return nil, fmt.Errorf("listenerside: %q is no group of roles", options.Group)
-	case options.Public == nil || options.Now == nil:
-		return nil, errors.New("listenerside: the public projects and a clock are needed")
+	case options.Private == nil || options.Now == nil:
+		return nil, errors.New("listenerside: the private projects and a clock are needed")
 	}
 	s := &Side{
-		group: options.Group, request: ask, bus: of, sessions: sessions, public: options.Public, dispatch: options.Dispatch, now: options.Now,
+		group: options.Group, request: ask, bus: of, sessions: sessions, private: options.Private, dispatch: options.Dispatch, now: options.Now,
 		claims: newClaimsRead(leader{request: ask, stream: "KV_" + bus.RoleClaimBucket}),
 		known:  knownRead{from: leader{request: ask, stream: "KV_" + bus.KnownSessionBucket}},
 	}
@@ -198,11 +199,12 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	if err := s.log.hold(ctx, owed); err != nil {
 		return read, err
 	}
+	public := s.publicIn(ctx, request.Stopped)
 	for _, m := range owed {
 		if fromDispatch(m.mail) && s.dispatch == "" {
 			return read, fmt.Errorf("message %d on %s is from Dispatch, and ENVOY_DISPATCH_IDENTITY says that this stack has none. Correct that setting", m.seq, m.subject)
 		}
-		read.Messages = append(read.Messages, s.message(m))
+		read.Messages = append(read.Messages, s.message(m, public))
 		read.Positions[numberOf(m.role)].Read++
 	}
 	read.Ended = s.ended(request.Sent, waiting, open)

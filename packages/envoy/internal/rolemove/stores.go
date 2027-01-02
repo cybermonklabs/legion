@@ -294,12 +294,14 @@ type Sent struct {
 // ReadRequest asks for a side. Small is the list of the small group's roles, which says what belongs to either group.
 // Place lets the listener's side leave out the messages that are done by it. The reading comes from a point of each store
 // that already holds the cutoffs After. Sent are the messages that the mover asks about, each under its name, and under the
-// StoredID of this mover's copy where it can have one.
+// StoredID of this mover's copy where it can have one. Stopped says that the group stands still: what can be a few seconds
+// old, the side takes from the reading before instead of asking for it again.
 type ReadRequest struct {
-	Small []string
-	Place rolelease.Place
-	After []OwnCutoff
-	Sent  []Sent
+	Small   []string
+	Place   rolelease.Place
+	After   []OwnCutoff
+	Sent    []Sent
+	Stopped bool
 }
 
 // CopyWrite stores a copy of a message under Message.StoredID, on the mover's own cutoff. Message.Record.Move is the move

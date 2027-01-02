@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolemove"
+	"github.com/sjawhar/envoy/internal/rolemove/atleader"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/rolerecord"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -48,14 +49,26 @@ func (s *Side) sender(m *mail) (from rolelease.Sender, daemonLane string) {
 	return rolelease.Sender{Kind: rolelease.CallerUnnamed}, ""
 }
 
-func (s *Side) record(m *mail) rolelease.CopyRecord {
+func (s *Side) publicIn(ctx context.Context, stopped bool) rolelease.Public {
+	looked := stopped && s.public != nil
+	return func(project string) rolelease.Answer {
+		if !looked {
+			ctx, cancel := context.WithTimeout(ctx, atleader.AnswerLimit)
+			defer cancel()
+			s.public, looked = rolemove.PublicBut(s.private(ctx)), true
+		}
+		return s.public(project)
+	}
+}
+
+func (s *Side) record(m *mail, public rolelease.Public) rolelease.CopyRecord {
 	from, lane := s.sender(m)
 	origin := m.stored.Keep.Origin
 	if origin == m.subject {
 		origin = cmp.Or(m.item.Topic, origin)
 	}
 	said := rolelease.Message{
-		To: m.role, Public: s.public, From: from, ID: m.id, Origin: origin, Mentions: rolerecord.Mentions(origin, m.frame),
+		To: m.role, Public: public, From: from, ID: m.id, Origin: origin, Mentions: rolerecord.Mentions(origin, m.frame),
 		NoticeID: m.notice.Nonce, NoticeEventID: m.notice.EventID, DaemonLane: lane,
 	}
 	record, err := rolelease.NewCopy(said)
@@ -67,11 +80,13 @@ func (s *Side) record(m *mail) rolelease.CopyRecord {
 	return record
 }
 
-func (s *Side) nameOf(m *mail) string { return rolelease.CopyID(s.record(m).From, m.id, m.role) }
+func (s *Side) nameOf(m *mail) string {
+	return rolelease.CopyID(s.record(m, func(string) rolelease.Answer { return rolelease.Unknown }).From, m.id, m.role)
+}
 
-func (s *Side) message(m judged) rolemove.Message {
+func (s *Side) message(m judged, public rolelease.Public) rolemove.Message {
 	said := rolemove.Message{
-		Role: m.role, ID: m.id, First: m.first, Record: s.record(m.mail), Store: rolemove.Store{Kind: rolemove.StoreLog, Number: numberOf(m.role)},
+		Role: m.role, ID: m.id, First: m.first, Record: s.record(m.mail, public), Store: rolemove.Store{Kind: rolemove.StoreLog, Number: numberOf(m.role)},
 		StoredID: m.stored.MsgID, Subject: m.subject, Sequence: m.seq, At: m.at, End: m.end, Frame: m.frame,
 	}
 	if m.moved() {

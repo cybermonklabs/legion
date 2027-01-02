@@ -280,6 +280,42 @@ func TestAStopEndsAfterOneSecondAndTheThirdOneEndsTheMover(t *testing.T) {
 	}
 }
 
+func TestEachReadingOfAStopSaysSoAndNoOther(t *testing.T) {
+	t.Parallel()
+	for _, from := range sides {
+		t.Run("from the "+string(from), func(t *testing.T) {
+			t.Parallel()
+			s := served(t, from, 2)
+			r := s.start(other(from))
+			stops, stands, asked := 0, false, map[bool]int{}
+			s.w.Fate = func(a rolemove.Action) rolemovetest.Fate {
+				switch {
+				case a.Kind == rolemove.ActionNote && a.Note.Store == 0 && a.Note.Record.Side == roles.GroupMoving:
+					stops++
+				case a.Kind != rolemove.ActionNote && stops == 1 && stands:
+					return rolemovetest.Lost
+				}
+				return rolemovetest.Arrives
+			}
+			for !s.step(r) {
+				stands = s.group().Side == roles.GroupMoving
+				for side, request := range r.last.Sides {
+					if request == nil {
+						continue
+					}
+					asked[stands]++
+					if request.Stopped != stands {
+						s.fail("the group stands still: %t, and the reading of side %d says %t", stands, side, request.Stopped)
+					}
+				}
+			}
+			if r.last.End != rolemove.EndDone || stops != 2 || asked[true] == 0 || asked[false] == 0 {
+				s.fail("the mover ends with %q after %d stops, %d readings in them and %d others", r.last.End, stops, asked[true], asked[false])
+			}
+		})
+	}
+}
+
 func TestAWriteThatGoesOutOnceMoreEndsWithTheStop(t *testing.T) {
 	t.Parallel()
 	s := served(t, rolelease.SideListener, 1)

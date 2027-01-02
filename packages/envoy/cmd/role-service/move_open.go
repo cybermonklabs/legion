@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/rolelease"
 )
 
 const (
@@ -67,7 +66,7 @@ func (c *moveConnections) open(ctx context.Context, call moveCall, lost func(err
 	log := c.log.Connection()
 	native := cmp.Or(c.native, log)
 	options := rolemove.SideOptions{Group: contracts.CutoffRest, Dispatch: call.dispatch, Now: time.Now}
-	options.Public = openedLate(func() (rolelease.Public, error) { return rolestore.PublicOn(ctx, log, logger) }, logger)
+	options.Private = openedLate(func(ctx context.Context) (privateList, error) { return rolestore.PrivateOn(ctx, log, logger) }, logger)
 	if call.group == bus.RoleGroupSmall {
 		options.Group = contracts.CutoffSmall
 	}
@@ -87,25 +86,33 @@ func (c *moveConnections) open(ctx context.Context, call moveCall, lost func(err
 	return stores, nil
 }
 
-func openedLate(open func() (rolelease.Public, error), logger *slog.Logger) rolelease.Public {
+type privateList = func(context.Context) ([]string, error)
+
+func openedLate(open func(context.Context) (privateList, error), logger *slog.Logger) privateList {
 	var mu sync.Mutex
-	var list rolelease.Public
+	var list privateList
+	var failed error
 	var next time.Time
-	return func(project string) rolelease.Answer {
+	warn := func(err error) {
+		if err != nil {
+			logger.Warn("nobody can say which projects are public", "error", err)
+		}
+	}
+	return func(ctx context.Context) ([]string, error) {
 		mu.Lock()
 		if list == nil && !time.Now().Before(next) {
-			var err error
-			if list, err = open(); err != nil {
-				next = time.Now().Add(openAgain)
-				logger.Warn("nobody can say which projects are public", "error", err)
-			}
+			list, failed = open(ctx)
+			next = time.Now().Add(openAgain)
+			warn(failed)
 		}
-		public := list
+		read, err := list, failed
 		mu.Unlock()
-		if public == nil {
-			return rolelease.Unknown
+		if read == nil {
+			return nil, err
 		}
-		return public(project)
+		private, err := read(ctx)
+		warn(err)
+		return private, err
 	}
 }
 

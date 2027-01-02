@@ -41,7 +41,7 @@ type Side struct {
 	stores   atleader.Request
 	log      atleader.Request
 	ended    atleader.Stream
-	public   rolelease.Public
+	private  func(context.Context) ([]string, error)
 	dispatch string
 	now      func() time.Time
 
@@ -78,11 +78,11 @@ func newSide(stores, log atleader.Request, options rolemove.SideOptions) (*Side,
 	switch {
 	case options.Group != contracts.CutoffSmall && options.Group != contracts.CutoffRest:
 		return nil, fmt.Errorf("serviceside: %q is no group of roles", options.Group)
-	case options.Public == nil || options.Now == nil:
-		return nil, errors.New("serviceside: the public projects and a clock are needed")
+	case options.Private == nil || options.Now == nil:
+		return nil, errors.New("serviceside: the private projects and a clock are needed")
 	}
 	s := &Side{
-		group: options.Group, stores: stores, log: log, public: options.Public, dispatch: options.Dispatch, now: options.Now,
+		group: options.Group, stores: stores, log: log, private: options.Private, dispatch: options.Dispatch, now: options.Now,
 		ended:  atleader.Stream{Request: stores, Name: "KV_" + bus.RoleOutcomesBucket},
 		leases: newShelf(atleader.Stream{Request: stores, Name: "KV_" + bus.RoleLeasesBucket}, leaseSubjects, leasesKeep),
 	}

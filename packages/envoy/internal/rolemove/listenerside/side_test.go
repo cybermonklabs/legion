@@ -85,7 +85,7 @@ func (f *fixture) newSide() *Side {
 	f.Helper()
 	side, err := New(f.Context(), f.client, rolemove.SideOptions{
 		Group: contracts.CutoffSmall, Dispatch: "dispatch-test", Now: func() time.Time { return noon },
-		Public: func(string) rolelease.Answer { return rolelease.No },
+		Private: func(context.Context) ([]string, error) { return []string{reviewer.Project}, nil },
 	})
 	if err != nil {
 		f.Fatal(err)
@@ -582,7 +582,7 @@ func TestAMessageOfDispatchStopsAStackWithoutDispatch(t *testing.T) {
 	if read.State != rolemove.ReadUnknown || !strings.Contains(read.Cause, fmt.Sprintf("message %d on %s", kept, bus.KeptRoleSubject(reviewer.Key()))) || !strings.Contains(read.Cause, "ENVOY_DISPATCH_IDENTITY") || len(read.Messages) != 0 {
 		t.Errorf("the reading gives %d (%s) with %d messages, want a side that is not read, the message's name and the setting's", read.State, read.Cause, len(read.Messages))
 	}
-	options := rolemove.SideOptions{Group: contracts.CutoffSmall, Public: f.side.public, Now: f.side.now}
+	options := rolemove.SideOptions{Group: contracts.CutoffSmall, Private: f.side.private, Now: f.side.now}
 	if _, err := New(t.Context(), f.client, options); err != nil {
 		t.Errorf("a side for a stack without Dispatch gives %v", err)
 	}

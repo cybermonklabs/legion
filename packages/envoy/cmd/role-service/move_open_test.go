@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"log/slog"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/movecheck"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
-	"github.com/sjawhar/envoy/rolelease"
 )
 
 func TestTheBuiltCommandNamesAStoreThatIsMissing(t *testing.T) {
@@ -74,22 +76,56 @@ func TestTheListOfThePrivateProjectsIsOpenedAgainAfterAWhile(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		tries, isSilent := 0, true
-		public := openedLate(func() (rolelease.Public, error) {
+		private := openedLate(func(context.Context) (privateList, error) {
 			if tries++; isSilent {
 				time.Sleep(5 * time.Second)
 				return nil, nats.ErrTimeout
 			}
-			return func(string) rolelease.Answer { return rolelease.Yes }, nil
+			return func(context.Context) ([]string, error) { return []string{"ACME"}, nil }, nil
 		}, slog.New(slog.DiscardHandler))
 		require.Zero(t, tries, "nobody has asked yet")
 		for range 500 {
-			require.Equal(t, rolelease.Unknown, public("ACME"))
+			_, err := private(t.Context())
+			require.ErrorIs(t, err, nats.ErrTimeout)
 		}
-		require.Equal(t, 1, tries, "a silent store delays the first of many messages alone")
+		require.Equal(t, 1, tries, "a silent store delays the first of many questions alone")
 		isSilent = false
 		time.Sleep(openAgain)
-		require.Equal(t, rolelease.Yes, public("ACME"))
-		require.Equal(t, rolelease.Yes, public("ACME"))
+		for range 2 {
+			list, err := private(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, []string{"ACME"}, list)
+		}
 		require.Equal(t, 2, tries)
+	})
+}
+
+func TestAListOfPrivateProjectsThatFallsSilentEndsWithItsQuestion(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		silent := func(ctx context.Context) ([]string, error) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Minute):
+				return nil, nats.ErrTimeout
+			}
+		}
+		for name, open := range map[string]func(context.Context) (privateList, error){
+			"while it is opened": func(ctx context.Context) (privateList, error) {
+				_, err := silent(ctx)
+				return nil, err
+			},
+			"once it is open": func(context.Context) (privateList, error) { return silent, nil },
+		} {
+			var log bytes.Buffer
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			began := time.Now()
+			_, err := openedLate(open, slog.New(slog.NewTextHandler(&log, nil)))(ctx)
+			cancel()
+			require.ErrorIs(t, err, context.DeadlineExceeded, name)
+			require.Equal(t, time.Second, time.Since(began), name)
+			require.Equal(t, 1, strings.Count(log.String(), "nobody can say which projects are public"), "%s: %s", name, log.String())
+		}
 	})
 }

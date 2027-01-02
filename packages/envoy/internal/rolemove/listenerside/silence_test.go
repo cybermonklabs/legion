@@ -32,6 +32,11 @@ func (silentListeners) TakeoverRecords(context.Context, string) ([]bus.StoredTak
 	return nil, nil
 }
 
+func silentList(ctx context.Context) ([]string, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
 func emptyStream(message *nats.Msg) (*nats.Msg, error) {
 	if strings.Contains(message.Subject, ".MSG.GET.") {
 		return answerWith(noMessageFound)
@@ -59,6 +64,9 @@ func TestWhoeverSaysNothingIsGivenUp(t *testing.T) {
 		"a write": {"notifications.", func(s *Side, ctx context.Context) bool {
 			return s.WriteCutoff(ctx, rolemove.CutoffWrite{Store: logAt, Number: 7}).State == rolemove.WriteUnknown
 		}},
+		"the private projects": {"none", func(s *Side, ctx context.Context) bool {
+			return s.publicIn(ctx, false)("ACME") == rolelease.Unknown
+		}},
 		"what a session has read": {"none", func(s *Side, ctx context.Context) bool {
 			return s.confirmations(ctx, []*mail{{session: "ses_a"}}) != nil
 		}},
@@ -77,7 +85,7 @@ func TestWhoeverSaysNothingIsGivenUp(t *testing.T) {
 				}, func(ctx context.Context, _ string) (session.KnownSession, error) {
 					<-ctx.Done()
 					return session.KnownSession{}, ctx.Err()
-				}, rolemove.SideOptions{Group: contracts.CutoffRest, Now: time.Now, Public: func(string) rolelease.Answer { return rolelease.No }})
+				}, rolemove.SideOptions{Group: contracts.CutoffRest, Now: time.Now, Private: silentList})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -123,7 +131,7 @@ func TestTheNextReadingGoesOnWhereTheLeaderFellSilent(t *testing.T) {
 				return nil, ctx.Err()
 			}
 			return answerWith(fmt.Sprintf(`{"message":{"subject":"other","seq":%d}}`, question.Seq))
-		}, nil, rolemove.SideOptions{Group: contracts.CutoffRest, Now: time.Now, Public: func(string) rolelease.Answer { return rolelease.No }})
+		}, nil, rolemove.SideOptions{Group: contracts.CutoffRest, Now: time.Now, Private: silentList})
 		if err != nil {
 			t.Fatal(err)
 		}
