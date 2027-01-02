@@ -50,6 +50,7 @@ const (
 	agentSavedDir    = "agent/saved"
 	agentConfigDir   = "claude"
 	codexHomeDir     = "codex"
+	paneRoleFilesDir = "legion"
 )
 
 // agentEndBound is how long the launcher waits, after an order to end the run, for the runner to send
@@ -754,12 +755,17 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramOhMyPi:
+		var roleFiles string
+		if m.inPane() && order.SkillInstaller != "" {
+			roleFiles = filepath.Join(state, paneRoleFilesDir)
+		}
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
 			Environment: env,
 			Directory:   order.Directory,
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
+			RoleFiles:   roleFiles,
 			Model:       order.Model,
 			ToolServers: servers,
 			Sessions:    sessions,
@@ -934,6 +940,9 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	started := make(chan error, 1)
 	running = true
+	if program, ok := program.(savesItself); ok {
+		go m.followSaves(active, program)
+	}
 	beside := m.startBeside(life, command, own, settings)
 	m.mu.Lock()
 	active.beside = beside
@@ -988,11 +997,20 @@ func (m *manager) countReports() (count reportCount, late []shimwire.LauncherLat
 	if err != nil {
 		return reportCount{unknown: err.Error()}, nil
 	}
+	waits, err := m.unsentWaits()
+	if err != nil {
+		return reportCount{unknown: err.Error()}, nil
+	}
 	count.unsent = len(unsent)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for _, wait := range waits {
+		if failure, tried := m.reportTries[wait]; !tried || failure != nil && !errors.Is(failure, agentrun.ErrNoLogin) && m.unanswered(wait) {
+			count.unanswered++
+		}
+	}
 	for _, report := range unsent {
-		if m.unanswered(report) {
+		if m.unanswered(report.Key) {
 			count.unanswered++
 		}
 		if failure := m.reportTries[report.Key]; failure != nil && time.Since(report.SavedAt) >= reportLateAfter {
@@ -1020,9 +1038,13 @@ type reportSender struct {
 	ended chan struct{}
 }
 
-func (m *manager) sendReports(ctx context.Context) {
+func (m *manager) savedSettings() agentrun.Settings {
 	state := m.stateHome()
-	settings := agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+	return agentrun.Settings{Journal: filepath.Join(state, agentJournalDir), Saved: filepath.Join(state, agentSavedDir), Log: m.agentLog()}
+}
+
+func (m *manager) sendReports(ctx context.Context) {
+	settings := m.savedSettings()
 	if _, err := os.Stat(settings.Saved); errors.Is(err, os.ErrNotExist) {
 		return
 	}

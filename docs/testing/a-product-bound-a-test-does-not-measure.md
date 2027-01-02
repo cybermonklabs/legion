@@ -147,7 +147,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   It clears `BROKER_TEST_SECOND` in its broker environments and authenticates an unrelated inactive-token request before starting the six-second future-hold window.
   The released-producer test also clears `BROKER_TEST_SECOND` and polls an authenticated inactive-token read at a one-second pace after each released-broker start until the broker completes its issuer read (retrying `503 ISSUER_UNAVAILABLE`), without arming that released binary.
   Its released-broker starts use `NoWaitForListening` and wait on `broker listening` and `token exchange`.
-  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, so `/api/v2/projects/{key}/membership`, `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable state through one authenticated handler.
+  For every release, the released-producer test opts into `projectaccesstest.NewReleasedServer`, so `/api/internal/projects/{key}/membership`, `/api/v2/projects/{key}/membership`, `/api/v1/projects/{key}/membership` and the old `/api/v1/access/projects/{key}` read the same mutable state through one authenticated handler.
   The candidate-broker verifier test uses `NewServer`, which refuses the old routes.
   The released verifier still runs inside that window with its whole-second guard.
   Its `BROKER_TEST_RELEASED_CLIENT` input must name the actual selected release's verifier bundle; a build recipe or matching stamp alone proves no executable provenance.

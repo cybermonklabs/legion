@@ -5,6 +5,9 @@ import "time"
 func stampClaim(sessionID string, cur SessionEntry, found bool, next SessionEntry, now int64) SessionEntry {
 	ended := next.NarrowedUntil
 	next.UpdatedAt, next.CredentialAt, next.NarrowedUntil = now, now, 0
+	if next.uncredentialed {
+		next.CredentialAt, next.uncredentialed = 0, false
+	}
 	if found && cur.SessionID == sessionID && cur.MachineID != "" {
 		next.unknown = cur.unknown
 		if cur.NarrowedUntil != ended {

@@ -1,6 +1,6 @@
 // Package visible judges whether a session may see a copy of a message now, and what has to be cut out
 // of the text first. The listener asks it before it relays a copy to a session that the rule for private
-// projects limits.
+// projects limits, and the role service before it gives a holder a page of its messages.
 //
 // Every fact comes in as a value: the package reads no store and no clock. A fact that its caller could
 // not read has a value of its own, and the answer is then NotNow wherever that fact decides. It is never
@@ -97,7 +97,8 @@ type Reader struct {
 	// more. CheckTooOld means that the rights are not known because their last check is too old, and
 	// NoToken that the session has no token. All three count only for the results of a check and for the
 	// projects of an event that reached no session, and only where such a project is public. ReaderOf sets
-	// none of them.
+	// none of them. The role service sets TokenProjects to the projects of the copy's record, once it has
+	// judged that the reader may see each of them.
 	TokenProjects        []string
 	CheckTooOld, NoToken bool
 
@@ -242,6 +243,9 @@ func (c Copy) refusal() error {
 // An instruction of the daemon is told by the copy's subjects alone, since any sender can write its topic
 // into a text.
 //
+// A limited member gets nothing of a message's sender but the id, also from an agent of their own project. The
+// sender's title, folder, machine and roles can name what such a reader sees nowhere else.
+//
 // A copy whose name is private belongs to the project of that name (Copy.PrivateName). Its other projects
 // and what its text speaks of are judged as in a copy with a public name.
 //
@@ -290,6 +294,11 @@ func judgeCopy(reader Reader, private PrivateList, copied Copy, origin sight) Ve
 	shown, sources, err := frameprojects.WithoutListenerFields(verdict.Data)
 	if err != nil {
 		return Verdict{Answer: Withheld, Err: err}
+	}
+	if reader.Member != FullMember {
+		if shown, err = copyrules.SenderByIDAlone(shown); err != nil {
+			return Verdict{Answer: Withheld, Err: err}
+		}
 	}
 	if verdict.Answer == Whole && !bytes.Equal(shown, verdict.Data) {
 		verdict.Answer = Cut
@@ -653,7 +662,7 @@ func InputSession(subject string) string {
 // IsAddressedBy reports whether a message on subject is mail for the reader: to its session, to one whose
 // direct mail comes to it, to a subagent of either, or to a role. An instruction of the daemon is none.
 func (r Reader) IsAddressedBy(subject string) bool {
-	return r.Is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
+	return r.Is(Addressee(subject)) || strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, native.RoleMailboxPrefix)
 }
 
 // Is reports whether mail to session is mail to r.

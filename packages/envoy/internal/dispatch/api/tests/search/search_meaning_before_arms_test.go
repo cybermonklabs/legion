@@ -218,7 +218,9 @@ func newBeforeArmsMode(t *testing.T, database *store.Store, off bool) *beforeArm
 	options := hiddenRowsServerOptions(t, database)
 	mode := &beforeArmsMode{tracer: &forcedWalkTracer{}}
 	options.Embedder, options.Tracer = walkTwinEmbedder{}, mode.tracer
-	options.MeaningVectorArms = !off
+	if !off {
+		options.MeaningVectorArms = core.MeaningVectorArmsAll
+	}
 	mode.handler, _, _, mode.served = testserver.NewRegisteredTestServer(t, options)
 	return mode
 }
@@ -732,7 +734,7 @@ func TestASearchByMeaningKeepsANowPrivatePlanBinding(t *testing.T) {
 	for _, row := range []struct {
 		name string
 		arms bool
-	}{{"the switch off", false}, {"the switch on", true}} {
+	}{{"the switch off", false}, {"every arm on", true}} {
 		t.Run(row.name, func(t *testing.T) { requireNowPrivatePlanBindingKept(t, row.arms) })
 	}
 }
@@ -743,7 +745,11 @@ func requireNowPrivatePlanBindingKept(t *testing.T, arms bool) {
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{
 		query: apitest.QueryVector(), unshared: apitest.QueryVector(), apitest.IssueEmbeddingText(meant, ""): apitest.AngledVector(0.9, 2),
 	}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder, MeaningVectorArms: arms})
+	options := testserver.TestServerOptions{Settle: time.Hour, Embedder: embedder}
+	if arms {
+		options.MeaningVectorArms = core.MeaningVectorArmsAll
+	}
+	rig := testserver.NewPrivateProjectRig(t, options)
 	rig.Database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	producer := rig.Issue(t, apitest.PrivateTestProject, "First producer", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "Second producer", nil)

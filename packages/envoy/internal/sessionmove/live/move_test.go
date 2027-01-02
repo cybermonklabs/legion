@@ -85,6 +85,7 @@ func TestNothingIsServedWhileAMoveIsOpen(t *testing.T) {
 				return len(writes), len(writes) > 0 && writes[len(writes)-1].Step == native.TransferStepLogins
 			})
 			m.hasTheListenerAsk(t)
+			m.awaitRelayEnd(t)
 			heard := m.client.Frames()
 			during := m.mail(t, m.Follows, "while the move is open")
 			for range 3 {

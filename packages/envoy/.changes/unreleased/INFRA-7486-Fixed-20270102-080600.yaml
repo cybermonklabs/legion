@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A page of a person's waiting credential requests takes `cipherd` as long with thousands of requests
+  waiting as with ten. PostgreSQL planned the page's query anew for each page of a long list, which
+  took several times as long as the read; it now keeps one plan.
+time: 2027-01-02T08:06:00Z

@@ -222,10 +222,6 @@ func ClickHouseDurableConfig() nats.ConsumerConfig {
 	return bus.ClickHouseDurableConfig()
 }
 
-func DispatchCIDurableConfig() nats.ConsumerConfig {
-	return bus.DispatchCIDurableConfig()
-}
-
 func ListenerDurable(machineID string) string {
 	return bus.ListenerDurable(machineID)
 }

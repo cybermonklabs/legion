@@ -129,7 +129,7 @@ function compiledDocument(bytes: Buffer): {
     !/^pub[0-9a-f]{32}$/.test(config.clientToken) ||
     config.env !== "rolling-release-e2e" ||
     config.site !== "us3.datadoghq.com" ||
-    config.proxy !== "/api/v2/rum/forward"
+    config.proxy !== "/api/internal/rum/forward"
   ) {
     throw new Error("document runtime RUM insertion differs from the harness fixture");
   }

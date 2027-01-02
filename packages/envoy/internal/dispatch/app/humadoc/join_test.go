@@ -216,6 +216,25 @@ func TestTheJoinKeepsTheRecipientsThatOnePartStates(t *testing.T) {
 	}
 }
 
+// TestTheJoinListsTheCodesOfItsPart joins a part that names codes, as the document of /api/internal
+// lists those of its own operations: the list holds the codes of both parts once, by name.
+func TestTheJoinListsTheCodesOfItsPart(t *testing.T) {
+	part := notePart()
+	part.RefusalCodes = map[string]any{"NOT_FOUND": 404, "CONFLICT": 409, "RELAYED": "*"}
+	joined, err := Join([]byte(oldDocument), part, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `    "x-refusal-codes": {
+      "CONFLICT": 409,
+      "NOT_FOUND": 404,
+      "RELAYED": "*"
+    }
+`; !strings.Contains(string(joined), want) {
+		t.Errorf("the joined document lists other codes than\n%s\n%s", want, joined)
+	}
+}
+
 // TestAPathKeepsTheOrderOfItsMethods moves one operation of a path, whose others stay rows.
 func TestAPathKeepsTheOrderOfItsMethods(t *testing.T) {
 	const document = `{"paths":{"/notes":{"get":{},"post":{},"patch":{}}},"components":{"schemas":{}}}`

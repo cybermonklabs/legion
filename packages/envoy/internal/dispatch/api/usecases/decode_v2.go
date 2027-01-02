@@ -365,7 +365,11 @@ func (d *V2Decoder) keepBody(data []byte) (*core.V2Request, error) {
 	if len(data) == 0 {
 		return nil, core.Errorf(apicode.InvalidInput, "body: the request has none, and this operation takes one")
 	}
-	if err := routing.ReadJSON(data, value.Interface()); err != nil {
+	read := routing.ReadJSON
+	if d.TextChecked {
+		read = routing.ReadJSONWithNUL
+	}
+	if err := read(data, value.Interface()); err != nil {
 		return nil, routing.RefuseBody(err)
 	}
 	decoded := &core.V2Request{BodyRead: true, Raw: data, Body: value.Elem().Interface()}

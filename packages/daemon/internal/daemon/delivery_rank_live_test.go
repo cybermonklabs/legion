@@ -239,7 +239,7 @@ func (a rankPlace) above(b rankPlace) bool {
 func (b *rankBoardRig) place(key string) rankPlace {
 	b.t.Helper()
 	var read rankPlace
-	dispatchCall(b.t, b.server.base, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	dispatchCall(b.t, b.server.base, http.MethodGet, "/api/v2/issues/"+key, nil, &read)
 	if read.Rank == "" || read.CreatedAt.IsZero() {
 		b.t.Fatalf("Dispatch answered %s with no board rank or creation time: %+v", key, read)
 	}
@@ -272,7 +272,7 @@ func (b *rankBoardRig) order(issues ...scratchIssue) []rankPlace {
 		}
 		for {
 			var moved rankPlace
-			dispatchCallAs(b.t, b.server.base, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"rank": map[string]string{}}, &moved, asPerson)
+			dispatchCallAs(b.t, b.server.base, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"rank": map[string]string{}}, &moved, asPerson)
 			if moved.Rank > floor {
 				floor = moved.Rank
 				break

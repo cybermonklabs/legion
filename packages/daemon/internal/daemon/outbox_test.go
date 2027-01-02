@@ -3240,12 +3240,14 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		status       int
+		code         string
 		retry        bool
 		queueAnother bool
 		want         []string
 	}{
 		{name: "timeout retries", retry: true},
 		{name: "404 retires", status: http.StatusNotFound},
+		{name: "404 without the route retries", status: http.StatusNotFound, code: "NO_ROUTE", retry: true},
 		{name: "410 retires", status: http.StatusGone},
 		{name: "500 retries", status: http.StatusInternalServerError, retry: true},
 		{name: "persistent 500 allows the later notice through", status: http.StatusInternalServerError, retry: true, queueAnother: true, want: []string{following}},
@@ -3264,7 +3266,8 @@ func TestVerificationNoticeHandlesDispatchReadErrors(t *testing.T) {
 				if tc.status == 0 {
 					return nil, context.DeadlineExceeded
 				}
-				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: http.NoBody}, nil
+				body := io.NopCloser(strings.NewReader(fmt.Sprintf(`{"code":%q,"error":"the read of the close"}`, tc.code)))
+				return &http.Response{StatusCode: tc.status, Status: http.StatusText(tc.status), Body: body}, nil
 			}))
 
 			now := runner.now()
@@ -5735,6 +5738,75 @@ func TestAStartThatFindsTheRootArchitectRunningTellsItItsTree(t *testing.T) {
 	}
 	if told := catchUpReasons(); len(told) != 0 {
 		t.Fatalf("the retried start queued catch-ups %q; want none, the row having told the architect already", told)
+	}
+}
+
+func TestRootArchitectCatchUpWaitsForEligibleReadiness(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		state  supervise.ClaimState
+	}{
+		{name: "replacement is still launching", status: "in_progress", state: supervise.StateLaunching},
+		{name: "ready while outside workflow", status: "backlog", state: supervise.StateReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow",
+				Phase: phase.Admitted, Generation: 1, Status: tc.status, Rank: "U"}
+			putOutboxIssue(t, pool, records, root)
+			engine := wakeEngine(records, nil, time.Now)
+			handlers := []intake.Handler{engine}
+			runner := &outbox{pool: pool, handlers: handlers}
+			workflow := &workflowRuntime{pool: pool, handlers: handlers}
+			architect := supervise.Claim{Token: mustClaimToken(t, root.Key, claim.RoleArchitect), Project: "legion",
+				Issue: root.Key, Tree: root.Tree, Role: claim.RoleArchitect, Generation: 2, State: tc.state}
+			handout := record.SuperviseRequest{Op: "start", Tree: root.Tree, Role: claim.RoleArchitect, Generation: 1, Entry: 1}
+			var repairRow int64
+			repair := func() {
+				t.Helper()
+				row := mustOutboxRow(t, root.Key, handout, time.Now())
+				repairRow++
+				row.ID = repairRow
+				if err := runner.catchUpRunningArchitect(ctx, row, root, handout, architect); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ready := func() {
+				t.Helper()
+				if err := workflow.applyTerminal(ctx, architect, supervise.StateReady); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.state == supervise.StateLaunching {
+				repair()
+			} else {
+				ready()
+			}
+			if rows := noticeRows(t, pool); len(rows) != 0 {
+				t.Fatalf("notices before the launch was ready in the workflow = %v, want none", rows)
+			}
+			architect.State = supervise.StateReady
+			if tc.status == "backlog" {
+				root.Status = "in_progress"
+				putOutboxIssue(t, pool, records, root)
+				repair()
+			} else {
+				ready()
+			}
+			rows := noticeRows(t, pool)
+			if len(rows) != 1 {
+				t.Fatalf("notices from the ready launch in the workflow = %v, want one catch-up", rows)
+			}
+			repair()
+			if after := noticeRows(t, pool); len(after) != 1 || after[0].id != rows[0].id {
+				t.Fatalf("a second handout replaced or added to catch-up %d: %v", rows[0].id, after)
+			}
+		})
 	}
 }
 

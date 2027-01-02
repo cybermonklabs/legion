@@ -638,7 +638,7 @@ func TestFollows_FO28_OnlyEqualStaysAreCompared(t *testing.T) {
 			if n == nil || n.list == nil || n.list.cameBy != pair[1] {
 				t.Fatalf("news lost service stay: %+v", n)
 			}
-			if got := n.takenOff[topicC] == changedElsewhere; got != (pair[0] == pair[1]) {
+			if got := n.takenOff[topicC] == ChangedElsewhere; got != (pair[0] == pair[1]) {
 				t.Fatalf("external removal = %t for stays %v", got, pair)
 			}
 		})
@@ -817,7 +817,7 @@ func TestFollows_FO21_EachOwnAnswerComparesWithTheSavedList(t *testing.T) {
 	f.next(w.now, false)
 	f.answered(f.call.number, &native.SessionCallAnswer[native.SessionListResult]{Result: &native.SessionListResult{Status: native.SessionListStatusStored, List: &native.SessionList{SessionListBase: native.SessionListBase{LogID: "l1", ListSeq: 30, Write: callID(30)}, Topics: []string{topicA, topicB}}}}, w.now)
 	n := f.next(w.now, false).news
-	if n == nil || n.takenOn[topicB] != changedElsewhere || n.takenOff[topicC] != changedElsewhere || n.takenOn[topicA] != "" {
+	if n == nil || n.takenOn[topicB] != ChangedElsewhere || n.takenOff[topicC] != ChangedElsewhere || n.takenOn[topicA] != "" {
 		t.Fatalf("own stored comparison = %+v", n)
 	}
 	if saved := f.savedTopics(); len(saved) != 0 {
@@ -1010,7 +1010,7 @@ func TestFollows_LO11_LowerChangedWaitsForHostAndRestoredNotice(t *testing.T) {
 			}
 			f.hostList([]followChange{{topic: topicC, number: 500, id: "host-c"}}, true, w.now)
 			d = f.next(w.now, false)
-			if d.news == nil || d.news.takenOn[topicC] != changedElsewhere || len(d.news.takenOff) != 0 || d.list != nil {
+			if d.news == nil || d.news.takenOn[topicC] != ChangedElsewhere || len(d.news.takenOff) != 0 || d.list != nil {
 				t.Fatalf("lower restored save = %+v", d)
 			}
 			if f.known.at.ListSeq != base {

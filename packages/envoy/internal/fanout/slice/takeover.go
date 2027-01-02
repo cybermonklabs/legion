@@ -106,6 +106,7 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 		return Start{}, err
 	}
 	start := Start{Owner: owner, Taken: time.Now()}
+	start.steps.began = start.Taken
 	if start.entries, err = newEntries(d.Mailboxes, cfg.Slice); err != nil {
 		return Start{}, err
 	}
@@ -125,9 +126,11 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.awaitLosses(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
+	start.steps.done("stores")
 	if err := start.readKept(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
+	start.steps.done("rows")
 	if err := start.awaitLook(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
@@ -139,7 +142,9 @@ func Take(ctx context.Context, cfg Config, d Takeover) (Start, error) {
 	if err := start.readAges(ctx, cfg, d); err != nil {
 		return Start{}, err
 	}
-	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast)
+	start.steps.done("ages")
+	slog.InfoContext(ctx, "fanout: a slice is taken and begins", "slice", cfg.Slice, "log_seq", start.Place.LogSeq, "log_last", start.logLast,
+		"rows", len(start.Rows), "lists", len(start.Lists), "copies", len(start.copies), "compared", len(start.compared), slog.GroupAttrs("took_ms", start.steps.took...))
 	return start, nil
 }
 
@@ -306,15 +311,10 @@ func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 			continue
 		}
 		if first == nil {
-			log, err := storeOf(ctx, d.Log, bus.Stream)
+			m, err := firstMessage(ctx, d)
 			if err != nil {
 				return err
 			}
-			m, err := messageAt(ctx, d, log.first)
-			if err != nil {
-				return err
-			}
-			m.Seq = max(log.first, 1)
 			first = &m
 		}
 		if first.StoredAt == 0 || mark.LogAt < first.StoredAt {
@@ -325,6 +325,17 @@ func (s *Start) oweUnderUnknownLog(ctx context.Context, d Takeover) error {
 		s.Behind[session] = mark
 	}
 	return nil
+}
+
+// firstMessage is the log's first message by one read, since it can end between two. Of an empty log it gives the
+// first number alone.
+func firstMessage(ctx context.Context, d Takeover) (route.Message, error) {
+	m, err := look.NewStreamLeader(d.Log, bus.Stream).Since(ctx, time.Unix(0, 0))
+	if !errors.Is(err, nats.ErrMsgNotFound) {
+		return m, err
+	}
+	log, err := storeOf(ctx, d.Log, bus.Stream)
+	return route.Message{Seq: max(log.first, 1)}, err
 }
 
 func (s *Start) readAges(ctx context.Context, cfg Config, d Takeover) error {
