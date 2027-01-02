@@ -120,8 +120,3 @@ func everyoneSees(string) rolelease.Answer { return rolelease.Yes }
 func session(id string, projects ...string) rolelease.Caller {
 	return rolelease.Caller{Kind: rolelease.CallerSession, Principal: "ann", Session: id, Context: ctxB, Projects: projects}
 }
-
-func limited(by rolelease.Caller) rolelease.Caller {
-	by.Limited = true
-	return by
-}
