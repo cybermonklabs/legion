@@ -75,6 +75,10 @@ func (s *boundariesRun) parkTheRootUnderAWorkingChild(t *testing.T) {
 	from := s.unparkChild(t)
 	if !planned {
 		architect := s.childArchitect(t, from, true)
+		if status, body := r.d.request(http.MethodPost, "/legion/v1/tasks/take", api.TaskTakeRequest{
+			GrantID: architect.grant(), Issue: s.child, Task: "@plan"}, false); status != http.StatusOK {
+			t.Fatalf("the child's architect takes the child's plan task = %d %s, want 200", status, body)
+		}
 		plan := r.documentOf(s.child, "tasks.md", ":::plan_task{#a role=\"implementer\" merges=\"false\"}\nMake the child's change.\n:::\n")
 		if status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register", api.PlanRegisterRequest{
 			GrantID: architect.grant(), Issue: s.child, ArtifactID: plan, Version: 1}, false); status != http.StatusOK {
