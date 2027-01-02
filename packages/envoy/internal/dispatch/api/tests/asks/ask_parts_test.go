@@ -143,9 +143,9 @@ func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey stri
 		t.Fatalf("encode the rewording's payload: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
+		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning key, last_seq)
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, coalesce(max(seq), 0) + 1, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false
-		from events where issue_key = $1
+		select key, last_seq, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false from next
 	`, issueKey, payload); err != nil {
 		t.Fatalf("append the rewording's ask.edited: %v", err)
 	}
