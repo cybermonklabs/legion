@@ -314,6 +314,12 @@
   {
     "kind": "listener",
     "operation": "request",
+    "subject": "$JS.API.DIRECT.GET.KV_envoy_roles",
+    "crosses": true
+  },
+  {
+    "kind": "listener",
+    "operation": "request",
     "subject": "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
     "crosses": true
   },
@@ -2707,6 +2713,12 @@
     "kind": "session-move",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_interests",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_known_sessions",
     "crosses": true
   },
   {

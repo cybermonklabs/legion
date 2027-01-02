@@ -40,6 +40,7 @@ func madeLines() []string {
 		"made stream KV_envoy_merge_state",
 		"made stream KV_envoy_webhook_redelivery",
 		"made stream KV_envoy_presence",
+		"made stream KV_envoy_transfers",
 		"made stream KV_envoy_session_records",
 		"made stream ENVOY_CI_COPIES",
 		"made consumer dispatch-ci on stream ENVOY_CI_COPIES",
@@ -51,6 +52,18 @@ func madeLines() []string {
 		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
 	}
 	made = append(made, "made stream KV_envoy_fanout_liveness", "made stream ENVOY_MAILBOXES", "made consumer catchup-old-mail on stream ENVOY_MAILBOXES")
+	made = append(made,
+		"made stream KV_envoy_role_groups",
+		"made stream KV_envoy_role_groups_copy",
+		`stream KV_envoy_role_groups: set metadata.envoy_group_keys from "unwritten" to absent`,
+		"made stream KV_envoy_role_leases",
+		"made stream KV_envoy_role_succession",
+		"made stream KV_envoy_role_outcomes",
+		"made stream ENVOY_ROLE_MAILBOXES_0",
+		"made stream ENVOY_ROLE_MAILBOXES_1",
+		"made stream ENVOY_ROLE_MAILBOXES_2",
+		"made stream ENVOY_ROLE_MAILBOXES_3",
+	)
 	for slice := range 8 {
 		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
 			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
@@ -301,6 +314,15 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 			require.Zero(t, got.SubjectDeleteMarkerTTL, "subject delete marker")
 			require.LessOrEqual(t, got.MaxBytes, int64(0), "byte limit")
 		}},
+		{"KV_envoy_transfers", func(t *testing.T, got nats.StreamConfig) {
+			require.Equal(t, []string{"$KV.envoy_transfers.>"}, got.Subjects, "subjects")
+			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
+			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
+			require.Zero(t, got.MaxAge, "age")
+			require.Equal(t, nats.DiscardNew, got.Discard, "discard policy")
+			require.EqualValues(t, 1<<30, got.MaxBytes, "byte limit")
+			require.EqualValues(t, 98_445, got.MaxMsgSize, "message size")
+		}},
 		{"KV_envoy_session_records", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"$KV.envoy_session_records.>"}, got.Subjects, "subjects")
 			require.NotEmpty(t, got.Metadata[bus.StreamIDMetadataKey], "identity")
@@ -409,7 +431,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	for _, stream := range streams {
 		names = append(names, stream.name)
 	}
-	require.ElementsMatch(t, append(names, bus.Stream), admin.streamNames(t), "the streams the hub holds after default apply")
+	require.ElementsMatch(t, slices.Concat(names, natsgrant.RoleServiceStores(), []string{bus.Stream}), admin.streamNames(t), "the streams the hub holds after default apply")
 	for _, stream := range streams {
 		t.Run(stream.name, func(t *testing.T) {
 			probe := reader

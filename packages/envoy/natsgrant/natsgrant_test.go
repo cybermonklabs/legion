@@ -79,11 +79,13 @@ func TestEachStoreAGrantNamesIsAStoreOfTheLayout(t *testing.T) {
 
 // The records of moves are read at their stream's leader by the six listener sets, Dispatch's
 // and the read service's: each names the bucket in the two leader reads and in nothing else. The move
-// tool's set writes the records. No other set that natsgrant builds names the bucket, Host's among
-// them, although it is built on the grant the listeners' sets are built on. No entry of any set's
-// publish, less its denies, reaches a write of a record, a direct get or another call on the stream,
-// with a wildcard either, but for two: the sets that may ask for every stream's info can list the
-// bucket's keys, and the operator that holds the writers can delete the stream.
+// tool's set writes the records. The topology Job's set, which makes the table's stores, names the
+// stream's info, create and update, as for every row, and nothing else of it.
+// No other set that natsgrant builds names the bucket, Host's among them, although it is built on the
+// grant the listeners' sets are built on. No entry of any set's publish, less its denies, reaches a
+// write of a record, a direct get or another call on the stream, with a wildcard either, but for two:
+// the sets that may ask for every stream's info can list the bucket's keys, and the operator that
+// holds the writers can delete the stream.
 // The sets that read them and share the ordinary inbox subscribe to the reads' own reply prefix;
 // the edge listener, the read service and the move tool, each with an inbox of its own, and every
 // other set do not.
@@ -105,9 +107,12 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 	grants, err := natsgrant.Grants("ses_a", []string{"m"}, []string{"PRIV"}, storeWords, jetStreamWord, tableDaemonAccount)
 	require.NoError(t, err)
 	require.Contains(t, grants, "Host(m)")
+	const update = "$JS.API.STREAM.UPDATE.KV_envoy_transfers"
+	makes := []string{reads[0], "$JS.API.STREAM.CREATE.KV_envoy_transfers", update}
+	makesTheStore := []string{"Topology()"}
 	listsEveryStream := []string{"JSRead()", "Measure()"}
 	deletesStreams := []string{"Operator(held)", "OperatorHeldIn(" + bus.Stream + ")"}
-	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), listsEveryStream, deletesStreams) {
+	for _, name := range slices.Concat(slices.Collect(maps.Keys(want)), makesTheStore, listsEveryStream, deletesStreams) {
 		require.Contains(t, grants, name)
 	}
 	for name, grant := range grants {
@@ -117,7 +122,12 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 				named = append(named, entry)
 			}
 		}
-		require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+		maker := slices.Contains(makesTheStore, name)
+		if maker {
+			require.Equal(t, makes, named, "%s's entries that name the records of moves", name)
+		} else {
+			require.Equal(t, want[name], named, "%s's entries that name the records of moves", name)
+		}
 		sharesItsInbox := want[name] != nil && slices.Contains(grant.Subscribe, "_INBOX.>")
 		hears := slices.ContainsFunc(grant.Subscribe, func(entry string) bool {
 			subject, _, _ := strings.Cut(entry, " ")
@@ -125,16 +135,16 @@ func TestTheRecordsOfMovesAreReadByWhoGoesByThemAndWrittenByTheMoveToolAlone(t *
 			return meets
 		})
 		require.Equal(t, sharesItsInbox, hears, "%s hears the answers about the records of moves", name)
-		require.Equal(t, want[name] != nil || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
+		require.Equal(t, want[name] != nil || maker || slices.Contains(listsEveryStream, name), allowsSomeOf(grant, reads[0]), "%s lists the records of moves", name)
 		require.Equal(t, want[name] != nil, allowsSomeOf(grant, reads[1]), "%s reads the records of moves", name)
 		require.Equal(t, name == "SessionMove()", allowsSomeOf(grant, records), "%s writes the records of moves", name)
 		require.Equal(t, slices.Contains(deletesStreams, name), allowsSomeOf(grant, "$JS.API.STREAM.DELETE.KV_envoy_transfers"), "%s deletes the records of moves", name)
+		require.Equal(t, maker, allowsSomeOf(grant, update), "%s changes the settings of the records' stream", name)
 		for _, call := range []string{
 			"$JS.API.DIRECT.GET.KV_envoy_transfers",
 			"$JS.API.DIRECT.GET.KV_envoy_transfers.>",
 			"$JS.API.CONSUMER.CREATE.KV_envoy_transfers.>",
 			"$JS.API.CONSUMER.MSG.NEXT.KV_envoy_transfers.*",
-			"$JS.API.STREAM.UPDATE.KV_envoy_transfers",
 			"$JS.API.STREAM.PURGE.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.DELETE.KV_envoy_transfers",
 		} {
@@ -154,6 +164,7 @@ func TestSessionMoveIsExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS",
 			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 			"$JS.API.STREAM.INFO.KV_envoy_session_consumers",
+			"$JS.API.STREAM.INFO.KV_envoy_known_sessions",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_interests",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
@@ -602,9 +613,17 @@ func topologyPublish(t *testing.T) []string {
 			)
 		}
 	}
+	publish = append(publish, firstRoleGroupCalls()...)
 	publish = append(publish, "$JS.API.STREAM.INFO.KV_envoy_privacy_answer")
 	publish = append(publish, topologyLogCalls()...)
 	return append(publish, leftoverCalls()...)
+}
+
+func firstRoleGroupCalls() []string {
+	return []string{
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups", "$KV.envoy_role_groups.group.small", "$KV.envoy_role_groups.group.rest",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy", "$KV.envoy_role_groups_copy.group.small", "$KV.envoy_role_groups_copy.group.rest",
+	}
 }
 
 func leftoverCalls() []string {
@@ -665,13 +684,17 @@ func TestTheTopologyGrantChangesOnlyTheDeclaredStreamsAndTheLogAndDeletesOnlyThe
 		"$JS.API.CONSUMER.MSG.NEXT.>",
 		"$JS.API.DIRECT.GET.>",
 		"$JS.API.STREAM.MSG.GET.*",
+		"$KV.>",
 		"notifications.>",
 	}
-	require.Equal(t, []string{
+	require.ElementsMatch(t, []string{
 		"$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS collides with $JS.API.STREAM.MSG.GET.*",
 		"$JS.API.STREAM.DELETE.ENVOY_CI_REVISIONS collides with $JS.API.STREAM.DELETE.*",
-	}, collisions(grant, forbidden),
-		"Topology() publishes a subject past the declared stores, the leftover and the read of a stored receipt")
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups collides with $JS.API.STREAM.MSG.GET.*",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups_copy collides with $JS.API.STREAM.MSG.GET.*",
+		"$KV.envoy_role_groups.group.small collides with $KV.>", "$KV.envoy_role_groups.group.rest collides with $KV.>",
+		"$KV.envoy_role_groups_copy.group.small collides with $KV.>", "$KV.envoy_role_groups_copy.group.rest collides with $KV.>",
+	}, collisions(grant, forbidden), "Topology() publishes a subject past the declared stores, the first records of the role groups, the leftover and the read of a stored receipt")
 	requireTheWholeJetStreamAPICollides(t, forbidden)
 }
 

@@ -187,6 +187,7 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 		{Stream: "KV_envoy_webhook_redelivery"},
 		{Stream: "KV_envoy_webhook_handled"},
 		{Stream: "KV_envoy_presence"},
+		{Stream: "KV_envoy_transfers"},
 		{Stream: "KV_envoy_session_records"},
 		{Stream: "ENVOY_CI_COPIES"},
 		{Stream: "ENVOY_CI_COPIES", Consumer: "dispatch-ci"},
@@ -200,7 +201,16 @@ func TestApplyUnderTheTopologyGrantAloneSucceeds(t *testing.T) {
 	want = append(want,
 		reconcile.Change{Stream: "KV_" + topology.FanoutLivenessBucket},
 		reconcile.Change{Stream: native.MailboxStream},
-		reconcile.Change{Stream: native.MailboxStream, Consumer: topology.CatchupOldMailDurable})
+		reconcile.Change{Stream: native.MailboxStream, Consumer: topology.CatchupOldMailDurable},
+		reconcile.Change{Stream: "KV_envoy_role_leases"},
+		reconcile.Change{Stream: "KV_envoy_role_succession"},
+		reconcile.Change{Stream: "KV_envoy_role_outcomes"},
+		reconcile.Change{Stream: "ENVOY_ROLE_MAILBOXES_0"},
+		reconcile.Change{Stream: "ENVOY_ROLE_MAILBOXES_1"},
+		reconcile.Change{Stream: "ENVOY_ROLE_MAILBOXES_2"},
+		reconcile.Change{Stream: "ENVOY_ROLE_MAILBOXES_3"},
+		reconcile.Change{Stream: "KV_envoy_role_groups"},
+		reconcile.Change{Stream: "KV_envoy_role_groups_copy"})
 	require.Equal(t, want, changes)
 	h.settle(t, topology.Declared())
 	differences, err := reconcile.Check(testwait.Context(t), conn, topology.Declared())

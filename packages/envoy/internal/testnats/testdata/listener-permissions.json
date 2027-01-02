@@ -136,6 +136,7 @@
       "$JS.API.STREAM.INFO.KV_envoy_transfers",
       "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
       "envoy.roles.v1.successors.listener.__MACHINE_ID__",
+      "$JS.API.DIRECT.GET.KV_envoy_roles",
       "envoy.dispatch.marked-expiry.v1",
       "envoy.controller-feed.receipt.>",
       "$JS.API.STREAM.MSG.GET.ENVOY_CONTROLLER_FEED_RECEIPTS",

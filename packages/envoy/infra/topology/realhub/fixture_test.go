@@ -766,7 +766,8 @@ func (h *hub) settle(t *testing.T) {
 }
 
 func cleanEnvironment() []string {
-	return slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
+	env := slices.DeleteFunc(os.Environ(), func(entry string) bool { return strings.HasPrefix(entry, "NATS_") })
+	return append(env, "ENVOY_COPIED_BUCKET_REPAIR=first:envoy_role_groups")
 }
 
 type result struct {

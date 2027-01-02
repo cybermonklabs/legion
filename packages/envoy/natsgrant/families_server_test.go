@@ -241,6 +241,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 		"kind:" + natsgrant.KindSessionMove: natsgrant.SessionMoveInbox, "kind:" + natsgrant.KindFanout: natsgrant.FanoutInbox,
 		"WithinProjects(Daemon)": natsgrant.InboxPrefix("system:serviceaccount:fixture:daemon"), "Edge": natsgrant.EdgeInboxPrefix("fixture"),
 		"ControllerCutoverOperator": strings.TrimSuffix(bus.ControllerProjectionReplyPrefix, "."),
+		"Topology":                  natsgrant.TopologyInbox,
 	}
 	add("writer", natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}})
 	exported := make(map[string]natsgrant.Permissions)
