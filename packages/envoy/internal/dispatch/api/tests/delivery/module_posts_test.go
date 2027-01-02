@@ -21,6 +21,7 @@ var _ = apitest.AddRows(deliveryExemptions, "deliveryExemptions", map[string]str
 		"it answers, and it opens no attempt and makes no delivery",
 	"POST /api/v2/issues/{key}/notice-comments": "a daemon's notice comment: mentions is declared only to refuse it, " +
 		"and the route escapes every party reference in the body so it opens no attempt and makes no delivery",
+	"POST /api/internal/issues/{key}/notices": "a daemon's notice comment at the programs' address, where it opens no attempt and makes no delivery either",
 })
 
 var _ = deliveryIntentRowsByModule.Add("deliveryIntentRowsByModule", map[string]func(rig *testserver.InventoryRig) []apitest.InventoryRow{
