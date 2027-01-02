@@ -140,7 +140,7 @@ Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with it
 The broker needs a release that takes AWS roles there, with `BROKER_AWS_OIDC_ISSUER` set and `BROKER_NATS_AWS_AUDIENCE` equal to `natsAudience`: an older one does not start with such an entry.
 As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account.
 The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
-Make the service's nine stores before the component, since the hub's `topology` input does not make them in this release.
+Make the service's nine stores before the component ([The stores of the role service](docs/nats-hub.md#the-stores-of-the-role-service)), since the hub's `topology` input makes none of them on a hub that holds none.
 Without them no task gets healthy, and the update fails.
 If the listener limits its senders, give the component the same `senderMessagesPerMinute` and `senderMessageBurst`.
 

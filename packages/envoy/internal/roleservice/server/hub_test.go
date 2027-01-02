@@ -37,7 +37,7 @@ type link struct {
 	conn atomic.Pointer[nats.Conn]
 }
 
-func (l *link) dial() (*nats.Conn, error) {
+func (l *link) dial(context.Context) (*nats.Conn, error) {
 	conn, err := nats.Connect(*l.url.Load(), nats.NoReconnect())
 	if err == nil {
 		l.conn.Store(conn)
