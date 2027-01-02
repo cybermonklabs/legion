@@ -68,7 +68,7 @@ func linesOf(text string) []string {
 
 func readWhole(live *pmdoc.Node, uploaded string) (*pmdoc.Node, string, error) {
 	tree, _, _, err := pmdoc.ParseWritten(uploaded, live)
-	if err == nil {
+	if err == nil && pmdoc.AskContentError(live) == nil {
 		err = pmdoc.AskWrittenContentError(tree)
 	}
 	if err != nil {

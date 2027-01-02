@@ -95,6 +95,18 @@ func (c *counted) bytes() int {
 	return bytes
 }
 
+func refusalOf(reading docupload.Reading) string {
+	switch {
+	case reading.Whole == nil:
+		return ""
+	case reading.Whole.Refused != nil:
+		return reading.Whole.Refused.Error()
+	case len(reading.Whole.Broken) > 0:
+		return reading.Whole.Broken[0].Broke
+	}
+	return ""
+}
+
 func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 	t.Parallel()
 	for _, upload := range uploadtest.Uploads(t) {
@@ -108,10 +120,10 @@ func TestAnUploadStoresTheDocumentOfItsWholeText(t *testing.T) {
 			if upload.Needs != uploadtest.More && reading.Whole != nil {
 				t.Errorf("the whole text was read, since %s; the upload needs %s", reading.Why, upload.Needs)
 			}
-			if reading.Whole != nil && reading.Whole.Refused != nil {
-				if got := reading.Whole.Refused.Error(); got != upload.Refusal {
-					t.Errorf("refused with %q, want %q", got, upload.Refusal)
-				}
+			if got := refusalOf(reading); got != upload.Refusal {
+				t.Errorf("refused with %q, want %q", got, upload.Refusal)
+			}
+			if upload.Refusal != "" {
 				return
 			}
 			tree, text := assemble(stored, reading)

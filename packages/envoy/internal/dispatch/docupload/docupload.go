@@ -90,11 +90,16 @@ type reader struct {
 }
 
 func (r reader) whole(ctx context.Context, text, why string) (Reading, error) {
+	text, held := r.withoutBrokenAsks(text)
 	readings, err := r.codec.Read(ctx, []doctext.Piece{{Markdown: text, Source: doctext.Sent, Place: doctext.Whole, WriteBack: true}})
 	if err != nil {
 		return Reading{}, err
 	}
-	return Reading{Whole: &readings[0], Why: why}, nil
+	whole := &readings[0]
+	for _, ask := range held {
+		ask.putBack(whole)
+	}
+	return Reading{Whole: whole, Why: why}, nil
 }
 
 type level struct {
@@ -230,7 +235,7 @@ func definedOutside(text string, notes []string) []string {
 }
 
 func (s *stretch) take(reading, old doctext.Reading) bool {
-	if reading.Refused != nil || reading.Open || old.Refused != nil {
+	if reading.Refused != nil || reading.Open || len(reading.Broken) > 0 || old.Refused != nil {
 		return false
 	}
 	blocks := reading.Blocks
@@ -304,13 +309,17 @@ func (l *level) filledFrom(block int) int {
 }
 
 // largeBlock is the size in bytes from which a block is not read whole where less of it can answer: a
-// letter stands for it beside a changed part, and a change in it is read with the words around it.
+// letter stands for it beside a changed part, and a change in it is read with the words around it. A
+// letter also stands for a question that breaks its content rule, as two browsers can leave one, since
+// the editor's code reads no question of its text.
 const largeBlock = 1024
 
 func (l *level) lettered(block int) bool {
 	place := l.places[block]
-	return l.table == nil && place.End-place.Start >= largeBlock && place.Kind != "footnote_definition"
+	return l.table == nil && place.Kind != "footnote_definition" && (l.large(block) || pmdoc.AskContentError(l.blocks[block]) != nil)
 }
+
+func (l *level) large(block int) bool { return l.places[block].End-l.places[block].Start >= largeBlock }
 
 func (l *level) beside(block int) string {
 	place := l.places[block]

@@ -65,8 +65,17 @@ type Reading struct {
 	Open    bool
 	Links   bool
 	Counts  Counts
+	Broken  []BrokenBlock
 	Written *Writing
 	Refused error
+}
+
+// BrokenBlock is a typed block whose content breaks the rule of its type.
+type BrokenBlock struct {
+	Type, ID string
+	Line     int
+	Rule     string
+	Broke    string
 }
 
 // Run is the blocks to write next to each other.

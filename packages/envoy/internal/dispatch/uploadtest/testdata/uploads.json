@@ -570,6 +570,20 @@
     "name": "typed block: a block beside a question with text after its options changes",
     "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
     "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter that.\n",
+    "document": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter that.\n",
+    "needs": "nothing"
+  },
+  {
+    "name": "typed block: a question with text after its options stays in a text that is read whole",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter [that].\n\n[that]: https://example.com/a\n",
+    "document": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter [that](https://example.com/a).\n",
+    "needs": "more"
+  },
+  {
+    "name": "typed block: a question with text after its options changes",
+    "stored": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore\n:::\n\nAfter.\n",
+    "uploaded": "Before.\n\n:::ask{#ask-1 urgency=\"med\" multiple=\"false\" state=\"open\"}\nWhich transport should we expose?\n\n* REST: a\n* gRPC: b\n\nmore text\n:::\n\nAfter.\n",
     "refusal": "?",
     "needs": "more"
   },

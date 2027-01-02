@@ -3,8 +3,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "textparts",
     srcs = [
+        "inside.go",
         "lines.go",
         "textparts.go",
+        "words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/textparts",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -15,8 +17,10 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "inside_test.go",
         "reader_test.go",
         "textparts_test.go",
+        "words_test.go",
     ],
     data = [
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep

@@ -47,12 +47,10 @@ func (c goCopy) read(piece Piece) Reading {
 	if err != nil {
 		return Reading{Refused: err}
 	}
-	if piece.Source == Sent {
-		if err := pmdoc.AskWrittenContentError(tree); err != nil {
-			return Reading{Refused: err}
-		}
-	}
 	reading := Reading{Blocks: tree.Children}
+	if err := pmdoc.AskWrittenContentError(tree); err != nil {
+		reading.Broken = []BrokenBlock{{Type: "ask", Broke: err.Error()}}
+	}
 	if !piece.WriteBack {
 		return reading
 	}

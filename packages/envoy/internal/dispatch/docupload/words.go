@@ -101,7 +101,7 @@ func (r reader) readWords(ctx context.Context, stretches []*stretch) error {
 // line around the block changes.
 func (s *stretch) withinOneBlock() (stored, next string, ok bool) {
 	l := s.in
-	if s.to != s.from+1 || l.table != nil || !l.lettered(s.from) {
+	if s.to != s.from+1 || l.table != nil || !l.large(s.from) {
 		return "", "", false
 	}
 	place := l.places[s.from]
