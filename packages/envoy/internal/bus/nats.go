@@ -111,6 +111,7 @@ type connectOpts struct {
 	connectedVersion            func(context.Context, *nats.Conn) (string, error)
 	batchGateVersion            func(context.Context, *nats.Conn) string
 	unreadable                  unreadableSeries
+	startContext                context.Context
 }
 
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
@@ -262,6 +263,16 @@ func WithSourceCheck(enabled bool) ConnectOption {
 
 func WithLogger(logger *slog.Logger) DialOption {
 	return func(o *connectOpts) { o.logger = logger }
+}
+
+// WithStartContext bounds the dials of Connect and ConnectOwningStream by ctx, the waits between the tries
+// of WithCredentialWait, and Connect's first read of the stream's subjects: once ctx ends, they dial and
+// wait no more and return ctx's error, and Connect ends that read, closes the connection and returns ctx's
+// cause. The read still ends within its own 2 s where ctx is longer. The close flushes what the connection
+// holds, which WithWriteDeadline bounds, and then waits up to 5 s for the close to settle.
+// ConnectOwningStream's install of the stream runs under the client's own stop context.
+func WithStartContext(ctx context.Context) DialOption {
+	return func(o *connectOpts) { o.startContext = ctx }
 }
 
 func WithConnectInBackground() DialOption {
@@ -700,8 +711,18 @@ func credentialStart(urls []string, ownsStream bool, opts connectOpts, settings 
 			opts.credentialRefused(err)
 		}
 	}
-	return waitOutCredentialRefusals(opts.credentialWait, refused, opts.startClock, func() (*Client, error) {
+	waits := opts.startClock
+	if opts.startContext != nil {
+		waits = endingClock{startClock: opts.startClock, done: opts.startContext.Done()}
+	}
+	return waitOutCredentialRefusals(opts.credentialWait, refused, waits, func() (*Client, error) {
+		if opts.startContext != nil && opts.startContext.Err() != nil {
+			return nil, endsStart{context.Cause(opts.startContext)}
+		}
 		client, failedAt, err := checkedStart(urls, ownsStream, opts, settings, dialer, operatorMade, 1, 0)
+		if err != nil && opts.startContext != nil && opts.startContext.Err() != nil {
+			return nil, endsStart{context.Cause(opts.startContext)}
+		}
 		if err != nil && failedAt != stepDial && !startRefusal(failedAt, err) {
 			return nil, endsStart{err}
 		}
@@ -795,7 +816,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	callbacks := c.callbacks()
 	callbacks.firstRound = opts.firstRound
 	dial := func(first nats.Option) (*nats.Conn, error) {
-		return connectTrying(context.Background(), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
+		return connectTrying(cmp.Or(opts.startContext, context.Background()), tries, wait, c.ownDialClock(), lines, c.name, urls, allOf(c.connectionSettings, first), dialer, callbacks, c.reconnectErrClock)
 	}
 	if opts.background {
 		c.awaitingConnection = true
@@ -831,7 +852,13 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		c.AddReconnectHook(c.ensureStreamOn)
 		c.startKeeper(stream, opts.keepInterval)
 	} else {
-		readable = c.readDeployedSubjects(context.Background(), nc, firstStreamSubjectsRead)
+		readCtx, cancel := context.WithTimeout(cmp.Or(opts.startContext, context.Background()), firstStreamSubjectsRead)
+		readable = c.readDeployedSubjects(readCtx, nc, firstStreamSubjectsRead)
+		cancel()
+		if opts.startContext != nil && opts.startContext.Err() != nil {
+			c.closeFailedStart()
+			return nil, stepInstall, context.Cause(opts.startContext)
+		}
 	}
 	if readable {
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)

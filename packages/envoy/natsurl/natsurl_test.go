@@ -51,6 +51,37 @@ func TestCheck(t *testing.T) {
 	}
 }
 
+func TestTokenRefusal(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		urls     []string
+		position int
+		reason   string
+	}{
+		{"a nats URL", []string{"nats://host:4222"}, 0, ""},
+		{"a host and port with no scheme", []string{"host:4222"}, 0, ""},
+		{"a tls, a nats and a scheme-less URL", []string{"tls://a:4222", "nats://b:4222", "c:4222"}, 0, ""},
+		{"a wss URL and a scheme-less one", []string{"wss://a/nats", "b:443"}, 0, ""},
+		{"an @ before the host", []string{"nats://a:4222", "nats://user:pass@b:4222"}, 2, TokenUserinfoReason},
+		{"an @ in the path", []string{"ws://a/x@y"}, 1, TokenUserinfoReason},
+		{"an https URL", []string{"https://a:4222"}, 1, TokenSchemeReason},
+		{"an http URL after a nats one", []string{"nats://a:4222", "http://b:4222"}, 2, TokenSchemeReason},
+		{"a nats URL with no host", []string{"nats://:4222"}, 1, TokenHostReason},
+		{"a scheme-less URL with no host", []string{":4222"}, 1, TokenHostReason},
+		{"a ws URL with no host", []string{"ws://:8080/"}, 1, TokenHostReason},
+		{"a URL that does not parse", []string{"nats://a:not-a-port"}, 1, UnparsedReason},
+		{"a nats URL, then a ws one", []string{"nats://a:4222", "ws://b:8080"}, 2, MixedReason},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if position, reason := TokenRefusal(tc.urls); position != tc.position || reason != tc.reason {
+				t.Fatalf("TokenRefusal = %d, %q; want %d, %q", position, reason, tc.position, tc.reason)
+			}
+		})
+	}
+}
+
 func TestCheckEntries(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

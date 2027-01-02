@@ -36,6 +36,7 @@ go_test(
         "refusals_shared_test.go",
         "rig_test.go",
         "seed_test.go",
+        "service_read_test.go",
         "service_test.go",
         "session_decision_test.go",
         "session_refusal_test.go",

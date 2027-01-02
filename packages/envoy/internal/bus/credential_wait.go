@@ -29,6 +29,24 @@ type startClock interface {
 
 const startTryLateness = time.Second
 
+type endingClock struct {
+	startClock
+	done <-chan struct{}
+}
+
+func (c endingClock) After(d time.Duration) <-chan time.Time {
+	fired := make(chan time.Time, 1)
+	go func() {
+		select {
+		case now := <-c.startClock.After(d):
+			fired <- now
+		case <-c.done:
+			fired <- c.Now()
+		}
+	}()
+	return fired
+}
+
 func waitOutCredentialRefusals(bound time.Duration, refused func(err error, next time.Duration), clock startClock, try func() (*Client, error)) (*Client, error) {
 	end := clock.Now().Add(bound)
 	retry := credentialRetryFirst

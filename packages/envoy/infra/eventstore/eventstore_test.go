@@ -2,22 +2,29 @@ package eventstore_test
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/xml"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/eventstore"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/natscred"
+	"github.com/sjawhar/envoy/natsurl"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -174,13 +181,81 @@ func TestTheReaderRunsTelemetrysNkeyConfiguration(t *testing.T) {
 	for _, v := range env {
 		set[v.Name] = true
 	}
+	require.Equal(t, set, requiredReaderVariables(eventstore.ReaderConfig()))
+}
+
+func requiredReaderVariables(config string) map[string]bool {
 	required := map[string]bool{}
-	for _, m := range regexp.MustCompile(`\$\{(LEGION_READER_[A-Z_]+)(:[^}]*)?\}`).FindAllStringSubmatch(eventstore.ReaderConfig(), -1) {
+	for _, m := range regexp.MustCompile(`\$\{(LEGION_READER_[A-Z_]+)(:[^}]*)?\}`).FindAllStringSubmatch(config, -1) {
 		if m[2] == "" {
 			required[m[1]] = true
 		}
 	}
-	require.Equal(t, set, required)
+	return required
+}
+
+type readerInputs struct {
+	Input struct {
+		Broker struct {
+			Inputs []struct {
+				Label         string         `yaml:"label"`
+				NATSJetStream map[string]any `yaml:"nats_jetstream"`
+			} `yaml:"inputs"`
+		} `yaml:"broker"`
+	} `yaml:"input"`
+}
+
+func inputsWithoutTheTokenLogin(config string) ([]string, error) {
+	var parsed readerInputs
+	if err := yaml.Unmarshal([]byte(config), &parsed); err != nil {
+		return nil, err
+	}
+	want := map[string]any{"user": "${" + eventstore.ReaderNATSUserEnv + "}", "password": "${" + eventstore.ReaderNATSPasswordEnv + "}"}
+	var without []string
+	for _, input := range parsed.Input.Broker.Inputs {
+		auth, _ := input.NATSJetStream["auth"].(map[string]any)
+		if input.NATSJetStream == nil || !reflect.DeepEqual(auth, want) {
+			without = append(without, input.Label)
+		}
+	}
+	if len(parsed.Input.Broker.Inputs) != 2 {
+		without = append(without, fmt.Sprintf("%d inputs in place of 2", len(parsed.Input.Broker.Inputs)))
+	}
+	return without, nil
+}
+
+func TestTheTokenReaderSignsInAsClickHouseWithAPasswordThePlatformSets(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, string(eventstoreaccess.ReaderConfig), eventstore.ReaderTokenConfig())
+	require.NotContains(t, eventstore.ReaderTokenConfig(), "nkey_file")
+	without, err := inputsWithoutTheTokenLogin(eventstore.ReaderTokenConfig())
+	require.NoError(t, err)
+	require.Empty(t, without, "each of the reader's two NATS inputs signs in with the user and the password the platform sets, and nothing else")
+	secondAuth := strings.LastIndex(eventstore.ReaderTokenConfig(), "          auth:\n")
+	require.Positive(t, secondAuth)
+	withSeed := eventstore.ReaderTokenConfig()[:secondAuth] + strings.Replace(eventstore.ReaderTokenConfig()[secondAuth:], "          auth:\n", "          auth:\n            nkey_file: /seed\n", 1)
+	without, err = inputsWithoutTheTokenLogin(withSeed)
+	require.NoError(t, err)
+	require.Equal(t, []string{"clickhouse_ci"}, without, "control: a configuration whose second input also presents a seed")
+	withoutFirst := strings.Replace(eventstore.ReaderTokenConfig(), "          auth:\n", "          unused:\n", 1)
+	without, err = inputsWithoutTheTokenLogin(withoutFirst)
+	require.NoError(t, err)
+	require.Equal(t, []string{"clickhouse_notifications"}, without, "control: a configuration whose first input presents no password")
+
+	env, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", "nats://b:4222"}, "store:9000")
+	require.NoError(t, err)
+	require.Equal(t, []eventstore.EnvVar{
+		{Name: "LEGION_READER_NATS_URLS", Value: "nats://a:4222,nats://b:4222"},
+		{Name: "LEGION_READER_NATS_USER", Value: natscred.ClickHouseUser},
+		{Name: "LEGION_READER_CLICKHOUSE_ADDRESS", Value: "store:9000"},
+		{Name: "LEGION_READER_CLICKHOUSE_USER", Value: "legion_connect"},
+	}, env)
+
+	set := map[string]bool{eventstore.ReaderPasswordEnv: true, eventstore.ReaderNATSPasswordEnv: true}
+	for _, v := range env {
+		set[v.Name] = true
+	}
+	require.Equal(t, set, requiredReaderVariables(eventstore.ReaderTokenConfig()))
 }
 
 func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
@@ -197,13 +272,112 @@ func TestReaderEnvRefusesAURLItCannotJoin(t *testing.T) {
 		{"a control character", []string{"nats://a:4222\n"}, "natsUrls[0] contains a control character"},
 		{"a seed", []string{"nats://" + seed + "@a:4222"}, "natsUrls[0] holds an nkey seed (not echoed)"},
 	} {
+		for name, env := range map[string]func([]string) ([]eventstore.EnvVar, error){
+			"nkey": func(urls []string) ([]eventstore.EnvVar, error) {
+				return eventstore.ReaderEnv(urls, "/seed", "store:9000")
+			},
+			"token": func(urls []string) ([]eventstore.EnvVar, error) { return eventstore.ReaderTokenEnv(urls, "store:9000") },
+		} {
+			t.Run(name+" "+row.name, func(t *testing.T) {
+				_, err := env(row.urls)
+				require.Error(t, err)
+				if strings.Contains(err.Error(), seed) {
+					t.Fatal("the refusal holds the URL's seed (error not shown)")
+				}
+				var refused *core.InputError
+				require.ErrorAs(t, err, &refused)
+				require.Equal(t, "natsUrls", refused.Input)
+				require.ErrorContains(t, err, row.want)
+			})
+		}
+	}
+}
+
+func TestTheTokenReaderRefusesAURLThatCannotCarryItsToken(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, url, want string }{
+		{"a NATS URL with no host", "nats://:4222", natsurl.TokenHostReason},
+		{"no scheme and no host", ":4222", natsurl.TokenHostReason},
+		{"a TLS URL with no host", "tls://:4222", natsurl.TokenHostReason},
+		{"an https URL", "https://b:4222", natsurl.TokenSchemeReason},
+		{"a URL that does not parse", "nats://b:not-a-port", natsurl.UnparsedReason},
+		{"a WebSocket URL after a NATS one", "ws://b:8080", natsurl.MixedReason},
+	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := eventstore.ReaderEnv(row.urls, "/seed", "store:9000")
+			t.Parallel()
+			_, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", row.url}, "store:9000")
 			var refused *core.InputError
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, "natsUrls", refused.Input)
-			require.ErrorContains(t, err, row.want)
-			require.NotContains(t, err.Error(), seed)
+			require.ErrorContains(t, err, "natsUrls[1] cannot carry the reader's token: "+row.want)
+		})
+	}
+	_, err := eventstore.ReaderTokenEnv([]string{"nats://a:4222", "b:4222", "tls://c:4222"}, "store:9000")
+	require.NoError(t, err, "control: URLs with a host, one without a scheme")
+}
+
+func readerGrant() testnats.Grant {
+	return testnats.Grant{Publish: testnats.GrantRules{Allow: []string{"$JS.API.INFO"}}, Subscribe: testnats.GrantRules{Allow: []string{"_INBOX.>"}}}
+}
+
+func signIn(urls, user, password string) error {
+	conn, err := natsgo.Connect(urls, natsgo.UserInfo(user, password), natsgo.NoReconnect())
+	if err != nil {
+		return err
+	}
+	conn.Close()
+	return nil
+}
+
+func readerValues(env []eventstore.EnvVar) map[string]string {
+	values := map[string]string{}
+	for _, v := range env {
+		values[v.Name] = v.Value
+	}
+	return values
+}
+
+func TestTheTokenReadersEnvironmentSignsInWithThePlatformsPassword(t *testing.T) {
+	t.Parallel()
+	token := "reader-token-" + rand.Text()
+	hub := testnats.StartGranted(t, testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token, Grant: readerGrant()})
+	env, err := eventstore.ReaderTokenEnv([]string{hub.URL()}, "store:9000")
+	require.NoError(t, err)
+	values := readerValues(env)
+
+	require.NoError(t, signIn(values[eventstore.ReaderNATSURLsEnv], values[eventstore.ReaderNATSUserEnv], token),
+		"the reader's URLs and user with the platform's token as the password")
+	refused := signIn(values[eventstore.ReaderNATSURLsEnv], values[eventstore.ReaderNATSUserEnv], "refused-token-"+rand.Text())
+	require.Error(t, refused, "control: a token the hub does not hold")
+	require.Contains(t, strings.ToLower(refused.Error()), "authorization violation")
+}
+
+func TestTheTokenReaderRefusesAURLThatCarriesACredential(t *testing.T) {
+	t.Parallel()
+	token, password := "reader-token-"+rand.Text(), "other-password-"+rand.Text()
+	hub := testnats.StartGranted(t,
+		testnats.GrantedUser{User: natscred.ClickHouseUser, Password: token, Grant: readerGrant()},
+		testnats.GrantedUser{User: "other", Password: password, Grant: readerGrant()})
+	host := strings.TrimPrefix(hub.URL(), "nats://")
+	withCredential := "nats://other:" + password + "@" + host
+
+	require.NoError(t, signIn(withCredential, natscred.ClickHouseUser, "refused-token-"+rand.Text()),
+		"control: the NATS client signs in with the URL's credential in place of the password it is given")
+	for _, row := range []struct{ name, url string }{
+		{"a user name and password", withCredential},
+		{"a token as the user name", password + "@" + host},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := eventstore.ReaderTokenEnv([]string{hub.URL(), row.url}, "store:9000")
+			require.Error(t, err)
+			if strings.Contains(err.Error(), password) {
+				t.Fatal("the refusal holds the URL's password (error not shown)")
+			}
+			var refused *core.InputError
+			require.ErrorAs(t, err, &refused)
+			require.Equal(t, "natsUrls", refused.Input)
+			require.ErrorContains(t, err, "natsUrls[1] cannot carry the reader's token: "+natsurl.TokenUserinfoReason)
 		})
 	}
 }

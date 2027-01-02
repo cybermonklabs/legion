@@ -3,11 +3,14 @@ package natscred
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"math/rand/v2"
 	"os"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -185,7 +188,27 @@ func RoleStorage(reader TokenReader) (nats.Option, Keeper) {
 
 func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
 	credential := &serviceCredential{user: user, reader: reader, draw: rand.Int64N}
-	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
+	return allOf(credential.login, nats.IgnoreAuthErrorAbort()), credential
+}
+
+func (c *serviceCredential) login(o *nats.Options) error {
+	var mu sync.Mutex
+	var readErr error
+	o.UserInfo = func() (string, string) {
+		password, err := c.userInfo()
+		mu.Lock()
+		defer mu.Unlock()
+		readErr = err
+		return c.user, password
+	}
+	o.UserJWT = func() (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		err := readErr
+		readErr = nil
+		return "", err
+	}
+	return nil
 }
 
 type serviceCredential struct {
@@ -204,10 +227,10 @@ type presentation struct {
 	first, last, expiry time.Time
 }
 
-func (c *serviceCredential) userInfo() (string, string) {
+func (c *serviceCredential) userInfo() (string, error) {
 	token, err := c.reader.Read()
 	if err != nil {
-		token = ""
+		return "", err
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -229,7 +252,7 @@ func (c *serviceCredential) userInfo() (string, string) {
 		}
 		c.presented[token] = held
 	}
-	return c.user, token
+	return token, nil
 }
 
 func (c *serviceCredential) presentedFor(since, loggedIn time.Time) string {
@@ -267,7 +290,8 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 	return loggedIn.Add(shortest + time.Duration(c.draw(int64(longest-shortest)+1)))
 }
 
-// Failed does nothing: each login reads the token again.
+// Failed does nothing: each login reads the token again. A login whose read fails sends no CONNECT: the
+// connection attempt ends with the read's error, and the next attempt reads again.
 func (c *serviceCredential) Failed(error) {}
 
 // Keep tries to log nc in again before the hub ends its login. It counts from one token: of the
@@ -417,7 +441,10 @@ type serviceFile struct {
 }
 
 func (f serviceFile) Read() (string, error) {
-	contents, err := os.ReadFile(f.path)
+	contents, err := readRegularFile(f.path)
+	if errors.Is(err, errNotRegular) || errors.Is(err, errTokenTooLarge) {
+		return "", fmt.Errorf("natscred: the service token file %s, which %s names, %w", f.path, f.setting, err)
+	}
 	if err != nil {
 		return "", fmt.Errorf("natscred: %s names a service token file that could not be read: %w", f.setting, redact.File(err))
 	}
@@ -426,6 +453,32 @@ func (f serviceFile) Read() (string, error) {
 		return "", fmt.Errorf("natscred: the service token file %s, which %s names, is empty", f.path, f.setting)
 	}
 	return token, nil
+}
+
+var errNotRegular = errors.New("is no regular file, and a read of anything else, such as a named pipe, can wait without end")
+
+const maxServiceTokenBytes = 64 << 10
+
+var errTokenTooLarge = fmt.Errorf("holds more than %d bytes, more than any platform token", maxServiceTokenBytes)
+
+func readRegularFile(path string) ([]byte, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errNotRegular
+	}
+	contents, err := io.ReadAll(io.LimitReader(file, maxServiceTokenBytes+1))
+	if err == nil && len(contents) > maxServiceTokenBytes {
+		return nil, errTokenTooLarge
+	}
+	return contents, err
 }
 
 const googleReadTimeout = 10 * time.Second

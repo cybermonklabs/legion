@@ -18,6 +18,47 @@ const (
 
 var schemes = []string{"nats", "tls", "ws", "wss"}
 
+const (
+	TokenUserinfoReason = `it holds an "@" (the URL is not echoed); an "@" before the host ends a user name or password, which the NATS client would present in place of the token, and as a conservative check an "@" anywhere in the URL is refused`
+	TokenSchemeReason   = `its scheme is none of nats, tls, ws and wss, and the NATS client would dial it with no TLS`
+	TokenHostReason     = `it names no host, and the NATS client would dial this machine`
+)
+
+// TokenRefusal is why servers cannot carry a platform token as their NATS password, with the position
+// of the server it refuses, counted from 1, or 0 and "" where they can. It refuses an "@" anywhere in a
+// server, what Check refuses, a scheme other than nats, tls, ws and wss, and a server with no host.
+func TokenRefusal(servers []string) (position int, reason string) {
+	for index, server := range servers {
+		if strings.Contains(server, "@") {
+			return index + 1, TokenUserinfoReason
+		}
+	}
+	dialled, position, reason := Check(servers)
+	if reason != "" || len(dialled) == 0 {
+		return position, reason
+	}
+	pool := poolScheme(dialled[0])
+	for index, raw := range servers {
+		server := strings.TrimSpace(raw)
+		if server == "" {
+			continue
+		}
+		if !strings.Contains(server, "://") {
+			server = pool + "://" + server
+		}
+		parsed, err := url.Parse(server)
+		switch {
+		case err != nil:
+			return index + 1, UnparsedReason
+		case !slices.Contains(schemes, strings.ToLower(parsed.Scheme)):
+			return index + 1, TokenSchemeReason
+		case parsed.Hostname() == "":
+			return index + 1, TokenHostReason
+		}
+	}
+	return 0, ""
+}
+
 func Refusal(server string) string { return refusal(server, "nats") }
 
 func refusal(server, scheme string) string {
