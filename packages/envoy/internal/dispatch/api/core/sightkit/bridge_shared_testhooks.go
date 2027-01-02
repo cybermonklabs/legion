@@ -88,7 +88,7 @@ var OwnerOfForTest = OwnerOf
 
 var PersonCredentialForTest = PersonCredential
 
-const PullRequestIssuesSQLForTest = pullRequestIssuesSQL
+var PullRequestIssuesSQLForTest = pullRequestIssuesSQL
 
 var ReadSightRowForTest = ReadSightRow
 

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -162,7 +163,7 @@ func TestAnIssueClaimsThePullRequestThatNamedItsKeyBefore(t *testing.T) {
 
 func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 	t.Parallel()
-	const address = "https://github.com/acme/gadgets/issues/9001"
+	const address, unusual = "https://github.com/acme/gadgets/issues/9001", "https://redirect.github.com/acme/gadgets/issues/9001"
 	reading := crossingWriter{"the read", func(ctx context.Context, pool *store.Pool) error {
 		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
 			if err := LockPullRequestHead(ctx, tx, gadgetsRepo, newPullRequest); err != nil {
@@ -187,7 +188,13 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 			return err
 		})
 	}}
-	for _, order := range [][2]crossingWriter{{reading, linking}, {linking, reading}} {
+	rewriting := crossingWriter{"the rewrite of a link", func(ctx context.Context, pool *store.Pool) error {
+		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `update issue_external_links set url = $2 where url = $1`, unusual, refs.StoredLink(unusual))
+			return err
+		})
+	}}
+	for _, order := range [][2]crossingWriter{{reading, linking}, {linking, reading}, {reading, rewriting}, {rewriting, reading}} {
 		for _, spelled := range []bool{false, true} {
 			for _, locked := range []bool{true, false} {
 				t.Run(fmt.Sprintf("%s then %s, linked in another spelling %t, with the lock %t", order[0].name, order[1].name, spelled, locked), func(t *testing.T) {
@@ -195,6 +202,9 @@ func TestTheWordsThatCiteAnAddressAndTheLinkToItAgree(t *testing.T) {
 					database := storetest.Open(t)
 					ctx := t.Context()
 					if err := creatingIssue.run(ctx, database.Pool); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := database.Pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, hiddenIssueKey, unusual); err != nil {
 						t.Fatal(err)
 					}
 					var want []string

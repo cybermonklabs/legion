@@ -1,11 +1,12 @@
 package delivery
 
 import (
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func pullRequestItemDecisionQuery(observed, projects, everyProject, open, bound string) string {
+func pullRequestItemDecisionQuery(observed string) string {
 	const namedUnseen = `coalesce((select n.unseen from named n where n.repo = c.repo), true)`
 	return `with metadata as materialized (
 		select coalesce((select array_agg(distinct i.project_key order by i.project_key)
@@ -13,28 +14,65 @@ func pullRequestItemDecisionQuery(observed, projects, everyProject, open, bound 
 				join public.issues i on i.key = k.key), '{}'::text[]) as projects,
 			` + observed + ` as observed
 	), decision as materialized (
-		select not (` + bound + `)
-				or not (m.projects <@ coalesce((` + projects + `)::text[], '{}'::text[]))
-				or (c.unread and not (` + everyProject + `))
-				or (m.observed and not (` + open + `) and (not c.own_claimed or c.words_unread))
-				or (m.observed and c.words_unread and not (` + everyProject + `) and ` + namedUnseen + `) as hidden,
-			not m.observed and not (` + everyProject + `) and (exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `) or ` + namedUnseen + `) as unknown_kind,
+		select not v.bound
+				or not (m.projects <@ coalesce(v.projects, '{}'::text[]))
+				or (c.unread and not v.every_project)
+				or (m.observed and not v.open and (not c.own_claimed or c.words_unread))
+				or (m.observed and c.words_unread and not v.every_project and ` + namedUnseen + `) as hidden,
+			not m.observed and not v.every_project and (exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `) or ` + namedUnseen + `) as unknown_kind,
 			m.projects
 		from metadata m
 	)
 	select d.hidden, not d.hidden and d.unknown_kind as unobserved_kind,
-		case when d.hidden or d.unknown_kind then '{}'::text[]
-			when c.unread then array(select key from unnest(array['*']::text[] || d.projects) k(key) order by key collate "C")
-			else d.projects end as target_project_keys,
-		not d.hidden and not d.unknown_kind as admitted
+		case when c.unread then array['*']::text[] || d.projects
+			else d.projects end as target_project_keys
 	from decision d`
 }
 
-func pullRequestItemNamedSQL(observed, projects string) string {
-	return `named as materialized (
-		select r.repo, public.pull_request_repository_named_unseen(r.repo, (` + projects + `)::text[]) as unseen
-		from (select distinct c.repo from claims c where c.words_unread or not ` + observed + `) r
-	)`
+func pullRequestItemUsesSQL(asked, viewer, relations, claims, observed string) string {
+	return `viewer as materialized (
+	` + viewer + `
+), item_names as materialized (
+	select n.asked, n.name = n.asked as own, case n.name when n.asked then n.name else regexp_replace(n.name, '\.git$', '') end as repo, n.present
+	from public.pull_request_repository_names(array(select distinct p.repo from ` + asked + `)) n
+), unused_names as materialized (
+	select n.asked from item_names n
+	where n.present and exists (select from item_names other where other.asked = n.asked and not other.present)
+	group by n.asked having not bool_or(public.pull_request_repository_named_unseen(n.repo, '{}'))
+), item_listed as materialized (
+	select n.repo, p.number, p.place, n.own, n.present or exists (select from unused_names u where u.asked = n.asked) as counts
+	from item_names n join ` + asked + ` on p.repo = n.asked
+), ` + relations + `claims as materialized (
+	select p.repo, p.number, p.place, p.own, p.counts, held.*
+	from item_listed p cross join lateral ` + claims + ` held
+), named as materialized (
+	select r.repo, public.pull_request_repository_named_unseen(r.repo, (select v.projects from viewer v)) as unseen
+	from (select distinct c.repo from claims c where c.words_unread or not ` + observed + `) r
+), judged as materialized (
+	select c.place, c.own, c.words_unread, ` + observed + ` as observed, d.hidden, d.target_project_keys,
+		case when d.unobserved_kind and not c.counts then exists (` + refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number") + `)
+			else d.unobserved_kind end as unobserved_kind
+	from claims c cross join viewer v cross join lateral (
+` + pullRequestItemDecisionQuery(observed) + `
+) d
+), gathered as materialized (
+	select j.place, bool_or(j.hidden) as hidden, bool_or(j.unobserved_kind) as unobserved_kind, bool_or(j.own and j.observed) as observed,
+		bool_or(j.own and j.observed and not j.words_unread) as words_read, bool_or(j.observed and j.words_unread) as words_owed,
+		bool_or(not j.observed and t.key is not null) as linked_elsewhere,
+		array_remove(array_agg(distinct t.key collate "C" order by t.key collate "C"), null) as target_project_keys
+	from judged j left join lateral unnest(j.target_project_keys) t(key) on true
+	group by j.place
+), item_uses as materialized (
+	select u.place, u.hidden, not u.hidden and u.unobserved_kind as unobserved_kind,
+		u.observed and not u.hidden as observed,
+		case when u.hidden or u.unobserved_kind then '{}'::text[]
+			when u.every_target and not '*' = any(u.target_project_keys) then array['*']::text[] || u.target_project_keys
+			else u.target_project_keys end as target_project_keys
+	from (select g.place, g.hidden or g.observed and g.unobserved_kind and not g.words_read as hidden,
+			g.unobserved_kind and not g.observed as unobserved_kind, g.observed,
+			g.words_owed and g.linked_elsewhere as every_target, g.target_project_keys
+		from gathered g) u
+)`
 }
 
 func pullRequestItemObserved(repo, number, heads, deliveries string) string {
@@ -66,25 +104,19 @@ begin
 	end if;
 end $$;
 
+` + github.RepositoryNamesSQLForNobody + `
 create or replace function public.pull_request_items_admission(p_repos text[], p_numbers integer[])
 returns table (repo text, number integer, admitted boolean, target_project_keys text[])
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_generic_plan as $$
-with viewer as materialized (
-	select seen.projects, public.dispatch_projects_cover_all(seen.projects) as every_project, public.dispatch_viewer_open() as open,
+with ` + pullRequestItemUsesSQL(`(
+		select regexp_replace(lower(l.repo), '\.git$', '') as repo, l.number, l.place
+		from unnest(p_repos, p_numbers) with ordinality l(repo, number, place)
+	) p`, `select seen.projects, public.dispatch_projects_cover_all(seen.projects) as every_project, public.dispatch_viewer_open() as open,
 		coalesce(current_setting('dispatch.viewer_open', true) in ('true', 'false'), false) as bound
-	from (select public.dispatch_viewer_projects() as projects offset 0) seen
-), listed as materialized (
-	select p.repo as listed_repo, regexp_replace(lower(p.repo), '\.git$', '') as repo, p.number
-	from unnest(p_repos, p_numbers) p(repo, number)
-), claims as materialized (
-	select l.listed_repo, l.repo, l.number, held.*
-	from listed l cross join lateral public.pull_request_item_current_claims(l.repo, l.number) held
-), ` + pullRequestItemNamedSQL("c.observed", "select v.projects from viewer v") + `
-select c.listed_repo, c.number, d.admitted, d.target_project_keys
-from claims c cross join viewer v cross join lateral (
-` + pullRequestItemDecisionQuery("c.observed", "v.projects", "v.every_project", "v.open", "v.bound") + `
-) d
+	from (select public.dispatch_viewer_projects() as projects offset 0) seen`, "", "public.pull_request_item_current_claims(p.repo, p.number)", "c.observed") + `
+select l.repo, l.number, not (u.hidden or u.unobserved_kind), u.target_project_keys
+from item_uses u join unnest(p_repos, p_numbers) with ordinality l(repo, number, place) on l.place = u.place
 $$;
 
 create or replace function public.pull_request_item_admission(p_repo text, p_number integer)
@@ -94,11 +126,13 @@ select a.admitted, a.target_project_keys from public.pull_request_items_admissio
 $$;
 revoke all on function
 	public.pull_request_repository_named_unseen(text, text[]),
+	public.pull_request_repository_names(text[]),
 	public.pull_request_item_current_claims(text, integer),
 	public.pull_request_items_admission(text[], integer[]),
 	public.pull_request_item_admission(text, integer)
 from public, dispatch_app, dispatch_row_limited;
 grant execute on function
+	public.pull_request_repository_names(text[]),
 	public.pull_request_items_admission(text[], integer[]),
 	public.pull_request_item_admission(text, integer)
 to dispatch_app;

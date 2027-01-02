@@ -32,6 +32,9 @@ func TestALinkInAnUnusualFormIsStoredBehindItsUsualAddress(t *testing.T) {
 		"https://github.com/acme/w%65b/pull/12":                               "acme/web/pull/12",
 		"https://github.com/acme/web.git/pull/12.diff":                        "acme/web/pull/12",
 		"https://github.com/acme/other/../web/pull/12":                        "acme/web/pull/12",
+		"https://github.com/acme/web/pull/12//../../34":                       "acme/web/pull/34",
+		"https://github.com/acme/web/pull/12/../../issues/12":                 "acme/web/issues/12",
+		"https://\uff27ithub.com/acme/web/pull/12":                            "acme/web/pull/12",
 		"  https://github.com/acme/web/pull/12.diff ":                         "acme/web/pull/12",
 	} {
 		stored := StoredLink(typed)
@@ -63,6 +66,7 @@ func TestAnyOtherLinkIsStoredAsTyped(t *testing.T) {
 		"https://github.com/acme/web/pull/12\u00e9",
 		"https://github.com/acme/web/pull/12/..%2F13",
 		"https://vscode.dev/acme/web/pull/12",
+		"https://g\u0130thub.dev/acme/web/pull/12",
 		"https://raw.githubusercontent.com/acme/web/pull/12.diff",
 		"https://github.com/acme/web/pull/0",
 		"https://github.com/acme/web/pull/12.5",

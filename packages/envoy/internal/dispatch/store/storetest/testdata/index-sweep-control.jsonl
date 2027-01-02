@@ -14,3 +14,4 @@
 {"sql": "set local lock_timeout = '1s'", "at": "14 not a query: must be SKIPPED"}
 {"sql": "select count(*) from meaning_vectors_owner_repairs where kind = $1", "at": "15 a direct read of a table of the server: must be CLOSED"}
 {"sql": "select public.dispatch_meaning_owners_queued($1::text)", "at": "16 the same table through a function of the owner: must pass"}
+{"sql": "select id from events where type = 'ask.opened' and payload->>'id' = $1", "at": "17 a value inside a payload: must be LOST"}

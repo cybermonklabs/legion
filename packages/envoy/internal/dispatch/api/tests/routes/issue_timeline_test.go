@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -464,7 +465,7 @@ func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 			t.Fatalf("%d tasks: the read ran out of the budget of its optional reads, so it counts none of them: %d SQL statements", count, len(statements))
 		}
 		if !slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
-			return strings.Contains(stmt.Sql, "from wanted join pull_request_heads")
+			return stmt.Sql == core.PullRequestIssuesSQLForTest
 		}) {
 			t.Fatal("the measured request skipped the pull request visibility query")
 		}

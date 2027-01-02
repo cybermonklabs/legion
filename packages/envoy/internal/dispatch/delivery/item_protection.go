@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -12,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/attributiontext"
-	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -181,14 +179,7 @@ func ListObservedUnreadPullRequests(ctx context.Context, pool *store.Pool, limit
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[PullRequestKey])
 }
 
-const itemRepositoryNames = `repository_identities as materialized (` + github.RepositoryIdentitiesSQLForNobody + `
-	), names as materialized (
-		select $1::text as name
-		union
-		select other.name from repository_identities asked
-		join repository_identities other using (repository_id)
-		where asked.name = $1
-	)`
+const itemRepositoryNames = `names as materialized (select name from public.pull_request_repository_names(array[$1::text]))`
 
 const itemHeadRecords = `(
 			select repo, number, head_sha, head_ref, read_via from pull_request_item_heads
@@ -241,76 +232,31 @@ func readItemUses(ctx context.Context, q store.Queryer, pulls []PullRequestKey, 
 	for index, pull := range pulls {
 		repositories[index], numbers[index] = pull.Repo, pull.Number
 	}
-	relations, claimQuery, observed := "", "public.pull_request_item_current_claims(p.repo, p.number)", "c.observed"
+	relations, claims, observed := "", "public.pull_request_item_current_claims(p.repo, p.number)", "c.observed"
 	args := []any{repositories, numbers}
 	if evidence != nil {
 		args = append(args, evidence)
 		relations = itemAnswerReadRelations + ", "
-		claimQuery = itemAnswerClaimQuery
+		claims = itemAnswerClaimQuery
 		observed = pullRequestItemObserved("c.repo", "c.number", "item_effective_heads", "item_effective_deliveries")
 	}
-	projectParam := fmt.Sprintf("$%d::text[]", len(args)+1)
-	everyParam := fmt.Sprintf("$%d::boolean", len(args)+2)
-	openParam := fmt.Sprintf("$%d::boolean", len(args)+3)
-	args = append(args, projects, everyProject, open)
-	decision := pullRequestItemDecisionQuery(observed, projectParam, everyParam, openParam, "true")
-	rows, err := q.Query(ctx, `with recursive repository_identities as materialized (`+github.RepositoryIdentitiesSQLForNobody+`
-		), repository_names as materialized (
-			select asked.name as asked, other.name,
-				coalesce(other.name = (select lower(last.repository) from (`+github.RepositoryNameNowSQLForNobody+`) last), true) as present
-			from repository_identities asked
-			join repository_identities other on other.repository_id = asked.repository_id and other.name <> asked.name
-		), item_listed as materialized (
-			select p.repo, p.number, p.place, true as present
-			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
-			union all
-			select regexp_replace(other.name, '\.git$', ''), p.number, p.place, other.present
-			from unnest($1::text[], $2::integer[]) with ordinality as p(repo, number, place)
-			join repository_names other on other.asked = p.repo
-		), `+relations+`claims as materialized (
-			select p.repo, p.number, p.place, p.present, c.*
-			from item_listed p
-			cross join lateral `+claimQuery+` c
-		), `+pullRequestItemNamedSQL(observed, projectParam)+`
-		select c.place, c.words_unread, d.hidden,
-			case when d.unobserved_kind and not c.present then exists (`+refs.GitHubItemLinkIssueKeysSQL("c.repo", "c.number")+`) else d.unobserved_kind end,
-			d.target_project_keys, `+observed+`
-		from claims c cross join lateral (`+decision+`) d`, args...)
+	viewer := fmt.Sprintf("select $%d::text[] as projects, $%d::boolean as every_project, $%d::boolean as open, true as bound",
+		len(args)+1, len(args)+2, len(args)+3)
+	rows, err := q.Query(ctx, `with recursive `+pullRequestItemUsesSQL("unnest($1::text[], $2::integer[]) with ordinality p(repo, number, place)",
+		viewer, relations, claims, observed)+`
+		select hidden, unobserved_kind, target_project_keys, observed from item_uses order by place`, append(args, projects, everyProject, open)...)
 	if err != nil {
 		return nil, fmt.Errorf("read the claims of %d pull requests: %w", len(pulls), err)
 	}
-	uses := make([]PullRequestItemUse, len(pulls))
-	wordsRead, linkedElsewhere := make([]bool, len(pulls)), make([]bool, len(pulls))
-	var place int
-	var wordsUnread bool
-	var judged PullRequestItemUse
-	if _, err := pgx.ForEachRow(rows, []any{&place, &wordsUnread, &judged.Hidden, &judged.UnobservedKind, &judged.TargetProjectKeys, &judged.Observed}, func() error {
-		use := &uses[place-1]
-		use.Hidden = use.Hidden || judged.Hidden
-		use.UnobservedKind = use.UnobservedKind || judged.UnobservedKind
-		use.Observed = use.Observed || judged.Observed
-		use.TargetProjectKeys = append(use.TargetProjectKeys, judged.TargetProjectKeys...)
-		wordsRead[place-1] = wordsRead[place-1] || judged.Observed && !wordsUnread
-		linkedElsewhere[place-1] = linkedElsewhere[place-1] || !judged.Observed && len(judged.TargetProjectKeys) != 0
-		return nil
-	}); err != nil {
+	uses, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (use PullRequestItemUse, err error) {
+		err = row.Scan(&use.Hidden, &use.UnobservedKind, &use.TargetProjectKeys, &use.Observed)
+		return use, err
+	})
+	if err != nil {
 		return nil, fmt.Errorf("read the claims of %d pull requests: %w", len(pulls), err)
 	}
-	for index := range uses {
-		use := &uses[index]
-		if use.Observed {
-			use.Hidden = use.Hidden || use.UnobservedKind && !wordsRead[index]
-			use.UnobservedKind = false
-			if linkedElsewhere[index] && !wordsRead[index] {
-				use.TargetProjectKeys = append(use.TargetProjectKeys, store.EveryProjectTarget)
-			}
-		}
-		if use.Hidden || use.UnobservedKind {
-			*use = PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: use.Hidden, UnobservedKind: !use.Hidden}}
-			continue
-		}
-		slices.Sort(use.TargetProjectKeys)
-		use.TargetProjectKeys = slices.Compact(use.TargetProjectKeys)
+	if len(uses) != len(pulls) {
+		return nil, fmt.Errorf("the claims of %d pull requests have %d answers", len(pulls), len(uses))
 	}
 	return uses, nil
 }

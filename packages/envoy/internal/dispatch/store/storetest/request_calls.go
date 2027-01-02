@@ -445,11 +445,15 @@ const (
 	catalogueAllButUnseen = `select set_config('dispatch.viewer_sees', (select string_agg(key, ',') from public.projects where key <> 'CATUNSEEN'), true)`
 )
 
+const catalogueRepositoryNames = `insert into public.github_repository_observations
+	(source, source_key, repository_id, repository, previous_repository, action, observed_at, last_observed_at)
+	values ('github_delivery', 'catalogue-renamed', 1, 'acme/catalogue', 'acme/catalogue-before', 'renamed', now(), now())`
+
 // cataloguePullRequests gives the pull request 2 of acme/catalogue a stored item with a mark, a head, a delivery, a link and
 // a task, and the pull request 1 an item alone. The hidden project names acme/unseen in each other table, and
 // acme/unseen-result in a result of a check.
 var cataloguePullRequests = []string{
-	catalogueProject, catalogueIssues, catalogueArtifact, catalogueUnseenProject,
+	catalogueProject, catalogueIssues, catalogueArtifact, catalogueUnseenProject, catalogueRepositoryNames,
 	`insert into public.issues (key, project_key, number, title, created_by, rank) values
 		('CATUNSEEN-1', 'CATUNSEEN', 1, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000001'),
 		('CATUNSEEN-2', 'CATUNSEEN', 2, 'catalogue unseen', '{"kind":"user","id":"a"}', 'r000002')`,
@@ -867,6 +871,10 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	"pull_request_item_admission": {
 		Rows:  cataloguePullRequests,
 		Calls: pullRequestCalls(`select * from public.pull_request_item_admission('%s', %d)`),
+	},
+	"pull_request_repository_names": {
+		Rows:  []string{catalogueRepositoryNames},
+		Calls: ownerCalls(`select * from public.pull_request_repository_names(array['acme/catalogue', 'acme/unseen'])`),
 	},
 	"pull_request_items_admission": {
 		Rows:  cataloguePullRequests,

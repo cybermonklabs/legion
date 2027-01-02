@@ -147,7 +147,7 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 
 	lost := map[string]struct{ table, column string }{
 		"2": {"graph_tuples", "from_id"}, "4": {"issues", "search"}, "5": {"issues", "search"}, "6": {"issues", "key"},
-		"10": {"issues", "search"}, "11": {"issues", "key"}, "13": {"issues", "key"},
+		"10": {"issues", "search"}, "11": {"issues", "key"}, "13": {"issues", "key"}, "17": {"events", "payload"},
 	}
 	answers := map[string]int{}
 	for at, sql := range controls {
@@ -189,8 +189,8 @@ func TestTheIndexCheckAnswersEachControlAsItIsNamed(t *testing.T) {
 			}
 		}
 	}
-	if answers["LOST"] != 7 || answers["SKIPPED"] != 1 || answers["CLOSED"] != 1 || answers[""] != 6 || report.skips() != 1 {
-		t.Errorf("the controls name the answers %v and the check skipped %d, want 7 LOST, 1 SKIPPED, 1 CLOSED and 6 that pass", answers, report.skips())
+	if answers["LOST"] != 8 || answers["SKIPPED"] != 1 || answers["CLOSED"] != 1 || answers[""] != 6 || report.skips() != 1 {
+		t.Errorf("the controls name the answers %v and the check skipped %d, want 8 LOST, 1 SKIPPED, 1 CLOSED and 6 that pass", answers, report.skips())
 	}
 }
 
