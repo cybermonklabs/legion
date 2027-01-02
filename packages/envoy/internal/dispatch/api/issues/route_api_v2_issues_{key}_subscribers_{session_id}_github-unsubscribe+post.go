@@ -24,14 +24,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Description: "Ask the named session's program to stop following the GitHub pull request topics in topics. " +
 			"The caller must see the issue and session. The same person credential restrictions apply as for deleting an issue subscriber: " +
-			"an agent credential acting for a person gets 403 ACTOR_SESSION_MISMATCH for a session that another person proved or that a Legion daemon runs, whether or not Envoy knows it. " +
+			"an agent credential acting for a person gets 403 ACTOR_SESSION_MISMATCH for a Legion daemon's session, and for a session Envoy knows that another person proved. " +
 			"Missing, null or empty topics, or a topic that does not name a single GitHub pull request, gives 400 INVALID_BODY. " +
 			"A list of more than 500 topics or a topic past Envoy's subject size limit gives 400 CAP_EXCEEDED. " +
 			"A session Envoy does not know or the caller cannot see gives 404 SUBSCRIBER_NOT_FOUND. " +
 			"An unsuccessful listener lookup gives 503 ENVOY_UNAVAILABLE or ENVOY_REFILLING. " +
 			"Dispatch appends subscription.remove_requested on the issue for every distinct topic named and answers 202 with those topics and write_recipients. " +
 			"It asks Envoy to remove the topics from the listener's interests. The request stays open until the session's program reports it. " +
-			"A repeat with the same key returns the original request and retries listener removal while the request is open.",
+			"A repeat with the same key checks access and asks Envoy about the session again; when both pass, it returns the original request and retries listener removal while the request is open.",
 		Recovery: core.RecoverableWrite[core.GitHubUnsubscribeRecovery]{
 			Write: server.unsubscribeGitHubTopicsV2, Replay: server.recoverGitHubUnsubscribeV2,
 		}.On(s),
