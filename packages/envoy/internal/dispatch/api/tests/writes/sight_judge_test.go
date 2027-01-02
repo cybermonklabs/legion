@@ -130,7 +130,7 @@ func TestTheStepTargetJudgeAdmitsTheIssuesThatTheRouteFindsForItsCaller(t *testi
 	t.Parallel()
 	const (
 		onIssue = "POST /api/v2/issues/{key}/node-operations"
-		onAsk   = "POST /api/v2/asks/{id}/rewrites"
+		onAsk   = "PUT /api/v2/asks/{id}/rewrite"
 	)
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	open := testserver.CreateTestIssue(t, handler, "OPEN", "Everyone reads this issue")

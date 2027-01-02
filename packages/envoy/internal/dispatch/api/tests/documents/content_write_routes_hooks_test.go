@@ -105,10 +105,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			}, "alice")
 		}
 	}
-	instructedRewrite := func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder {
+	instructedRewrite := func(id string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
-			response := apitest.DispatchRequest(t, handler, method, "/api/v2/asks/"+id+"/"+route,
+			response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+id+"/rewrite",
 				askroutes.AskRewriteInput{Instructions: apitest.TourContentWriteInstructions}, "alice")
 			if response.Code != http.StatusAccepted {
 				return response
@@ -118,12 +118,12 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			if err := tour.Database.Pool.QueryRow(t.Context(), `
 				select asks.question, ask_rewrites.instructions from asks
 				join ask_rewrites on ask_rewrites.ask_id = asks.id where asks.id = $1`, id).Scan(&question, &instructions); err != nil {
-				t.Fatalf("%s: read the rewritten ask and run: %v", route, err)
+				t.Fatalf("read the rewritten ask and run: %v", err)
 			}
 			const wantQuestion = "Which store keeps these records?"
 			if question != wantQuestion || instructions != apitest.TourContentWriteInstructions {
-				t.Errorf("%s: question = %q, instructions = %q; want model wording %q and run instructions %q",
-					route, question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
+				t.Errorf("question = %q, instructions = %q; want model wording %q and run instructions %q",
+					question, instructions, wantQuestion, apitest.TourContentWriteInstructions)
 			}
 			return response
 		}
@@ -379,7 +379,7 @@ type contentProbeFixture struct {
 	snoozedUntil      string
 	request           func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder
 	replacement       func(target string, document model.Artifact, content string) func(t *testing.T) *httptest.ResponseRecorder
-	instructedRewrite func(method, id, route string) func(t *testing.T) *httptest.ResponseRecorder
+	instructedRewrite func(id string) func(t *testing.T) *httptest.ResponseRecorder
 	insert            func(words string) map[string]any
 	suggest           func(t *testing.T, quote, replaceWith string) string
 	remark            func(t *testing.T) string

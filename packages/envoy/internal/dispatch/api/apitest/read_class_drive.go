@@ -66,8 +66,6 @@ var VersionRead = AccessorVersionRead(`v\.sha256`, `\$2\b`)
 
 var InboxCountsStatement = StatementOf(`\bselect\s+coalesce\(a\.author->>'kind',\s*''\)`)
 
-var AskRewriteDraftRead = StatementOf(`\bfrom\s+ask_rewrites\s+r,\s*lateral\b`)
-
 const (
 	TaskLaunchReadRow        = "GET /api/v2/issues/{key}/runs/{run}/launches/{number}"
 	AgentTaskReadRow         = "GET /api/internal/agents/{session_id}/task"

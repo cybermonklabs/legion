@@ -44,8 +44,6 @@ func (k AskKit) Refuse(w http.ResponseWriter, r *http.Request, err error) {
 	k.WriteHandlerError(w, r, err)
 }
 
-func (k AskKit) UnreadableBody(r *http.Request, err error) error { return core.UnreadableBody(r, err) }
-
 func (k AskKit) Caller(r *http.Request) (askroutes.Caller, error) {
 	actor, human, ok := core.AdmittedCallerOf(r)
 	if !ok {
@@ -332,11 +330,6 @@ func (s *Server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 func (s *Server) putAskRewrite(w http.ResponseWriter, r *http.Request) {
 	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
 	s.AskRoutes().PutRewrite(w, r, input, body, core.UndeclaredMembers(&input, body))
-}
-
-func (s *Server) rewriteAskWithInstructions(w http.ResponseWriter, r *http.Request) {
-	input, body := core.V2Body[askroutes.AskRewriteInput](r), core.V2BodyBytes(r)
-	s.AskRoutes().RewriteWithInstructions(w, r, input, body, core.UndeclaredMembers(&input, body))
 }
 
 func (s *Server) askIssue(r *http.Request) askroutes.Owner {

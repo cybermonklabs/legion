@@ -1244,7 +1244,7 @@ test.each([
   ["POST", "asks/ask-1/answer", "asks/ask-1/state"],
   ["POST", "asks/ask-1/decline", "asks/ask-1/state"],
   ["POST", "asks/ask-1/resolve", "asks/ask-1/state"],
-  ["POST", "asks/ask-1/instructed-rewrites", "asks/ask-1/instructed-rewrites"],
+  ["POST", "asks/ask-1/instructed-rewrites", "asks/ask-1/rewrite"],
   ["PUT", "asks/ask-1/followers/ses-owner", "asks/ask-1/followers/ses-owner"],
   ["DELETE", "asks/ask-1/followers/ses-owner", "asks/ask-1/followers/ses-owner"],
 ] as const)(
@@ -1253,7 +1253,7 @@ test.each([
     const writes = replay(capture, { at });
     for (const [sent, route] of [
       [method, `/api/v1/${old}`],
-      [successor.endsWith("/state") ? "PUT" : method, `/api/v2/${successor}`],
+      [/\/(?:state|rewrite)$/u.test(successor) ? "PUT" : method, `/api/v2/${successor}`],
     ] as const) {
       const answer = await send(writes, sent, route, { actor });
       expect([answer.status, answer.body.code, answer.answered, answer.reason]).toEqual([

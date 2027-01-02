@@ -38,7 +38,7 @@ func AnswerSocketServer(t *testing.T, handler http.Handler, options httpanswer.O
 	return server, closed
 }
 
-func SendAnswerRequest(t *testing.T, server *httptest.Server, path string) *net.TCPConn {
+func SendAnswerRequest(t *testing.T, server *httptest.Server, path string, accepts ...string) *net.TCPConn {
 	t.Helper()
 	conn, err := net.DialTCP("tcp", nil, server.Listener.Addr().(*net.TCPAddr))
 	if err != nil {
@@ -51,7 +51,11 @@ func SendAnswerRequest(t *testing.T, server *httptest.Server, path string) *net.
 	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n\r\n", path); err != nil {
+	var accept string
+	for _, mediaType := range accepts {
+		accept += "Accept: " + mediaType + "\r\n"
+	}
+	if _, err := fmt.Fprintf(conn, "GET %s HTTP/1.1\r\nHost: localhost\r\nX-Dispatch-User: alice\r\n%s\r\n", path, accept); err != nil {
 		t.Fatal(err)
 	}
 	return conn
