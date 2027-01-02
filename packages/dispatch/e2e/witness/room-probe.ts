@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
+import type { BlockSchema } from "@legion/contracts";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { MessageType, Y } from "@legion/proof-editor/sync-wire";
 import type { Browser, BrowserContext } from "@playwright/test";
@@ -13,8 +13,6 @@ import {
   writeVarUint,
   writeVarUint8Array,
 } from "lib0/encoding";
-
-import type { BlockSchema } from "../../web/src/api/types";
 import { schemaCreatable } from "../../web/src/features/doc/schema-creatable";
 import { baseUrl } from "../api";
 import { binaryB, type DispatchProcess, processPinCookie } from "../harness-processes";
