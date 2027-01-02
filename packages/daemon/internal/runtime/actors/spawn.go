@@ -102,9 +102,6 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("find its actor", fmt.Errorf("its slot %s is none of the slots its actor serves (%v): an issue actor's slots are its issue's roles and each plan agent, claim or start whose role names a GitHub App", slot, slots))
 	}
 	defer r.lock(key)()
-	if err := r.moveOut(ctx, kind, key); err != nil {
-		return fail("move its old Sandbox off the Agent Sandbox runtime", err)
-	}
 
 	provisioning, cancel := context.WithTimeout(ctx, r.provisionBound)
 	defer cancel()

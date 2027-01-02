@@ -1,8 +1,6 @@
 package store
 
 import (
-	"encoding/json"
-	"errors"
 	"slices"
 	"testing"
 )
@@ -32,45 +30,3 @@ func TestTheSandboxMovesMigrationAddsTheTableAndItsWayBackDropsIt(t *testing.T) 
 }
 
 // A write of a move record goes over the phase it read and no other, and a first write goes only
-// where no record is stored.
-func TestAMoveRecordIsWrittenOnlyOverThePhaseItRead(t *testing.T) {
-	t.Parallel()
-	st := migratedStore(t)
-	ctx := t.Context()
-	move := SandboxMove{SandboxUID: "uid-7", Project: "infra", Sandbox: "legion-infra-infra-7", Kind: "issue", Issue: "INFRA-7",
-		Phase: "listed", Record: json.RawMessage(`{"Phase":"listed"}`)}
-	if err := st.WriteSandboxMove(ctx, move, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.WriteSandboxMove(ctx, move, ""); !errors.Is(err, ErrSandboxMoveChanged) {
-		t.Fatalf("a second first write: %v, want ErrSandboxMoveChanged", err)
-	}
-	fenced := move
-	fenced.Phase, fenced.Record = "fenced", json.RawMessage(`{"Phase":"fenced"}`)
-	if err := st.WriteSandboxMove(ctx, fenced, "listed"); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.WriteSandboxMove(ctx, fenced, "listed"); !errors.Is(err, ErrSandboxMoveChanged) {
-		t.Fatalf("a write over a phase it did not read: %v, want ErrSandboxMoveChanged", err)
-	}
-	unfinished, err := st.HasUnfinishedSandboxMove(ctx, "INFRA")
-	if err != nil || !unfinished {
-		t.Fatalf("unfinished %t, %v, want true", unfinished, err)
-	}
-	deleted := fenced
-	deleted.Phase = "deleted"
-	if err := st.WriteSandboxMove(ctx, deleted, "fenced"); err != nil {
-		t.Fatal(err)
-	}
-	moves, err := st.ReadSandboxMoves(ctx, "INFRA")
-	if err != nil || len(moves) != 1 || moves[0].Phase != "deleted" || moves[0].Project != "INFRA" {
-		t.Fatalf("moves %+v, %v", moves, err)
-	}
-	if unfinished, err := st.HasUnfinishedSandboxMove(ctx, "INFRA"); err != nil || unfinished {
-		t.Fatalf("unfinished %t, %v, want false", unfinished, err)
-	}
-	if err := st.WriteSandboxMove(ctx, SandboxMove{SandboxUID: "uid-8", Project: "INFRA", Sandbox: "x", Kind: "controller", Issue: "INFRA-8",
-		Phase: "listed", Record: json.RawMessage(`{}`)}, ""); err == nil {
-		t.Fatal("a controller's record that names an issue was taken")
-	}
-}

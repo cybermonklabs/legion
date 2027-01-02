@@ -98,11 +98,6 @@ type Options struct {
 	RoleApps          appauth.RoleApps
 	Log               *slog.Logger
 	Now               func() time.Time
-
-	// MoveIn moves the project onto actors from the Agent Sandbox runtime (runtime.actors.move_from);
-	// nil for a project with no old Sandbox. With one set, a process the Agent Sandbox runtime
-	// recorded is reported displaced and taken over.
-	MoveIn MoveIn
 }
 
 // StoredProcess is what the daemon's store holds of a claim's current process: its locator, its role
@@ -152,7 +147,6 @@ type Runtime struct {
 	taskBranches   func(ctx context.Context, issue string) ([]string, error)
 	claimProcess   func(ctx context.Context, token claim.Token) (StoredProcess, bool, error)
 	roleApps       appauth.RoleApps
-	moveIn         MoveIn
 	adoptionWait   time.Duration
 	log            *slog.Logger
 	now            func() time.Time
@@ -173,10 +167,7 @@ type Runtime struct {
 	orphans  map[claim.Token]time.Time // when ReconcileOrphans first saw each unknown claim's generation run
 	known    map[string]Owner          // live owner records this runtime read, by key, for the reads with no context
 	loaded   bool                      // whether known holds every live record, read at the daemon's start
-	// displaced holds, by claim, each process of the Agent Sandbox runtime that ReconcileOrphans found
-	// known and Observe has not yet reported displaced (MoveIn).
-	displaced map[claim.Token]runtime.Locator
-	observer  *observer
+	observer *observer
 }
 
 type launchedSession struct {
@@ -218,11 +209,11 @@ func New(opts Options) (*Runtime, error) {
 		issueRoles: slices.Clone(opts.IssueRoles), mergedHeads: opts.MergedHeads, originTips: opts.OriginTips, ownJobWaits: opts.OwnJobWaits, alerts: opts.Alerts,
 		probeInterval: opts.ProbeInterval, provisionBound: opts.ProvisionBound, tokens: opts.Tokens, leakCheck: opts.LeakCheck, github: opts.GitHub,
 		renames: opts.RepositoryRenames, planAgents: opts.PlanAgents, heldSlots: opts.HeldSlots, roleApps: opts.RoleApps, taskBranches: opts.TaskBranches,
-		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess, moveIn: opts.MoveIn,
+		rescue: opts.Rescue, log: opts.Log, now: opts.Now, claimProcess: opts.ClaimProcess,
 		links: launcherconn.NewLinks(), adoptionWait: adoptionWait,
 		watch: map[claim.Token]runtime.Locator{}, repos: map[string]ghrepo.Repository{}, sessions: map[claim.Token]launchedSession{},
 		gitHub:  map[gitHubSlot]slotGitHub{},
-		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{}, displaced: map[claim.Token]runtime.Locator{},
+		orphans: map[claim.Token]time.Time{}, known: map[string]Owner{},
 	}
 	if len(r.issueRoles) == 0 {
 		r.issueRoles = slices.Clone(claim.Roles)
@@ -341,12 +332,6 @@ func (r *Runtime) forget(token claim.Token) {
 // launcher, with the stop grace. The actor stays. A stop of an incarnation that another generation
 // replaced sends nothing.
 func (r *Runtime) Stop(ctx context.Context, loc runtime.Locator) error {
-	if r.foreign(loc) {
-		r.log.Info("actor runtime: nothing to stop for a process the Agent Sandbox runtime recorded; the move stops its old Sandbox",
-			"claim", loc.Claim, "process", loc.Label())
-		r.forgetDisplaced(loc)
-		return nil
-	}
 	if err := r.checkOwnLocator(loc); err != nil {
 		return err
 	}
@@ -391,9 +376,6 @@ func (r *Runtime) Release(ctx context.Context, k runtime.Known) error {
 // Probe reads the locator's generation from its owner record and its role's launcher: it reads no
 // actor state from Agent Substrate.
 func (r *Runtime) Probe(ctx context.Context, loc runtime.Locator) (runtime.Observation, error) {
-	if r.foreign(loc) {
-		return r.displacedObservation(loc), nil
-	}
 	if err := r.checkOwnLocator(loc); err != nil {
 		return runtime.Observation{}, err
 	}
@@ -513,13 +495,6 @@ func (r *Runtime) Observe(ctx context.Context) (<-chan runtime.Observation, erro
 		tick := time.NewTicker(r.probeInterval)
 		defer tick.Stop()
 		for {
-			for _, loc := range r.takeDisplaced() {
-				select {
-				case <-ctx.Done():
-					return
-				case out <- r.displacedObservation(loc):
-				}
-			}
 			for {
 				token, ok := o.next()
 				if !ok {
@@ -575,9 +550,6 @@ func (r *Runtime) ReconcileOrphans(ctx context.Context, known []runtime.Known, g
 	keep := map[claim.Token]bool{}
 	for _, k := range known {
 		keep[k.Claim] = true
-	}
-	if grace == 0 {
-		r.displace(known)
 	}
 	now := r.now()
 	var errs []error

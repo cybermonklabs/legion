@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/actorstart"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
-	"github.com/sjawhar/legion/daemon/internal/sandboxmove"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/stream/transport"
@@ -51,8 +50,6 @@ type actorReads struct {
 	start     actorstart.Input
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
 	gitCA     []byte          // the git origin's CA bundle from the launch secrets, which the reader of origin's refs trusts
-	// move is the old cluster of runtime.actors.move_from; nil when the block names none.
-	move *sandboxmove.Kubernetes
 }
 
 // readActors reads the `runtime: actors:` block into what the runtime needs at its build.
@@ -167,10 +164,8 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
-	p.releaseMove = &releaseMove{}
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
-		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads,
-		moveRead: p.releaseMove}
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -200,8 +195,6 @@ type actorFactory struct {
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
 	roleApps    appauth.RoleApps
-	move        *actorMove   // the move of the project's old Sandboxes; nil when the block names no move_from
-	moveRead    *releaseMove // the move `legion project move` reads
 }
 
 type actorGitHub struct {
@@ -254,15 +247,6 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 			repository: appauth.GitHubRepositoryCredential(apps, f.serving),
 		}
 	}
-	if err := refuseUnfinishedMove(ctx, st, f.cfg.Project, f.reads.block); err != nil {
-		return nil, err
-	}
-	if f.reads.move != nil {
-		if f.move, err = newActorMove(f.cfg, f.reads.move, st, f.tokens, f.log); err != nil {
-			return nil, fmt.Errorf("%s: %w", actorMoveKey, err)
-		}
-		f.moveRead.set(f.move.mover, nil)
-	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {
 		return nil, err
@@ -275,15 +259,11 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 	// After the resolver: a resume that an earlier daemon recorded ends once the actor's launcher connects. A
 	// transition left is logged, and the actor's next step finishes it.
 	_ = rt.ReplayTransitions(ctx, actorReplayBound)
-	if f.move != nil {
-		go f.move.sweep(ctx)
-	}
 	return rt, nil
 }
 
-// implementLeases gives the runtime what the implement App's read leases serve, as the Agent
-// Sandbox runtime's implementLeases does: the token each issue actor's workspace provision clones
-// with, and the reader of origin's refs, with which a workspace read leaves out what origin holds.
+// implementLeases gives the runtime what the implement App's read leases serve: the token each
+// issue actor's workspace provision clones with, and the reader of origin's refs, with which a workspace read leaves out what origin holds.
 func (f *actorFactory) implementLeases(apps appauth.Tokens) error {
 	tokens := newImplementTokens(apps, f.serving)
 	originTips, err := workspace.NewOriginTips(procgroup.NoReaper, workspace.GitOrigin{Base: f.cfg.GitOrigin.Base}, f.reads.gitCA, tokens.Token)
@@ -344,9 +324,6 @@ func (f *actorFactory) options(client substrate.Client, st *store.Store, alerts 
 	}
 	if f.reads.operators != nil {
 		opts.Rescue = f.reads.operators.rescue
-	}
-	if f.move != nil {
-		opts.MoveIn = f.move
 	}
 	return opts
 }

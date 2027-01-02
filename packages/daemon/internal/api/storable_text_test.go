@@ -182,7 +182,6 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/resume":                noString,
 		"POST /legion/v1/operator/project/release":               reads("bound"),
 		"GET /legion/v1/operator/project/release":                noBody,
-		"GET " + ProjectMoveRoute:                                noBody,
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
