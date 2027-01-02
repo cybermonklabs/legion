@@ -65,7 +65,6 @@ import {
   notAllowed,
   openCalls as openLeaseCalls,
   putOff,
-  type ReadPutOff,
   type RoleHolder,
   readAnswered,
   released,
@@ -549,11 +548,10 @@ class Step {
     const { lease } = this.#role;
     const { random } = this.#role.inputs;
     if (answer.result === "unavailable") {
-      const wait: ReadPutOff = answer;
-      const { holder_epoch } = wait;
+      const holder_epoch = "holder_epoch" in answer ? answer.holder_epoch : undefined;
       if (holder_epoch !== undefined)
-        this.#reply(({ after }) => call > after, { ...wait, holder_epoch });
-      this.#set({ lease: putOff(lease, call, wait, now, random) });
+        this.#reply(({ after }) => call > after, { ...answer, holder_epoch });
+      this.#set({ lease: putOff(lease, call, answer, now, random) });
       return;
     }
     switch (verb) {
