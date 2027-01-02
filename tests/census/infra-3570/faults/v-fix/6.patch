@@ -1,0 +1,11 @@
+Fault: the failure round closes when the fix reports, though a confirmed check of the round has not reported
+Expect: the overlapping check no longer holds the original round
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+index f3210dd..3e1cd7d 100644
+--- a/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_rounds.go
+@@ -366,3 +366,3 @@ func (w *TaskWorkflow) finishFailureRounds(ctx context.Context, tx pgx.Tx) ([]st
+ 			a := w.Attempt(id)
+-			if !w.roundMemberSettled(r, a) {
++			if !w.roundMemberSettled(r, a) && (a == nil || a.FixCheck != "") {
+ 				settled = false
