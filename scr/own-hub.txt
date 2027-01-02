@@ -1,0 +1,2 @@
+//packages/envoy-client:bun_test_native_roles_hub
+//packages/envoy-client:bun_test_native_role_hub

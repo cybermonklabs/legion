@@ -25,3 +25,24 @@ Order: last change -> TS half of sends -> role half. (session tests in between w
 02.04:05 vet4 DONE: only shutdown_admission (repaired 807df292e9). 7055: 5 choices OK; +third kind team topic notifications.team.> (not .program.) same PRs; 30 s close when a person ends session, unsent named on screen+log with id; hub refusal = PermissionViolationError -> outside_grant. Tree: own-sends (detached 4f936cb5f1)
 02.04:11 own sends TS: src/native/own-sends.ts + tests written; commit-own.sh, one-ts.sh
 02.04:14 TS half: PR1 = library (own-sends.ts, tests, docs; scratch/INFRA-9025-own-sends); PR2 later = programs (session-transport, pi-envoy, claude-envoy tools behind setting, 30 s close, unsent on screen); third kind team topic when Go pushes form. Running: own1 (at 230c72ea10)
+02.04:17 br2: 14 red of 39 (Present(nil), heard, full text) repaired 4f2e0302a7; br3 runs the 14. own2+ownhub running for TS half at 3b537896b1
+02.04:18 br2 done 14 red. api1: role_once needs sessions (Direct nil,nil,nil), role_orders worlds fail - reading
+02.04:19 api1: outbox_role_orders_{before_route_lost,beside_follower_lost,messages} are red only because worlds ran past the time guard (load) -> run alone once; role_once* panics: Direct without sessions, needs real connection
+02.04:20 own2 green at 3b537896b1 (18 pass, biome, types). removal_request_test: 3 red: row 21 wants own subject (legacy subject taken), row 12 503, row 16 hold of built server
+02.04:21 PR #22321 (draft) INFRA-7055/own-sends-ts head 3b537896b1; ownk check running; order targets only at final head (after team topics + Go form on main); body-own.md
+02.04:22 ownhub green at 3b537896b1. removal: front answers all questions, legacy expectation back; now role_once real sessions connection
+02.04:23 sess head 6a48052a26: red1 runs 7 red Go targets + gazelle_test; target-log.py <full> <target> cuts one target's log
+02.04:24 asked 9024 impl + 7055 arch: broker answer field sends:"own" as the signal; building programs (PR2) on a yes/no question that is off
+02.04:25 7055 arch: YES field sends:"own" in broker's native token answer (comment 6ec7b405), 9024 brings it in part 2; no machine setting
+02.04:27 9351 arch: name envoy_sends=own; order of switching by them, so the library reads the present token and opens no new connection for it. In own-sends tree (uncommitted): sends field + isAllowed
+02.04:27 ownk green at 3b537896b1: 7527 pass 0 fail, biome, types
+02.04:28 Go form PR #22340 at 47836da34c with teamSend, isTeamTopic, maySendToTeams -> into #22321 now. envoy_sends by 9024 in part 2
+02.04:29 own-sends head 117703d5bd (form 47836da34c merged, team kind, envoy_sends); own3 runs; not yet pushed to PR branch
+02.04:29 NEW DEADLINE (7180 arch, comment 6dabebee): role half + session half ready for review by 5 Jan 18:00Z, merge 6 Jan 08:00Z. sight_walk_{5,7,11} + role_orders_* red only by time limit (load) -> alone
+02.04:31 sess-join 2ff79e008f: stand-in window = EnvoyTimeout; vet-w1 runs (bg_61); own3 bg_58. After vet: rerun the reds issues_shard_1, rest_shard_2, sight_walk_5/7/11, role_orders_* alone
+02.04:34 br3: 9/14 pass; reds 1008 (broadcast body in frame.event.payload), 1023 (Archivist last_seen >5min), 1045 (fresh), 1068 (roster last_seen; counts machine pane), 1075 (resolve_error words)
+02.04:35 own-sends 9845fc79a2 (own4: tests+types), old-ways f90f610d04 (browser repairs), br4 = 5 red groups at dbg commit 69c86b8703 printing 'DBG' lines for fresh + session-counts
+02.04:37 PR 22321 head = 2a2761d02f (final candidate); ownk2 runs (bg_70); next ownf = scr/own-final.txt (641 targets)
+02.04:38 api1 reds new: routes:read_class_drive_test, routes_test_shard_1 (3 tests), writes:listener_sends_test (3) -> working; role_once needs listener beside Dispatch (written in role_once_programs_test.go)
+02.04:41 red2 = scr/go-red2.txt at sess-join b5188c5947 (listener beside Dispatch, presence removed at EndSession/Crash, window, ctx ended, v1 envelope ids, moved agent words)
+02.04:43 sess-join 5f7f96ce43: going roster, issuelists stream bound, agent relay hang converted; rerun later: issuelists_test_shard_2, going tests, routes_test_shard_1 (relay)
