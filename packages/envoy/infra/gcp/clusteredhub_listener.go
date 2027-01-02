@@ -24,8 +24,9 @@ const (
 func clusteredHubListenerEnv(l *clusteredHubListener, natsCredential corev1.EnvVarArgs) corev1.EnvVarArray {
 	env := append(envVars(l.env), natsCredential)
 	if c := l.credential; c != nil {
-		return append(env, valueEnv("ENVOY_OIDC_ISSUER", c.issuer), valueEnv("ENVOY_OIDC_AUDIENCE", c.audience),
+		env = append(env, valueEnv("ENVOY_OIDC_ISSUER", c.issuer), valueEnv("ENVOY_OIDC_AUDIENCE", c.audience),
 			valueEnv("ENVOY_OIDC_ACCOUNTS", strings.Join(c.accounts, ",")))
+		return append(env, envVars(c.roleFront)...)
 	}
 	return append(env, valueEnv("ENVOY_API_ALLOW_UNAUTHENTICATED", "1"))
 }

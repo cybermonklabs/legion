@@ -160,6 +160,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
 		{"sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = "listener" }},
 		{"dispatchEndpoints", func(a *gcp.DispatchArgs) { a.DispatchEndpoints = true }},
+		{"listenerRoleFront", func(a *gcp.DispatchArgs) { a.ListenerRoleFront = "off" }},
+		{"listenerRoleGroup", func(a *gcp.DispatchArgs) { a.ListenerRoleGroup = "access-listener-{role}@example.com" }},
+		{"listenerRolePrincipalPrefix", func(a *gcp.DispatchArgs) { a.ListenerRolePrincipalPrefix = "wp-" }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},

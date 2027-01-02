@@ -773,7 +773,7 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	roleFront, err := loadListenerRoleFront(os.Getenv)
+	roleFront, err := config.ListenerRoleFront(os.Getenv)
 	if err != nil {
 		fatalListener(err)
 	}

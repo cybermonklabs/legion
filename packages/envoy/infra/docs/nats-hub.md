@@ -4703,6 +4703,15 @@ reaches it:
   audience, so any pod the NetworkPolicy admits could call `/v1` as any session. The component
   reads the image only as a digest, which says nothing of its release, so it cannot refuse an
   older one: the deployment pins a digest of that release or later.
+  Such a listener's `roleFront`, `roleGroup` and `rolePrincipalPrefix`, unset by default, set
+  `ENVOY_ROLE_FRONT`, `ENVOY_ROLE_GROUP` and `ENVOY_ROLE_PRINCIPAL_PREFIX`, each only when it is
+  given. With `roleFront: enforce` the listener takes its callers' roles from the Envoy and Open
+  Policy Agent front in front of it, the account list decides nothing, and a Google-issued identity
+  token of a workload principal is refused (`packages/envoy/deploy/README.md`); the other two are
+  then required, and the component checks the three as the listener does at startup. Take
+  `rolePrincipalPrefix` from the constant that names the workload principals where they are made,
+  never a second copy. A `tailnet.listener` with no `clientNamespaces` checks no token, so the
+  component refuses the three there.
 
 The hub's own NetworkPolicy `<n>` admits this pod to NATS's 4222 beside the hosts.
 

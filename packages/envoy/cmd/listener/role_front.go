@@ -6,21 +6,15 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/rolefront"
 )
 
 const (
-	roleFrontSetting        = "ENVOY_ROLE_FRONT"
-	roleGroupSetting        = "ENVOY_ROLE_GROUP"
-	rolePrincipalSetting    = "ENVOY_ROLE_PRINCIPAL_PREFIX"
 	dispatchRole            = "dispatch"
 	workloadPrincipalReason = "workload_principal"
 )
-
-func loadListenerRoleFront(getenv func(string) string) (rolefront.Front, error) {
-	return rolefront.Load(getenv, roleFrontSetting, roleGroupSetting, rolePrincipalSetting)
-}
 
 func (a listenerAPIAuth) workloadPrincipal(account string) bool {
 	if !a.roleFront.Enforced() {
@@ -77,7 +71,7 @@ func (id dispatchIdentity) fieldRefusal(r *http.Request, field string) string {
 
 func (id dispatchIdentity) describe() string {
 	if id.front.Enforced() {
-		return "a send's role mark and its source dispatch are taken from a caller whose identity token the listener verifies and that the role front gives " + id.front.Group(dispatchRole) + " (" + roleFrontSetting + "=enforce)"
+		return "a send's role mark and its source dispatch are taken from a caller whose identity token the listener verifies and that the role front gives " + id.front.Group(dispatchRole) + " (" + config.RoleFrontEnvVar + "=enforce)"
 	}
 	if id.principal == "" {
 		return "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset"
@@ -93,10 +87,10 @@ func (a listenerAPIAuth) refusesWithoutFrontRole(w http.ResponseWriter, r *http.
 	if principal != "" && err == nil && len(roles.All()) > 0 {
 		return false
 	}
-	reason, text := "no_role", "the role front gives this caller no role of this listener ("+roleGroupSetting+"), and "+roleFrontSetting+"=enforce admits an identity token only with one"
+	reason, text := "no_role", "the role front gives this caller no role of this listener ("+config.RoleGroupEnvVar+"), and "+config.RoleFrontEnvVar+"=enforce admits an identity token only with one"
 	switch {
 	case principal == "":
-		reason, text = "no_subject", "the identity token names no subject, and "+roleFrontSetting+"=enforce admits an identity token only for a caller the role front names"
+		reason, text = "no_subject", "the identity token names no subject, and "+config.RoleFrontEnvVar+"=enforce admits an identity token only for a caller the role front names"
 	case errors.Is(err, rolefront.ErrMissing):
 		reason, text = "roles_missing", err.Error()
 	case errors.Is(err, rolefront.ErrRepeated):

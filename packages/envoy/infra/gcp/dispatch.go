@@ -139,6 +139,10 @@ type DispatchArgs struct {
 	SessionDelivery   string             `pulumi:"sessionDelivery,optional"`
 	DispatchEndpoints bool               `pulumi:"dispatchEndpoints,optional"`
 
+	ListenerRoleFront           string `pulumi:"listenerRoleFront,optional"`
+	ListenerRoleGroup           string `pulumi:"listenerRoleGroup,optional"`
+	ListenerRolePrincipalPrefix string `pulumi:"listenerRolePrincipalPrefix,optional"`
+
 	SignInClientId            string             `pulumi:"signInClientId,optional"`
 	SignInClientSecret        pulumi.StringInput `pulumi:"signInClientSecret,optional" provider:"secret"`
 	SignInClientSecretName    string             `pulumi:"signInClientSecretName,optional"`
@@ -488,6 +492,9 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"natsAudience", args.NatsAudience},
 		{"roleDelivery", args.RoleDelivery},
 		{"sessionDelivery", args.SessionDelivery},
+		{"listenerRoleFront", args.ListenerRoleFront},
+		{"listenerRoleGroup", args.ListenerRoleGroup},
+		{"listenerRolePrincipalPrefix", args.ListenerRolePrincipalPrefix},
 		{"signInClientId", args.SignInClientId},
 		{"signInClientSecretName", args.SignInClientSecretName},
 		{"signInClientSecretKey", args.SignInClientSecretKey},
@@ -823,6 +830,7 @@ type dispatchSettings struct {
 	ownReplyInbox                               bool
 	roleService                                 bool
 	sessionsOverEnvoy, dispatchEndpoints        bool
+	listenerRoleFront                           []string
 	oidcAudience, oidcIssuer                    string
 	sessionMoveConsumers                        string
 	projectOwnerFallback                        string
@@ -1304,6 +1312,9 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"roleDelivery", args.RoleDelivery != ""},
 		{"sessionDelivery", args.SessionDelivery != ""},
 		{"dispatchEndpoints", args.DispatchEndpoints},
+		{"listenerRoleFront", args.ListenerRoleFront != ""},
+		{"listenerRoleGroup", args.ListenerRoleGroup != ""},
+		{"listenerRolePrincipalPrefix", args.ListenerRolePrincipalPrefix != ""},
 		{"agentSecretsUrl", args.AgentSecretsUrl != ""},
 		{"agentSecretsAudience", args.AgentSecretsAudience != ""},
 		{"githubReadBrokerProfile", args.GitHubReadBrokerProfile != ""},
@@ -2370,6 +2381,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 			"only the login that natsAudience gives the listener may read which projects are private, and the endpoints do not start without that list")
 	}
 	s.dispatchEndpoints = args.DispatchEndpoints
+	if s.listenerRoleFront, err = listenerRoleFrontEnv(roleFrontInput{"listenerRoleFront", args.ListenerRoleFront},
+		roleFrontInput{"listenerRoleGroup", args.ListenerRoleGroup}, roleFrontInput{"listenerRolePrincipalPrefix", args.ListenerRolePrincipalPrefix}); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)

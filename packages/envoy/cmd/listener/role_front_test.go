@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -61,16 +62,16 @@ func TestTheListenerRoleFrontIsReadFromItsThreeSettingsAtStart(t *testing.T) {
 		wantError string
 	}{
 		{name: "unset is off", env: map[string]string{}},
-		{name: "off is off, its group form and principal prefix kept", env: map[string]string{roleFrontSetting: "off", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: listenerPrincipalPrefix}, group: listenerDispatchRole, workload: true},
-		{name: "enforce with its group form and principal prefix", env: map[string]string{roleFrontSetting: " enforce ", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: listenerPrincipalPrefix}, enforced: true, group: listenerDispatchRole, workload: true},
-		{name: "enforce without a group form", env: map[string]string{roleFrontSetting: "enforce", rolePrincipalSetting: listenerPrincipalPrefix}, wantError: roleGroupSetting},
-		{name: "enforce without a principal prefix", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerRoleForm}, wantError: rolePrincipalSetting},
-		{name: "a principal prefix of no service account's name", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: "WP_"}, wantError: rolePrincipalSetting},
-		{name: "a mode that is neither", env: map[string]string{roleFrontSetting: "on", roleGroupSetting: listenerRoleForm, rolePrincipalSetting: listenerPrincipalPrefix}, wantError: roleFrontSetting},
-		{name: "a group form with no role place", env: map[string]string{roleFrontSetting: "enforce", roleGroupSetting: listenerDispatchRole, rolePrincipalSetting: listenerPrincipalPrefix}, wantError: roleGroupSetting},
+		{name: "off is off, its group form and principal prefix kept", env: map[string]string{config.RoleFrontEnvVar: "off", config.RoleGroupEnvVar: listenerRoleForm, config.RolePrincipalPrefixEnvVar: listenerPrincipalPrefix}, group: listenerDispatchRole, workload: true},
+		{name: "enforce with its group form and principal prefix", env: map[string]string{config.RoleFrontEnvVar: " enforce ", config.RoleGroupEnvVar: listenerRoleForm, config.RolePrincipalPrefixEnvVar: listenerPrincipalPrefix}, enforced: true, group: listenerDispatchRole, workload: true},
+		{name: "enforce without a group form", env: map[string]string{config.RoleFrontEnvVar: "enforce", config.RolePrincipalPrefixEnvVar: listenerPrincipalPrefix}, wantError: config.RoleGroupEnvVar},
+		{name: "enforce without a principal prefix", env: map[string]string{config.RoleFrontEnvVar: "enforce", config.RoleGroupEnvVar: listenerRoleForm}, wantError: config.RolePrincipalPrefixEnvVar},
+		{name: "a principal prefix of no service account's name", env: map[string]string{config.RoleFrontEnvVar: "enforce", config.RoleGroupEnvVar: listenerRoleForm, config.RolePrincipalPrefixEnvVar: "WP_"}, wantError: config.RolePrincipalPrefixEnvVar},
+		{name: "a mode that is neither", env: map[string]string{config.RoleFrontEnvVar: "on", config.RoleGroupEnvVar: listenerRoleForm, config.RolePrincipalPrefixEnvVar: listenerPrincipalPrefix}, wantError: config.RoleFrontEnvVar},
+		{name: "a group form with no role place", env: map[string]string{config.RoleFrontEnvVar: "enforce", config.RoleGroupEnvVar: listenerDispatchRole, config.RolePrincipalPrefixEnvVar: listenerPrincipalPrefix}, wantError: config.RoleGroupEnvVar},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			front, err := loadListenerRoleFront(func(key string) string { return tc.env[key] })
+			front, err := config.ListenerRoleFront(func(key string) string { return tc.env[key] })
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("error = %v, want one naming %s", err, tc.wantError)
@@ -100,14 +101,14 @@ func TestTheListenerRoleFrontIsReadFromItsThreeSettingsAtStart(t *testing.T) {
 	}
 
 	listed := listenerAPIAuth{accounts: []string{listenerListedSubject}, google: &googleIdentities{audience: listenerGoogleAudience, accounts: []string{listenerGoogleAccount}}}
-	if got := describeListenerAPIAuth(listed, "https://issuer.example"); !strings.Contains(got, " for "+listenerListedSubject) || !strings.Contains(got, " for "+listenerGoogleAccount) || strings.Contains(got, roleFrontSetting) {
+	if got := describeListenerAPIAuth(listed, "https://issuer.example"); !strings.Contains(got, " for "+listenerListedSubject) || !strings.Contains(got, " for "+listenerGoogleAccount) || strings.Contains(got, config.RoleFrontEnvVar) {
 		t.Fatalf("with the role front off, the start line %q, want the account lists of today and no role front", got)
 	}
-	if got := (dispatchIdentity{principal: rigDispatchPrincipal}).describe(); !strings.Contains(got, rigDispatchPrincipal) || strings.Contains(got, roleFrontSetting) {
+	if got := (dispatchIdentity{principal: rigDispatchPrincipal}).describe(); !strings.Contains(got, rigDispatchPrincipal) || strings.Contains(got, config.RoleFrontEnvVar) {
 		t.Fatalf("with the role front off, the role-mark line %q, want the named principal alone", got)
 	}
 	listed.roleFront = enforcedListenerFront(t)
-	if got := describeListenerAPIAuth(listed, "https://issuer.example"); strings.Contains(got, listenerListedSubject) || strings.Contains(got, listenerGoogleAccount) || !strings.Contains(got, roleFrontSetting+"=enforce") {
+	if got := describeListenerAPIAuth(listed, "https://issuer.example"); strings.Contains(got, listenerListedSubject) || strings.Contains(got, listenerGoogleAccount) || !strings.Contains(got, config.RoleFrontEnvVar+"=enforce") {
 		t.Fatalf("under enforce, the start line %q, want the role front and no account list, which decides nothing", got)
 	}
 	if got := (dispatchIdentity{principal: rigDispatchPrincipal, front: listed.roleFront}).describe(); strings.Contains(got, rigDispatchPrincipal) || !strings.Contains(got, listenerDispatchRole) {
@@ -118,8 +119,8 @@ func TestTheListenerRoleFrontIsReadFromItsThreeSettingsAtStart(t *testing.T) {
 func TestDispatchIsTheRoleFrontsDispatchRoleUnderEnforceAndTheNamedPrincipalOtherwise(t *testing.T) {
 	t.Parallel()
 	enforced := enforcedListenerFront(t)
-	off, err := loadListenerRoleFront(func(key string) string {
-		if key == roleGroupSetting {
+	off, err := config.ListenerRoleFront(func(key string) string {
+		if key == config.RoleGroupEnvVar {
 			return listenerRoleForm
 		}
 		return ""
@@ -223,8 +224,8 @@ func TestTheRoleFrontAdmitsAnIdentityTokenOnlyWithARoleOfTheListener(t *testing.
 		{name: "enforce: a malformed header is refused", front: enforced, authorize: listed, roles: []string{"not-an-address"}, wantStatus: http.StatusForbidden, wantReason: "roles_malformed", wantBody: rolefront.Header},
 		{name: "enforce: a blank entry beside a role is refused", front: enforced, authorize: listed, roles: []string{listenerDispatchRole + ","}, wantStatus: http.StatusForbidden, wantReason: "roles_malformed", wantBody: rolefront.Header},
 		{name: "enforce: a space after a comma is refused", front: enforced, authorize: listed, roles: []string{listenerAlertsRole + ", " + listenerDispatchRole}, wantStatus: http.StatusForbidden, wantReason: "roles_malformed", wantBody: rolefront.Header},
-		{name: "enforce: a header that names no role of the listener is refused", front: enforced, authorize: listed, roles: []string{"access-dispatch-admin@example.com"}, wantStatus: http.StatusForbidden, wantReason: "no_role", wantBody: roleGroupSetting},
-		{name: "enforce: an empty header is refused", front: enforced, authorize: listed, roles: []string{""}, wantStatus: http.StatusForbidden, wantReason: "no_role", wantBody: roleGroupSetting},
+		{name: "enforce: a header that names no role of the listener is refused", front: enforced, authorize: listed, roles: []string{"access-dispatch-admin@example.com"}, wantStatus: http.StatusForbidden, wantReason: "no_role", wantBody: config.RoleGroupEnvVar},
+		{name: "enforce: an empty header is refused", front: enforced, authorize: listed, roles: []string{""}, wantStatus: http.StatusForbidden, wantReason: "no_role", wantBody: config.RoleGroupEnvVar},
 		{name: "enforce: a Google token that does not verify is refused as today", front: enforced, authorize: google.token(t, listenerGoogleAccount, true, "https://another.example"), roles: []string{listenerDispatchRole}, wantStatus: http.StatusUnauthorized},
 		{name: "enforce: the shared token is admitted without the header, as today", front: enforced, authorize: rigSharedToken, wantStatus: http.StatusNoContent},
 		{name: "enforce: a broker token is admitted without the header, as today", front: enforced, broker: true, wantStatus: http.StatusNoContent},

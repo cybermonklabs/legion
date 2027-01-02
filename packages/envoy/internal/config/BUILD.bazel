@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "config",
-    srcs = ["config.go"],
+    srcs = [
+        "config.go",
+        "role_front.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/config",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
@@ -11,6 +14,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/listenfd",
+        "//packages/envoy/rolefront",
     ],
 )
 

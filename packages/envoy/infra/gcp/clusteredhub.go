@@ -222,6 +222,9 @@ type ClusteredHubListenerArgs struct {
 	OidcIssuer              string   `pulumi:"oidcIssuer,optional"`
 	OidcAudience            string   `pulumi:"oidcAudience,optional"`
 	OidcAccounts            []string `pulumi:"oidcAccounts,optional"`
+	RoleFront               string   `pulumi:"roleFront,optional"`
+	RoleGroup               string   `pulumi:"roleGroup,optional"`
+	RolePrincipalPrefix     string   `pulumi:"rolePrincipalPrefix,optional"`
 	SenderMessagesPerMinute *int     `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst      *int     `pulumi:"senderMessageBurst,optional"`
 	Cpu                     *string  `pulumi:"cpu,optional"`
@@ -382,7 +385,8 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 		list(path+".allowedHosts", l.AllowedHosts)
 		fields = append(fields, field{path + ".oidcIssuer", l.OidcIssuer}, field{path + ".oidcAudience", l.OidcAudience})
 		list(path+".oidcAccounts", l.OidcAccounts)
-		fields = append(fields, field{path + ".consumerNames", l.ConsumerNames})
+		fields = append(fields, field{path + ".roleFront", l.RoleFront}, field{path + ".roleGroup", l.RoleGroup},
+			field{path + ".rolePrincipalPrefix", l.RolePrincipalPrefix}, field{path + ".consumerNames", l.ConsumerNames})
 	}
 	listener("listener", args.Listener)
 	if t := args.Tailnet; t != nil {

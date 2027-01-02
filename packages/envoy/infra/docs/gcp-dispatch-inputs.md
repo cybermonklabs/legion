@@ -283,6 +283,17 @@ subject.
 Each change of `sessionDelivery` replaces the app's pods once, and each of `dispatchEndpoints` the
 listener's.
 
+`listenerRoleFront`, `listenerRoleGroup` and `listenerRolePrincipalPrefix`, plain strings unset by
+default, set `ENVOY_ROLE_FRONT`, `ENVOY_ROLE_GROUP` and `ENVOY_ROLE_PRINCIPAL_PREFIX` on
+`<hostname>-listener`, each only when it is given, so a stack that gives none renders the listener as
+before. With `listenerRoleFront: enforce` the listener takes its callers' roles from the Envoy and Open
+Policy Agent front in front of it, and refuses a Google-issued identity token of a workload principal
+(`packages/envoy/deploy/README.md`); the other two inputs are then required. The component checks the
+three as the listener does at startup, and names the input it refuses. Set `enforce` only once the front
+is the one way to the listener. Take `listenerRolePrincipalPrefix` from the constant that names the
+workload principals where they are made, never a second copy. `clusterOnly` refuses the three inputs.
+Each change of one replaces the listener's pods.
+
 `existingCluster`, `existingDatabaseInstance` and `existingNetwork` run the component in a cluster,
 on a Cloud SQL instance and on a VPC network that another program makes, and `regionalNetwork`
 controls the regional part of its network (A cluster and a database instance the component does
@@ -1763,7 +1774,8 @@ already binds (above), a `replicas`,
 `natsReplicas` outside 1 to 5 or a `streamMaxBytes` below 1, a `senderMessagesPerMinute` outside
 1 to 60000, a `senderMessageBurst` below 1 or without `senderMessagesPerMinute`, a `consumerNames`
 other than `fixed` or `fresh`, a `roleDelivery` other than `listener` or `service`, a `sessionDelivery` other than `listener` or
-`envoy`, `dispatchEndpoints` without `natsAudience`, a `priorityClassName` that is empty, not a DNS subdomain or a
+`envoy`, `dispatchEndpoints` without `natsAudience`, a `listenerRoleFront`, `listenerRoleGroup` or
+`listenerRolePrincipalPrefix` that the listener would refuse at startup, a `priorityClassName` that is empty, not a DNS subdomain or a
 `system-` class, an
 `appPdbMinAvailable`, `frontDoorPdbMinAvailable` or `listenerPdbMinAvailable` outside 1 to its
 Deployment's replica count, a `databaseAvailabilityType` other than `ZONAL` or `REGIONAL`, a

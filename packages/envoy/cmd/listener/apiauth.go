@@ -884,7 +884,7 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		named = append(named, described)
 	}
 	if auth.roleFront.Enforced() {
-		named = append(named, "identity tokens only beside a role that the role front gives, with no account list deciding ("+roleFrontSetting+"=enforce)")
+		named = append(named, "identity tokens only beside a role that the role front gives, with no account list deciding ("+config.RoleFrontEnvVar+"=enforce)")
 	}
 	if described := auth.brokers.describe(); described != "" {
 		if len(auth.edgeProjects) > 0 {
