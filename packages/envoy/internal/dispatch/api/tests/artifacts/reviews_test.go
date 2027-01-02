@@ -1041,7 +1041,7 @@ func TestAReviewThatNamesTheDocumentsItReadRecordsThemOnlyAtThoseVersions(t *tes
 		}
 		return apitest.DecodeBody[struct {
 			Approval struct {
-				Documents []map[string]any `json:"documents"`
+				Documents []map[string]any `json:"review_documents"`
 			} `json:"approval"`
 		}](t, read).Approval.Documents
 	}

@@ -120,6 +120,16 @@ func ReviewedDocument(id, name string, latest int, open *model.AskApproval) (mod
 	return model.AskApprovalDocument{}, false
 }
 
+// ReviewedDocuments are the documents a review records besides or with the document it names, each
+// at the version open, its open approval request, names for it: the documents of a request that
+// names more than one, and none otherwise.
+func ReviewedDocuments(open *model.AskApproval) []model.AskApprovalDocument {
+	if open == nil || len(open.Documents) < 2 {
+		return nil
+	}
+	return open.Documents
+}
+
 func ApplyApprovals(id string, latest int, retired bool, facts ApprovalFacts) *model.ArtifactApproval {
 	approval := &model.ArtifactApproval{State: "draft", LatestVersion: latest}
 	if review, ok := facts.Reviews[id]; ok {
@@ -152,6 +162,7 @@ func ApplyApprovals(id string, latest int, retired bool, facts ApprovalFacts) *m
 	if reviewed, named := ReviewedDocument(id, "", latest, open); named {
 		approval.ReviewVersion = reviewed.Version
 	}
+	approval.ReviewDocuments = ReviewedDocuments(open)
 	if request, ok := facts.Requests[id]; ok && (approval.State != "approved" || approval.Kind == docs.ReviewKindParentOwner) {
 		author := request.author
 		askID := request.id

@@ -5,7 +5,9 @@ body: |-
   could land on a version that the person never saw. When the version moves after the plan showed
   it, the row shows the new version and waits for the person again; when it moves under the write,
   the route answers 409 `REVIEW_VERSION_MOVED`, records nothing, and the row waits the same way. The
-  document read names the same version as `approval.review_version`.
+  document read names the same version as `approval.review_version`. Under an open request that
+  names more than one document, the row names each document with its version, the approved row sends
+  them as `documents`, and a version that moved in any of them makes the row wait again.
 time: 2027-01-02T01:44:16Z
 custom:
   Issue: INFRA-1588

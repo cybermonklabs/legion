@@ -22,9 +22,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every " +
 			"document it named, each at the version it names. version is the version the caller read, a guard: a review " +
 			"that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing " +
-			"written. documents is the approval.documents the caller read of GET /api/v2/artifacts/{id}, the documents of " +
-			"an open request that names more than one, each at its version ([] for none), a guard too: a review whose " +
-			"request names other documents or versions is 409 REVIEW_VERSION_MOVED with nothing written. Answers 201 " +
+			"written. documents is the approval.review_documents the caller read of GET /api/v2/artifacts/{id}, the " +
+			"documents of an open request that names more than one, each at its version ([] for none), a guard too: a " +
+			"review whose request names other documents or versions is 409 REVIEW_VERSION_MOVED with nothing written. Answers 201 " +
 			"the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
 			"document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and " +
 			"its rule, changes_reason the " +
@@ -49,7 +49,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			documentkit.SpecFormBrokenRefusal, core.DocumentServiceDownRefusal,
 		}...)...),
 		Going: goingapi.Declared{Own: goingapi.OwnReview, Row: "Review", Lead: "Give your own verdict on a document (approve it, or ask for changes)", Words: map[string]string{"state": "verdict", "version": "version"}, Example: "request changes on the design doc: it misses the error cases",
-			Since: goingapi.Since{Read: "GET /artifacts/{id}", Members: []string{"approval.review_version", "approval.documents"},
-				Sends: map[string]string{"version": "approval.review_version", "documents": "approval.documents"}}},
+			Since: goingapi.Since{Read: "GET /artifacts/{id}", Members: []string{"approval.review_version", "approval.review_documents"},
+				Sends: map[string]string{"version": "approval.review_version", "documents": "approval.review_documents"}}},
 	}
 })

@@ -54,6 +54,7 @@ export const ArtifactApprovalSchema = /* @__PURE__ */ lazySchema("ArtifactApprov
       state: z.enum(["draft", "awaiting", "approved", "stale", "changes_requested"]),
       latest_version: z.number().int(),
       review_version: z.number().int().optional(),
+      review_documents: z.array(AskApprovalDocumentSchema).optional(),
       version: z.number().int().optional(),
       by: ActorSchema.optional(),
       at: z.string().optional(),

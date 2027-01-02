@@ -184,10 +184,7 @@ func (s *Server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			recorded, artifact.Name, *readVersion, recorded))
 		return
 	}
-	var requested []model.AskApprovalDocument
-	if request != nil && len(request.Documents) > 1 {
-		requested = request.Documents
-	}
+	requested := core.ReviewedDocuments(request)
 	if readDocuments != nil && !sameDocumentVersions(requested, readDocuments) {
 		core.WriteError(w, r, apicode.ReviewVersionMoved, fmt.Sprintf(
 			"the review would record %s, not %s: read the document again and review it",
@@ -530,6 +527,7 @@ func approvalAfterRequest(approval model.ArtifactApproval, artifactID string, as
 	if reviewed, named := core.ReviewedDocument(artifactID, "", approval.LatestVersion, ask.Approval); named {
 		approval.ReviewVersion = reviewed.Version
 	}
+	approval.ReviewDocuments = core.ReviewedDocuments(ask.Approval)
 	return approval
 }
 
