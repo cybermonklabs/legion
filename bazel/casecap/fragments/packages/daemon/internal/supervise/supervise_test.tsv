@@ -144,7 +144,6 @@
 ["TestAHelloDecisionDoesNotWaitOnTheRegistrationQueue"]	300
 ["TestAHelloDuringAFailingSendTriggersTheResend"]	300
 ["TestAHelloOrRegistrationAtALaunchThatRecordsNoProcessPromotesNothing"]	300
-["TestAHelloPinsItsKeyOnlyWhereTheMachineRegisters"]	300
 ["TestAHoldsLinesNameTheClaimOnce"]	300
 ["TestAJudgementAfterARunningReadTypesTheRecordUnderItsOwnCause"]	300
 ["TestAKeptDecisionOfAStartRowReachesItsClaimOnce"]	300

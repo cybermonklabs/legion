@@ -9,6 +9,7 @@ from collections import defaultdict
 from bazel_patterns import path_of
 from casecap.go_census import go_request
 from casecap.graph import DEFAULT, compact, route, transitive_readers
+from casecap.prune_stale import COMMAND as PRUNE, Refused, declared_go_cases
 
 
 def changed_go_actions(graph, actions, changes):
@@ -105,6 +106,7 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
         shards[owner].append(label)
     requests = []
     files = {}
+    blind = []
     tests = set(graph.tests())
     for owner in sorted(selected & (tests | shards.keys())):
         try:
@@ -122,25 +124,51 @@ def check_go(graph, root, rows, changes, additional, owners, problems, warnings,
                 for req in found
                 for request in (req, {**req, "Arch": "arm64"})
             )
-    if not requests:
-        return
-    output = subprocess.check_output(
-        ["go", "run", "./bazel/casecap/census/main.go"],
-        input="".join(compact(req) + "\n" for _, req in requests),
-        env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
-        cwd=root,
-        text=True,
-    )
+        else:
+            # A custom rig selects its cases when it runs, so no census says which cases it runs;
+            # but a case that no tracked test file declares runs in none.
+            blind.append(owner)
     by_action = defaultdict(set)
-    for (owner, _), line in zip(requests, output.splitlines(), strict=True):
-        answer = json.loads(line)
-        by_action[owner].update(answer["Names"])
+    if requests:
+        output = subprocess.check_output(
+            ["go", "run", "./bazel/casecap/census/main.go"],
+            input="".join(compact(req) + "\n" for _, req in requests),
+            env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
+            cwd=root,
+            text=True,
+        )
+        for (owner, _), line in zip(requests, output.splitlines(), strict=True):
+            answer = json.loads(line)
+            by_action[owner].update(answer["Names"])
+    missing = {label: sorted(expected[label] - seen) for label, seen in by_action.items()}
+    missing.update({label: sorted(expected[label]) for label in blind})
+    declared = None
+    for label, names in missing.items():
+        if names and declared is None:
+            try:
+                declared = declared_go_cases(root)
+            except Refused as error:
+                declared = error
+        for name in names:
+            where = f"{label} go {compact([name])}"
+            if isinstance(declared, Refused):
+                # A stale row can hide a later case of its name from the cap check: never pass blind.
+                problems.append(f"{where}: stale row check failed: {declared}")
+            elif name in declared:
+                # A tracked test file still declares the case, so the prune command keeps its row.
+                if label not in blind:
+                    warnings.append(f"{where}: stale row: remove it")
+            else:
+                # The case is gone: a later case of its name would run under the row with no cap check.
+                problems.append(
+                    f"{where}: stale row: no tracked *_test.go declares {name}; remove it with `{PRUNE}`"
+                )
+    if base is None:
+        return
+    # A row's cap is kept only for a case that ran at the change base. A custom rig has no census of
+    # the cases it runs, so its caps are not checked here.
     base_names = {}
     for label, seen in by_action.items():
-        for missing in sorted(expected[label] - seen):
-            warnings.append(f"{label} go {compact([missing])}: stale row: remove it")
-        if base is None:
-            continue
         for name in sorted(expected[label] & seen):
             key = (label, "go", compact([name]))
             row = rows[key]

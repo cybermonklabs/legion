@@ -19,8 +19,8 @@ BAZEL = Path(__file__).resolve().parent.parent
 # fail here on every run: bazel/go/testhooks_off.py is an empty stub, and the run of
 # bazel/go/go_name_lists.py reports no problem, while the inventory still imports its helpers.
 FILES = ("test-inventory.sh", "bazel_patterns.py", "ratchet_moves.py", "size_ratchet.py", "slow_tests.py",
-         "casecap/bun_timeouts.py", "casecap/graph.py", "casecap/stale.py", "go/go_build_tags.py",
-         "go/go_name_lists.py")
+         "casecap/bun_timeouts.py", "casecap/graph.py", "casecap/prune_stale.py", "casecap/stale.py",
+         "go/go_build_tags.py", "go/go_name_lists.py")
 
 
 def copy_inventory(root):

@@ -4,13 +4,14 @@ load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The Go name lists harness reads the export resolver of bun_timeouts, which reads graph, stale
-# and go_census, so each one it imports is named here.
+# and go_census, so each one it imports is named here (stale reads prune_stale).
 exports_files(
     [
         "bun-timeout-ast.cjs",
         "bun_timeouts.py",
         "go_census.py",
         "graph.py",
+        "prune_stale.py",
         "stale.py",
     ],
     visibility = [
@@ -41,7 +42,8 @@ go_test(
     embed = [":check_lib"],
 )
 
-# Millisecond graph controls without invoking Bazel.
+# Millisecond graph controls without invoking Bazel. A stale Go row's cases run git, the built Go
+# census and the printed command in repositories of fixtures.
 harness_test(
     name = "graph_test",
     size = "small",
@@ -54,9 +56,42 @@ harness_test(
         "go_census.py",
         "graph.py",
         "graph_test.py",
+        "prune_stale.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
+        "//bazel/casecap/census",
+        "//bazel/casecap/census:main.go",
+    ],
+    env = {"LEGION_CASECAP_CENSUS": "$(rootpath //bazel/casecap/census)"},
+)
+
+# The command that a stale Go row's error prints, run with the built Go census on repositories of
+# fixtures: what it removes, and each case in which it refuses and changes nothing. It reads the table
+# with the inventory's parser. The pinned go test lists the cases of each fixture whose parameter
+# only the package's types make testing's, with the standard library it finds compiled.
+tool_harness_test(
+    name = "prune_stale_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel",
+        "casecap.prune_stale_test",
+    ],
+    data = [
+        "graph.py",
+        "prune_stale.py",
+        "prune_stale_test.py",
+        "//bazel:bazel_patterns.py",
+        "//bazel:ratchet_moves.py",
+        "//bazel/casecap/census",
+        "//bazel/casecap/census:main.go",
+    ],
+    env = {"LEGION_CASECAP_CENSUS": "$(rootpath //bazel/casecap/census)"},
+    tags = ["block-network"],
+    tools = [
+        "git",
+        "go_stdlib",
     ],
 )
 
@@ -175,6 +210,7 @@ tool_harness_test(
         "bun_timeouts.py",
         "graph.py",
         "inventory_unjudged_test.py",
+        "prune_stale.py",
         "stale.py",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",

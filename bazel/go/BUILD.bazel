@@ -106,6 +106,7 @@ harness_test(
             "//bazel/casecap:bun_timeouts.py",
             "//bazel/casecap:go_census.py",
             "//bazel/casecap:graph.py",
+            "//bazel/casecap:prune_stale.py",
             "//bazel/casecap:stale.py",
             "//bazel/sh:test-lib.sh",
         ],

@@ -191,6 +191,25 @@ Where a test that makes the fixture itself takes too long, name both in one targ
 To compare a slow or failing test at two commits, compare the unfiltered runs of the shard that contains it at each commit.
 
 Remove stale rows when deleting statically enumerated cases.
+A Go row of a changed test whose case no tracked `*_test.go` declares fails the inventory check, and `python3 bazel/casecap/prune_stale.py` removes each such row and its cap fragment line.
+This holds for a custom rig too, such as a target that builds its binary with `go test -c`: no census says which cases it runs, but a case that no file declares runs in none.
+The Go census (`bazel/casecap/census/main.go -declared`) parses each tracked test file of the working tree for those cases, whatever its build constraint, and takes a case as the pinned rules_go test main or `go test` does: a name in a string or a comment is no case, and neither is a func that returns a value.
+`go test` also takes a func with an empty result list, and a parameter whose type names `testing.T` or `testing.F` other than through the file's own import of `testing`; the rules_go test main takes a parameter `*X.T` or `*X.F` after `Test` or `Fuzz` with no result list, whatever letter follows and whatever type parameters the func has.
+`go test` also takes a generic `TestMain` with a parameter `*T` as a test, where `T` can be its type parameter.
+Go 1.27.5 stops with an internal compiler error on a generated main that lists a generic func, but a compiler that instantiates the func would run it, so each such func is a case too.
+Some capped targets build their test binary with `go test -c`, so each of these is a case too.
+Under a dot import of `testing` such a parameter is a case.
+Otherwise the census reads nothing but the test file, since `go test` can build any Go file of the directory that it is given, whatever its build constraint, and a Bazel target names its own sources and the packages it imports.
+Such a parameter is a case in a file that a `//go:build` or `+build` line, or a GOOS or GOARCH at the end of its name, can leave out of a build, and elsewhere unless the file itself shows that its type is not `testing.T` or `testing.F`: a type that the file defines, a name that it declares as a value, an alias chain in the file that ends at a type literal or at another type of `testing`, or a qualifier that names no import of the file.
+A name that the file does not declare counts, such as `T` from `type T = testing.T` in another file, or `int`, which another file of the package can declare, and so does another package's type: a row can stay for a case that no build runs, but never goes for a case that a build runs.
+A file whose name starts with a dot, or with `_` other than `_cgo`, is not read, since neither `go build` nor the rules_go builder compiles it; the rules_go builder compiles a `_cgo` source whatever its build constraint.
+The check that a reused name cannot keep a stale row's cap reads the case names that the comparison base declares in the target's package and in its census test files; a custom rig has no census, so that check does not read its rows.
+The command reads the table with the inventory's parser and changes nothing when that parser rejects the table.
+It also changes nothing when a path to the table or a fragment passes through a symbolic link, when a fragment of a target with a stale row is neither exactly the lines of that target's rows in the table nor those lines without the stale rows, when a file it must write is not writable, or when a tracked test file whose name the census reads is outside a sparse checkout or does not parse.
+It changes nothing, too, when removing the rows would leave a fragment empty; then remove the fragment and its cap from the target by hand.
+It writes each new file beside its path before it replaces any, and puts each old file back if a replacement fails.
+An old file that cannot go back stays beside its path under a name that the error gives.
+It replaces the table last, so after a failed replacement the table keeps the stale rows for the next run to remove.
 Without an explicit run filter, a tag-selected Go census accepts the tag alone or `tag && testhooks`.
 The actual build tags and skip filter still apply.
 The graph can reject an exception for a missing static registration, but it does not infer deletion of a computed registration.
