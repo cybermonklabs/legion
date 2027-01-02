@@ -103,6 +103,7 @@ type Store interface {
 
 	PutDispatchIssue(ctx context.Context, tx pgx.Tx, reading DispatchReading) error
 	PutDispatchIssues(ctx context.Context, tx pgx.Tx, readings []DispatchReading) error
+	DispatchParentSeq(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	BeginDispatchRecovery(ctx context.Context, tx pgx.Tx, project, listing string) (int64, error)
 	StageDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64, readings []DispatchReading) error
 	PublishDispatchRecovery(ctx context.Context, tx pgx.Tx, generation int64) error

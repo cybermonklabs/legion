@@ -40,8 +40,23 @@ type DispatchReport struct {
 func (f DispatchReport) namedIssue() (string, bool) { return f.Issue, true }
 
 type AncestryRead struct {
-	Seq   int64
-	Chain []string
+	Seq    int64
+	Parent string
+	Chain  []string
+}
+
+// KeepNewerParent preserves the recorded parent without consuming the other fields of a Dispatch fact.
+func (f DispatchIssue) KeepNewerParent(ctx context.Context, tx pgx.Tx, records record.Store, stored record.Issue) (DispatchIssue, error) {
+	parent := ParentKey(stored.Parent)
+	if f.Seq == 0 || f.Parent == parent && slices.Equal(f.Ancestry, stored.Ancestry) {
+		return f, nil
+	}
+	seq, err := records.DispatchParentSeq(ctx, tx, stored.Key)
+	if seq > f.Seq {
+		f.Parent, f.ParentKnown, f.Ancestry = parent, true, stored.Ancestry
+		f.Ancestors, f.AncestorsKnown = nil, false
+	}
+	return f, err
 }
 
 type DispatchIssue struct {

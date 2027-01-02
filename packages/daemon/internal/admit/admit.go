@@ -593,6 +593,10 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 	reparents := len(observation.Reread) > 0 || workflow.DispatchParentChangedInFact(ctx)
 	if stored != nil {
+		observation, err = observation.KeepNewerParent(ctx, tx, a.store, *stored)
+		if err != nil {
+			return nil, err
+		}
 		reparents = reparents || !stored.Outdates(record.EventSeq, observation.Seq) && !sameParent(stored.Parent, record.ParentOf(observation.Parent))
 		if err := a.applyObservation(ctx, tx, *stored, observation); err != nil {
 			return nil, err
@@ -705,17 +709,30 @@ func (a *Admission) applyReread(ctx context.Context, tx pgx.Tx, reread map[strin
 			return fmt.Errorf("read admission issue %s: %w", key, err)
 		}
 		if stored == nil || stored.Status != "todo" || stored.StoppedBy != "" ||
-			!claim.IsTreeRoot(stored.Key, stored.Tree) || stored.Outdates(record.ReadSeq, read.Seq) {
+			!claim.IsTreeRoot(stored.Key, stored.Tree) || read.Seq < stored.LastDispatchSeq {
+			continue
+		}
+		if err := a.store.PutDispatchIssue(ctx, tx, record.DispatchReading{
+			Key: key, Project: stored.Project, Seq: read.Seq, Parent: record.Carry(read.Parent),
+		}); err != nil {
+			return err
+		}
+		seq, err := a.store.DispatchParentSeq(ctx, tx, key)
+		if err != nil {
+			return err
+		}
+		if seq > read.Seq {
 			continue
 		}
 		ancestry, err := a.engine.Ancestry(ctx, tx, *stored, read.Chain)
 		if err != nil {
 			return fmt.Errorf("read whether %s ran as a tree of its own: %w", key, err)
 		}
-		if slices.Equal(stored.Ancestry, ancestry) {
+		parent := record.ParentOf(read.Parent)
+		if sameParent(stored.Parent, parent) && slices.Equal(stored.Ancestry, ancestry) {
 			continue
 		}
-		stored.Ancestry = ancestry
+		stored.Parent, stored.Ancestry = parent, ancestry
 		if err := a.engine.WriteIssue(ctx, tx, *stored); err != nil {
 			return fmt.Errorf("record the Dispatch chain of %s: %w", key, err)
 		}
@@ -1250,6 +1267,10 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
 	}
+	summary, err := summary.KeepNewerParent(ctx, tx, a.store, *stored)
+	if err != nil {
+		return err
+	}
 	if err := a.engine.ApplyRepositoryChange(ctx, tx, *stored, summary); err != nil {
 		return err
 	}
@@ -1264,7 +1285,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			Status: "todo", Shown: summary.Status, Ancestry: summary.Ancestry, HandedOver: handed, Seq: summary.Seq, ReadmittedSeq: readmitted, TodoMove: readmitted,
 		}, false)
 	}
-	summary, err := a.heldAtListedTodo(ctx, tx, *stored, summary)
+	summary, err = a.heldAtListedTodo(ctx, tx, *stored, summary)
 	if err != nil {
 		return err
 	}

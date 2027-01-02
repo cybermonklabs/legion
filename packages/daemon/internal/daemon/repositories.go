@@ -2139,19 +2139,20 @@ func (w *workflowRuntime) withAncestry(ctx context.Context, issue intake.Dispatc
 			root.Outdates(record.ReadSeq, shown.LastSeq) {
 			continue
 		}
-		chain, err := w.chainOf(ctx, walk, root.Key, intake.ParentKey(shown.Parent))
+		parent := intake.ParentKey(shown.Parent)
+		chain, err := w.chainOf(ctx, walk, root.Key, parent)
 		if err != nil {
 			w.log.Warn("workflow: a queued root's Dispatch chain was not read again, so its record keeps the one it has",
 				"root", root.Key, "event", issue.Key, "ancestry", root.Ancestry, "error", err)
 			continue
 		}
-		if slices.Equal(storetext.Strings(chain), root.Ancestry) {
+		if !root.Behind(shown.LastSeq) && parent == intake.ParentKey(root.Parent) && slices.Equal(storetext.Strings(chain), root.Ancestry) {
 			continue
 		}
 		if issue.Reread == nil {
 			issue.Reread = make(map[string]intake.AncestryRead)
 		}
-		issue.Reread[root.Key] = intake.AncestryRead{Seq: shown.LastSeq, Chain: chain}
+		issue.Reread[root.Key] = intake.AncestryRead{Seq: shown.LastSeq, Parent: parent, Chain: chain}
 	}
 	return issue, nil
 }

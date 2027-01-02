@@ -264,6 +264,14 @@ func (s *Postgres) DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key stri
 	return seq, nil
 }
 
+func (s *Postgres) DispatchParentSeq(ctx context.Context, tx pgx.Tx, key string) (int64, error) {
+	var seq int64
+	if err := tx.QueryRow(ctx, `select parent_seq from dispatch_issues where key = $1`, key).Scan(&seq); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, fmt.Errorf("read the newest Dispatch parent sequence of %s: %w", key, err)
+	}
+	return seq, nil
+}
+
 func (s *Postgres) DispatchIssuesApplied(ctx context.Context, tx pgx.Tx, keys []string) (map[string]int64, error) {
 	rows, err := tx.Query(ctx, `select key, applied_seq from dispatch_issues where key = any($1::text[])`, keys)
 	if err != nil {

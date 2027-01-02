@@ -26,6 +26,12 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if fact, err = SettleRetainedRepository(fact, issue); err != nil {
 		return intake.Result{}, err
 	}
+	if issue != nil {
+		fact, err = fact.KeepNewerParent(ctx, tx, e.store, *issue)
+		if err != nil {
+			return intake.Result{}, err
+		}
+	}
 	cancelled := fact.Status == record.DoneStatus && fact.Parent != "" && fact.CancelledCloseSeq > 0 && fact.CancelledCloseSeq <= fact.Seq
 	if issue == nil {
 		if fact.OutdatedBy != 0 {
