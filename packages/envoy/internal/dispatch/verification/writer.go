@@ -661,10 +661,17 @@ func (w *Writer) settleMarks(ctx context.Context, q *pgxpool.Conn, works []*issu
 	}
 	if len(againIDs) > 0 {
 		if _, err := q.Exec(ctx, `
-			update verification_owed o set failures = 0
-			from unnest($1::bigint[], $2::bigint[]) v (id, gen)
+			delete from verification_owed o
+			using unnest($1::bigint[], $2::bigint[]) v (id, gen)
 			where (o.id, o.gen) = (v.id, v.gen)`, againIDs, againGens); err != nil {
 			return fmt.Errorf("keep the superseded marks due: %w", err)
+		}
+		for _, work := range works {
+			if work.again {
+				if _, err := q.Exec(ctx, `select verification_owe($1)`, work.issue); err != nil {
+					return fmt.Errorf("mark %s again: %w", work.issue, err)
+				}
+			}
 		}
 	}
 	if len(waitIDs) > 0 {
