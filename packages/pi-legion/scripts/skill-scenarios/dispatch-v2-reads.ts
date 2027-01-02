@@ -34,6 +34,7 @@ export interface Move {
   readonly v1?: string;
   readonly under?: string;
   readonly query?: Readonly<Record<string, string>>;
+  readonly row?: (row: Json) => Json;
 }
 
 const PERSON_HISTORY = { from: "since", to: "until", token_name: "through_token" };
@@ -66,10 +67,10 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/known-sessions": { v1: "/agents/known", under: "sessions" },
   "/limit-set": { v1: "/limits" },
   "/machine-logins": { under: "credentials" },
-  "/me/answers": { under: "rows", query: PERSON_HISTORY },
+  "/me/answers": { under: "rows", query: PERSON_HISTORY, row: noLabelsOfNoIssue },
   "/me/reviews": { under: "rows", query: PERSON_HISTORY },
   "/me/signins": { v1: "/signins", under: "signins" },
-  "/me/threads": { v1: "/me/replies", under: "rows" },
+  "/me/threads": { v1: "/me/replies", under: "rows", row: noLabelsOfNoIssue },
   "/messages/{id}/corrections": { v1: "/messages/{id}/history", under: "entries" },
   "/priorities": { under: "priorities" },
   "/priorities/{id}/acts": { v1: "/priorities/{id}/history" },
@@ -844,15 +845,10 @@ function personHistory(read: Read, template: string): Json {
   return page;
 }
 
-function noLabelsOfNoIssue(page: Json): Json {
-  const ofNoIssue = (row: Json) => {
-    const { issue } = isJson(row.owner) ? row.owner : row;
-    return issue === undefined && row.root === undefined;
-  };
-  return {
-    ...page,
-    items: rows(page.items).map((row) => (ofNoIssue(row) ? { labels: [], ...row } : row)),
-  };
+function noLabelsOfNoIssue(row: Json): Json {
+  const ofOwner = isJson(row.owner) ? row.owner.issue : undefined;
+  const ofNoIssue = [row.issue, ofOwner, row.root].every((held) => held === undefined);
+  return ofNoIssue ? { labels: [], ...row } : row;
 }
 
 function checkList(read: Read, template: string): Json {
@@ -912,14 +908,15 @@ function issueRuns(read: Read): Json {
 }
 
 function movedRead(read: Read, template: string): Json {
-  const { v1 = template, under, query }: Move = MOVED_READS[template] ?? {};
+  const { v1 = template, under, query, row = (held) => held }: Move = MOVED_READS[template] ?? {};
   const asked = renamed(read.query, query);
   if (!read.declared.query.has("limit")) {
     const body = read.object(read.at(v1, asked));
     return read.declared.members === undefined ? body : picked(body, read.declared.members);
   }
   const { listed, extra, total } = read.list(v1, asked, under);
-  return read.page(listed, { ...picked(extra, read.declared.members ?? []), total });
+  const shown = listed.map((held) => (isJson(held) ? row(held) : held));
+  return read.page(shown, { ...picked(extra, read.declared.members ?? []), total });
 }
 
 const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) => Json>>> = {
@@ -950,9 +947,8 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/issues/{key}/runs": issueRuns,
   "/limit-set": limitSet,
   "/me": me,
-  "/me/answers": (read, template) => noLabelsOfNoIssue(personHistory(read, template)),
+  "/me/answers": personHistory,
   "/me/reviews": personHistory,
-  "/me/threads": (read, template) => noLabelsOfNoIssue(movedRead(read, template)),
   "/messages/{id}": (read) => postRead(read, "message"),
   "/priorities": priorityList,
   "/projects": projectList,

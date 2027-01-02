@@ -576,7 +576,7 @@ test("a recorded row without labels is refused, unless it stands in no issue", a
   const read = async (address: string, recordedAt: string, rows: readonly unknown[]) => {
     await using server = await standIn([
       capturedAnswer("/api/v1/issues/DEMO-1", issue),
-      capturedAnswer(recordedAt, { rows, total: rows.length }),
+      capturedAnswer(recordedAt, { as_of: at, rows, total: rows.length }),
     ]);
     return await server.get(address);
   };
@@ -588,11 +588,18 @@ test("a recorded row without labels is refused, unless it stands in no issue", a
     expect(
       await read(address, recordedAt, [
         { ...rowIn(inIssue), labels },
-        { ...rowIn(notRecorded), labels },
+        { ...rowIn(notRecorded), labels: [] },
         rowIn(inDocument),
       ])
-    ).toMatchObject({ status: 200, body: { items: [{ labels }, { labels }, { labels: [] }] } });
-    expect(await read(address, recordedAt, [rowIn(inIssue)])).toMatchObject(refused);
+    ).toMatchObject({ status: 200, body: { items: [{ labels }, { labels: [] }, { labels: [] }] } });
+    for (const row of [
+      rowIn(inIssue),
+      rowIn(notRecorded),
+      { ...rowIn(inDocument), ...inIssue, owner: inDocument },
+      null,
+    ]) {
+      expect(await read(address, recordedAt, [row])).toMatchObject(refused);
+    }
   }
   const ofAnIssuesDocument = { ...answer, owner: inDocument, root: "DEMO-1" };
   expect(
