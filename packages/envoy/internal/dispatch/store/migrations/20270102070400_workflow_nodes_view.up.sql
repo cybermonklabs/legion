@@ -9,7 +9,20 @@
 -- The functions of the triggers that wait on graph_nodes
 -- (20270101054800_graph_nodes_work_record_triggers) get their bodies here. They keep the order of the
 -- steps and the merge windows right from graph_nodes, as the triggers of the old table did.
+--
+-- The comparison of the two tables runs once before the lock too, and that result is not used: it brings the
+-- pages into memory, so no write waits for the disk while the second run, behind the lock, decides.
 set local lock_timeout = '500ms';
+do $$ begin
+  perform count(*) filter (where (o.supertag, o.visibility, o.state, o.attributes, o.made_at, o.made_by, o.source_event) is distinct from
+    (g.supertag, g.visibility, g.state, g.attributes, g.made_at, g.made_by, g.source_event)),
+    count(*) filter (where o.plan_cancellation_answers <> '{}' and exists (
+      select from jsonb_each(o.plan_cancellation_answers) saved(version, write)
+      where not exists (select from public.workflow_plan_cancellation_answers a
+        where a.plan_kind = o.kind and a.plan_id = o.id and a.plan_version::text = saved.version
+          and a.request_body = saved.write->'body' and a.answer = saved.write->'record')))
+  from public.workflow_nodes o full join (select * from public.graph_nodes where kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')) g on g.kind = o.kind and g.id = o.id;
+end $$;
 lock table public.workflow_nodes in access exclusive mode;
 
 do $$ begin
