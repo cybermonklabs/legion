@@ -58,11 +58,11 @@ export function sessionHandoffFile(stateDirectory: string, claudePid: number): s
 
 const forkedFromFile = (handoffFile: string): string => join(dirname(handoffFile), "forked-from")
 
-export function leftSessionFile(handoffFile: string, sessionId: string): string {
-  return join(dirname(handoffFile), `${encodeURIComponent(sessionId)}.left`)
-}
-
 const ROLES_DIRECTORY = "roles"
+
+export function leftSessionFile(stateDirectory: string, sessionId: string): string {
+  return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.left`)
+}
 
 export function roleStateFile(stateDirectory: string, sessionId: string): string {
   return join(stateDirectory, ROLES_DIRECTORY, `${encodeURIComponent(sessionId)}.json`)
@@ -159,6 +159,25 @@ export async function readSessionHandoff(file: string): Promise<string | undefin
   }
 }
 
+export function readLeftSession(
+  stateDirectory: string,
+  sessionId: string,
+): Promise<string | undefined> {
+  return readSessionHandoff(leftSessionFile(stateDirectory, sessionId))
+}
+
+export async function readLeftSessions(
+  stateDirectory: string,
+  sessionId: string,
+): Promise<readonly string[]> {
+  const sessions = [sessionId]
+  for (;;) {
+    const left = await readLeftSession(stateDirectory, sessions.at(-1) ?? sessionId)
+    if (left === undefined || sessions.includes(left)) return sessions.slice(1)
+    sessions.push(left)
+  }
+}
+
 const TICKS_PER_SECOND = 100
 const CLOCK_SLACK_MS = 2_000
 
@@ -180,6 +199,25 @@ async function servedBefore(file: string, claudePid: number): Promise<ServedBefo
   if (ticks === undefined || id === undefined) return { kind: "unknown" }
   const started = Date.now() - uptime() * 1_000 + (Number(ticks) / TICKS_PER_SECOND) * 1_000
   return written + CLOCK_SLACK_MS < started ? { kind: "nothing" } : { id, kind: "session" }
+}
+
+export async function noteLeftSession(
+  stateDirectory: string,
+  sessionId: string,
+  left: string,
+): Promise<void> {
+  await writeAtomicStateFile(leftSessionFile(stateDirectory, sessionId), `${left}\n`)
+}
+
+export async function noteClearedSession(
+  stateDirectory: string,
+  handoffFile: string,
+  sessionId: string,
+): Promise<void> {
+  const left = await readSessionHandoff(handoffFile)
+  if (left !== undefined && left !== sessionId) {
+    await noteLeftSession(stateDirectory, sessionId, left)
+  }
 }
 
 export async function takeSessionHandoff(
