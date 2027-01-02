@@ -2,10 +2,9 @@ import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type MouseEvent, type ReactNode, useEffect } from "react";
 
-import { keepFiling } from "../going/page/filing-store";
 import type { RunContext, RunPlace } from "../going/plan-card/run-api";
 import { useRun } from "../going/plan-card/useRun";
-import { type ApprovalMode, MODE_LABELS } from "../going/RunControls";
+import type { ApprovalMode } from "../going/RunControls";
 import { issueKeyParts } from "../refs/issue-key-parts";
 import { buildIssuePath } from "../refs/page-routes";
 import {
@@ -13,8 +12,10 @@ import {
   FilingHeld,
   filedIssue,
   fileNewIssue,
+  filingHeldWords,
   MAY_HAVE_BEEN_MADE,
   modeSentAgain,
+  modeWords,
   notFiledYetWords,
   unfiledReason,
   useFiling,
@@ -38,10 +39,6 @@ type OfferState =
 
 export interface NewIssueOffer extends Offer<(shown: ApprovalMode | undefined) => ReactNode> {
   readonly file: (mode: ApprovalMode | undefined) => void;
-}
-
-function modeWords(mode: ApprovalMode | undefined): string {
-  return mode === undefined ? "your saved setting" : MODE_LABELS[mode];
 }
 
 export function useNewIssueOffer({
@@ -89,20 +86,17 @@ export function useNewIssueOffer({
   const first =
     lost !== undefined && lost.login === login && lost.words === words ? lost : undefined;
   const accept = (mode: ApprovalMode | undefined) => {
-    const sent = filing.send({ context, login, mode, words });
+    const sent = filing.send({ context, login, mode, place, project: project ?? "", words });
     if (sent === undefined) return;
     setState({ kind: "making", words });
     sent.then(
-      (started) => {
-        setState({ kind: "filing", run: started.id, words });
-        keepFiling({ ...started.write, place, project: project ?? "", run: started.id });
-      },
+      (started) => setState({ kind: "filing", run: started.id, words }),
       (error: unknown) => {
         setState(
           error instanceof FilingHeld
             ? {
                 kind: "refused",
-                refusal: `Dispatch already has this filing, sent with ${modeWords(error.held.mode)}, and ran nothing new.`,
+                refusal: filingHeldWords(error),
                 words,
               }
             : unconfirmedPress(error, words, "The request did not reach Dispatch.")

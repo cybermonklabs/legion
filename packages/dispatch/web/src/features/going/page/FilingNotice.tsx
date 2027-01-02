@@ -9,7 +9,9 @@ import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, surfaceBg } from "../../../theme/shell-classes";
 import { buildIssuePath } from "../../refs/page-routes";
 import {
+  FilingHeld,
   filedIssue,
+  filingHeldWords,
   leftOut,
   MAY_HAVE_BEEN_MADE,
   notFiledYetWords,
@@ -23,9 +25,12 @@ import { useRun } from "../plan-card/useRun";
 import { errorWords } from "../run-states";
 import {
   type Filing,
+  type FilingOut,
+  filingOut,
   forgetFiling,
   keepFiling,
   keepFilingAgain,
+  keepFilingOut,
   keptFiling,
   subscribeFiling,
 } from "./filing-store";
@@ -151,6 +156,8 @@ function Notice({
                 context: filing.context,
                 login: filing.login,
                 mode: filing.mode,
+                place: filing.place,
+                project: filing.project,
                 words: filing.words,
               },
               key
@@ -207,17 +214,76 @@ function Notice({
   );
 }
 
+function OutNotice({
+  out,
+  place,
+  speak,
+}: {
+  readonly out: FilingOut;
+  readonly place: RefObject<HTMLDivElement | null>;
+  readonly speak: (words: string) => void;
+}): ReactNode {
+  const filing = useFiling();
+  const [refused, setRefused] = useState<string | undefined>(undefined);
+  const said = filing.busy ? "" : (refused ?? MAY_HAVE_BEEN_MADE);
+  useEffect(() => {
+    if (said !== "") speak(said);
+  }, [said, speak]);
+  if (filing.busy) {
+    return (
+      <div aria-busy="true" className={CARD} data-filing="working" data-testid="going-filing">
+        <Spinner />
+        <span className="min-w-0 flex-1 truncate">Filing in {out.first.project}…</span>
+      </div>
+    );
+  }
+  return (
+    <div
+      className={CARD}
+      data-filing="failed"
+      data-testid="going-filing"
+      {...ARM_ON_PRESS}
+      ref={place}
+    >
+      <span className="min-w-0 flex-1">{said}</span>
+      <Button
+        onClick={() => {
+          const sent = filing.send(out.last);
+          if (sent === undefined) return;
+          setRefused(undefined);
+          sent.catch((error: unknown) =>
+            setRefused(
+              error instanceof FilingHeld
+                ? filingHeldWords(error)
+                : refusedOutright(error)
+                  ? errorWords(error, "") || undefined
+                  : undefined
+            )
+          );
+        }}
+        variant="secondary-compact"
+      >
+        Try again
+      </Button>
+      <IconButton icon="close" label="Hide this notice" onClick={() => keepFilingOut(undefined)} />
+    </div>
+  );
+}
+
 export function FilingNotice({ barOpen }: { readonly barOpen: boolean }): ReactNode {
   const filing = useSyncExternalStore(subscribeFiling, keptFiling);
+  const out = useSyncExternalStore(subscribeFiling, filingOut);
   const [spoken, setSpoken] = useState("");
   const place = usePanelFocusReturn<HTMLDivElement>();
-  if (filing === undefined && spoken !== "") setSpoken("");
+  if (filing === undefined && out === undefined && spoken !== "") setSpoken("");
   return (
     <>
       <p aria-live="polite" className="sr-only" data-testid="going-filing-spoken" role="status">
         {spoken}
       </p>
-      {filing === undefined || barOpen ? null : (
+      {barOpen ? null : out !== undefined ? (
+        <OutNotice key={out.key} out={out} place={place} speak={setSpoken} />
+      ) : filing === undefined ? null : (
         <Notice filing={filing} key={filing.run} place={place} speak={setSpoken} />
       )}
     </>
