@@ -15,6 +15,7 @@ import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixt
 import { userOnFakeClock } from "../../../__tests__/user";
 import { api } from "../../../api/client";
 import { relativeTimeLabel } from "../../../components/list/relative-time";
+import { loadDraftParties } from "../../refs/draft-party-reader";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { leftOpenBy, stoppedWriteNote } from "../../writes/keyed-write";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";
@@ -57,8 +58,18 @@ const sendButton = () =>
   );
 const option = (target: string) =>
   panel()?.querySelector<HTMLElement>(`[data-thread-party="${target}"]`) ?? undefined;
-const linesSaid = () =>
-  [...document.querySelectorAll('[data-thread-box="new"] p')].map((line) => line.textContent);
+
+/** The lines under the new thread's box, once the box has read the agents that its words name. The
+ *  box loads that reader the first time its words name an agent, and draws those agents' lines when
+ *  the load ends, which can be after the paste returns. */
+async function linesSaid(): Promise<(string | null)[]> {
+  await act(async () => {
+    await loadDraftParties();
+  });
+  return [...document.querySelectorAll('[data-thread-box="new"] p')].map(
+    (line) => line.textContent
+  );
+}
 
 function partiesOffered(): (string | null)[] {
   return inPanel()
@@ -408,7 +419,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(row.chosen) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(linesSaid()).toEqual(row.said);
+      expect(await linesSaid()).toEqual(row.said);
       await user.click(sendButton());
       expect(create.mock.calls.map((call) => call.slice(0, 2)) as unknown[]).toEqual([
         [KEY, { body: NAMES_WORKER, delivery: row.sent, mentions: [{ target: row.chosen }] }],
@@ -431,7 +442,7 @@ describe("New thread (R10, R11, R15)", () => {
       await user.click(option(PLANNER_SESSION) as HTMLElement);
       await user.click(messageField());
       await user.paste(NAMES_WORKER);
-      expect(linesSaid()).toEqual([]);
+      expect(await linesSaid()).toEqual([]);
       await user.click(sendButton());
       expect(create.mock.calls.map(([, input]) => input.delivery)).toEqual(["steer"]);
     } finally {
