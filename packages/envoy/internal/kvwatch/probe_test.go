@@ -1,6 +1,7 @@
 package kvwatch_test
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -479,12 +480,14 @@ type heldStreams struct {
 	mu    sync.Mutex
 	held  chan struct{}
 	fail  error
+	other string
 }
 
 func (k *heldStreams) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
 	k.count.Add(1)
 	k.mu.Lock()
 	held, fail := k.held, k.fail
+	name = cmp.Or(k.other, name)
 	k.mu.Unlock()
 	if held != nil {
 		select {
@@ -522,11 +525,30 @@ func (k *heldStreams) hold(t *testing.T) (let func()) {
 func (k *heldStreams) refuse(err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	k.fail = err
+	k.fail, k.other = err, ""
+}
+
+func (k *heldStreams) answerOf(other string) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.other = other
 }
 
 func (k *heldStreams) handle(kv bus.KeyValue) bus.KeyValue {
 	return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), k)
+}
+
+func anotherBucketsStream(t *testing.T, conn *natsgo.Conn) string {
+	t.Helper()
+	const bucket = "kvwatch-test-other-stream"
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	if _, err := bus.EnsureKeyValue(t.Context(), conn, js, &natsgo.KeyValueConfig{Bucket: bucket}); err != nil {
+		t.Fatalf("create %s: %v", bucket, err)
+	}
+	return "KV_" + bucket
 }
 
 func waitingInTheGate(id uint64) bool {
@@ -709,13 +731,27 @@ func TestARecordWaitsForTheProbesReadInFlight(t *testing.T) {
 
 func TestReadsOfTheStreamThatKeepFailingEndFollowingPastTheStaleBound(t *testing.T) {
 	t.Parallel()
+	for name, fail := range map[string]func(streams *heldStreams, other string){
+		"no answer":                   func(streams *heldStreams, _ string) { streams.refuse(errors.New("stream info refused")) },
+		"an answer of another stream": func(streams *heldStreams, other string) { streams.answerOf(other) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			failingReadsEndFollowing(t, fail)
+		})
+	}
+}
+
+func failingReadsEndFollowing(t *testing.T, fail func(streams *heldStreams, other string)) {
+	t.Helper()
 	const (
 		bound       = time.Minute
 		rereadAfter = 5 * time.Second
 		stopped     = "test cache could not read its bucket's stream for longer than its stale bound; its cache stops following and is re-read once the stream answers"
 	)
 	uri := testnats.URL(t)
-	_, kv := bucket(t, uri)
+	conn, kv := bucket(t, uri)
+	other := anotherBucketsStream(t, conn)
 	streams := &heldStreams{JetStream: kv.Streams()}
 	into := newSeen()
 	now := newClock()
@@ -727,14 +763,16 @@ func TestReadsOfTheStreamThatKeepFailingEndFollowingPastTheStaleBound(t *testing
 	w.Start()
 	eventually(t, "the first read's completion", w.Following)
 	probe := func() { timers.last(t, probeEvery).fire() }
-	refused := errors.New("stream info refused")
 
-	streams.refuse(refused)
+	fail(streams, other)
 	probe()
+	if err := w.Check(); err == nil || bus.BucketMissing(err) || w.Err() != nil {
+		t.Fatalf("Check on a failed read = %v and Err = %v, want an error that names no missing bucket, and no end of the watcher", err, w.Err())
+	}
 	now.advance(bound - time.Second)
 	streams.refuse(nil)
 	probe()
-	streams.refuse(refused)
+	fail(streams, other)
 	now.advance(time.Second)
 	probe()
 	now.advance(bound)
@@ -742,7 +780,7 @@ func TestReadsOfTheStreamThatKeepFailingEndFollowingPastTheStaleBound(t *testing
 	if !w.Following() {
 		t.Fatal("the copy stopped following on a run of failed reads no longer than the stale bound, counted from the read that answered")
 	}
-	if got := len(timers.armed(rereadAfter)); got != 0 {
+	if got := len(timers.armed(rereadAfter)) + len(timers.armed(rereadNow)); got != 0 {
 		t.Fatalf("failed reads within the stale bound armed %d re-reads, want none", got)
 	}
 
@@ -764,7 +802,7 @@ func TestReadsOfTheStreamThatKeepFailingEndFollowingPastTheStaleBound(t *testing
 	timers.last(t, rereadAfter).fire()
 	eventually(t, "the re-read's completion", w.Following)
 	serves(t, w, "after the re-read")
-	if got := len(into.completions()); got != 2 {
-		t.Fatalf("%d reads completed, want the first and the re-read", got)
+	if got := len(into.completions()); got != 2 || w.Epoch() != 0 {
+		t.Fatalf("%d reads completed in epoch %d, want the first and the re-read of the same bucket", got, w.Epoch())
 	}
 }

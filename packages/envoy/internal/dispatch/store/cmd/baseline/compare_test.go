@@ -70,10 +70,10 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		return o.findings, log.String()
 	}
-	upgrade := func(t *testing.T, c testdb.Scratch, cMigrated error, fresh1, fresh2 testdb.Scratch, baseline string, head crafted) []finding {
+	upgrade := func(t *testing.T, c testdb.Scratch, cMigrated error, fresh1, fresh2 testdb.Scratch, head crafted) []finding {
 		t.Helper()
 		var log strings.Builder
-		o, err := compareUpgrade(ctx, &log, c.URL(), c0Rows, cMigrated, fresh1.URL(), fresh2.URL(), source, migration(t, set.with(crafted{name: baseline}).load(t), name), head.load(t), shipped)
+		o, err := compareUpgrade(ctx, &log, c.URL(), c0Rows, cMigrated, fresh1.URL(), fresh2.URL(), head.load(t))
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(o.findings))
 		if err != nil {
 			t.Fatalf("the upgrade half has no answer: %v", err)
@@ -89,7 +89,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		if !strings.Contains(log, "CREATE TABLE public.schema_migrations") {
 			t.Error("the log of the lines the round trip absorbed holds no CREATE TABLE public.schema_migrations")
 		}
-		if findings := upgrade(t, c, cMigrated, fresh1, fresh2, text, head); len(findings) > 0 {
+		if findings := upgrade(t, c, cMigrated, fresh1, fresh2, head); len(findings) > 0 {
 			t.Errorf("the upgrade half finds:%s", findingsOf(findings))
 		}
 	})
@@ -109,7 +109,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	t.Run("a column of C's schema_migrations alone", func(t *testing.T) {
 		extra := copyDatabase(t, server, c)
 		execOn(t, extra.URL(), "alter table schema_migrations add column extra text")
-		if findings := upgrade(t, extra, nil, fresh1, fresh2, text, head); len(findings) > 0 {
+		if findings := upgrade(t, extra, nil, fresh1, fresh2, head); len(findings) > 0 {
 			t.Errorf("the upgrade half finds:%s", findingsOf(findings))
 		}
 	})
@@ -117,7 +117,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	t.Run("a C0 row's applied_at changed in C", func(t *testing.T) {
 		changed := copyDatabase(t, server, c)
 		execOn(t, changed.URL(), "update schema_migrations set applied_at = applied_at + interval '1 second' where version = 1")
-		if findings := upgrade(t, changed, nil, fresh1, fresh2, text, head); !hasFinding(findings, "versions", "version 1", "applied_at") {
+		if findings := upgrade(t, changed, nil, fresh1, fresh2, head); !hasFinding(findings, "versions", "version 1", "applied_at") {
 			t.Errorf("the upgrade half does not name version 1's applied_at; findings:%s", findingsOf(findings))
 		}
 	})
@@ -147,7 +147,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		upgraded := copyDatabase(t, server, c)
 		execOn(t, upgraded.URL(), "update pg_extension set extversion = '0.0-probe' where extname = 'plpgsql'")
-		if findings := upgrade(t, upgraded, nil, fresh1, fresh2, text, head); !hasFinding(findings, "extensions", "plpgsql", "0.0-probe") {
+		if findings := upgrade(t, upgraded, nil, fresh1, fresh2, head); !hasFinding(findings, "extensions", "plpgsql", "0.0-probe") {
 			t.Errorf("the upgrade half does not name plpgsql's changed version; findings:%s", findingsOf(findings))
 		}
 	})
@@ -171,11 +171,6 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 			}
 			if findings, _ := history(t, bad, badMigrated, doctored); !hasFinding(findings, row.check, row.words...) {
 				t.Errorf("the history half finds no %s naming %q; findings:%s", row.check, row.words, findingsOf(findings))
-			}
-			if row.check == "coverage" {
-				if findings := upgrade(t, c, cMigrated, fresh1, fresh2, doctored, head); !hasFinding(findings, row.check, row.words...) {
-					t.Errorf("the upgrade half finds no %s naming %q; findings:%s", row.check, row.words, findingsOf(findings))
-				}
 			}
 		})
 	}
@@ -208,7 +203,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		doctoredHead := set.with(crafted{name: doctored}).with(later)
 		badFresh1, badFresh2 := migrated(t, server, doctoredHead), migrated(t, server, doctoredHead)
-		if findings := upgrade(t, c, cMigrated, badFresh1, badFresh2, doctored, doctoredHead); !hasFinding(findings, "indexes", "stamp_t_pkey", "indcheckxmin", "the fresh database") {
+		if findings := upgrade(t, c, cMigrated, badFresh1, badFresh2, doctoredHead); !hasFinding(findings, "indexes", "stamp_t_pkey", "indcheckxmin", "the fresh database") {
 			t.Errorf("the upgrade half finds no indexes naming stamp_t_pkey's indcheckxmin; findings:%s", findingsOf(findings))
 		}
 	})
@@ -224,7 +219,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		}
 		lateMigrated := migrateWithTexts(t, released.URL(), late)
 		var log strings.Builder
-		o, err := compareUpgrade(ctx, &log, released.URL(), releasedRows, lateMigrated, migrated(t, server, late).URL(), migrated(t, server, late).URL(), source, migration(t, late.load(t), name), late.load(t), shipped)
+		o, err := compareUpgrade(ctx, &log, released.URL(), releasedRows, lateMigrated, migrated(t, server, late).URL(), migrated(t, server, late).URL(), late.load(t))
 		findings := o.findings
 		t.Logf("upgrade log:\n%sfindings:%s", log.String(), findingsOf(findings))
 		if err != nil {
@@ -240,15 +235,15 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		over := copyDatabase(t, server, c0)
 		overMigrated := migrateWithTexts(t, over.URL(), clocked)
 		clocked1, clocked2 := migrated(t, server, clocked), migrated(t, server, clocked)
-		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); len(findings) > 0 {
+		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, clocked); len(findings) > 0 {
 			t.Errorf("the upgrade half refuses clock_t.at, which its file's clock wrote:%s", findingsOf(findings))
 		}
 		execOn(t, over.URL(), "update clock_t set at = (select applied_at from schema_migrations where version = 20261211000000) - interval '1 microsecond'")
-		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
+		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
 			t.Errorf("the upgrade half finds no assertion naming clock_t.at in C, whose cell lies before its file ran; findings:%s", findingsOf(findings))
 		}
 		execOn(t, over.URL(), "update clock_t set at = clock_timestamp() + interval '1 day'")
-		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, text, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
+		if findings := upgrade(t, over, overMigrated, clocked1, clocked2, clocked); !hasFinding(findings, "assertion", "clock_t.at in C") {
 			t.Errorf("the upgrade half finds no assertion naming clock_t.at in C, whose cell lies after the check; findings:%s", findingsOf(findings))
 		}
 	})
@@ -256,7 +251,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	t.Run("the baseline's text run over C0", func(t *testing.T) {
 		over := copyDatabase(t, server, c0)
 		ran := execInTransaction(ctx, over.URL(), text)
-		findings := upgrade(t, over, ran, fresh1, fresh2, text, head)
+		findings := upgrade(t, over, ran, fresh1, fresh2, head)
 		if !hasFinding(findings, "migration", pgerrcode.DuplicateTable, "a_t") {
 			t.Errorf("the upgrade half does not fail on the existing table a_t; findings:%s", findingsOf(findings))
 		}

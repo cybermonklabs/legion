@@ -170,6 +170,7 @@ async function startMailHost(
     clockOffset: () => undefined,
     log: () => undefined,
     opening: new AbortController().signal,
+    listStands: Promise.resolve(undefined),
     recordOf: async () => undefined,
     startsFirst: false,
   });
