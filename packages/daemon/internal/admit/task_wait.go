@@ -22,10 +22,11 @@ func (a *Admission) ReconcileTaskWait(ctx context.Context, tx pgx.Tx, facts Task
 	if facts.ReleasedForWait && facts.Runnable {
 		ctx = context.WithValue(ctx, taskWaitFactsKey{}, facts)
 		op := &operation{Admission: a, fact: factRun{name: "task wait", began: a.now()}}
-		if _, _, err := op.promote(ctx, tx); err != nil {
+		_, released, err := op.promote(ctx, tx)
+		if err != nil {
 			return err
 		}
-		if err := op.endPass(ctx, tx, false, true); err != nil {
+		if err := op.endPass(ctx, tx, released, false, true); err != nil {
 			return err
 		}
 		op.endFact(ctx)
