@@ -16,7 +16,7 @@ func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
 	if !ok {
 		return nil, ErrNoAdmittedCaller
 	}
-	return access.CredentialArgument(caller)
+	return access.CredentialArgumentOf(ctx, caller)
 }
 
 type RequestViewerKey struct{}

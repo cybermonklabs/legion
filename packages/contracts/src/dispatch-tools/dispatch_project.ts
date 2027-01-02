@@ -9,7 +9,7 @@ export function dispatch_project() {
     description:
       "Create a project only when a person requests one. On PROJECT_SCOPE_DEPLOYMENT, use a credential that can write deployment settings. " +
       "Use dispatch issue for work that belongs in an existing project. " +
-      "Derive the key from the name and check dispatch projects before creating it. Dispatch has no command to rename or delete it. " +
+      "Derive the key from the name and check dispatch projects before creating it. No route renames it, and only a person can delete it, in Settings. A deleted project keeps its key. " +
       "If that key is already in use, ask the person for another. On PROJECT_EXISTS after a retry, check whether the first call created it. " +
       "The result names the saved default assignee.",
     arguments: (z) => ({

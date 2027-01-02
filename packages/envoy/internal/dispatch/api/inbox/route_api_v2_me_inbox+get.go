@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/inbox", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
+		Sight: routing.SightOpenOnly, LeavesOutDeleted: true,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: meInboxAtACut},
 		Description: "The caller's whole Inbox (the person scope) in one read: each open ask that waits on them, with " +
 			"its thread, as GET /api/v1/inbox answers it (kind ask); each thread they take part in and each " +
 			"conversation of theirs with an agent, in the form of GET /api/v2/me/threads (kind thread); and the counts " +

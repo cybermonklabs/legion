@@ -61,9 +61,10 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 }
 
 // StoreViewerOf is viewer for a statement under the row policies. HeldTo stays empty, since model.Viewer does not carry the one
-// project that a credential writes to: whoever lets the statement write fills it in, as OnRequestPool does.
+// project that a credential writes to: whoever lets the statement write fills it in, as OnRequestPool does. The policies keep what the
+// viewer may read, so they are told a deleted project too: the clauses of a list leave that one out.
 func StoreViewerOf(viewer model.Viewer) store.Viewer {
-	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
+	return store.Viewer{Sees: viewer.May(), Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
 }
 
 func SnapshotViewerOf(ctx context.Context, q store.Queryer) (context.Context, model.Viewer, error) {

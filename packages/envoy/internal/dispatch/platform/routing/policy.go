@@ -95,14 +95,16 @@ const (
 // (WithDefaults). TestHook is a route that only a server with the test-hooks flag serves, at its
 // /api/v1 path and at a twin under /api/v2/_test.
 type Policy struct {
-	Caller                  Caller
-	Authorities             []AuthorityRule
-	Sight                   SightClass
-	OwnerRules              []ownerrule.Rule
-	AdminsReach             bool
-	AccessAccountsReach     bool
-	PrivacyStoresReach      bool
-	FullMembersOnly         bool
+	Caller              Caller
+	Authorities         []AuthorityRule
+	Sight               SightClass
+	OwnerRules          []ownerrule.Rule
+	AdminsReach         bool
+	AccessAccountsReach bool
+	PrivacyStoresReach  bool
+	FullMembersOnly     bool
+	// LeavesOutDeleted is of a route that lists things of several projects: its answer names nothing of a deleted one.
+	LeavesOutDeleted        bool
 	OnRequestPool           bool
 	Read                    Read
 	Scope                   WriteScope

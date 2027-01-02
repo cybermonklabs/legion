@@ -141,7 +141,7 @@ func (s *Server) listSessionCheckIns(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	credential, err := access.CredentialArgument(caller)
+	credential, err := access.CredentialArgumentOf(r.Context(), caller)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

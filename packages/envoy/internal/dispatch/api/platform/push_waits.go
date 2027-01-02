@@ -34,7 +34,7 @@ var pushViewerScope = `viewers as materialized (
 )`
 
 func pushCredentialArgument(login string) (json.RawMessage, error) {
-	return access.CredentialArgument(model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}})
+	return access.CredentialArgumentOf(access.WithoutDeleted(context.Background()), model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}})
 }
 
 func WaitingPairs(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {

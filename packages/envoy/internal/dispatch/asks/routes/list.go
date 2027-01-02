@@ -322,7 +322,7 @@ func openScope(r *http.Request) (asks.OpenScope, *time.Time, error) {
 }
 
 func (h *Routes) openAsks(ctx context.Context, caller model.Actor, scope asks.OpenScope, since *time.Time, trees bool) (OpenAsksResponse, error) {
-	credential, err := access.CredentialArgument(caller)
+	credential, err := access.CredentialArgumentOf(ctx, caller)
 	if err != nil {
 		return OpenAsksResponse{}, err
 	}

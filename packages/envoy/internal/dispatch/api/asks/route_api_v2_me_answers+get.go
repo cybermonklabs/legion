@@ -21,7 +21,7 @@ type MyAnswersV2Query struct {
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/answers", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight:      routing.SightOpenOnly,
+		Sight: routing.SightOpenOnly, LeavesOutDeleted: true,
 		OwnerRules: []ownerrule.Rule{store.OwnerReadsOwnAnswerTokenScopes},
 		Read:       routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfNoHistory},
 		Description: "The caller's own answers and replies on asks across issues and project documents, newest " +

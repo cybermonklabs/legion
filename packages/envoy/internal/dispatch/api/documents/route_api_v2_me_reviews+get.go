@@ -11,8 +11,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/reviews", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
-		Sight: routing.SightOpenOnly,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightOpenOnly, LeavesOutDeleted: true,
+		Read: core.ReadNoHistory,
 		Description: "The caller's document reviews made without an approval ask, and the reviews that a parent " +
 			"architect made on documents of issues assigned to the caller, newest first by created_at. A review " +
 			"made through an ask is an answer, which GET /api/v2/me/answers lists. Needs the person scope. Each item " +

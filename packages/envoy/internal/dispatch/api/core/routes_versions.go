@@ -51,6 +51,7 @@ type RouteRow struct {
 	AccessAccountsReach     bool
 	PrivacyStoresReach      bool
 	FullMembersOnly         bool
+	LeavesOutDeleted        bool
 	OnRequestPool           bool
 	SessionPath             string
 	IDs                     *routing.IDRoute

@@ -120,8 +120,9 @@ type IssueRead struct {
 	ConversationNodes *bool                  `json:"-" dispatch:"private"`
 	DesignGates       []core.IssueDesignGate `json:"-" dispatch:"private"`
 	gatedSteps        []string
-	ReferencedByCount int               `json:"-" dispatch:"private"`
-	PullRequest       *IssuePullRequest `json:"-" dispatch:"private"`
+	ReferencedByCount int                    `json:"-" dispatch:"private"`
+	PullRequest       *IssuePullRequest      `json:"-" dispatch:"private"`
+	ProjectDeletion   *model.ProjectDeletion `json:"-" dispatch:"private"`
 }
 
 func (s *Server) ReadIssue(ctx context.Context, who model.Actor, key string, trees bool, requested IssueReadParts) (IssueDetail, error) {
@@ -245,6 +246,9 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 			read.PullRequest = pullRequest
 			return err
 		})
+	}
+	if !atCut {
+		access.QueueDeletion(first, `select project_key from issues where key = $1`, key, &read.ProjectDeletion)
 	}
 	if parts.DesignGates && !atCut {
 		first.Queue(core.IssueDesignGatesStatement, key, model.GatedStepsKnown).Query(func(rows pgx.Rows) error {
