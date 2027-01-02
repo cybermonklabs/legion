@@ -763,7 +763,7 @@ async function expectThreadHeadStill(
 for (const width of [1440, 1024, 390, 360]) {
   const phone = width < 1024 ? " @phone" : "";
   // SLOW(>=2s): one answered question's thread seeded, its read held while the head is measured, then let go.
-  test(`at ${width} px the head of an answered question's thread stands still when its read lands${phone}`, async ({
+  test(`at ${width} px the head of an answered question's thread stands still when its read lands and names no end word${phone}`, async ({
     page,
   }) => {
     if (width < 1024) await drawInAppTypeface(page);
@@ -773,9 +773,10 @@ for (const width of [1440, 1024, 390, 360]) {
       title: "Lease mirror: hand a refused lease back",
     });
     const id = await seedAskThread(issue.key, QUESTION, AGENT_ANSWERS);
-    await expectThreadHeadStill(page, width, id, (pane) =>
-      expect(pane.locator("[data-ask-head-status]")).toContainText("Answered")
-    );
+    await expectThreadHeadStill(page, width, id, async (pane) => {
+      await expect(pane.locator("[data-ask-result-headline]")).toBeVisible();
+      await expect(pane.locator("[data-ask-card-head] [data-ask-state]")).toHaveCount(0);
+    });
   });
 
   // SLOW(>=2s): four open questions that wait on another person and that the reader replied to, each opened with its read held, then let go.
