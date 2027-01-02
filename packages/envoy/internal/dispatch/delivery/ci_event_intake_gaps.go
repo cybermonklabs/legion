@@ -219,23 +219,28 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			return ciGapFinding{}, nil, err
 		}
 	}
+	// The copy lane's hosted CI coverage (cievents.RecordApplied) begins, now, at the position a first
+	// watch or a recreated stream sets; the recreated stream's loss is its gap row.
 	if finding.first {
 		_, err = tx.Exec(ctx, `insert into ci_event_positions
-				(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since)
-			values ($1, 0, $2, $3, now(), $2, $4, $5, $6)`,
+				(durable, worker, last_applied_seq, last_applied_published_at, last_commit_at, fetched_seq, stream_epoch, consumer_created, behind_since,
+				coverage_since, coverage_commit_at)
+			values ($1, 0, $2, $3, now(), $2, $4, $5, $6, case when $7 then now() end, case when $7 then now() end)`,
 			positionKey, int64(finding.position.lastAppliedSeq), finding.position.lastAppliedPublishedAt, finding.position.epoch,
-			finding.position.consumerCreated, finding.position.behindSince)
+			finding.position.consumerCreated, finding.position.behindSince, watchLoss)
 	} else if finding.position != stored {
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
 			consumer_created = $5, behind_since = $6,
 			last_applied_published_at = case when $8 or $9 then $7 else last_applied_published_at end,
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
-			last_commit_at = case when $8 or $9 then $7 else last_commit_at end
+			last_commit_at = case when $8 or $9 then $7 else last_commit_at end,
+			coverage_since = case when $8 and $10 then now() else coverage_since end,
+			coverage_commit_at = case when $8 and $10 then $7 else coverage_commit_at end
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
-			ackAdvance)
+			ackAdvance, watchLoss)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err

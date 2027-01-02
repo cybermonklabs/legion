@@ -30,6 +30,8 @@ const readWalkRuleRefusal = "the caller rule's own refusal"
 
 const readWalkNoSession = "the caller rule's 400 of a bearer that proves no session"
 
+const readWalkHostedCI = "the hosted CI resolver's refusal"
+
 func notTheCallerRulesRefusal(response *httptest.ResponseRecorder, route core.ApiRouteForTest) string {
 	code, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), core.CallerRuleRefusalCodeForTest(route.Caller), 0)
 	return apitest.NotTheGatesRefusal(response, code, "")
@@ -82,6 +84,9 @@ func readOnlyWalkTokens(t *testing.T, rig *testserver.BrokerTokenRig, caller *te
 }
 
 func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkToken) string {
+	if route.Caller.Kind == core.CallerHostedCI {
+		return readWalkHostedCI
+	}
 	if !route.CallerIntrospection {
 		if route.Method != http.MethodGet {
 			return contracts.DispatchReadOnlyToken

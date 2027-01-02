@@ -1,0 +1,2 @@
+v2 problem v2 HOSTED_CI_CENSUS_EXPIRED 410, v1 none	410	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#hosted_ci_census_expired","title":"Gone","status":410,"detail":"m","code":"HOSTED_CI_CENSUS_EXPIRED","error":"m"}
+v2 v2 HOSTED_CI_CENSUS_EXPIRED 410, v1 none	410	application/json	{}	{"code":"HOSTED_CI_CENSUS_EXPIRED","error":"m"}

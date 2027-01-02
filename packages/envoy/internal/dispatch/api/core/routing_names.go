@@ -73,6 +73,7 @@ const (
 	CallerExclusionRosterReader   = routing.CallerExclusionRosterReader
 	CallerFenceRaiser             = routing.CallerFenceRaiser
 	CallerFollower                = routing.CallerFollower
+	CallerHostedCI                = routing.CallerHostedCI
 	CallerIssueCloser             = routing.CallerIssueCloser
 	CallerIssueCreator            = routing.CallerIssueCreator
 	CallerIssuePlan               = routing.CallerIssuePlan

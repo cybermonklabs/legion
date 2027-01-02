@@ -35,13 +35,17 @@ func init() { Register(WorkflowRunHandler()) }
 //     a UTF-8 boundary; its event, head branch, status, conclusion and updated_at) moves only where
 //     the incoming state is newer by updated_at, then status rank (compareUpdates). An attempt is
 //     its own row, so a delivery of an older attempt changes no newer one.
-//   - An attempt keeps the first run_started_at any message gave it.
+//   - An attempt keeps the first run_started_at any message gave it, and, in attempt_started_at, the
+//     earliest one that is the attempt's own start: a first attempt's, else one later than the
+//     previous attempt's start, which a rerun's first messages can still carry.
+//   - Two completed states of an attempt with different conclusions mark its conflict, which stays.
 //   - on_default_branch is whether workflow_run.head_branch equals the payload's
 //     repository.default_branch; a message that lacks either member keeps the stored value.
 //   - A run keeps its newest 100 attempts: storing a newer one deletes the oldest past 100, and an
 //     attempt older than the 100 the record holds is not stored.
-//   - A marker is acknowledged and stores nothing: a workflow_run marker is W1-D's alone, whose
-//     repair reads the run (plan D7, need 5).
+//   - A marker is acknowledged and stores no attempt: a workflow_run marker is W1-D's alone, whose
+//     repair reads the run (plan D7, need 5). A marker on the CI copy stream leaves its body_omitted
+//     record (recordBodyOmitted), a hole in the hosted CI facts' coverage of its repository.
 //   - Every message writes the attempt's facts by facts.go's rules (laneFacts, rowFacts), as every
 //     kind's handler does.
 func WorkflowRunHandler() Handler {
@@ -101,13 +105,17 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	}
 	unchanged := Applied{Repo: strings.ToLower(in.repo), SHA: in.sha}
 	if in.marker {
-		return unchanged, nil
+		return unchanged, recordBodyOmitted(ctx, tx, msg)
 	}
 	if in.attempt <= 0 {
 		if err := tx.QueryRow(ctx, `select coalesce(max(run_attempt), 0) from ci_workflow_runs where run_id = $1 and not stub`,
 			in.run).Scan(&in.attempt); err != nil {
 			return Applied{}, fmt.Errorf("cievents: read the newest attempt of workflow run %d: %w", in.run, err)
 		}
+	}
+	previous, err := previousAttemptStart(ctx, tx, in)
+	if err != nil {
+		return Applied{}, err
 	}
 	for range 2 {
 		held, found, err := lockAttempt(ctx, tx, in.run, in.attempt)
@@ -120,7 +128,7 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 				return unchanged, err
 			}
 		}
-		next := in.onto(held, found)
+		next := in.onto(held, found, previous)
 		applied := Applied{Repo: strings.ToLower(next.Repo), SHA: next.HeadSHA, Changed: !found || next.served() != held.served()}
 		if found && attemptRowsEqual(*next, held) {
 			return applied, nil
@@ -143,6 +151,22 @@ func applyWorkflowRun(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		return applied, nil
 	}
 	return Applied{}, fmt.Errorf("cievents: workflow run %d attempt %d was inserted under its apply twice", in.run, in.attempt)
+}
+
+// previousAttemptStart is the start the record holds of the attempt before in's, a non-stub row's
+// attempt_started_at, else its run_started_at; nil for a first attempt, a message with no run body,
+// or an attempt whose predecessor the record lacks.
+func previousAttemptStart(ctx context.Context, tx pgx.Tx, in incomingAttempt) (*time.Time, error) {
+	if in.fields == nil || in.attempt <= 1 {
+		return nil, nil
+	}
+	var started *time.Time
+	err := tx.QueryRow(ctx, `select coalesce(attempt_started_at, run_started_at) from ci_workflow_runs
+		where run_id = $1 and run_attempt = $2 and not stub`, in.run, in.attempt-1).Scan(&started)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, fmt.Errorf("cievents: read the start of workflow run %d attempt %d: %w", in.run, in.attempt-1, err)
+	}
+	return started, nil
 }
 
 func attemptKept(ctx context.Context, tx pgx.Tx, run int64, attempt int32) (bool, error) {
@@ -174,20 +198,26 @@ type attemptRow struct {
 	attemptState
 	rowFacts
 	Stub, Gone bool
+	// AttemptStartedAt is the earliest run_started_at a message gave that is this attempt's own
+	// start: any of a first attempt, else one later than the previous attempt's start. GitHub can
+	// send a rerun's first messages with the previous attempt's start, which this never takes.
+	AttemptStartedAt *time.Time
+	// Conflict is whether two completed states of the attempt gave different conclusions. It stays.
+	Conflict bool
 }
 
 const attemptColumns = `run_id, run_attempt, repo, head_sha, check_suite_id, path, event, head_branch, on_default_branch,
 	status, conclusion, run_started_at, updated_at, first_stored_at, first_delivery_at, last_delivery_at, last_message_at,
-	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at`
+	read_at, read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at, attempt_started_at, conflict`
 
 const attemptSelect = `run_id, run_attempt, repo, head_sha, coalesce(check_suite_id, 0), coalesce(path, ''),
 	coalesce(event, ''), head_branch, on_default_branch, coalesce(status, ''), conclusion, run_started_at,
 	coalesce(updated_at, 'epoch'), first_stored_at, first_delivery_at, last_delivery_at, last_message_at, read_at,
-	read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at`
+	read_status, read_phase, stream_seq, stream_epoch, delivery, stub, gone, ok_read_at, attempt_started_at, conflict`
 
 const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
-		$24, $25, $26)
+		$24, $25, $26, $27, $28)
 	on conflict (run_id, run_attempt) do update set repo = excluded.repo, head_sha = excluded.head_sha,
 		check_suite_id = excluded.check_suite_id, path = excluded.path, event = excluded.event,
 		head_branch = excluded.head_branch, on_default_branch = excluded.on_default_branch, status = excluded.status,
@@ -196,21 +226,22 @@ const upsertAttempt = `insert into ci_workflow_runs (` + attemptColumns + `)
 		last_delivery_at = excluded.last_delivery_at, last_message_at = excluded.last_message_at,
 		read_at = excluded.read_at, read_status = excluded.read_status, read_phase = excluded.read_phase,
 		stream_seq = excluded.stream_seq, stream_epoch = excluded.stream_epoch, delivery = excluded.delivery,
-		stub = excluded.stub, gone = excluded.gone, ok_read_at = excluded.ok_read_at
-	where $27::boolean`
+		stub = excluded.stub, gone = excluded.gone, ok_read_at = excluded.ok_read_at,
+		attempt_started_at = excluded.attempt_started_at, conflict = excluded.conflict
+	where $29::boolean`
 
 func (r *attemptRow) scanTargets() []any {
 	return []any{&r.RunID, &r.Attempt, &r.Repo, &r.HeadSHA, &r.CheckSuiteID, &r.Path, &r.Event, &r.HeadBranch,
 		&r.OnDefaultBranch, &r.Status, &r.Conclusion, &r.RunStartedAt, &r.UpdatedAt, &r.FirstStoredAt,
 		&r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.ReadAt, &r.ReadStatus, &r.ReadPhase,
-		&r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.Gone, &r.OKReadAt}
+		&r.StreamSeq, &r.StreamEpoch, &r.Delivery, &r.Stub, &r.Gone, &r.OKReadAt, &r.AttemptStartedAt, &r.Conflict}
 }
 
 func (r *attemptRow) values() []any {
 	values := []any{r.RunID, r.Attempt, r.Repo, r.HeadSHA, r.CheckSuiteID, r.Path, r.Event, r.HeadBranch,
 		r.OnDefaultBranch, r.Status, r.Conclusion, r.RunStartedAt, r.UpdatedAt, r.FirstStoredAt, r.FirstDeliveryAt,
 		r.LastDeliveryAt, r.LastMessageAt, r.ReadAt, r.ReadStatus, r.ReadPhase, r.StreamSeq, r.StreamEpoch, r.Delivery,
-		r.Stub, r.Gone, r.OKReadAt}
+		r.Stub, r.Gone, r.OKReadAt, r.AttemptStartedAt, r.Conflict}
 	if r.Stub {
 		for _, i := range []int{4, 5, 6, 9, 12} {
 			values[i] = nil
@@ -246,7 +277,7 @@ func (r *attemptRow) served() attemptServed {
 
 func attemptRowsEqual(a, b attemptRow) bool {
 	return a.served() == b.served() && a.Repo == b.Repo && a.HeadSHA == b.HeadSHA && factsEqual(a.rowFacts, b.rowFacts) &&
-		a.Stub == b.Stub && a.Gone == b.Gone
+		a.Stub == b.Stub && a.Gone == b.Gone && instant(a.AttemptStartedAt) == instant(b.AttemptStartedAt) && a.Conflict == b.Conflict
 }
 
 type incomingAttempt struct {
@@ -343,7 +374,7 @@ func (in incomingAttempt) withRun(run githubbody.WorkflowRun, repository *github
 	return in, nil
 }
 
-func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
+func (in incomingAttempt) onto(held attemptRow, found bool, previous *time.Time) *attemptRow {
 	next := held
 	if !found {
 		next = attemptRow{RunID: in.run, Attempt: in.attempt, Repo: in.repo, HeadSHA: in.sha, rowFacts: in.newRowFacts()}
@@ -366,6 +397,14 @@ func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
 	if next.RunStartedAt == nil {
 		next.RunStartedAt = state.RunStartedAt
 	}
+	if started := in.started(); started != nil && (in.attempt == 1 || previous != nil && previous.Before(*started)) &&
+		(next.AttemptStartedAt == nil || started.Before(*next.AttemptStartedAt)) {
+		next.AttemptStartedAt = started
+	}
+	if found && held.Status == "completed" && state.Status == "completed" && held.Conclusion != "" && state.Conclusion != "" &&
+		held.Conclusion != state.Conclusion {
+		next.Conflict = true
+	}
 	order := cievidence.Newer
 	if found && held.Status != "" {
 		order = compareUpdates(held.UpdatedAt, held.Status, state.UpdatedAt, state.Status)
@@ -382,6 +421,16 @@ func (in incomingAttempt) onto(held attemptRow, found bool) *attemptRow {
 		}
 	}
 	return &next
+}
+
+// started is the run_started_at the message's run body gives, nil where it gives none.
+func (in incomingAttempt) started() *time.Time {
+	var started *time.Time
+	if in.fields == nil || readTime("run_started_at", in.fields.RunStartedAt, &started) != nil || started == nil {
+		return nil
+	}
+	t := started.UTC()
+	return &t
 }
 
 func (in incomingAttempt) merge(held attemptState) attemptState {

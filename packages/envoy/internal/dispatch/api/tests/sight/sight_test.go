@@ -97,7 +97,9 @@ func refusesEveryBrowserLate(rule core.CallerRuleForTest) bool {
 // meeting no refusal of the gate. A row where a person at a browser meets its caller rule's own
 // refusal whatever row its path names answers each viewer that refusal, and no handler
 // (answersEveryBrowserItsRule), or, where its late part refuses them, to each viewer the sight
-// gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
+// gate passes (refusesEveryBrowserLate). A hosted CI row answers each viewer 401 UNAUTHORIZED, and
+// no handler: its own resolver reads a GitHub-hosted job's Actions OIDC token alone. Each pass's
+// count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := routedrives.NewSightFixtureServing(t, apptest.RegisterModules)
@@ -136,6 +138,13 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 					response := httptest.NewRecorder()
 					mux.ServeHTTP(response, sightRequest(route, path, login))
 					visits.Add(served)
+					if route.Caller.Kind == core.CallerHostedCI {
+						if runs != 0 || response.Code != http.StatusUnauthorized || !apitest.AnswersCode(apitest.GateRefusalOf(response).Code, apicode.Unauthorized) {
+							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want 401 UNAUTHORIZED, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone",
+								name, path, login, runs, response.Code, response.Body.String())
+						}
+						continue
+					}
 					if closedToLimitedMembers(route, login) {
 						if runs != 0 || !refusedAsLimitedMember(response) {
 							t.Errorf("%s (%s, full members only) at %s as %s: ran %d times, answered %d %s; want 403 RESTRICTED_MEMBER",

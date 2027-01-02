@@ -106,6 +106,20 @@ inbox.userIssueStateInput dismissed[] none
 inbox.userIssueStateInput last_read_seq none
 inbox.userIssueStateInput pinned none
 inbox.userIssueStateInput seq none
+hostedci.CensusRequest receipt none decoded as a JSON object, judged as the census receipt of the census contract (hostedci.ValidateReceipt) and stored whole; holds no issue key
+hostedci.CensusRequest scope.branch none
+hostedci.CensusRequest scope.event none
+hostedci.CensusRequest scope.repository none
+hostedci.CensusRequest scope.workflow none
+hostedci.CensusRequest version none
+hostedci.FactsRequest job_id none
+hostedci.FactsRequest ref none
+hostedci.FactsRequest repository none
+hostedci.FactsRequest run_attempt none
+hostedci.FactsRequest run_id none
+hostedci.FactsRequest wait_seconds none
+hostedci.FactsRequest workflow none
+path censuses/{id} none
 path marks/{id} issue
 path marks/{kind} none
 path threads/{id} none

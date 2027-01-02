@@ -1,0 +1,23 @@
+{
+  "properties": {
+    "receipt": {
+      "anyOf": [
+        {
+          "additionalProperties": {},
+          "description": "the complete census receipt of the census contract, version 1, which the census's producer publishes to close it; absent or null to open the request or to read its state",
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "scope": {
+      "$ref": "#/components/schemas/HostedCIScope"
+    },
+    "version": {
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

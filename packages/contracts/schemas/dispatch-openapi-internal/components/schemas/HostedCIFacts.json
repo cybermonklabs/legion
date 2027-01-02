@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "coverage": {
+      "$ref": "#/components/schemas/HostedCICoverage"
+    },
+    "job": {
+      "$ref": "#/components/schemas/HostedCIJobFact"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "run": {
+      "$ref": "#/components/schemas/HostedCIRunFact"
+    },
+    "state": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "state",
+    "coverage"
+  ],
+  "type": "object"
+}

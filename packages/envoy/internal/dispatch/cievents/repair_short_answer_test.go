@@ -77,7 +77,7 @@ func readingOf(t *testing.T, in contracts.RepairInput) answerReading {
 	case contracts.GithubWorkflowRun:
 		var attempt incomingAttempt
 		if attempt, err = incomingAttemptOf(msg); err == nil {
-			got.record = *attempt.onto(attemptRow{}, false)
+			got.record = *attempt.onto(attemptRow{}, false, nil)
 		}
 		got.listener, _ = contracts.GithubWorkflowRunObservation(owner, repo, object)
 	case contracts.GithubWorkflowJob:

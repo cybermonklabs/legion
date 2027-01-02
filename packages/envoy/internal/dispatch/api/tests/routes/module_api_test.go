@@ -13,6 +13,17 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"PATCH /api/v2/me/marks",
 })
 
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/internal/ci/facts": {postCall: noObject},
+})
+
+var _ = apitest.AddRows(callerUnadmitted, "callerUnadmitted", map[string]string{
+	"POST /api/internal/ci/facts":        callerNoHostedJob,
+	"PUT /api/internal/ci/censuses/{id}": callerNoHostedJob,
+})
+
+const callerNoHostedJob = "a hosted CI route admits only a GitHub-hosted job's Actions OIDC token that one hosted CI grant admits, and no caller of these worlds presents one"
+
 var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]string{
 	"GET /api/internal/openapi": openAPICacheControl,
 	"GET /api/v2/openapi":       openAPICacheControl,

@@ -1,0 +1,153 @@
+{
+  "put": {
+    "description": "Open this job's census request {id} for the census of one workflow's dispatched runs, read its state again, or close its census with the receipt. {id} is 32 lower-case hex digits that the job draws at random for each census it needs. The body is version 1 and a scope of a lower-case owner/name repository, a workflow file under .github/workflows/, the branch main and the event workflow_dispatch. Without receipt (absent or null), the first call records the request (201) and a later one records nothing (200). Each answers the request's state: produce, with the census_id and the request_ids bound to it, where this request was elected to capture the listing; pending while another request's census is open; complete, with the published receipt; and unavailable, with a reason, for a census past its deadline or a request too old to bind. The first call of a scope with no open census elects its producer and binds the scope's recent requests. With receipt, the complete receipt of the census contract, version 1, the producer publishes it for the census that its request is bound to (201), and the same receipt again, whatever its layout, is 200; both answer complete. A repeat counts once by the id, the job that opened it and the scope, so the call needs no Idempotency-Key. The body is at most 8 MiB. Only a GitHub-hosted job calls this route, with its GitHub Actions OIDC token as an Authorization: Bearer token. Dispatch judges that token against DISPATCH_HOSTED_CI_ISSUER, DISPATCH_HOSTED_CI_AUDIENCE and DISPATCH_HOSTED_CI_GRANTS alone, never as a service-account token or a broker token. A request with no bearer token shaped as a JWT is 401 UNAUTHORIZED; a token the issuer's keys, its audience or its lifetime refuse is 401 OIDC_TOKEN_INVALID; an issuer Dispatch cannot reach is 503 OIDC_ISSUER_UNAVAILABLE; and a verified token that no single grant admits, or a deployment with no grant or no issuer, is 403 HOSTED_CI_CALLER_REFUSED naming the failed rule, never a claim's value. A scope outside the caller's grant's census list is 403 HOSTED_CI_CALLER_REFUSED naming the rule census, and a receipt under a request that is not its census's producer, or that is bound to no census yet, is 403 naming the rule producer. An id that another job's request holds, and a receipt under an id that no request of this job holds, is 404 HOSTED_CI_CENSUS_NOT_FOUND. Another receipt is 409 HOSTED_CI_RECEIPT_CONFLICT, a receipt past the census's deadline is 410 HOSTED_CI_CENSUS_EXPIRED, and a receipt that breaks the contract is 400 HOSTED_CI_RECEIPT_INVALID naming the first rule it breaks. A field that breaks the contract, an id of another form, or the id of this job's request of another scope is 400 HOSTED_CI_INPUT.",
+    "operationId": "putApiInternalCiCensusesById",
+    "parameters": [
+      {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/HostedCICensusRequest"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HostedCICensusAnswer"
+            }
+          }
+        }
+      },
+      "201": {
+        "description": "Created",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HostedCICensusAnswer"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "hosted-ci",
+    "x-cli": {
+      "no_command": "program-only:hosted-ci-jobs"
+    },
+    "x-programs": [
+      "the hosted CI"
+    ],
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "HOSTED_CI_CALLER_REFUSED": 403,
+      "HOSTED_CI_CENSUS_EXPIRED": 410,
+      "HOSTED_CI_CENSUS_NOT_FOUND": 404,
+      "HOSTED_CI_INPUT": 400,
+      "HOSTED_CI_RECEIPT_CONFLICT": 409,
+      "HOSTED_CI_RECEIPT_INVALID": 400,
+      "INTERNAL": 500,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "LOGIN_CHANGED": 409,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROJECT_SCOPE_DEPLOYMENT": 403,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "deployment"
+  }
+}

@@ -34,6 +34,24 @@ func NotTheGatesRefusal(response *httptest.ResponseRecorder, code, cut string) s
 	return ""
 }
 
+// NotTheHostedCIResolversRefusal is "" where response is a refusal of the hosted CI resolver, which
+// reads a GitHub-hosted job's Actions OIDC token alone, outside every other layer of a hosted CI
+// route's chain (decideHostedCIToken): 401 UNAUTHORIZED of a request with no bearer token shaped as
+// a JWT, 401 OIDC_TOKEN_INVALID of a JWT the hosted issuer refuses, or 403 HOSTED_CI_CALLER_REFUSED
+// of a deployment with no hosted CI grant or of a verified token no grant admits. Else it says what
+// response answered. A walk that presents any other credential to a hosted CI route meets this
+// refusal and no gate behind it.
+func NotTheHostedCIResolversRefusal(response *httptest.ResponseRecorder) string {
+	refusal := GateRefusalOf(response)
+	switch {
+	case response.Code == http.StatusUnauthorized && (refusal.Code == apicode.Unauthorized.Name() || refusal.Code == apicode.OIDCTokenInvalid.Name()):
+		return ""
+	case response.Code == http.StatusForbidden && refusal.Code == apicode.HostedCICallerRefused.Name():
+		return ""
+	}
+	return "answered " + http.StatusText(response.Code) + " " + strings.TrimSpace(response.Body.String())
+}
+
 var ReadOnlyPersonalTokenSets = []struct {
 	Name           string
 	Scopes, Whoami []string

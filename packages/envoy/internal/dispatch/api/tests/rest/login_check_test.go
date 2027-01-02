@@ -148,7 +148,12 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			if caller == "agent-token" && route.Caller.Kind == core.CallerBrowserSignInForTest {
 				status, code = http.StatusForbidden, apicode.BrowserSignInRequired.Name()
 			}
-			if refused.Code != status || refusal.Code != code {
+			if route.Caller.Kind == core.CallerHostedCI {
+				if why := apitest.NotTheHostedCIResolversRefusal(refused); why != "" {
+					t.Errorf("%s %s pressed by bob and sent as %s %.200s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone",
+						route.Method, route.Pattern, caller, why)
+				}
+			} else if refused.Code != status || refusal.Code != code {
 				t.Errorf("%s %s pressed by bob and sent as %s: status=%d body=%.200s, want %d %s",
 					route.Method, route.Pattern, caller, refused.Code, refused.Body.String(), status, code)
 			}

@@ -368,7 +368,9 @@ func setParked(ctx context.Context, tx pgx.Tx, key parkedKey, reason string, cau
 }
 
 func deleteParked(ctx context.Context, tx pgx.Tx, key parkedKey) error {
-	_, err := tx.Exec(ctx, `delete from ci_event_parked where stream_epoch = $1 and stream_seq = $2`, key.epoch, int64(key.seq))
+	// A replayed marker of a left-out body turned its row into the body_omitted record, which stays.
+	_, err := tx.Exec(ctx, `delete from ci_event_parked where stream_epoch = $1 and stream_seq = $2 and reason <> $3`,
+		key.epoch, int64(key.seq), ParkedBodyOmitted)
 	return err
 }
 

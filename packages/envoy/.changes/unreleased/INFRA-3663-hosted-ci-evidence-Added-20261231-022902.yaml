@@ -1,0 +1,27 @@
+kind: Added
+body: |-
+  Dispatch can serve CI evidence to GitHub Actions jobs on a protected ref from the CI copy
+  stream, the webhook listener's stored copies of GitHub's lane, so those jobs need not ask GitHub.
+  `POST /api/internal/ci/facts` answers a run attempt's or job's stored outcome from the runs and
+  jobs that Dispatch's CI intake already keeps of every repository from `ENVOY_CI_COPIES`. It is
+  terminal only inside the copy lane's coverage, which begins when the intake starts reading the
+  stream, begins again after an older release moves the lane's position, and ends at any recorded
+  loss, parked run or job copy, or left-out body of the repository; anything else is pending or
+  unknown, with a reason. `PUT /api/internal/ci/censuses/{id}` lets jobs that list the same
+  workflow's dispatched runs share one listing: a job opens its request under an id it draws,
+  reads its state with the same call, and the elected producer closes the census with its receipt.
+  Both calls stand under `/api/internal`, whose document is `GET /api/internal/openapi`, and
+  neither is in `/api/v2`. The hosted calls admit only a GitHub Actions OIDC
+  token from a GitHub-hosted runner, on the protected ref that one grant of
+  `DISPATCH_HOSTED_CI_GRANTS` names, with a `push`, `schedule` or `workflow_dispatch` event that
+  the grant names. A granted
+  repository that no stored run names yet, as before the listener publishes copies, is 409
+  `HOSTED_CI_NOT_SERVED`, and the job reads GitHub. The intake now keeps an attempt's own start
+  (`ci_workflow_runs.attempt_started_at`), marks two completed states that disagree
+  (`ci_workflow_runs.conflict`, `ci_workflow_jobs.conflict`), records each run or job copy whose body
+  the listener left out as a `ci_event_parked` row of reason `body_omitted` (it still applies the
+  copy), and keeps the copy lane's coverage in `ci_event_positions`. No new NATS consumer, grant or
+  worker is needed. With none of the hosted CI settings, the hosted calls admit no caller.
+time: 2026-12-31T02:29:02Z
+custom:
+  Issue: INFRA-3663

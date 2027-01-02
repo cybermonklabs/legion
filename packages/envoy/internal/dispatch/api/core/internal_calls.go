@@ -18,6 +18,7 @@ const (
 	SearchMeasure        Program = "scripts/search-measure"
 	CoverageProbe        Program = "the probe of the search index"
 	MergeBotCheck        Program = "merge-bot-check"
+	HostedCI             Program = "the hosted CI"
 )
 
 // RowAddress is what the route's row declares. It is the same at each address of the row, so a rule

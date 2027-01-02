@@ -257,6 +257,7 @@ const (
 	CallerWorkflowWaitSession
 	CallerIssueCloser
 	CallerResultSupersession
+	CallerHostedCI
 )
 
 type StatusBody struct {

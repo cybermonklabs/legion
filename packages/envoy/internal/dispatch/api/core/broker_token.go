@@ -219,6 +219,12 @@ func (s *Server) tieSessionToken(r *http.Request, caller ciphertoken.Caller) (bo
 }
 
 func (s *Server) CallerResolvesAgain(r *http.Request) error {
+	if _, hosted := HostedCICallerOf(r.Context()); hosted {
+		defer AuthTimeOf(r.Context()).Span()()
+		return s.AskCredential(r, func() error {
+			return HostedCITokenStands(r.Context(), &s.Deps, r)
+		})
+	}
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return s.CallerStillResolves(r)
 	}

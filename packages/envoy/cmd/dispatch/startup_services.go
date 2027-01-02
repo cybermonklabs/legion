@@ -348,6 +348,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.RUM = boot.RUM
 	built.LargeFileStorage = boot.LargeFileStorage
 	built.Telemetry = telemetry.NewReader(boot.ClickHouse)
+	built.HostedCI = hostedCIAdmission(boot.HostedCI)
 	built.DispatchChecks = dispatchChecks(boot)
 	return built
 }

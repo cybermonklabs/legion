@@ -236,6 +236,9 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 		session := call.dpop && call.proves() != "" && call.actor.Proven && !call.attestsLegacyBranches
 		return callerExpect(call.reads && (call.human || session), true)
 	},
+	routing.CallerHostedCI: func(*callerfixture.CallerWorld, callerfixture.CallerMount, callerCall) callerAdmission {
+		return callerRefusesEarly
+	},
 	routing.CallerWorkflowWaitSession: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		session := call.proves()
 		credential := call.Credential()

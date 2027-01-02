@@ -29,6 +29,8 @@ var notGitHubLoopSettings = map[string]string{
 	gitHubReadProfileSetting:             "the broker reader's profile, which the server refuses beside an App; production's loops run with one",
 	gitHubReadRepositorySetting:          "the broker reader's repository, which the server refuses beside an App; production's loops run with one",
 	gitHubReadServiceSetting:             "the broker reader's service identity, which the server refuses beside an App; production's loops run with one",
+	"DISPATCH_HOSTED_CI_ISSUER":          "the issuer of a GitHub-hosted job's Actions OIDC token: a hosted CI route's request reads it, no loop, and no call to GitHub's API",
+	"DISPATCH_HOSTED_CI_GRANTS":          "the hosted CI grants: a hosted CI route's request reads them, no loop, and no call to GitHub's API",
 }
 
 var testSuppliedSettings = map[string]string{

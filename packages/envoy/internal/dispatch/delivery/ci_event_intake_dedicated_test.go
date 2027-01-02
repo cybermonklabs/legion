@@ -379,3 +379,68 @@ func makeDedicatedTestConsumer(t *testing.T, js natsgo.JetStreamContext, stream,
 		t.Fatal(err)
 	}
 }
+
+// The CI copy lane's hosted CI coverage begins at the position its first watch stores, moves on
+// with each applied batch, and begins again, at the new position, when the stream is created again.
+// Another lane's position holds no coverage.
+func TestTheCopyLanesCoverageBeginsAtItsFirstWatchAndAgainOnANewStream(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	long := time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+	reading := ciStreamReading{epoch: 101, consumerCreated: 101, metadataOnly: true, quiet: true, firstSeq: 1, lastSeq: 10, ackFloor: 10, now: now}
+	watch := func(key string) {
+		t.Helper()
+		if _, _, err := watchCIPosition(ctx, pool, key, func(context.Context, ciPosition) (ciStreamReading, error) {
+			return reading, nil
+		}, reading.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// coverage is the position's coverage start, whether it stores a coverage_commit_at, and whether
+	// that is its last_commit_at (the coverage holds).
+	coverage := func(key string) (since *time.Time, marked, held bool) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select coverage_since, coverage_commit_at is not null, coalesce(coverage_commit_at = last_commit_at, false)
+			from ci_event_positions where durable = $1 and worker = 0`, key).Scan(&since, &marked, &held); err != nil {
+			t.Fatal(err)
+		}
+		return since, marked, held
+	}
+	age := func() {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update ci_event_positions set coverage_since = $2 where durable = $1`,
+			envoybustest.DispatchCICopiesPosition, long); err != nil {
+			t.Fatal(err)
+		}
+	}
+	watch(envoybustest.DispatchCICopiesPosition)
+	watch(envoybustest.DispatchCIDurable)
+	if since, _, held := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !held {
+		t.Fatalf("after the first watch the copy lane's coverage is since %v, held %v; want since now, held", since, held)
+	}
+	if since, marked, _ := coverage(envoybustest.DispatchCIDurable); since != nil || marked {
+		t.Errorf("another lane's position has the coverage since %v (commit stored %v), want none", since, marked)
+	}
+	age()
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cievents.RecordApplied(ctx, tx, envoybustest.DispatchCICopiesPosition, 101, 12, now, nil, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	watch(envoybustest.DispatchCICopiesPosition)
+	if since, _, held := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.Equal(long) || !held {
+		t.Fatalf("after a batch and a watch of the same stream the coverage is since %v, held %v; want since %s, held", since, held, long)
+	}
+	reading.epoch, reading.consumerCreated, reading.firstSeq, reading.lastSeq, reading.ackFloor = 102, 102, 1, 3, 3
+	reading.now = now.Add(time.Minute)
+	watch(envoybustest.DispatchCICopiesPosition)
+	if since, _, held := coverage(envoybustest.DispatchCICopiesPosition); since == nil || !since.After(long) || !held {
+		t.Fatalf("after the stream was created again the coverage is since %v, held %v; want since now, held", since, held)
+	}
+}

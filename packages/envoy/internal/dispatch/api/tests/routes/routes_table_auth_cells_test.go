@@ -92,6 +92,9 @@ import (
 //     none is the service-account token or the account entry's broker token the covered
 //     repositories admit, none is a session's own box sign-in token, and the walk's server lists
 //     no reader of an exclusion roster and no privacy store.
+//   - callerHostedCI refuses the cookie, the shared token and the person's tokens 401
+//     UNAUTHORIZED: its own resolver reads a GitHub-hosted job's Actions OIDC token alone, in place
+//     of the service-token and broker-token deciders, and none is one.
 //   - callerUnscoped admits the cookie, the shared token and the person's tokens: none names one
 //     project.
 //   - callerProjectController admits the cookie and the person's tokens, each holding person, and
@@ -376,6 +379,10 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					http.StatusBadRequest, apicode.ResultSupersessionInput)
 				expectAnswer(t, route, cookie, sendProbe(t, route, cookie, target, legacy),
 					http.StatusBadRequest, apicode.ResultSupersessionInput)
+			case core.CallerHostedCI:
+				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
+					expectRefusedWith(t, route, caller, http.StatusUnauthorized, apicode.Unauthorized)
+				}
 			case core.CallerAuthorForTest:
 				expectRefusedWith(t, route, bearer, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				expectAdmitted(t, route, cookie)

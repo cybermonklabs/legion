@@ -53,8 +53,9 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 	}
 }
 
-// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each,
-// and holds each step to what every route answers alike:
+// TestV2RouteTour walks every /api/v2 route the rules of /api/v2 bind, one step at least each, but
+// the hosted CI routes, which tests/access/hosted_ci_test.go walks, and holds each step to what
+// every route answers alike:
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
@@ -89,7 +90,11 @@ func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		visits := apptest.VisitsOf(t, true, testserver.Toured)
+		// A hosted CI route admits a GitHub-hosted job's Actions OIDC token alone, which no tour
+		// step's credential is; tests/access/hosted_ci_test.go sends each of them.
+		visits := apptest.VisitsOf(t, true, func(route core.ApiRouteForTest) bool {
+			return testserver.Toured(route) && route.Caller.Kind != core.CallerHostedCI
+		})
 		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
 			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))

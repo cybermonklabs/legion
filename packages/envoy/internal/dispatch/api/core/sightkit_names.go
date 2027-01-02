@@ -93,6 +93,7 @@ const (
 	AnyProgram                          = sightkit.AnyProgram
 	CommitAnswerBound                   = sightkit.CommitAnswerBound
 	CredentialBrokerToken               = sightkit.CredentialBrokerToken
+	CredentialHostedCIToken             = sightkit.CredentialHostedCIToken
 	CredentialPersonalToken             = sightkit.CredentialPersonalToken
 	CredentialServiceToken              = sightkit.CredentialServiceToken
 	CredentialSignIn                    = sightkit.CredentialSignIn

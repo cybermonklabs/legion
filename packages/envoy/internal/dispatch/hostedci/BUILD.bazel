@@ -1,0 +1,52 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "hostedci",
+    srcs = [
+        "admission.go",
+        "census.go",
+        "facts.go",
+        "grants.go",
+        "receipt.go",
+        "types.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/hostedci",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/oidc",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "hostedci_test",
+    srcs = [
+        "admission_test.go",
+        "census_test.go",
+        "facts_test.go",
+        "grants_test.go",
+        "messages_test.go",
+        "receipt_test.go",
+        "store_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":hostedci"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/cievidence",
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

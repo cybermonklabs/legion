@@ -807,7 +807,11 @@ func (s *server) routeHandler(route core.ApiRoute) http.HandlerFunc {
 	}
 	// The row's request context is made once, with its transaction tracking and its calls to
 	// GitHub tagged as the API's (routeContext).
-	handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
+	if route.Caller.Kind == core.CallerHostedCI {
+		handler = s.decideHostedCIToken(routeContext(handler))
+	} else {
+		handler = requestkit.Of(s.Server).DecideServiceToken(requestkit.Of(s.Server).DecideBrokerToken(routeContext(handler)))
+	}
 	if route.Method != http.MethodGet {
 		handler = apiusecases.Of(s.Server).TrackWriteCredential(handler)
 	}

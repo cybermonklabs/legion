@@ -120,7 +120,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		problems.add("DISPATCH_TEST_RUM_INTAKE_ORIGIN", class, err)
 	}
 	boot = collectBootTelemetryFeatures(env, boot, problems)
-	return collectBootAgentsFeatures(env, boot, problems)
+	boot = collectBootAgentsFeatures(env, boot, problems)
+	boot.HostedCI = collectHostedCISettings(env, problems)
+	return boot
 }
 
 func collectDeliveries(env settingValues, boot *bootConfig, problems *settingProblems) {

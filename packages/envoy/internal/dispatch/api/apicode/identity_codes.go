@@ -44,8 +44,8 @@ var (
 
 var (
 	OAuthScopeRequired    = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden, "The credential does not hold the scope the request needs, such as the person scope, the p0 scope for priority 0, or the person's own current sign-in to review a run.")
-	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch could not reach the issuer of the Kubernetes service-account token to judge it. The token is not refused; try again in a minute.")
-	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized, "Dispatch verified the Kubernetes service-account token and refused it; the error gives the reason.")
+	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch could not reach the issuer of the Kubernetes service-account token, or of a GitHub-hosted job's Actions OIDC token, to judge it. The token is not refused; try again in a minute.")
+	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized, "Dispatch verified the Kubernetes service-account token, or a GitHub-hosted job's Actions OIDC token, and refused it; the error gives the reason.")
 )
 
 var (
@@ -78,7 +78,7 @@ var (
 )
 
 var (
-	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized, "Dispatch does not take the credential: for example a bearer that names no token Dispatch holds, a DPoP token on a Dispatch with no secrets broker, the Dispatch judge's token off the reads it is admitted to, a service-account token on a route its list does not admit, or a credential with no person scope where a page needs one.")
+	Unauthorized = both("UNAUTHORIZED", http.StatusUnauthorized, "Dispatch does not take the credential: for example a bearer that names no token Dispatch holds, a DPoP token on a Dispatch with no secrets broker, the Dispatch judge's token off the reads it is admitted to, a service-account token on a route its list does not admit, a request to a hosted CI route that presents no Actions OIDC token, or a credential with no person scope where a page needs one.")
 )
 
 var (

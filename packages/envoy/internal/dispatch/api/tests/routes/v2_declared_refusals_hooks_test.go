@@ -35,7 +35,10 @@ type heldV2Rows struct {
 func readHeldV2Rows() heldV2Rows {
 	held := heldV2Rows{rows: map[string]core.ApiRouteForTest{}, first: map[string]testserver.TourStep{}}
 	for _, route := range apptest.ReadOnlyTable() {
-		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() || testserver.MadeUp(route) {
+		// A hosted CI row is left out: no tour step's credential is an Actions OIDC token, so no
+		// request of these tests reaches one, and TestEveryHostedCIRouteAnswersItsContract
+		// (api/tests/access) sends each with an admitted token instead.
+		if route.Version != core.ApiV2ForTest || !route.Columns || route.AtSecondAddress() || testserver.MadeUp(route) || route.Caller.Kind == core.CallerHostedCI {
 			continue
 		}
 		if core.ApiRouteV2BoundForTest(route) {

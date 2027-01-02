@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "apply.go",
         "awaited_receipts.go",
+        "body_omitted.go",
         "build_target_reports.go",
         "compare_queries.go",
         "copy_shape.go",
@@ -90,6 +91,7 @@ go_test(
         "copy_shape_test.go",
         "copy_token_test.go",
         "helpers_test.go",
+        "hosted_ci_record_test.go",
         "lanestart_test.go",
         "lock_test.go",
         "lock_waits_test.go",
@@ -162,6 +164,7 @@ go_test(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/githubbody",
         "//packages/envoy/githubrate",
+        "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/auth",

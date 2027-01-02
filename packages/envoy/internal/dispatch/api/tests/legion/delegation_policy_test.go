@@ -149,6 +149,18 @@ func TestDelegationPolicyInventory(t *testing.T) {
 			var callerRefusal apicode.Code
 			key := fmt.Sprintf("delegation-inventory-%d", index)
 			beforeKeys := delegationKeyCount(t, rig.Database, key)
+			if route.Caller.Kind == core.CallerHostedCI {
+				mounted := rig.Serve(delegationInventoryProbe(t, caller, route, scene, token, key))
+				visits.Add(route)
+				if refusal := apitest.GateRefusalOf(mounted); mounted.Code != http.StatusUnauthorized || refusal.Code != apicode.Unauthorized.Name() {
+					t.Fatalf("mounted %s = %d %s; want 401 %s: a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone",
+						name, mounted.Code, mounted.Body.String(), apicode.Unauthorized.Name())
+				}
+				if delegationKeyCount(t, rig.Database, key) != beforeKeys {
+					t.Fatal("a refused hosted CI request claimed a key")
+				}
+				return
+			}
 			ran := 0
 			probeRoute := route
 			probeRoute.Handler = func(w http.ResponseWriter, _ *http.Request) {

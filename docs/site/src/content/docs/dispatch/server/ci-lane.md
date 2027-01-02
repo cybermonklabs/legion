@@ -30,6 +30,7 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
+  A row with the reason `body_omitted` is not a parked message: it records a workflow run or job copy whose body the listener left out, which the intake applied, as a hole in the hosted CI facts' coverage of that repository.
 
 Spec-file result writes use Dispatch's recorded check runs in both serving modes.
 New check runs are recorded once copies are on at every listener that receives the webhooks and Dispatch's CI intake runs.

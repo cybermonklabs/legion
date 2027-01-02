@@ -183,6 +183,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "platform stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "platform stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "platform stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "platform stands below delivery"}
@@ -361,6 +363,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "access stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "access stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "access stands below delivery"}
@@ -518,6 +522,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "github stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "github stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "github stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "github stands below delivery"}
@@ -659,6 +665,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "search stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "search stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "search stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "search stands below delivery"}
@@ -800,6 +808,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "inbox stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "inbox stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "inbox stands below delivery"}
@@ -1027,6 +1037,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "issues stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "issues stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "issues stands below delivery"}
@@ -1149,6 +1161,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "asks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "asks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "asks stands below delivery"}
@@ -1299,6 +1313,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "asks/rows stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "asks/rows stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "asks/rows stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "asks/rows stands below delivery"}
@@ -1452,6 +1468,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "conversations stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "conversations stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "conversations stands below delivery"}
@@ -1567,6 +1585,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "documents stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "documents stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "documents stands below delivery"}
@@ -1766,6 +1786,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "checks stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "checks stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "checks stands below delivery"}
@@ -1852,6 +1874,7 @@ linters:
           files:
             - "**/internal/dispatch/delivery/**"
             - "**/internal/dispatch/cievents/**"
+            - "**/internal/dispatch/hostedci/**"
             - "**/internal/dispatch/cireconcile/**"
             - "**/internal/dispatch/mergewindow/**"
             - "**/internal/dispatch/mergebot/**"
@@ -2534,6 +2557,7 @@ linters:
             - "!**/internal/dispatch/architecture/**"
             - "!**/internal/dispatch/delivery/**"
             - "!**/internal/dispatch/cievents/**"
+            - "!**/internal/dispatch/hostedci/**"
             - "!**/internal/dispatch/cireconcile/**"
             - "!**/internal/dispatch/mergewindow/**"
             - "!**/internal/dispatch/mergebot/**"
@@ -2740,6 +2764,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/delivery/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents$", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cievents/", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci$", desc: "a package of no subject stands below delivery"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/hostedci/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile$", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/cireconcile/", desc: "a package of no subject stands below delivery"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/mergewindow$", desc: "a package of no subject stands below delivery"}

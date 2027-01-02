@@ -27,9 +27,11 @@ func init() { Register(WorkflowJobHandler()) }
 //
 // A job's state (its run, attempt, status, conclusion and times) moves where the message's attempt
 // is newer than the held one, or its status ranks higher in the same attempt (queued or waiting,
-// then in_progress, then completed); any other message records its facts alone. A marker, whose
-// body the lane left out, is W1-D's to repair and writes nothing here, and so does a read answer
-// with no body.
+// then in_progress, then completed); any other message records its facts alone. A completed state
+// of the held attempt whose conclusion differs from the held completed one marks the job's conflict,
+// which stays until a newer attempt moves the job. A marker, whose body the lane left out, is W1-D's
+// to repair and writes nothing here but its body_omitted record (recordBodyOmitted), and a read
+// answer with no body writes nothing.
 func WorkflowJobHandler() Handler {
 	return Handler{Kind: contracts.GithubWorkflowJob, Effect: workflowJobEffect, Version: 1, Apply: applyWorkflowJob,
 		Lock: lockWorkflowJobs}
@@ -47,30 +49,31 @@ type jobRow struct {
 	LastMessageAt                   time.Time
 	StreamSeq, StreamEpoch          int64
 	Delivery                        string
+	Conflict                        bool
 }
 
 const jobColumns = `job_id, repo, head_sha, run_id, run_attempt, status, conclusion, started_at, completed_at,
-	first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery`
+	first_stored_at, first_delivery_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery, conflict`
 
 const upsertJob = `insert into ci_workflow_jobs (` + jobColumns + `)
-	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
 	on conflict (job_id) do update set repo = excluded.repo, head_sha = excluded.head_sha, run_id = excluded.run_id,
 		run_attempt = excluded.run_attempt, status = excluded.status, conclusion = excluded.conclusion,
 		started_at = excluded.started_at, completed_at = excluded.completed_at, first_stored_at = excluded.first_stored_at,
 		first_delivery_at = excluded.first_delivery_at, last_delivery_at = excluded.last_delivery_at,
 		last_message_at = excluded.last_message_at, stream_seq = excluded.stream_seq,
-		stream_epoch = excluded.stream_epoch, delivery = excluded.delivery
-	where $17::boolean`
+		stream_epoch = excluded.stream_epoch, delivery = excluded.delivery, conflict = excluded.conflict
+	where $18::boolean`
 
 func (r *jobRow) scanTargets() []any {
 	return []any{&r.ID, &r.Repo, &r.HeadSHA, &r.RunID, &r.RunAttempt, &r.Status, &r.Conclusion, &r.StartedAt,
 		&r.CompletedAt, &r.FirstStoredAt, &r.FirstDeliveryAt, &r.LastDeliveryAt, &r.LastMessageAt, &r.StreamSeq,
-		&r.StreamEpoch, &r.Delivery}
+		&r.StreamEpoch, &r.Delivery, &r.Conflict}
 }
 
 func (r *jobRow) values() []any {
 	return []any{r.ID, r.Repo, r.HeadSHA, r.RunID, r.RunAttempt, r.Status, r.Conclusion, r.StartedAt, r.CompletedAt,
-		r.FirstStoredAt, r.FirstDeliveryAt, r.LastDeliveryAt, r.LastMessageAt, r.StreamSeq, r.StreamEpoch, r.Delivery}
+		r.FirstStoredAt, r.FirstDeliveryAt, r.LastDeliveryAt, r.LastMessageAt, r.StreamSeq, r.StreamEpoch, r.Delivery, r.Conflict}
 }
 
 type jobState struct {
@@ -90,8 +93,11 @@ type jobMessage struct {
 	epoch, seq  int64
 	publishedAt time.Time
 	claim       string
+	marker      bool
 }
 
+// jobMessageOf reads msg's job. It returns false, with no error, for a message that carries no job:
+// a read answer with no body, or a marker whose body the lane left out (marker true).
 func jobMessageOf(msg Message) (jobMessage, bool, error) {
 	in := jobMessage{epoch: msg.StreamEpoch, seq: int64(msg.StreamSeq), publishedAt: msg.PublishedAt.UTC(), claim: clean(msg.ID)}
 	var job githubbody.WorkflowJob
@@ -110,7 +116,7 @@ func jobMessageOf(msg Message) (jobMessage, bool, error) {
 			return jobMessage{}, false, err
 		}
 		if marker {
-			return jobMessage{}, false, nil
+			return jobMessage{marker: true}, false, nil
 		}
 		member := valueOf(event.WorkflowJob)
 		if member == nil {
@@ -185,6 +191,9 @@ func applyWorkflowJob(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 		return Applied{}, fmt.Errorf("%w: %s %d: %w", ErrPoison, msg.Subject, msg.StreamSeq, err)
 	}
 	if !ok {
+		if in.marker {
+			return Applied{}, recordBodyOmitted(ctx, tx, msg)
+		}
 		return Applied{}, nil
 	}
 	for range 2 {
@@ -226,7 +235,14 @@ func (in jobMessage) onto(held jobRow, found bool) (jobRow, bool) {
 	newer := !found || state.attempt > held.RunAttempt ||
 		state.attempt == held.RunAttempt && jobRank(state.status) > jobRank(held.Status)
 	if !newer {
+		if state.attempt == held.RunAttempt && held.Status == "completed" && state.status == "completed" &&
+			held.Conclusion != "" && state.conclusion != "" && held.Conclusion != state.conclusion {
+			next.Conflict = true
+		}
 		return next, false
+	}
+	if found && state.attempt > held.RunAttempt {
+		next.Conflict = false
 	}
 	next.RunID, next.RunAttempt, next.Status, next.Conclusion = state.runID, state.attempt, state.status, state.conclusion
 	next.StartedAt, next.CompletedAt = state.startedAt, state.completedAt

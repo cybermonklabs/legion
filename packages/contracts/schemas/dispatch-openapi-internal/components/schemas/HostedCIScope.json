@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "branch": {
+      "type": "string"
+    },
+    "event": {
+      "type": "string"
+    },
+    "repository": {
+      "type": "string"
+    },
+    "workflow": {
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

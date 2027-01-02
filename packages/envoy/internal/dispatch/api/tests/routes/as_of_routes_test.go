@@ -109,13 +109,15 @@ func TestV2AsOfPreservesMemberReads(t *testing.T) {
 // request). Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
-// url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
-// decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it answers as_of
-// 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that does not
-// decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its handler
-// once, with the cut on its context, rounded down to the microsecond; sent again with no as_of, it
-// runs its handler with no cut. The test identity records the person it resolves, a write, and the
-// cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
+// url.ParseQuery drops: such a row refuses every as_of, whatever its value. A hosted CI row answers
+// each of those requests with the hosted CI resolver's refusal instead, and its handler never runs:
+// it reads a GitHub-hosted job's Actions OIDC token alone, before every other layer. A row whose
+// query the decoder reads (apiRoute.decoded) and that answers no past time declares no as_of: it
+// answers as_of 400 QUERY_KEY_UNKNOWN, as it answers every key it does not declare, and a query that
+// does not decode 400 INVALID_QUERY, and its handler never runs. Every row of kind answers runs its
+// handler once, with the cut on its context, rounded down to the microsecond; sent again with no
+// as_of, it runs its handler with no cut. The test identity records the person it resolves, a write,
+// and the cut decorator refuses every write under a cut, so a row whose caller rule implies a scope
 // (GET /api/v1/inbox) runs its handler only when the caller gate resolved the caller before the
 // as_of gate put the cut on the context. Each row is counted once its assertions have run, and the
 // count is held to the rows the registered server mounts at both versions, so a walk that skipped a
@@ -150,7 +152,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	query := url.Values{core.AsOfParameterForTest: {asOf}}.Encode()
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
-	walked, refused, undeclared, answered := 0, 0, 0, 0
+	walked, refused, undeclared, answered, hosted := 0, 0, 0, 0, 0
 	table := apptest.ReadOnlyTable()
 	rows := core.RoutesAndEntries(table)
 	visits := apptest.VisitsOfEntries(t, true, apptest.EveryRoute)
@@ -162,6 +164,24 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
+		if route.Caller.Kind == core.CallerHostedCI {
+			if apitest.NotTheHostedCIResolversRefusal(response) != "" || len(recorder.Runs) != 0 {
+				t.Errorf("%s is a hosted CI route, and a request with as_of answered %d %s with %d handler runs, want the hosted CI resolver's refusal and none, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone",
+					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs))
+			}
+			for _, raw := range malformed {
+				refusedRaw := httptest.NewRecorder()
+				chain.ServeHTTP(refusedRaw, probeOf(route, raw))
+				if apitest.NotTheHostedCIResolversRefusal(refusedRaw) != "" || len(recorder.Runs) != 0 {
+					t.Errorf("%s is a hosted CI route, and the query %q answered %d %s with %d handler runs, want the hosted CI resolver's refusal and none",
+						name, raw, refusedRaw.Code, strings.TrimSpace(refusedRaw.Body.String()), len(recorder.Runs))
+				}
+			}
+			visits.Add(route)
+			hosted++
+			walked++
+			continue
+		}
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
 			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
 			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
@@ -223,8 +243,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	if walked == 0 || walked != len(rows) || len(table) != mounted {
 		t.Fatalf("walked %d of %d rows of %d routes, want every one of the %d routes the server mounts", walked, len(rows), len(table), mounted)
 	}
-	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut",
-		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered)
+	t.Logf("walked the table's %d rows (test hooks in): %d refused as_of %s, %d refused it as a key they do not declare, %d ran their handler under the cut, %d hosted CI rows refused by the hosted CI resolver",
+		walked, refused, contracts.DispatchAsOfNotServed, undeclared, answered, hosted)
 }
 
 // TestAnAnswersRowRefusesAMalformedOrFutureAsOf sends an answers row's own chain (routeHandler),

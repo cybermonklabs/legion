@@ -69,7 +69,15 @@ func (w *sightWalk) accounts(route core.ApiRouteForTest) {
 	unlisted := w.tour.ServiceTokens.MintMethod(w.t, apitest.ServiceTokenAudience)
 	asked, response := ask(unlisted, sightListedRoute{})
 	w.judge.answer(route, "unlisted-account", asked, response)
-	if response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid bearer token") {
+	switch {
+	case route.Caller.Kind == core.CallerHostedCI:
+		// A hosted CI route judges a bearer token as a GitHub Actions OIDC token alone, never as a
+		// service account's, and the walk's server names no hosted CI grant: every JWT, a service
+		// account's among them, gets the same 403 there (hosted_ci_test.go holds the admission).
+		if refusal := apitest.GateRefusalOf(response).Code; response.Code != http.StatusForbidden || !apitest.AnswersCode(refusal, apicode.HostedCICallerRefused) {
+			w.t.Errorf("%s answers a service account that is on no list %d %.300s, want the 403 HOSTED_CI_CALLER_REFUSED that every JWT gets there", name, response.Code, response.Body.String())
+		}
+	case response.Code != http.StatusUnauthorized || !strings.Contains(response.Body.String(), "invalid bearer token"):
 		w.t.Errorf("%s answers a service account that is on no list %d %.300s, want the 401 of every row", name, response.Code, response.Body.String())
 	}
 	listed, opened := sightListedRoutes[name]

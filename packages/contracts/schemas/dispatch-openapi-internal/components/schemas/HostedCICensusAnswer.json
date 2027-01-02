@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "census_id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "receipt": {
+      "additionalProperties": {},
+      "description": "the census receipt of the census contract, version 1, as its producer published it; present where state is complete",
+      "type": "object"
+    },
+    "request_ids": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "state": {
+      "type": "string"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}

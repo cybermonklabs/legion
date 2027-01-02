@@ -41,6 +41,7 @@ var callerKindMounts = map[string]string{
 	"callerExclusionRosterReader":   "GET /api/v2/projects/{key}/exclusion-roster",
 	"callerFenceRaiser":             "PUT /api/v2/projects/{key}/legion/fence",
 	"callerFollower":                "DELETE /api/v2/asks/{id}/followers/{session_id}",
+	"callerHostedCI":                "PUT /api/internal/ci/censuses/{id}",
 	"callerIssueCloser":             "POST /api/v2/issues/{key}/close",
 	"callerIssueCreator":            "POST /api/v2/issues",
 	"callerIssuePlan":               "PUT /api/v2/issues/{key}/plans/{id}",

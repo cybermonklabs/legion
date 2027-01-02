@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -17,6 +18,7 @@ type IdentityTestOptions struct {
 	Oidc            core.ServiceTokenVerifier
 	BrokerTokens    func(*store.Store) *ciphertoken.Verifier
 	AgentSecretsURL string
+	HostedCI        *hostedci.Admission
 }
 
 func identityTestBrokerTokens(options IdentityTestOptions, database *store.Store) *ciphertoken.Verifier {
@@ -36,5 +38,6 @@ func identityTestInput(t testing.TB, options IdentityTestOptions, brokerTokens *
 		BrokerTokens:          brokerTokens,
 		AgentSecretsURL:       options.AgentSecretsURL,
 		AgentSecretsTokenFile: agentSecretsTokenFile,
+		HostedCI:              options.HostedCI,
 	}
 }

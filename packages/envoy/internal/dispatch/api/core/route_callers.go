@@ -222,6 +222,10 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 		return CallerKindFacts{Name: "callerResultSupersession", Auth: "any", code: apicode.ResultSupersessionForbidden,
 			Message: "a signed-in person or a credential that proves its session must record the explanation",
 			Path:    "id", LateGate: (*Server).gateResultSupersession}
+	case routing.CallerHostedCI:
+		return CallerKindFacts{Name: "callerHostedCI", Auth: "hosted-ci", code: apicode.HostedCICallerRefused,
+			Message: "only a GitHub-hosted job's Actions OIDC token that one DISPATCH_HOSTED_CI_GRANTS grant admits calls this route",
+			Refuses: refusesAllButAHostedJob}
 	}
 	return CallerKindFacts{}
 }

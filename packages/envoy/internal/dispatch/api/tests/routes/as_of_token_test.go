@@ -155,6 +155,7 @@ func cutTokenAnswerDifference(want, got apitest.AsOfAnswer) string {
 }
 
 const (
+	cutHostedCI          = "a hosted CI route"
 	cutNoRead            = "no read"
 	cutLacksAScope       = "answers as_of, and the token lacks a scope"
 	cutAnswersAsOf       = "answers as_of"
@@ -167,6 +168,8 @@ const (
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
 	name, entry := route.Method+" "+route.Pattern, route.Read
 	switch {
+	case route.Caller.Kind == core.CallerHostedCI:
+		return cutHostedCI
 	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 		return cutNoRead
 	case entry.AsOf == core.AsOfAnswersForTest && missingCallerScope(credential, route) != "":
@@ -228,7 +231,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				query = "?" + url.Values{core.AsOfParameterForTest: {pass.asOf}}.Encode()
 				rows, want = slices.Collect(maps.Values(samples)), len(samples)
 			}
-			walked, answered, present, refused, readOnly, scopes, undeclared := 0, 0, 0, 0, 0, 0, 0
+			walked, answered, present, refused, readOnly, scopes, undeclared, hosted := 0, 0, 0, 0, 0, 0, 0, 0
 			for _, route := range rows {
 				name := route.Method + " " + route.Pattern
 				recorder := &apitest.CutRecorder{}
@@ -252,6 +255,14 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, request)
 
 				switch class := cutClassOf(credential, route); {
+				case class == cutHostedCI:
+					if len(recorder.Runs) != 0 {
+						t.Errorf("%s is a hosted CI route, and its handler ran %d times, want none", name, len(recorder.Runs))
+					}
+					if why := apitest.NotTheHostedCIResolversRefusal(response); why != "" {
+						t.Errorf("%s %s, want the hosted CI resolver's refusal, since a hosted CI route reads a GitHub-hosted job's Actions OIDC token alone", name, why)
+					}
+					hosted++
 				case class == cutNoRead:
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s is no read, and its handler ran %d times, want none", name, len(recorder.Runs))
@@ -316,8 +327,8 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 			if walked == 0 || walked != want {
 				t.Fatalf("walked %d rows, want %d: every row of the table, or one of each class", walked, want)
 			}
-			t.Logf("walked %d of the table's rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare",
-				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared)
+			t.Logf("walked %d of the table's rows (test hooks in): %d answered at the token's cut %s or named it, %d answered with no cut, %d refused %s, %d refused %s, %d refused by their scopes, %d refused as_of as a key they do not declare, %d hosted CI rows refused by the hosted CI resolver",
+				walked, answered, cut, present, refused, contracts.DispatchAsOfTokenNotServed, readOnly, contracts.DispatchReadOnlyToken, scopes, undeclared, hosted)
 		})
 	}
 }

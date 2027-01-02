@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/hostedci"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,6 +148,15 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(telemetry.IssueStage{}):   "IssueStageFigure",
 	reflect.TypeOf(telemetry.StageStat{}):    "StageStat",
 	reflect.TypeOf(telemetry.TypeSummary{}):  "IssueTypeSummary",
+
+	reflect.TypeOf(hostedci.Answer{}):        "HostedCICensusAnswer",
+	reflect.TypeOf(hostedci.CensusRequest{}): "HostedCICensusRequest",
+	reflect.TypeOf(hostedci.Coverage{}):      "HostedCICoverage",
+	reflect.TypeOf(hostedci.Facts{}):         "HostedCIFacts",
+	reflect.TypeOf(hostedci.FactsRequest{}):  "HostedCIFactsRequest",
+	reflect.TypeOf(hostedci.JobFact{}):       "HostedCIJobFact",
+	reflect.TypeOf(hostedci.RunFact{}):       "HostedCIRunFact",
+	reflect.TypeOf(hostedci.Scope{}):         "HostedCIScope",
 }
 
 type rawFieldKeyOf struct {
@@ -209,6 +219,18 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(documents.PremortemConvertInput{}), "prevented_by"}:      rawField{GoType: []documents.PremortemEntry{}},
 	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "title"}:             rawField{Fragment: openAPIExpectedValues, Nullable: true},
 	{reflect.TypeOf(apiissues.PatchPriorityExpected{}), "description"}:       rawField{Fragment: openAPIExpectedValues, Nullable: true},
+	{reflect.TypeOf(hostedci.CensusRequest{}), "receipt"}: rawField{Nullable: true, Fragment: map[string]any{
+		"type":                 "object",
+		"additionalProperties": map[string]any{},
+		"description": "the complete census receipt of the census contract, version 1, which the census's producer " +
+			"publishes to close it; absent or null to open the request or to read its state",
+	}},
+	{reflect.TypeOf(hostedci.Answer{}), "receipt"}: rawField{Fragment: map[string]any{
+		"type":                 "object",
+		"additionalProperties": map[string]any{},
+		"description": "the census receipt of the census contract, version 1, as its producer " +
+			"published it; present where state is complete",
+	}},
 	{reflect.TypeOf(graph.ReferenceRead{}), "body"}: rawField{Fragment: map[string]any{
 		"type":                 "object",
 		"additionalProperties": map[string]any{},

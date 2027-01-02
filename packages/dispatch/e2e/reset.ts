@@ -67,6 +67,8 @@ const tables = [
   "ci_loss_recovery",
   "ci_loss_interior_scan",
   "ci_head_evidence",
+  "hosted_ci_census_requests",
+  "hosted_ci_censuses",
   "pull_request_event_window_checks",
   "pull_request_window_check_first_reads",
   "check_states_owed",
