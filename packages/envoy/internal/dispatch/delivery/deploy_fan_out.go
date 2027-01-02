@@ -266,7 +266,7 @@ type waitingIssue struct {
 func waitingIssues(ctx context.Context, q store.Queryer, deploy model.Deploy, merge deployedMerge, scope string, keys any) ([]waitingIssue, error) {
 	const role = model.ArtifactRoleVerification
 	rows, err := q.Query(ctx, `with recursive answered as (
-			`+issuesWithLiveResult("")+`
+			`+issuesWithLiveResult("")+` and r.created_at <= $7
 		), named as materialized (
 			select issue.key, issue.project_key, document.id::text as document, merge.at as merged_at
 			from issues issue
@@ -299,7 +299,7 @@ func waitingIssues(ctx context.Context, q store.Queryer, deploy model.Deploy, me
 		from subjects i `+refs.IssueRepoJoin+`
 		where not `+refs.IssueRepoTooDeep+` and lower(`+refs.IssueRepoResolved+`) = lower($2)
 		order by i.key
-		limit $6`, deploy.Program, deploy.Repo, merge.Branch, merge.At, keys, DeployFanOutBatch)
+		limit $6`, deploy.Program, deploy.Repo, merge.Branch, merge.At, keys, DeployFanOutBatch, deploy.RecordedAt)
 	if err != nil {
 		return nil, err
 	}
