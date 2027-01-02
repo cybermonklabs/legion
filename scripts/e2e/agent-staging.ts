@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { Database } from "bun:sqlite";
+import { generateKeyPairSync } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -13,7 +14,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
                    [--body REGEX] [--times N] [--instead NOBODY-1]
-  agent-staging.ts off ISSUE
+  agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
   agent-staging.ts do ISSUE end-pod|lose-pod|lose-saved
@@ -41,6 +42,7 @@ const configKey = "legion.yaml";
 const turnWait = 60_000;
 const savedRoute =
   /^\/api\/v2\/issues\/([^/?]+)\/(?:runs\/([^/?]+)\/reports|workflow\/waits\/[^/?]+)(?:\?|$)/;
+const brokerKeys = "/var/run/legion/roles/.broker-keys";
 const findSaved = "find . -path '*/saved/*.json' -type f";
 
 const doors = ["dispatch", "envoy", "model", "daemon"] as const;
@@ -146,8 +148,9 @@ class PassThrough {
   readonly faults: Fault[] = [];
   readonly published: Published[] = [];
   readonly sent: Sent[] = [];
-  lost = 0;
+  readonly forgotten = new Set<unknown[]>();
   private pods = new Map<string, Sender>();
+  private readonly lastPods = new Map<string, Sender>();
   private reading: Promise<void> | undefined;
   private readonly open = new Map<net.Socket, string>();
 
@@ -160,6 +163,7 @@ class PassThrough {
     this.reading ??= this.podsByAddress()
       .then((pods) => {
         this.pods = pods;
+        for (const [address, pod] of pods) this.lastPods.set(address, pod);
       })
       .finally(() => {
         this.reading = undefined;
@@ -215,8 +219,8 @@ class PassThrough {
     }
   }
 
-  off(owner: string) {
-    this.end((fault) => fault.owner === owner);
+  off(owner: string, door?: string) {
+    this.end((fault) => fault.owner === owner && (!door || fault.door === door));
   }
 
   met(owner: string) {
@@ -246,7 +250,7 @@ class PassThrough {
     list.push(one);
     if (list.length > mostKept) {
       list.shift();
-      this.lost++;
+      this.forgotten.add(list);
     }
     return one;
   }
@@ -271,8 +275,8 @@ class PassThrough {
     const address = (socket.remoteAddress ?? "").replace(/^::ffff:/, "");
     this.readPods().then(
       () => {
-        const pod = this.pods.get(address);
-        one.from = pod?.name ?? address;
+        const pod = this.lastPods.get(address);
+        one.from = pod?.name ?? null;
         one.own = pod?.issue === one.issue;
       },
       (error) => console.error("nobody knows who sent a report:", error)
@@ -466,21 +470,21 @@ function entrancesOf(setting: string): Entrance[] {
     });
 }
 
-type Asked = { verb: string; issue: string; order?: Order; before: string };
+type Asked = { verb: string; issue: string; order?: Order; door?: string; before: string };
 async function turn(through: PassThrough, asked: Asked): Promise<unknown> {
-  const { verb, issue, order, before } = asked;
+  const { verb, issue, order, door, before } = asked;
   const stands = through.entrances.find(({ door }) => door === "dispatch")?.upstream.hostname;
   if (stands !== before)
     throw new Error(`the pass-through stands before ${stands}, not before ${before}`);
   if (verb === "on" && order) await through.on(order);
-  if (verb === "off") through.off(issue);
+  if (verb === "off") through.off(issue, door);
   if (verb === "met") return through.met(issue);
   if (verb === "doors") return through.entrances.map(({ door, listen }) => ({ door, listen }));
   if (verb !== "published" && verb !== "sent") return null;
-  if (through.lost > 0) throw new Error(`${through.lost} older messages are forgotten`);
-  const door = verb === "sent" ? "dispatch" : "envoy";
-  if (!through.entrances.some((one) => one.door === door))
-    throw new Error(`no door ${door} stands here`);
+  if (through.forgotten.has(through[verb])) throw new Error("older messages are forgotten");
+  const at = verb === "sent" ? "dispatch" : "envoy";
+  if (!through.entrances.some((one) => one.door === at))
+    throw new Error(`no door ${at} stands here`);
   if (verb === "sent") return through.sent.filter((one) => one.issue === issue);
   return through.published.filter((one) => names(issue, JSON.stringify(one)));
 }
@@ -729,23 +733,20 @@ async function loseSaved(issue: string): Promise<string[]> {
   return lost;
 }
 
-async function sendCopy(url: string, key: string, launch: number, pid: number) {
+async function sendCopy(url: string, key: string, launch: number, pem: string) {
   const { createPublicKey } = require("node:crypto") as typeof import("node:crypto");
   const { readFileSync } = require("node:fs") as typeof import("node:fs");
   const headers: Record<string, string> = { "idempotency-key": key };
-  if (pid > 0) {
-    const named = readFileSync(`/proc/${pid}/environ`, "utf8")
-      .split("\0")
-      .find((each) => each.startsWith("AGENT_SECRETS_KEY_DIR="));
-    if (!named) throw new Error(`process ${pid} names no key of its run`);
-    const file = `${named.slice(named.indexOf("=") + 1)}/key.pem`;
-    const jwk = createPublicKey(readFileSync(file)).export({ format: "jwk" });
+  if (pem !== "") {
+    const jwk = createPublicKey(readFileSync(pem)).export({ format: "jwk" });
     headers.dpop = `${Buffer.from(JSON.stringify({ alg: "ES256", jwk })).toString("base64url")}..`;
   }
   const body = JSON.stringify({ launch });
   const answer = await fetch(url, { method: "PUT", headers, body }).catch(() => null);
   console.log(JSON.stringify(answer?.status ?? null));
 }
+const copyBy = (...words: Parameters<typeof sendCopy>) =>
+  `await (${sendCopy})(${words.map((each) => JSON.stringify(each)).join(", ")})`;
 async function copySaved(issue: string, who: string, role: string) {
   const pod = await needPod(issue);
   const [report] = savedIn(await filesOf(pod, findSaved)).reports;
@@ -755,15 +756,14 @@ async function copySaved(issue: string, who: string, role: string) {
   const { listen } = doors.find(({ door }) => door === "dispatch") ?? {};
   if (!listen || !through?.ip) throw new Error("no door dispatch stands here");
   const url = `http://${through.ip}:${listen}/api/v2/issues/${issue}/runs/${report.attempt}/reports`;
-  const copy = (pid: number) =>
-    `await (${sendCopy})(${[url, report.key, report.launch, pid].map((each) => JSON.stringify(each)).join(", ")})`;
-  if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(0));
+  const copy = (pem: string) => copyBy(url, report.key, report.launch, pem);
+  if (who === "daemon") return kubectl("exec", daemonName(), "--", "bun", "-e", copy(""));
   if (who !== "agent") throw new Error(`nobody is called ${who}`);
   const keys = agentsIn(await workOf(issue), role);
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-  const pid = programsIn(processes).find((each) => keys.includes(each.agent))?.pids[0];
-  if (!pid) throw new Error(`no agent of the ${role} runs`);
-  return inPod(pod, "bun", "-e", copy(pid));
+  const running = programsIn(processes).find((each) => keys.includes(each.agent));
+  if (!running) throw new Error(`no agent of the ${role} runs`);
+  return inPod(pod, "bun", "-e", copy(`${brokerKeys}/${running.agent}/key.pem`));
 }
 
 type Process = {
@@ -1440,7 +1440,8 @@ function rolesRead(log: Record<string, unknown>[]): unknown {
 async function daemonNow() {
   const pods = await podsWith(selectorOf(await deploymentOfDaemon()));
   const [pod, ...others] = pods.filter(({ live }) => live);
-  if (!pod || others.length > 0) throw new Error("the project has no single daemon now");
+  if (!pod) throw new Error("the project has no daemon now");
+  if (others.length > 0) throw new Error("the project has more than one daemon now");
   const log = (await kubectl("logs", pod.name, "--limit-bytes=4000000")).split("\n");
   return { start: `${pod.uid}/${pod.starts}`, roles: rolesRead(linesIn(log)) };
 }
@@ -1730,7 +1731,8 @@ async function call(argv: string[]): Promise<unknown> {
       await ask({ verb, issue, order: orderOf(issue, words, values as Record<string, string>) });
       return;
     case "off":
-      await ask({ verb, issue });
+      if (words[0] && !doors.includes(words[0] as Door)) throw new Error(usage);
+      await ask({ verb, issue, door: words[0] });
       return;
     case "met":
       return ask({ verb, issue });
@@ -1851,13 +1853,14 @@ async function selfTest() {
   for (const server of [upstream, echo]) await listening(server.listen(0, "127.0.0.1"));
   const portOf = (server: net.Server) => (server.address() as net.AddressInfo).port;
   const to = (server: net.Server) => new URL(`http://127.0.0.1:${portOf(server)}`);
+  let pods = new Map([["127.0.0.1", { name: "pod-1", issue: "T-1" }]]);
   const through = new PassThrough(
     [
       { door: "dispatch", listen: 0, upstream: to(upstream) },
       { door: "envoy", listen: 0, upstream: to(upstream) },
       { door: "daemon", listen: 0, upstream: to(echo) },
     ],
-    async () => new Map([["127.0.0.1", { name: "pod-1", issue: "T-1" }]])
+    async () => pods
   );
   const servers = through.listen();
   for (const server of servers) await listening(server);
@@ -1887,6 +1890,8 @@ async function selfTest() {
   ]);
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
+  await turn(through, { verb: "off", issue: "T-1", door: "envoy", before: "127.0.0.1" });
+  same("the end of the faults of another door", through.met("T-1").length, 2);
   through.off("T-1");
   same(
     "after the end",
@@ -1965,7 +1970,11 @@ async function selfTest() {
   await put("T-1/runs/a/launches/1", "x", { launch: 1 });
   await put("T-1/workflow/waits/w/end", "y", waiting);
   await send(dispatchPort, "/api/v2/issues/T-1/runs/a/reports", '{"launch":1}', "z");
-  for (let n = 0; n < 200 && through.sent.some((one) => one.own === null); n++) await Bun.sleep(5);
+  const settled = async () => {
+    for (let n = 0; n < 200 && through.sent.some((one) => one.own === null); n++)
+      await Bun.sleep(5);
+  };
+  await settled();
   const pod1 = { from: "pod-1", own: true };
   same(
     "what was sent",
@@ -1992,6 +2001,37 @@ async function selfTest() {
     ),
     ["s"]
   );
+  const reports = "/api/v2/issues/T-1/runs/a/reports";
+  const lastSent = async () => {
+    await settled();
+    const { key, launch, run, from, own } = through.sent[through.sent.length - 1];
+    return { key, launch, run, from, own };
+  };
+  const pair = generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const pem = join(mkdtempSync(join(tmpdir(), "agent-staging-")), "key.pem");
+  writeFileSync(pem, pair.privateKey.export({ type: "pkcs8", format: "pem" }));
+  const copy = copyBy(`http://127.0.0.1:${dispatchPort}${reports}`, "c", 3, pem);
+  const copying = Bun.spawn([process.execPath, "-e", copy], { stdout: "pipe" });
+  same("a copy", (await new Response(copying.stdout).text()).trim(), "200");
+  const login = pair.publicKey.export({ format: "jwk" }).x?.slice(0, 12);
+  same("who sent the copy", await lastSent(), { key: "c", launch: 3, run: login, ...pod1 });
+  const known = pods;
+  pods = new Map();
+  await put("T-1/runs/a/reports", "g", { launch: 1 });
+  const gone = { key: "g", launch: 1, run: null, ...pod1 };
+  same("a report of a pod that is gone", await lastSent(), gone);
+  const stranger = Promise.withResolvers<void>();
+  http
+    .request({
+      ...{ host: "127.0.0.1", port: dispatchPort, localAddress: "127.0.0.2" },
+      ...{ method: "PUT", path: reports, headers: { "idempotency-key": "n" } },
+    })
+    .on("response", (answer) => answer.resume().on("end", stranger.resolve))
+    .end('{"launch":1}');
+  await stranger.promise;
+  const nobodyKnown = { key: "n", launch: 1, run: null, from: null, own: false };
+  same("a report from an address that was never a pod", await lastSent(), nobodyKnown);
+  pods = known;
 
   const message = { topic: "to", message: "T-1 waits", payload: '{"launch":2}', dedupe_key: "d" };
   await send(envoyPort, "/v1/messages/publish", JSON.stringify(message));

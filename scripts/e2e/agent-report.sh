@@ -304,14 +304,14 @@ judge_ended() {
       (if any($d[]; .receipt != null) then "UNKNOWN the fault did not keep the report from Dispatch" else empty end),
       (if ($pod | id | not) or $disk_during[0].pod != $pod or $pod_after[0].uid != $pod
         then "UNKNOWN the pod changed, so no agent could get the file of the report" else empty end),
-      (if $answer == null then "UNKNOWN nobody saw the answer of Dispatch to the late report" else empty end),
       (if ($saved.facts[2]? | id | not) or ($saved.facts[3]? | type) != "number" or any($receipts[]; (.facts | type) != "array")
         then "UNKNOWN the commit or the pull request of a report is missing" else empty end),
       (if $given == [] then "UNKNOWN nobody read how an agent got its task" else empty end)
     ] as $missing |
     if $missing != [] then $missing[]
     else
-      (if $answer.status != "historical" then "Dispatch has the late report as \($answer.status), want historical" else empty end),
+      (if $answer == null then "the late report has no answer, though Dispatch could be reached"
+      elif $answer.status != "historical" then "Dispatch has the late report as \($answer.status), want historical" else empty end),
       (if ($l | map(.id)) != ($d | map(.id)) then "a second attempt started after the launch ended"
       elif any($l[]; .launches != 2) then "\([$l[].launches - 1] | add) agents started after the launch ended, want one" else empty end),
       (if any($given[]; contains("An earlier start of this work saved a report that does not count.") and contains("/\($saved.key).json")) | not
@@ -346,13 +346,20 @@ judge_planted() {
     daemon-sends) want='and it is no pod of the issue$' ;;
     next-run-sends) want='^(two runs of the agent sent the report|one run of the agent sent what two launches) ' ;;
   esac
-  if [[ $2 = UNKNOWN* ]]; then
-    printf '%s\n' "$2"
+  if grep '^UNKNOWN' <<<"$2"; then
+    return
   elif ! grep -qE "$want" <<<"$2"; then
     printf 'the judge did not see the planted fault, and said: %s\n' "${2:-nothing}"
   elif [ "$1" != unsaved ] && rest=$(grep -vE "$want" <<<"$2"); then
     printf '%s\n' "$rest"
   fi
+}
+
+# arrived DIR: Dispatch has a report of the launch whose saved report was deleted from the disk.
+arrived() {
+  jq -e --slurpfile old "$1/disk-before.json" \
+    'any(.[]; . as $now | $now.receipt != null and any($old[0].reports[]; .answer == null and .attempt == $now.id and .launch == $now.from))' \
+    "$1/later.json" >/dev/null
 }
 
 worst() { grep -v '^UNKNOWN' <<<"$1" || printf '%s\n' "$1"; }
@@ -757,7 +764,7 @@ self_test() {
   ended "UNKNOWN the fault did not keep" during.json '[{"id":"a","launches":1,"receipt":"r1"}]'
   ended "UNKNOWN the pod changed" pod-after.json '{"uid":"q"}'
   ended "UNKNOWN the pod changed" pod-after.json null
-  ended "UNKNOWN nobody saw the answer" seen.json '[{"key":"k","answer":null}]'
+  ended "the late report has no answer" seen.json '[{"key":"k","answer":null}]'
   ended "UNKNOWN nobody read how" starts.json '[]'
   ended "UNKNOWN nobody read how" starts.json null
   ended "UNKNOWN the commit or the pull request" disk-during.json '{"pod":"p","reports":[{"key":"k","attempt":"a","launch":1,"facts":["s","","",""],"answer":null}]}'
@@ -794,6 +801,11 @@ self_test() {
   same "a planted fault that the judge did not see" "$(judge_planted unsaved '')" 'the judge did not see the planted fault, and said: nothing'
   same "another fault than the planted one" "$(judge_planted unsaved 'Dispatch has 2 reports')" 'the judge did not see the planted fault, and said: Dispatch has 2 reports'
   same "a control that showed nothing" "$(judge_planted unsaved 'UNKNOWN the pod changed')" 'UNKNOWN the pod changed'
+  same "a planted sender in a run that showed nothing" "$(judge_planted daemon-sends $'UNKNOWN the agent lives\nd sent a report or a wait, and it is no pod of the issue')" 'UNKNOWN the agent lives'
+  good killed
+  same "a lost report that Dispatch has" "$(arrived "$work" && echo yes)" yes
+  put later '[{"id":"a","launches":2,"receipt":"r","from":2}]'
+  same "a lost report that Dispatch does not have" "$(arrived "$work" || echo no)" no
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -892,7 +904,7 @@ gone() {
 daemon_gone() {
   if staging read "$issue" daemon >/dev/null 2>"$dir/daemon.txt"; then
     echo false
-  elif grep -qF 'the project has no single daemon now' "$dir/daemon.txt"; then
+  elif grep -qF 'the project has no daemon now' "$dir/daemon.txt"; then
     echo true
   else
     echo null
@@ -999,6 +1011,10 @@ else
 fi
 staging met "$issue" | matched_in "$rules" >"$dir/matched.json" || unknown "nobody can read which requests the fault met"
 printf '   the fault met %s\n' "$(jq -c . "$dir/matched.json")"
+if [ -n "$ended" ]; then
+  staging off "$issue" dispatch || unknown "the fault did not end"
+  within 600 "the late report has its answer" answered || true
+fi
 staging off "$issue" || unknown "the fault did not end"
 faulty=''
 if [ -n "$lost" ]; then
@@ -1054,7 +1070,7 @@ elif [ -n "$ended" ]; then
   judge_of=judge_ended of=("$dir")
 fi
 wrong=$("$judge_of" "${of[@]}" && judge_senders "$dir") || unknown "the observations cannot be read"
-if [ -n "$wrong" ]; then wrong=$(worst "$wrong"); fi
+if [ -n "$wrong" ] && [ -z "$planted" ]; then wrong=$(worst "$wrong"); fi
 label="$program $case"
 if [ -n "$control" ] || [ "$case" = lost-disk ]; then
   :
@@ -1076,6 +1092,7 @@ esac
 if [ -n "$planted" ]; then
   printf '   the judge said of the planted fault: %s\n' "${wrong:-nothing}"
   label+=", the judge sees the control $planted"
+  if [ "$planted" = unsaved ] && arrived "$dir"; then wrong+=$'\nUNKNOWN Dispatch has the report that was to be lost'; fi
   wrong=$(judge_planted "$planted" "$wrong")
 fi
 conclude "$label" "$wrong"
