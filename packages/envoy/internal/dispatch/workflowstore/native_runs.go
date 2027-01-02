@@ -15,11 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// NativeRun is a native attempt as a step record. Undated names the members of the record whose
-// value at the cut of the read no record gives. OfItsStep says that only the run's step record shows
-// that Dispatch held it at the cut.
+// NativeRun is a native attempt as a step record. Summary is the text of its report, and nil where it has
+// none. Undated names the members of the run whose value at the cut of the read no record gives. OfItsStep
+// says that only the run's step record shows that Dispatch held it at the cut.
 type NativeRun struct {
 	model.StepRecord
+	Summary   *string
 	Undated   []string
 	OfItsStep bool
 }
@@ -56,6 +57,9 @@ func IssueNativeRuns(ctx context.Context, q store.Queryer, issue, project string
 		}
 		launch := cmp.Or(shownLaunch(attempt), &AttemptLaunch{Retired: facts.attemptOfSlot[attempt.TaskKey] != attempt.ID})
 		run := NativeRun{StepRecord: *projection.step(attempt, launch, projection.generation(attempt))}
+		if attempt.Report != nil {
+			run.Summary = &attempt.Report.Summary
+		}
 		if cut != nil {
 			if run.EndedAt != nil && run.EndedAt.After(*cut) {
 				run.EndedAt = nil
@@ -175,11 +179,11 @@ func (facts *nativeRunFacts) readReports(ctx context.Context, q store.Queryer, c
 	var reports []standing
 	receipts := map[string]nativeStepReceipt{}
 	if err := readTaskRows(ctx, q, w.Issue, `
-		select id::text, run_id::text, launch, coalesce(handoff_id::text, ''), commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
+		select id::text, run_id::text, launch, summary, coalesce(handoff_id::text, ''), commit_id, result_pull_request, rating, rating_reason, coalesce(task_decision, ''), received_at
 		from public.workflow_run_reports where issue_key = $1 and state in ('accepted', 'applied')`, func(row pgx.Rows) error {
 		var held standing
 		var launch int64
-		if err := row.Scan(&held.ID, &held.Run, &launch, &held.HandoffID, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
+		if err := row.Scan(&held.ID, &held.Run, &launch, &held.Summary, &held.HandoffID, &held.Commit, &held.PullRequest, &held.Rating, &held.RatingReason,
 			&held.decision, &held.received); err != nil {
 			return err
 		}
@@ -257,6 +261,7 @@ var undatedNativeMembers = map[string]func(nativeRunUnknowns) bool{
 	"rating":        nativeRunUnknowns.ofReport,
 	"rating_reason": nativeRunUnknowns.ofReport,
 	"report":        nativeRunUnknowns.ofReport,
+	"summary":       nativeRunUnknowns.ofReport,
 	"result": func(unknown nativeRunUnknowns) bool {
 		return unknown.latestLaunch || unknown.report || unknown.result
 	},
