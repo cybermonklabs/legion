@@ -55,6 +55,7 @@
 //packages/daemon/internal/daemon:daemon_nats_grant_servers_test	medium	moderate	60
 //packages/daemon/internal/daemon:daemon_plugin_pack_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_project_move_test	medium	moderate	120
+//packages/daemon/internal/daemon:daemon_project_release_restart_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/daemon:daemon_step_models_chain_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_1	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test
 //packages/daemon/internal/daemon:daemon_test_shard_10	medium	moderate	120
@@ -69,7 +70,6 @@
 //packages/daemon/internal/daemon:daemon_test_shard_108	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_109	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_11	medium	moderate	120
-//packages/daemon/internal/daemon:daemon_test_shard_110	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_12	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_13	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_14	medium	moderate	120
@@ -857,7 +857,6 @@
 //packages/envoy/internal/dispatch/modeltest:modeltest_test	medium	moderate	-
 //packages/envoy/internal/dispatch/openapifiles:openapifiles_test	medium	moderate	-
 //packages/envoy/internal/dispatch/outbox:outbox_alone_test	large	long	600
-//packages/envoy/internal/dispatch/outbox:outbox_expects_reply_test	medium	moderate	300
 //packages/envoy/internal/dispatch/outbox:outbox_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/outbox:outbox_test
 //packages/envoy/internal/dispatch/outbox:outbox_test_shard_2	medium	moderate	300
 //packages/envoy/internal/dispatch/pmdoc/gen:differential	medium	moderate	180
@@ -895,7 +894,7 @@
 //packages/envoy/internal/dispatch/store/peoplestore:peoplestore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/projectowners:projectowners_test	medium	moderate	-
 //packages/envoy/internal/dispatch/store/storetest/hubtest:hubtest_test	medium	moderate	-
-//packages/envoy/internal/dispatch/store/storetest:storetest_test	medium	eternal	1800
+//packages/envoy/internal/dispatch/store/storetest:storetest_test_shard_1	medium	eternal	1800	//packages/envoy/internal/dispatch/store/storetest:storetest_test
 //packages/envoy/internal/dispatch/store:store_test_shard_1	medium	eternal	1800	//packages/envoy/internal/dispatch/store:store_test
 //packages/envoy/internal/dispatch/store:store_test_shard_10	medium	eternal	1800
 //packages/envoy/internal/dispatch/store:store_test_shard_11	medium	eternal	1800
