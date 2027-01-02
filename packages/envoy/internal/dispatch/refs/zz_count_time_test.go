@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testdb"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 func TestZZTimeOfALiveCount(t *testing.T) {
