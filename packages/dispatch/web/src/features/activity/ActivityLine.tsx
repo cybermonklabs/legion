@@ -125,50 +125,50 @@ export function ActivityLine({
   linkClassName?: string;
   oneLine?: boolean;
 }): ReactNode {
-  switch (event.type) {
-    case "artifact.created":
-    case "artifact.renamed":
-    case "artifact.restored":
-      return (
-        <LinkedName
-          description={description}
-          linkClassName={linkClassName}
-          name={event.payload.artifact.name}
-          oneLine={oneLine}
-          to={buildReferencePath(documentRoute(event.payload.artifact))}
-        />
-      );
-    case "artifact.version":
-      return (
-        <SavedVersionLine
-          description={description}
-          event={event}
-          issueKey={issueKey}
-          linkClassName={linkClassName}
-          oneLine={oneLine}
-        />
-      );
-    case "comment.created":
-      return (
-        <>
-          <span>
-            <SentenceParts oneLine={oneLine} parts={description} />
-          </span>{" "}
-          <Link
-            className={linkClassName}
-            to={buildIssuePath({ id: event.payload.id, key: issueKey, kind: "comment" })}
-          >
-            view
-          </Link>
-        </>
-      );
-    case "comment.delivery":
-      return <MentionDeliveryLine description={description} reached={event.payload.session_id} />;
-    default:
-      return (
-        <span>
-          <SentenceParts oneLine={oneLine} parts={description} />
-        </span>
-      );
+  if (
+    event.type === "artifact.created" ||
+    event.type === "artifact.renamed" ||
+    event.type === "artifact.restored"
+  ) {
+    return (
+      <LinkedName
+        description={description}
+        linkClassName={linkClassName}
+        name={event.payload.artifact.name}
+        oneLine={oneLine}
+        to={buildReferencePath(documentRoute(event.payload.artifact))}
+      />
+    );
   }
+  if (event.type === "artifact.version") {
+    return (
+      <SavedVersionLine
+        description={description}
+        event={event}
+        issueKey={issueKey}
+        linkClassName={linkClassName}
+        oneLine={oneLine}
+      />
+    );
+  }
+  if (event.type === "comment.delivery") {
+    return <MentionDeliveryLine description={description} reached={event.payload.session_id} />;
+  }
+  const line = (
+    <span>
+      <SentenceParts oneLine={oneLine} parts={description} />
+    </span>
+  );
+  if (event.type !== "comment.created") return line;
+  return (
+    <>
+      {line}{" "}
+      <Link
+        className={linkClassName}
+        to={buildIssuePath({ id: event.payload.id, key: issueKey, kind: "comment" })}
+      >
+        view
+      </Link>
+    </>
+  );
 }
