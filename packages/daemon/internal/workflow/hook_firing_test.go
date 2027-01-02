@@ -3,6 +3,8 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -118,7 +120,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 	})
 
-	t.Run("each hook that fires writes its own message, not Legion's shipped words", func(t *testing.T) {
+	t.Run("each hook that fires writes its own message", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := workBackEngine(
 			Hook{Name: "work-back", On: HookEventWorkBack, Every: 1, Roles: []claim.Role{claim.RoleImplementer}, Prompt: saySoFar},
@@ -143,9 +145,6 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			if !strings.Contains(prompt.Prompt, words) || strings.Contains(prompt.Prompt, other) {
 				t.Fatalf("the %s's message from hook %s carries %q, want its own hook's words %q and not the other hook's %q",
 					prompt.Role, prompt.Hook, prompt.Prompt, words, other)
-			}
-			if message := prompt.Message("LEGION-208"); strings.Contains(message, config.DefaultWorkBackPrompt) {
-				t.Fatalf("the %s reads %q, want the words of hook %s and not the ones Legion ships with no hooks configured", prompt.Role, message, prompt.Hook)
 			}
 		}
 		if hooks := []string{prompts[0].Hook, prompts[1].Hook}; !slices.Contains(hooks, "work-back") || !slices.Contains(hooks, "review-loop") {
@@ -227,5 +226,74 @@ func TestAFiringPassesOverARoleThePlanOfTheIssueDefines(t *testing.T) {
 	}
 	if _, said, _ := strings.Cut(posted[0], " Prompted: "); !strings.HasPrefix(said, "implementer.") {
 		t.Fatalf("the firing posted %q on the issue, want it to say it prompted the implementer alone", posted[0])
+	}
+}
+
+func hooksOfTheFile(t *testing.T, hooks string) []Hook {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	if err := os.WriteFile(path, []byte(modelsFile("[m-a]")+hooks), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("Load of a file that ends with %q: %v", hooks, err)
+	}
+	running := []Hook{}
+	for _, hook := range cfg.Hooks {
+		running = append(running, Hook{Name: hook.Name, On: hook.On, Moves: hook.Moves, Every: hook.Every, Roles: hook.Roles, Prompt: hook.Prompt})
+	}
+	return running
+}
+
+func TestADeploymentThatNamesNoHookPromptsNoRoleAtItsMovesBack(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, hooks string
+		prompted    []string
+		posted      string
+	}{
+		{name: "a file with no hooks key"},
+		{
+			name: "a file that names the hook, the control that the same moves fire a hook the file names",
+			hooks: "hooks:\n  - name: work-back\n    on: work_back\n    every: 5\n" +
+				"    roles: [implementer, tester, reviewer]\n    prompt: " + saySoFar + "\n",
+			prompted: []string{"implementer", "tester", "reviewer"},
+			posted:   "Legion hook work-back fired at 5 moves back: testing to implementing.",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			engine.cfg.Hooks = hooksOfTheFile(t, tc.hooks)
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			for range 3 {
+				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+				move(t, pool, engine, root.Key, TriggerTesterPassed, record.TaskPlace{}, record.PhaseRow{})
+				reviewRequestsChanges(t, pool, engine, root.Key)
+			}
+			testsFail(t, pool, engine, root.Key, 2)
+
+			moves := 0
+			for _, count := range taskCounts(t, pool, engine, root.Key, root.Generation).BackwardMoves {
+				moves += count
+			}
+			if moves != 5 {
+				t.Fatalf("task a counts %d moves back, want 5: three rejected reviews and two failed tests", moves)
+			}
+			if roles := promptRoles(hookPrompts(t, pool)); !sameStrings(roles, tc.prompted) {
+				t.Fatalf("the five moves back prompted %v, want %v", roles, tc.prompted)
+			}
+			posted := firingMessages(t, pool)
+			switch {
+			case tc.posted == "" && len(posted) != 0:
+				t.Fatalf("the five moves back posted %q on the issue, want no hook's line: the file names no hook", posted)
+			case tc.posted != "" && (len(posted) != 1 || !strings.HasPrefix(posted[0], tc.posted)):
+				t.Fatalf("the five moves back posted %q on the issue, want one line that starts %q", posted, tc.posted)
+			}
+		})
 	}
 }

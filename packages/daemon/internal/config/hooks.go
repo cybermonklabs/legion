@@ -30,19 +30,7 @@ type Hook struct {
 	promptUnshaped bool
 }
 
-const DefaultWorkBackPrompt = "We read no progress on this issue: its work has gone back the number of times recorded below. Report to the architect what is in your way, in your own words. The architect takes a step back, reads what each of you says, and decides the path. Carry on with the work while you wait, and say so if you read it as on track."
-
-func DefaultHooks() []Hook {
-	return []Hook{{
-		Name:   "work-back",
-		On:     HookEventWorkBack,
-		Every:  5,
-		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer},
-		Prompt: DefaultWorkBackPrompt,
-	}}
-}
-
-func readHooks(value *yaml.Node, key string) (*[]Hook, error) {
+func readHooks(value *yaml.Node, key string) ([]Hook, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
 	}
@@ -69,7 +57,7 @@ func readHooks(value *yaml.Node, key string) (*[]Hook, error) {
 		}
 		hooks = append(hooks, hook)
 	}
-	return &hooks, nil
+	return hooks, nil
 }
 
 func readHook(entry *yaml.Node, field string) (Hook, error) {
@@ -194,11 +182,7 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 	return moves, nil
 }
 
-func settleHooks(named *[]Hook, configDir string) []Hook {
-	if named == nil {
-		return DefaultHooks()
-	}
-	hooks := *named
+func settleHooks(hooks []Hook, configDir string) []Hook {
 	for index := range hooks {
 		if hooks[index].PromptFile != "" {
 			hooks[index].PromptFile = underConfig(hooks[index].PromptFile, configDir)

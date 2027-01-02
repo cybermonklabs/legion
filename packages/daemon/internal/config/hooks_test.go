@@ -51,29 +51,19 @@ func TestLoadReadsTheHooks(t *testing.T) {
 	}
 }
 
-func TestLoadRunsTheShippedHookWithoutTheKey(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile), noEnv)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	want := []Hook{{
-		Name: "work-back", On: "work_back", Every: 5,
-		Roles:  []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer},
-		Prompt: DefaultWorkBackPrompt,
-	}}
-	if !reflect.DeepEqual(cfg.Hooks, want) {
-		t.Errorf("Hooks without the key = %+v, want the shipped hook %+v", cfg.Hooks, want)
-	}
-	if DefaultWorkBackPrompt == "" {
-		t.Error("the shipped hook carries no words, so it would put nothing in front of its roles")
-	}
-
-	off, err := Load(writeConfigFile(t, minimalFile+"hooks: []\n"), noEnv)
-	if err != nil {
-		t.Fatalf("Load an empty hooks list: %v", err)
-	}
-	if len(off.Hooks) != 0 {
-		t.Errorf("Hooks on `hooks: []` = %+v, want no hook", off.Hooks)
+func TestLoadRunsNoHookTheFileDoesNotName(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"no hooks key", minimalFile},
+		{"a hooks key with no value", minimalFile + "hooks:\n"},
+		{"hooks: []", minimalFile + "hooks: []\n"},
+	} {
+		cfg, err := Load(writeConfigFile(t, tc.body), noEnv)
+		if err != nil {
+			t.Fatalf("Load of a file with %s: %v", tc.name, err)
+		}
+		if len(cfg.Hooks) != 0 {
+			t.Errorf("Hooks of a file with %s = %+v, want none: Legion runs only the hooks a deployment names", tc.name, cfg.Hooks)
+		}
 	}
 }
 

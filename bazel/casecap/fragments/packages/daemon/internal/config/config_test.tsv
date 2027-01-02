@@ -135,7 +135,6 @@
 ["TestLoadRefusesFailedPrivateKeyCommandEvenWhenItPrintsPEM"]	300
 ["TestLoadRefusesProjectCommitIssueTrailerRepos"]	300
 ["TestLoadResolvesPrivateKeySecretWithDaemonEnvironment"]	300
-["TestLoadRunsTheShippedHookWithoutTheKey"]	300
 ["TestLoadWarnsOncePerProjectThatStillSetsDeploys"]	300
 ["TestLoadingAnswersReadsNoProviderKey"]	300
 ["TestMaterializeInstructionsRefusesAnUnusableFile"]	300

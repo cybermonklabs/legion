@@ -686,15 +686,8 @@ func TestSettingsPodUpdateRounds(t *testing.T) {
 func TestSettingsOfTheHooksNamesEachHookAndNoWords(t *testing.T) {
 	t.Parallel()
 	byDefault := SettingsOf(minimalSettingsConfig(t))
-	want := []HookSettings{{
-		Name:  "work-back",
-		On:    config.HookEventWorkBack,
-		Moves: []string{"any"},
-		Every: 5,
-		Roles: []string{"implementer", "tester", "reviewer"},
-	}}
-	if !reflect.DeepEqual(byDefault.Hooks, want) {
-		t.Errorf("the hooks of a file naming none = %+v, want the one default hook %+v", byDefault.Hooks, want)
+	if byDefault.Hooks == nil || len(byDefault.Hooks) != 0 {
+		t.Errorf("the hooks of a file naming none = %#v, want the empty list: the daemon runs no hook the file does not name", byDefault.Hooks)
 	}
 
 	const promptFile = "/etc/legion/hooks/back-to-implementing.md"
@@ -740,10 +733,8 @@ func TestSettingsOfTheHooksNamesEachHookAndNoWords(t *testing.T) {
 	}
 	assertKeys(t, "settings.hooks[0]", keysOf(t, hooks[0]), []string{"name", "on", "moves", "every", "roles", "prompt_file"})
 	assertKeys(t, "settings.hooks[1]", keysOf(t, hooks[1]), []string{"name", "on", "moves", "every", "roles"})
-	for _, words := range []string{inline, config.DefaultWorkBackPrompt} {
-		if bytes.Contains(encoded, []byte(words)) {
-			t.Errorf("settings carry a hook's words %q: %s", words, encoded)
-		}
+	if bytes.Contains(encoded, []byte(inline)) {
+		t.Errorf("settings carry a hook's words %q: %s", inline, encoded)
 	}
 }
 
