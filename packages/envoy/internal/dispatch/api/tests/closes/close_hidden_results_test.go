@@ -143,7 +143,7 @@ func TestAHiddenFailAfterTheMergeHoldsAVerifiedClose(t *testing.T) {
 	const project, private = "VCLHR", "VCLHP"
 	rig, github := testserver.NewAfterMergeCloseRig(t, project)
 	github.Carry("main", apitest.MergeCommit)
-	apitest.PublishGatedSteps(t, rig.Handler, rig.Project, []string{model.GatedStepCriteria})
+	apitest.SetGatedSteps(t, rig.Database, rig.Project, []string{model.GatedStepCriteria})
 	apitest.WantStatus(t, "create the child's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
 		map[string]string{"key": private, "name": "Private"}, "alice"), http.StatusCreated)
 	child := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "create the child that records on the root's check",
