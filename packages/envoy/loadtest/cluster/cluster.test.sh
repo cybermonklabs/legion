@@ -14616,6 +14616,32 @@ for bad in "the clone took 3 hours|the clone took 3 hours" "|/work/steps/leave-o
   [ "$got" = "servers headroom-1-21 [{\"step\":\"headroom-1.2\",\"skip_reason\":\"${bad#*|}\"}]" ] ||
     fail "the step that the runner's file leaves out ran, brought servers up, or is not recorded with its reason: $got"
 done
+for bad in "|0|" "hold|20|waits goes-on-after-20 (/work/steps/start-load is there) " "hold|never|waits goes-on-after-1500 (1500 s are over) " "hold|ends|waits the runner pod runner ended (Failed) while the load waited "; do
+  got=$(
+    # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+    source "$cluster"
+    NS=loadtest RUNNER_POD=runner clock=0 come=${bad#*|} come=${come%%|*}
+    now() { printf %s "$clock"; }
+    sleep() { clock=$((clock + $1)); }
+    note() {
+      case $* in
+        *"the load waits, for at most 1500 s"*) printf 'waits ' ;;
+        *"the load waited for "*) sed -E 's/.*waited for ([0-9]+) s and goes on: (.*)/goes-on-after-\1 (\2) /' <<<"$*" | tr -d '\n' ;;
+      esac
+    }
+    die() { printf '%s ' "${*#shape: }"; exit 0; }
+    runner_ended() { [ "$come" = ends ] && ((clock >= 30)) && printf Failed; }
+    kube_read() {
+      case $* in
+        "exec runner -c runner -- test -e /work/steps/hold-load") [ "${bad%%|*}" = hold ] ;;
+        "exec runner -c runner -- test -e /work/steps/start-load") [[ $come != *[!0-9]* ]] && ((clock >= come)) ;;
+        *) return 1 ;;
+      esac
+    }
+    shape_load_hold
+  ) || fail "the wait before the load failed: $got"
+  [ "$got" = "${bad##*|}" ] || fail "with the files '${bad%|*}' in the runner the wait before the load says '$got', want '${bad##*|}'"
+done
 for bad in "||headroom 1.2 warm=stall restart restart-2 warm= headroom 1-07 1-21 warm=stall" "the run yields||headroom 1.2 warm=stall restart restart-2 warm=" \
   "|restart-2|headroom 1.2 warm=stall restart warm= headroom 1-07 1-21 warm=stall restart-2 warm="; do
   got=$(
