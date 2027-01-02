@@ -242,8 +242,8 @@ func TestACommandRowRefusedAfterAConflictKeepsNoEffect(t *testing.T) {
 	w := testserver.NewHookedCommandWitness(t)
 	parent := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
 	const title = "Spring timetable of the northern dock"
-	path, client := w.Propose(t, "Create the dock's timetable", agentwire.PlanChange{Tool: "dispatch_issue",
-		Arguments: apitest.CommandJSON(t, map[string]string{"project": apitest.CommandWitnessProject, "title": title})})
+	path, client := w.Propose(t, "Create the dock's timetable", apitest.CommandCall(t, http.MethodPost, "/api/v2/issues",
+		map[string]any{"project": apitest.CommandWitnessProject, "title": title}))
 	plan := w.ReadPlan(t, path)
 	apitest.RequireCommandStatus(t, "approve the create", w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
