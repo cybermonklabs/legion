@@ -13,6 +13,10 @@ body: |-
 
   After `DOC_SCHEMA`, the dashboard offers no Retry for a write, since the same write passes only once
   somebody repairs the document.
+
+  A refusal names a document's content to those who can read the document; anyone else gets the same
+  code and a fixed sentence. The reads of an issue's check results answer `409 DOC_NEWER_CONTENT` for
+  a selected plan that a newer build wrote, where they answered `500`, at `/api/v1` too.
 time: 2027-01-01T19:00:00Z
 custom:
   Issue: INFRA-10464
