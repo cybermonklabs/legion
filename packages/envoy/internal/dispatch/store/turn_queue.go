@@ -3,7 +3,6 @@ package store
 import (
 	"cmp"
 	"context"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -93,7 +92,8 @@ type turn struct {
 	placed  bool
 	step    bool
 	kept    bool
-	found   map[turnLock]bool
+	found   []turnLock
+	stands  turnLock
 
 	aged     bool
 	released map[turnLock]turnMode
@@ -127,7 +127,6 @@ func (q *turnQueue) join(request *turnRequest, kept uint64, load *TurnLoad) *tur
 		claims:  map[turnLock]turnMode{},
 		asks:    map[turnLock]turnAsk{},
 		waits:   map[turnLock]bool{},
-		found:   map[turnLock]bool{},
 		wake:    make(chan struct{}, 1),
 	}
 	if load != nil {
@@ -139,9 +138,21 @@ func (q *turnQueue) join(request *turnRequest, kept uint64, load *TurnLoad) *tur
 func (q *turnQueue) noteFound(t *turn, busy ...turnLock) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	clear(t.found)
-	for _, lock := range busy {
-		t.found[lock] = true
+	t.found = slices.Clone(busy)
+}
+
+func (q *turnQueue) noteStandsAt(t *turn, wants []turnWant) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	stood := t.stands
+	t.stands = turnLock{}
+	if at := slices.IndexFunc(t.found, func(lock turnLock) bool {
+		return slices.ContainsFunc(wants, func(want turnWant) bool { return want.lock == lock })
+	}); at >= 0 {
+		t.stands = t.found[at]
+	}
+	if t.stands != stood {
+		q.wakeAll()
 	}
 }
 
@@ -149,7 +160,7 @@ func (q *turnQueue) noteGotAllLocks(t *turn) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	found := len(t.found)
-	maps.DeleteFunc(t.found, func(lock turnLock, _ bool) bool { return !lock.rows })
+	t.found, t.stands = slices.DeleteFunc(t.found, func(lock turnLock) bool { return !lock.rows }), turnLock{}
 	if len(t.found) < found {
 		q.wakeAll()
 	}
@@ -183,7 +194,7 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	if slices.ContainsFunc(locks, func(lock turnLock) bool { return len(q.byLock[lock]) > 1 }) {
 		order := q.order()
 		if slices.ContainsFunc(locks, func(lock turnLock) bool { return t.claims[lock] < t.known[lock] && order.stopsAt(t, lock) }) {
-			clear(t.found)
+			t.found = nil
 			return false
 		}
 	}
@@ -211,7 +222,10 @@ func (q *turnQueue) claimKnown(t *turn, inLine bool) bool {
 	}
 	t.state = turnTrying
 	if inLine {
-		t.state, t.placed = turnInLine, !t.outside
+		t.state, t.placed, t.stands = turnInLine, !t.outside, turnLock{}
+		if len(t.found) > 0 {
+			t.stands = t.found[0]
+		}
 		t.leavesPause()
 	}
 	if t.placed {
@@ -231,7 +245,7 @@ func (q *turnQueue) giveBack(t *turn) (gave bool) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	q.leavePlace(t)
-	if t.state != turnWaiting && (t.step || t.found[turnLock{rows: true}]) {
+	if t.state != turnWaiting && (t.step || t.foundBusy(turnLock{rows: true})) {
 		q.last++
 		t.gaveBack = q.last
 	}
@@ -263,7 +277,7 @@ func (q *turnQueue) age(t *turn) {
 
 func (q *turnQueue) keepBusyAlone(t *turn) {
 	busy := q.busyNow(t)
-	if busy == (turnLock{}) && !t.found[turnLock{rows: true}] && len(t.order) > 0 {
+	if busy == (turnLock{}) && !t.foundBusy(turnLock{rows: true}) && len(t.order) > 0 {
 		busy = t.order[0]
 	}
 	left := t.besides(busy)
@@ -372,7 +386,7 @@ func (q *turnQueue) keepPlace(t *turn) bool {
 	t.leavesPause()
 	clear(t.claims)
 	clear(t.waits)
-	clear(t.found)
+	t.found, t.stands = nil, turnLock{}
 	q.wakeAll()
 	return true
 }
@@ -486,7 +500,7 @@ func (q *turnQueue) busiest(t *turn) turnLock {
 func (q *turnQueue) busyNow(t *turn) turnLock {
 	order := q.order()
 	for _, busy := range []func(turnLock) bool{
-		func(lock turnLock) bool { return t.found[lock] },
+		t.foundBusy,
 		func(lock turnLock) bool { return slices.Contains(order.waits[t].locks, lock) && order.stopsAt(t, lock) },
 		func(lock turnLock) bool { return order.stopsAt(t, lock) },
 	} {
