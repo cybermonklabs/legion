@@ -28,6 +28,7 @@ mod looks;
 mod mem;
 mod name;
 mod net;
+mod netlink;
 mod news;
 pub mod nobody;
 mod notify;
@@ -81,8 +82,10 @@ pub const NEVER_SEEN: &[&str] = &[
     "where the root is: a path below it is named from there",
     "which file system is mounted at a path below /proc or /sys",
     "an extended attribute of a file that had none",
-    "a question about the network other than for its interfaces, sent over netlink with `write` or with `send` and no \
-     address",
+    "what the kernel says of a network interface beside its name, its number, its flags, its addresses and how large a packet can be, \
+     such as how many bytes went through",
+    "what it asks over a netlink socket with `write`, or with `send` and no address, once it asked for the interfaces over the \
+     same socket with an address, as the C library and Go do",
     "which of the given variables were read, so every given variable counts",
 ];
 

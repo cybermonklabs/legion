@@ -15,7 +15,7 @@ use std::borrow::Cow;
 use std::ffi::{CStr, CString, OsStr};
 use std::fs::File;
 use std::io::Read;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 
@@ -885,8 +885,23 @@ pub fn variable(name: &str) -> Got {
     }
 }
 
-/// The network interfaces: the name of each, its kind, whether it is up, and its addresses.
+/// The network interfaces: the name of each, its kind, whether it is up, and its addresses. And once for each what Go and Node tell of it
+/// beside that: its number, its flags, its hardware address, and how large a packet can be.
 fn interfaces() -> Option<String> {
+    let asks = unsafe { socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    if asks < 0 {
+        return None;
+    }
+    let asks = unsafe { OwnedFd::from_raw_fd(asks) };
+    let largest = |name: *const c_char| unsafe {
+        let mut of: ifreq = std::mem::zeroed();
+        strncpy(of.ifr_name.as_mut_ptr(), name, of.ifr_name.len() - 1);
+        match ioctl(asks.as_raw_fd(), SIOCGIFMTU as _, &raw mut of) {
+            0 => Some(of.ifr_ifru.ifru_mtu.to_string()),
+            _ if errno() == ENODEV => None, // it went this moment
+            _ => Some(format!("not told ({})", errno())),
+        }
+    };
     let mut first: *mut ifaddrs = std::ptr::null_mut();
     if unsafe { getifaddrs(&raw mut first) } != 0 {
         return None;
@@ -922,6 +937,16 @@ fn interfaces() -> Option<String> {
             AF_INET6 => {
                 let address = unsafe { &*one.ifa_addr.cast::<sockaddr_in6>() };
                 std::net::Ipv6Addr::from(address.sin6_addr.s6_addr).to_string()
+            }
+            AF_PACKET => {
+                let link = unsafe { &*one.ifa_addr.cast::<sockaddr_ll>() };
+                let bytes = &link.sll_addr[..usize::from(link.sll_halen).min(link.sll_addr.len())];
+                let hardware: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+                let Some(largest) = largest(one.ifa_name) else {
+                    unsafe { freeifaddrs(first) };
+                    return None;
+                };
+                format!("number {} flags {flags:x} hardware {hardware} packets {largest}", link.sll_ifindex)
             }
             _ => String::new(),
         };
@@ -1128,6 +1153,11 @@ pub(crate) mod tests {
         use std::os::unix::fs::PermissionsExt;
         if unsafe { geteuid() } == 0 {
             return println!("NOT CHECKED: root may read everything");
+        }
+        // Each look has to give an answer, and the other tests here can have all the files open that one process may have.
+        if !mem::tests::is_alone_in("answer", "what_may_not_be_read_is_another_answer_once_it_or_the_way_to_it_changes")
+        {
+            return;
         }
         let d = std::env::temp_dir().canonicalize().unwrap().join(format!("observer-unread-{}", std::process::id()));
         let (way, other) = (d.join("way"), d.join("other"));

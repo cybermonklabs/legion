@@ -234,6 +234,12 @@ is gone at the recorder's next look. A call that the kernel refuses counts as we
 sends one without an address stops nowhere. So the kernel tells the recorder too of each change of an interface or an address, whoever
 made it. Where one of them changed after a unit asked for the interfaces, that unit has the gap `host`.
 
+For the same reason each netlink socket is the gap `host` from its creation. Only one question takes that away again: the one for all
+interfaces or all their addresses, sent with an address, as the C library (`getifaddrs`) and Go (`net.Interfaces`) ask it. So `ip`, `ss`,
+`udevadm` and a program that is built with musl have the gap, whatever they ask. So has whoever holds such a socket that was made before:
+by an earlier unit, by the program that started this one, or by a process that sent it. A socket of any other family than Unix, IPv4 and
+IPv6 is the gap `network` from its creation, and so is a raw one of these two.
+
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 
 "Nothing is there" and "nobody may" are answers, and the work gets the same ones. Every other error of a look says only that the
@@ -429,10 +435,12 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
 - **What comes and goes while a unit runs, by somebody who is not watched.** Three things leave no trace: a file made where
   nothing was and gone again before the unit ends; a name that comes to a listed directory and goes within one tick of the
   clock; and a file that has its old content again at the end, where the unit read it in between.
-- **Three answers leave something out of the machine.** A program can see each of these, and its result is kept over a change:
+- **Four answers leave something out of the machine.** A program can see each of these, and its result is kept over a change:
   - `memory` is the smaller of the machine's memory and the limit of the group. The machine's memory changes and the group's limit, which
     is smaller, stays the same: `sysinfo` and `/proc/meminfo` say something else then.
   - `cpus` is how many processors the work may use. It may use others, and as many: `sched_getaffinity` says something else then.
+  - `interfaces` is, for each of them, its name, its number, its flags, its addresses, its hardware address and how large a packet can be.
+    The kernel says more in the same answer, such as how many bytes went through: who rests on that is kept over a change of it.
   - A device file is asked for by its kind, `character device` or `block device`. Another device of that kind comes in its place: a look at
     it says another number then. Whoever reads from a device beside the known ones, such as `/dev/null`, has a gap.
 - **The rights and the owner of a file**, but whether its owner may run it. What the work may do there is a question of its own (`may`), and
@@ -530,8 +538,12 @@ them too. A run takes each call alone, the pairs in which a fault was found, and
   would have made, whoever made it. Anything else that somebody made first is a gap (`moved`).
 - **What comes in by a copy of standard output or standard error.** Either can be a socket or a terminal, and then it can be read from as
   well. A read from descriptor 1 or 2 is a gap. One from a copy that `dup` made of it is not seen.
+- **A second question over a netlink socket.** A program asks for the interfaces as the C library does, and later for something else over
+  the same socket, such as the routes, with `write` or with `send` and no address. No call stops there, so its result is kept though the
+  routes are others. The C library and Go close the socket after the one question, and no program is known that does this. One that
+  does can open a second socket for the other question, which is a gap then.
 - **A change of the network while another unit is open, on gVisor.** That kernel tells nobody of it. There a request that the recorder does
-  not see (one without an address, or the second in one message) is none for the others. Say one unit takes an interface up and down again
+  not see (one without an address) is none for the others. Say one unit takes an interface up and down again
   while another one lists the interfaces: the record of the second says what was so before. Only root may do that. Such a unit has to run
   alone.
 - Where the work mounts something or takes another root (`mount`, `chroot`, `pivot_root`, `open_tree` and the like, `setns`), a path
