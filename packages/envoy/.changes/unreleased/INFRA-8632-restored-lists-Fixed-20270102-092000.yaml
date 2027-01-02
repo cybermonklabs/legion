@@ -5,11 +5,11 @@ body: |-
   service asked each such session for it, although the log had lost nothing. It still asks where a
   recovery of the log or a loss value of fan-out with an earlier one before it names a loss of the log.
   One loss also gives the session one notice that mail may be missing. Before, a session could hear of
-  the same loss again a few seconds later, as soon as it read what fan-out had written about it. The
-  service's notice begins 72 hours before it was noted, or earlier, and now covers each loss that
-  fan-out had written into the session's mailbox by then. A later loss brings its own notice, also
-  where the session has not confirmed the first. Where fan-out's bucket alone is lost, a session can
-  still hear of it twice.
+  the same loss again a few seconds later, as soon as it read what fan-out had written about it. Now a
+  notice with `open_start`, which says that older mail may be missing too, covers each loss that
+  fan-out had written into the session's mailbox when the service put its list or its stores right. A
+  later loss brings its own notice, also where the session has not confirmed the first. Where fan-out's
+  bucket alone is lost, a session can still hear of it twice.
   The record of a session has the new field `covered_up_to` for this. An older replica keeps the field,
   so the replicas can be replaced in any order. A program needs no change. No session gets its mail from
   the service yet.

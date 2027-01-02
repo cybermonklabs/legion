@@ -242,12 +242,14 @@ func (n MailboxNumbers) covers(entry uint64) bool {
 
 // MailboxLoss keeps one discovery's gap and exact copy-number evidence together. Unseen marks a number of UnseenLosses:
 // its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost. A loss that
-// names no copy has LostThrough 0, and leaves no range in NotedLost.
+// names no copy has LostThrough 0, and leaves no range in NotedLost. LossEntry says that Fanout is an entry of fan-out
+// about a loss, which CoveredUpTo can cover. Fan-out's word that a project is gone is none.
 type MailboxLoss struct {
 	Gap         Gap
 	Previous    uint64
 	LostThrough uint64
 	Fanout      *Position
+	LossEntry   bool
 	Unseen      bool
 }
 
@@ -266,12 +268,12 @@ type MailboxLossFacts struct {
 
 // NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this call has noted
 // before, and marks each unseen copy among them as told. A gap of an earlier call stays by itself, and has told
-// each entry of fan-out up to CoveredUpTo. after is where the page begins, as NewStretch takes it; a loss at or
-// below it is of that number alone. The same write drops each older range that the place has passed, if the
-// mailbox begins above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to
-// pass that loss, and one with a number of MustAsk, since MovePlace needs it to keep that question. Of more than
-// 256 ranges those that the place has passed go or are joined first, of them those without such a number before
-// the others, and none is joined across the place.
+// each LossEntry up to CoveredUpTo. after is where the page begins, as NewStretch takes it; a loss at or below it
+// is of that number alone. The same write drops each older range that the place has passed, if the mailbox begins
+// above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to pass that loss,
+// and one with a number of MustAsk, since MovePlace needs it to keep that question. Of more than 256 ranges those
+// that the place has passed go or are joined first, of them those without such a number before the others, and
+// none is joined across the place.
 func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
 	place := record.PlaceFor(f.Replaced).Seq
 	var discovery Gap
@@ -286,7 +288,7 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 			if GapAlreadyNoted(cause) {
 				continue
 			}
-			if loss.Fanout != nil && record.covers(loss.Fanout.Seq) {
+			if loss.LossEntry && record.covers(loss.Fanout.Seq) {
 				noted = append(noted, lost)
 				continue
 			}

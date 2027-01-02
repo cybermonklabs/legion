@@ -278,9 +278,12 @@ The six share one module, which pins their dependency versions, and one image; t
   Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
 
-- A gap of the service for a loss with an unknown start begins 72 hours back, or earlier, and covers each loss that fan-out had written into the session's mailbox by then.
-  So the same write notes the newest number of the mailboxes as `covered_up_to`, and an entry of fan-out at or below it brings no gap of its own and does not change the service's.
-  An entry above it is a later one, and brings its own gap, also where the session has not confirmed the first.
+- A gap that the service notes while it puts a session's list or its stores right can have `open_start`, which says that older mail may be missing too.
+  Such a gap covers each loss that fan-out had written into the session's mailbox by then, also one from before the gap's beginning: that is 72 hours back, or earlier, and where the log lost the newest list, the loss of the log.
+  The same write notes the newest number of the mailboxes as `covered_up_to`, and an entry of fan-out about a loss at or below it brings no gap of its own and does not change the service's.
+  The word that a project is gone is no such entry, so another reader of the mailbox still gets a gap for it.
+  A gap that a page of mail notes, such as the one for what a move lost, notes no `covered_up_to`.
+  An entry above that number is a later one, and brings its own gap, also where the session has not confirmed the first.
   `covered_up_to` counts under its own identity of the mailboxes alone, and the next write takes it out once the session's own place has reached it.
   Where the session's record is gone, its first gap waits until its slice of fan-out has passed the log's end as the comparison first saw it, so fan-out's entries stand below that gap.
   Fan-out can still write its entry for the same loss later, where `envoy_fanout` alone is new or where a session's mark keeps the gap that it is owed, and then the session hears of it twice.

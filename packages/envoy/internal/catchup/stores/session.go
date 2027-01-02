@@ -59,8 +59,7 @@ func (l Leaving) MarshalJSON() ([]byte, error) {
 
 // Session retains fields whose detailed policy belongs to the mail rules as their original JSON.
 // NotedListLost and NotedListAgain are numbers of the log under LogID, and a new one starts both anew.
-// CoveredUpTo is the newest number of the mailbox when a gap with an open start was noted that the session's own place
-// has not reached yet.
+// CoveredUpTo is as mailrules.NoteOpenStart leaves it, until the session's own place has reached it.
 // MoveLost is the number of a move whose losses (native.TransferStart.Lost) no page of mail has judged yet.
 // FormerHandled is the number of the log up to which the former reader had handled mail, or confirmed it in its own
 // mailbox, when this session woke.

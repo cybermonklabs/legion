@@ -188,6 +188,7 @@ func (b *mailbox) judges(v copies.Viewer, entry copies.Entry, step *mailrules.Pa
 	if entry.Gap != nil {
 		since, open := mailrules.FanoutGapStart(entry.Gap.Reason, int64(entry.Gap.Since))
 		b.loses(mailrules.Gap{LastLost: entry.Seq, Since: since, OpenStart: open, Reason: entry.Gap.Reason}, &mailrules.Position{Seq: entry.Seq, LogID: entry.Header.LogID, LogSeq: entry.Gap.LastLostLogSeq})
+		b.losses[len(b.losses)-1].LossEntry = true
 		step.Disposition = "noted_fanout_gap"
 		return true
 	}

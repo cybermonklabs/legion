@@ -844,7 +844,9 @@ func TestTheWordOfAGoneProjectIsALossForAnyOther(t *testing.T) {
 	require.Empty(t, page.Gaps)
 
 	p = newPage(t)
-	box := p.lists(sleeper, recordAt(5), rowOn(5, 6, 7), ofReplica(removedFrom(sleeper, 6, 5), directTo(sleeper, 7, 6)))
+	record := recordAt(5)
+	record.CoveredUpTo = json.RawMessage(`{"mailbox_id":"` + lossMailbox + `","seq":10}`)
+	box := p.lists(sleeper, record, rowOn(5, 6, 7), ofReplica(removedFrom(sleeper, 6, 5), directTo(sleeper, 7, 6)))
 	p.lists(replacer, recordAt(0), native.FanoutRow{}, ofReplica())
 	page = p.reads()
 	require.Equal(t, []string{"ses_p 7"}, numbersOf(page))

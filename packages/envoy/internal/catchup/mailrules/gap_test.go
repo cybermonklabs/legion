@@ -394,7 +394,7 @@ func TestALossWithAnOpenStartTellsWhatFanoutHadWritten(t *testing.T) {
 	t.Parallel()
 	told := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 500, OpenStart: true}
 	entry := func(seq uint64) MailboxLoss {
-		return MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", Since: 50, OpenStart: true, Reason: "stood_still"}, Fanout: &Position{Seq: seq}}
+		return MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", Since: 50, OpenStart: true, Reason: "stood_still"}, Fanout: &Position{Seq: seq}, LossEntry: true}
 	}
 	record := NoteOpenStart(MailboxNumbers{MailboxID: "m", Gaps: []Gap{told}}, told, 5)
 	for _, noted := range []string{"", gapOne} {
