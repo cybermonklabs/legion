@@ -10,6 +10,7 @@ import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type { ConsumerDeliverySnapshot } from "../consumer-delivery";
 import type { LedgerState } from "../delivery-ledger";
+import { pullRequestFollowBase } from "../pull-request-view";
 import { rememberedTopics } from "../stream-topics";
 import { expandSubscriptionTopics } from "../transport";
 import type { FollowLists, FollowPayload, HostRecordPayloads, RecordView } from "./records";
@@ -419,7 +420,9 @@ const isRole = (topic: string): boolean => topic.startsWith(ROLE_TOPIC_PREFIX);
 /** `envoy-agent` and the listener take a name with a last `.>` for the topic before it as well. */
 function withBase(topic: string): readonly string[] {
   const base = topic.endsWith(".>") ? topic.slice(0, -2) : "";
-  return base.includes(".") && !/[*>]/.test(base) ? [base, topic] : [topic];
+  const pullRequest = pullRequestFollowBase(topic);
+  const bases = base.includes(".") && !/[*>]/.test(base) ? [base] : [];
+  return [...new Set([...(pullRequest === undefined ? [] : [pullRequest]), ...bases, topic])];
 }
 
 type AskedFile = { readonly state: string } & (

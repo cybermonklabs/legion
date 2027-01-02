@@ -64,6 +64,7 @@ import { parseFrameJSON } from "./frame-json";
 import { humanEditDiffBlock, humanEditHead } from "./human-edit";
 import { isDirectPost } from "./inbound-card";
 import { nodeChangeLines } from "./node-change";
+import { type PullRequestMemory, pullRequestMemoryOf, pullRequestView } from "./pull-request-view";
 import { sessionAnswerRelationPhrase } from "./session-answer-relations";
 
 const KNOWN_SOURCES: ReadonlySet<string> = new Set(ENVELOPE_SOURCES);
@@ -307,6 +308,7 @@ export type RenderInboundResult = {
   readonly pictures?: readonly string[];
   readonly cutItem?: CarriedItem;
   readonly payloadShownAsText?: string;
+  readonly endsFollows?: readonly string[];
 };
 
 export function isUserTurnCandidate(
@@ -1174,6 +1176,8 @@ export interface RenderInboundOptions {
   readonly skipNothing?: boolean;
   readonly late?: boolean;
   readonly namesRoleProject?: boolean;
+  readonly follows?: readonly string[] | undefined;
+  readonly pullRequests?: PullRequestMemory | undefined;
 }
 
 export type InboundEnvelopeReading =
@@ -1689,6 +1693,7 @@ export type InboundCardRecord = {
   readonly body_note?: string;
   readonly note?: string;
   readonly unrecognised?: string;
+  readonly ended?: string;
 };
 
 function roleAddress(claim: string, { namesRoleProject }: DispatchCardContext): string {
@@ -1822,6 +1827,14 @@ export function renderInbound(
   if (reading.kind === "unrecognised") return { skip: false, content: reading.content };
   const { envelope, parseIssues } = reading;
   if (privateRecordRefused(envelope, subject)) return { skip: true, content: "", envelope };
+  const pullRequest = pullRequestView({
+    envelope,
+    subject,
+    follows: options.follows,
+    memory: options.pullRequests ?? pullRequestMemoryOf(sessionID),
+    skipNothing: options.skipNothing === true,
+  });
+  if (pullRequest?.kind === "skip") return { skip: true, content: "", envelope };
   const context = dispatchCardContext(envelope, sessionID, subject, options);
   const dispatch =
     envelope.source === "dispatch" && envelope.payload !== undefined
@@ -1831,8 +1844,14 @@ export function renderInbound(
   if (dispatch?.kind === "notice") return { skip: false, content: dispatch.content, envelope };
   const event = dispatch?.kind === "event" ? dispatch : undefined;
   const unread = dispatch?.kind === "unrecognised" ? dispatch : undefined;
+  const record = inboundCardRecord(envelope, context, parseIssues, dispatch);
+  const ended = pullRequest?.kind === "show" ? pullRequest.ended : undefined;
   const { card, payloadShownAsText } = encodeInboundCard(
-    inboundCardRecord(envelope, context, parseIssues, dispatch),
+    pullRequest?.kind === "short"
+      ? { ...record, message: pullRequest.message }
+      : ended === undefined
+        ? record
+        : { ...record, ended: ended.line },
     envelope.payload,
     inboundCardBound(raw, wholeBody?.body),
     event?.targetedPost
@@ -1851,5 +1870,6 @@ export function renderInbound(
     ...(event === undefined || event.pictures.length === 0 ? {} : { pictures: event.pictures }),
     ...(event?.cutItem === undefined ? {} : { cutItem: event.cutItem }),
     ...(payloadShownAsText === undefined ? {} : { payloadShownAsText }),
+    ...(ended === undefined ? {} : { endsFollows: ended.topics }),
   };
 }

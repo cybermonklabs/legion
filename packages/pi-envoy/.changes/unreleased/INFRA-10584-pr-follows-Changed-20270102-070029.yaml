@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A session and a task subagent now see a short card of a pull request's checks, or the full settlement where they follow its `.checks` topic by that name, and no longer see its lifecycle events other than `closed`, `reopened` and `dequeued`. Once the `closed` card is in the conversation, the follows of that pull request end as an `envoy_unsubscribe` of them does, on the relay and on the native path. A person's unsubscribe in Dispatch can now also end the follows of a pull request.
+time: 2027-01-02T07:00:29.000000000Z
+custom:
+    Issue: INFRA-10584

@@ -177,6 +177,8 @@ export type PersonEnd =
 export interface SessionMailHarness {
   readonly stopWords: Readonly<Record<StopEnd, string>>;
   showsEveryEvent?(): boolean;
+  follows?(): readonly string[];
+  endFollows?(topics: readonly string[]): Promise<void>;
   handOn?(
     message: HostMessage & {
       readonly body: string;
@@ -1162,6 +1164,11 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     entry.placed = shown;
     return shownAs(shown, async (effect) => {
       await tellNotRun?.();
+      const ended = entry.rendered.endsFollows;
+      if (ended !== undefined && harness.endFollows !== undefined)
+        harness
+          .endFollows(ended)
+          .catch((error: unknown) => failed("the follows of a closed pull request stay", error));
       return inConversation(effect);
     });
   };
@@ -1557,6 +1564,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       renderInbound(body, reader, subject, undefined, {
         skipNothing: harness.showsEveryEvent?.() === true,
         namesRoleProject: true,
+        follows: harness.follows?.(),
       });
     const rendered = render(recipient);
     const author = rendered.dispatchActor;

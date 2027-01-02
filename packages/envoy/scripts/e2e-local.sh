@@ -1452,6 +1452,7 @@ fi
       import assert from "node:assert/strict";
       import { readFileSync, writeFileSync } from "node:fs";
       import { renderInbound } from "@legion/envoy-client/delivery";
+      import { createPullRequestMemory } from "@legion/envoy-client/pull-request-view";
       import { decode } from "@toon-format/toon";
 
       const envelopesFile = process.env.E2E_ENVELOPES_FILE;
@@ -1502,16 +1503,34 @@ fi
       const consumed = frames.filter((raw) => JSON.parse(raw).topic === sameNameTopic);
       assert.equal(consumed.length, 1, "the session must consume the same-name settlement once");
       assert.equal(consumed[0], published[0], "the session must consume the exact published envelope");
-      const sessionCard = renderInbound(consumed[0], sessionID);
+      const sessionCard = renderInbound(consumed[0], sessionID, sameNameTopic, undefined, {
+        pullRequests: createPullRequestMemory(),
+      });
       assert.equal(sessionCard.skip, false);
       assert.equal(sessionCard.payloadShownAsText, undefined);
-      const shown = decode(sessionCard.content).envoy.message;
+      const short = decode(sessionCard.content).envoy.message;
+      assert.equal(short.result, "failed", "a session that does not name the checks topic reads the short card");
+      assert.equal(short.sha, data.sha);
+      assert.deepEqual(short.counts, data.run_counts);
+      assert.deepEqual(short.failing_checks, data.failing_checks);
+      assert.equal(short.check_run_details, undefined, "the short card holds no run list");
+      assert.equal(short.check_runs, undefined, "the short card holds no run list");
+      const namedCard = renderInbound(consumed[0], sessionID, sameNameTopic, undefined, {
+        follows: [sameNameTopic],
+        pullRequests: createPullRequestMemory(),
+      });
+      assert.equal(namedCard.skip, false);
+      assert.equal(namedCard.payloadShownAsText, undefined);
+      const shown = decode(namedCard.content).envoy.message;
       assert.deepEqual(shown.check_run_details, data.check_run_details,
-        "generic TOON rendering must retain both run identities and outcomes");
+        "a session that names the checks topic reads both run identities and outcomes");
       assert.deepEqual(shown.run_counts, data.run_counts);
       assert.deepEqual(shown.failing_checks, data.failing_checks);
-      console.log("PASS: same-named checks retain failed 101/experiment-tests/701 and passed 102/grade-tests/702 through signed webhooks, publication, the session consumer and TOON rendering");
-      const rendered = envelopes.map((raw) => renderInbound(raw, sessionID).content);
+      console.log("PASS: same-named checks retain failed 101/experiment-tests/701 and passed 102/grade-tests/702 through signed webhooks, publication, the session consumer and TOON rendering, in the short card and in the full card of a session that names the checks topic");
+      const rendered = envelopes
+        .map((raw) => renderInbound(raw, sessionID))
+        .filter((card) => !card.skip)
+        .map((card) => card.content);
       writeFileSync(renderedTSFile, `${rendered.join("\n\n")}\n`);
     '
 )

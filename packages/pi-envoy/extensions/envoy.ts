@@ -5124,6 +5124,39 @@ function installDelivery(
     return claim;
   };
 
+  const followsOf = (session: string): readonly string[] | undefined =>
+    session === vars.sessionID ? [...followed] : undefined;
+  const endFollowsAsTool = async (
+    context: SessionContext | undefined,
+    topics: readonly string[]
+  ): Promise<void> => {
+    if (context === undefined) throw new LoggableError("the session has no context yet");
+    const { content, details, isError } = await later.execute(
+      EnvoyToolOperation.unsubscribe,
+      { topics: [...topics] },
+      context,
+      undefined
+    );
+    const [answer] = content;
+    const thrown = answer?.type === "text" ? answer.text : "";
+    const error = isError === true ? thrown : details.registration_error;
+    if (error !== undefined) throw new LoggableError(messageFor(error));
+  };
+  const endSessionFollows = async (session: string, topics: readonly string[]): Promise<void> => {
+    if (session !== vars.sessionID) throw new LoggableError("the session was left");
+    await endFollowsAsTool(vars.activeSessionContext, topics);
+  };
+  const endShownFollows = (session: string, topics: readonly string[] | undefined): void => {
+    if (topics === undefined || topics.length === 0) return;
+    endSessionFollows(session, topics).catch((error: unknown) => {
+      logger.warn("envoy: the follows of a closed pull request stay", {
+        topics,
+        sessionID: session,
+        error: messageFor(error),
+      });
+    });
+  };
+
   const renderFrame = (
     { data, subject, late }: Pick<ConsumerFrame, "data" | "subject" | "late">,
     session: string,
@@ -5132,6 +5165,7 @@ function installDelivery(
     renderInbound(data, session, subject, wholeBody, {
       skipNothing: publishedInterface?.roleClaim.controllerProcess === true,
       late,
+      follows: followsOf(session),
     });
 
   const wentBack = returnsLog((line) => logger.warn(`envoy: ${line}`));
@@ -5237,6 +5271,7 @@ function installDelivery(
     void work.effect.then(
       ({ kind }) => {
         if (kind === "withdrawn") endCopy?.();
+        if (kind === "conversation") endShownFollows(session, rendered.endsFollows);
       },
       () => endCopy?.()
     );
@@ -5908,10 +5943,12 @@ function installDelivery(
     named: readonly string[],
     askedAt = Number.POSITIVE_INFINITY
   ): readonly string[] =>
-    endedTopics(named, (topic) => topics.get(topic)?.isAsked === true).filter((topic) => {
-      const followedAt = topics.get(topic)?.askedAt ?? Number.NEGATIVE_INFINITY;
-      return askedAt >= followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
-    });
+    endedTopics(named, (topic) => topics.get(topic)?.isAsked === true, topics.keys()).filter(
+      (topic) => {
+        const followedAt = topics.get(topic)?.askedAt ?? Number.NEGATIVE_INFINITY;
+        return askedAt >= followedAt - FOLLOW_CLOCK_ALLOWANCE_MS;
+      }
+    );
   const followingSubagents = (mail: StoredMail): readonly SubagentTopicTarget[] =>
     reachesPrivateStreamSubject("", mail.subject)
       ? []
@@ -7091,6 +7128,9 @@ function installDelivery(
   return {
     RESUBSCRIBE_DELAY_MS,
     followed,
+    followsOf,
+    endFollowsAsTool,
+    endSessionFollows,
     openTargets,
     subagentTargets,
     directSubagents,
@@ -9462,6 +9502,8 @@ function installMailHarness(
     handOnNative,
     noteInbox,
     stillHandling,
+    followsOf,
+    endSessionFollows,
   } = scope;
   const isController = (): boolean => publishedInterface?.roleClaim.controllerProcess === true;
 
@@ -9492,6 +9534,7 @@ function installMailHarness(
         renderInbound(JSON.stringify(envelope), session, subject, body, {
           skipNothing: isController(),
           namesRoleProject: true,
+          follows: followsOf(session),
         });
       const known = whole === undefined ? rendered : again(whole);
       return await renderWithWholeBody(known, session, dispatch, again);
@@ -9501,6 +9544,8 @@ function installMailHarness(
       records,
       unwritten,
       showsEveryEvent: isController,
+      follows: () => followsOf(session) ?? [],
+      endFollows: (topics) => endSessionFollows(session, topics),
       requireHere() {
         if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
@@ -11646,6 +11691,7 @@ function installSubagentRelays(
     registerSession,
     sharedInterestTurns,
     inTopicTurns,
+    endFollowsAsTool,
   } = scope;
   const isSubagent = subagentSessionCheck();
 
@@ -11968,7 +12014,9 @@ function installSubagentRelays(
     open: () => !vars.shuttingDown,
     notice: (text) => showSubagentNotice(pi, vars.subagentContext, text),
     deliver: async (frame, direct) => {
-      const rendered = direct ?? renderInbound(frame.data, vars.subagentID, frame.subject);
+      const follows = [...subagentTopicTarget.topics.keys()];
+      const rendered =
+        direct ?? renderInbound(frame.data, vars.subagentID, frame.subject, undefined, { follows });
       if (rendered.skip || rendered.delivery !== undefined) return;
       const identity = direct?.subagentIdentity ?? frameIdentity(vars.subagentID, rendered, frame);
       try {
@@ -11978,6 +12026,16 @@ function installSubagentRelays(
           direct && { mayBeRepeat: direct.mayBeRepeat === true }
         );
         if (rendered.envelope !== undefined && !vars.shuttingDown) noteInbox(rendered.envelope);
+        const ended = rendered.endsFollows;
+        if (ended !== undefined) {
+          endFollowsAsTool(vars.subagentContext, ended).catch((error: unknown) => {
+            logger.warn("envoy: the follows of a closed pull request stay", {
+              topics: ended,
+              sessionID: vars.subagentID,
+              error: messageFor(error),
+            });
+          });
+        }
       } catch (error) {
         if (direct !== undefined || childRefusalOf(error) === "at-work") throw error;
         scrubbedHostLogger.warn("envoy: a topic event could not be written to its subagent", {

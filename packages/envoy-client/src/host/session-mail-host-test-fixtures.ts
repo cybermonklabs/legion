@@ -410,6 +410,11 @@ export class World {
   writes = 0;
   kill: { readonly at: number; readonly when: "before" | "after" } | undefined;
   losesAnswerAt: number | undefined;
+  follows: readonly string[] = [];
+  readonly ended: (readonly string[])[] = [];
+  endFollows: (topics: readonly string[]) => Promise<void> = async (topics) => {
+    this.ended.push(topics);
+  };
   #waiting: (() => void)[] = [];
   #process: Process | undefined;
   #ids = 0;
@@ -792,6 +797,8 @@ export class Process {
       [...lines, words].join("\n");
     return {
       stopWords: STOP_WORDS,
+      follows: () => world.follows,
+      endFollows: (topics) => world.endFollows(topics),
       show: (message, begin, owe) => {
         const { identity, rendered, lines, startsTurn } = message;
         world.shown.push(message);

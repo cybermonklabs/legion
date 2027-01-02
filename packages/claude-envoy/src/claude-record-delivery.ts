@@ -976,6 +976,8 @@ export interface ClaudeRecordDeliveryOptions {
   readonly markStarted?: (attemptKey: string) => Promise<void>
   readonly runningTurns?: Set<ActiveDelivery>
   readonly endsOnNative?: (identity: HandledIdentity) => Promise<void> | undefined
+  readonly follows?: () => readonly string[]
+  readonly endFollows?: (topics: readonly string[]) => void
 }
 
 type DeliveryMessage = Parameters<ChannelDeliveryPath["enqueue"]>[0]
@@ -1061,8 +1063,9 @@ export function createClaudeRecordDelivery(
         return Promise.reject(new Error("this session's delivery records are not open"))
       }
       const recipient = runtime.binding.sessionId
+      const follows = input.follows?.()
       const render = (body?: WholeBody): RenderInboundResult =>
-        renderInbound(raw, recipient, subject, body, { late: late === true })
+        renderInbound(raw, recipient, subject, body, { late: late === true, follows })
       const rendered = render()
       const identity = owed ?? frameIdentity(recipient, rendered, frame)
       const saved = Promise.withResolvers<true>()
@@ -1440,11 +1443,9 @@ export function createClaudeRecordDelivery(
         if (typeof written === "object" && "settlement" in written) {
           await requestCarries(written.settlement)
         } else if (!isHeld) runtime.carried(identity)
-        return {
-          kind: "conversation",
-          shown: true,
-          effect: await runtime.row(identity, check, undefined, isHeld),
-        }
+        const effect = await runtime.row(identity, check, undefined, isHeld)
+        if (rendered.endsFollows !== undefined) input.endFollows?.(rendered.endsFollows)
+        return { kind: "conversation", shown: true, effect }
       }
 
       const writeCard = async (admit: () => void): Promise<ConfirmedOutcome> => {

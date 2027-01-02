@@ -234,6 +234,15 @@ Each host supplies the session identity, working directory and shell environment
 - Every inbound envelope renders through `renderInbound`, which never throws on a frame: a throw would fail every delivery of it.
   On the native path a card writes its sender's role with that role's project, which it reads from the sender's claim: the message's own project is the one it was sent to.
 
+- A GitHub pull request reaches the agent through one rule, `pullRequestView` (`src/pull-request-view.ts`), which `renderInbound` applies on every host.
+  Of the events on `…pr.<n>`, only `closed`, `reopened` and `dequeued` show, since the others said nothing an agent acts on and came by the hundred.
+  A settlement on `…pr.<n>.checks` shows as a short card of its result, worked out from `check_run_details`, unless the session follows that topic by its own name (`follows` of `RenderInboundOptions`); a caller that cannot name the session's follows gets the short card.
+  A settlement of a commit that is not the newest head the session knows from a `…pr.<n>` event shows nothing, nor does a re-settlement whose result and failing checks did not change.
+  What the session knows is kept in memory for each session of the process (`pullRequestMemoryOf`) and keyed by the message, so a message that renders again gets the same answer, and a restart that forgets it shows one settlement more.
+  A session that shows every event (`skipNothing`) gets every card in full, as before.
+  A `closed` card names the session's follows of that pull request (`endsFollows`) and says that they end.
+  Each host ends them through its own unsubscribe once the card is in the conversation, on native through the harness's `endFollows`, and a failure there is logged and holds up no message.
+
 - A host without records answers the relay `done` only once it wrote, skipped or refused a frame, or told someone it failed; otherwise it answers `nak` and the frame stays on the stream.
   The consumer redelivers what is not acknowledged, so the delivery ledger records what the host wrote and keeps a frame from showing twice.
   A ledger save waits for the one before it and is dropped once the host has left the session or stops, so each host calls `leave` first: that hands over at once what no save holds yet, frames and followed topics alike.
@@ -397,7 +406,7 @@ Each host supplies the session identity, working directory and shell environment
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A removal event without an id ends no follow, and the log names its topics.
-  It ends only follows of topics under `notifications.dispatch.`, and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
+  It ends only follows of topics under `notifications.dispatch.` and of one pull request (`namesPullRequestTopic`), and `X.>` also ends `X`, unless the agent asked for `X` by its own name.
   The topic of an issue has two spellings, with its project and without it, and the listener holds them as one interest.
   So a request that names one spelling ends both (`topicForms`), and a follow made again in either one stays.
   One spelling of `X.>` also leaves an `X` that the agent asked for in the other.
@@ -555,6 +564,9 @@ Each host supplies the session identity, working directory and shell environment
   In Oh My Pi an unfollow of the agent or of a person ends that time sooner, once the listener has confirmed it.
   Only a follow after such an end moves the time forward: a second process can follow a topic that is still followed, and a message from before its follow must still be shown.
   From then on the time of the ended follow no longer counts, also where a process that has not read of the end saves it once more.
+
+- A follow of a literal topic of one pull request (`…pr.<n>.<rest>` or `…pr_workflow.<n>.<rest>`) also follows `…pr.<n>` (`expandSubscriptionTopics`), so the session hears the `closed` event that ends its follows of that pull request.
+  A removal ends that `…pr.<n>` with the last followed topic that adds it, unless the agent asked for it by its own name (`endedTopics`).
 
 - A topic that the agent asked for by its own name stays when the agent removes `<topic>.>`, until the agent names the topic itself (`src/host/followed-topics.ts`).
   In Oh My Pi the agent's unfollow changes nothing until its turn, so one that is stopped before then leaves every topic and every name as it was.

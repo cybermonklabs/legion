@@ -82,17 +82,23 @@ const TOPIC_GUIDE =
   `- Start with \`notifications.\` or a literal namespace (${SHORT_TOPIC_NAMESPACES.join(", ")}). ` +
   "Envoy adds the missing prefix. Use `*` for one token and `>` for one or more trailing tokens. " +
   "Use a literal first token. Patterns that reach private topics you cannot read may stay local without a warning. " +
-  "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`.\n" +
+  "A trailing `>` does not match the base. Envoy adds `<subject>` for a literal `<subject>.>`. " +
+  "For a literal `github.<owner>.<repo>.pr.<n>.<kind>` or `github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` topic, Envoy also adds `github.<owner>.<repo>.pr.<n>`, so the follow ends when the pull request closes.\n" +
   "- Team: subscribe to `notifications.team.<name>.>` before the publish. " +
   "Use `agent.<session_id>` only for your own inbox. Messages on `notifications.role.<role>` are routed to the role holder, set with `envoy_role_set`.\n" +
   "- GitHub: in owner, repository, branch, tag and workflow file names, write `_` for each dot, `*`, `>`, white space and control character. " +
   "For example, use `github.acme.site_io` for `acme/site.io`.\n" +
   "- Pull request: subscribe to `github.<owner>.<repo>.pr.<n>.>`. " +
-  "The base topic carries lifecycle events, such as `opened`, `synchronize`, `closed` and `dequeued`. " +
-  "Read `merged`, `merge_commit_sha`, `merged_by` and `head_sha` on `closed`. " +
-  "Read `reason` on `dequeued`, `auto_merge_enabled` or `auto_merge_disabled`. " +
-  "The other topics end in `.comment`, `.review`, `.mention`, `.checks` or `.merge_state`.\n" +
-  "- Checks: wait for `.checks` with the commit's `sha`. For the same `sha`, an event with " +
+  "You are shown its comments, reviews and mentions, a conflict with its base " +
+  "(`.merge_state`, once per conflicting head; read `head_sha` and `base_ref`), " +
+  "`closed` (read `merged`, `merge_commit_sha` and `merged_by`), `reopened`, `dequeued` (read `reason`), " +
+  "and a short checks card for its newest commit each time the result changes. " +
+  "Other lifecycle events are not shown. " +
+  "After you are shown `closed`, this session no longer follows the pull request; subscribe again to follow it.\n" +
+  "- Checks: the short card gives `sha`, `result` (`passed`, `failed`, `incomplete` or `unknown`), " +
+  "the counts and `failing_checks`. Wait for a card whose `sha` is the head you pushed. " +
+  "To see each run of every settlement, subscribe to `github.<owner>.<repo>.pr.<n>.checks` by that name; " +
+  "you are then shown each full settlement. For the same `sha`, an event with " +
   '`superseded_settlement: "true"` updates an earlier settlement. ' +
   "Read each run by its own ID in `check_run_details`, same-named runs included, with its `group` and `disposition`. " +
   "`run_counts` counts them, `failing_checks` links the current failed ones and `superseded_run_ids` names replaced ones. " +
@@ -103,8 +109,6 @@ const TOPIC_GUIDE =
   "A `skipped` run did not run on that commit. For each `statuses` context, keep the latest `created_at`. " +
   "Keep a context when the next settlement omits it. " +
   "Read `references/check-settlement.md` in the Envoy skill for the check and status fields.\n" +
-  "- Merge conflicts: subscribe to the pull request family above. Envoy sends `.merge_state` to your inbox once per conflicting head. " +
-  "Read `head_sha` and `base_ref` to identify the conflict.\n" +
   "- Other GitHub topics end in `issue.<n>`, `issue.<n>.comment`, `issue.<n>.mention`, `mention`, " +
   "`push.branch.<name>`, `push.tag.<name>` or `workflow.<file>.<action>`. Pull-request runs normally appear in checks instead. " +
   "To wait for one workflow run of a pull request, subscribe to `github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>` " +

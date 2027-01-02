@@ -1446,6 +1446,8 @@ interface ChannelDeliveryInputOf<Notification, Routing, Take> {
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
   readonly onDeferredGapDisplayed?: () => void
+  readonly follows?: () => readonly string[]
+  readonly endFollows?: (topics: readonly string[]) => void
 }
 
 type ChannelDeliveryInput = ChannelDeliveryInputOf<
@@ -2051,14 +2053,15 @@ interface WholeBodyContext {
   readonly raw: string
   readonly subject: string
   readonly recipient: string
+  readonly follows: readonly string[] | undefined
 }
 
 async function readWholeBody(context: WholeBodyContext): Promise<RenderInboundResult> {
-  const { input, rendered, raw, subject, recipient } = context
+  const { input, rendered, raw, subject, recipient, follows } = context
   return input.dispatch === undefined
     ? rendered
     : renderWithWholeBody(rendered, recipient, input.dispatch, (whole) =>
-        renderInbound(raw, recipient, subject, whole),
+        renderInbound(raw, recipient, subject, whole, { follows }),
       )
 }
 
@@ -2241,7 +2244,11 @@ export function createChannelDelivery(
   return {
     enqueue({ subject, raw, late, frame, deliveryKey }, lifetime) {
       const recipient = input.identity.id
-      const rendered = renderInbound(raw, recipient, subject)
+      const follows = input.follows?.()
+      const rendered = renderInbound(raw, recipient, subject, undefined, { follows })
+      const endFollows = (): void => {
+        if (rendered.endsFollows !== undefined) input.endFollows?.(rendered.endsFollows)
+      }
       if (rendered.skip) return vars.tail.then(() => false)
       const malformed = refuseMalformedDelivery({ input, vars, rendered, lifetime, recipient })
       if (malformed !== undefined) return malformed
@@ -2304,7 +2311,7 @@ export function createChannelDelivery(
         }
         const shown =
           write === undefined
-            ? await readWholeBody({ input, rendered, raw, subject, recipient })
+            ? await readWholeBody({ input, rendered, raw, subject, recipient, follows })
             : rendered
         const outcome =
           write === undefined
@@ -2325,15 +2332,15 @@ export function createChannelDelivery(
               })
             : await write.handoff()
         if (typeof outcome === "object" && "settlement" in outcome) {
+          const receipt = "receipt" in outcome ? outcome.receipt : undefined
           return {
             waits: true,
-            ...("receipt" in outcome && outcome.receipt !== undefined
-              ? { receipt: outcome.receipt }
-              : {}),
+            ...(receipt === undefined ? {} : { receipt: () => receipt().then(endFollows) }),
             settlement: outcome.settlement.then((end) => {
               if (end === "withdrawn") return end
               recordShownTake({ input, rendered, recipient, write, outcome: "taken" })
               list(rendered)
+              if (receipt === undefined) endFollows()
               return true
             }),
           }
@@ -2352,7 +2359,8 @@ export function createChannelDelivery(
         checkSession()
         recordShownTake({ input, rendered, recipient, write, outcome: takenOutcome })
         list(rendered)
-        if (pending !== undefined) return { receipt: pending }
+        if (pending !== undefined) return { receipt: pending.then(endFollows) }
+        endFollows()
         return true
       })
       return reservedDeliveryResult({ ...personQueuePart, entry, run })
@@ -2709,6 +2717,7 @@ interface ChannelSessionLaterOf<Turns> {
   registrations: RegistrationLane<SubscribeResult | undefined>
   heartbeat: (fromRetry?: boolean) => Promise<void>
   replaced: (reason: string) => void
+  unfollow: (topics: readonly string[] | undefined) => Promise<UnsubscribeAnswer>
   removalFollows: Pick<
     RemovalHost,
     "turns" | "isFollowed" | "isFollowedAfter" | "cleared" | "inTurn" | "unfollow"
@@ -2946,6 +2955,22 @@ function installChannelSetup<Host extends object, Mod>(
     claudeRecordLifetime()
   if (vars.shuttingDown) void closeRecords()
   else options.startSignal?.addEventListener("abort", closeRecords, { once: true })
+  const userFollows = (): readonly string[] => [...userTopics]
+  const endCardFollows = (topics: readonly string[]): Promise<void> =>
+    later.unfollow(topics).then(
+      ({ registration_error: error, warnings = [] }) => {
+        const trouble = [...(error === undefined ? [] : [error]), ...warnings]
+        if (trouble.length === 0) return
+        sessionStderr(
+          `envoy-channel: the end of the follows of a closed pull request (${topics.join(", ")}) is not complete — ${trouble.join("; ")}\n`,
+        )
+      },
+      (error: unknown) => {
+        sessionStderr(
+          `envoy-channel: the follows of a closed pull request stay (${topics.join(", ")}) — ${messageFor(error)}\n`,
+        )
+      },
+    )
   const legacyInput: ChannelDeliveryInput = {
     identity,
     notifier: options.notifier,
@@ -2969,6 +2994,8 @@ function installChannelSetup<Host extends object, Mod>(
         }
       }
     },
+    follows: userFollows,
+    endFollows: endCardFollows,
   }
   const { bridgeQueue, unreadPersonMessages } = legacyInput
   const legacyDelivery = createChannelDelivery(legacyInput)
@@ -3170,6 +3197,8 @@ function installChannelSetup<Host extends object, Mod>(
     reply,
     deliveryReply,
     userTopics,
+    userFollows,
+    endCardFollows,
     topicTurns,
     sessionStderr,
     landing,
@@ -3405,6 +3434,7 @@ function installRelay(
   const {
     identity,
     userTopics,
+    userFollows,
     topicTurns,
     sessionStderr,
     delivery,
@@ -3660,7 +3690,12 @@ function installRelay(
                 if (records === undefined || sessionId !== records.binding.sessionId) return false
                 if (!(await ledger.liveFailed(sessionId, envelope, error))) return false
                 await records.complete(
-                  frameIdentity(sessionId, renderInbound(JSON.stringify(envelope), sessionId)),
+                  frameIdentity(
+                    sessionId,
+                    renderInbound(JSON.stringify(envelope), sessionId, undefined, undefined, {
+                      follows: userFollows(),
+                    }),
+                  ),
                   { kind: "failed", shown: false, reason: messageFor(error) },
                 )
                 return true
@@ -4278,6 +4313,8 @@ function installRecordRestore(
     showStatus,
     ledger,
     userTopics,
+    userFollows,
+    endCardFollows,
     deliveryReply,
     tellAnswer,
     bridgeQueue,
@@ -4543,6 +4580,8 @@ function installRecordRestore(
       endsOnNative: (identity) => vars.native?.untilEnded(identity),
       markStarted: (attemptKey) =>
         markCommandStarted(userTurnStateFile(options.stateDirectory, sessionId), attemptKey),
+      follows: userFollows,
+      endFollows: endCardFollows,
     })
     await restoreTurns()
     const { cleared } = vars
@@ -5728,6 +5767,8 @@ function nativeChannelHost(
           }
         },
         warn: (refusal) => log(acceptRefused(refusal)),
+        follows: scope.userFollows,
+        endFollows: scope.endCardFollows,
       }),
     removals: () => ({
       ...scope.removalFollows(),
@@ -5921,6 +5962,41 @@ export async function startChannelSession<Host extends object = never, Mod = nev
     endTraffic()
     void closeRecords()
     options.replaced?.()
+  }
+  later.unfollow = async (topics: readonly string[] | undefined): Promise<UnsubscribeAnswer> => {
+    const requested = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
+    const answered = {
+      named: topics === undefined ? undefined : requested,
+      inbox: vars.directSubject,
+      role: vars.heldRole,
+    }
+    const removed = requested.filter((topic) => userTopics.delete(topic))
+    const registryOnly = namedShortRegistryRemovals(
+      topics === undefined ? undefined : requested,
+      removed,
+      vars.shortRegistryKeys,
+    )
+    if (removed.length === 0 && registryOnly === undefined) {
+      return unsubscribeAnswer({ ...answered, removed })
+    }
+    const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
+    const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
+    vars.native?.changed(unregistered, "unfollow")
+    const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
+      () => undefined,
+      messageFor,
+    )
+    const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
+    const error = await unsubscribing
+    return unsubscribeAnswer({
+      ...answered,
+      removed:
+        registryOnly === undefined || error !== undefined
+          ? removed
+          : [...removed, ...registryOnly.keys()],
+      warnings: isSaved ? [] : [FOLLOW_NOT_SAVED],
+      error,
+    })
   }
 
   let areInterestsAdopted = options.hostRecords !== undefined
@@ -6254,39 +6330,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       }),
     async unfollow(topics) {
       refuseWhileStopping("envoy_unsubscribe")
-      const requested = topics === undefined ? [...userTopics] : userTopics.endedBy(topics)
-      const answered = {
-        named: topics === undefined ? undefined : requested,
-        inbox: vars.directSubject,
-        role: vars.heldRole,
-      }
-      const removed = requested.filter((topic) => userTopics.delete(topic))
-      const registryOnly = namedShortRegistryRemovals(
-        topics === undefined ? undefined : requested,
-        removed,
-        vars.shortRegistryKeys,
-      )
-      if (removed.length === 0 && registryOnly === undefined) {
-        return unsubscribeAnswer({ ...answered, removed })
-      }
-      const unregistered = removed.filter((topic) => !topic.startsWith(ROLE_TOPIC_PREFIX))
-      const exactShortKeys = registryOnly === undefined ? [] : [...registryOnly.values()]
-      vars.native?.changed(unregistered, "unfollow")
-      const unsubscribing = dropFromTopicsAndRegistry(removed, unregistered, exactShortKeys).then(
-        () => undefined,
-        messageFor,
-      )
-      const isSaved = await ledger.followedChanged(unregistered, exactShortKeys)
-      const error = await unsubscribing
-      return unsubscribeAnswer({
-        ...answered,
-        removed:
-          registryOnly === undefined || error !== undefined
-            ? removed
-            : [...removed, ...registryOnly.keys()],
-        warnings: isSaved ? [] : [FOLLOW_NOT_SAVED],
-        error,
-      })
+      return await later.unfollow(topics)
     },
     onRoleRegained(hook) {
       rememberRegainHook({ vars, hook })

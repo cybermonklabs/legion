@@ -542,6 +542,91 @@ describe("what the agent reads on native", () => {
     for (const { rendered } of world.shown) expect(rendered.content).not.toContain("the reference");
   });
 
+  const PULL_REQUEST = "notifications.github.acme.widgets.pr.7";
+  const github = (id: string, topic: string, payload: object) => {
+    const { source_session: _, ...own } = message(id).envelope;
+    const envelope = { ...own, source: "github" as const, topic, payload: JSON.stringify(payload) };
+    return message(id, "", {
+      envelope,
+      mail: { body: JSON.stringify(envelope), origin_subject: topic },
+    });
+  };
+  const closed = (id: string) =>
+    github(id, PULL_REQUEST, {
+      kind: "pr",
+      action: "closed",
+      repo: "acme/widgets",
+      number: "7",
+      head_sha: "abc",
+      merged: true,
+    });
+
+  test("a closed pull request ends the session's follows of it through the harness once it shows", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`, "notifications.team.alpha"];
+    const process = await world.start();
+    world.isBusy = true;
+    const key = process.give(closed("m-closed"));
+    await world.settle();
+    expect(world.ended).toEqual([]);
+    await world.becomeFree();
+    expect(process.answerTo(key)).toBe("handled");
+    await world.settle();
+    expect(world.ended).toEqual([[`${PULL_REQUEST}.>`]]);
+    expect(world.shown.map(({ rendered }) => rendered.content).join("\n")).toContain(
+      "this session no longer follows pull request acme/widgets#7"
+    );
+  });
+
+  test("a closed pull request that never shows ends no follow", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`];
+    world.isNeverShown = true;
+    const process = await world.start();
+    await process.handle(closed("m-closed"));
+    await world.settle();
+    expect(world.ended).toEqual([]);
+  });
+
+  test("a failed end of a pull request's follows is logged and holds up no message", async () => {
+    const world = new World();
+    world.follows = [`${PULL_REQUEST}.>`];
+    world.endFollows = async () => {
+      throw new Error("the listener did not answer");
+    };
+    const process = await world.start();
+    expect(await process.handle(closed("m-closed"))).toBe("handled");
+    expect(await process.handle(message("m-next", "next"))).toBe("handled");
+    await world.settle();
+    expect(world.logged.join("\n")).toContain("the listener did not answer");
+  });
+
+  test("a settlement shows in full to a session that names its checks topic, and short to one that follows the pull request", async () => {
+    const settlement = {
+      kind: "checks",
+      repo: "acme/widgets",
+      number: "7",
+      sha: "abc",
+      failing_checks: [],
+      check_run_details: [
+        { name: "test", id: 1, status: "completed", group: "passed", disposition: "current" },
+      ],
+    };
+    const checks = `${PULL_REQUEST}.checks`;
+    for (const [id, follows, full] of [
+      ["m-named", [`${PULL_REQUEST}.>`, checks], true],
+      ["m-wildcard", [`${PULL_REQUEST}.>`], false],
+    ] as const) {
+      const world = new World();
+      world.follows = follows;
+      const process = await world.start();
+      expect(await process.handle(github(id, checks, settlement))).toBe("handled");
+      const [shown] = world.shown;
+      expect(shown?.rendered.content.includes("check_run_details")).toBe(full);
+      expect(shown?.rendered.content).toContain("passed");
+    }
+  });
+
   test("a CI event without its text shows once, also where a later program gets it with its text, at whichever write the first one ends", async () => {
     const event = (envelope: Partial<Envelope>, item: Parameters<typeof message>[2] = {}) => {
       const { source_session: _, ...own } = message("ci").envelope;

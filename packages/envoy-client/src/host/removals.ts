@@ -11,6 +11,7 @@ import type { LedgerState } from "../delivery-ledger";
 import { answeredByOlderBuild, type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { subscriptionRemoval } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
+import { namesPullRequestTopic } from "../pull-request-view";
 import { rfc3339MillisIfSet } from "../rfc3339";
 import { isInboxOrRoleTopic, rememberedTopics } from "../stream-topics";
 import {
@@ -620,7 +621,9 @@ export async function claimIn(
     const follows = unsaved === undefined ? saved : followsAfter(saved, unsaved);
     const names = new Set(follows?.asked);
     const ended = new Set(
-      endedTopics(named, (topic) => names.has(topic)).filter((topic) => !isKept(topic))
+      endedTopics(named, (topic) => names.has(topic), follows?.topics).filter(
+        (topic) => !isKept(topic)
+      )
     );
     const stays = new Set(follows?.topics.filter((topic) => !ended.has(topic)));
     return noLongerFollowed([...ended], (topic) => stays.has(topic));
@@ -749,8 +752,9 @@ export function createFollowWriter(records: FollowRecords): FollowWriter {
   };
 }
 
-const isDispatchTopic = (topic: string): boolean =>
-  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX);
+const mayBeRemoved = (topic: string): boolean =>
+  normalizeSubscriptionTopic(topic).startsWith(DISPATCH_TOPIC_PREFIX) ||
+  namesPullRequestTopic(topic);
 
 export function removalRequest(
   { data, storedAtMs }: { readonly data: string; readonly storedAtMs: number },
@@ -917,10 +921,12 @@ export function createRemovals(
   };
 
   const carryOut = async ({ eventId, topics, askedAt }: RemovalRequest): Promise<void> => {
-    const named = topics.filter(isDispatchTopic);
-    const foreign = topics.filter((topic) => topic !== "" && !isDispatchTopic(topic));
+    const named = topics.filter(mayBeRemoved);
+    const foreign = topics.filter((topic) => topic !== "" && !mayBeRemoved(topic));
     if (foreign.length > 0) {
-      host.log(`request ${eventId} names topics that are not Dispatch's: ${foreign.join(", ")}`);
+      host.log(
+        `request ${eventId} names topics that are neither Dispatch's nor a pull request's: ${foreign.join(", ")}`
+      );
       if (named.length === 0) return;
     }
     if (!known.has(eventId) && !takenOut.has(eventId)) {

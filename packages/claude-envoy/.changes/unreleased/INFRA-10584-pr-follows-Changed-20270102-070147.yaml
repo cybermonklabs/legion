@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Claude Code and Codex sessions no longer see a card for each push, label or other action on a pull
+  request they follow: only closed, reopened and dequeued show. A check settlement shows as a short card
+  with its result, unless the session follows that checks topic. Once the closed card of a pull request is
+  shown, the session stops following that pull request, as `envoy_unsubscribe` would, and the card says how
+  to follow it again. A Dispatch unsubscribe request can now end pull request topics.
+time: 2027-01-02T07:01:47Z
+custom:
+  Issue: INFRA-10584

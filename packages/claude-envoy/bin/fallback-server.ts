@@ -201,7 +201,27 @@ const topicTracker = createTopicTracker()
 
 const serverOptions: FallbackServerOptions =
   relay && sessionId
-    ? { socketPath, warn, relay: { connection: relay, sessionId } }
+    ? {
+        socketPath,
+        warn,
+        relay: { connection: relay, sessionId },
+        ...(envoyClient === undefined || identity === undefined
+          ? {}
+          : {
+              follows: {
+                topics: () => [...topicTracker.followed],
+                end: (topics: readonly string[]) =>
+                  executeFallbackTool(
+                    identity,
+                    envoyClient,
+                    topicTracker,
+                    "envoy_unsubscribe",
+                    { topics },
+                    stopping,
+                  ),
+              },
+            }),
+      }
     : { socketPath, warn }
 const server = createFallbackServer(serverOptions)
 

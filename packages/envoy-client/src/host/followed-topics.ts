@@ -4,13 +4,36 @@ import { expandSubscriptionTopics } from "../transport";
 export const removalTopics = (topics: readonly string[]): readonly string[] =>
   expandSubscriptionTopics(topics.map(normalizeSubscriptionTopic).flatMap(topicForms));
 
+const safelyExpanded = (topic: string): readonly string[] => {
+  try {
+    return expandSubscriptionTopics([topic]);
+  } catch (error) {
+    if (error instanceof TypeError) return [];
+    throw error;
+  }
+};
+
 export function endedTopics(
   named: readonly string[],
-  isAsked: (topic: string) => boolean
+  isAsked: (topic: string) => boolean,
+  followed: Iterable<string> = []
 ): readonly string[] {
   const names = new Set(named.map(normalizeSubscriptionTopic).flatMap(topicForms));
-  return removalTopics(named).filter(
-    (topic) => names.has(topic) || !topicForms(topic).some((form) => isAsked(form))
+  const leaving = removalTopics(named);
+  const gone = new Set(leaving);
+  const addedByStaying = new Set(
+    [...followed]
+      .filter(
+        (topic) => !topicForms(normalizeSubscriptionTopic(topic)).some((form) => gone.has(form))
+      )
+      .flatMap((topic) =>
+        safelyExpanded(topic).filter((added) => added !== normalizeSubscriptionTopic(topic))
+      )
+  );
+  return leaving.filter(
+    (topic) =>
+      names.has(topic) ||
+      (!topicForms(topic).some((form) => isAsked(form)) && !addedByStaying.has(topic))
   );
 }
 
@@ -61,7 +84,11 @@ export class FollowedTopics extends Set<string> {
   }
 
   endedBy(named: readonly string[]): readonly string[] {
-    return endedTopics(named, (topic) => this.#asked.has(topic) || this.#isAskedElsewhere(topic));
+    return endedTopics(
+      named,
+      (topic) => this.#asked.has(topic) || this.#isAskedElsewhere(topic),
+      this
+    );
   }
 
   unask(topic: string, before = Number.POSITIVE_INFINITY): boolean {

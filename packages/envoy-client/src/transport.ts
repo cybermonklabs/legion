@@ -30,6 +30,7 @@ import { messageFor, reachedNothing } from "./errors";
 import { bodyForText, redirectOrigin, SentTokens, type Tokens } from "./excerpt";
 import { inInterestTurn } from "./interest-turns";
 import { machineID, machineLabel } from "./machine";
+import { pullRequestFollowBase } from "./pull-request-view";
 import { taskSubagentOwner } from "./task-subagent-address";
 import type { TmuxPlace } from "./tmux-place";
 import { tradeFailureReason } from "./trade-failure";
@@ -465,6 +466,8 @@ export function expandSubscriptionTopics(
     const wireTopic = normalizeSubscriptionTopic(supplied);
     const topic = preserveSpelling ? supplied : wireTopic;
     const base = wireTopic.endsWith(".>") ? wireTopic.slice(0, -2) : undefined;
+    const pullRequest = pullRequestFollowBase(wireTopic);
+    if (pullRequest !== undefined) expanded.add(pullRequest);
     if (base === undefined || base.includes("*") || base.includes(">")) {
       expanded.add(topic);
       continue;

@@ -67,3 +67,41 @@ test("an unfollow takes back only a name from before it, and a name keeps the tu
   expect([followed.unask(TOPIC, 4), followed.asked()]).toEqual([true, []]);
   expect([followed.unask(TOPIC, 4), followed.unask(TOPIC)]).toEqual([false, false]);
 });
+
+const PULL_REQUEST = "notifications.github.acme.widgets.pr.7";
+const CHECKS = `${PULL_REQUEST}.checks`;
+const COMMENTS = `${PULL_REQUEST}.comment`;
+const EVERY = `${PULL_REQUEST}.>`;
+
+test("a follow of a pull request's topic adds the pull request, and only that is new", () => {
+  const followed = new FollowedTopics();
+  const inbox = "notifications.agent.ses_a";
+  expect(followed.follow([CHECKS], inbox).fresh).toEqual([PULL_REQUEST, CHECKS]);
+  expect(followed.follow([EVERY], inbox)).toEqual({
+    requested: [PULL_REQUEST, EVERY],
+    followedBefore: new Set([PULL_REQUEST]),
+    fresh: [EVERY],
+  });
+});
+
+test.each([
+  ["its one topic ends it too", [CHECKS], [CHECKS], [PULL_REQUEST, CHECKS]],
+  ["a topic ends alone while another topic of it stays", [CHECKS, COMMENTS], [CHECKS], [CHECKS]],
+  ["a topic ends alone while its wide form stays", [CHECKS, EVERY], [CHECKS], [CHECKS]],
+  ["the wide form ends alone while a topic stays", [CHECKS, EVERY], [EVERY], [EVERY]],
+  [
+    "it ends with the last of its topics",
+    [CHECKS, COMMENTS],
+    [CHECKS, COMMENTS],
+    [PULL_REQUEST, COMMENTS, CHECKS],
+  ],
+  ["its own name keeps it", [PULL_REQUEST, CHECKS], [CHECKS], [CHECKS]],
+  [
+    "a topic of another pull request leaves it",
+    [CHECKS, `${PULL_REQUEST}0.checks`],
+    [CHECKS],
+    [PULL_REQUEST, CHECKS],
+  ],
+] as const)("the pull request of a removed topic: %s", (_, asked, named, ended) => {
+  expect([...following(asked).endedBy(named)].sort()).toEqual([...ended].sort());
+});

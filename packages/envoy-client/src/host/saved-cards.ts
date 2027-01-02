@@ -59,7 +59,11 @@ export function openSavedCards(setup: SavedCardsSetup): SavedCards {
       from ?? sessionId,
       subject,
       undefined,
-      { skipNothing: harness.showsEveryEvent?.() === true, namesRoleProject: true }
+      {
+        skipNothing: harness.showsEveryEvent?.() === true,
+        namesRoleProject: true,
+        follows: harness.follows?.(),
+      }
     );
     const placed = harness.show(
       {

@@ -58,6 +58,8 @@ export interface MailHarnessHost {
     "adopt" | "sendCard" | "awaitTurn" | "forgetTurn" | "takeBackTagged"
   >;
   readonly showsEveryEvent: () => boolean;
+  readonly follows: () => readonly string[];
+  readonly endFollows: (topics: readonly string[]) => Promise<void>;
   readonly requireHere: () => void;
   readonly handOn: NonNullable<SessionMailHarness["handOn"]>;
   readonly post: SessionMailHarness["post"];
@@ -289,6 +291,8 @@ export function createMailHarness(host: MailHarnessHost): SessionMailHarness {
   return {
     stopWords: { "not-run": STOP_WITHDREW, "not-known": OMP_STOP_NOT_KNOWN },
     showsEveryEvent: host.showsEveryEvent,
+    follows: host.follows,
+    endFollows: host.endFollows,
     handOn: host.handOn,
     show,
     note: ({ identity, text }) => card(identity, "notice", () => ({ content: text, pictures: [] })),

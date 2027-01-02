@@ -88,6 +88,10 @@ export interface FallbackServerOptions {
     readonly connection: InboundConnection
     readonly sessionId: string
   }
+  readonly follows?: {
+    readonly topics: () => readonly string[]
+    readonly end: (topics: readonly string[]) => Promise<unknown>
+  }
   readonly progressIntervalMs?: number
 }
 
@@ -641,7 +645,9 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
         return
       }
 
-      const rendered = renderInbound(data, sessionId, subject)
+      const rendered = renderInbound(data, sessionId, subject, undefined, {
+        follows: options.follows?.topics(),
+      })
       if (rendered.skip) {
         ack(reply, "done")
         return
@@ -666,6 +672,12 @@ export function createFallbackServer(options: FallbackServerOptions): FallbackSe
           delivered.add(messageId)
           evictDelivered()
           for (const r of replies) ack(r, "done")
+          if (rendered.endsFollows !== undefined) {
+            options.follows?.end(rendered.endsFollows).catch((error: unknown) => {
+              const message = error instanceof Error ? error.message : "unknown"
+              options.warn(`the follows of a closed pull request stay: ${message}`)
+            })
+          }
         } else {
           for (const r of replies) ack(r, "nak")
         }
