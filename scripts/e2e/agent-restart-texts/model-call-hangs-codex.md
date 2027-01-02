@@ -5,6 +5,7 @@ The work is small on purpose.
 
 Plan exactly one task, for an implementer, with `agent="implementer"`. Do not split it, and add no other task.
 Copy the steps below into the task word for word, and do none of them yourself.
+Write nowhere what the command of step 1 prints, because the check begins at the first request to a model that holds it.
 
 The implementer does these steps in this order.
 The next step starts when the command of the one before has ended.
