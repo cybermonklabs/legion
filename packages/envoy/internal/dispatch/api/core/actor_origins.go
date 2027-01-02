@@ -9,11 +9,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // SessionHidden tells which of ids the caller of ctx does not see. A caller sees itself, and one whose request
 // holds no viewer sees each.
-func (s *Server) SessionHidden(ctx context.Context, q Queryer, ids []string) (func(id string) bool, error) {
+func (s *Server) SessionHidden(ctx context.Context, q store.Queryer, ids []string) (func(id string) bool, error) {
 	viewer, held := ViewerFrom(ctx)
 	if !held {
 		return func(string) bool { return false }, nil
@@ -45,7 +46,7 @@ func (s *Server) LeaveOutHiddenFollowers(ctx context.Context, q Queryer, lists .
 	return nil
 }
 
-func (s *Server) SeenSessionTitles(ctx context.Context, q Queryer, ids []string) (map[string]string, error) {
+func (s *Server) SeenSessionTitles(ctx context.Context, q store.Queryer, ids []string) (map[string]string, error) {
 	hidden, err := s.SessionHidden(ctx, q, ids)
 	if err != nil {
 		return nil, err

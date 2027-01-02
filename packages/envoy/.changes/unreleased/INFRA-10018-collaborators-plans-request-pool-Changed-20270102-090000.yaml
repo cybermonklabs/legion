@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Who worked on an issue (`GET /api/v2/issues/{key}/collaborators`, and its `/api/v1` address) and the finished issues of a project with their plans (`GET /api/v2/projects/{key}/plans`) are read on the server's request pool. No answer changes.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10018

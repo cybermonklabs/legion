@@ -207,7 +207,7 @@ func (s *Server) listIssueCollaboratorsV2(w http.ResponseWriter, r *http.Request
 	}
 	collaborators, err := s.issueCollaboratorsOf(r.Context(), key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return
 	}
 	rows := make([]collaboratorV2, 0, len(collaborators.People)+len(collaborators.Agents))

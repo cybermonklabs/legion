@@ -65,7 +65,7 @@ type finishedIssuesRead struct {
 // snapshot, so an answer holds no issue written after the moment its access was checked.
 func (s *Server) readProjectFinished(ctx context.Context, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
 	var read finishedIssuesRead
-	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+	err := s.StoreOf(ctx).Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		ctx, _, err := core.SnapshotViewerOf(ctx, tx)
 		if err != nil {
 			return err
@@ -84,8 +84,11 @@ func (s *Server) readProjectFinished(ctx context.Context, project string, window
 }
 
 func projectFinishedIssues(ctx context.Context, q store.Queryer, project string, window workflowstore.Window, filter workflowstore.PlansFilter) (finishedIssuesRead, error) {
-	finished, err := workflowstore.ProjectPlans(ctx, q, project, window, filter)
-	if err != nil {
+	var finished workflowstore.PlansRead
+	if err := store.AsOwnerIn(ctx, q, store.OwnerReadsProjectRuns, func(q store.Queryer) (err error) {
+		finished, err = workflowstore.ProjectPlans(ctx, q, project, window, filter)
+		return err
+	}); err != nil {
 		return finishedIssuesRead{}, err
 	}
 	facts, err := legionkit.PlanFactsOf(ctx, q, finished.Issues)
