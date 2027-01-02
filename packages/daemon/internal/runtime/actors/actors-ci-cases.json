@@ -56,11 +56,12 @@
     "TestAnActorsStartWritesItsTCPRuleToAgentSubstrateWithThePreviewHeader",
     "TestTheRoleDocsKubeconfigSendsThePlaceholderTokenToTheClusterItNames",
     "TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted",
-    "TestTheGrantSweepSetsEachBindingToTheLiveActorsAndDeletesTheBindingsNoGrantNames",
-    "TestABindingWhoseRoleDiffersIsWrittenAgainWithItsGrantsRole",
+    "TestTheGrantSweepSetsEachBindingToTheLiveActors",
+    "TestAStartFailsWhenItsGrantsBindingIsNotDeclaredOrDeclaresAnotherRole",
     "TestTheRuntimeRefusesAGrantClusterWithNoClient",
     "TestTwoActorsThatStartAtOnceOnOneBindingBothStayInIt",
     "TestAnEndThatRacesAStartLeavesOnlyTheStartedActor",
+    "TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt",
     "TestTheVersionedFakeRefusesAStaleUpdate"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [

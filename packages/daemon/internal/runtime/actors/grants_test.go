@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -15,13 +16,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
-// The binding names are the contract with the admission policy of the clusters, which admits a
-// daemon's write only under its own legion-<project>-actors. prefix.
+// The binding names are the contract with the deployment, which declares each binding, and with
+// the admission policy of the clusters, which admits a daemon's update only under its own prefix.
 const (
-	evalSiteBinding  = "legion-legion-actors.role.legion-eval-site-token"
-	prodReadBinding  = "legion-legion-actors.clusterrole.prod-read"
-	leanTreeBinding  = "legion-legion-actors.clusterrole.lean-tree-remake"
-	otherSpacePrefix = "legion-other-actors."
+	evalSiteBinding = "legion-legion-actors.role.legion-eval-site-token"
+	prodReadBinding = "legion-legion-actors.clusterrole.prod-read"
+	leanTreeBinding = "legion-legion-actors.clusterrole.lean-tree-remake"
 )
 
 func grantClusters() []config.ActorGrantCluster {
@@ -36,9 +36,28 @@ func grantClusters() []config.ActorGrantCluster {
 	}
 }
 
+// declare writes a binding as the deployment declares it: its role, and the users given.
+func declare(t *testing.T, kube kubernetes.Interface, namespace, name, kind, role string, users ...string) {
+	t.Helper()
+	meta := metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: map[string]string{"legion.dev/actor-grant": "true"}}
+	ref := rbacv1.RoleRef{APIGroup: rbacGroup, Kind: kind, Name: role}
+	var err error
+	if namespace == "" {
+		_, err = kube.RbacV1().ClusterRoleBindings().Create(context.Background(), &rbacv1.ClusterRoleBinding{ObjectMeta: meta, RoleRef: ref, Subjects: subjectsOf(users)}, metav1.CreateOptions{})
+	} else {
+		_, err = kube.RbacV1().RoleBindings(namespace).Create(context.Background(), &rbacv1.RoleBinding{ObjectMeta: meta, RoleRef: ref, Subjects: subjectsOf(users)}, metav1.CreateOptions{})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func grantRig(t *testing.T) (*rig, *fake.Clientset, *fake.Clientset) {
 	t.Helper()
 	dispatch, central := fake.NewClientset(), fake.NewClientset()
+	declare(t, dispatch, "eval-site", evalSiteBinding, "Role", "legion-eval-site-token")
+	declare(t, dispatch, "", prodReadBinding, "ClusterRole", "prod-read")
+	declare(t, central, "builds-linux", leanTreeBinding, "ClusterRole", "lean-tree-remake")
 	g, _ := workloadRig(t, func(o *Options) {
 		o.Actors.Workloads.Grants = grantClusters()
 		o.GrantClients = map[string]kubernetes.Interface{"dispatch": dispatch, "central": central}
@@ -49,28 +68,18 @@ func grantRig(t *testing.T) (*rig, *fake.Clientset, *fake.Clientset) {
 func subjectNames(t *testing.T, kube *fake.Clientset, namespace, name string) []string {
 	t.Helper()
 	var subjects []rbacv1.Subject
-	var ref rbacv1.RoleRef
 	if namespace == "" {
 		b, err := kube.RbacV1().ClusterRoleBindings().Get(context.Background(), name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		subjects, ref = b.Subjects, b.RoleRef
+		subjects = b.Subjects
 	} else {
 		b, err := kube.RbacV1().RoleBindings(namespace).Get(context.Background(), name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			return nil
-		}
 		if err != nil {
 			t.Fatal(err)
 		}
-		subjects, ref = b.Subjects, b.RoleRef
-	}
-	if ref.APIGroup != "rbac.authorization.k8s.io" {
-		t.Errorf("the binding %s/%s names role API group %q", namespace, name, ref.APIGroup)
+		subjects = b.Subjects
 	}
 	var out []string
 	for _, s := range subjects {
@@ -85,7 +94,8 @@ func subjectNames(t *testing.T, kube *fake.Clientset, namespace, name string) []
 func TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted(t *testing.T) {
 	t.Parallel()
 	g, dispatch, central := grantRig(t)
-	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
 		t.Fatal(err)
 	}
 	first := g.owner(testIssue)
@@ -111,43 +121,38 @@ func TestEachLiveIssueActorHoldsEveryGrantOfItsProjectUntilItIsDeleted(t *testin
 	}
 	check("after two issue actors started", both)
 
-	rb, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, evalSiteBinding, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rb.RoleRef.Kind != "Role" || rb.RoleRef.Name != "legion-eval-site-token" {
-		t.Errorf("the eval-site binding's role is %+v, want Role legion-eval-site-token", rb.RoleRef)
-	}
-	crb, err := central.RbacV1().RoleBindings("builds-linux").Get(g.ctx, leanTreeBinding, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if crb.RoleRef.Kind != "ClusterRole" || crb.RoleRef.Name != "lean-tree-remake" {
-		t.Errorf("the builds-linux binding's role is %+v, want ClusterRole lean-tree-remake", crb.RoleRef)
-	}
-
 	controller := Owner{Atespace: first.Atespace, Name: "legion-controller-abcdefgh", UID: "controller-uid", Kind: OwnerController, Key: testProject}
 	if err := g.r.bindActor(g.ctx, controller); err != nil {
 		t.Fatal(err)
 	}
 	check("after a write for the controller's actor", both)
 
+	g.stopRole(loc)
 	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err != nil {
 		t.Fatal(err)
 	}
 	check("after the first actor was deleted", []string{actorUserPrefix + second.Name})
 }
 
-func TestTheGrantSweepSetsEachBindingToTheLiveActorsAndDeletesTheBindingsNoGrantNames(t *testing.T) {
+// The sweep sets each binding to the live actors: it takes out a user with no live record, a
+// subject that is no User, and the user of a record marked for delete, and puts back a live one.
+func TestTheGrantSweepSetsEachBindingToTheLiveActors(t *testing.T) {
 	t.Parallel()
-	g, dispatch, _ := grantRig(t)
+	g, dispatch, central := grantRig(t)
 	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
 		t.Fatal(err)
 	}
 	live := g.owner(testIssue)
 	g.rolesConnected(live.UID)
+	if _, err := g.r.Spawn(g.ctx, g.spec(otherIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	deleting := g.owner(otherIssue)
+	g.rolesConnected(deleting.UID)
+	if _, err := g.owners.MarkDeleting(g.ctx, deleting.UID, deleting.Revision, DeleteRescued); err != nil {
+		t.Fatal(err)
+	}
 	user := actorUserPrefix + live.Name
-	labels := map[string]string{"legion.dev/actor-grant": "true", "legion.dev/atespace": live.Atespace}
 
 	held, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, evalSiteBinding, metav1.GetOptions{})
 	if err != nil {
@@ -159,61 +164,59 @@ func TestTheGrantSweepSetsEachBindingToTheLiveActorsAndDeletesTheBindingsNoGrant
 	if _, err := dispatch.RbacV1().RoleBindings("eval-site").Update(g.ctx, held, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := dispatch.RbacV1().ClusterRoleBindings().Delete(g.ctx, prodReadBinding, metav1.DeleteOptions{}); err != nil {
+	cleared, err := central.RbacV1().RoleBindings("builds-linux").Get(g.ctx, leanTreeBinding, metav1.GetOptions{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	stale := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: "legion-legion-actors.role.retired", Namespace: "eval-site", Labels: labels},
-		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "Role", Name: "retired"},
-		Subjects:   []rbacv1.Subject{{Kind: "User", APIGroup: "rbac.authorization.k8s.io", Name: user}},
-	}
-	other := stale.DeepCopy()
-	other.Name, other.Labels = otherSpacePrefix+"role.retired", map[string]string{"legion.dev/actor-grant": "true", "legion.dev/atespace": "legion-other"}
-	unlabelled := stale.DeepCopy()
-	unlabelled.Name, unlabelled.Labels = "legion-legion-actors.role.hand-made", nil
-	for _, b := range []*rbacv1.RoleBinding{stale, other, unlabelled} {
-		if _, err := dispatch.RbacV1().RoleBindings("eval-site").Create(g.ctx, b, metav1.CreateOptions{}); err != nil {
-			t.Fatal(err)
-		}
+	cleared.Subjects = nil
+	if _, err := central.RbacV1().RoleBindings("builds-linux").Update(g.ctx, cleared, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
 	}
 
 	g.r.sweepGrants(g.ctx)
 
-	if got := subjectNames(t, dispatch, "eval-site", evalSiteBinding); !slices.Equal(got, []string{user}) {
-		t.Errorf("after the sweep the eval-site binding holds %q, want only the live actor %q", got, user)
-	}
-	if got := subjectNames(t, dispatch, "", prodReadBinding); !slices.Equal(got, []string{user}) {
-		t.Errorf("after the sweep the deleted prod-read binding holds %q, want it written again with %q", got, user)
-	}
-	if _, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, stale.Name, metav1.GetOptions{}); !apierrors.IsNotFound(err) {
-		t.Errorf("the daemon's binding %s, which no grant names: %v, want it deleted", stale.Name, err)
-	}
-	for name, why := range map[string]string{other.Name: "it is another atespace's", unlabelled.Name: "it has not the daemon's labels"} {
-		if _, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, name, metav1.GetOptions{}); err != nil {
-			t.Errorf("the binding %s, which the sweep keeps because %s: %v", name, why, err)
+	for _, b := range []struct {
+		kube            *fake.Clientset
+		namespace, name string
+	}{{dispatch, "eval-site", evalSiteBinding}, {dispatch, "", prodReadBinding}, {central, "builds-linux", leanTreeBinding}} {
+		if got := subjectNames(t, b.kube, b.namespace, b.name); !slices.Equal(got, []string{user}) {
+			t.Errorf("after the sweep the binding %s/%s holds %q, want only the live actor %q", b.namespace, b.name, got, user)
 		}
 	}
 }
 
-func TestABindingWhoseRoleDiffersIsWrittenAgainWithItsGrantsRole(t *testing.T) {
+// The daemon only updates a binding that the deployment declares with the grant's role: it
+// creates no binding, and it leaves one with another role as it is. Either fails the start.
+func TestAStartFailsWhenItsGrantsBindingIsNotDeclaredOrDeclaresAnotherRole(t *testing.T) {
 	t.Parallel()
-	g, dispatch, _ := grantRig(t)
-	wrong := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: evalSiteBinding, Namespace: "eval-site"},
-		RoleRef:    rbacv1.RoleRef{APIGroup: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "cluster-admin"},
-	}
-	if _, err := dispatch.RbacV1().RoleBindings("eval-site").Create(g.ctx, wrong, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
-		t.Fatal(err)
-	}
-	held, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, evalSiteBinding, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if held.RoleRef.Kind != "Role" || held.RoleRef.Name != "legion-eval-site-token" {
-		t.Errorf("the binding's role is %+v after the start, want Role legion-eval-site-token", held.RoleRef)
+	for name, tc := range map[string]struct {
+		replace func(t *testing.T, kube *fake.Clientset)
+		want    string
+	}{
+		"not declared": {func(*testing.T, *fake.Clientset) {}, "declares no such binding"},
+		"another role": {func(t *testing.T, kube *fake.Clientset) {
+			declare(t, kube, "eval-site", evalSiteBinding, "ClusterRole", "cluster-admin")
+		}, "declared with ClusterRole cluster-admin"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			g, dispatch, _ := grantRig(t)
+			if err := dispatch.RbacV1().RoleBindings("eval-site").Delete(g.ctx, evalSiteBinding, metav1.DeleteOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			tc.replace(t, dispatch)
+			_, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+			if err == nil || !strings.Contains(err.Error(), evalSiteBinding) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Spawn = %v, want an error that names %s and says %q", err, evalSiteBinding, tc.want)
+			}
+			held, err := dispatch.RbacV1().RoleBindings("eval-site").Get(g.ctx, evalSiteBinding, metav1.GetOptions{})
+			switch {
+			case name == "not declared" && !apierrors.IsNotFound(err):
+				t.Errorf("the daemon wrote the binding the deployment does not declare: %+v, %v", held, err)
+			case name == "another role" && (err != nil || held.RoleRef.Name != "cluster-admin" || len(held.Subjects) != 0):
+				t.Errorf("the binding with another role after the start: %+v, %v; want it as it was", held, err)
+			}
+		})
 	}
 }
 
@@ -223,7 +226,7 @@ func TestTheRuntimeRefusesAGrantClusterWithNoClient(t *testing.T) {
 		"a grant cluster with no client": {"dispatch": fake.NewClientset()},
 		"a client of no named cluster":   {"dispatch": fake.NewClientset(), "central": fake.NewClientset(), "grade": fake.NewClientset()},
 	} {
-		if _, err := newActorGrants(grantClusters(), clients, testProject, "legion-legion"); err == nil {
+		if _, err := newActorGrants(grantClusters(), clients, testProject); err == nil {
 			t.Errorf("%s: newActorGrants took it, want a refusal", name)
 		}
 	}

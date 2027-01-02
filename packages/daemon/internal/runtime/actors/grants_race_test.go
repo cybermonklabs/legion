@@ -71,9 +71,9 @@ func versionedKube(t *testing.T) *fake.Clientset {
 
 var errStale = errors.New("the object has been modified; read it again")
 
-// interleaved is a client of one cluster that runs other, once, just before its first create or
-// update of a RoleBinding reaches the cluster: after this writer read the binding and before it
-// writes it, as a second daemon process does during a rollout.
+// interleaved is a client of one cluster that runs other, once, just before its first update of a
+// RoleBinding reaches the cluster: after this writer read the binding and before it writes it, as
+// a second daemon process does during a rollout.
 type interleaved struct {
 	kubernetes.Interface
 	once  *sync.Once
@@ -98,11 +98,6 @@ type interleavedBindings struct {
 	k interleaved
 }
 
-func (b interleavedBindings) Create(ctx context.Context, rb *rbacv1.RoleBinding, opts metav1.CreateOptions) (*rbacv1.RoleBinding, error) {
-	b.k.once.Do(b.k.other)
-	return b.RoleBindingInterface.Create(ctx, rb, opts)
-}
-
 func (b interleavedBindings) Update(ctx context.Context, rb *rbacv1.RoleBinding, opts metav1.UpdateOptions) (*rbacv1.RoleBinding, error) {
 	b.k.once.Do(b.k.other)
 	return b.RoleBindingInterface.Update(ctx, rb, opts)
@@ -116,13 +111,13 @@ func evalSiteGrant() []config.ActorGrantCluster {
 // second's whole operation between its read and its write.
 func twoWriters(t *testing.T, kube *fake.Clientset, second func(*actorGrants)) *actorGrants {
 	t.Helper()
-	other, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject, "legion-legion")
+	other, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{"dispatch": kube}, testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
 	first, err := newActorGrants(evalSiteGrant(), map[string]kubernetes.Interface{
 		"dispatch": interleaved{Interface: kube, once: &sync.Once{}, other: func() { second(other) }},
-	}, testProject, "legion-legion")
+	}, testProject)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,26 +126,17 @@ func twoWriters(t *testing.T, kube *fake.Clientset, second func(*actorGrants)) *
 
 func holding(t *testing.T, kube *fake.Clientset, names ...string) {
 	t.Helper()
-	b := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{Name: evalSiteBinding, Namespace: "eval-site", Labels: map[string]string{grantLabel: "true", bindingSpaceLabel: "legion-legion"}},
-		RoleRef:    rbacv1.RoleRef{APIGroup: rbacGroup, Kind: "Role", Name: "legion-eval-site-token"},
-		Subjects:   subjectsOf(names),
-	}
-	if _, err := kube.RbacV1().RoleBindings("eval-site").Create(context.Background(), b, metav1.CreateOptions{}); err != nil {
-		t.Fatal(err)
-	}
+	declare(t, kube, "eval-site", evalSiteBinding, "Role", "legion-eval-site-token", names...)
 }
 
 func TestTwoActorsThatStartAtOnceOnOneBindingBothStayInIt(t *testing.T) {
 	t.Parallel()
 	first, second := actorUserPrefix+"legion-208-aaaaaaaa", actorUserPrefix+"legion-209-bbbbbbbb"
-	for name, held := range map[string][]string{"a binding no one wrote yet": nil, "a binding that holds another actor": {actorUserPrefix + "legion-207-cccccccc"}} {
+	for name, held := range map[string][]string{"a declared binding with no subject": nil, "a binding that holds another actor": {actorUserPrefix + "legion-207-cccccccc"}} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			kube := versionedKube(t)
-			if held != nil {
-				holding(t, kube, held...)
-			}
+			holding(t, kube, held...)
 			var secondErr error
 			writer := twoWriters(t, kube, func(other *actorGrants) { secondErr = other.add(context.Background(), second) })
 			if err := writer.add(context.Background(), first); err != nil {
@@ -186,7 +172,53 @@ func TestAnEndThatRacesAStartLeavesOnlyTheStartedActor(t *testing.T) {
 	}
 }
 
-// The fake of the cluster must refuse a stale write, or the two tests above could not fail.
+// A sweep reads the live actors again after it reads a binding that differs from its first read,
+// so a start or an end that another daemon process writes between the sweep's reads is kept.
+func TestASweepKeepsAStartAndAnEndThatAnotherDaemonWritesDuringIt(t *testing.T) {
+	t.Parallel()
+	gone, ended, started := actorUserPrefix+"legion-206-dddddddd", actorUserPrefix+"legion-208-aaaaaaaa", actorUserPrefix+"legion-209-bbbbbbbb"
+	for name, tc := range map[string]struct {
+		held, live []string
+		other      func(context.Context, *actorGrants, *[]string) error
+	}{
+		"a start": {[]string{gone}, nil, func(ctx context.Context, other *actorGrants, live *[]string) error {
+			*live = []string{started}
+			return other.add(ctx, started)
+		}},
+		"an end": {[]string{ended, gone}, []string{ended}, func(ctx context.Context, other *actorGrants, live *[]string) error {
+			*live = nil
+			return other.remove(ctx, ended)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			kube := versionedKube(t)
+			holding(t, kube, tc.held...)
+			var mu sync.Mutex
+			live := slices.Clone(tc.live)
+			var otherErr error
+			writer := twoWriters(t, kube, func(other *actorGrants) {
+				mu.Lock()
+				defer mu.Unlock()
+				otherErr = tc.other(context.Background(), other, &live)
+			})
+			err := writer.sweep(context.Background(), func(context.Context) ([]string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				return slices.Clone(live), nil
+			})
+			if err != nil || otherErr != nil {
+				t.Fatalf("the sweep: %v; the other daemon's write: %v", err, otherErr)
+			}
+			want := slices.Clone(live)
+			if got := subjectNames(t, kube, "eval-site", evalSiteBinding); !slices.Equal(got, want) {
+				t.Fatalf("after the sweep the binding holds %q, want the actors live after the other daemon's write: %q", got, want)
+			}
+		})
+	}
+}
+
+// The fake of the cluster must refuse a stale write, or the tests above could not fail.
 func TestTheVersionedFakeRefusesAStaleUpdate(t *testing.T) {
 	t.Parallel()
 	kube := versionedKube(t)

@@ -11,14 +11,11 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/util/retry"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 )
-
-const grantLabel = "legion.dev/actor-grant"
 
 // grant is one role of runtime.actors.workloads.grants in its cluster, with the client of that
 // cluster.
@@ -28,21 +25,21 @@ type grant struct {
 	role    config.ActorGrantRole
 }
 
-// actorGrants keeps, for each grant, one binding whose subjects are the users of the project's
-// live issue actors. One binding for each role, not one for each actor and role, keeps the count
-// of cluster-wide bindings, which every request's authorization walks, at one for each role.
+// actorGrants keeps the subjects of one binding for each grant: the users of the project's live
+// issue actors. One binding for each role, not one for each actor and role, keeps the count of
+// cluster-wide bindings, which every request's authorization walks, at one for each role. The
+// deployment declares each binding, and the daemon may only read and update it.
 type actorGrants struct {
-	prefix   string // legion-<project>-actors.
-	atespace string
-	grants   []grant
+	prefix string // legion-<project>-actors.
+	grants []grant
 
 	op   sync.Mutex // one add, remove or sweep at a time
 	mu   sync.Mutex
 	held map[string][]string // grant key -> the subjects last read or written, sorted
 }
 
-func newActorGrants(clusters []config.ActorGrantCluster, clients map[string]kubernetes.Interface, project, atespace string) (*actorGrants, error) {
-	g := &actorGrants{prefix: "legion-" + strings.ToLower(project) + "-actors.", atespace: atespace, held: map[string][]string{}}
+func newActorGrants(clusters []config.ActorGrantCluster, clients map[string]kubernetes.Interface, project string) (*actorGrants, error) {
+	g := &actorGrants{prefix: "legion-" + strings.ToLower(project) + "-actors.", held: map[string][]string{}}
 	for _, c := range clusters {
 		client := clients[c.Cluster]
 		if client == nil {
@@ -60,17 +57,12 @@ func newActorGrants(clusters []config.ActorGrantCluster, clients map[string]kube
 	return g, nil
 }
 
-// name is the binding's name: legion-<project>-actors.<kind>.<role>.
 func (g *actorGrants) name(gr grant) string {
 	return g.prefix + strings.ToLower(gr.role.Kind) + "." + gr.role.Name
 }
 
 func (g *actorGrants) key(gr grant) string {
 	return gr.cluster + "/" + gr.role.Namespace + "/" + g.name(gr)
-}
-
-func (g *actorGrants) meta(gr grant) metav1.ObjectMeta {
-	return metav1.ObjectMeta{Name: g.name(gr), Namespace: gr.role.Namespace, Labels: map[string]string{grantLabel: "true", bindingSpaceLabel: g.atespace}}
 }
 
 func (g *actorGrants) roleRef(gr grant) rbacv1.RoleRef {
@@ -101,112 +93,68 @@ func subjectsOf(names []string) []rbacv1.Subject {
 	return out
 }
 
-// set makes the binding of gr hold exactly the users that change returns from those it holds: it
-// creates the binding when it is missing and change returns a user, writes it again when its role
-// differs, and otherwise updates its subjects, retrying on a conflict.
-func (g *actorGrants) set(ctx context.Context, gr grant, change func(held []string) []string) error {
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		if gr.role.Namespace == "" {
-			return g.setCluster(ctx, gr, change)
+// declared is a binding as read, with the update of its subjects at the resourceVersion read.
+type declared struct {
+	roleRef  rbacv1.RoleRef
+	subjects []rbacv1.Subject
+	update   func(context.Context, []rbacv1.Subject) error
+}
+
+func (g *actorGrants) read(ctx context.Context, gr grant) (declared, error) {
+	if gr.role.Namespace == "" {
+		bindings := gr.client.RbacV1().ClusterRoleBindings()
+		b, err := bindings.Get(ctx, g.name(gr), metav1.GetOptions{})
+		if err != nil {
+			return declared{}, err
 		}
-		return g.setNamespaced(ctx, gr, change)
+		return declared{b.RoleRef, b.Subjects, func(ctx context.Context, subjects []rbacv1.Subject) error {
+			b.Subjects = subjects
+			_, err := bindings.Update(ctx, b, metav1.UpdateOptions{})
+			return err
+		}}, nil
+	}
+	bindings := gr.client.RbacV1().RoleBindings(gr.role.Namespace)
+	b, err := bindings.Get(ctx, g.name(gr), metav1.GetOptions{})
+	if err != nil {
+		return declared{}, err
+	}
+	return declared{b.RoleRef, b.Subjects, func(ctx context.Context, subjects []rbacv1.Subject) error {
+		b.Subjects = subjects
+		_, err := bindings.Update(ctx, b, metav1.UpdateOptions{})
+		return err
+	}}, nil
+}
+
+// set writes into the binding of gr the users that change returns from those it holds. A conflict
+// reads the binding, and calls change, again.
+func (g *actorGrants) set(ctx context.Context, gr grant, change func(held []string) ([]string, error)) error {
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		b, err := g.read(ctx, gr)
+		if apierrors.IsNotFound(err) {
+			return fmt.Errorf("the deployment declares no such binding: %w", err)
+		}
+		if err != nil {
+			return err
+		}
+		if b.roleRef != g.roleRef(gr) {
+			return fmt.Errorf("it is declared with %s %s, not the grant's role; the daemon leaves it as it is", b.roleRef.Kind, b.roleRef.Name)
+		}
+		have, only := users(b.subjects)
+		want, err := change(have)
+		if err != nil {
+			return err
+		}
+		if !only || !slices.Equal(have, want) {
+			if err := b.update(ctx, subjectsOf(want)); err != nil {
+				return err
+			}
+		}
+		g.remember(gr, want)
+		return nil
 	})
 	if err != nil {
 		return fmt.Errorf("the binding %s of %s %s in cluster %s: %w", g.name(gr), gr.role.Kind, gr.role.Name, gr.cluster, err)
 	}
-	return nil
-}
-
-func (g *actorGrants) setNamespaced(ctx context.Context, gr grant, change func([]string) []string) error {
-	bindings := gr.client.RbacV1().RoleBindings(gr.role.Namespace)
-	held, err := bindings.Get(ctx, g.name(gr), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		want := change(nil)
-		if len(want) == 0 {
-			g.remember(gr, nil)
-			return nil
-		}
-		_, err = bindings.Create(ctx, &rbacv1.RoleBinding{ObjectMeta: g.meta(gr), RoleRef: g.roleRef(gr), Subjects: subjectsOf(want)}, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
-			return apierrors.NewConflict(rbacv1.Resource("rolebindings"), g.name(gr), err)
-		}
-		if err == nil {
-			g.remember(gr, want)
-		}
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	have, only := users(held.Subjects)
-	want := change(have)
-	if held.RoleRef != g.roleRef(gr) {
-		// roleRef cannot change: delete the binding and write it again.
-		uid := held.UID
-		if err := bindings.Delete(ctx, held.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
-		return apierrors.NewConflict(rbacv1.Resource("rolebindings"), g.name(gr), errors.New("its role differed; written again"))
-	}
-	if only && slices.Equal(have, want) {
-		g.remember(gr, want)
-		return nil
-	}
-	held.Subjects = subjectsOf(want)
-	if held.Labels == nil {
-		held.Labels = map[string]string{}
-	}
-	held.Labels[grantLabel], held.Labels[bindingSpaceLabel] = "true", g.atespace
-	if _, err := bindings.Update(ctx, held, metav1.UpdateOptions{}); err != nil {
-		return err
-	}
-	g.remember(gr, want)
-	return nil
-}
-
-func (g *actorGrants) setCluster(ctx context.Context, gr grant, change func([]string) []string) error {
-	bindings := gr.client.RbacV1().ClusterRoleBindings()
-	held, err := bindings.Get(ctx, g.name(gr), metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		want := change(nil)
-		if len(want) == 0 {
-			g.remember(gr, nil)
-			return nil
-		}
-		_, err = bindings.Create(ctx, &rbacv1.ClusterRoleBinding{ObjectMeta: g.meta(gr), RoleRef: g.roleRef(gr), Subjects: subjectsOf(want)}, metav1.CreateOptions{})
-		if apierrors.IsAlreadyExists(err) {
-			return apierrors.NewConflict(rbacv1.Resource("clusterrolebindings"), g.name(gr), err)
-		}
-		if err == nil {
-			g.remember(gr, want)
-		}
-		return err
-	}
-	if err != nil {
-		return err
-	}
-	have, only := users(held.Subjects)
-	want := change(have)
-	if held.RoleRef != g.roleRef(gr) {
-		uid := held.UID
-		if err := bindings.Delete(ctx, held.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
-			return err
-		}
-		return apierrors.NewConflict(rbacv1.Resource("clusterrolebindings"), g.name(gr), errors.New("its role differed; written again"))
-	}
-	if only && slices.Equal(have, want) {
-		g.remember(gr, want)
-		return nil
-	}
-	held.Subjects = subjectsOf(want)
-	if held.Labels == nil {
-		held.Labels = map[string]string{}
-	}
-	held.Labels[grantLabel], held.Labels[bindingSpaceLabel] = "true", g.atespace
-	if _, err := bindings.Update(ctx, held, metav1.UpdateOptions{}); err != nil {
-		return err
-	}
-	g.remember(gr, want)
 	return nil
 }
 
@@ -232,10 +180,10 @@ func (g *actorGrants) add(ctx context.Context, user string) error {
 		if g.holds(gr, user) {
 			continue
 		}
-		err := g.set(ctx, gr, func(held []string) []string {
+		err := g.set(ctx, gr, func(held []string) ([]string, error) {
 			out := append(slices.Clone(held), user)
 			slices.Sort(out)
-			return slices.Compact(out)
+			return slices.Compact(out), nil
 		})
 		if err != nil {
 			return err
@@ -244,93 +192,50 @@ func (g *actorGrants) add(ctx context.Context, user string) error {
 	return nil
 }
 
-// remove takes user out of each grant's binding; it tries every grant and returns the errors.
 func (g *actorGrants) remove(ctx context.Context, user string) error {
 	g.op.Lock()
 	defer g.op.Unlock()
 	var errs []error
 	for _, gr := range g.grants {
-		err := g.set(ctx, gr, func(held []string) []string {
-			return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user })
-		})
-		errs = append(errs, err)
+		errs = append(errs, g.set(ctx, gr, func(held []string) ([]string, error) {
+			return slices.DeleteFunc(slices.Clone(held), func(s string) bool { return s == user }), nil
+		}))
 	}
 	return errors.Join(errs...)
 }
 
-// sweep sets each grant's binding to exactly the users that live reads, and deletes each binding
-// of the daemon's prefix and labels, in a place a grant names, that no grant names any more. It
-// reads live while it holds op, so an add or a remove that waits for it is not undone by it.
+// sweep sets each grant's binding to the users that live returns. A binding that differs from the
+// first read of live makes it read live again after that binding's read: another daemon process,
+// as in a rollout, may have started or ended an actor in between, and the update at that read's
+// resourceVersion keeps its write.
 func (g *actorGrants) sweep(ctx context.Context, live func(context.Context) ([]string, error)) error {
 	g.op.Lock()
 	defer g.op.Unlock()
-	read, err := live(ctx)
+	read := func() ([]string, error) {
+		got, err := live(ctx)
+		if err != nil {
+			return nil, err
+		}
+		got = slices.Clone(got)
+		slices.Sort(got)
+		return slices.Compact(got), nil
+	}
+	first, err := read()
 	if err != nil {
 		return err
 	}
-	want := slices.Clone(read)
-	slices.Sort(want)
-	want = slices.Compact(want)
 	var errs []error
 	for _, gr := range g.grants {
-		errs = append(errs, g.set(ctx, gr, func([]string) []string { return want }))
-	}
-	errs = append(errs, g.deleteUnnamed(ctx))
-	return errors.Join(errs...)
-}
-
-func (g *actorGrants) deleteUnnamed(ctx context.Context) error {
-	selector := labels.SelectorFromSet(labels.Set{grantLabel: "true", bindingSpaceLabel: g.atespace}).String()
-	named := map[string]bool{}
-	type place struct {
-		cluster, namespace string
-		client             kubernetes.Interface
-	}
-	var places []place
-	seen := map[string]bool{}
-	for _, gr := range g.grants {
-		named[g.key(gr)] = true
-		if k := gr.cluster + "/" + gr.role.Namespace; !seen[k] {
-			seen[k] = true
-			places = append(places, place{gr.cluster, gr.role.Namespace, gr.client})
-		}
-	}
-	var errs []error
-	for _, p := range places {
-		if p.namespace == "" {
-			list, err := p.client.RbacV1().ClusterRoleBindings().List(ctx, metav1.ListOptions{LabelSelector: selector})
-			if err != nil {
-				errs = append(errs, fmt.Errorf("list the actors' ClusterRoleBindings in cluster %s: %w", p.cluster, err))
-				continue
+		errs = append(errs, g.set(ctx, gr, func(held []string) ([]string, error) {
+			if slices.Equal(held, first) {
+				return held, nil
 			}
-			for _, b := range list.Items {
-				if strings.HasPrefix(b.Name, g.prefix) && !named[p.cluster+"//"+b.Name] {
-					uid := b.UID
-					if err := p.client.RbacV1().ClusterRoleBindings().Delete(ctx, b.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
-						errs = append(errs, err)
-					}
-				}
-			}
-			continue
-		}
-		list, err := p.client.RbacV1().RoleBindings(p.namespace).List(ctx, metav1.ListOptions{LabelSelector: selector})
-		if err != nil {
-			errs = append(errs, fmt.Errorf("list the actors' RoleBindings of %s in cluster %s: %w", p.namespace, p.cluster, err))
-			continue
-		}
-		for _, b := range list.Items {
-			if strings.HasPrefix(b.Name, g.prefix) && !named[p.cluster+"/"+p.namespace+"/"+b.Name] {
-				uid := b.UID
-				if err := p.client.RbacV1().RoleBindings(p.namespace).Delete(ctx, b.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &uid}}); err != nil && !apierrors.IsNotFound(err) {
-					errs = append(errs, err)
-				}
-			}
-		}
+			return read()
+		}))
 	}
 	return errors.Join(errs...)
 }
 
-// sweepGrants sets each grant's binding to the users of the project's live issue actors.
 func (r *Runtime) sweepGrants(ctx context.Context) {
 	if r.grants == nil {
 		return
@@ -342,7 +247,9 @@ func (r *Runtime) sweepGrants(ctx context.Context) {
 		}
 		var live []string
 		for _, owner := range owners {
-			if owner.Kind == OwnerIssue {
+			// A record marked for delete is out: its delete takes the actor out, and the
+			// sweep must not put it back before the record closes.
+			if owner.Kind == OwnerIssue && owner.UID != "" && !owner.Deleting() {
 				live = append(live, r.workloads.cfg.ActorUser(owner.Atespace, owner.Name))
 			}
 		}
