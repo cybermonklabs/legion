@@ -1370,7 +1370,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					tokens := strings.Split(subject, ".")
 					streamAt, consumerAt := apiTarget(subject)
 					request := "$JS.API." + op
-					var stream, consumer, get string
+					var stream, consumer, filter, get string
 					if streamAt >= 0 {
 						stream = tokens[streamAt+2]
 						if stream == "*" || stream == ">" {
@@ -1386,7 +1386,11 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 						open := rest == "" || rest == "*" || rest == ">" || strings.HasPrefix(rest, "*.")
 						switch {
 						case consumerAt >= 0 && !open:
-							consumer = strings.Split(rest, ".")[0]
+							parts := strings.Split(rest, ".")
+							consumer = parts[0]
+							if op == "CONSUMER.CREATE" && len(parts) > 1 {
+								filter = instance(strings.Join(parts[1:], "."))
+							}
 						case consumerAt >= 0 && op == "CONSUMER.CREATE":
 							consumer = "layout-made"
 						case consumerAt >= 0 && op == "CONSUMER.DELETE":
@@ -1402,7 +1406,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 								}
 							}
 						}
-						for _, token := range []string{consumer, get} {
+						for _, token := range []string{consumer, filter, get} {
 							if token != "" {
 								request += "." + token
 							}
@@ -1476,7 +1480,11 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 							body = pullUntilDelivered(t)
 							read = func(t *testing.T, msg *natsgo.Msg) { requireDeliveredBy(t, stream, consumer, msg) }
 						case "CONSUMER.CREATE":
-							body = []byte(`{"stream_name":"` + stream + `","config":{"durable_name":"` + consumer + `","ack_policy":"explicit"}}`)
+							config := `"durable_name":"` + consumer + `","ack_policy":"explicit"`
+							if filter != "" {
+								config += `,"filter_subject":"` + filter + `"`
+							}
+							body = []byte(`{"stream_name":"` + stream + `","config":{` + config + `}}`)
 							read = func(t *testing.T, _ *natsgo.Msg) { require.True(t, consumerExists(t, streams[stream], consumer)) }
 						case "CONSUMER.DELETE":
 							read = func(t *testing.T, msg *natsgo.Msg) {

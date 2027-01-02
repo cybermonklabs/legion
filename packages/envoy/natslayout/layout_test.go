@@ -844,8 +844,9 @@ func TestAMoveRefusesInvalidEndpoints(t *testing.T) {
 // CLIENTS, which the webhook listener host watches; the account that holds ENVOY_NOTIFICATIONS
 // exports the MSG_TERMINATED and MAX_DELIVERIES advisories of each of its consumers to CLIENTS,
 // where the wake-advisories subscriber watches the wake readers'; the account that holds the leases
-// exports the one inbox prefix of their watch to ROLE; and the account that holds ENVOY_MAILBOXES
-// exports the live names of the copies it stores to CLIENTS.
+// exports the one inbox prefix of their watch to ROLE; the account that holds ENVOY_NOTIFICATIONS
+// exports the one inbox prefix of the role storage's reads of a holder's mark to ROLE; and the
+// account that holds ENVOY_MAILBOXES exports the live names of the copies it stores to CLIENTS.
 func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 	t.Parallel()
 	first := declared(t, StepFirstHold, Inputs{})
@@ -856,7 +857,7 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		{"CLIENTS", "import", "_INBOX_envoy.>", "JETSTREAM"},
 		{"JETSTREAM", "export", "envoy.live.session.>", "CLIENTS"},
 		{"CLIENTS", "import", "envoy.live.session.>", "JETSTREAM"},
-	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"))...), streamRows(first))
+	}, slices.Concat(ciCopyAdvisoryRows("JETSTREAM"), wakeAdvisoryRows(), leaseWatchRows("JETSTREAM"), markReadRows())...), streamRows(first))
 
 	want := []streamRow{
 		{"JETSTREAM", "export", "_INBOX.notifications.>", "CLIENTS"},
@@ -876,13 +877,21 @@ func TestEachStoreAccountExportsItsListenerRepliesToCLIENTS(t *testing.T) {
 		subject := "_INBOX." + word + ".>"
 		want = append(want, streamRow{account, "export", subject, "CLIENTS"}, streamRow{"CLIENTS", "import", subject, account})
 	}
-	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"))
+	want = slices.Concat(want, ciCopyAdvisoryRows("STORE"), wakeAdvisoryRows(), leaseWatchRows("ROLELEASES"), markReadRows())
 	require.ElementsMatch(t, want, streamRows(declared(t, StepContainment, Inputs{})))
 }
 
 func leaseWatchRows(holder string) []streamRow {
 	const inbox = "_INBOX_envoy.role-storage.service.roleleases.>"
 	return []streamRow{{holder, "export", inbox, "ROLE"}, {"ROLE", "import", inbox, holder}}
+}
+
+// markReadRows are the export and import of the inbox prefix under which the role storage reads a
+// holder's mark (natsgrant.RoleStorageMarkInbox), from JETSTREAM, which holds ENVOY_NOTIFICATIONS
+// at each step.
+func markReadRows() []streamRow {
+	const inbox = "_INBOX_envoy.role-storage.service.notifications.>"
+	return []streamRow{{"JETSTREAM", "export", inbox, "ROLE"}, {"ROLE", "import", inbox, "JETSTREAM"}}
 }
 
 func ciCopyAdvisoryRows(holder string) []streamRow {
