@@ -69,14 +69,14 @@
   },
   "required": [
     "id",
+    "slug",
+    "name",
+    "primary",
     "issue_key",
     "project",
     "session_id",
     "ref_key",
-    "slug",
-    "name",
     "kind",
-    "primary",
     "created_by",
     "created_at",
     "versions"
