@@ -94,6 +94,8 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "per-viewer bookkeeping", event: model.Event{Type: "user_state.updated", Actor: person}, quiet: true},
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
 		{name: "a late index's publication", event: model.Event{Type: "references.published", Actor: person}, quiet: true},
+		{name: "a person's filing of a document in a folder", event: model.Event{Type: "artifact.placed", Actor: person}, quiet: true},
+		{name: "a person's new folder", event: model.Event{Type: "folder.created", Actor: person}, quiet: true},
 		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
 		{
 			name: "a targeted message its session already had",
