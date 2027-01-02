@@ -5,9 +5,12 @@ export interface SectionBar {
   top: number;
 }
 
-export interface PaneScroll {
-  // biome-ignore lint/plugin/free-element-prop: hands PaneFrame's after, main's trailing content of the pane, to the card column below the card
+export interface PaneTail {
+  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports the panes
   readonly after?: ReactNode;
+}
+
+export interface PaneScroll extends PaneTail {
   readonly content?: RefObject<HTMLDivElement | null>;
   readonly scroller?: RefObject<HTMLElement | null>;
   readonly sectionBar?: SectionBar;

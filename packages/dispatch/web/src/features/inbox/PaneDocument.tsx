@@ -42,7 +42,7 @@ import {
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import { failedUnread } from "./first-read";
 import { holdSection, recordSectionPlacement, type SectionHold } from "./pane-placement";
-import { PANE_FILL, PaneScrollContext, type SectionBar } from "./pane-scroll";
+import { PANE_FILL, PaneScrollContext, type PaneTail, type SectionBar } from "./pane-scroll";
 
 export const PANE_DOCUMENT_LOADING_SELECTOR = "[data-inbox-document-loading]";
 
@@ -119,6 +119,11 @@ export function useSettledOnDocument(artifactId: string): boolean {
   return settled === artifactId;
 }
 
+export interface PaneAround {
+  // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
+  readonly around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
+}
+
 export function PaneFrame({
   after,
   children,
@@ -126,9 +131,7 @@ export function PaneFrame({
   label = "Selected question",
   scroller,
   sectionBar,
-}: {
-  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports this file
-  after?: ReactNode;
+}: PaneTail & {
   children: ReactNode;
   content?: RefObject<HTMLDivElement | null>;
   label?: string;
@@ -459,24 +462,21 @@ export function DocumentPane({
   loadingName,
   onAskAnswered,
   paneBody,
-}: {
-  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of whichever item it shows; DonePane draws an answered item's tail there, and DonePane imports this file
-  after?: ReactNode;
-  anchoredThread: ProofDocumentProps["anchoredThread"];
-  // biome-ignore lint/plugin/free-element-prop: the caller wraps the document this pane draws in its card, whose head it reads from the document (at); a typed place would make PaneDocument build the ask card
-  around?: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
-  artifactId: string;
-  blockId: string;
-  // biome-ignore lint/plugin/free-element-prop: drawn in place of a document that cannot be opened, as an error boundary's fallback is; each caller draws its own card there
-  fallback: ReactNode;
-  hostedBlockId?: string;
-  issueKey: string | null;
-  item: string;
-  label?: string;
-  loadingName: string;
-  onAskAnswered?: AskAnswered;
-  paneBody?: "ask" | "document";
-}): ReactNode {
+}: PaneAround &
+  PaneTail & {
+    anchoredThread: ProofDocumentProps["anchoredThread"];
+    artifactId: string;
+    blockId: string;
+    // biome-ignore lint/plugin/free-element-prop: drawn in place of a document that cannot be opened, as an error boundary's fallback is; each caller draws its own card there
+    fallback: ReactNode;
+    hostedBlockId?: string;
+    issueKey: string | null;
+    item: string;
+    label?: string;
+    loadingName: string;
+    onAskAnswered?: AskAnswered;
+    paneBody?: "ask" | "document";
+  }): ReactNode {
   const openAt = hostedBlockId === undefined ? "section" : "start";
   const document = useDocumentAtBlock({
     artifactId,

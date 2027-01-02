@@ -41,6 +41,7 @@ import { RecordAskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
 import { AskAgent } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
+import type { AskPlaces } from "./ask-places";
 import {
   type AskPalette,
   type AskTextRenderer,
@@ -298,10 +299,8 @@ function AskRecordContext({
   );
 }
 
-interface AskRecordProps {
+interface AskRecordProps extends Pick<AskPlaces, "approvalState"> {
   readonly agentNames: AgentNames;
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  readonly approvalState?: ReactNode;
   readonly children?: ReactNode;
   readonly documentLink: boolean;
   readonly edits: AskEditWithTrees[];

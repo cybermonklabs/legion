@@ -10,9 +10,9 @@ import { isDecisionAsk } from "./ask-decision";
 import { useInboxAskRead, useInboxOpenResult } from "./inbox-open-timing";
 import { rowApprovalGate, threadOwner } from "./list-row";
 import { ListedReadContext, useListedRead } from "./listed-read";
-import { type DocumentAtBlock, DocumentPane, KeptPaneFocus, PaneFrame } from "./PaneDocument";
+import { DocumentPane, KeptPaneFocus, type PaneAround, PaneFrame } from "./PaneDocument";
 import { PaneCardColumn } from "./pane-card-column";
-import { PANE_FILL, usePaneScroll } from "./pane-scroll";
+import { PANE_FILL, type PaneTail, usePaneScroll } from "./pane-scroll";
 import { ApprovalLines } from "./ReadingPaneHead";
 import {
   ColumnThread,
@@ -72,9 +72,7 @@ function ThreadBodyContent({
   );
 }
 
-export interface AskThreadFrame {
-  // biome-ignore lint/plugin/free-element-prop: the pane places it under the card of the thread; DonePane draws an answered item's tail there, and DonePane imports this file
-  readonly after: ReactNode;
+export interface AskThreadFrame extends PaneTail {
   readonly label: string;
 }
 
@@ -133,10 +131,8 @@ function ThreadDocumentBody({
   loadingName,
   thread,
   turnActions,
-}: {
+}: Required<PaneAround> & {
   anchoredThread: ProofDocumentProps["anchoredThread"];
-  // biome-ignore lint/plugin/free-element-prop: PaneDocument hands the drawn document to this callback, which wraps it in the card with a head read from the document (at); a typed place would make PaneDocument build the ask card
-  around: (document: ReactNode, at: DocumentAtBlock) => ReactNode;
   askHead?: AskCardHead;
   artifactId: string;
   blockId: string;

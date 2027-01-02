@@ -1,7 +1,7 @@
 import type { Ask } from "@legion/contracts";
 import type { AskRewriteAnswer } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -18,13 +18,13 @@ import {
 import { createPortal } from "react-dom";
 import type { WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import { DeclineIcon, dsGhostControl, ReplyIcon } from "../../components/design-controls";
+import { ReplyIcon } from "../../components/design-controls";
 import { ARM_ON_PRESS } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { askUrgency } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton, refusableLook } from "../../components/RefusableButton";
+import { RefusableButton } from "../../components/RefusableButton";
 import { KindBullet } from "../../components/RowMarks";
 import { useTooltips } from "../../components/tooltips";
 import { useMediaQuery } from "../../hooks/useDialog";
@@ -104,6 +104,7 @@ import {
   ASK_LINE_WORDS,
   ASK_MENU_WORDS,
 } from "./ask-body-words";
+import type { AskPlaces } from "./ask-places";
 import type { AskPalette, AskTextRenderer, TextMarks } from "./ask-text";
 import { BlockQuestionSlot, useBlockQuestionPlacement } from "./block-question";
 import { EarlierApproval } from "./EarlierApproval";
@@ -128,14 +129,7 @@ const ON_PAGE = {
 
 type AnswerRefusalName = "answer" | "anyway" | "approve" | "askBack";
 
-export interface ApprovalFootPress {
-  readonly held: boolean;
-  readonly note: () => string;
-  readonly onRefusedPress: () => void;
-  readonly refusal: string | null;
-  readonly refusalShownBy: string | undefined;
-  readonly versionHeld: boolean;
-}
+export type { ApprovalFootPress, AskPlaces } from "./ask-places";
 
 const OUTLINE_FIELD = `min-w-0 text-page-ink ${lineBoxFlush} forced-colors:outline-1 forced-colors:outline-solid forced-colors:has-[textarea:focus-visible]:outline-none`;
 
@@ -261,20 +255,12 @@ function AskByline({
   );
 }
 
-export interface AskBodyProps {
+export interface AskBodyProps extends AskPlaces {
   agentNames: AgentNames;
   answerFirst?: boolean;
   artifactSlug?: string;
   ask: OwnedAsk;
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState?: ReactNode;
   approvalAwaits?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: the tabs, the version and the document of an approval, which the Inbox draws and the card places below the conversation
-  documents?: ReactNode;
-  // biome-ignore lint/plugin/free-element-prop: Approve and Request changes, which the Inbox draws and the card holds at its foot
-  approvalFoot?: (foot: ApprovalFootPress) => ReactNode;
   holdsFoot?: boolean;
   framed?: boolean;
 
@@ -703,19 +689,18 @@ export function AskBody({
       >
         <AskReaches ask={displayedAsk} thread={threadQuery.data} />
         {approvalFoot !== undefined || menu.openDecline === undefined ? null : (
-          // biome-ignore lint/plugin/native-control: Decline carries an icon below 768 px and its word above it; the design Button takes no className and only a string child, so it cannot draw this control unchanged
-          <button
-            aria-label={ASK_MENU_WORDS.decline}
-            className={`${dsGhostControl} ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
+          <Button
             data-ask-decline=""
+            data-design-dense=""
+            icon="decline"
+            narrow="icon"
             onClick={menu.openDecline}
             title={tooltips ? ASK_MENU_WORDS.decline : undefined}
-            type="button"
+            variant="plain"
             {...marks?.pageChrome}
           >
-            <DeclineIcon className="hidden max-md:block" />
-            <span className="max-md:hidden">{ASK_MENU_WORDS.decline}</span>
-          </button>
+            {ASK_MENU_WORDS.decline}
+          </Button>
         )}
         {replySent ? (
           <ReplySent className={tooltips ? textSecondaryOnSurface : pageMutedText} />
@@ -725,21 +710,18 @@ export function AskBody({
         >
           {approvalFoot !== undefined && reasonRequired ? (
             <>
-              {/* biome-ignore lint/plugin/native-control: Cancel takes the card's secondary look (refusableLook card-secondary) beside Send request for changes; the design Button takes no className, so it cannot draw this look unchanged */}
-              <button
-                aria-disabled={refusing || undefined}
-                className={refusableLook("card-secondary", tooltips)}
-                data-ask-approval-cancel=""
-                onClick={(event) => {
-                  if (refusing) return;
+              <RefusableButton
+                held={refusing}
+                look="card-secondary"
+                onPress={(event) => {
                   changesCancelledIn.current = event.currentTarget.parentElement;
                   clearChoice();
                 }}
-                type="button"
-                {...marks?.pageChrome}
+                refusal={null}
+                wordsMark={{ ...marks?.pageChrome, "data-ask-approval-cancel": "" }}
               >
                 {ASK_FORM_WORDS.cancel}
-              </button>
+              </RefusableButton>
               <RefusableButton
                 busy={
                   refusing && answerOut

@@ -5,7 +5,7 @@ import { pageChrome } from "./page-marks";
 
 export type PageButtonProps = Omit<
   Extract<ButtonProps, { readonly children: string }>,
-  "icon" | "size" | "variant"
+  "icon" | "narrow" | "size" | "variant"
 > & { readonly wrap?: boolean } & (
     | { readonly variant?: "secondary-small" }
     | { readonly variant: "primary" | "secondary" }
