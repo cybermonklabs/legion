@@ -2,7 +2,7 @@ with tables (name) as (
   values ('messages'), ('message_deliveries'), ('message_blocks'), ('message_send_request_keys'), ('user_agent_thread_dismissed'),
     ('comments'), ('comment_mentions'), ('comment_deliveries'), ('comment_blocks'), ('comment_block_texts'), ('comment_send_request_keys'),
     ('user_agent_comment_thread_dismissed'), ('post_body_history'), ('item_person_mentions'), ('going_request_posts'), ('ask_rewrites'),
-    ('server_processes'), ('events'), ('comment_block_texts_owed'), ('moved_posts_copy'), ('release_pass_receipts'), ('key_fills'),
+    ('server_processes'), ('events'), ('event_delivery'), ('event_delivery_state'), ('comment_block_texts_owed'), ('moved_posts_copy'), ('release_pass_receipts'), ('key_fills'),
     ('key_fill_control'), ('graph_nodes')
 ), judged as (
   select tables.name,
@@ -21,7 +21,7 @@ with tables (name) as (
         and (policy.polroles = '{0}' or exists (select from unnest(policy.polroles) role where pg_has_role(current_user, role, 'usage')))
         and not (tables.name = 'going_request_posts' and policy.polname = 'dispatch_read_logins_evidence')
     ) as restricted
-  from tables
+  from tables where to_regclass('public.' || tables.name) is not null
 ), hidden as (
   select string_agg(judged.name, ', ' order by judged.name) as names
   from judged where not judged.admitted or judged.restricted
@@ -255,7 +255,7 @@ from public.server_processes where heartbeat_at > now() - interval '15 seconds'
 order by started_at, instance;
 
 select 'message events not published' as name, count(*)::text as value
-from public.events where published_at is null and (payload ->> 'pending') is distinct from 'true' and type like 'message.%'
+from public.event_delivery where published_at is null and (payload ->> 'pending') is distinct from 'true' and type like 'message.%'
 union all
 select 'block texts owed', count(*)::text from public.comment_block_texts_owed
 union all

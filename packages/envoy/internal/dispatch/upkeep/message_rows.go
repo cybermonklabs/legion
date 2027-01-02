@@ -126,17 +126,26 @@ func (t messageTable) deleteFree(ctx context.Context, tx pgx.Tx, page []messageR
 	return len(deleted), nil
 }
 
-const messageRowsWait = `select ($1 and exists (select from public.moved_posts_copy where windows_cursor is not null))
-	or to_regclass('public.embeddings_cosine_message_block') is not null`
+const (
+	messageRowsWait = `select to_regclass('public.embeddings_cosine_message_block') is not null,
+		$1 and to_regclass('public.moved_posts_copy') is not null`
+	messageWindowsUnmarked = `select exists (select from public.moved_posts_copy where windows_cursor is not null)`
+)
 
 func (r *runner) messageRowsWait(ctx context.Context) (bool, error) {
 	alone, err := processes.EveryLiveServes(ctx, r.Leases, r.Commit)
 	if err != nil || !alone {
 		return true, err
 	}
-	var waits bool
-	if err := r.Leases.QueryRow(ctx, messageRowsWait, r.Embeds).Scan(&waits); err != nil {
+	var waits, marks bool
+	if err := r.Leases.QueryRow(ctx, messageRowsWait, r.Embeds).Scan(&waits, &marks); err != nil {
 		return true, fmt.Errorf("read whether the rows of messages can go: %w", err)
+	}
+	if waits || !marks {
+		return waits, nil
+	}
+	if err := r.Leases.QueryRow(ctx, messageWindowsUnmarked).Scan(&waits); err != nil {
+		return true, fmt.Errorf("read whether the windows of the copied posts are marked: %w", err)
 	}
 	return waits, nil
 }
