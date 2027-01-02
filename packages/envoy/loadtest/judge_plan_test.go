@@ -230,6 +230,12 @@ func TestAPlannedRateUnderTheRequiredRateFails(t *testing.T) {
 	if m := measureByID(t, ms, smallLine); strings.Contains(m.Reason, "the mean day") {
 		t.Errorf("a route planned from the hour says %q, want no mean day", m.Reason)
 	}
+	rare := &average.Plan.Doc.Routes[2]
+	rare.HighestDay, rare.MeanInHour = time.Date(2027, 1, 5, 0, 0, 0, 0, time.UTC), new(rare.InHour.scaled(0.5))
+	m := measureByID(t, runJudgeMeasures(average), rareLine)
+	if m.State != measurePass || !strings.Contains(m.Reason, "the required rate is that of the mean day and the planned one that of its highest counted day, 2027-01-05") {
+		t.Errorf("a route planned at its highest day is %s and says %q, want a pass that names both days", m.State, m.Reason)
+	}
 }
 
 func TestTheFloorsFailWithoutThePlanTheRunDrove(t *testing.T) {
