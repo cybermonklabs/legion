@@ -1,0 +1,38 @@
+#!/bin/sh
+# Stands in for `lake` in an editor where `leanplug` builds the project. Lake itself would compile again what `leanplug`
+# compiled, since it finds no trace of its own there; with `--old` it goes by the times of the files.
+# It needs TOOLCHAIN and STORE as in the README of the directory above, and passes on all that an editor does not ask.
+here=$(cd "$(dirname "$0")" && pwd)
+lake=${TOOLCHAIN:?is the directory of Lean}/bin/lake
+case $1 in
+serve)
+	shift
+	[ "$1" != -- ] || shift
+	exec "$lake" env env LAKE="$here/lake" "$TOOLCHAIN/bin/lean" --server "$@"
+	;;
+setup-file) ;;
+*) exec "$lake" "$@" ;;
+esac
+header=$(cat)
+case " $* " in
+*" --no-build "*) ;;
+*)
+	# The editor wants the imports built, and here: those that are modules of the project, by where Lake looks for sources.
+	dirs=$("$lake" env printenv LEAN_SRC_PATH) names=
+	for name in $(printf '%s' "$header" | grep -o '"module":"[^"]*"' | cut -d'"' -f4); do
+		IFS=:
+		for dir in $dirs; do
+			[ ! -f "$dir/$(printf '%s' "$name" | tr . /).lean" ] || names="$names $name"
+		done
+		unset IFS
+	done
+	# shellcheck disable=SC2086 # one word for each module
+	[ -z "$names" ] || said=$(LAKESIDE="$here/../.lake/build/bin/lakeside" FARSIDE="$here/../.lake/build/bin/farside" PATH="$TOOLCHAIN/bin:$PATH" \
+		"${LEANPLUG:-$here/../target/release/leanplug}" run --store "${STORE:?is the store of leanplug}" --root "$PWD" --files $names) || {
+		printf '%s\n' "$said" | grep -v '^kept' >&2
+		exit 1
+	}
+	;;
+esac
+# All is here now. With a build service Lake would not go by the times of the files, and compile them again there.
+printf '%s\n' "$header" | env -u LAKE_REMOTE_EXEC "$lake" --old "$@"

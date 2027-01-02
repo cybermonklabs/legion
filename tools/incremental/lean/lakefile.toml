@@ -1,0 +1,6 @@
+name = "leanplug"
+defaultTargets = ["LeanPlug"]
+
+[[lean_lib]]
+name = "LeanPlug"
+defaultFacets = ["leanArts", "static"]
