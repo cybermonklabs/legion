@@ -668,7 +668,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 			}
 		})
 	}
-	served.Deps.SearchItemsWorkerRuns = true
+	served.Deps.DrainSearchItemsFirst = false
 	t.Run("an edited ask uses its current field boundaries", func(t *testing.T) {
 		for _, row := range []struct {
 			name, question, label, description string
@@ -731,7 +731,7 @@ func TestABareRunIDLeadsOnlyForTextOutsideLinkAddresses(t *testing.T) {
 	t.Run("a message edited after the window opens leads while its index row is old", func(t *testing.T) {
 		embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-		served.Deps.SearchItemsWorkerRuns = true
+		served.Deps.DrainSearchItemsFirst = false
 		host := apitest.CreateInteractionIssue(t, handler, "LINKS", "Harbour logbook", "Daily entries.").Key
 		w := runIDWorld{handler: handler, names: map[string]string{}}
 		edited := searchIssueMessage(t, handler, host, "alice", "Run "+searchedRunID+" started.")
@@ -964,7 +964,7 @@ func TestABareRunIDLeadsOnlyFromVisibleStatusCommentText(t *testing.T) {
 	}
 	requireCounts(t, control, 3)
 	t.Run("a pending edit is read as the reader now sees it", func(t *testing.T) {
-		rig.Served.Deps.SearchItemsWorkerRuns = true
+		rig.Served.Deps.DrainSearchItemsFirst = false
 		update := func(hiddenState, visibleState string) {
 			t.Helper()
 			if written, err := rig.Database.Pool.Exec(t.Context(), `update comments set body = $2, edited_at = now() where id = $1`,

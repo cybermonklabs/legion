@@ -254,6 +254,8 @@ go_library(
         "routing_names_testhooks.go",
         "rule_call.go",
         "search.go",
+        "search_items_nohooks.go",
+        "search_items_testhooks.go",
         "search_meaning_filtered.go",
         "search_meaning_vector_parts.go",
         "search_meaning_vectors_parallel.go",
