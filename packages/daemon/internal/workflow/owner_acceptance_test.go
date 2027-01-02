@@ -365,6 +365,62 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 	}
 }
 
+func TestAnOwnerThatFailsAtAnErrorThatCannotClearIsStartedOnlyByAnOrder(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		seed func(t *testing.T, pool *pgxpool.Pool) record.Issue
+		says string
+	}{
+		"a root's": {func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			root := acceptingRoot(t, pool)
+			seedArchitectClaimIn(t, pool, root.Key, root.Key, 1, supervise.StateFailed)
+			return root
+		}, "no new try clears"},
+		"a child's": {func(t *testing.T, pool *pgxpool.Pool) record.Issue {
+			failedOwnerChild(t, pool, "ses", false)
+			return record.Issue{Key: "LEGION-209"}
+		}, "The daemon does not start it again"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			key := tc.seed(t, pool).Key
+			engine := stepEngine(nil)
+			starts := func() int { return len(roleStartsOf(t, pool, key, claim.RoleArchitect)) }
+
+			applyOwned(t, pool, engine, "failed", intake.ClaimFailed{Issue: key, Role: claim.RoleArchitect,
+				Reason: "400 an error that no new try clears", Cause: supervise.CauseProviderError})
+
+			if n := starts(); n != 0 {
+				t.Errorf("the failure queued %d starts of the architect, want none", n)
+			}
+			if died := noticesOf(t, pool, key, "worker-died"); len(died) != 1 || !strings.Contains(died[0].Reason, tc.says) {
+				t.Errorf("the failure told %+v, want one worker-died that says %q", died, tc.says)
+			}
+			if got := issueAt(t, pool, key); got != phase.Accepting {
+				t.Errorf("%s stands at %s after the failure, want accepting", key, got)
+			}
+
+			execSQL(t, pool, `update claims set failure_cause = $1 where issue = $2`, string(supervise.CauseProviderError), key)
+			applyOwned(t, pool, engine, "booted", intake.OwnersAcceptanceRepair{})
+			if n := starts(); n != 0 {
+				t.Errorf("the next boot queued %d starts of the architect, want none", n)
+			}
+			execSQL(t, pool, `update claims set failure_cause = $1 where issue = $2`, string(supervise.CauseDied), key)
+			applyOwned(t, pool, engine, "booted again", intake.OwnersAcceptanceRepair{})
+			if n := starts(); n != 1 {
+				t.Errorf("the boot after a death queued %d starts of the architect, want one", n)
+			}
+
+			applyOwned(t, pool, engine, "failed with a start queued", intake.ClaimFailed{Issue: key, Role: claim.RoleArchitect,
+				Reason: "400 an error that no new try clears", Cause: supervise.CauseProviderError})
+			if n := starts(); n != 1 {
+				t.Errorf("the failure left %d queued starts of the architect, want the one that was ordered", n)
+			}
+		})
+	}
+}
+
 func TestTheArchitectAboveStopsAnOwnerThatFailsAtEachStart(t *testing.T) {
 	t.Parallel()
 	t.Run("the stop of the child's task", func(t *testing.T) {
