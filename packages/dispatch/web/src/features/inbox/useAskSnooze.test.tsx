@@ -10,6 +10,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerMyInbox } from "../../__tests__/network";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -30,7 +31,12 @@ import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
-import { sameKeyRetryNote } from "../writes/write-words";
+import {
+  EARLIER_TRY_KEPT_TEXT,
+  lastAnswerText,
+  sameKeyRetryNote,
+  secondTimeNote,
+} from "../writes/write-words";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { SnoozeControl } from "./SnoozeControl";
@@ -1157,6 +1163,93 @@ test("a kept snooze made again after a kept un-snooze is a snooze to its own mom
     expect(hook.result.current.pending).toBe(true);
     expect(hook.result.current.pendingUntil).toBe(UNTIL);
   } finally {
+    hook.unmount();
+    writes.clear();
+  }
+});
+
+function refusedAfterLostAnswer(answer: string): string {
+  return `Dispatch has not confirmed the snooze: it may have been saved. ${lastAnswerText(answer)} ${secondTimeNote("saved")}`;
+}
+
+test("a kept snooze whose Retry cannot retire the earlier try says so in its note and sends nothing, and goes once that try is retired", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askSnoozeRequest("ask-1", UNTIL),
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const hook = renderSnoozeOver(client);
+  const refusal = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+  let restore = () => {};
+  try {
+    await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+    snoozed.mockImplementationOnce(() => Promise.reject(refusal));
+    act(() => hook.result.current.kept?.retry?.());
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(2));
+    await waitFor(() =>
+      expect(hook.result.current.kept?.note).toBe(refusedAfterLostAnswer(refusal.message))
+    );
+    expect(hook.result.current.kept?.note).toContain("the key names another write");
+    restore = installRefusingCloses();
+    act(() => hook.result.current.kept?.retry?.());
+    await settle();
+    expect({ calls: snoozed.mock.calls.length, note: hook.result.current.kept?.note }).toEqual({
+      calls: 2,
+      note: EARLIER_TRY_KEPT_TEXT,
+    });
+    restore();
+    restore = () => {};
+    act(() => hook.result.current.kept?.retry?.());
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(3));
+    expect(hook.result.current.kept?.note).not.toBe(EARLIER_TRY_KEPT_TEXT);
+  } finally {
+    restore();
+    hook.unmount();
+    writes.clear();
+  }
+});
+
+test("a kept snooze whose Retry could not retire the earlier try lays no claim to the refusal of a later Retry from Pending changes", async () => {
+  const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));
+  const { key, kept } = await keptBeforeReload({
+    ...SNOOZE_SAVE,
+    request: askSnoozeRequest("ask-1", UNTIL),
+  });
+  const { client, writes } = reloadWith(key, kept);
+  const hook = renderSnoozeOver(client);
+  const refusal = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+  const later = new ApiError(422, { code: "KEY_REUSED", error: "the key names a later write" });
+  let restore = () => {};
+  try {
+    await waitFor(() => expect(hook.result.current.kept).toBeDefined());
+    snoozed.mockImplementationOnce(() => Promise.reject(refusal));
+    act(() => hook.result.current.kept?.retry?.());
+    await waitFor(() =>
+      expect(hook.result.current.kept?.note).toBe(refusedAfterLostAnswer(refusal.message))
+    );
+    restore = installRefusingCloses();
+    act(() => hook.result.current.kept?.retry?.());
+    await settle();
+    expect(hook.result.current.kept?.note).toBe(EARLIER_TRY_KEPT_TEXT);
+    restore();
+    restore = () => {};
+    snoozed.mockImplementationOnce(() => Promise.reject(later));
+    const id = writes.rows()[0]?.id ?? 0;
+    act(() => {
+      writes.retry(id);
+    });
+    await waitFor(() => expect(snoozed).toHaveBeenCalledTimes(3));
+    await settle();
+    expect({
+      kept: hook.result.current.kept,
+      refusals: writes.rows().map((row) => (row.status === "refused" ? row.refusal : null)),
+    }).toEqual({
+      kept: expect.objectContaining({ alert: false, note: refusedAfterLostAnswer(later.message) }),
+      refusals: [later],
+    });
+  } finally {
+    restore();
     hook.unmount();
     writes.clear();
   }

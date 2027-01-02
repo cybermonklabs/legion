@@ -10,7 +10,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { discardWrite } from "./discard-write";
-import { endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
+import { DiscardRefusedError, endedWithoutVerdict, SendInterruptedError } from "./keyed-write";
 import { useItemPress } from "./second-press";
 import { EVERY_WRITE } from "./write-groups";
 import { useWriteSelection, useWrites, type Write, type Writes } from "./write-store";
@@ -85,7 +85,7 @@ function KeptRow({
           <span className={`min-w-0 flex-1 ${dangerText}`}>
             {endedWithoutVerdict(row.refusal) && !(row.refusal instanceof SendInterruptedError)
               ? notConfirmedRowText(row.label, row.made)
-              : `${row.label} — Not saved`}
+              : `${row.label} — ${row.refusal instanceof DiscardRefusedError ? "Not discarded" : "Not saved"}`}
           </span>
           <Button
             onClick={() => press.cancel(() => discardWrite(writes, row))}

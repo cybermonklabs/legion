@@ -41,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -794,6 +795,7 @@ type RouteFacts struct {
 	Method            string
 	V2                bool
 	Decoded           bool
+	ChecksRetirement  bool
 	ApproveStates     []string
 	List              *core.RouteIndexList
 	Offset            bool
@@ -902,6 +904,9 @@ func codeStatuses(codes []apicode.Code) map[string]any {
 func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	codes := append([]apicode.Code{apicode.QueryKeyUnknown, apicode.InvalidQuery, apicode.NULCharacter, apicode.InvalidUTF8},
 		routeOwnRefusalCodes(p, facts)...)
+	if facts.ChecksRetirement {
+		codes = append(codes, apicode.DatabaseUnavailable, apicode.BuildRetired)
+	}
 	if facts.Method == http.MethodGet {
 		codes = append(codes, apicode.RequestTimeout)
 	}
@@ -1034,7 +1039,8 @@ func mountedPolicy(route core.ApiRoute) routing.Policy {
 func routeFactsOf(route core.ApiRoute) RouteFacts {
 	facts := RouteFacts{
 		Method: route.Method, V2: route.Version == core.ApiV2, Decoded: route.Decoded(),
-		ApproveStates: route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
+		ChecksRetirement: platform.ChecksPageRetirement(route),
+		ApproveStates:    route.ApproveStates, List: core.RouteIndexListOf(route), Position: core.RouteIndexPositionOf(route),
 		Body: route.Body.Kind, BodyNamesWriter: usecases.BodyDeclaresMember(route.Body, "actor"),
 		AddressesSessions: access.AddressesOneSession(route) || access.AddressesSessions(route.Body),
 		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
