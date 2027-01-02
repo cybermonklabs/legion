@@ -146,15 +146,15 @@ func windowHolds(e mergewindow.Evaluation, member Member) bool {
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string, now time.Time) (Readiness, []GroupTargetCheck, error) {
 	s := &seen.snapshot
 	if checksUnread(pr, *s, base) && !windowHolds(seen.evaluation, member) {
+		if checksUnreadWaitOver(staging, now) {
+			return notRead(LeftOutFactChecks), nil, nil
+		}
 		results, err := b.readIssueResults(ctx, staging.Repo, s.EventCIEvidence, pr, member.Head, base, staging.Tester)
 		if err != nil {
 			b.log().WarnContext(ctx, "dispatch: merge bot: read the issue of a member whose checks the merge window has not read",
 				"repo", staging.Repo, "number", member.Number, "head", member.Head, "error", err)
 		} else if r, failed := failedIssueFact(pr.Rank.HasIssue, results); failed {
 			return r, nil, nil
-		}
-		if checksUnreadWaitOver(staging, now) {
-			return notRead(LeftOutFactChecks), nil, nil
 		}
 		return Readiness{}, nil, errPeerReadPending
 	}
@@ -182,6 +182,10 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 }
 
 func failedIssueFact(claimed bool, results IssueResults) (Readiness, bool) {
+	if !results.Read && len(results.ReadFailed) > 0 {
+		results.Read = true
+		results.Failing = slices.DeleteFunc(slices.Clone(results.Failing), func(check string) bool { return slices.Contains(results.ReadFailed, check) })
+	}
 	r := issueReadiness(claimed, results)
 	switch r.Reason {
 	case LeftOutDesignGateNotOpen:

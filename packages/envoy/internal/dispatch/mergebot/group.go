@@ -73,6 +73,8 @@ func Build(in Input) Group {
 		}
 		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.DefaultBranch, bases[pr.BaseRef], in.Snapshot.Producer.DispatchApp)
 		switch run := trunk.Run; {
+		case readiness.Reason == LeftOutNotJudged && checksUnread(pr, in.Snapshot, bases[pr.BaseRef]):
+			readiness = notRead(LeftOutFactChecks)
 		case !readiness.Ready:
 		case slices.Contains(in.Excluded[number], pr.Head):
 			readiness = Readiness{Reason: LeftOutLeftStaging}

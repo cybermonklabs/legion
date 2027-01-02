@@ -755,7 +755,9 @@ func TestAMemberWithUnreadChecksAndAFailedIssueFactLeavesAtOnce(t *testing.T) {
 		{"failed_verification", string(mergebot.LeftOutIssueResultsNotPassed),
 			failing(mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, Failing: []string{"before_merge"}}), nil},
 		{"failed_check_beside_one_on_ci", string(mergebot.LeftOutIssueResultsNotPassed),
-			failing(mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true, RestOnCI: []string{"ci_check"}, Failing: []string{"manual_check"}}), nil},
+			failing(mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, RestOnCI: []string{"ci_check"}, Failing: []string{"manual_check"}}), nil},
+		{"failed_check_beside_a_failed_read", string(mergebot.LeftOutIssueResultsNotPassed),
+			failing(mergebot.IssueResults{AcceptanceRequired: true, AcceptancePassed: true, ReadFailed: []string{"ci_check"}, RestOnCI: []string{"ci_check"}, Failing: []string{"ci_check", "manual_check"}}), nil},
 		{"design_gate_not_open", string(mergebot.LeftOutDesignGateNotOpen), func(t *testing.T, r *stagingRig) {
 			linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
 		}, nil},
@@ -798,7 +800,7 @@ func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *tes
 		results mergebot.IssueResults
 		err     error
 	}{
-		{"failing_check_rests_on_ci", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true, RestOnCI: []string{"before_merge"}, Failing: []string{"before_merge"}}, nil},
+		{"failing_check_rests_on_ci", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, RestOnCI: []string{"before_merge"}, Failing: []string{"before_merge"}}, nil},
 		{"results_unread", mergebot.IssueResults{Failing: []string{"before_merge"}}, nil},
 		{"read_fails", mergebot.IssueResults{}, errors.New("the gate could not read the CI record that before_merge rests on")},
 		{"stale_head", mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, StaleHead: &mergebot.StaleHead{Stored: "head-2-before", Asked: "head-2"}, Failing: []string{"before_merge"}}, nil},
@@ -816,7 +818,7 @@ func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *tes
 			requireStagingWaits(t, "the run passed while the window has not read #2's checks", r.p, r.first(t), started, r.all(t))
 
 			lift()
-			results, readErr = mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, DependsOnCI: true}, nil
+			results, readErr = mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true, RestOnCI: []string{"before_merge"}}, nil
 			r.step(t)
 			got := r.first(t)
 			if got.ID != started.ID || got.Verdict != mergebot.StagingPassed || !sameMembers(got.Members, started.Members) {
