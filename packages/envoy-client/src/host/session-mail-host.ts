@@ -84,7 +84,7 @@ import {
 } from "./records-native";
 import { type Removals, removalRequest } from "./removals";
 import { inConversation, refusedFor, savedCardOf } from "./saved-card";
-import { savedFollows } from "./saved-follows";
+import { relayHadNoTopic, savedFollows } from "./saved-follows";
 import type { SessionGiven, SessionMailHost, SessionMailOptions } from "./session-mail";
 import {
   changedOnRelay,
@@ -2248,7 +2248,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   if (handledBefore instanceof Promise) handledBefore.catch(() => undefined);
   const { firstStart, list: listBefore } = before.native;
   const startsFirst = setup.startsFirst || (firstStart === "open" && listBefore === undefined);
-  if (startsFirst && savedFollows(before).state === undefined)
+  const followsBefore = savedFollows(before);
+  const isWhole = lostAt === undefined && listBefore === undefined;
+  const hadNoTopic = startsFirst || (isWhole && relayHadNoTopic(followsBefore));
+  if (hadNoTopic && followsBefore.state === undefined)
     await append({ kind: "follow-change", payload: { operation: "replace", topics: [] } });
   if (lostAt === undefined && before.native.connectedAt === undefined) {
     const offset = setup.clockOffset();

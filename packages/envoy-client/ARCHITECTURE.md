@@ -622,6 +622,9 @@ Each host supplies the session identity, working directory and shell environment
   In Oh My Pi's database such a record is the whole conversation, so a session on the relay reads none, and the first opening after a switch does not read the one that was just left, which cannot have run again.
   After a time on the relay it can have, so the opening reads it then.
 
+- A session that ran on the relay without a topic has an empty list after its move, not a lost one (`relayHadNoTopic`).
+  The position that the relay saves says so, and only where the records were never lost and no name of a topic waits.
+
 - On the native path only a `save` of the library ends `wholeListAsked` (`wholeList: "over"`): by `listAskIsOver`, or by a list whose gap has `followsSlept`.
   A gap of a page does not: the session's own gaps can come on two pages, and after a stop between them the line of the second one still has to name the topics.
   Only a `save` with `listWasAsked` sets it, and `wholeList` saves the topics as changes alone.
