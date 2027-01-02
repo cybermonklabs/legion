@@ -517,7 +517,7 @@ func (s *editServer) versions(t *testing.T, document editedDocument) []editedVer
 	return versions
 }
 
-func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
+func TestAnEditTakesWhatLandsBeforeItsLockWithoutACopy(t *testing.T) {
 	t.Parallel()
 	const changed, typed, written = "The first place, changed.", "Typed by the page.", "The third place, written on the other server."
 	const agent, person = "session", "user"
@@ -543,8 +543,7 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 	for _, test := range []struct {
 		name      string
 		meanwhile func(t *testing.T, b between)
-		copies    int64
-		asks      bool
+		closed    bool
 		authors   map[string][]string
 	}{
 		{
@@ -589,7 +588,16 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 				typesInPage(t, again, "The second place.", " "+typed)
 				b.rig.awaitRoomText(t, b.document, typed)
 			},
-			asks:    true,
+			authors: map[string][]string{changed: {agent, person}, typed: {agent, person}},
+		},
+		{
+			name: "a page opened the closed document", closed: true,
+			meanwhile: func(t *testing.T, b between) {
+				page := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
+				testcleanup.Add(t, func() { page.CloseAndWait(t) })
+				typesInPage(t, page, "The second place.", " "+typed)
+				b.rig.awaitRoomText(t, b.document, typed)
+			},
 			authors: map[string][]string{changed: {agent, person}, typed: {agent, person}},
 		},
 		{
@@ -604,7 +612,6 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 				again := apitest.ConnectBrowserPeer(t, b.rig.documents, b.document.id)
 				testcleanup.Add(t, func() { again.CloseAndWait(t) })
 			},
-			copies:  1,
 			authors: map[string][]string{changed: {agent}, written: {person}},
 		},
 	} {
@@ -614,8 +621,11 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			signals.Transport = roombus.None()
 			rig, rebuilds := newRebuildingEditRig(t, func(options *testserver.TestServerOptions) { options.Rooms = signals })
 			document := rig.upload(t, "open.md", "# Open\n\nThe first place.\n\nThe second place.\n\nThe third place.\n")
-			page := apitest.ConnectBrowserPeer(t, rig.documents, document.id)
-			testcleanup.Add(t, func() { page.CloseAndWait(t) })
+			var page *apitest.BrowserPeer
+			if !test.closed {
+				page = apitest.ConnectBrowserPeer(t, rig.documents, document.id)
+				testcleanup.Add(t, func() { page.CloseAndWait(t) })
+			}
 			var copies, difference atomic.Int64
 			testcleanup.Add(t, func() { rig.documents.OnForkPointPositionForTest(nil) })
 			rig.documents.OnDifferenceTakenForTest(func(_ string, bytes int) { difference.Add(int64(bytes)) })
@@ -631,11 +641,11 @@ func TestAnEditOfAnOpenDocumentCopiesItBeforeItsLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the edit of the open document: %v", err)
 			}
-			if made := copies.Load(); made != test.copies {
-				t.Errorf("the edit copied the open document %d times under its lock, want %d", made, test.copies)
+			if made := copies.Load(); made != 0 {
+				t.Errorf("the edit copied the open document %d times under its lock, want none", made)
 			}
-			if asked, whole := difference.Load(), int64(len(rig.stored(t, document))); asked > 0 != test.asks || 2*asked > whole {
-				t.Errorf("the edit took %d bytes of a stored document of %d as what its copy lacked; want some: %t, and less than half", asked, whole, test.asks)
+			if asked, whole := difference.Load(), int64(len(rig.stored(t, document))); asked > 0 != test.closed || 2*asked > whole {
+				t.Errorf("the edit took %d bytes of a stored document of %d as what its loaded one lacked; want some: %t, and less than half", asked, whole, test.closed)
 			}
 			var texts []string
 			versions := rig.versions(t, document)

@@ -417,7 +417,7 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 		{
 			name: "an install while the edit of an open document runs", installs: true,
 			before: []step{editAgainRig.opens, editAgainRig.installsAtCommit},
-			want:   workUnderLock{copies: 1, renders: 1, again: accesslog.EditNewSchema},
+			want:   workUnderLock{renders: 1, again: accesslog.EditNewSchema},
 		},
 		{
 			name:      "a replaced history",
@@ -449,7 +449,7 @@ func TestAnEditThatWorksAgainUnderItsLockNamesItsCase(t *testing.T) {
 			name:      "a page's text that the store refused, and the document open again",
 			before:    []step{editAgainRig.typesUnstored},
 			meanwhile: []step{editAgainRig.loses, editAgainRig.opens},
-			want:      workUnderLock{copies: 1, again: accesslog.EditUnstoredText}, gone: []string{typedBeforeEdit},
+			gone:      []string{typedBeforeEdit},
 		},
 		{
 			name: "more than 1 MiB of a page's changes since the copy of an open document", timeStops: true,
