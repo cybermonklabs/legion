@@ -25,7 +25,7 @@ if __name__=="__main__":
     rows=[json.loads(l) for p in sys.argv[1:] for l in open(p)]
     cur=[r['md'].replace("\r\n","\n").replace("\r","\n") for r in rows if bad(r)]
     print(len(cur),"differ without titles")
-    for rnd in range(9):
+    for rnd in range(14):
         mode="l" if rnd<5 else "c"
         allv=list(dict.fromkeys(v for t in cur for v in variants(t,mode)))[:4000]
         good=set()
@@ -37,4 +37,6 @@ if __name__=="__main__":
         if new==cur and mode=="c": break
         cur=list(dict.fromkeys(new))
         print(rnd,sum(map(len,cur)),flush=True)
+        with open("shr.state","w") as f:
+            for i,t in enumerate(cur): f.write(json.dumps({"id":str(i),"md":t})+"\n")
     for t in cur: print(json.dumps(t))

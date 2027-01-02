@@ -11,3 +11,7 @@ packages/proof-editor/src/remark-plugins.ts
 packages/proof-editor/src/whole-addresses.ts
 packages/proof-editor/tests/read-only-directives.test.ts
 packages/proof-editor/tests/reads-as-the-server.test.ts
+packages/envoy/internal/dispatch/pmdoc/hard_break_before_html_grid_test.go
+packages/envoy/internal/dispatch/pmdoc/testdata/hard-break-before-html-grid.json
+packages/proof-editor/tests/hard-break-before-html.test.ts
+packages/proof-editor/tests/hard-break-before-html-grid.ts
