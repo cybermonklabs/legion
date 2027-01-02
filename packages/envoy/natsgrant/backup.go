@@ -10,12 +10,12 @@ import (
 // BackupInbox is the inbox prefix of the job that copies the stores (Backup).
 const BackupInbox = ReplyRoot + "._backup"
 
-// Backup is the grant of the job that copies the stores, and it only reads. Of each store that it copies it
-// reads the stream's info, the list of its consumers, and each stored message by its number, from the stream's
-// leader (STREAM.MSG.GET). It holds no call that makes a consumer, and no direct get, which the log and the
-// mailboxes do not answer. It is one grant for every server: where a store does not stand, its entries reach
-// nothing. Of the role service's stores the leases and the outcomes are left out: a lease from a copy could name a
-// holder that no longer is one, so these two come back empty.
+// Backup is the grant of the job that copies the stores, and it only reads. Of each store that it copies it reads
+// the stream's info, the list of its consumers, and each stored message by its number, from the stream's leader
+// (STREAM.MSG.GET). It holds no call that makes a consumer, and no direct get, which the log and the mailboxes do
+// not answer. The job signs in at servers of the native layout alone, so the entries of the stores that stand
+// elsewhere reach nothing. Of the role service's stores the leases and the outcomes are left out: a lease from a
+// copy could name a holder that no longer is one, so these two come back empty.
 func Backup() Permissions {
 	streams := []string{bus.Stream, native.MailboxStream, topology.CIEventsStream}
 	for n := range topology.RoleMailStreams {

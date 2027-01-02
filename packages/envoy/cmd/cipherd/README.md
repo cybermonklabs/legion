@@ -111,6 +111,8 @@ Of the role service's stores the job copies `envoy_role_succession` and the four
 `envoy_role_leases` and `envoy_role_outcomes` come back empty after a loss, because a lease from a copy could name a holder that no longer is one.
 It makes no consumer, and none of its calls writes, changes or deletes anything.
 The job stands alone in the account `BACKUP`, which takes these reads from the accounts with the stores and nothing else but `$JS.API.INFO`.
+Eight of the grant's 18 stores stand on those servers: `ENVOY_MAILBOXES`, the four streams of role mail, `envoy_fanout`, `envoy_session_records` and `envoy_role_succession`.
+The other ten, the notification stream among them, stand on today's servers, so the job does not copy them.
 Whoever runs as its account can read every stored message of those stores, those of private projects among them.
 It receives answers under `_INBOX_envoy._backup`, which it sets as its connection's inbox prefix.
 It takes no machine ID and only the scope `*`, and its account must be a Kubernetes ServiceAccount.
