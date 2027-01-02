@@ -65,14 +65,15 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 		want   string
 	}{
 		{"api/documents.(*Server).GetArtifactText", "GetArtifactText"},
-		{"api/github.(*Server).getGitHubAccount-fm", "getGitHubAccount"},
+		{"api/github.(*Server).getAppInstallation-fm", "getAppInstallation"},
+		{"github/routes.(*Handlers).getAccount-fm", "getAccount"},
 		{"api/issues.(*Server).getIssueReferences-fm", "getIssueReferences"},
 		{"api/usecases.(*Server).closeParent-fm", "closeParent"},
 		{"api.(*server).getArtifactText-fm", "getArtifactText"},
 		{"apitest.DispatchRequest", ""},
 		{"api/apitest.DispatchRequest", ""},
 		{"api/coretest.(*Server).GetArtifactText", ""},
-		{"api/githubtest.(*Server).getGitHubAccount", ""},
+		{"api/githubtest.(*Server).getAppInstallation", ""},
 		{"api/issuestest.(*Server).getIssueReferences", ""},
 		{"api/apicode.Errorf", ""},
 	} {
@@ -87,11 +88,11 @@ func TestCodepathsFindsHandlersInAPIPackages(t *testing.T) {
 func TestCodepathsCountsSplitAPISubsystemFrames(t *testing.T) {
 	p := cpProfile(cpuTypes,
 		cpuStack(1, dispatchPkg+"api/documents.(*Server).GetArtifactText"),
-		cpuStack(2, dispatchPkg+"api/github.(*Server).getGitHubAccount"),
+		cpuStack(2, dispatchPkg+"api/github.(*Server).getAppInstallation"),
 		cpuStack(4, dispatchPkg+"api.(*server).getArtifactText"),
 		cpuStack(8, dispatchPkg+"api/apitest.DispatchRequest"),
 		cpuStack(16, dispatchPkg+"api/coretest.(*Server).GetArtifactText"),
-		cpuStack(32, dispatchPkg+"api/githubtest.(*Server).getGitHubAccount"),
+		cpuStack(32, dispatchPkg+"api/githubtest.(*Server).getAppInstallation"),
 		cpuStack(64, dispatchPkg+"api/inbox.(*Server).markInboxReadUnder"),
 		cpuStack(128, dispatchPkg+"api/inboxtest.(*Server).markInboxReadUnder"),
 	)

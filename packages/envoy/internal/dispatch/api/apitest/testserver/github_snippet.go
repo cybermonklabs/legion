@@ -10,11 +10,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -82,15 +82,15 @@ func (rig *SnippetRig) PrivateProjectNaming(t *testing.T, key, repository string
 	})
 }
 
-func (rig *SnippetRig) Snippet(t *testing.T, login, repository, ref, path string, from, to int) (apigithub.GitHubSnippetAnswerForTest, string) {
+func (rig *SnippetRig) Snippet(t *testing.T, login, repository, ref, path string, from, to int) (githubwire.GitHubSnippetAnswer, string) {
 	t.Helper()
 	return SnippetAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.SnippetTarget(repository, ref, path, from, to), nil, login))
 }
 
-func SnippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (apigithub.GitHubSnippetAnswerForTest, string) {
+func SnippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (githubwire.GitHubSnippetAnswer, string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the snippet route answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[apigithub.GitHubSnippetAnswerForTest](t, response), response.Body.String()
+	return apitest.DecodeBody[githubwire.GitHubSnippetAnswer](t, response), response.Body.String()
 }

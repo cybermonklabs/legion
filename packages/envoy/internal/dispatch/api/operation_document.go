@@ -14,15 +14,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-const testHookExtension = "x-test-hook"
+const (
+	programsExtension = "x-programs"
+	testHookExtension = "x-test-hook"
+)
 
 // StampedOperations is each operation of composed that the document of version states, where version
 // is an OpenAPIFile's: a test hook is in the hooks' own document alone (0), at each version of the API
-// that serves it, and any other operation in its version's. composed is stamped (StampRoutes).
+// that serves it, and any other operation in its version's. composed is stamped (StampRoutes). The
+// document of /api/internal states an operation's address there (StampedInternalOperations).
 func StampedOperations(version int, composed []core.Route) []humaserve.StampedOperation {
 	var operations []humaserve.StampedOperation
 	for _, route := range composed {
-		if route.Binding == nil {
+		if route.Binding == nil || route.Route.AtInternal() {
 			continue
 		}
 		facts, document := route.Binding.Facts(), int(route.Route.Version)
@@ -53,6 +57,9 @@ func OperationDocument(operation humaserve.StampedOperation) OperationStatement 
 	if operation.Facts.Policy.TestHook {
 		stated.Extensions[testHookExtension] = true
 	}
+	if route.AtInternal() {
+		stated.Extensions[programsExtension] = route.Internal.Programs
+	}
 	stated.Answers, stated.KeptRefusals = documentAnswers(route.ShapeForAPI(), facts)
 	return stated
 }
@@ -71,6 +78,10 @@ func SchemaSets(version int, operations []humaserve.StampedOperation) (routing.S
 	} else {
 		routes = openAPIRoutes(core.ApiVersion(version))
 	}
+	return schemaSetsOf(routes, operations)
+}
+
+func schemaSetsOf(routes []core.ApiRoute, operations []humaserve.StampedOperation) (routing.SchemaSets, error) {
 	for _, operation := range operations {
 		routes = append(routes, operation.Route())
 	}

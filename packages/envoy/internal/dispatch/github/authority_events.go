@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/github/ownerrules"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -59,7 +60,7 @@ func EndAuthority(ctx context.Context, tx pgx.Tx, change AuthorityChange) (Autho
 // GenerationsForNobody reads for the server alone: a generation says nothing of who may see its repository.
 func GenerationsForNobody(ctx context.Context, q store.Queryer, repositories []string) (map[string]int64, error) {
 	generations := make(map[string]int64, len(repositories))
-	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetGenerations, func(q store.Queryer) error {
+	err := store.AsOwnerIn(ctx, q, ownerrules.OwnerReadsSnippetGenerations, func(q store.Queryer) error {
 		rows, err := q.Query(ctx, `select repository, generation from github_repository_generations
 			where repository = any($1::text[])`, repositories)
 		if err != nil {

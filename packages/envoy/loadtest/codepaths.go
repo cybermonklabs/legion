@@ -111,7 +111,7 @@ var apiSubpackages = []string{"core", "github", "platform", "access", "search", 
 	"search/searchkit", "graph/graphkit", "issues/issuekit"}
 
 func apiFramePrefixes() []string {
-	prefixes := []string{apiPkg}
+	prefixes := []string{apiPkg, dispatchPkg + "github/routes."}
 	for _, pkg := range apiSubpackages {
 		prefixes = append(prefixes, dispatchPkg+"api/"+pkg+".")
 	}

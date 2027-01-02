@@ -65,7 +65,7 @@ func TestTheCompositionJudgesTheEntriesOfARouteWithCases(t *testing.T) {
 			Method: http.MethodPost, Pattern: "/api/v2/scratch-handoffs", Cases: core.Cases{"issue": {Entry: entry}},
 		}
 		route.Route.MountCases()
-		return app.Build([]app.Module{scratch(route)}, everyRouteDeps).Faults
+		return app.BuildSets([]app.Module{scratch(route)}, nil, everyRouteDeps).Faults
 	}
 	if faults := compose(served.Route.RouteRow); len(faults) > 0 {
 		t.Errorf("a route whose entry states all is refused: %q", faults)

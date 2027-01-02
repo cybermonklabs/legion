@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 )
 
 var sha256Commit = strings.Repeat("c7", 32)
@@ -76,8 +77,8 @@ func TestASnippetLinkAtASHA256CommitNamesItsCommit(t *testing.T) {
 		strings.Repeat("ab", 21):      false,
 		"main":                        false,
 	} {
-		if got := core.GitHubCommitRefForTest(ref); got != want {
-			t.Errorf("gitHubCommitRef(%q) = %v, want %v", ref, got, want)
+		if got := githubroutes.CommitRefForTest(ref); got != want {
+			t.Errorf("commitRef(%q) = %v, want %v", ref, got, want)
 		}
 	}
 }

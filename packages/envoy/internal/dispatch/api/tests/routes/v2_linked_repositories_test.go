@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit/ratelimittest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -165,7 +166,7 @@ func TestV2RefusesAResultWhoseLinkedReadDidNotAnswer(t *testing.T) {
 func TestV2RepositoryPathsAreHeldToTheNamesGitHubAllows(t *testing.T) {
 	t.Parallel()
 	var asked atomic.Int32
-	handler := testserver.AppInstallationServer(t, func(w http.ResponseWriter, r *http.Request) {
+	handler := testserver.AppInstallationServer(t, apptest.RegisterModules, func(w http.ResponseWriter, r *http.Request) {
 		asked.Add(1)
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"message":"Not Found"}`)

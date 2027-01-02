@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -22,6 +24,10 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	if !served {
 		return core.ApiRoute{}, false
 	}
+	return routeOf(facts, registered), true
+}
+
+func routeOf(facts routing.OperationFacts, registered huma.Operation) core.ApiRoute {
 	policy, answers := facts.Policy, facts.Answers
 	policy.Undecoded = !facts.Decoded()
 	policy.ProjectOf = core.ProjectPathOf(policy.ProjectOf, facts.Huma.Path)
@@ -35,11 +41,11 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	route.Description = registered.Description
 	route.WritesContent = facts.Body.WritesContent
 	route.Columns, route.StoresNothing = true, policy.Kind == routing.KindComputation
-	if version == core.ApiV1 {
+	if route.Version == core.ApiV1 {
 		next, _ := facts.Registration(int(core.ApiV2))
 		route.Successor = core.Successor{Method: next.Method, Pattern: strings.TrimPrefix(next.Path, core.VersionPrefix(core.ApiV2))}
 	}
-	return route, true
+	return route
 }
 
 // NeedsOf is the hooks that the layers of route read. holdsHiddenDocument is whether the server
@@ -52,27 +58,31 @@ func NeedsOf(route core.ApiRoute, holdsHiddenDocument bool) routing.HookNeeds {
 	}
 }
 
-// StampedOperation is a module's operation at one version of the API with what the declarations of
-// the other routes decide for it. It holds values alone, so what the document states of it is
-// derived with no server and no handler.
+// StampedOperation is a module's operation at one version of the API, or at its Internal address,
+// with what the declarations of the other routes decide for it. It holds values alone, so what the
+// document states of it is derived with no server and no handler.
 type StampedOperation struct {
 	Facts         routing.OperationFacts
 	Version       core.ApiVersion
+	Internal      bool
 	ApproveStates []string
 }
 
-// Stamped is the operation of facts with what the server stamped on route, the operation's route at
-// one version.
+// Stamped is the operation of facts with what the server stamped on route, one of the operation's
+// routes.
 func Stamped(facts routing.OperationFacts, route core.ApiRoute) StampedOperation {
 	facts.Huma.Description = route.Description
 	facts.Policy.ApproveOnly, facts.Policy.ApproveApprovalAsks = route.ApproveOnly, route.ApproveApprovalAsks
 	facts.Policy.Delegation, facts.Policy.DelegationState = route.Delegation, route.DelegationState
-	return StampedOperation{Facts: facts, Version: route.Version, ApproveStates: route.ApproveStates}
+	return StampedOperation{Facts: facts, Version: route.Version, Internal: route.AtInternal(), ApproveStates: route.ApproveStates}
 }
 
-// Route is the operation's stamped route at the version it was stamped at.
+// Route is the operation's stamped route at the address it was stamped at.
 func (operation StampedOperation) Route() core.ApiRoute {
 	route, _ := RouteAt(operation.Facts, operation.Version)
+	if operation.Internal {
+		route, _ = InternalRouteOf(operation.Facts)
+	}
 	policy := operation.Facts.Policy
 	route.ApproveOnly, route.ApproveApprovalAsks = policy.ApproveOnly, policy.ApproveApprovalAsks
 	route.Delegation, route.DelegationState = policy.Delegation, policy.DelegationState

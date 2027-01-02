@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
-	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apilegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
@@ -189,10 +188,6 @@ var ServerStartBoundedCheckForTest = func(s *server, r *apihttp.Request, check f
 }
 
 var ServerThroughLayersForTest = (*server).throughLayers
-
-var ServerTimeGitHubSnippetWaitForTest = func(s *server, arg0 string) func() {
-	return (&github.Server{Server: s.Server}).TimeGitHubSnippetWait(arg0)
-}
 
 func ServerUndecidableWritesFuncForTest(v *server) func(routes []core.ApiRoute) []string {
 	return usecases.Of(v.Server).UndecidableWrites

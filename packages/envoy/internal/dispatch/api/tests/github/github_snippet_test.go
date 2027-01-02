@@ -15,23 +15,31 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	githubwire "github.com/sjawhar/envoy/dispatchwire/github"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
+	githubroutes "github.com/sjawhar/envoy/internal/dispatch/github/routes"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func newSnippetRig(t *testing.T) *testserver.SnippetRig {
-	t.Helper()
-	return testserver.SnippetRigOn(t, testserver.TestServerOptions{})
+type snippetRig struct {
+	*testserver.SnippetRig
+	handlers *githubroutes.Handlers
 }
 
-func requireLines(t *testing.T, answer apigithub.GitHubSnippetAnswerForTest, commit string, from, to int) {
+func newSnippetRig(t *testing.T) *snippetRig {
+	t.Helper()
+	rig := &snippetRig{}
+	rig.SnippetRig = testserver.SnippetRigOn(t, testserver.TestServerOptions{Register: apptest.RegisterWithGitHub(&rig.handlers)})
+	return rig
+}
+
+func requireLines(t *testing.T, answer githubwire.GitHubSnippetAnswer, commit string, from, to int) {
 	t.Helper()
 	if answer.Snippet == nil {
 		t.Fatalf("the answer holds no snippet, want lines %d to %d at %s", from, to, commit)
@@ -45,7 +53,7 @@ func requireLines(t *testing.T, answer apigithub.GitHubSnippetAnswerForTest, com
 	}
 }
 
-func requireNoSnippet(t *testing.T, what string, answer apigithub.GitHubSnippetAnswerForTest, body string) {
+func requireNoSnippet(t *testing.T, what string, answer githubwire.GitHubSnippetAnswer, body string) {
 	t.Helper()
 	if answer.Snippet != nil || strings.Contains(body, "lines") || strings.Contains(body, "line ") {
 		t.Fatalf("%s: the answer is %s, want {\"snippet\":null} with no line", what, body)
@@ -178,7 +186,7 @@ func TestASnippetOfABranchIsReadAgainOnceItsAnswerIsNoLongerFresh(t *testing.T) 
 	rig.PrivateProjectNaming(t, "VAULT", apitest.SnippetRepository)
 	var clock atomic.Int64
 	clock.Store(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC).UnixNano())
-	(*core.GitHubSnippetFilesNowForTest(api.ServerGithubSnippetsForTest(rig.Served))) = func() time.Time { return time.Unix(0, clock.Load()) }
+	*githubroutes.SnippetFilesNowForTest(githubroutes.HandlersSnippetsForTest(rig.handlers)) = func() time.Time { return time.Unix(0, clock.Load()) }
 	answer, _ := rig.Snippet(t, "alice", apitest.SnippetRepository, "main", "main.go", 1, 2)
 	requireLines(t, answer, apitest.SnippetBranchHead, 1, 2)
 
@@ -362,7 +370,7 @@ func TestTwentySnippetsOfTwoFilesReadEachFileOnce(t *testing.T) {
 			}
 			for range 20 {
 				reader := testwait.Receive(t, "a request to start", readers)
-				apitest.AwaitParked(t, "a request", reader, "select", "(*GitHubSnippetFiles).Shared", func() string {
+				apitest.AwaitParked(t, "a request", reader, "select", "(*snippetFiles).shared", func() string {
 					if len(answers) > 0 {
 						return "a request was answered while GitHub held each file's read"
 					}
@@ -387,21 +395,23 @@ func TestTwoReadsOfOneSnippetFileShareOneFetch(t *testing.T) {
 	hold := make(chan struct{})
 	release := sync.OnceFunc(func() { close(hold) })
 	testcleanup.Add(t, release)
-	want := core.GitHubSnippetFile{Commit: apitest.SnippetCommit, Path: "main.go", Content: apitest.SnippetLines(1)}
-	files := &core.GitHubSnippetFiles{Exit: t.Context()}
+	want := githubroutes.NewSnippetFileForTest(apitest.SnippetCommit, "main.go", apitest.SnippetLines(1))
+	files := githubroutes.NewSnippetFilesForTest(t.Context(), core.ErrShuttingDown, core.OnContextEnd)
 	var fetches atomic.Int32
 	type answered struct {
-		file core.GitHubSnippetFile
+		file githubroutes.SnippetFileForTest
 		err  error
 	}
 	readers, answers := make(chan uint64, 2), make(chan answered, 2)
 	for range 2 {
 		go func() {
 			readers <- goroutinetest.ID()
-			file, err := files.Shared(t.Context(), "main.go",
-				func() (core.GitHubSnippetFile, bool, error) { return core.GitHubSnippetFile{}, false, nil },
-				func(core.GitHubSnippetFile, error) {},
-				func(context.Context) (core.GitHubSnippetFile, error) {
+			file, err := githubroutes.SnippetFilesSharedForTest(files, t.Context(), "main.go",
+				func() (githubroutes.SnippetFileForTest, bool, error) {
+					return githubroutes.SnippetFileForTest{}, false, nil
+				},
+				func(githubroutes.SnippetFileForTest, error) {},
+				func(context.Context) (githubroutes.SnippetFileForTest, error) {
 					fetches.Add(1)
 					<-hold
 					return want, nil
@@ -411,7 +421,7 @@ func TestTwoReadsOfOneSnippetFileShareOneFetch(t *testing.T) {
 	}
 	for range 2 {
 		reader := testwait.Receive(t, "a read to start", readers)
-		apitest.AwaitParked(t, "a read", reader, "select", "(*GitHubSnippetFiles).Shared", func() string { return "" })
+		apitest.AwaitParked(t, "a read", reader, "select", "(*snippetFiles).shared", func() string { return "" })
 	}
 	release()
 	for range 2 {
@@ -459,19 +469,19 @@ func TestASnippetReadGoesOnWhenItsReaderLeaves(t *testing.T) {
 
 func TestASnippetReadThatBeginsAfterAnotherKeptItsFileFetchesNothing(t *testing.T) {
 	t.Parallel()
-	want := core.GitHubSnippetFile{Commit: apitest.SnippetCommit, Path: "main.go", Content: apitest.SnippetLines(1)}
+	want := githubroutes.NewSnippetFileForTest(apitest.SnippetCommit, "main.go", apitest.SnippetLines(1))
 	looks := 0
-	kept := func() (core.GitHubSnippetFile, bool, error) {
+	kept := func() (githubroutes.SnippetFileForTest, bool, error) {
 		looks++
 		return want, looks > 1, nil
 	}
 	var fetches atomic.Int32
-	fetch := func(context.Context) (core.GitHubSnippetFile, error) {
+	fetch := func(context.Context) (githubroutes.SnippetFileForTest, error) {
 		fetches.Add(1)
 		return want, nil
 	}
-	files := &core.GitHubSnippetFiles{Exit: t.Context()}
-	file, err := files.Shared(t.Context(), "main.go", kept, func(core.GitHubSnippetFile, error) {}, fetch)
+	files := githubroutes.NewSnippetFilesForTest(t.Context(), core.ErrShuttingDown, core.OnContextEnd)
+	file, err := githubroutes.SnippetFilesSharedForTest(files, t.Context(), "main.go", kept, func(githubroutes.SnippetFileForTest, error) {}, fetch)
 	if err != nil || file != want {
 		t.Errorf("the late reader read %+v, %v; want the kept %+v", file, err, want)
 	}

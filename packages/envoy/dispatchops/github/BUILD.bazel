@@ -1,0 +1,30 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "github",
+    srcs = [
+        "age_state_testhooks.go",
+        "disconnect_account.go",
+        "get_account.go",
+        "get_app_installation.go",
+        "get_repository_snippet.go",
+        "get_snippets.go",
+        "operations.go",
+        "read_authority_testhooks.go",
+        "snippets.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchops/github",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/commitid",
+        "//packages/envoy/dispatchwire/github",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
+        "//packages/envoy/internal/dispatch/github/ownerrules",
+        "//packages/envoy/internal/dispatch/platform/ownerrule",
+        "//packages/envoy/internal/dispatch/platform/routing",
+        "@com_github_danielgtaylor_huma_v2//:huma",
+    ],
+)

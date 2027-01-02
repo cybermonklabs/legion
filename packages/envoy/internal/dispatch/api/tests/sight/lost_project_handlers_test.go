@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -46,7 +47,7 @@ type lossToken func(testserver.TourRequest) (*testserver.BrokerCaller, ciphertok
 
 func newLossTour(t *testing.T) *lossTour {
 	t.Helper()
-	tour := testserver.NewRouteTour(t)
+	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	walk := &lossTour{RouteTour: tour, caller: testserver.NewBrokerCaller(t), deps: *api.ServerDepsForTest(tour.Served), tallies: map[string]*lossTally{}}
 	for _, filed := range []struct {
 		path string
