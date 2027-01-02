@@ -218,6 +218,60 @@ function readingColumn(): HTMLElement {
   return column;
 }
 
+test("the line of a check-in goes when it is turned off, also when the Inbox answers before the write", async () => {
+  const user = userEvent.setup();
+  spy("getIssue", { closed_at: null } as unknown as IssueDetails);
+  serveCommentThread([comment("comment-1", "What is ready?")]);
+  const row = { id: "check-in-1", mark: { kind: "", since: null }, state: "active" } as const;
+  const due = "2026-10-12T04:00:00Z";
+  const live = {
+    ...row,
+    interval_hours: 4,
+    next_due_at: due,
+    now: "2026-10-12T02:00:00Z",
+    owner: "alice",
+    prompt: "What is ready to ship?",
+    session_id: "planner",
+    session_title: "Planner",
+    thread_id: "comment-1",
+  };
+  let off = false;
+  const sent = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  answerRequests(
+    http.get("/api/v2/issues/CORE-1", ({ request }) =>
+      new URL(request.url).searchParams.get("include") === "check_in"
+        ? Response.json({ check_in: off ? null : live, key: "CORE-1" })
+        : Response.json({ check_in_reminders: [], key: "CORE-1" })
+    ),
+    http.patch("/api/v2/issues/CORE-1", async () => {
+      off = true;
+      sent.resolve();
+      await answer.promise;
+      return Response.json({ check_in: null, key: "CORE-1" });
+    })
+  );
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const draw = (thread: MyReplyThreadRow) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <ThreadBody thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(draw(commentRow({ check_in: { ...row, next_due_at: due } })));
+  const line = () => view.container.querySelector("[data-check-in-foot-line]");
+  await waitFor(() => expect(line()).not.toBeNull());
+  await user.click(within(line() as HTMLElement).getByRole("button"));
+  await user.click(await screen.findByRole("menuitem", { name: "Turn off" }));
+  await sent.promise;
+  view.rerender(draw(commentRow()));
+  expect(line()).not.toBeNull();
+  await act(async () => answer.resolve());
+  await waitFor(() => expect(line()).toBeNull());
+});
+
 // If this test fails because it is brittle, delete it.
 test("a thread opened at its first unread message is the page's own move", async () => {
   spy("getIssue", { closed_at: null } as unknown as IssueDetails);
