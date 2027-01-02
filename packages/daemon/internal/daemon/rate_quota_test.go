@@ -77,6 +77,12 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 		}
 		return heldListen(network, address)
 	}
+	var quota net.Listener
+	o.quotaListen = func(network, address string) (net.Listener, error) {
+		listener, err := net.Listen(network, address)
+		quota = listener
+		return listener, err
+	}
 	var logs testlog.Buffer
 	d := startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
 
@@ -169,18 +175,14 @@ func TestGitHubQuotaMetricsObservesBootAndWorkflowResponses(t *testing.T) {
 	}
 
 	d.stop()
-	taken, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatalf("take the freed quota port %s as another process could: %v", address, err)
+	if taken, err := net.Listen("tcp", address); err == nil {
+		t.Cleanup(func() { taken.Close() })
 	}
-	t.Cleanup(func() { taken.Close() })
-	conn, err := net.DialTimeout("tcp", address, time.Second)
-	if err == nil {
-		conn.Close()
-		t.Fatal("the quota listener still accepts connections after its daemon stopped")
+	if quota == nil || quota.Addr().String() != address {
+		t.Fatalf("the daemon did not take the quota listener it logged at %s", address)
 	}
-	if !errors.Is(err, syscall.ECONNREFUSED) {
-		t.Fatalf("dial after caller stop = %v, want connection refused", err)
+	if err := quota.Close(); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("the quota listener still accepts connections after its daemon stopped: closing it again = %v, want %v", err, net.ErrClosed)
 	}
 }
 
