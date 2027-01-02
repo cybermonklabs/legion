@@ -1,0 +1,3 @@
+drop trigger verification_owe_pull_request_window_facts_insert on pull_request_window_facts;
+drop trigger verification_owe_pull_request_window_facts_update on pull_request_window_facts;
+drop trigger verification_owe_pull_request_window_facts_delete on pull_request_window_facts;
