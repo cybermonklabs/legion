@@ -6431,6 +6431,13 @@ function installDelivery(
       )
     );
   };
+  const saveAskedAgain = (asked: readonly string[], askedAt: number): void => {
+    const native = vars.relay === undefined ? nativeOf(vars) : undefined;
+    if (native === undefined) return;
+    void saveRepeatedAsk(native.records, asked, askedAt).catch((error: unknown) =>
+      logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
+    );
+  };
 
   const failedFrames = new Map<string, HandledIdentity>();
   const relayOpen = (owner: SubagentMailOwner): boolean =>
@@ -7200,6 +7207,7 @@ function installDelivery(
     saveFollows,
     saveRelayFollows,
     saveRepeatedFollows,
+    saveAskedAgain,
     handOnNative,
     nativeRemovals,
     stopsUntoldIn,
@@ -9834,7 +9842,9 @@ function installSessionWays(
         save: async (follows, followed) => {
           await later.followedByItself(records, followed);
           await records.save("follow-change", follows);
+          return true;
         },
+        read: records.view,
         log: (message, error) => logger.warn(`envoy: ${message}`, { error: messageFor(error) }),
       });
       const view = isListNew ? await records.view() : opened.value;
@@ -10970,7 +10980,8 @@ function installReconcile(
       }
     }
     handle.check();
-    if (registrationState.inboundOpenVisit() === visit) vars.relay?.followsBack.resolve();
+    const areFollowsBack = registrationState.inboundOpenVisit() === visit;
+    if (areFollowsBack) vars.relay?.followsBack.resolve();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
@@ -10994,6 +11005,7 @@ function installReconcile(
         () => undefined,
         (error: unknown) => ({ error })
       );
+    if (areFollowsBack) way?.followsBack.resolve();
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
     if (vars.shuttingDown) return false;
@@ -13484,6 +13496,7 @@ function installEnvoyToolExecute(
     ledgerFollowedChanged,
     saveFollows,
     saveRepeatedFollows,
+    saveAskedAgain,
     sessionLeftDuringClaim,
     refuseClaimWhileStopping,
     roleTopicFollows,
@@ -13605,19 +13618,9 @@ function installEnvoyToolExecute(
               }
             }
             const { relay } = vars;
-            const native = relay === undefined ? nativeOf(vars) : undefined;
-            const askedAgain = followed.askedAmong(
-              named.filter((topic) => !waiting.isOvertaken(topic))
-            );
-            if (native !== undefined && askedAgain.length > 0) {
-              void saveRepeatedAsk(native.records, askedAgain, askedAt).catch((error: unknown) =>
-                logger.warn("envoy: a repeated follow was not saved", { error: messageFor(error) })
-              );
-            }
-            const isNewlyAsked = followed.ask(
-              named.filter((topic) => !waiting.isOvertaken(topic)),
-              waiting.turn
-            );
+            const stillNamed = named.filter((topic) => !waiting.isOvertaken(topic));
+            saveAskedAgain(followed.askedAmong(stillNamed), askedAt);
+            const isNewlyAsked = followed.ask(stillNamed, waiting.turn);
             const isChanged = pending.subjects.size > 0 || pending.claimed.size > 0;
             if (isChanged) pendingFollows.add(pending);
             const notes = [
@@ -13742,7 +13745,9 @@ function installEnvoyToolExecute(
               const unlisted = isUnread
                 ? leaving.filter(
                     (topic) =>
-                      !removed.includes(topic) && !keeps(topic) && !isInboxOrRoleTopic(topic)
+                      !removed.includes(topic) &&
+                      !topicForms(topic).some(keeps) &&
+                      !isInboxOrRoleTopic(topic)
                   )
                 : [];
               const observed = shortRegistryKeysFor(target);
