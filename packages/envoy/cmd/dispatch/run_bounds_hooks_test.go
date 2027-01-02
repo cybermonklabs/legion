@@ -15,12 +15,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
 	"go.uber.org/goleak"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 )
 
@@ -33,7 +35,19 @@ const (
 	runBoundsAgentKeepEnv  = "DISPATCH_RUN_BOUNDS_TEST_AGENT_KEEP_PER_RUN"
 	runBoundsAgentHoldEnv  = "DISPATCH_RUN_BOUNDS_TEST_AGENT_HOLD_GOROUTINE"
 	runBoundsAgentPanicEnv = "DISPATCH_RUN_BOUNDS_TEST_AGENT_PANIC"
+	runBoundsRoomsEnv      = "DISPATCH_RUN_BOUNDS_TEST_CLOSE_ROOMS"
 )
+
+// runBoundsRoomsPath is the path on which a server started with runBoundsRoomsEnv runs one pass of
+// its closer of unused document rooms as of runBoundsRoomsStep from now (docs.CloseUnusedAfter),
+// so that a test at rest reads the server with its rooms closed without waiting out their idle
+// minute and the closer's half-minute pass.
+const runBoundsRoomsPath = "/run-bounds-test/close-unused-rooms"
+
+// runBoundsRoomsStep is the docs package's idle minute of a room (roomIdleTimeout): to the pass it
+// asks for, every unused room looks unused for that long, and a room kept after an edit for half
+// an hour (keptAfterEdit) stays kept.
+const runBoundsRoomsStep = time.Minute
 
 const (
 	runBoundsServer = "server"
@@ -52,9 +66,12 @@ func init() {
 	keep, _ := strconv.Atoi(os.Getenv(runBoundsKeepEnv))
 	hold := os.Getenv(runBoundsHoldEnv) == "1"
 	if (path != "" && file != "") || keep > 0 || hold {
-		wrapServedForTest = func(next http.Handler) http.Handler {
+		wrapServed(func(next http.Handler) http.Handler {
 			return runBoundsHooks(next, path, file, keep, hold)
-		}
+		})
+	}
+	if os.Getenv(runBoundsRoomsEnv) == "1" {
+		closeRoomsOnAsk()
 	}
 	if os.Getenv(runBoundsLeaksEnv) == "1" {
 		reportLeaksOnSignal(runBoundsServer)
@@ -83,6 +100,41 @@ func shapeAgent(shape func(*goingagent.Agent)) {
 		}
 		shape(agent)
 	}
+}
+
+func wrapServed(wrap func(http.Handler) http.Handler) {
+	before := wrapServedForTest
+	wrapServedForTest = func(next http.Handler) http.Handler {
+		if before != nil {
+			next = before(next)
+		}
+		return wrap(next)
+	}
+}
+
+// closeRoomsOnAsk serves runBoundsRoomsPath: each POST to it runs one pass of the server's closer of
+// unused document rooms, the pass its idle timer runs, as of runBoundsRoomsStep from now.
+func closeRoomsOnAsk() {
+	var documents atomic.Pointer[docs.Service]
+	documentServiceForTest = documents.Store
+	wrapServed(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method != http.MethodPost || r.URL.Path != runBoundsRoomsPath {
+				next.ServeHTTP(w, r)
+				return
+			}
+			service := documents.Load()
+			if service == nil {
+				http.Error(w, "run bounds test: the document service is not built yet", http.StatusServiceUnavailable)
+				return
+			}
+			if err := service.CloseUnusedAfter(runBoundsRoomsStep); err != nil {
+				http.Error(w, "run bounds test: close the unused rooms: "+err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		})
+	})
 }
 
 type claimHooks struct {
