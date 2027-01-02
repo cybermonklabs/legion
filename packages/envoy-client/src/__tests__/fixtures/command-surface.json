@@ -2415,7 +2415,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/asks/open?author_session=session-1",
+          "path": "/api/v2/asks?author_session=session-1&limit=200&sort=created_at&state=open",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

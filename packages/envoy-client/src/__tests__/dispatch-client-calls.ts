@@ -88,7 +88,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       client.compareAsk({ kind: "document", id: "artifact-1" }, ask, signal),
     ]);
   },
-  openAsks: (client) => client.openAsks("session-1", undefined, AT),
+  openAsks: (client) => client.openAsks("session-1", AT),
   openAsksForProject: (client) => client.openAsksForProject("DSP", AT),
   priorities: (client) => client.priorities(["DSP"]),
   sessionAnswers: (client) => client.sessionAnswers("session-1", {}, AT),

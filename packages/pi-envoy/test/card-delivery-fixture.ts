@@ -460,7 +460,7 @@ async function startSession(
       });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/api/v1/asks/open") {
+    if (url.pathname === "/api/v2/asks") {
       if (setupHold !== undefined) {
         const held = setupHold.promise;
         setupHold = undefined;
@@ -1003,7 +1003,7 @@ export default function (pi) {
     async setupHeld() {
       await until(
         "the open-asks read the prompt's setup awaits",
-        () => (requests.some((request) => request.path === "/api/v1/asks/open") ? true : undefined),
+        () => (requests.some((request) => request.path === "/api/v2/asks") ? true : undefined),
         closed
       );
     },

@@ -406,7 +406,7 @@ human approval surface.
 At the end of a main-conversation turn (`Stop`), both Claude Code (`hooks/hooks.json`,
 `dist/session-hook.js stop-open-asks`, 20 s `timeout`) and Codex (`codex/hooks/hooks.json`,
 `dist/session-hook.js stop-open-asks --host codex`, 20 s `timeout`) read the open Dispatch asks the
-session authored (`GET /api/v1/asks/open?author_session=<session_id>`). When at least one open ask
+session authored (`GET /api/v2/asks?author_session=<session_id>&state=open`). When at least one open ask
 is at or past the age threshold and outside its per-ask cooldown, the hook prints one
 `{"decision":"block","reason":...}` JSON object, continuing the turn once with a reminder that
 lists the session's open asks with their ages and tells the agent to rewrite, hand back, close, or

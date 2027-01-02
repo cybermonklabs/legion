@@ -477,28 +477,25 @@ describe("DispatchClient", () => {
     expect(url.pathname + url.search).toBe("/api/v1/search/results?q=astrolabe&keywords_only=true");
   });
 
-  test("lists this session's open asks with an optional server baseline", async () => {
-    const body = {
-      session_id: "session-1",
-      as_of: "2026-09-13T00:00:00Z",
-      opened_since: false,
-      count: 0,
-      waiting_on_human: 0,
-      waiting_on_agent: 0,
-      asks: [],
-    };
-    const { fetchImpl, requests } = fakeFetch([jsonResponse(body)]);
+  test("lists this session's open asks", async () => {
+    const { fetchImpl, requests } = fakeFetch([
+      askListResponse([], new URL("http://dispatch.test"), "2026-09-13T00:00:00Z"),
+    ]);
     const client = new DispatchClient(
       "http://dispatch.test",
       bearerCredential("secret"),
       fetchImpl
     );
 
-    await expect(client.openAsks("session-1", "2026-09-12T00:00:00Z")).resolves.toEqual(body);
+    await expect(client.openAsks("session-1")).resolves.toEqual({
+      as_of: "2026-09-13T00:00:00Z",
+      count: 0,
+      asks: [],
+    });
 
     expect(requests).toHaveLength(1);
     expect(new URL(requests[0]?.url).pathname + new URL(requests[0]?.url).search).toBe(
-      "/api/v1/asks/open?author_session=session-1&since=2026-09-12T00%3A00%3A00Z"
+      "/api/v2/asks?author_session=session-1&state=open&sort=created_at&limit=200"
     );
     expect(requests[0]?.init).toMatchObject({
       method: "GET",

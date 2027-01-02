@@ -162,7 +162,7 @@ async function standin(
 ): Promise<{ readonly requests: Request[]; readonly base: string }> {
   const { requests, base } = serveStandin(cleanup, (url, body) => {
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
+    if (url.pathname === "/api/v2/asks") return new Response("unavailable", { status: 503 });
     const id = typeof body.session_id === "string" ? body.session_id : "";
     return Response.json({
       session_id: id,

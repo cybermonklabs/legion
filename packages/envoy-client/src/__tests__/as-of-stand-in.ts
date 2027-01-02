@@ -77,7 +77,6 @@ const ANSWERS_ROUTES = [
   "/api/v1/search",
   "/api/v1/search/results",
   "/api/v1/agents/{session_id}/answers",
-  "/api/v1/asks/open",
   "/api/v2/asks",
   "/api/v2/me/inbox",
 ];
@@ -498,44 +497,7 @@ function answers(when: When): Answered {
 
 export const ASK_OPENED = "2026-11-01T09:30:00Z";
 
-function openAsk(id: string, waitingOn: string, when: When) {
-  return {
-    id,
-    kind: "question",
-    question: `Which way, ${id}?`,
-    priority: 1,
-    urgency: "med",
-    created_at: ASK_OPENED,
-    age_seconds: Math.floor((when.ms - Date.parse(ASK_OPENED)) / 1000),
-    human_replied: false,
-    last_reply: null,
-    owner: { issue: { key: ISSUE, title: "Native workspace" } },
-    ref: `dispatch://${ISSUE}/ask/${id}`,
-    waiting_on: waitingOn,
-    waiting_on_person: OWNER,
-  };
-}
-
-function openAsks(when: When): Answered {
-  const asks = [
-    openAsk("ask-human", "human", when),
-    presentOnly(openAsk("ask-agent", "agent", when), when, ["waiting_on_person"]),
-  ];
-  return {
-    body: {
-      session_id: SESSION,
-      as_of: iso(when.ms),
-      opened_since: false,
-      count: asks.length,
-      waiting_on_human: 1,
-      waiting_on_agent: 1,
-      asks,
-    },
-    absent: ["/asks/*/waiting_on_person"],
-  };
-}
-
-function openAsksOfProject(query: URLSearchParams, when: When): Answered {
+function openAsks(query: URLSearchParams, when: When): Answered {
   const row = (id: string, waitingOn: string) => ({
     id,
     kind: "question",
@@ -691,10 +653,8 @@ function answerFor(
       return searchResults(when);
     case "GET /api/v1/agents/{session_id}/answers":
       return answers(when);
-    case "GET /api/v1/asks/open":
-      return openAsks(when);
     case "GET /api/v2/asks":
-      return openAsksOfProject(query, when);
+      return openAsks(query, when);
     case "GET /api/v2/me/inbox":
       return inbox(when);
     case "GET /api/v1/references":

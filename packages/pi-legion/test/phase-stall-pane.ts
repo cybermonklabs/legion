@@ -2,6 +2,7 @@ import { afterEach, expect } from "bun:test";
 import { symlink, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { LEGION_PHASES, type LegionOwed, type LegionPhase } from "@legion/contracts/legion-api";
+import { askPage } from "@legion/envoy-client/test/page-answer";
 import { OWED_READ_BOUND_MS } from "@legion/pi-shared/phase-reminder";
 import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
 import {
@@ -41,7 +42,7 @@ interface StallPane extends Omit<LegionPane, "resume"> {
   readonly roundReport: string;
   readonly owedAnswers: () => LegionOwed[];
   readonly recordReads: () => number;
-  readonly askReads: () => AskReads;
+  readonly askReads: () => readonly number[];
   readonly resume: (
     replies: readonly Reply[],
     prompt: string | readonly (string | StallStep)[]
@@ -71,12 +72,7 @@ export const TASK_ROUTE = "/legion/v1/claims/task";
 const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
 export const READY_ROUTE = "/legion/v1/claims/ready";
 export const REGISTER_ROUTE = "/legion/v1/claims/register";
-export const ASKS_ROUTE = "/api/v1/asks/open";
-
-interface AskReads {
-  readonly whole: number;
-  readonly selfCheckGaps: readonly number[];
-}
+export const ASKS_ROUTE = "/api/v2/asks";
 
 interface Walked {
   readonly request: Request;
@@ -113,20 +109,6 @@ function recordedWith<Kept>(
     );
   }
   return new Map(recorded.map((request, index) => [request, kept[index]]));
-}
-
-function askReadsOf(
-  requests: readonly Request[],
-  turns: readonly Request[],
-  queries: readonly URLSearchParams[]
-): AskReads {
-  const queryOf = recordedWith(requests, ASKS_ROUTE, queries);
-  const reads = turnsBeforeEach(requests, turns, (path) => path === ASKS_ROUTE);
-  const selfChecks = reads.filter(({ request }) => queryOf.get(request)?.has("since"));
-  return {
-    whole: reads.length - selfChecks.length,
-    selfCheckGaps: selfChecks.map(({ turnsBefore }) => turnsBefore),
-  };
 }
 
 type OwedGap = { readonly turnEnd?: LegionOwed | "reported, no read" } & (
@@ -504,7 +486,6 @@ interface PaneOptions
     LegionPaneOptions,
     "legion" | "settledWhen" | "selfCheck" | "config" | "onFrame" | "env" | "answer"
   > {
-  readonly openAsks?: number;
   readonly openAskQuestions?: readonly string[];
   readonly role?: StallRole;
   readonly record?: StallRecord;
@@ -529,7 +510,6 @@ async function stallPane(
   let pushedTip = "";
   let origin = "";
   const owedAnswers: LegionOwed[] = [];
-  const askQueries: URLSearchParams[] = [];
   let explained = 0;
   let reads = 0;
   const roundReport = (): string =>
@@ -631,7 +611,6 @@ async function stallPane(
         pushedTip = await jjIn("log", "-r", "@-", "--no-graph", "-T", "commit_id");
       },
       answer: (url, body) => {
-        if (url.pathname === ASKS_ROUTE) askQueries.push(url.searchParams);
         if (url.pathname === "/v1/messages/publish") {
           notices[noticed]?.resolve();
           noticed += 1;
@@ -671,30 +650,23 @@ async function stallPane(
           return new Response(null, { status: 204 });
         }
         if (url.pathname === "/v1/messages/publish") return published(body);
-        if (url.pathname !== "/api/v1/asks/open") return undefined;
-        const questions = options.openAskQuestions ?? [];
-        return Response.json({
-          session_id: "",
-          as_of: new Date().toISOString(),
-          opened_since: false,
-          count: options.openAsks ?? questions.length,
-          waiting_on_human: 0,
-          waiting_on_agent: 0,
-          asks: questions.map((question, index) => ({
-            id: `ask-${index}`,
-            ref: `/issues/LEGION-${index}#ask-${index}`,
-            question,
-            kind: "question",
-            urgency: "normal",
-            created_at: "2026-09-13T00:00:00Z",
-            age_seconds: 0,
-            priority: null,
-            owner: { issue: { key: `LEGION-${index}`, title: "Test" } },
-            human_replied: false,
-            last_reply: null,
-            waiting_on: "human",
-          })),
-        });
+        if (url.pathname !== ASKS_ROUTE) return undefined;
+        const now = new Date().toISOString();
+        const asks = (options.openAskQuestions ?? []).map((question, index) => ({
+          id: `ask-${index}`,
+          issue: { key: `LEGION-${index}`, title: "Test", assignee: null },
+          document: null,
+          question,
+          kind: "question",
+          urgency: "med",
+          created_at: now,
+          priority: null,
+          resolved_priority: null,
+          priority_from: null,
+          last_reply: null,
+          waiting_on: "human",
+        }));
+        return Response.json(askPage(asks, now, url));
       },
     },
     cleanup
@@ -713,7 +685,10 @@ async function stallPane(
     pushedTip,
     roundReport: roundReport(),
     owedAnswers: () => [...owedAnswers],
-    askReads: () => askReadsOf(pane.requests, pane.turns(), askQueries),
+    askReads: () =>
+      turnsBeforeEach(pane.requests, pane.turns(), (route) => route === ASKS_ROUTE).map(
+        ({ turnsBefore }) => turnsBefore
+      ),
     recordReads: () =>
       pane.requests.filter((request) => request.path === "/legion/v1/issues/STALL-2/record").length,
     resume: (more, prompt) => pane.resume(more.map(counted), stepsOf(prompt)),

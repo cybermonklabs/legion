@@ -465,6 +465,10 @@
       "types": "./test/native/native-modules.ts",
       "bun": "./test/native/native-modules.ts"
     },
+    "./test/page-answer": {
+      "types": "./test/page-answer.ts",
+      "bun": "./test/page-answer.ts"
+    },
     "./test/path-token": {
       "types": "./test/native/path-token.ts",
       "bun": "./test/native/path-token.ts"

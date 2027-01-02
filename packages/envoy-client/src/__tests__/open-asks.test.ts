@@ -218,6 +218,21 @@ test("each page of a past time is read at that time, by offset and by the next p
   }
 });
 
+test("the open asks of a session are read whole, and the next page is asked with the same filter", async () => {
+  const asked = { author_session: "ses-1", state: "open", sort: "created_at", limit: "200" };
+  for (const [answer, second] of [
+    [(url: URL) => askListResponse(rows(1, 236), url, AS_OF), { ...asked, offset: "199" }],
+    [(url: URL) => pageAfter(rows(1, 236), url), { ...asked, page_token: "ask-0200" }],
+  ] as const) {
+    const { client, queries } = dispatchOf(answer);
+
+    const { asks } = await client.openAsks("ses-1");
+
+    expect(idsOf(asks)).toEqual(idsOf(rows(1, 236)));
+    expect(queries()).toEqual([asked, second]);
+  }
+});
+
 test("a past time says which person and which question it does not know, and names no member that is not printed", async () => {
   const { waiting_on_person: _person, question: _question, ...unknown } = row(1);
   const { client, queries } = dispatchOf((url) =>

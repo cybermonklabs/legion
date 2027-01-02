@@ -70,7 +70,6 @@ import type {
   MessageRead,
   MessageReplyInput,
   MessageReplyResult,
-  OpenAsksResponse,
   PostHistoryRead,
   RecordCheckResultInput,
   RelatedCheckInput,
@@ -2279,20 +2278,19 @@ export class DispatchClient {
     );
   }
 
-  async openAsks(
-    sessionID: string,
-    since?: string,
-    read: AsOfRead = {}
-  ): Promise<OpenAsksResponse> {
-    return this.#read(
-      ["api", "v1", "asks", "open"],
-      { author_session: sessionID, ...(since === undefined ? {} : { since }) },
-      read
-    );
+  async openAsks(sessionID: string, read: AsOfRead = {}): Promise<OpenAsks> {
+    return this.#openAsks({ author_session: sessionID }, read);
   }
 
   async openAsksForProject(project: string, read: AsOfRead = {}): Promise<OpenAsks> {
-    const { asks, asOf } = await this.#everyAsk({ project, state: "open" }, openAsksRead(read));
+    return this.#openAsks({ project }, read);
+  }
+
+  async #openAsks(
+    of: { readonly author_session: string } | { readonly project: string },
+    read: AsOfRead
+  ): Promise<OpenAsks> {
+    const { asks, asOf } = await this.#everyAsk({ ...of, state: "open" }, openAsksRead(read));
     return openAsksOf(asks, asOf);
   }
 

@@ -45,7 +45,6 @@ test.skipIf(skip)(
       [[{ type: "text", text: "Done." }], [{ type: "text", text: "Understood." }]],
       {
         legion: false,
-        openAsks: 0,
         selfCheck: "PROCEEDING",
         settledWhen: {
           what: "the run-end self-check and all three open-ask reads, after the prompt's turn",
@@ -71,7 +70,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain("WAITING or PROCEEDING");
-    expect(pane.askReads()).toEqual({ whole: 2, selfCheckGaps: [1] });
+    expect(pane.askReads()).toEqual([0, 0, 1]);
   },
   COLD_PANE_GUARD_MS
 );
@@ -115,7 +114,7 @@ test.skipIf(skip)(
     const selfChecks = pane.selfChecks();
     expect(selfChecks).toHaveLength(1);
     expect(userText(selfChecks[0] as Request)).toContain(heldQuestion);
-    expect(pane.askReads()).toEqual({ whole: 3, selfCheckGaps: [1] });
+    expect(pane.askReads()).toEqual([0, 0, 1, 1]);
   },
   COLD_PANE_GUARD_MS
 );

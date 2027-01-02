@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListResponse, asksOf } from "../../test/ask-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -58,7 +59,8 @@ let projectDefault: string | undefined = DEFAULT_ASSIGNEE;
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
-    const { pathname } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname } = url;
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
@@ -132,32 +134,15 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/asks/open" && request.method === "GET") {
-      return Response.json({
-        session_id: "ses-1",
-        as_of: "2026-11-12T00:00:00Z",
-        opened_since: false,
-        count: 1,
-        waiting_on_human: 1,
-        waiting_on_agent: 0,
-        asks: [
-          {
-            id: "ask-7",
-            issue_key: "DSP-1",
-            ref: "/issues/DSP-1/asks/ask-7",
-            kind: "question",
-            urgency: "med",
-            question: QUESTION,
-            created_at: "2026-11-12T00:00:00Z",
-            age_seconds: 3600,
-            priority: 1,
-            owner: { issue: { key: "DSP-1", title: "Native workspace" } },
-            human_replied: false,
-            last_reply: null,
-            waiting_on: "human",
-          },
-        ],
-      });
+    if (asksOf(url, "author_session") === "ses-1" && request.method === "GET") {
+      const asked = {
+        id: "ask-7",
+        issue: { key: "DSP-1", title: "Native workspace", assignee: ASSIGNEE },
+        question: QUESTION,
+        created_at: "2026-11-12T00:00:00Z",
+        waiting_on: "human",
+      };
+      return askListResponse([asked], url);
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   }),

@@ -280,8 +280,7 @@ async function startSharedAppServer(
         const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname)
         if (
           answers?.[1] === podSession ||
-          (url.pathname === "/api/v1/asks/open" &&
-            url.searchParams.get("author_session") === podSession)
+          (url.pathname === "/api/v2/asks" && url.searchParams.get("author_session") === podSession)
         ) {
           lookups.push(url.pathname)
           return Response.json({ items: [], total: 0 })

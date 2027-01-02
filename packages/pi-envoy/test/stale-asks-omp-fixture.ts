@@ -2,6 +2,7 @@ import { afterEach, expect } from "bun:test";
 import { rmSync, writeFileSync } from "node:fs";
 import { link, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
+import { askPage } from "@legion/envoy-client/test/page-answer";
 import {
   type Block,
   type Cleanup,
@@ -69,45 +70,35 @@ export function at(seconds: number): string {
   return new Date(T_MS + seconds * 1000).toISOString();
 }
 
-function openAsks(session: string, asOf: string | undefined): Record<string, unknown> {
+function openAsks(asOf: string | undefined): Record<string, unknown> {
   const asks =
     asOf === undefined
       ? []
       : [
           {
             id: ASK_ID,
-            ref: `/issues/ACME-1/asks/${ASK_ID}`,
+            issue: { key: "ACME-1", title: "The deploy", assignee: null },
+            document: null,
             question: QUESTION,
             kind: "question",
             urgency: "med",
             created_at: new Date(OPENED_MS).toISOString(),
-            age_seconds: Math.floor((Date.parse(asOf) - OPENED_MS) / 1000),
             priority: null,
             priority_from: null,
             resolved_priority: null,
-            owner: { issue: { key: "ACME-1", title: "The deploy", assignee: null } },
-            human_replied: false,
             last_reply: null,
             waiting_on: "human",
             waiting_on_person: "person@example.org",
           },
         ];
-  return {
-    session_id: session,
-    as_of: asOf ?? T,
-    opened_since: false,
-    count: asks.length,
-    waiting_on_human: asks.length,
-    waiting_on_agent: 0,
-    asks,
-  };
+  return askPage(asks, asOf ?? T);
 }
 
 interface Read {
   readonly index: number;
   readonly step: number;
   readonly session: string;
-  readonly kind: "start" | "stop" | "continuation" | "self-check";
+  readonly kind: "start" | "stop" | "continuation";
   aborted: boolean;
 }
 
@@ -191,28 +182,20 @@ function standIn(
       });
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/api/v1/asks/open") {
+    if (url.pathname === "/api/v2/asks") {
       const session = url.searchParams.get("author_session") ?? "";
-      const earlier = reads.filter(
-        (read) => read.step === state.step && read.kind !== "self-check"
-      ).length;
+      const earlier = reads.filter((read) => read.step === state.step).length;
       const read: Read = {
         index,
         step: state.step,
         session,
-        kind: url.searchParams.has("since")
-          ? "self-check"
-          : earlier === 0
-            ? "start"
-            : earlier === 1
-              ? "stop"
-              : "continuation",
+        kind: earlier === 0 ? "start" : earlier === 1 ? "stop" : "continuation",
         aborted: false,
       };
       reads.push(read);
       const snapshot = (asOf: string | undefined) =>
         Response.json(
-          openAsks(session, state.owner === undefined || state.owner === session ? asOf : undefined)
+          openAsks(state.owner === undefined || state.owner === session ? asOf : undefined)
         );
       const given =
         read.kind === "start"
@@ -401,7 +384,7 @@ async function staleSession(
       const reads = stand.reads.filter((read) => read.step === step);
       return {
         turns: stand.turns.filter((turn) => turn.step === step),
-        reads: reads.filter((read) => read.kind !== "self-check"),
+        reads,
         start: reads.filter((read) => read.kind === "start"),
         stop: reads.filter((read) => read.kind === "stop"),
       };

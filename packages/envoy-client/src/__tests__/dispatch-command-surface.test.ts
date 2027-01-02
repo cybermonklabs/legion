@@ -194,16 +194,6 @@ function answerFor(
       return page();
     case "GET /api/v2/asks":
       return askListResponse([], { searchParams: query }, AT);
-    case "GET /api/v1/asks/open":
-      return response({
-        session_id: SESSION,
-        as_of: AT,
-        opened_since: false,
-        count: 0,
-        waiting_on_human: 0,
-        waiting_on_agent: 0,
-        asks: [],
-      });
   }
   if (segments[2] === "results" && rest === "state") {
     return response({ id: UUID, retracted: { reason: "Superseded.", created_at: AT, actor } });

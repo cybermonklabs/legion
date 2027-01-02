@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { getEventListeners } from "node:events";
-import type { OpenAsk, OpenAsksResponse } from "@legion/contracts";
+import type { OpenAsk } from "@legion/envoy-client/stale-asks";
 import type { PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import {
   clearUpdateAnswered,
@@ -37,7 +37,6 @@ function ask(ageSeconds: number): OpenAsk {
     priority_from: null,
     resolved_priority: null,
     owner: { issue: { key: "ACME-1", title: "The deploy", assignee: null } },
-    human_replied: false,
     last_reply: null,
     waiting_on: "human",
     waiting_on_person: "person@example.org",
@@ -45,29 +44,17 @@ function ask(ageSeconds: number): OpenAsk {
 }
 
 function snapshot(asOf: string, ageSeconds: number): StaleAsksRead {
-  const answer: OpenAsksResponse = {
-    as_of: asOf,
-    asks: [ask(ageSeconds)],
-    count: 1,
-    opened_since: false,
-    session_id: "",
-    waiting_on_agent: 0,
-    waiting_on_human: 1,
+  return {
+    snapshot: { as_of: asOf, asks: [ask(ageSeconds)], count: 1 },
+    linkBase: "https://dispatch.example.org",
   };
-  return { snapshot: answer, linkBase: "https://dispatch.example.org" };
 }
 
 function noAsks(asOf: string): StaleAsksRead {
-  const answer: OpenAsksResponse = {
-    as_of: asOf,
-    asks: [],
-    count: 0,
-    opened_since: false,
-    session_id: "",
-    waiting_on_agent: 0,
-    waiting_on_human: 0,
+  return {
+    snapshot: { as_of: asOf, asks: [], count: 0 },
+    linkBase: "https://dispatch.example.org",
   };
-  return { snapshot: answer, linkBase: "https://dispatch.example.org" };
 }
 
 type Handler = (event: unknown, context: SessionContext) => Promise<unknown>;

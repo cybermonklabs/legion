@@ -251,7 +251,7 @@ async function openSession<H>(
       return new Response(await response.promise, sse);
     }
     if (url.pathname.startsWith("/anthropic/")) return Response.json({ data: [] });
-    if (url.pathname === "/api/v1/asks/open") return new Response("unavailable", { status: 503 });
+    if (url.pathname === "/api/v2/asks") return new Response("unavailable", { status: 503 });
     const answers = /^\/api\/v1\/agents\/([^/]+)\/answers$/.exec(url.pathname);
     if (answers?.[1] !== undefined) {
       const items = launch.listsSends ? written : [];

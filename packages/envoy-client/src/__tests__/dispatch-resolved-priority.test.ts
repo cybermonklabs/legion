@@ -1,6 +1,7 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListResponse, asksOf } from "../../test/ask-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -9,6 +10,7 @@ const makeDirectory = temporaryDirectories("dispatch-resolved-priority");
 const TOKEN = fixtureSecret("dsp");
 
 const AT = "2026-11-27T00:00:00Z";
+const AN_HOUR_LATER = "2026-11-27T01:00:00Z";
 const ASSIGNEE = "bob@example.com";
 
 interface Priorities {
@@ -125,17 +127,10 @@ const OWN_QUESTION = "Ship the parser before the importer?";
 function openAsk(id: string, key: string, question: string) {
   return {
     id,
-    issue_key: key,
-    ref: `/issues/${key}/asks/${id}`,
-    kind: "question",
-    urgency: "med",
+    issue: { key, title: ISSUES[key]?.title, assignee: ASSIGNEE },
     question,
     created_at: AT,
-    age_seconds: 3600,
     ...prioritiesOf(key),
-    owner: { issue: { key, title: ISSUES[key]?.title } },
-    human_replied: false,
-    last_reply: null,
     waiting_on: "human",
     waiting_on_person: ASSIGNEE,
   };
@@ -168,7 +163,8 @@ function inboxRow(id: string, key: string, question: string) {
 const server = Bun.serve({
   port: 0,
   fetch(request) {
-    const { pathname, searchParams } = new URL(request.url);
+    const url = new URL(request.url);
+    const { pathname, searchParams } = url;
     if (request.method !== "GET") {
       return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
     }
@@ -195,19 +191,12 @@ const server = Bun.serve({
     if (pathname === "/api/v1/references") {
       return Response.json({ node: { kind: "issue", id: "ACME-1" }, edges: [], members: [] });
     }
-    if (pathname === "/api/v1/asks/open") {
-      return Response.json({
-        session_id: "ses-1",
-        as_of: AT,
-        opened_since: false,
-        count: 2,
-        waiting_on_human: 2,
-        waiting_on_agent: 0,
-        asks: [
-          openAsk(CHILD_ASK, "ACME-2", CHILD_QUESTION),
-          openAsk(OWN_ASK, "ACME-3", OWN_QUESTION),
-        ],
-      });
+    if (asksOf(url, "author_session") === "ses-1") {
+      const asked = [
+        openAsk(CHILD_ASK, "ACME-2", CHILD_QUESTION),
+        openAsk(OWN_ASK, "ACME-3", OWN_QUESTION),
+      ];
+      return askListResponse(asked, url, AN_HOUR_LATER);
     }
     if (pathname === "/api/v1/whoami") {
       return Response.json({ kind: "agent", owner: ASSIGNEE, service: null, scopes: ["person"] });

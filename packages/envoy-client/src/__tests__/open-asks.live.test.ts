@@ -21,7 +21,7 @@ import {
   dispatchStackEnabled,
   startDispatchStack,
 } from "../../test/dispatch-stack";
-import type { AskRead, OpenAsk } from "../ask-reads";
+import type { AskRead, OpenAsk, OpenAsks } from "../ask-reads";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { ReadCut } from "../dispatch-commands/as-of";
 import { askSummary, formatOpenAsksSummary } from "../dispatch-commands/render-item";
@@ -160,6 +160,9 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
       body: "Say more first.",
       ask_id: first,
     });
+    const replies = `/api/v1/artifacts/${artifact.id}/comments`;
+    await asPerson("POST", replies, { body: "On which step?", ask_id: onDocument });
+    await asMachine("POST", replies, { body: "On step 2.", ask_id: onDocument, actor: ACTOR });
     asks.push(first, onDocument, inherits, answered);
     before = (await clientOf("a person").openAsksForProject(MIXED)).as_of;
     missing = `dispatch://${own.key}/ask/11111111-2222-4333-8444-555555555555`;
@@ -220,43 +223,54 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
   )("%s, %s", (caller, _time, past) => {
     const cuts = () => (past ? [new ReadCut(before), new ReadCut(before)] : [undefined, undefined]);
 
-    test("reads the same open asks of a project, in the same order, printed the same", async () => {
-      useRowGuard(TEST_MS);
-      const [oldCut, newCut] = cuts();
+    test.each([
+      ["a project", `project=${MIXED}`, MIXED],
+      ["a session", `author_session=${ASKER}`, undefined],
+    ])(
+      "reads the same open asks of %s, in the same order, printed the same",
+      async (_of, filter, project) => {
+        useRowGuard(TEST_MS);
+        const [oldCut, newCut] = cuts();
+        const client = clientOf(caller);
 
-      const old = await oldRead<OpenAsksResponse>(
-        caller,
-        `/api/v1/asks/open?project=${MIXED}`,
-        oldCut
-      );
-      const read = await clientOf(caller).openAsksForProject(MIXED, newCut);
+        const old = await oldRead<OpenAsksResponse>(caller, `/api/v1/asks/open?${filter}`, oldCut);
+        const read = await (project === undefined
+          ? client.openAsks(ASKER, newCut)
+          : client.openAsksForProject(project, newCut));
 
-      const printed = (response: OpenAsksResponse | typeof read) =>
-        formatOpenAsksSummary(response, "https://dispatch.example", {
-          project: MIXED,
-          asOf: newCut?.asOf,
-        });
-      expect(old.count).toBe(4);
-      expect(read.count).toBe(4);
-      if (past) expect(printed(read)).toBe(printed(old));
-      expect(withoutAges(printed(read))).toBe(withoutAges(printed(old)));
-      expect(newCut?.line()).toBe(oldCut?.line());
-      const shared = (old.asks ?? []).map(
-        ({
-          human_replied: _replied,
-          age_seconds: _age,
-          owner: _owner,
-          last_reply: _last,
-          waiting_on_person: person,
-          ...row
-        }) => (person === "" ? row : { ...row, waiting_on_person: person })
-      );
-      expect(read.asks).toMatchObject(shared);
-      expect(lastReplies(read.asks)).toEqual(lastReplies(old.asks ?? []));
-      expect(read.asks.map(({ owner }) => owner)).toMatchObject(
-        (old.asks ?? []).map(({ owner }) => owner)
-      );
-    });
+        const printed = (response: OpenAsks) =>
+          formatOpenAsksSummary(response, "https://dispatch.example", {
+            project,
+            asOf: newCut?.asOf,
+          });
+        const oldAsks = old.asks ?? [];
+        const oldOpen = { as_of: old.as_of, count: old.count, asks: oldAsks };
+        expect(old.count).toBe(4);
+        expect(read.count).toBe(4);
+        if (past) expect(printed(read)).toBe(printed(oldOpen));
+        expect(withoutAges(printed(read))).toBe(withoutAges(printed(oldOpen)));
+        expect(newCut?.line()).toBe(oldCut?.line());
+        const shared = oldAsks.map(
+          ({
+            human_replied: _replied,
+            age_seconds: _age,
+            owner: _owner,
+            last_reply: _last,
+            waiting_on_person: person,
+            ...row
+          }) => (person === "" ? row : { ...row, waiting_on_person: person })
+        );
+        expect(read.asks).toMatchObject(shared);
+        expect(lastReplies(read.asks)).toEqual(lastReplies(oldAsks));
+        const personSpokeLast = oldAsks.filter(
+          ({ last_reply: last }) => last?.author.kind === "user"
+        );
+        expect(personSpokeLast.map((each) => each.human_replied)).toEqual([true]);
+        expect(read.asks.map(({ owner }) => owner)).toMatchObject(
+          oldAsks.map(({ owner }) => owner)
+        );
+      }
+    );
 
     test("reads the same ask, with the same thread, printed the same", async () => {
       useRowGuard(TEST_MS);
@@ -278,20 +292,26 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
     });
   });
 
-  test("the command prints the open asks of the project, and the code of an ask that is not there", async () => {
+  test("the command prints the open asks of the project and of its session, and the code of an ask that is not there", async () => {
     useRowGuard(TEST_MS);
-    const open = await runAs(ASKER, "open-asks", ["--project", MIXED]);
     const read = await runAs(ASKER, "read", ["--ref", missing]);
 
-    const old = await oldRead<OpenAsksResponse>(
-      "a daemon",
-      `/api/v1/asks/open?project=${MIXED}`,
-      undefined
-    );
-    expect(open.code).toBe(0);
-    expect(withoutAges(open.stdout.trimEnd())).toBe(
-      withoutAges(formatOpenAsksSummary(old, held(stack).url, { project: MIXED }))
-    );
+    for (const [flags, filter, project] of [
+      [["--project", MIXED], `project=${MIXED}`, MIXED],
+      [[], `author_session=${ASKER}`, undefined],
+    ] as const) {
+      const open = await runAs(ASKER, "open-asks", [...flags]);
+      const old = await oldRead<OpenAsksResponse>(
+        "a daemon",
+        `/api/v1/asks/open?${filter}`,
+        undefined
+      );
+      const oldOpen = { as_of: old.as_of, count: old.count, asks: old.asks ?? [] };
+      expect(open.code).toBe(0);
+      expect(withoutAges(open.stdout.trimEnd())).toBe(
+        withoutAges(formatOpenAsksSummary(oldOpen, held(stack).url, { project }))
+      );
+    }
     expect(read.code).toBe(1);
     expect(read.stdout + read.stderr).toContain("ASK_NOT_FOUND");
   });
@@ -300,9 +320,10 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
     useRowGuard(TEST_MS);
     await asPerson("POST", "/api/v2/projects", { key: MANY, name: `${MANY} project` });
     const { key } = await createIssue(MANY, "Read every open ask");
+    const actor = { kind: "session", id: "session-many-asks-live" };
     const made: string[] = [];
     for (let asked = 0; asked < 212; asked += 1) {
-      made.push(await ask(`/api/v2/issues/${key}/asks`, `Question ${asked}?`));
+      made.push(await ask(`/api/v2/issues/${key}/asks`, `Question ${asked}?`, { actor }));
     }
     const offsets: (string | null)[] = [];
     let answered: Promise<unknown> | undefined;

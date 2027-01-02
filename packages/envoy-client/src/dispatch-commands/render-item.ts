@@ -10,7 +10,6 @@ import type {
   Message,
   MessageDelivery,
   MessageRead,
-  OpenAsksResponse,
   PostHistoryRead,
 } from "@legion/contracts";
 import {
@@ -168,7 +167,7 @@ function openAskLine(ask: OpenAsk, linkBase: string | undefined, asOf: string | 
 }
 
 export function formatOpenAsksSummary(
-  response: OpenAsks | OpenAsksResponse,
+  response: OpenAsks,
   linkBase: string | undefined,
   { project, asOf }: { project?: string | undefined; asOf?: string | undefined } = {}
 ): string {
@@ -186,8 +185,8 @@ export function formatOpenAsksSummary(
     ).join("\n");
   }
   const asks = `${response.count} unanswered ${response.count === 1 ? "ask" : "asks"}`;
-  const waitingOnHuman = (response.asks ?? []).filter((ask) => ask.waiting_on === "human");
-  const waitingOnAgent = (response.asks ?? []).filter((ask) => ask.waiting_on === "agent");
+  const waitingOnHuman = response.asks.filter((ask) => ask.waiting_on === "human");
+  const waitingOnAgent = response.asks.filter((ask) => ask.waiting_on === "agent");
   return [
     project === undefined
       ? `${asks} you authored on active issues and project documents.`

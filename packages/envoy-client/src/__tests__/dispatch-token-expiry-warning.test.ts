@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { askListAnswer } from "../../test/ask-answers";
 import { type FakeDispatchCall, fakeDispatchFetch } from "../../test/fake-dispatch";
 import { keyedLayer } from "../../test/keyed-layer";
 import { leastAnswerFor } from "../../test/route-answers";
@@ -28,16 +29,6 @@ const HOSTED = { DISPATCH_HOST: "omp", DISPATCH_SESSION_ID: SESSION };
 
 const WHOAMI = { kind: "agent", owner: "alice@example.com", service: null, scopes: ["person"] };
 
-const NO_OPEN_ASKS = {
-  session_id: SESSION,
-  as_of: "2026-12-02T12:00:00Z",
-  opened_since: false,
-  count: 0,
-  waiting_on_human: 0,
-  waiting_on_agent: 0,
-  asks: [],
-};
-
 beforeEach(() => {
   resetAdviceMemory();
 });
@@ -60,7 +51,9 @@ async function runNaming(
     handler: (call) => {
       const route = `${call.method} ${call.url.pathname}`;
       if (route === "GET /api/v1/whoami") return Response.json(WHOAMI, { headers });
-      if (route === "GET /api/v1/asks/open") return Response.json(NO_OPEN_ASKS, { headers });
+      if (route === "GET /api/v2/asks") {
+        return Response.json(askListAnswer([], call.url, "2026-12-02T12:00:00Z"), { headers });
+      }
       if (route === "POST /api/v2/markdown-round-trips") {
         const { markdown } = JSON.parse(call.body) as { markdown: unknown };
         return Response.json({ markdown }, { headers });

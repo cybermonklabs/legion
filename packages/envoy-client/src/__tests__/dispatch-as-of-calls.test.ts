@@ -265,16 +265,6 @@ function blocksAtTheCut(blocks: readonly ArtifactBlock[]): {
   return { blocks: kept, absent: [...absent] };
 }
 
-const OPEN_ASKS = {
-  session_id: SESSION,
-  as_of: AT,
-  opened_since: false,
-  count: 0,
-  waiting_on_human: 0,
-  waiting_on_agent: 0,
-  asks: [],
-};
-
 type Kind = "answers" | "no history" | "caller now";
 
 interface TableRow {
@@ -514,11 +504,10 @@ const TABLE: readonly TableRow[] = [
     calledBy: ["answers: this session's answers"],
   },
   {
-    routes: ["GET /api/v1/asks/open"],
+    routes: ["GET /api/v2/asks"],
     kind: "answers",
-    calledBy: ["open-asks: this session's asks"],
+    calledBy: ["open-asks: this session's asks", "open-asks: --project"],
   },
-  { routes: ["GET /api/v2/asks"], kind: "answers", calledBy: ["open-asks: --project"] },
   { routes: ["GET /api/v2/me/inbox"], kind: "answers", calledBy: ["inbox: the person's Inbox"] },
   { routes: ["GET /api/v1/whoami"], kind: "caller now" },
   { routes: ["GET /api/v1/references", "GET /api/v2/references"], kind: "no history" },
@@ -875,8 +864,6 @@ function answerFor(
       return Response.json(fakeSearchResponse([]));
     case "GET /api/v1/agents/{session_id}/answers":
       return Response.json({ session_id: params["session_id"], since: AT, total: 0, items: [] });
-    case "GET /api/v1/asks/open":
-      return Response.json(OPEN_ASKS);
     case "GET /api/v2/asks":
       return Response.json(askListAnswer([], { searchParams: query }, AT));
     case "GET /api/v2/me/inbox":

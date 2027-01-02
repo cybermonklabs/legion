@@ -1,21 +1,22 @@
 kind: Changed
 body: |-
-  `dispatch open-asks --project`, `dispatch next-issue` and each command that reads one ask, such as
-  `dispatch read`, `dispatch answer` and `dispatch edit-ask`, ask Dispatch's `/api/v2` for it. They
-  print what they printed before, with these differences.
+  `dispatch open-asks`, `dispatch next-issue` and each command that reads one ask, such as
+  `dispatch read`, `dispatch answer` and `dispatch edit-ask`, ask Dispatch's `/api/v2` for it, and so
+  do the checks of a session's own open asks when it starts and when a turn ends. They print what
+  they printed before, with these differences.
 
   For an ask that does not exist, or that you cannot read, they say `ASK_NOT_FOUND` where they said
   `NOT_FOUND`.
 
-  The open asks of a project come in pages. When the list changes during each of three readings,
-  `open-asks --project` and `next-issue` stop with "The list kept changing while it was read. Run the
+  The open asks of a project or of a session come in pages. When the list changes during each of three
+  readings, `open-asks` and `next-issue` stop with "The list kept changing while it was read. Run the
   command again." and print no part of the list.
 
-  In the session's `results.jsonl`, the entry of `open-asks --project` no longer carries `session_id`,
+  In the session's `results.jsonl`, the entry of `open-asks` no longer carries `session_id`,
   `opened_since`, `waiting_on_human` and `waiting_on_agent`, and its asks no longer carry `human_replied`
   and `question_tree`.
 
-  At a past time, `open-asks --project` prints "left out at" and the time in the place of a question
+  At a past time, `open-asks` prints "left out at" and the time in the place of a question
   that Dispatch cannot give as it stood then.
 
   A read with `--as-of`, or with a token that carries a past time, needs a Dispatch server whose
