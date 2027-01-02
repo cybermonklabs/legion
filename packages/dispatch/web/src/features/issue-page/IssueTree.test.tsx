@@ -61,10 +61,14 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueTimelineQuery,
   referenceTargetsQuery,
 } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { useKeymapScope } from "../../hooks/keymap";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
+import { focusPageMain } from "../../lib/roving";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -79,9 +83,6 @@ import {
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
 import { writesOf } from "../writes/useWrites";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -138,6 +139,7 @@ import type { SlotProps } from "./slot-props";
 import { BodySlot } from "./slots/body";
 import { ProvidersSlot } from "./slots/providers";
 import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlots } from "./slots/stage";
+import { timelineRead } from "./timeline/timeline-fixture";
 import { FAILED_READ_RETRY, TAB_STOP_ROW } from "./tree-focus";
 import type { OnEditing, RowEditorHandlers } from "./useNodeEditing";
 import { overflowing } from "./words-scroll-fixtures";
@@ -8531,6 +8533,7 @@ function seedBodyReads(
   client.setQueryData(["asks", KEY], []);
   if (comments !== undefined) client.setQueryData(["comments", KEY], comments);
   client.setQueryData(["issue-messages", KEY], []);
+  client.setQueryData(issueTimelineQuery(KEY).queryKey, timelineRead());
 }
 
 test("the outline says the issue holds nothing only once the reads its nodes come from have answered", async () => {

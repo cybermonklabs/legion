@@ -4,8 +4,10 @@
 //	dispatch-grant [<path>]
 //	dispatch-grant -listeners [<path>]
 //
-// The first form writes dispatch-grant.json, the grant natsgrant.Dispatch: an object with the keys
-// publish and subscribe, each with the sorted lists allow and deny. The second writes
+// The first form writes dispatch-grant.json, the grant of envoy-dispatch's entry in BROKER_NATS_SERVICES
+// (natsgrant.ListenerEntry): an object with the keys publish and subscribe, each with the sorted lists
+// allow and deny. Dispatch's record in a stack's program records has the same form
+// (natsgrant.ParseProgramRecords), so the first record is a copy of this document. The second form writes
 // listener-grant.json: an object with one grant of that shape for each kind of BROKER_NATS_SERVICES
 // entry that is a listener's (natsgrant.ListenerEntry), by the kind's name in the entry:
 // dispatch-listener, for the listener beside envoy-dispatch, edge-listener, listener and
@@ -33,7 +35,7 @@ import (
 )
 
 const (
-	machineID         = "dispatch"
+	machineID         = natsgrant.DispatchRecordMachineID
 	listenerMachineID = "example-listener"
 	edgeProject       = "EXAMPLE"
 )
@@ -69,7 +71,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if *listeners {
 		document, err = renderListeners()
 	} else {
-		document, err = render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
+		document, err = renderDispatch()
 	}
 	if err == nil {
 		if flags.NArg() == 1 {
@@ -85,7 +87,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func render(grant natsgrant.Permissions) ([]byte, error) {
+func renderDispatch() ([]byte, error) {
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true, nil)
+	if err != nil {
+		return nil, err
+	}
 	return encode(documentOf(grant))
 }
 
