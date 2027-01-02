@@ -212,6 +212,21 @@ interface Card {
   facts: TurnFacts;
 }
 
+function outputMark(shown: Shown | undefined, local: RunLocal, plan: ChangePlan | undefined): string {
+  if (shown === undefined) return "";
+  return [
+    shown.earlier.length,
+    shown.id ?? shown.ticket.key,
+    local.answer?.length ?? 0,
+    local.reply?.length ?? 0,
+    local.writing?.length ?? 0,
+    local.blocks.length,
+    plan?.rows?.length ?? 0,
+    plan?.state ?? "",
+    local.undo === undefined ? 0 : 1,
+  ].join(" ");
+}
+
 interface Ticket {
   readonly back: string | undefined;
   cancelled: boolean;
@@ -1101,6 +1116,8 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const placedTop = useRef(0);
   const placedSize = useRef("");
   const landsAtEnd = useRef(false);
+  const outputNow = useRef("");
+  const outputSeen = useRef("");
   const endTurn = shown?.atEnd === true;
   const followNewest = useCallback(() => {
     const view = viewRef.current;
@@ -1128,6 +1145,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     else if (now !== undefined && Math.abs(top - placedTop.current) <= 1) placedAt.current = now;
     else {
       following.current = false;
+      outputSeen.current = outputNow.current;
       browserAnchors(view, true);
     }
     if (following.current) return;
@@ -1155,7 +1173,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   const grew = useCallback(() => {
     const view = viewRef.current;
     if (following.current) followNewest();
-    else if (view !== null) setBehind(pillLift(view));
+    else if (view !== null && outputNow.current !== outputSeen.current) setBehind(pillLift(view));
   }, [followNewest]);
   const catchUp = useCallback(() => {
     following.current = true;
@@ -1173,6 +1191,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   useEffect(() => () => watched.current?.stop(), []);
   const live = useRun(id, input.login);
   const { ended, failure, gone, local, phase, plan, reject, run, undoRun } = live;
+  outputNow.current = outputMark(shown, local, plan);
   if (run !== undefined && run.id !== levelOf) {
     setLevelOf(run.id);
     setLevel(run.level);
