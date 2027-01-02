@@ -293,9 +293,10 @@ export function useIssueHeaderWrites(
       statusWrite.mutate({ input: { status: next }, issueKey: issue.key })
     );
   };
-  const statusesOut = [...pendingStatuses, statusMove.pending].filter(
-    (status) => status !== undefined
-  );
+  const statusesOut = [
+    ...pendingStatuses.filter((status) => status !== undefined),
+    ...statusMove.statusesOut,
+  ];
   const pendingStatus = statusesOut.at(-1);
   const statusSaving = pendingStatus !== undefined;
   const newestInput = updateIssue.variables?.input;

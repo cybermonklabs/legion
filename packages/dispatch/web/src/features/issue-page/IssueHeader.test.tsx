@@ -3636,7 +3636,7 @@ test("Close issue says Closing… while its dry run is out, keeps the focus, and
   }
 });
 
-test("a status pick while a close's dry run is out shows at once, and both are written in order", async () => {
+test("a status pick while a close's dry run is out shows at once, leaves Close issue held, and both are written in order", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issueWithOpenChild);
   const firstCheck = Promise.withResolvers<StatusChangeAnswer>();
@@ -3649,10 +3649,14 @@ test("a status pick while a close's dry run is out shows at once, and both are w
 
   try {
     const status = await screen.findByRole("combobox", STATUS);
-    await user.click(screen.getByRole("button", { name: "Close issue" }));
+    const close = screen.getByRole("button", { name: CONTROL_LABELS.close_issue });
+    await user.click(close);
     await waitFor(() => expect(statusChanges).toHaveBeenCalledTimes(1));
     await pickIn(user, () => status, "Needs review");
     expect(status).toHaveTextContent(/^Needs review$/);
+    expect(close).toHaveTextContent(ANSWER_LINES.saving_close);
+    await user.click(close);
+    await afterFrameAndTasks();
     expect(statusChanges).toHaveBeenCalledTimes(1);
     expect(patchIssue).not.toHaveBeenCalled();
 
@@ -3668,6 +3672,9 @@ test("a status pick while a close's dry run is out shows at once, and both are w
       { dry_run: true, status: "done" },
     ]);
     await waitFor(() => expect(status).toHaveTextContent(/^Needs review$/));
+    expect(
+      await screen.findByRole("button", { name: CONTROL_LABELS.close_issue })
+    ).not.toHaveAttribute("aria-disabled");
   } finally {
     view.unmount();
     patchIssue.mockRestore();

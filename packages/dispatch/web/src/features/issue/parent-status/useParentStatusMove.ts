@@ -104,6 +104,7 @@ export interface ParentStatusMove {
   readonly move: (move: StatusMove) => Promise<StatusMoveEnd>;
   readonly ask: (pick: StatusPick, conflict: ApiError) => Promise<StatusMoveEnd>;
   readonly pending: StatusPick | undefined;
+  readonly picks: readonly StatusPick[];
   readonly refusal: unknown;
   readonly question: ParentStatusQuestion | undefined;
 }
@@ -169,10 +170,12 @@ function writeRefusal(client: QueryClient, error: unknown): string {
   return doubted;
 }
 
+const NO_PICKS: readonly StatusPick[] = [];
+
 export function useParentStatusMove(): ParentStatusMove {
   const client = useQueryClient();
   const writes = useWrites();
-  const [pending, setPending] = useState<StatusPick>();
+  const [picks, setPicks] = useState<readonly StatusPick[]>(NO_PICKS);
   const [refusal, setRefusal] = useState<unknown>();
   const [asking, setAsking] = useState<Asking>();
   const busy = useRef(false);
@@ -224,7 +227,7 @@ export function useParentStatusMove(): ParentStatusMove {
       }
       busy.current = true;
       const issues = conflict.issues ?? [];
-      setPending(pick);
+      setPicks([pick]);
       setAsking({
         changed: [],
         checks: checkChoices(pick, issues),
@@ -243,7 +246,7 @@ export function useParentStatusMove(): ParentStatusMove {
   const end = useCallback((result: StatusMoveEnd) => {
     round.current += 1;
     busy.current = false;
-    setPending(undefined);
+    setPicks(NO_PICKS);
     setAsking(undefined);
     const resolve = settle.current;
     settle.current = undefined;
@@ -260,9 +263,10 @@ export function useParentStatusMove(): ParentStatusMove {
   const move = useCallback(
     async (next: StatusMove): Promise<StatusMoveEnd> => {
       const pick = { key: next.key, status: next.status };
-      const unshow = () => setPending((shown) => (shown === pick ? undefined : shown));
+      const show = () => setPicks((shown) => [...shown, pick]);
+      const unshow = () => setPicks((shown) => shown.filter((each) => each !== pick));
       if (checking.current !== undefined) {
-        setPending(pick);
+        show();
         while (checking.current !== undefined) await checking.current;
         unshow();
       }
@@ -273,7 +277,7 @@ export function useParentStatusMove(): ParentStatusMove {
         return { kind: "patched" };
       }
       busy.current = true;
-      setPending(pick);
+      show();
       const checked = Promise.withResolvers<void>();
       checking.current = checked.promise;
       const release = () => {
@@ -384,5 +388,5 @@ export function useParentStatusMove(): ParentStatusMove {
           status: asking.pick.status,
           writing: asking.writing,
         };
-  return { ask, move, pending, question, refusal };
+  return { ask, move, pending: picks.at(-1), picks, question, refusal };
 }
