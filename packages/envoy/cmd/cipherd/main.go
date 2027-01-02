@@ -611,7 +611,15 @@ func main() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account,
 			"clickhouse", cfg.NATS.ClickHouseIssuer != "", "legion_projects", cfg.NATS.Protected.Projects(),
 			"listener_machine_ids", cfg.NATS.Protected.ListenerMachineIDs())
-		deps := login.Deps(identities, introspect)
+		deps := login.Deps(identities, func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			answer, err := introspect(ctx, token)
+			if err == nil && answer.Person != "" {
+				if member, unread := exchangeConfig.Member(ctx, answer.Person); unread != nil || member != "full" {
+					return answer, errors.New("the token's person is not a full member now")
+				}
+			}
+			return answer, err
+		})
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Database.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
