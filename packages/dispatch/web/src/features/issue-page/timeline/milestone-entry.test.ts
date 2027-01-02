@@ -4,7 +4,6 @@ import * as entry from "./milestone-entry";
 import * as forecast from "./milestone-forecast";
 import * as pieces from "./milestone-pieces";
 import * as sign from "./milestone-sign";
-import * as standing from "./milestone-standing";
 import * as arithmetic from "./timeline-arithmetic";
 import * as rows from "./timeline-milestone-rows";
 
@@ -14,7 +13,7 @@ test("the entry another feature reads holds each name once, from its one home", 
     "SignGlyph",
     "asksForReader",
     "countedRuns",
-    "daysLate",
+    "datePieces",
     "forecasts",
     "isChild",
     "milestoneForecastWords",
@@ -31,7 +30,7 @@ test("the entry another feature reads holds each name once, from its one home", 
     "wallClock",
   ]);
   const shown = new Map(Object.entries(entry));
-  for (const home of [asks, forecast, sign, standing, arithmetic, rows, pieces]) {
+  for (const home of [asks, forecast, sign, arithmetic, rows, pieces]) {
     for (const [name, value] of Object.entries(home)) {
       if (shown.has(name)) expect(shown.get(name)).toBe(value);
     }

@@ -1,12 +1,8 @@
-import type {
-  IssueListItemV2,
-  IssueTimeline,
-  MilestoneRead,
-} from "@legion/contracts/dispatch-api-v2";
+import type { IssueListItemV2, MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
-import { isNotOfferedYet, issuePatchRequest } from "../../api/client";
+import { issuePatchRequest } from "../../api/client";
 import { issueMilestonesQuery, issueTimelineQuery } from "../../api/queries";
 import {
   DataTable,
@@ -18,7 +14,6 @@ import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { ListGroupRow } from "../../components/list/ListFrame";
 import { PageTitle } from "../../components/PageHeader";
-import type { PagerOptions } from "../../components/Pager";
 import { QueryError } from "../../components/QueryError";
 import { useTableLayout } from "../../components/table-layout";
 import { useKeymapScope } from "../../hooks/keymap";
@@ -36,18 +31,15 @@ import { rankMove } from "../priorities/priorities-model";
 import { TableToolbar } from "../priorities/priority-table-controls";
 import { compareHeadings, facetCounts, headingOf } from "../priorities/priority-table-model";
 import { priorityTableGrammar } from "../priorities/priority-table-view";
-import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { MilestoneRows } from "./PriorityIssueMilestones";
 import { PriorityIssueRow } from "./PriorityIssueRow";
 import {
   dayWords,
-  type IssueMilestones,
-  milestoneLines,
+  issueMilestonesOf,
   namesTasks,
   PRIORITY_ISSUE_WORDS,
-  READING,
   sameForecasts,
 } from "./priority-issue-lines";
 import {
@@ -68,7 +60,12 @@ import {
   PRIORITY_ISSUE_SORTING,
   type PriorityIssueItem,
 } from "./priority-issues-model";
-import { priorityIssuesKey, priorityIssuesQuery } from "./priority-issues-read";
+import {
+  inTurn,
+  type PriorityIssuesRead,
+  priorityIssuesKey,
+  priorityIssuesQuery,
+} from "./priority-issues-read";
 
 const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
 const NOUN: RowNoun = {
@@ -93,44 +90,26 @@ const NAMES: DataTableNames = {
   linkAttribute: PRIORITY_ISSUE_LINK_ATTRIBUTE,
   rowAttribute: PRIORITY_ISSUE_ROW_ATTRIBUTE,
 };
-const PAGER: PagerOptions = {
-  allRows: ALL_ROWS,
-  pageSizes: PAGE_SIZES,
-  testId: "priority-issues-table-pager",
-};
 const LAYOUT_KEY = "dispatch.project-table.priority-issues";
 const VIEW_ADDRESS = priorityTableGrammar("q", PRIORITY_ISSUE_COLUMNS, PRIORITY_ISSUE_SORTING);
 
 interface RankMove {
   readonly key: string;
   readonly input: { readonly rank: { readonly after?: string; readonly before?: string } };
+  readonly byKeys: boolean;
 }
 
-/** What the reads of one issue's milestones, and where they name tasks its timeline, say. */
-function milestonesOf(
-  milestones: { data?: MilestoneRead[]; error: unknown; isError: boolean } | undefined,
-  timeline: { data?: IssueTimeline; isError: boolean; isPending: boolean } | undefined,
-  now: number,
-  clock: ReturnType<typeof wallClock>,
-  reader: string | undefined,
-  forecasts: ReadonlyMap<string, MilestoneForecast> | undefined
-): IssueMilestones {
-  if (milestones === undefined) return READING;
-  if (milestones.isError) {
-    return isNotOfferedYet(milestones.error) ? { kind: "unknown" } : { kind: "failed" };
-  }
-  const read = milestones.data;
-  if (read === undefined) return READING;
-  if (timeline?.isPending === true) return READING;
-  return {
-    kind: "read",
-    lines: milestoneLines(read, timeline?.data, now, clock, reader, forecasts),
-  };
+function focusHandle(key: string): void {
+  requestAnimationFrame(() => {
+    const row = document.querySelector(`[${PRIORITY_ISSUE_ROW_ATTRIBUTE}="${CSS.escape(key)}"]`);
+    row?.querySelector<HTMLElement>("button[draggable]")?.focus();
+  });
 }
+
+function keepAll(): void {}
 
 type Forecasts = ReadonlyMap<string, MilestoneForecast>;
 
-/** Reads the forecast of one issue's milestones and gives it to the page, which counts by it. */
 function ForecastReader({
   issue,
   milestones,
@@ -147,8 +126,8 @@ function ForecastReader({
   return null;
 }
 
-function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] }): ReactNode {
-  const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
+function PriorityIssuesTable({ issues, total }: PriorityIssuesRead): ReactNode {
+  const { params, view, setFilters, setGrouping, setSearch, setSorting } =
     useTableAddress(VIEW_ADDRESS);
   const stored = useTableLayout(LAYOUT_KEY, PRIORITY_ISSUE_LAYOUT);
   const { compact } = stored.responsive;
@@ -167,15 +146,10 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
   const [openKey, setOpenKey] = useState<string>();
   const [dragging, setDragging] = useState<string>();
   const [openFilter, setOpenFilter] = useState<string>();
-  const [seen, setSeen] = useState<readonly string[]>([]);
   const [placed, setPlaced] = useState<{
     readonly from: readonly IssueListItemV2[];
     readonly order: readonly string[];
   }>();
-  const onSeen = useCallback(
-    (key: string) => setSeen((was) => (was.includes(key) ? was : [...was, key])),
-    []
-  );
   const [forecasts, setForecasts] = useState<ReadonlyMap<string, Forecasts>>(new Map());
   const onForecast = useCallback(
     (key: string, next: Forecasts) =>
@@ -184,30 +158,40 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
       ),
     []
   );
-  const milestoneReads = useQueries({ queries: seen.map((key) => issueMilestonesQuery(key)) });
-  const timelineKeys = seen.filter((_key, at) => {
+  const keys = useMemo(() => issues.map((issue) => issue.key), [issues]);
+  const milestoneReads = useQueries({
+    queries: keys.map((key) => {
+      const options = issueMilestonesQuery(key);
+      return { ...options, queryFn: inTurn(options.queryFn) };
+    }),
+  });
+  const timelineKeys = keys.filter((_key, at) => {
     const read = milestoneReads[at]?.data;
     return read !== undefined && namesTasks(read);
   });
   const timelineReads = useQueries({
-    queries: timelineKeys.map((key) => issueTimelineQuery(key)),
+    queries: timelineKeys.map((key) => {
+      const options = issueTimelineQuery(key);
+      return { ...options, queryFn: inTurn(options.queryFn) };
+    }),
   });
   const milestones = useMemo(() => {
     const timelines = new Map(timelineKeys.map((key, at) => [key, timelineReads[at]]));
     return new Map(
-      seen.map((key, at) => [
+      keys.map((key, at) => [
         key,
-        milestonesOf(
+        issueMilestonesOf(
           milestoneReads[at],
           timelines.get(key),
           now,
           clock,
           reader,
+          days.at,
           forecasts.get(key)
         ),
       ])
     );
-  }, [clock, forecasts, milestoneReads, now, reader, seen, timelineKeys, timelineReads]);
+  }, [clock, days, forecasts, keys, milestoneReads, now, reader, timelineKeys, timelineReads]);
   const ordered = useMemo(() => {
     if (placed === undefined || placed.from !== issues) return issues;
     const byKey = new Map(issues.map((issue) => [issue.key, issue]));
@@ -227,23 +211,21 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
     request: ({ input, key }) => issuePatchRequest(key, input),
     rereads: () => priorityIssuesKey,
     target: ({ key }) => `issue:${key}`,
+    onError: (_error, { byKeys, key }) => {
+      setPlaced(undefined);
+      if (byKeys) focusHandle(key);
+    },
   });
   const { mutate } = patch;
   const move = useCallback(
-    (key: string, onto: string) => {
+    (key: string, onto: string, byKeys: boolean) => {
       const rank = rankMove(order, key, onto);
       if (rank === undefined) return;
       setPlaced({ from: issues, order: movedOrder(order, key, onto) });
-      mutate({ input: { rank }, key });
+      mutate({ byKeys, input: { rank }, key });
+      if (byKeys) focusHandle(key);
     },
     [issues, mutate, order]
-  );
-  const onMove = useCallback(
-    (item: PriorityIssueItem, by: -1 | 1) => {
-      const onto = order[order.indexOf(item.issue.key) + by];
-      if (onto !== undefined) move(item.issue.key, onto);
-    },
-    [move, order]
   );
   const onOpen = useCallback(
     (item: PriorityIssueItem) =>
@@ -251,27 +233,10 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
     []
   );
   const onDragEnd = useCallback(() => setDragging(undefined), []);
-  const actions = useMemo(
-    () => ({
-      canReorder,
-      canWrite,
-      compact,
-      days,
-      onDragEnd,
-      onDragStart: setDragging,
-      onMove,
-      onOpen,
-      onSeen,
-      openKey,
-    }),
-    [canReorder, canWrite, compact, days, onDragEnd, onMove, onOpen, onSeen, openKey]
-  );
   const model = useDataTable<PriorityIssueItem>({
     rows: items,
     columns: PRIORITY_ISSUE_COLUMN_DEFS,
     getRowId: (item) => item.issue.key,
-    // An opened issue draws its milestones as more `<tr>`s of its own row, which the window cannot
-    // measure. The priority list holds tens of issues, so drawing all of them is cheap.
     everyRow: true,
     layout,
     names: NAMES,
@@ -280,13 +245,13 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
       grouping: view.grouping,
       columnFilters: view.filters,
       globalFilter: view.search,
-      pagination: { pageIndex: view.page, pageSize: view.pageSize },
+      pagination: { pageIndex: 0, pageSize: Math.max(items.length, 1) },
     },
     onSortingChange: setSorting,
     onGroupingChange: setGrouping,
     onColumnFiltersChange: setFilters,
     onGlobalFilterChange: setSearch,
-    onPaginationChange: setPagination,
+    onPaginationChange: keepAll,
     viewKey: params.toString(),
     search: {
       column: "title",
@@ -298,6 +263,32 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
     },
   });
   const { table } = model;
+  const shownKey = table
+    .getRowModel()
+    .rows.filter((row) => !row.getIsGrouped())
+    .map((row) => row.original.issue.key)
+    .join("\n");
+  const onMove = useCallback(
+    (item: PriorityIssueItem, by: -1 | 1) => {
+      const shown = shownKey.split("\n");
+      const onto = shown[shown.indexOf(item.issue.key) + by];
+      if (onto !== undefined) move(item.issue.key, onto, true);
+    },
+    [move, shownKey]
+  );
+  const actions = useMemo(
+    () => ({
+      canReorder,
+      canWrite,
+      compact,
+      onDragEnd,
+      onDragStart: setDragging,
+      onMove,
+      onOpen,
+      openKey,
+    }),
+    [canReorder, canWrite, compact, onDragEnd, onMove, onOpen, openKey]
+  );
   const facets = useMemo(
     () =>
       openFilter === undefined
@@ -315,7 +306,25 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
   const visibleColumns = table.getVisibleLeafColumns().length;
   return (
     <section aria-label="Priority issues" className="space-y-3">
+      {keys.map((key, index) => {
+        const read = milestoneReads[index];
+        if (read?.isError !== false || !read.data?.length) return null;
+        return (
+          <ForecastReader
+            issue={key}
+            key={key}
+            milestones={read.data}
+            now={now}
+            onForecast={onForecast}
+          />
+        );
+      })}
       <div className="space-y-3" ref={attachAbove}>
+        {total > issues.length ? (
+          <p className={`text-sm ${textSecondaryOnCanvas}`} role="note">
+            {PRIORITY_ISSUE_WORDS.first_of(issues.length, total)}
+          </p>
+        ) : null}
         {notOffered ? (
           <p className={`text-sm ${textSecondaryOnCanvas}`} role="note">
             {PRIORITY_ISSUE_WORDS.not_offered}
@@ -331,7 +340,6 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
           label="Priority issues list"
           model={model}
           noun={NOUN}
-          pager={PAGER}
           onOpenFilterChange={setOpenFilter}
           openFilter={openFilter}
           scrollTestId="priority-issues-table-scroll"
@@ -349,7 +357,7 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
                   onDrop={(onto) => {
                     const key = dragging;
                     setDragging(undefined);
-                    if (key !== undefined) move(key, onto);
+                    if (key !== undefined) move(key, onto, false);
                   }}
                   row={row}
                 />
@@ -357,7 +365,7 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
               return openKey === row.original.issue.key ? (
                 <>
                   {issueRow}
-                  <MilestoneRows compact={compact} days={days} item={row.original} row={row} />
+                  <MilestoneRows compact={compact} item={row.original} row={row} />
                 </>
               ) : (
                 issueRow
@@ -386,23 +394,10 @@ function PriorityIssuesTable({ issues }: { issues: readonly IssueListItemV2[] })
           }}
         </DataTable>
       </PriorityIssueRowActionsContext.Provider>
-      {seen.map((key, at) => {
-        const read = milestoneReads[at]?.data;
-        return read === undefined ? null : (
-          <ForecastReader
-            issue={key}
-            key={key}
-            milestones={read}
-            now={now}
-            onForecast={onForecast}
-          />
-        );
-      })}
     </section>
   );
 }
 
-/** An experiment: the issues labelled priority, in rank order, with their milestones under them. */
 export function PriorityIssuesPage(): ReactNode {
   useDocumentTitle(PRIORITY_ISSUE_WORDS.title);
   useKeymapScope("project");
@@ -421,10 +416,10 @@ export function PriorityIssuesPage(): ReactNode {
           onRetry={() => list.refetch()}
           retrying={list.isFetching}
         />
-      ) : list.data.length === 0 ? (
+      ) : list.data.issues.length === 0 ? (
         <EmptyState label="Priority issues empty state" message={PRIORITY_ISSUE_WORDS.empty} />
       ) : (
-        <PriorityIssuesTable issues={list.data} />
+        <PriorityIssuesTable issues={list.data.issues} total={list.data.total} />
       )}
     </div>
   );

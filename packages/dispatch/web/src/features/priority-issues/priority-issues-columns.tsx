@@ -1,6 +1,6 @@
 import { DragHandle, IconButton } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
-import { createContext, type ReactNode, useContext, useEffect } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 
 import { StatusPill } from "../../components/list/status";
@@ -16,8 +16,6 @@ import { columnDefs } from "../priorities/priority-table-model";
 import { buildIssuePath } from "../refs/page-routes";
 import { Piece } from "./PriorityIssueMilestones";
 import {
-  type DayWords,
-  lineDay,
   nextAt,
   PRIORITY_ISSUE_WORDS,
   statePieces,
@@ -34,12 +32,10 @@ export interface PriorityIssueRowActions {
   readonly canReorder: boolean;
   readonly canWrite: boolean;
   readonly compact: boolean;
-  readonly days: DayWords;
   readonly onDragEnd: () => void;
   readonly onDragStart: (key: string) => void;
   readonly onMove: (item: PriorityIssueItem, by: -1 | 1) => void;
   readonly onOpen: (item: PriorityIssueItem) => void;
-  readonly onSeen: (key: string) => void;
   readonly openKey: string | undefined;
 }
 
@@ -101,7 +97,6 @@ function StateLine({ item }: { item: PriorityIssueItem }): ReactNode {
 }
 
 function NextLine({ item }: { item: PriorityIssueItem }): ReactNode {
-  const { days } = useRowActions();
   if (item.milestones.kind !== "read") return null;
   const summary = summaryOf(item.milestones.lines);
   const next = summary.next;
@@ -114,7 +109,9 @@ function NextLine({ item }: { item: PriorityIssueItem }): ReactNode {
     <span className="block min-w-0 text-xs">
       <span className={`block break-words ${textPrimaryOnCanvas}`}>{next.name}</span>
       <span className={`block ${textSecondaryOnCanvas}`}>
-        <Piece piece={lineDay(next, days)} />
+        {next.day.map((piece) => (
+          <Piece key={piece.text} piece={piece} />
+        ))}
       </span>
     </span>
   );
@@ -122,9 +119,7 @@ function NextLine({ item }: { item: PriorityIssueItem }): ReactNode {
 
 function TitleCell({ item }: { item: PriorityIssueItem }): ReactNode {
   const actions = useRowActions();
-  const { onSeen } = actions;
   const { key, title } = item.issue;
-  useEffect(() => onSeen(key), [key, onSeen]);
   const open = actions.openKey === key;
   return (
     <div className="min-w-0 space-y-1">

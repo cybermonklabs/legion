@@ -124,6 +124,9 @@ export interface TimelineProps {
   readonly holdsEscape?: boolean;
   readonly issueKey: string;
   readonly land?: string | undefined;
+  readonly nodeOf?: (
+    task: TimelineTask
+  ) => { readonly id: string; readonly type: string } | undefined;
   readonly onFocusRow?: (task: TimelineTask) => void;
   readonly onLand?: (row: HTMLElement, key: string) => void;
   readonly only?: ReadonlySet<string> | undefined;
@@ -458,6 +461,7 @@ function TimelineChart({
   land,
   milestones,
   milestonesHere,
+  nodeOf,
   onFocusRow,
   onLand,
   only,
@@ -1008,9 +1012,17 @@ function TimelineChart({
     }),
     [arrows, axis, closed, day, due, finish, layoutRows, now]
   );
+  const nodeMarks = (key: string, row: Row | undefined): Readonly<Record<string, string>> => {
+    if (nodeOf === undefined) return {};
+    const task = taskIn(row);
+    const node = task === undefined ? undefined : nodeOf(task);
+    return node === undefined
+      ? { "data-node-id": key, "data-node-row": "" }
+      : { "data-node-id": node.id, "data-node-row": "", "data-node-type": node.type };
+  };
   const marks = (key: string): Readonly<Record<string, string>> => {
     const row = rowOf.get(key);
-    const base = { "data-timeline-task": key };
+    const base = { "data-timeline-task": key, ...nodeMarks(key, row) };
     if (row === undefined) return base;
     if ("children" in row) {
       return {
@@ -1176,6 +1188,7 @@ function TimelineChart({
           {TIMELINE_WORDS.time_shown}
           <SegmentedControl
             label={TIMELINE_WORDS.time_shown}
+            narrow={narrow}
             onChange={setZoom}
             parts={ZOOM_PARTS}
             size="page"

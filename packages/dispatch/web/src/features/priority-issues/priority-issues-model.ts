@@ -38,7 +38,6 @@ export function buildPriorityIssueItems(
   }));
 }
 
-/** The keys in a new order after a move, or the same order where the move names no key of it. */
 export function movedOrder(
   order: readonly string[],
   moved: string,

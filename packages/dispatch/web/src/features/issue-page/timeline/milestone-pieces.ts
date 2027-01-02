@@ -10,6 +10,7 @@ function dueDayOf(standing: MilestoneStanding, frame: MilestoneDays): string | u
 }
 
 export interface MilestonePiece {
+  readonly forecast?: "dated" | "missing";
   readonly silent?: true;
   readonly text: string;
   readonly tone?: "blocked" | "failed" | "quiet";
@@ -47,7 +48,7 @@ export function milestonePieces(
   ];
 }
 
-function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly MilestonePiece[] {
+export function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly MilestonePiece[] {
   const { estimate, standing } = item;
   const state = standing.state;
   if (state.kind === "done") {
@@ -64,6 +65,8 @@ function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly Milesto
     ];
   }
   const forecast = milestoneForecastWords(item.forecast, frame.day);
+  const forecastKind =
+    item.forecast !== undefined && "missing" in item.forecast ? "missing" : "dated";
   if (
     state.kind === "empty" &&
     estimate === undefined &&
@@ -73,7 +76,9 @@ function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly Milesto
     item.waitsMore === 0 &&
     standing.due === undefined
   ) {
-    return [{ text: forecast === undefined ? TIMELINE_WORDS.milestone_empty : `${forecast}.` }];
+    return forecast === undefined
+      ? [{ text: TIMELINE_WORDS.milestone_empty }]
+      : [{ forecast: forecastKind, text: `${forecast}.` }];
   }
   const due = dueDayOf(standing, frame);
   const red = milestoneRed(item, frame.now);
@@ -103,7 +108,13 @@ function datePieces(item: MilestoneItem, frame: MilestoneDays): readonly Milesto
     ...owner,
     ...(forecast === undefined
       ? []
-      : [{ text: ` ${forecast}.`, ...(red.forecast ? ({ tone: "failed" } as const) : {}) }]),
+      : [
+          {
+            forecast: forecastKind,
+            text: ` ${forecast}.`,
+            ...(red.forecast ? ({ tone: "failed" } as const) : {}),
+          } satisfies MilestonePiece,
+        ]),
   ];
 }
 

@@ -301,16 +301,16 @@ test("milestone forecast: the outline timeline and priority table agree without 
     const priorityDay = finish
       .toLocaleDateString("en-GB", { ...dateStyle, weekday: "short" })
       .replace(",", "");
-    await expect(datedForecast).toHaveText(`At the speed so far: ${priorityDay}`);
+    await expect(datedForecast).toHaveText(`At the speed so far: ${priorityDay}.`);
     await expect(datedForecast).toHaveClass(/\btext-danger\b/u);
     const missingForecast = table.locator(
       '[data-priority-issue-milestone="piece-2"] [data-priority-issue-forecast] > span'
     );
-    await expect(missingForecast).toHaveText(missingWords);
+    await expect(missingForecast).toHaveText(`${missingWords}.`);
     await expect(missingForecast).toHaveClass(/\btext-ink-muted\b/u);
     await expect(
       table.locator('[data-priority-issue-milestone="empty"] [data-priority-issue-forecast] > span')
-    ).toHaveText(emptyWords);
+    ).toHaveText(`${emptyWords}.`);
   } finally {
     await alice.close();
   }

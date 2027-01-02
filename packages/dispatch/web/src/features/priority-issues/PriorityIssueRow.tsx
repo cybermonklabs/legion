@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { DataTableRow, type LineProps } from "../../components/DataTable";
 import type { PriorityIssueItem } from "./priority-issues-model";
 
-/** One row of the table: a drop target while another row is dragged. */
 export function PriorityIssueRow({
   dragging,
   index,

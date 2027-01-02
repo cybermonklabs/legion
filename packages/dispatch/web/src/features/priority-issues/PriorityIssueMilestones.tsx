@@ -25,14 +25,7 @@ import {
 } from "../issue-page/timeline/milestone-entry";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import {
-  type DayWords,
-  forecastPiece,
-  lineDay,
-  type MilestoneLine,
-  PRIORITY_ISSUE_WORDS,
-  type StatePiece,
-} from "./priority-issue-lines";
+import { type MilestoneLine, PRIORITY_ISSUE_WORDS, type StatePiece } from "./priority-issue-lines";
 import type { PriorityIssueItem } from "./priority-issues-model";
 import { milestoneMembersQuery } from "./priority-issues-read";
 
@@ -45,7 +38,6 @@ const BLOCKED_SIGN: MilestoneSign = {
   setBy: undefined,
 };
 
-/** The amber of the blocked sign, so "1 blocked" has the colour of the ring it counts. */
 export const BLOCKED_TONE = signLook(BLOCKED_SIGN).tone;
 
 const MOST_WAITS = 2;
@@ -69,7 +61,6 @@ export function Piece({ piece }: { piece: StatePiece }): ReactNode {
   return <span>{piece.text}</span>;
 }
 
-/** The ring at a fixed size, centred on the first line of the name beside it. */
 function Ring({ sign }: { sign: MilestoneSign }): ReactNode {
   return (
     <span className="flex h-5 w-5 shrink-0 items-center [&>svg]:mr-0">
@@ -163,21 +154,17 @@ function StateWords({ line }: { line: MilestoneLine }): ReactNode {
   );
 }
 
-function Forecast({ days, line }: { days: DayWords; line: MilestoneLine }): ReactNode {
-  const piece = forecastPiece(line, days);
-  if (piece === undefined) return null;
-  return (
-    <span className="block" data-priority-issue-forecast="">
-      <Piece piece={piece} />
-    </span>
-  );
-}
-
-function Days({ days, line }: { days: DayWords; line: MilestoneLine }): ReactNode {
+function Days({ line }: { line: MilestoneLine }): ReactNode {
   return (
     <span className={`block text-xs ${textSecondaryOnCanvas}`}>
-      <Piece piece={lineDay(line, days)} />
-      <Forecast days={days} line={line} />
+      {line.day.map((piece) => (
+        <Piece key={piece.text} piece={piece} />
+      ))}
+      {line.forecast === undefined ? null : (
+        <span className="block" data-priority-issue-forecast="">
+          <Piece piece={line.forecast} />
+        </span>
+      )}
     </span>
   );
 }
@@ -195,7 +182,7 @@ function Holder({ holder }: { holder: IssueListItemV2 | undefined }): ReactNode 
   );
 }
 
-function Work({
+export function Work({
   holders,
   line,
   wide,
@@ -204,7 +191,7 @@ function Work({
   line: MilestoneLine;
   wide: boolean;
 }): ReactNode {
-  if (line.members.length === 0) {
+  if (line.members.length === 0 && line.membersMore === 0) {
     return line.done ? null : (
       <span className={`block text-xs ${textMutedOnCanvas}`}>
         {PRIORITY_ISSUE_WORDS.no_members}
@@ -246,7 +233,6 @@ function useHolders(lines: readonly MilestoneLine[]) {
 function cellOf(
   id: string,
   line: MilestoneLine,
-  days: DayWords,
   holders: ReadonlyMap<string, IssueListItemV2> | undefined,
   compact: boolean
 ): ReactNode {
@@ -256,27 +242,24 @@ function cellOf(
       <Name line={line}>
         <span className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1">
           {line.done ? null : <StateWords line={line} />}
-          <Days days={days} line={line} />
+          <Days line={line} />
           <Work holders={holders} line={line} wide={false} />
         </span>
       </Name>
     );
   }
   if (id === "state") return <StateWords line={line} />;
-  if (id === "next") return <Days days={days} line={line} />;
+  if (id === "next") return <Days line={line} />;
   if (id === "status") return <Work holders={holders} line={line} wide />;
   return null;
 }
 
-/** The rows of an opened issue's milestones, under its row, in the table's own columns. */
 export function MilestoneRows({
   compact,
-  days,
   item,
   row,
 }: {
   compact: boolean;
-  days: DayWords;
   item: PriorityIssueItem;
   row: Row<PriorityIssueItem>;
 }): ReactNode {
@@ -299,7 +282,7 @@ export function MilestoneRows({
               {PRIORITY_ISSUE_WORDS.none}
             </span>
           ) : (
-            cellOf("title", line, days, holders, true)
+            cellOf("title", line, holders, true)
           )}
         </td>
       </tr>
@@ -331,7 +314,7 @@ export function MilestoneRows({
                 </span>
               ) : null
             ) : (
-              cellOf(cell.column.id, line, days, holders, compact)
+              cellOf(cell.column.id, line, holders, compact)
             )}
           </td>
         );

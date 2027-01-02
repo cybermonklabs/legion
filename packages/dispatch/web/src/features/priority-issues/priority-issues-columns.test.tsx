@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
 import { render, screen } from "@testing-library/react";
 
-import { dayWords, READING } from "./priority-issue-lines";
+import { READING } from "./priority-issue-lines";
 import {
   OrderCell,
   type PriorityIssueRowActions,
@@ -23,12 +23,10 @@ function actions(canReorder: boolean): PriorityIssueRowActions {
     canReorder,
     canWrite: true,
     compact: false,
-    days: dayWords("UTC", 0),
     onDragEnd: () => undefined,
     onDragStart: () => undefined,
     onMove: () => undefined,
     onOpen: () => undefined,
-    onSeen: () => undefined,
     openKey: undefined,
   };
 }
