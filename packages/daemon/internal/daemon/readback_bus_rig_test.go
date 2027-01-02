@@ -220,11 +220,6 @@ func (r *busRig) publish(delivered busEvent) uint64 {
 	return r.publishEnvelope(subject, dispatchEnvelope(subject, delivered.ID, delivered.raw()))
 }
 
-func (r *busRig) publishOn(subject string, id int64, delivered busEvent) uint64 {
-	r.t.Helper()
-	return r.publishEnvelope(subject, dispatchEnvelope(subject, id, delivered.raw()))
-}
-
 func (r *busRig) projectUpdate(id, seq int64) json.RawMessage {
 	r.t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "intake", "testdata", "dispatch-readback", "project-updated.log.json"))

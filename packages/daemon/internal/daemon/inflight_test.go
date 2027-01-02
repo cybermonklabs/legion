@@ -705,13 +705,6 @@ func TestRunWaitsForTheCleanStopOfASuspensionDecidedBeforeTheHalt(t *testing.T) 
 	stoppedSessionOf(t, envoy, token, stopLog)
 }
 
-func awaitLog(t *testing.T, log *syncBuffer, want string, bound time.Duration, why string) {
-	t.Helper()
-	if !testwait.Holds(bound, testwait.Poll, func() bool { return strings.Contains(log.String(), want) }) {
-		t.Fatalf("%s: no %q within %s; the log holds:\n%s", why, want, bound, log)
-	}
-}
-
 type bootTokenRead struct {
 	hash      []byte
 	committed chan struct{}

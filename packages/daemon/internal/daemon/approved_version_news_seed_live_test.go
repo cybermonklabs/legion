@@ -29,15 +29,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func (c *versionNewsClaimant) awaitStartTaken() {
+func (c *versionNewsClaimant) awaitStartTold() {
 	c.r.t.Helper()
-	c.r.await("the task the start of "+string(c.token)+" queued, sent and taken", versionNewsWait, func() (bool, string) {
-		prompts := len(c.since(time.Time{}))
-		if prompts == 0 {
-			held := "no task"
-			return false, fmt.Sprintf("%d prompts, its claim holding %s", prompts, held)
-		}
-		return true, ""
+	c.r.await("the message of the start of "+string(c.token), versionNewsWait, func() (bool, string) {
+		return len(c.since(time.Time{})) > 0, "no message"
 	})
 }
 

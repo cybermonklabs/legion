@@ -219,24 +219,6 @@ func (r *ownerStepsRig) firstStep() phase.Phase {
 	return phase.Phase(stands)
 }
 
-func stepPhase(t *testing.T, step string) phase.Phase {
-	t.Helper()
-	switch step {
-	case "planner":
-		return phase.Planning
-	case "implementer":
-		return phase.Implementing
-	case "tester":
-		return phase.Testing
-	case "reviewer":
-		return phase.Reviewing
-	case "acceptance:owner":
-		return phase.Accepting
-	}
-	t.Fatalf("the step %q runs as no phase of this release", step)
-	return ""
-}
-
 func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 	token := r.token(role)
 	var methods []string
@@ -275,37 +257,6 @@ func (r *ownerStepsRig) stepStartsOf(key string) []string {
 		r.t.Fatal(err)
 	}
 	return all
-}
-
-func (r *ownerStepsRig) stepStartsOfGeneration(key string, generation uint64) []string {
-	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from retained_runs
-		where issue = $1 and generation = $2 order by task, kind, place, starts`, key, generation)
-	if err != nil {
-		r.t.Fatalf("read the step starts of %s at generation %d: %v", key, generation, err)
-	}
-	defer rows.Close()
-	var all []string
-	for rows.Next() {
-		var task, kind, run string
-		var place int
-		var starts int64
-		if err := rows.Scan(&task, &kind, &place, &starts, &run); err != nil {
-			r.t.Fatal(err)
-		}
-		all = append(all, fmt.Sprintf("%s %s %d starts %d run %s", task, kind, place, starts, run))
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatal(err)
-	}
-	return all
-}
-
-func (r *ownerStepsRig) deletePlanRows() {
-	r.t.Helper()
-	for _, table := range []string{"retained_task_roles", "plan_tasks", "issue_plans"} {
-		r.exec("delete from "+table+" where issue = $1", r.key)
-	}
 }
 
 func (r *ownerStepsRig) planRows() int {

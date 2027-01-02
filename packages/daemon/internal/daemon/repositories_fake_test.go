@@ -38,10 +38,9 @@ func (r servedRepositories) ResolveRepository(resolved string) (workflow.Resolut
 	return workflow.Resolution{Refusal: "GitHub has not been read for " + resolved + " yet", Unread: true}, nil
 }
 
-func (r *repositories) fill(repos ...ghrepo.Repository) {
-	for _, repo := range repos {
-		r.fillRead(ghbranch.Repository{Name: repo, DefaultBranch: "main"})
-	}
+func answerInstalled(repos *repositories, name string, installed bool) {
+	answer := appInstallation{answered: true, installed: installed}
+	repos.keepRead(ghrepo.MustParse(name), appInstallations{implement: answer, review: answer}, "")
 }
 
 func (r *repositories) fillRead(read ghbranch.Repository) {
@@ -49,7 +48,8 @@ func (r *repositories) fillRead(read ghbranch.Repository) {
 	r.recordRepository(read.Name.String(), read)
 }
 
-func answerInstalled(repos *repositories, name string, installed bool) {
-	answer := appInstallation{answered: true, installed: installed}
-	repos.keepRead(ghrepo.MustParse(name), appInstallations{implement: answer, review: answer}, "")
+func (r *repositories) fill(repos ...ghrepo.Repository) {
+	for _, repo := range repos {
+		r.fillRead(ghbranch.Repository{Name: repo, DefaultBranch: "main"})
+	}
 }

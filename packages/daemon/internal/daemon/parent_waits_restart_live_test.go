@@ -68,16 +68,16 @@ func (r *parentWaitsCloseLive) restart(between func()) {
 	r.boot(r.tune)
 	r.apply = <-r.appliers
 	r.note("booted the daemon again on the same store, broker and Dispatch board")
-	r.arch.reconnect(false)
-	r.imp.reconnect(true)
+	r.arch.reconnect()
+	r.imp.reconnect()
+	r.d.tells(r.imp.token, supervise.StreamTurnStart{Claim: r.imp.token, Generation: r.imp.generation})
 	testwait.Eventually(r.t, "the implementer's claim working again after the restart", func() bool {
 		return claimHeldIn(r.d.claim(r.imp.token), supervise.StateWorking, nil)
 	})
 }
 
-func (c *liveSession) reconnect(inTurn bool) {
-	t := c.p.t
-	t.Helper()
-	c.p.built.mu.Lock()
-	c.p.built.mu.Unlock()
+// reconnect gives the daemon that booted again the first report of the launcher that kept the agent through the restart.
+func (c *liveSession) reconnect() {
+	c.p.t.Helper()
+	c.p.d.tells(c.token, supervise.StreamHello{Claim: c.token, Generation: c.generation})
 }

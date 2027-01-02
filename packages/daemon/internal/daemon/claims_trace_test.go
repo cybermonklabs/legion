@@ -43,20 +43,6 @@ func (c *claimsTrace) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data 
 
 func (*claimsTrace) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-func (c *claimsTrace) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	idle, callers := conn.PgConn().TxStatus() == 'I', claimsCallers()
-	for i, query := range data.Batch.QueuedQueries {
-		c.record(conn, query.SQL, query.Arguments, idle && i == 0, callers)
-	}
-	return ctx
-}
-
-func (*claimsTrace) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*claimsTrace) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
-
 func (c *claimsTrace) record(conn *pgx.Conn, sql string, args []any, idle bool, callers []string) {
 	pid := conn.PgConn().PID()
 	if c.begun == nil {

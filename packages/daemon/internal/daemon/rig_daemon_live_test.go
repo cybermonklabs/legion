@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -199,7 +198,7 @@ func newNativeRigDaemon(t *testing.T, req rigDaemonRequest, world rigWorldFile, 
 		if err := rigPaneGH(proof.cfg.StateDir, req.RunDir); err != nil {
 			return nil, err
 		}
-		local.conns, local.stream = listener, address
+		local.stream = address
 		return buildRuntime(ctx, listener, address, apps, roleApps, repository, st, cached, held)
 	}
 	r.bootRig(o)
@@ -606,45 +605,6 @@ func (l *rigDaemonLive) nativeReport() *rigNativeReport {
 		Verdict: r.Verdict, Decision: a.Decision, FailedTasks: append([]string{}, r.FailedTasks...)}
 }
 
-func (l *rigDaemonLive) dispatchPerson() rigDispatch {
-	l.t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
-		return http.ErrUseLastResponse
-	}}
-	request, err := http.NewRequestWithContext(l.t.Context(), http.MethodGet, l.req.DispatchURL+"/auth/_dev/signin?login=alice", nil)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	response, err := client.Do(request)
-	if err != nil {
-		l.t.Fatalf("sign the person in to the run's Dispatch: %v", err)
-	}
-	response.Body.Close()
-	cookies := response.Cookies()
-	at := slices.IndexFunc(cookies, func(cookie *http.Cookie) bool { return cookie.Name == "dsession" })
-	if response.StatusCode != http.StatusFound || at < 0 {
-		l.t.Fatalf("sign the person in to the run's Dispatch: HTTP %d, want 302 with a session cookie", response.StatusCode)
-	}
-	base, err := url.Parse(l.req.DispatchURL)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	return rigDispatch{base: l.req.DispatchURL, cookie: cookies[at], origin: base.Scheme + "://" + base.Host}
-}
-
-func (l *rigDaemonLive) awaitMomentRole() {
-	l.t.Helper()
-	token, err := os.ReadFile(l.req.EnvoyTokenFile)
-	if err != nil {
-		l.t.Fatal(err)
-	}
-	envoy := notify.New(l.req.EnvoyURL, strings.TrimSpace(string(token)))
-	testwait.WithinPolling(l.t, stepRecordsWait, 200*time.Millisecond, "Envoy to list the real pane as the live holder of "+string(l.moment), func() bool {
-		holder, err := envoy.RoleHolder(l.t.Context(), string(l.moment))
-		return err == nil && holder.Session == l.session && holder.State == notify.StateLive
-	})
-}
-
 func rigLiveProof(t *testing.T, req rigDaemonRequest, natsURL string) liveProof {
 	t.Helper()
 	cfg := testConfig(t)
@@ -796,29 +756,6 @@ func (l *rigDaemonLive) writeReady(path string) {
 		Task: l.task, TaskRun: l.taskRun, ArchitectTopic: notify.RoleTopicPrefix + string(architect)})
 }
 
-func (l *rigDaemonLive) beforeReviewCompletion(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/legion/v1/handoff/complete" {
-			done := make(chan struct{})
-			select {
-			case l.reviewBarrier <- done:
-			case <-r.Context().Done():
-				return
-			case <-l.t.Context().Done():
-				return
-			}
-			select {
-			case <-done:
-			case <-r.Context().Done():
-				return
-			case <-l.t.Context().Done():
-				return
-			}
-		}
-		next.ServeHTTP(w, r)
-	})
-}
-
 type rigDaemonStatus struct {
 	At        string          `json:"at"`
 	PaneAlive bool            `json:"paneAlive"`
@@ -847,33 +784,6 @@ func (l *rigDaemonLive) writeStatus(path string) {
 		status.Activity = l.activitySince(calls, since)
 	}
 	writeRigFile(l.t, path, status)
-}
-
-func (l *rigDaemonLive) handoffCompleted(calls []rigDaemonCall) bool {
-	grants := make(map[string]bool)
-	for _, call := range calls {
-		if call.Method != http.MethodPost || call.Status/100 != 2 {
-			continue
-		}
-		var grant struct {
-			ID string `json:"grantId"`
-		}
-		switch call.Path {
-		case "/legion/v1/grants":
-			var request struct {
-				SessionID string `json:"sessionId"`
-			}
-			if json.Unmarshal(call.Body, &request) == nil && request.SessionID == l.session &&
-				json.Unmarshal(call.Answer, &grant) == nil && grant.ID != "" {
-				grants[grant.ID] = true
-			}
-		case "/legion/v1/handoff/complete":
-			if json.Unmarshal(call.Body, &grant) == nil && grants[grant.ID] {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (l *rigDaemonLive) activitySince(calls []rigDaemonCall, since time.Time) json.RawMessage {

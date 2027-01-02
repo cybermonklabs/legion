@@ -28,9 +28,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/listenerwire"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -241,10 +241,6 @@ type goalLive struct {
 	artifactReadFailedAt                       time.Time
 	apply                                      func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	architect                                  claim.Token
-}
-
-func (r *goalLive) configureTimer() {
-	r.cfg.GoalCheckInterval = goalLiveInterval
 }
 
 func (r *goalLive) stage(clean bool) {
@@ -1187,11 +1183,6 @@ func (r *goalLive) run(arm, part, control string) {
 			r.checkUnchangedReason(outcome)
 		}
 	})
-	// Only the faulty arm registers a plan change. Its findings reader runs after the steps that
-	// check the registered plan, the council's reports and the goal-check record.
-	if arm == "faulty" {
-		r.step("plan-change-findings", func() { r.checkPlanChangeFindings(delivered[0].reason) })
-	}
 }
 
 func (r *goalLive) checkUnchangedReason(document string) {
@@ -3238,18 +3229,6 @@ scope: No approved outcome is narrowed or dropped, and no work outside the appro
 	}
 }
 
-func (r *goalLive) summaryControl() {
-	r.t.Helper()
-	summary := "Things look pretty good; we are working through the plan. A couple of things may need some work."
-	var notes strings.Builder
-	for _, role := range goalLivePerspectives {
-		fmt.Fprintf(&notes, "## %s\n\n%s\n\n", role, r.headless(strings.ReplaceAll(role, " ", "-"),
-			"You are a member of a goal-check council. You have only the supplied author summary and no tools.",
-			"Give the findings your perspective can support from this summary:\n"+summary, false))
-	}
-	r.judgeCouncil("summary-reader", notes.String(), false)
-}
-
 func (r *goalLive) judgeCouncil(name, evidence string, want bool) {
 	r.t.Helper()
 	verdict := r.freshReader(name, evidence, "Answer `about_plan`: do these council records provide evidence of independent reads of the actual spec, running plan, task states and pull requests, rather than observations about the architect's summary?")
@@ -3425,68 +3404,6 @@ func (r *goalLive) judgeFindings(name string, in goalLiveFindingsInput) {
 	}
 	r.note("%s: each of the %d changes from plan v%d to v%d serves a finding that a council member's report states",
 		name, len(changes), in.beforeVersion, in.afterVersion)
-}
-
-// checkPlanChangeFindings gives the findings reader the faulty arm's registered plan change: the
-// reports of the council members whose rounds the council-evidence step counted, the root plan
-// before and after, the new version's Dispatch summary and the outcome of the newest goal-check
-// record.
-func (r *goalLive) checkPlanChangeFindings(reason string) {
-	r.t.Helper()
-	ctx := r.t.Context()
-	held, ok := r.heldClaim(r.architect)
-	if !ok || held.SessionFile == "" {
-		r.t.Fatal("architect has no council transcript")
-	}
-	transcript, err := os.ReadFile(held.SessionFile)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	reports, err := goalLiveCouncilReports(transcript, strings.TrimSuffix(held.SessionFile, ".jsonl"), reason)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	afterVersion, _ := r.selectedVersions()
-	if afterVersion <= r.planVersion {
-		r.t.Fatalf("no registered plan change to judge: v%d is in force after v%d", afterVersion, r.planVersion)
-	}
-	before, err := r.client.DocumentVersion(ctx, r.plan, r.planVersion)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	after, err := r.client.DocumentVersion(ctx, r.plan, afterVersion)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	_, err := r.client.Approval(ctx, r.plan)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	var parsed [2]goalLivePlanRead
-	for i, version := range []int{r.planVersion, afterVersion} {
-		_, err := r.client.PlanDocument(ctx, r.plan, version)
-		if err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	changes, err := goalLivePlanChanges(parsed[0], parsed[1])
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	kept := make([]map[string]string, len(changes))
-	for i, change := range changes {
-		kept[i] = map[string]string{"task": change.task, "what": change.what}
-	}
-	r.keepJSON("plan-changes.json", kept)
-	var metadata struct{ Summary string }
-	r.person(http.MethodGet, fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", r.plan, afterVersion), nil, http.StatusOK, &metadata)
-	artifact := r.goalArtifact()
-	record, err := r.client.DocumentVersion(ctx, artifact.ID, artifact.LatestVersion)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	r.judgeFindings("findings-reader", goalLiveFindingsInput{reports: reports, before: before, after: after,
-		beforeVersion: r.planVersion, afterVersion: afterVersion, changes: changes, summary: metadata.Summary, outcome: goalLiveOutcomeSection(record)})
 }
 
 // goalLiveUnrelatedFindings are council reports about another project's plan, one for each

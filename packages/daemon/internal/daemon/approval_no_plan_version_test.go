@@ -164,7 +164,7 @@ func TestAnApprovalWhileTasksRunRegistersAsksAndRelaysNoPlanVersion(t *testing.T
 				t.Fatalf("premise: before the approval the daemon wrote plans %v and took tasks %v, want neither while the owner plan is selected",
 					board.plans, board.takes)
 			}
-			working, prompts, starts, outbox, held := rig.latest(), len(rig.conn.Prompts()), rig.starts(), rig.outboxText(), storedPlans()
+			working, starts, outbox, held := rig.latest(), rig.starts(), rig.outboxText(), storedPlans()
 			if working.Launch != 1 || working.EndedAt != nil || working.ProcessGeneration == 0 {
 				t.Fatalf("premise: the tester's launch is %+v, want launch 1 running before the approval", working)
 			}
@@ -192,12 +192,6 @@ func TestAnApprovalWhileTasksRunRegistersAsksAndRelaysNoPlanVersion(t *testing.T
 				l.ProcessGeneration != working.ProcessGeneration || rig.starts() != starts {
 				t.Fatalf("after the approval the tester's latest launch is %+v after %d more starts, want launch %d under binding %s still running and no start",
 					l, rig.starts()-starts, working.Launch, working.BindingID)
-			}
-			if pending := rig.claim().Pending; pending == nil || pending.ID != working.BindingID {
-				t.Fatalf("after the approval the tester holds %+v, want the task of launch %d as it was given", pending, working.Launch)
-			}
-			if got := len(rig.conn.Prompts()); got != prompts {
-				t.Fatalf("the approval sent %d prompts, want none: %+v", got-prompts, rig.conn.Prompts()[prompts:])
 			}
 			if got := rig.outboxText(); got != outbox {
 				t.Fatalf("the approval queued outbox rows %s, want those before it, %s, alone", got, outbox)

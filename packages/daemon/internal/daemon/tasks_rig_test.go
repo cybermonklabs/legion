@@ -13,20 +13,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -98,8 +95,6 @@ type tasksPlan struct {
 	text  map[string]string
 }
 
-const prepareTaskText = "Prepare the branch from its inputs and open its pull request without changing the tree. Test the resulting tree."
-
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -143,14 +138,6 @@ func (r *tasksRig) planText(p tasksPlan) string {
 		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\n%s\n:::\n\n", task, needs, p.steps[task], body)
 	}
 	return text.String()
-}
-
-func (r *tasksRig) giveTasksPlan(p tasksPlan) {
-	r.t.Helper()
-	artifact := r.document("plan.md", r.planText(p))
-	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
-		r.t.Fatalf("register_plan of %s's plan of the steps %v = %d %s, want 200", r.key, p.steps, status, body)
-	}
 }
 
 func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveRepo) }
@@ -369,13 +356,6 @@ func (r *tasksRig) inPod(dir string, args ...string) string {
 	return out
 }
 
-func (r *tasksRig) copyOf(branch string) (podCopy, bool) {
-	r.pod.mu.Lock()
-	defer r.pod.mu.Unlock()
-	made, ok := r.pod.copies[branch]
-	return made, ok
-}
-
 func (r *tasksRig) podLaunches() ([]tasksPodLaunch, []string) {
 	r.pod.mu.Lock()
 	defer r.pod.mu.Unlock()
@@ -458,47 +438,6 @@ func (r *tasksRig) openPullOf(branch string) int {
 	return 0
 }
 
-func (r *tasksRig) prepareLegacyTask(c *stepClaimant, step taskStep, inputs ...string) {
-	r.t.Helper()
-	if len(inputs) == 0 {
-		r.t.Fatal("legacy preparation requires at least one input")
-	}
-	clone := r.t.TempDir()
-	r.git.Run(clone, "git", "clone", "--quiet", "--no-checkout", r.repo.Dir(), clone)
-	base := inputs[0]
-	if head := r.repo.Head(r.t, step.branch); head != "" {
-		base = head
-	}
-	r.git.Run(clone, "git", "checkout", "--quiet", "-B", step.branch, base)
-	for _, head := range inputs {
-		r.git.Run(clone, "git", "merge", "--quiet", "--no-edit", head)
-	}
-	r.git.Run(clone, "git", "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
-	agent := "external-prep-" + step.task
-	if r.openPullOf(step.branch) == 0 {
-		r.hub(agent, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{
-			"title": r.key + ": " + step.task, "head": step.branch, "base": "main", "body": "Dispatch: " + r.key,
-		}, http.StatusCreated, nil)
-	}
-	var seen int
-	for _, pull := range r.repo.PullRequests() {
-		if pull.Head != step.branch || pull.State != "open" {
-			continue
-		}
-		seen++
-		if pull.OpenedWith != "agent-of-"+agent {
-			r.t.Fatalf("pull request #%d for %s was opened with %s, want the external agent's credential",
-				pull.Number, step.branch, pull.OpenedWith)
-		}
-	}
-	if seen != 1 {
-		r.t.Fatalf("the external agent left %d open pull requests for %s, want one", seen, step.branch)
-	}
-	if err := r.pod.runWorkingCopy(c.token, step.branch, true); err != nil {
-		r.t.Fatalf("open the prepared working copy of %s: %v", step.branch, err)
-	}
-}
-
 func (r *tasksRig) ancestor(commit, of string) bool {
 	r.t.Helper()
 	out, err := r.git.Try(r.repo.Dir(), "git", "merge-base", "--is-ancestor", commit, of)
@@ -520,15 +459,6 @@ type taskStep struct {
 	place       int
 	branch, dir string
 }
-
-var (
-	workingCopyLinePattern = regexp.MustCompile(`(?m)^Working copy: branch (\S+?)(?:, directory (\S+?))?\.$`)
-	phaseLinePattern       = regexp.MustCompile(`Issue: \S+\. Phase: (\w+)\.`)
-	taskLinePattern        = regexp.MustCompile(` Task: ([a-z0-9-]+)\.`)
-	stepLinePattern        = regexp.MustCompile(` Step (\d+) of \d+: `)
-	inputRevisionsLine     = regexp.MustCompile(" Input revisions:(?: (?:work:)?[a-z0-9-]+ at `[0-9a-f]{40}`\\.)+")
-	inputRevisionPattern   = regexp.MustCompile("((?:work:)?[a-z0-9-]+) at `([0-9a-f]{40})`")
-)
 
 func (s taskStep) copy() toldCopy {
 	return toldCopy{branch: s.branch, dir: s.dir}
@@ -632,36 +562,6 @@ func (r *tasksRig) taskStates() map[string]record.TaskState {
 	return states
 }
 
-func (r *tasksRig) taskRows() map[string]taskRow {
-	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select t.task, t.state, t.position, t.step_wait,
-			runs.open, runs.implementing from retained_tasks t
-		cross join lateral (
-			select count(*) > 0 as open, coalesce(bool_or(s.role = 'implementer'), false) as implementing
-			from step_starts s where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.run = $2
-		) runs
-		where t.issue = $1 and t.generation = (select max(generation) from retained_tasks where issue = $1)`,
-		r.key, string(record.RunOpen))
-	if err != nil {
-		r.t.Fatalf("read the tasks of %s: %v", r.key, err)
-	}
-	defer rows.Close()
-	tasks := map[string]taskRow{}
-	for rows.Next() {
-		var task, state, wait string
-		var position int
-		var open, implementing bool
-		if err := rows.Scan(&task, &state, &position, &wait, &open, &implementing); err != nil {
-			r.t.Fatal(err)
-		}
-		tasks[task] = taskRow{state: record.TaskState(state), position: position, wait: record.StepWait(wait), open: open, implementing: implementing}
-	}
-	if err := rows.Err(); err != nil {
-		r.t.Fatal(err)
-	}
-	return tasks
-}
-
 func (r *tasksRig) observe() {
 	r.t.Helper()
 	states := r.taskStates()
@@ -670,217 +570,6 @@ func (r *tasksRig) observe() {
 			r.firstRunning[task] = states
 		}
 	}
-}
-
-func workingCopyStart(task string) (branch, from string, ok bool) {
-	_, rest, found := strings.Cut(task, "`\"$(which legion)\" working-copy --branch ")
-	if !found {
-		return "", "", false
-	}
-	line, _, _ := strings.Cut(rest, "`")
-	args := strings.Fields(line)
-	switch {
-	case len(args) == 1:
-		return args[0], "", true
-	case len(args) == 3 && args[1] == "--from":
-		return args[0], args[2], true
-	default:
-		return "", "", false
-	}
-}
-
-func (r *tasksRig) startChange(c *stepClaimant, step taskStep) {
-	r.t.Helper()
-	if adopted := r.rt.CallsOf("AdoptWorkingCopy"); len(adopted) != 0 {
-		r.t.Fatalf("the daemon asked the runtime to adopt a working copy %d times (%+v): want each send to change no copy, and each role to make its own with `legion working-copy`", len(adopted), adopted)
-	}
-	branch, from, offered := workingCopyStart(step.text)
-	checkoutOnly := false
-	if !offered {
-		_, rest, ok := strings.Cut(step.text, "\nOpen this task's working copy: `")
-		if !ok {
-			return
-		}
-		checkout, _, _ := strings.Cut(rest, "`")
-		branch, checkoutOnly = step.branch, true
-		if !strings.Contains(checkout, " --branch "+branch+" ") ||
-			!strings.Contains(checkout, "jj workspace add") || strings.Contains(checkout, "gh api") {
-			r.t.Fatalf("%s's checkout does not open just %s: %q", c.token, branch, checkout)
-		}
-	}
-	if from != "" && r.repo.Head(r.t, branch) == "" {
-		if from == "<revision>" {
-			from = r.repo.Head(r.t, "main")
-		}
-		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/git/refs",
-			map[string]string{"ref": "refs/heads/" + branch, "sha": from}, http.StatusCreated, nil)
-	}
-	if branch == claim.IssueBranch(r.key) {
-		return
-	}
-	if _, made := r.copyOf(branch); !made {
-		if _, err := os.Stat(r.local(r.key, r.taskDir(branch))); err == nil {
-			r.t.Fatalf("the working copy of %s stood on the pod's disk before %s ran `legion working-copy --branch %s`: want the send to make none", branch, c.token, branch)
-		}
-	}
-	if err := r.pod.runWorkingCopy(c.token, branch, checkoutOnly); err != nil {
-		r.t.Fatalf("%s opening the working copy of %s: %v", c.token, branch, err)
-	}
-}
-
-func (r *tasksRig) workOf(task string) map[string]string {
-	work := "the work of task " + task + "\n"
-	if attempt := r.took(task, phase.Implementing); attempt > 1 {
-		work += fmt.Sprintf("revision %d\n", attempt-1)
-	}
-	files := map[string]string{task + ".txt": work}
-	if r.conflicting && (task == "a" || task == "c") {
-		files["x.txt"] = "the line task " + task + " wrote\n"
-	}
-	return files
-}
-
-func (r *tasksRig) implement(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	at := r.local(r.key, step.dir)
-	on, err := r.git.Try(at, "git", "rev-parse", "--abbrev-ref", "HEAD")
-	if step.dir == "" || err != nil || strings.TrimSpace(on) != step.branch {
-		t.Fatalf("the implementer of task %s is told the directory %q on %s, which holds no working copy of that branch in the issue's pod (git answered %q, %v)",
-			step.task, step.dir, step.branch, strings.TrimSpace(on), err)
-	}
-	r.inPod(step.dir, "fetch", "--quiet", "origin")
-	if _, err := r.git.Try(at, "git", "merge-base", "--is-ancestor", "HEAD", "origin/"+step.branch); err == nil {
-		r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
-	}
-	r.mergeTaskInputs(step)
-	if _, seen := r.preparedHeads[step.task]; !seen {
-		r.preparedHeads[step.task] = r.inPod(step.dir, "rev-parse", "HEAD")
-	}
-	preparation := strings.Contains(step.text, prepareTaskText)
-	if !preparation {
-		for path, content := range r.workOf(step.task) {
-			if err := os.WriteFile(filepath.Join(at, path), []byte(content), 0o644); err != nil {
-				t.Fatal(err)
-			}
-		}
-		r.inPod(step.dir, "add", "--all")
-		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the work of task "+step.task)
-	}
-	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
-	last := r.inPod(step.dir, "rev-parse", "HEAD")
-	if head := r.repo.Head(t, step.branch); head != last {
-		t.Fatalf("GitHub holds %s at %s after the implementer of task %s pushed %s from %s", step.branch, head, step.task, last, step.dir)
-	}
-	r.lasts[step.task] = last
-	if r.openPullOf(step.branch) == 0 {
-		r.hub(string(c.token), http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
-			"head": step.branch, "base": "main", "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
-	}
-	summary := "implemented task " + step.task
-	if preparation {
-		pull := r.openPullOf(step.branch)
-		if pull == 0 {
-			t.Fatalf("task %s's preparation has no open pull request on %s", step.task, step.branch)
-		}
-		r.waitProcessed(fmt.Sprintf("%s-pr-%d-opened", r.cfg.Project, pull))
-		var nextStarted bool
-		if err := r.st.Pool().QueryRow(t.Context(), `select exists (select 1 from retained_runs
-			where issue = $1 and task = $2 and kind = 'step' and place > $3)`, r.key, step.task, step.place).Scan(&nextStarted); err != nil {
-			t.Fatalf("read whether task %s started its next step during preparation: %v", step.task, err)
-		}
-		if nextStarted || c.role != claim.RoleImplementer {
-			t.Fatalf("task %s's preparation ran as %s and the next step had already started=%t; want the implementer before any later step",
-				step.task, c.role, nextStarted)
-		}
-		summary = "prepared the branch and opened its pull request"
-	}
-	req := api.HandoffCompleteRequest{Summary: summary, Commit: last}
-	req.Report = r.report(c.session, "implement")
-	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the completion of the implementer of task %s = %d %s, want 200", step.task, status, body)
-	}
-	c.endTurn()
-}
-
-// taskInput is one input a task merges into its working copy: the input task's id and the
-// revision it was told to merge.
-type taskInput struct{ id, head string }
-
-// mergeTaskInputs merges the input revisions the step's prompt names.
-func (r *tasksRig) mergeTaskInputs(step taskStep) {
-	var inputs []taskInput
-	for _, input := range inputRevisionPattern.FindAllStringSubmatch(inputRevisionsLine.FindString(step.text), -1) {
-		inputs = append(inputs, taskInput{id: input[1], head: input[2]})
-	}
-	r.mergeInputs(step, inputs)
-}
-
-// mergeInputs merges each input into the step's working copy, in order. The one conflict it
-// repairs is task c's input into task d on the conflicting issue.
-func (r *tasksRig) mergeInputs(step taskStep, inputs []taskInput) {
-	t := r.t
-	t.Helper()
-	at := r.local(r.key, step.dir)
-	for _, input := range inputs {
-		id, head := input.id, input.head
-		r.pod.mu.Lock()
-		out, err := r.pod.gitLocked(at, "merge", "--quiet", "--no-edit", head)
-		r.pod.mu.Unlock()
-		if err == nil {
-			continue
-		}
-		if !r.conflicting || step.task != "d" || id != "c" {
-			t.Fatalf("still need to merge task %s at %s into %s: %v: %s", id, head, step.branch, err, out)
-		}
-		if merging := r.inPod(step.dir, "rev-parse", "MERGE_HEAD"); merging != head {
-			t.Fatalf("the merge conflict on %s names %s, want %s", step.branch, merging, head)
-		}
-		if r.inPod(step.dir, "ls-files", "--unmerged", "--", "x.txt") == "" {
-			t.Fatalf("merging %s into %s did not leave x.txt in conflict: %v: %s", head, step.branch, err, out)
-		}
-		r.conflictedInput = id
-		lines := "the line task a wrote\nthe line task c wrote\n"
-		if err := os.WriteFile(filepath.Join(at, "x.txt"), []byte(lines), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		r.inPod(step.dir, "add", "x.txt")
-		r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": resolve task inputs")
-		r.joinRepaired = r.inPod(step.dir, "rev-parse", "HEAD")
-	}
-}
-
-func (r *tasksRig) test(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	r.inPod(step.dir, "fetch", "--quiet", "origin")
-	r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
-	at := r.local(r.key, step.dir)
-	for _, path := range strings.Fields(r.inPod(step.dir, "ls-files")) {
-		content, err := os.ReadFile(filepath.Join(at, path))
-		if err != nil {
-			t.Fatalf("the tester of task %s reads %s in %s: %v", step.task, path, step.dir, err)
-		}
-		r.tested[path] = string(content)
-	}
-	req := api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: r.inPod(step.dir, "rev-parse", "HEAD")}
-	req.Report = r.report(c.session, "test")
-	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the tester's completion of task %s = %d %s, want 200", step.task, status, body)
-	}
-	c.endTurn()
-}
-
-func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
-	t := r.t
-	t.Helper()
-	req := r.retroCompletion(&record.PlanRating{Rating: 4, Reason: "The plan fit the work."})
-	req.Commit = r.repo.Head(t, step.branch)
-	if status, body := r.complete(c, req); status != http.StatusOK {
-		t.Fatalf("the retro of task %s by %s = %d %s, want 200", step.task, c.token, status, body)
-	}
-	r.retroBy = c.token
-	c.endTurn()
 }
 
 func (r *tasksRig) diagnose() string {

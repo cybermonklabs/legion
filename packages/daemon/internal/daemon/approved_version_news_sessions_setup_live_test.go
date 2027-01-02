@@ -403,13 +403,13 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	token := r.token(member, role)
 	r.launchable[token] = true
 	now := time.Now()
-	task, _ := member.tasks[role], false
+	task := member.tasks[role]
 	if note := member.notes[role]; note != "" {
 		noted, ok := sessionsNoteBeforeRound(start.Task, note)
 		if !ok || !start.RoundNamed {
 			t.Fatalf("setup: the start of the %s of %s carries no review round's two sentences to put the step's note before: %q", role, member.key, start.Task)
 		}
-		task, roundNamed = noted, true
+		task = noted
 	}
 	seeded := supervise.Claim{
 		Token: token, Project: r.project, Tree: member.tree, Issue: member.key, Role: role, Generation: 1,

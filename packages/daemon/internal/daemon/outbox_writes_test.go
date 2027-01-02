@@ -34,16 +34,6 @@ func recordOutboxWrites(t *testing.T, pool *store.Pool) {
 	}
 }
 
-func outboxWrites(t *testing.T, pool *store.Pool, issue string, kind record.OutboxKind) int {
-	t.Helper()
-	var written int
-	if err := pool.QueryRow(context.Background(), `select count(*) from outbox_written where issue = $1 and kind = $2`,
-		issue, string(kind)).Scan(&written); err != nil {
-		t.Fatalf("read the %s rows written for %s: %v", kind, issue, err)
-	}
-	return written
-}
-
 func writtenNotices(t *testing.T, pool *store.Pool, issue string, kind record.NoticeKind) []record.Notice {
 	t.Helper()
 	return noticesIn(t, pool, "outbox_written", issue, kind)

@@ -92,21 +92,6 @@ type liveDispatch struct {
 	selectedPlans     map[string]dispatch.WorkflowPlan
 }
 
-func (b *liveDispatch) refuseNextStatusWrite(key string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.refusing == nil {
-		b.refusing, b.refused = map[string]bool{}, map[string]bool{}
-	}
-	b.refusing[key] = true
-}
-
-func (b *liveDispatch) statusWriteRefused(key string) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.refused[key]
-}
-
 func (b *liveDispatch) showWorkflow(key string, snapshot dispatch.WorkflowSnapshot) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1561,15 +1546,6 @@ func (b *liveDispatch) feed(key string, lastSeq int64) {
 	b.fed[key] = lastSeq
 }
 
-func (b *liveDispatch) showReviews(artifact, body string) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.reviewLists == nil {
-		b.reviewLists = map[string]string{}
-	}
-	b.reviewLists[artifact] = body
-}
-
 func (b *liveDispatch) reviewsOf(artifact string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1941,13 +1917,6 @@ func (b *liveDispatch) retireRunLaunch(key, path string, req *http.Request, w ht
 		}
 	}
 	_, _ = io.WriteString(w, `{"retired":true}`+"\n")
-}
-
-// runLaunchesOf names the launches the board holds bound for one run of an issue.
-func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return slices.Clone(b.runLaunches[key][run])
 }
 
 // answerWorkflow answers GET /api/v2/issues/{key}/workflow of an issue no test showed a workflow for, as Dispatch's

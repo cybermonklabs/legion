@@ -31,41 +31,6 @@ type stepRecordsLive struct {
 	reader  string
 }
 
-func (f *composedOutside) readStepsByIssue(issue string) {
-	t := f.t
-	t.Helper()
-	if got := f.home.issue(issue).Status; got != "done" {
-		t.Fatalf("the reviewed issue's status is %q, want done", got)
-	}
-	token := f.home.mintPersonalToken("step-records-reader", "person")
-	shell := cliShell{t: t, dir: t.TempDir(), session: stepRecordsReaderSession, base: f.board.base, token: token}
-	out, code := runStepRecordsCLI(shell, liveCLICheckout(t), "steps", "--issue", issue)
-	if code != 0 {
-		t.Fatalf("dispatch steps --issue %s as the person exited %d:\n%s", issue, code, out)
-	}
-	printed, err := parseSteps(issue, out)
-	if err != nil {
-		t.Fatalf("read step records for %s:\n%s\n%v", issue, out, err)
-	}
-	var reviews []stepLine
-	for _, row := range printed.lines {
-		if row.task == "review" && row.role == "reviewer" && row.kind == "step" {
-			reviews = append(reviews, row)
-		}
-	}
-	for i, result := range []string{"failed", "passed"} {
-		attempt := i + 1
-		if len(reviews) <= i || reviews[i].attempt != attempt || reviews[i].result != result ||
-			!printedMoment(reviews[i].started) || !printedMoment(reviews[i].ended) {
-			t.Fatalf("dispatch steps --issue %s: missing ended review attempt %d (%s):\n%s", issue, attempt, result, out)
-		}
-	}
-	if len(reviews) != 2 {
-		t.Fatalf("dispatch steps --issue %s printed %d reviews, want exactly 2:\n%s", issue, len(reviews), out)
-	}
-	t.Logf("dispatch steps --issue %s as the person:\n%s", issue, out)
-}
-
 func (l *stepRecordsLive) writerRefused() {
 	t := l.t
 	id := uuid.NewString()

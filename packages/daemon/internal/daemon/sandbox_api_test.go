@@ -25,29 +25,26 @@ import (
 const sandboxNamespace = "legion"
 
 type issueSandboxAPI struct {
-	url                   string
-	prefix                string
-	mu                    sync.Mutex
-	rv                    int64
-	objects               map[string]map[string]map[string]any
-	watches               map[string][]chan kubeEvent
-	unexpected            []string
-	pvcRequests           int
-	uids                  int
-	disks                 map[string]bool
-	diskIDs               map[string]string
-	diskCount             int
-	deletes               map[string]metav1.DeleteOptions
-	created               []string
-	onPodReady            func(pod, uid string, roles map[string]string)
-	onPodGone             func(pod string)
-	onSecret              func(pod, slot string, data map[string][]byte)
-	projected             map[string]string
-	projectSecretsOnWrite bool
-	starting              map[string]startingPod
-	unread                map[string]bool
-	unreadPods            map[string]bool
-	keptOrphanPod         string
+	url           string
+	prefix        string
+	mu            sync.Mutex
+	rv            int64
+	objects       map[string]map[string]map[string]any
+	watches       map[string][]chan kubeEvent
+	unexpected    []string
+	pvcRequests   int
+	uids          int
+	disks         map[string]bool
+	diskIDs       map[string]string
+	diskCount     int
+	deletes       map[string]metav1.DeleteOptions
+	created       []string
+	onPodReady    func(pod, uid string, roles map[string]string)
+	onPodGone     func(pod string)
+	starting      map[string]startingPod
+	unread        map[string]bool
+	unreadPods    map[string]bool
+	keptOrphanPod string
 }
 
 type kubeEvent struct {
@@ -190,11 +187,6 @@ func (a *issueSandboxAPI) reconcile() {
 		roles map[string]string
 		gone  bool
 	}
-	type projection struct {
-		pod, slot string
-		data      map[string][]byte
-	}
-	var projections []projection
 	var todo []work
 	a.mu.Lock()
 	for name, object := range a.objects["sandboxes"] {
@@ -252,28 +244,6 @@ func (a *issueSandboxAPI) reconcile() {
 			todo = append(todo, work{pod: name, uid: pending.uid, roles: a.launcherTokensLocked(name)})
 		}
 	}
-	project := a.onSecret
-	if project != nil && !a.projectSecretsOnWrite {
-		projected := map[string]string{}
-		for pod, object := range a.objects["pods"] {
-			meta, _ := object["metadata"].(map[string]any)
-			uid, _ := meta["uid"].(string)
-			for name, secret := range a.objects["secrets"] {
-				slot, ok := slotOfSecret(pod, name)
-				if !ok || !ownedBySandboxNamed(secret, pod) {
-					continue
-				}
-				secretMeta, _ := secret["metadata"].(map[string]any)
-				version, _ := secretMeta["resourceVersion"].(string)
-				key := uid + "/" + name
-				projected[key] = version
-				if a.projected[key] != version {
-					projections = append(projections, projection{pod: pod, slot: slot, data: secretData(secret)})
-				}
-			}
-		}
-		a.projected = projected
-	}
 	ready := a.onPodReady
 	gone := a.onPodGone
 	a.mu.Unlock()
@@ -281,9 +251,6 @@ func (a *issueSandboxAPI) reconcile() {
 		if w.gone && gone != nil {
 			gone(w.pod)
 		}
-	}
-	for _, p := range projections {
-		project(p.pod, p.slot, p.data)
 	}
 	for _, w := range todo {
 		if !w.gone && ready != nil {
@@ -506,17 +473,6 @@ func (a *issueSandboxAPI) putLocked(resource, name string, object map[string]any
 	_, existed := a.objects[resource][name]
 	meta["resourceVersion"] = fmt.Sprint(a.rv)
 	a.objects[resource][name] = stored
-	if resource == "secrets" && a.projectSecretsOnWrite && a.onSecret != nil {
-		refs, _ := meta["ownerReferences"].([]any)
-		for _, ref := range refs {
-			owner, _ := ref.(map[string]any)
-			pod, _ := owner["name"].(string)
-			if slot, ok := slotOfSecret(pod, name); owner["kind"] == "Sandbox" && ok {
-				a.onSecret(pod, slot, secretData(stored))
-				break
-			}
-		}
-	}
 	kind := "ADDED"
 	if existed {
 		kind = "MODIFIED"

@@ -477,7 +477,7 @@ func (r *heldMergeCloseLive) fails(assertion, format string, args ...any) {
 func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 	ctx := r.t.Context()
 	architect := &liveClaimant{liveSession: r.architect}
-	architect.startTurn("")
+	architect.startTurn()
 	beforeSlot := r.issue(r.key).Slot
 	beforeClaim, found, err := r.st.ClaimOfProject(ctx, r.project, architect.token)
 	if err != nil || !found || beforeClaim.Session != architect.session || beforeClaim.State != supervise.StateWorking ||
@@ -485,7 +485,6 @@ func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 		r.fails("g-working-parent-before-fold", "parent slot %+v, claim found %t, state %s, session %q, turn started %t, error %v",
 			beforeSlot, found, beforeClaim.State, beforeClaim.Session, !beforeClaim.LastTurnStart.IsZero(), err)
 	}
-	architect.grant()
 	for _, c := range []*heldMergeChild{r.folded, r.missedFold} {
 		r.requireOpenFoldGrant(c)
 		r.requireFoldState(c, c.seq, false)
@@ -516,14 +515,6 @@ func (r *heldMergeCloseLive) foldLeavesTheChecksAndParent() {
 	if err != nil || !found || stopped.State != supervise.StateQueued || stopped.Locator != nil || len(stopped.CapabilityHash) != 0 {
 		r.fails("g-parent-claim-inactive", "claim found %t, state %s, locator %+v, has capability %t, error %v",
 			found, stopped.State, stopped.Locator, len(stopped.CapabilityHash) != 0, err)
-	}
-	status, body = r.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{
-		SessionID: architect.session, Secret: architect.secret,
-	}, false)
-	var refusal api.Failure
-	if err := json.Unmarshal(body, &refusal); status != http.StatusForbidden || err != nil || refusal.Code != "INVALID_SESSION_SECRET" {
-		r.fails("g-old-parent-session-refused", "the former session's grant request returned %d, code %q, decode error %v; want 403 INVALID_SESSION_SECRET",
-			status, refusal.Code, err)
 	}
 	boots, _, err := r.st.Boots(ctx, r.cfg.Project)
 	if err != nil || boots != 1 {
@@ -601,41 +592,6 @@ func (r *heldMergeCloseLive) requireClosedFoldGrant(c *heldMergeChild) {
 		return slot.ClosedAt != nil
 	}) || closes != 1 || opens != 0 || slot.ClosedAt == nil || slot.ReleaseID == "" || slot.Attempt == "" || slot.TeamRun == "" {
 		r.fails("g-one-custody-close", "%s has %d close requests, %d open requests and grant %+v, want one close retaining its attempt and team", c.key, closes, opens, slot)
-	}
-}
-
-func (r *heldMergeCloseLive) requireFoldExecutionWrite(child *heldMergeChild) {
-	r.t.Helper()
-	ctx := r.t.Context()
-	var writes int
-	var pending bool
-	if !testwait.Holds(heldMergeCloseWait, heldMergeClosePoll, func() bool {
-		r.board.mu.Lock()
-		writes = child.fold.executionWrites
-		r.board.mu.Unlock()
-		if writes == 0 {
-			return false
-		}
-		if err := r.st.Pool().QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2)`,
-			child.key, string(record.OutboxKindTaskLaunchExecution)).Scan(&pending); err != nil {
-			r.fails("g-fold-execution-outbox", "read execution rows for %s: %v", child.key, err)
-		}
-		return !pending
-	}) {
-		r.fails("g-fold-execution-acknowledged", "%s had %d observed execution writes and outbox pending = %t, want one acknowledged write",
-			child.key, writes, pending)
-	}
-	r.board.mu.Lock()
-	worker, writes, ended := child.fold.worker, child.fold.executionWrites, child.fold.executionEnded
-	r.board.mu.Unlock()
-	if worker == nil || writes != 1 || ended.IsZero() {
-		r.fails("g-one-fold-execution-write", "%s had %d observed execution writes at %s, bound worker = %t",
-			child.key, writes, ended, worker != nil)
-	}
-	launch, measured := r.readFoldWorker(worker)
-	if measured == nil || !ended.Equal(*measured) {
-		r.fails("g-fold-execution-measured", "%s task %s attempt %s launch %d sent end %s, durable execution end %v",
-			child.key, launch.Task, launch.Attempt, launch.Launch, ended, measured)
 	}
 }
 

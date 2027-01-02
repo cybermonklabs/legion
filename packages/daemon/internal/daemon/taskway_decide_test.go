@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -40,12 +39,6 @@ func decideRig(t *testing.T) (plan, *supervisor, *workflowRuntime, *store.Store,
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), taskway.NewRegistry(), rig.sup.post, st, time.Now, quietLogger())
 	return plan{agentRuns: runs}, rig.sup, w, st, token
-}
-
-func (t *taskwayRuns) decides() bool {
-	t.mu.RLock()
-	defer t.mu.RUnlock()
-	return t.launches != nil
 }
 
 func TestDecideAgentRunsGivesTheRunsWhatTheyDecideWith(t *testing.T) {
@@ -672,4 +665,10 @@ func TestAnIssueStaysQuietThroughACompactionAndACommandUntilTheFirstRequestToThe
 	if at := r.moved(); r.dated != 1 || !at.Equal(worked) {
 		t.Errorf("the turn moved the issue %d times, to %s and then to %s, want once", r.dated, worked, at)
 	}
+}
+
+func (t *taskwayRuns) decides() bool {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.launches != nil
 }

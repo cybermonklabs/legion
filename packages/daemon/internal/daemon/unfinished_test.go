@@ -1,10 +1,8 @@
 package daemon
 
 import (
-	"bufio"
 	"context"
 	"fmt"
-	"net"
 	"net/http"
 	"strconv"
 	"sync"
@@ -16,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -32,13 +29,6 @@ func putUnfinished(t *testing.T, cfg config.Config, issue string, role claim.Rol
 	})
 	writePrompt(t, cfg, token)
 	return token, bootToken
-}
-
-func newTestShim(t *testing.T, conn net.Conn) *shim {
-	t.Helper()
-	s := &shim{t: t, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn), stopping: make(chan struct{})}
-	t.Cleanup(s.end)
-	return s
 }
 
 func wantRelaunchedReady(t *testing.T, d *daemon, token claim.Token) {

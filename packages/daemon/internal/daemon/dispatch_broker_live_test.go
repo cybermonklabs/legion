@@ -40,6 +40,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
@@ -48,7 +49,6 @@ import (
 	"github.com/sjawhar/envoy/hosttool"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -829,16 +829,6 @@ func (r *dispatchBrokerRig) daemonClient(subject string) (*dispatch.HTTPClient, 
 		r.t.Fatalf("the daemon's boot under dispatch_token_broker: %v", err)
 	}
 	return daemonDispatchClient(cfg, settled.dispatch, ""), settled.dispatch
-}
-
-func (r *dispatchBrokerRig) daemonTokenClient(subject string) *cipherclient.Client {
-	r.t.Helper()
-	cfg, getenv := r.daemonBoot(subject)
-	client, _, err := daemonBrokerClient(cfg, brokerReason(cfg), getenv, quietLogger())
-	if err != nil {
-		r.t.Fatalf("the daemon's broker client under dispatch_token_broker: %v", err)
-	}
-	return client
 }
 
 func (r *dispatchBrokerRig) sharedDaemonClient(sharedTokenFile string) *dispatch.HTTPClient {

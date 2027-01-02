@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/testcheckout"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -144,7 +144,7 @@ func (r *idleWakeRig) releaseArgs(flags ...string) []string {
 
 func (r *idleWakeRig) projectRelease(binary string, flags ...string) (idleRigCommand, api.ProjectReleaseResponse) {
 	r.t.Helper()
-	r.awaitReportsSinceLastTurn()
+	r.awaitTurnsEnded()
 	args := r.releaseArgs(flags...)
 	var ran idleRigCommand
 	if slices.Contains(flags, "--dry-run") {

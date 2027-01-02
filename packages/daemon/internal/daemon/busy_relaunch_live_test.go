@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -142,31 +141,6 @@ func (r *busyRelaunchLive) pane(issue string) *busyPane {
 
 func (r *busyRelaunchLive) deliver(token claim.Token, task string) {
 	r.t.Helper()
-}
-
-func (r *busyRelaunchLive) awaitQuiet(token claim.Token, within time.Duration) {
-	r.t.Helper()
-	if !r.quietWithin(token, within) {
-		r.t.Fatalf("timed out after %s waiting for %s to hold no task and run no turn", within, token)
-	}
-}
-
-func (r *busyRelaunchLive) quietWithin(token claim.Token, within time.Duration) bool {
-	r.t.Helper()
-	var since time.Time
-	return testwait.Holds(within, 50*time.Millisecond, func() bool {
-		held := r.claim(token)
-		if claimHeldIn(held, supervise.StateFailed, nil) {
-			r.t.Fatalf("%s failed; its workers' output is under %s", token, r.rt.paneLogs)
-		}
-		switch {
-		case since.IsZero():
-			since = time.Now()
-		case time.Since(since) >= liveSettle:
-			return true
-		}
-		return false
-	})
 }
 
 func (r *busyRelaunchLive) awaitReported(token claim.Token, kind string) {

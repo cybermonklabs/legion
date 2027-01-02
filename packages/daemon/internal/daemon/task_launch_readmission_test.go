@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -291,34 +291,6 @@ func (r *readmitTaskRig) launch() {
 	c := machine.Claim()
 	r.t.Logf("launch of attempt %s: spawns=%d state=%s failures=%d err=%v", r.attempt.ID, len(r.rt.CallsOf("Spawn")), c.State,
 		len(c.LaunchFailureTimes), err)
-}
-
-// notReady is the roster pass over the root's task while Dispatch holds it: it takes nothing.
-func (r *readmitTaskRig) notReady(while string) {
-	r.t.Helper()
-	r.revision++
-	spawns, granted := len(r.rt.CallsOf("Spawn")), len(r.board.granted())
-	if err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: readmitTaskKey, ReadinessRevision: r.revision}); err != nil {
-		r.t.Fatalf("the roster pass over the root's held task after %s: %v", while, err)
-	}
-	if len(r.rt.CallsOf("Spawn")) != spawns || len(r.board.granted()) != granted {
-		r.t.Fatalf("after %s, the roster pass over the root's held task took or launched it", while)
-	}
-}
-
-// notLaunchReady is the roster pass over the attempt taken last while Dispatch holds its launch: it
-// launches nothing.
-func (r *readmitTaskRig) notLaunchReady(while string) {
-	r.t.Helper()
-	r.revision++
-	spawns := len(r.rt.CallsOf("Spawn"))
-	if err := r.w.launchSelectedTask(r.ctx, r.snapshot, dispatch.WorkflowTaskSlot{Key: readmitTaskKey, TeamRun: r.attempt.TeamRun,
-		Attempt: r.attempt.ID, ReadinessRevision: r.revision}); err != nil {
-		r.t.Fatalf("the roster pass over the held attempt after %s: %v", while, err)
-	}
-	if got := len(r.rt.CallsOf("Spawn")); got != spawns {
-		r.t.Fatalf("after %s, the held attempt launched the worker", while)
-	}
 }
 
 // failedWithinTheHour launches the first attempt's worker twice and has the cluster refuse both: the

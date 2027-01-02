@@ -17,23 +17,20 @@ import (
 	"os/exec"
 	"path/filepath"
 	goruntime "runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/modelfake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 const liveOmpPathEnv = "LEGION_OMP_PATH"
@@ -127,25 +124,6 @@ func (r *liveAgentProof) await(what string, within time.Duration, want func() bo
 
 func (r *liveAgentProof) logs(want func(loggedRecord) bool) []loggedRecord {
 	return r.daemon.matching(want)
-}
-
-func (r *liveAgentProof) legionClaims(args ...string) string {
-	r.t.Helper()
-	out, err := r.legionClaimsTry(args...)
-	if err != nil {
-		r.t.Fatalf("legion claims %s: %v\n%s", strings.Join(args, " "), err, out)
-	}
-	return out
-}
-
-func (r *liveAgentProof) legionClaimsTry(args ...string) (string, error) {
-	r.t.Helper()
-	full := append([]string{"claims", args[0], "--port", strconv.Itoa(r.cfg.Port),
-		"--operator-token-file", r.cfg.OperatorTokenFile}, args[1:]...)
-	cmd := exec.CommandContext(testwait.Context(r.t), r.legion, full...)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.t.TempDir()}
-	out, err := cmd.CombinedOutput()
-	return strings.TrimRight(string(out), "\n"), err
 }
 
 func indentOutput(text string) string {
@@ -370,11 +348,6 @@ func installProofPluginsWithTeardown(t *testing.T, root, plugins, work, home, pr
 	t.Helper()
 	t.Cleanup(func() { teardown(t, home) })
 	packProofPluginsFrom(t, root, plugins, work, home, profile, omp)
-}
-
-func packProofPlugins(t *testing.T, root, work, home, profile, omp string) {
-	t.Helper()
-	packProofPluginsFrom(t, root, proofPluginsDir(), work, home, profile, omp)
 }
 
 func makeProofHome(t *testing.T, home, omp string) {

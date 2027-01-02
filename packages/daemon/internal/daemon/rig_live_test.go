@@ -106,10 +106,6 @@ type rig struct {
 	afterPanes                 []func()
 }
 
-func (r *rig) cleanupAfterPanes(cleanup func()) {
-	r.afterPanes = append(r.afterPanes, cleanup)
-}
-
 func startRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	fixtureenv.Live(t)
