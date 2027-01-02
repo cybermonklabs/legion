@@ -476,7 +476,7 @@ func (a *AgentListener) carryOutCall(
 		}, began)
 	}
 	answer, code, wait := Of(a.S).ServeGoingCall(serving, caller, call, goingplan.CallKey(request.Run, plan, row), Of(a.S).goingApprovalAtCommit(request.Run, request.LeaseToken, plan, caller.Actor.ID))
-	if began.Load() && (answer.Status < 200 || answer.Status >= 300) {
+	if began.Load() && (answer.Status < 200 || answer.Status >= 300) && code != apicode.KeyCommitted {
 		return a.finishUnknownCall(ctx, request, landing, goingRowBegunWords)
 	}
 	if guard != nil && guard.lost.Load() {
@@ -489,7 +489,7 @@ func (a *AgentListener) carryOutCall(
 			}
 		}
 		landing.Answer = agentwire.CallAnswer{Status: http.StatusFailedDependency, Body: apirefusal.AgentBody(apicode.AgentRowSkipped, goingRowWordsLost)}
-		if _, err := a.finishGoingCall(ctx, request, landing, "skipped"); err != nil {
+		if _, err := a.finishGoingCall(ctx, request, landing, "skipped", false); err != nil {
 			return none, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 		}
 		return none, GoingAgentRefusal(apicode.AgentRowSkipped, "%s", goingRowWordsLost)
@@ -526,7 +526,8 @@ func (a *AgentListener) carryOutCall(
 		landing.Answer, landing.Effect = goingCallAnswer(answer.Status, effect), effect
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyCommitted || code == apicode.AnswerNotKept:
-		landing.Answer = goingCallAnswer(http.StatusOK, nil)
+		body, _ := json.Marshal(map[string]string{"message": goingAnswerLostWords})
+		landing.Answer = agentwire.CallAnswer{Status: http.StatusOK, ContentType: "application/json", Body: body}
 		return a.keepCallLanding(ctx, request, landing, "done")
 	case code == apicode.KeyInFlight && try.final:
 		return a.finishUnknownCall(ctx, request, landing, goingRowUnknownWords)
@@ -598,7 +599,7 @@ func (a *AgentListener) finishUnknownCall(ctx context.Context, request agentwire
 }
 
 func (a *AgentListener) keepCallLanding(ctx context.Context, request agentwire.CallRequest, landing goingplan.Landing, state string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
-	kept, err := a.finishGoingCall(ctx, request, landing, state)
+	kept, err := a.finishGoingCall(ctx, request, landing, state, false)
 	if err != nil {
 		return agentwire.CallAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallCall, request.Run, err)
 	}
@@ -639,6 +640,8 @@ func goingCallAnswer(status int, effect *goingplan.Effect) agentwire.CallAnswer 
 }
 
 var goingUndoTooLargeWords = fmt.Sprintf("Dispatch made this change but cannot undo it: its answer was longer than the %d MiB Dispatch reads, so Dispatch did not get the way to put it back.", agentwire.CallBodyLimit>>20)
+
+const goingAnswerLostWords = "Dispatch made this change but lost its answer, so it cannot name what the change made or undo it."
 
 const goingUndoUnreadWords = "Dispatch made this change but cannot undo it: Dispatch could not read from its answer the way to put it back."
 

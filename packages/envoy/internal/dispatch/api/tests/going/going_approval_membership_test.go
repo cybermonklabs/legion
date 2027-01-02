@@ -515,6 +515,50 @@ func TestAnApprovedCallWhoseApproverLapsesAfterItsRenewWaitsForTheSignIn(t *test
 	}
 }
 
+func TestALastTryRefusedBeforeItsRouteFailsAnApprovedChangeAndLeavesAnUnknownOneUnknown(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                string
+		code                apicode.Code
+		seeded, state, told string
+	}{
+		{"call_failed_unknown", apicode.AgentCallFailed, "unknown", "unknown", going.GoingRowUnknownWordsForTest},
+		{"sign_in_unavailable_unknown", apicode.AgentSignInUnavailable, "unknown", "unknown", going.GoingRowUnknownWordsForTest},
+		{"sign_in_unavailable_approved", apicode.AgentSignInUnavailable, "approved", "failed", going.GoingRowSignInWordsForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, issuer := newRenewableCommandWitness(t)
+			fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "select generation from user_sessions"}, Once: true}
+			api.ServerDepsForTest(w.Server).Store = storetest.TracedStore(t, w.Db, fault)
+			path, plan, client := w.ProposeByToken(t)
+			apitest.RequireCommandStatus(t, "approve the row", w.ApproveUnderKey(t, path, plan, "approve"), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, plan.Run, []int{0})
+			apitest.SeedExec(t, w.Db, "count two earlier tries of the change", `update going_plan_rows set state = $2, tries = 2 where run_id = $1::uuid`, run.ID, tc.seeded)
+			before, answers := w.Issues(t), w.RecordWrites()
+			if tc.code == apicode.AgentSignInUnavailable {
+				apitest.SeedExec(t, w.Db, "lapse the approver's membership", `update people set confirmed_at = now() - interval '2 hours' where email = $1`, apitest.CommandWitnessAlice)
+				issuer.FailToken(http.StatusServiceUnavailable, "")
+			} else {
+				fault.Armed.Store(true)
+			}
+			row := run.Rows[0]
+			_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken, Step: step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			fault.Armed.Store(false)
+			issuer.FailToken(0, "")
+			if told := answers(); len(told) != 0 || tc.code == apicode.AgentCallFailed && fault.Failed.Load() != 1 {
+				t.Fatalf("the last try reached its route with %q after %d failed reads, want a refusal before the route", told, fault.Failed.Load())
+			}
+			w.Unchanged(t, before)
+			if got := w.ReadPlan(t, path).Rows[0]; got.State != tc.state || got.Reason != tc.told {
+				t.Fatalf("after a last try of a change that read %s, refused with %s before its route, the change is %s %q (%v), want %s %q: a change sent before with no outcome kept may be made",
+					tc.seeded, tc.code.FrameName(), got.State, got.Reason, err, tc.state, tc.told)
+			}
+		})
+	}
+}
+
 func TestCommandApprovalReadFaultAllowsRetry(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"claim", "call"} {

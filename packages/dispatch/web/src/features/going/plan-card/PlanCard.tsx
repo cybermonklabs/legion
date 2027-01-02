@@ -946,6 +946,10 @@ function markOf(
   }
 }
 
+function triesAgainWords(tries: number): string {
+  return `Dispatch could not make this change yet and tries again (try ${Math.min(tries, 3)} of 3)`;
+}
+
 function runningRow(rows: readonly PlanRow[], making: boolean): number | undefined {
   if (!making) return undefined;
   const done = new Set(rows.filter((row) => row.state === "done").map((row) => row.row));
@@ -1055,6 +1059,11 @@ function PlanRowItem({
       {row.outcome_unknown === true && row.state === "waiting" ? (
         <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
           {MARKS.unknown.words}
+        </span>
+      ) : null}
+      {row.state === "approved" && !model.ended && (row.tries ?? 0) >= 2 ? (
+        <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+          {triesAgainWords(row.tries ?? 0)}
         </span>
       ) : null}
       {row.review?.outcome === "passed" && row.state === "done" ? (

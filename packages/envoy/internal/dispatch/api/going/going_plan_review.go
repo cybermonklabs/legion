@@ -377,6 +377,10 @@ func (s *Server) keepGoingReviewOn(ctx context.Context, limit time.Duration, id 
 			where run_id = $1::uuid and plan = $2`, id, next.Number, signIn.Kind, signIn.Generation, signIn.Expires); err != nil {
 			return nil, err
 		}
+		if _, err := tx.Exec(ctx, `update going_plan_rows set tries = 0
+			where run_id = $1::uuid and plan = $2 and state = 'approved'`, id, next.Number); err != nil {
+			return nil, err
+		}
 		if err := goingrun.MoveGrant(ctx, tx, id, goingrun.Grant{Kind: signIn.Kind, Login: signIn.Login,
 			Generation: signIn.Generation, Expires: signIn.Expires, Token: signIn.Token}); err != nil {
 			return nil, err

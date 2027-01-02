@@ -422,13 +422,6 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 	for _, step := range run.History {
 		claimed.History = append(claimed.History, agentwire.SavedStep{Step: step.Number, Kind: step.Kind, Body: step.Body, Note: step.Note})
 	}
-	if a.Plans && len(rows) != 0 {
-		last, err := goingrun.ReleaseUnfinishedEnds(ctx, a.S.Deps.Store.Pool, run.ID)
-		if err != nil {
-			return nil, a.finishRefusedClaim(ctx, run, Of(a.S).GoingAgentFailed(agentwire.CallClaim, err))
-		}
-		claimed.LastClaim = last
-	}
 	if a.Plans && len(rows) == 0 {
 		lease, err := a.planningContext(ctx, run, caller, claimed)
 		if refused, ok := errors.AsType[*apirefusal.AgentRefusal](err); ok {
@@ -667,10 +660,6 @@ func (a *AgentListener) end(ctx context.Context, req agentwire.EndRequest) (agen
 	if req.State == agentwire.StateWaiting {
 		err := goingrun.ParkPlan(ctx, a.S.Deps.Store.Pool, req.Run, req.LeaseToken, goingrun.Used{Calls: req.Used.Calls,
 			WorkingMS: req.Used.WorkingMS, Tokens: req.Used.Tokens, ModelMS: req.Used.ModelMS, PaceMS: req.Used.PaceMS, ToolMS: req.Used.ToolMS})
-		return agentwire.EndAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallEnd, req.Run, err)
-	}
-	if req.State == agentwire.StateUnfinished {
-		err := goingrun.ReleaseUnfinished(a.storeContext(ctx), a.S.Deps.Store.Pool, req.Run, req.LeaseToken)
 		return agentwire.EndAnswer{}, Of(a.S).GoingWorkerError(agentwire.CallEnd, req.Run, err)
 	}
 	if !goingrun.Ended(req.State) {

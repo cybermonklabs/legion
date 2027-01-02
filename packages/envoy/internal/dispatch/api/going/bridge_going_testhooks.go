@@ -232,11 +232,13 @@ const GoingRowBegunWordsForTest = goingRowBegunWords
 
 const GoingRowRefusedWordsForTest = goingRowRefusedWords
 
+const GoingRowSignInWordsForTest = goingRowSignInWords
+
 const GoingRowUnknownWordsForTest = goingRowUnknownWords
 
-const GoingRowUntriedWordsForTest = goingRowUntriedWords
-
 const GoingRowUnwrittenWordsForTest = goingRowUnwrittenWords
+
+const GoingAnswerLostWordsForTest = goingAnswerLostWords
 
 var GoingRowWordsForTest = goingRowWords
 

@@ -559,34 +559,6 @@ func HoldClaim(ctx context.Context, pool *store.Pool, id, token string, hold tim
 
 const countKillQuery = `update going_runs set kills = kills + 1 where id = $1::uuid returning kills`
 
-// ReleaseUnfinished returns a run to the queue whose approved rows the server could not write now.
-// Each return counts against the run as a crash does, and the third ends the run instead.
-func ReleaseUnfinished(ctx context.Context, pool *store.Pool, id, token string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := lockLease(ctx, tx, id, token); err != nil {
-		return err
-	}
-	var kills int
-	if err := tx.QueryRow(ctx, countKillQuery, id).Scan(&kills); err != nil {
-		return err
-	}
-	if kills >= stopsToEnd {
-		unmade, err := unmadeRows(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		return commitEnd(ctx, tx, id, End{State: "failed", Reason: "CALL_FAILED: " + unmadeChanges(unmade)})
-	}
-	if err := requeueRuns(ctx, tx, []string{id}); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 func unmadeRows(ctx context.Context, tx pgx.Tx, id string) ([]int, error) {
 	rows, err := tx.Query(ctx, `select r.row from going_plan_rows r
 		where r.run_id = $1::uuid and r.state = 'approved'
@@ -618,15 +590,6 @@ func unmadeChanges(rows []int) string {
 		return "approved change " + names[0] + " was not made"
 	}
 	return "approved changes " + strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1] + " were not made"
-}
-
-// ReleaseUnfinishedEnds reports whether ReleaseUnfinished would end the run instead of returning it
-// to the queue. It reads no lease: the final try and ReleaseUnfinished each hold the lease, so a
-// worker that lost it changes nothing either way.
-func ReleaseUnfinishedEnds(ctx context.Context, q store.Queryer, id string) (bool, error) {
-	var ends bool
-	err := q.QueryRow(ctx, `select kills + 1 >= $2 from going_runs where id = $1::uuid`, id, stopsToEnd).Scan(&ends)
-	return ends, err
 }
 
 // ReleaseInstance gives back the runs this instance holds, and answers how many and whether it
