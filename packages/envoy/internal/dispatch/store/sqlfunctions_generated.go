@@ -281,6 +281,8 @@ var writingSQLFunctions = map[string]struct{}{
 	"search_items_word_counts_after_delete":                {},
 	"search_items_word_counts_after_insert":                {},
 	"search_items_word_counts_after_update":                {},
+	"search_text_version_add":                              {},
+	"search_text_version_rewrite":                          {},
 	"search_text_versions_inserted":                        {},
 	"search_text_versions_row_security_propagate":          {},
 	"search_upkeep_artifact_versions_mark":                 {},

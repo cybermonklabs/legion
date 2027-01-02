@@ -141,7 +141,7 @@ func TestACutEditThatKeepsTheBodyStartsNoVersion(t *testing.T) {
 			len(created.Body), created.BodyFrom, len(long), bodyFromRow)
 	}
 
-	edit := editComment(t, database, broker, comment.id, long)
+	edit := reviseComment(t, database, broker, comment.id, long)
 	edited := readLoggedEvents(t, database, edit)
 	if _, truncated := model.EventBody(long); !truncated {
 		t.Fatal("the body is one an event carries whole, which tests no cut")

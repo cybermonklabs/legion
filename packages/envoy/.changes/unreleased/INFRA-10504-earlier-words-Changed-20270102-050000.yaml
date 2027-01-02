@@ -1,0 +1,5 @@
+kind: Changed
+body: A search at a past time takes the words of each earlier text from the event, comment or message that holds them, and no longer from the column `body` of `search_text_versions`. The fill still writes the column, through two new database functions, for servers of the release before.
+time: 2027-01-02T05:00:00Z
+custom:
+  Issue: INFRA-10504
