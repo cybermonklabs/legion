@@ -16,7 +16,8 @@ This page says how that pin moves, how a new import of a fork module reaches the
 5. Run `bun run test`: `tests/upstream-pin.test.ts` checks the pin's editor fixes and that the archive contains the runtime modules and declarations named by its exports map.
 
 A reviewer rebuilds the tarball with `bun run build-upstream-tarball <commit> "$TMPDIR/rebuild.tgz"` and compares it with the committed one using `cmp`.
-Every other path that names the tarball is the glob `packages/proof-editor/proof-sdk-*.tgz`, so a new name needs no edit there.
+`pmdoc_editor_manifests` in `MODULE.bazel` and `COMPARED_COPIES` in `.github/scripts/ci-required.py` name the tarball in full: add the new name to both, and keep the old one in both for one more change, since the comparison installs the packages of the change's base too.
+Every other path that names it is the glob `packages/proof-editor/proof-sdk-*.tgz`, so a new name needs no edit there.
 Moving the pin leaves the copies' audit source where it is (`docs/copied-files.md`).
 
 ## Importing another module of the fork
@@ -62,7 +63,7 @@ Without that repair, run its rows by name and never `tests/paste-matrix.test.ts`
 
 Every patch changes each build its package publishes: `lib/` and `dev/lib/` for the micromark packages and `mdast-util-from-markdown`, `dist/index.js` and `dist/index.cjs` for `prosemirror-tables` and `prosemirror-view`, with each one's declarations of both, `dist/index.d.ts` and `dist/index.d.cts`, and, for `y-prosemirror`, its sources `src/lib.js`, `src/plugins/sync-plugin.js`, `src/plugins/cursor-plugin.js` and `src/plugins/undo-plugin.js`, their CommonJS build `dist/y-prosemirror.cjs`, and the declarations `dist/src/lib.d.ts` and `dist/src/plugins/sync-plugin.d.ts` of the new parameters and binding fields, and, for `yjs`, `dist/yjs.mjs`, `dist/yjs.cjs` and the two sources that they are built from; `@milkdown/preset-gfm` and `@milkdown/prose` each publish one, `lib/index.js`.
 CI's frozen install (`bun install --frozen-lockfile`) applies every hunk to both builds, and fails if either has drifted from what its hunk expects.
-Bun's test runtime reads one build of each pair, `lib/` and `dist/index.js`, so the rows above hold that one; Vite resolves the `development` export condition, which is `dev/lib/`.
+Bun's test runtime and the page that Vite builds read one build of each pair, `lib/` and `dist/index.js`, so the rows above hold that one; Vite's development server resolves the `development` export condition, which is `dev/lib/`.
 `y-prosemirror`'s `exports` give an import its sources (`src/y-prosemirror.js`) and a `require` its CommonJS build, so Bun and Vite both run the sources, and nothing in the repository loads `dist/y-prosemirror.cjs`.
 `yjs`'s `exports` give an import `dist/yjs.mjs` and a `require` `dist/yjs.cjs`, so a page, the tests and `y-prosemirror` all run the first, and nothing loads the sources.
 
