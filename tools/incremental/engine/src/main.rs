@@ -1,0 +1,589 @@
+//! `incremental`: runs a piece of work again only when something it used changed.
+
+use incremental::ability::ABILITIES;
+use incremental::accept;
+use incremental::apart::{self, Opens};
+use incremental::drive::{End, Now, drive, rerun, status};
+use incremental::engine::Engine;
+use incremental::facts::Notes;
+use incremental::hidden::Key;
+use incremental::kit::{change_what_the_plug_in_read, in_another_place, unwaited};
+use incremental::message::Kept;
+use incremental::plugin::{Plugin, Program};
+use incremental::say::{self, because, line, seen};
+use incremental::start::{PLUG_IN, Plain, Start, Watch, never_compared, recorder};
+use incremental::store::{self, Maker, Store, UsedBefore, Withdrawal};
+use incremental::views;
+use incremental::world::World;
+use incremental::{Error, Result, host, out, profile};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::{Duration, Instant};
+
+const USAGE: &str = "\
+usage: incremental-engine run  --store <dir> [--root <dir>] [--jobs <n>] [--force] [--by <name>=<text>]... [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine status --store <dir> [--root <dir>] [--force] [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine check --store <dir> [--root <dir>] [--jobs <n>] [--rerun <n> | --beside <n> | --elsewhere <dir>] [<watch>] [<unit>...] -- <plug-in>...
+       incremental-engine show --store <dir> <unit>...
+       incremental-engine host --store <dir> [--root <dir>] [--by <name>=<text>]... [--maker <name>=<version>] [<watch>] [-- <plug-in>...]
+       incremental-engine withdraw --store <dir> (--record <id> | --off | --on) [--why <text>]
+       incremental-engine collect --store <dir> [--days <n>] [--drop-refused]
+       incremental-engine version
+
+run       settles the units, or all where none is given, and what they need
+status    says of each unit whether it holds now, and why not, and runs nothing
+check     asks the plug-in all that the kept answers spare it, and prints each answer that is another one now;
+          then runs so many units again that hold, and prints each that gives something else.
+          With --beside it changes so many files that only the plug-in itself read, one at a time. It prints each answer
+          that changed and does not say that it rests on that file, and each unit that is kept then and gives something else.
+          Use a copy of the project, and a store of its own.
+          With --elsewhere it settles all units, and then all again in another copy of the project, which can also have
+          its outputs in other directories. It prints each unit that is kept there and that a new run gives otherwise
+show      prints the records of these units, the newest first, one line of JSON for each
+host      answers the lines of a host that holds the order itself
+withdraw  forbids one record, or switches all reuse off or on
+collect   removes records that nobody used for 30 days or that were replaced 16 times, outputs that no record names, and
+          the directories sets and loads that older engines kept. It refuses a store that has results of leanplug
+version   prints the commit from which this program was built, with +dirty where its tree differed from it
+
+--force   each unit runs, whatever holds. Its record is as that of any run, so the next run without --force keeps it.
+          One that fails though nothing changed takes its earlier results with it: the next run starts it
+--by      who made a record, such as the directory of the project. It is no question: a unit kept on a record made with
+          another text for a name given now says that text
+
+<watch> is [--watch] [--give <variable>]... [--key <file>] [--plain <variable>]... [--accept <what>]...
+--watch   the engine sees what each unit uses. Without it, a unit has a record only if the plug-in vouches for it
+--give    a variable that the plug-in gets, beside PATH. It then gets no other. A watched plug-in never gets one that is not
+          named so. Each counts for each unit of a watched run
+--key     a file of 32 random bytes. No record has the value of a variable, but a digest made with these. Machines that share
+          a store share the key too, or a unit that used a variable runs again on each. Without it the store has its own
+--plain   a variable that holds no secret, beside the usual ones such as TZ: its digest needs no key. NAME* names many
+--accept  something that the engine may miss or not compare: a kind, such as \"moved\", or the very text, such as
+          \"host: cpus\", or a beginning of the text that ends with *, such as \"moved: /proc/meminfo: *\"
+
+Exit status 0: every unit has a result, or no answer differs. 1: a unit has none, or an answer differs.
+2: the engine could not do its work, or not all of it, which it says.";
+
+#[derive(Clone, Default)]
+struct Options {
+    store: Option<PathBuf>,
+    root: PathBuf,
+    jobs: usize,
+    maker: Maker,
+    withdrawal: Option<Withdrawal>,
+    why: String,
+    days: u64,
+    rerun: usize,
+    drop_refused: bool,
+    units: Vec<String>,
+    elsewhere: Option<PathBuf>,
+    plugin: Vec<OsString>,
+    is_watched: bool,
+    beside: usize,
+    watch: Watch,
+    is_forced: bool,
+    key: Option<PathBuf>,
+    plain: Vec<String>,
+}
+
+fn options(mut given: impl Iterator<Item = OsString>) -> Result<Options> {
+    let jobs = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut options = Options { root: PathBuf::from("."), jobs, days: 30, ..Options::default() };
+    let text = |value: OsString| value.into_string().map_err(|_| Error::new("an option is not UTF-8"));
+    while let Some(option) = given.next() {
+        let mut value = || given.next().ok_or_else(|| Error::new(format!("{} needs a value", option.display())));
+        let pair = |value: String| match value.split_once('=') {
+            Some((name, text)) => Ok((name.to_owned(), text.to_owned())),
+            None => Err(Error::new(format!("{value} is not <name>=<text>"))),
+        };
+        match option.to_str() {
+            Some("--store") => options.store = Some(value()?.into()),
+            Some("--root") => options.root = value()?.into(),
+            Some("--jobs") => {
+                options.jobs = text(value()?)?.parse().map_err(|_| Error::new("--jobs needs a number"))?;
+            }
+            Some("--days") => {
+                options.days = text(value()?)?.parse().map_err(|_| Error::new("--days needs a number"))?;
+            }
+            Some("--drop-refused") => options.drop_refused = true,
+            Some("--force") => options.is_forced = true,
+            Some("--watch") => options.is_watched = true,
+            Some("--beside") => {
+                options.beside = text(value()?)?.parse().map_err(|_| Error::new("--beside needs a number"))?;
+            }
+            Some("--elsewhere") => options.elsewhere = Some(value()?.into()),
+            Some("--key") => options.key = Some(value()?.into()),
+            Some("--plain") => options.plain.push(text(value()?)?),
+            Some("--give") => options.watch.given.push(text(value()?)?),
+            Some("--accept") => options.watch.accepted.push(text(value()?)?),
+            Some("--rerun") => {
+                options.rerun = text(value()?)?.parse().map_err(|_| Error::new("--rerun needs a number"))?;
+            }
+            Some("--by") => {
+                let (name, text) = pair(text(value()?)?)?;
+                if name == ABILITIES {
+                    return Err(Error::new(format!("--by {ABILITIES} is what the engine says itself")));
+                }
+                options.maker.by.insert(name, text);
+            }
+            Some("--maker") => (options.maker.plugin, options.maker.version) = pair(text(value()?)?)?,
+            Some("--record") => {
+                options.withdrawal = Some(Withdrawal::Record { id: text(value()?)?, why: String::new() })
+            }
+            Some("--off") => options.withdrawal = Some(Withdrawal::Off { why: String::new() }),
+            Some("--on") => options.withdrawal = Some(Withdrawal::On),
+            Some("--why") => options.why = text(value()?)?,
+            Some("--") => {
+                options.plugin = given.collect();
+                break;
+            }
+            Some(unit) if !unit.starts_with('-') => options.units.push(unit.to_owned()),
+            _ => return Err(Error::new(format!("{} is no option\n{USAGE}", option.display()))),
+        }
+    }
+    Ok(options)
+}
+
+fn key_of(path: &Path) -> Result<Key> {
+    let bytes = std::fs::read(path).map_err(|error| Error::new(format!("{}: {error}", path.display())))?;
+    Key::new(&bytes).ok_or_else(|| Error::new(format!("{} has not the 32 bytes of a key", path.display())))
+}
+
+fn open(options: &Options, how: fn(&Path) -> Result<Store>) -> Result<(World, Store)> {
+    let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
+    let store = how(dir)?;
+    tell_refused(&store);
+    let root =
+        options.root.canonicalize().map_err(|error| Error::new(format!("{}: {error}", options.root.display())))?;
+    let key = options.key.as_deref().map(key_of).transpose()?;
+    let world = World::new(root).accepting(options.watch.accepted.clone()).hiding(key, options.plain.clone());
+    Ok((world.starting(options.given(), options.plugin.clone()), store))
+}
+
+fn tell_refused(store: &Store) {
+    for refused in &store.refused {
+        out::warn(format_args!("not used: {refused}"));
+    }
+}
+
+/// The same, with the project for this engine alone, and as it was before a check that was killed.
+fn enter(options: &Options) -> Result<(World, Store, File)> {
+    let _span = profile::Span::new(profile::Class::Open);
+    let (world, store) = open(options, Store::open_to_run)?;
+    let lock = world.lock()?;
+    put_back(&world, &store)?;
+    Ok((world, store, lock))
+}
+
+/// Puts the files of the project back that a check changed and that it could not put back, because it was killed.
+fn put_back(world: &World, store: &Store) -> Result<()> {
+    for (path, was) in store.put_back(world.root())? {
+        let (path, was) = (path.display(), was.display());
+        out::warn(format_args!(
+            "{path}: a check that was killed had changed this file, and somebody edited it since. It is left as it is."
+        ));
+        out::warn(format_args!(
+            "    What it was before the check is in {was}. Remove the directory of that file when you are done with it"
+        ));
+    }
+    Ok(())
+}
+
+impl Options {
+    /// The variables that the plug-in gets beside `PATH`, or `None` where it gets all.
+    fn given(&self) -> Option<Vec<String>> {
+        (self.is_watched || !self.watch.given.is_empty()).then(|| self.watch.given.clone())
+    }
+}
+
+/// Starts the plug-in, under the recorder if this run is watched.
+fn start(options: &Options, world: &World, store: &mut Store) -> Result<Program> {
+    let _span = profile::Span::new(profile::Class::Start);
+    let starter: Box<dyn Start> = if options.is_watched {
+        recorder(Watch { stamps: store.stamps()?, ..options.watch.clone() })?
+    } else {
+        Box::new(Plain { given: options.given() })
+    };
+    Program::start_with(starter, options.plugin.clone(), world.place(""))
+}
+
+fn run(options: &Options) -> Result<bool> {
+    let (world, mut store, _lock) = enter(options)?;
+    let mut plugin = start(options, &world, &mut store)?;
+    let named = &options.maker;
+    if !named.plugin.is_empty() && (named.plugin.as_str(), named.version.as_str()) != (plugin.name(), plugin.version())
+    {
+        let (name, version) = (plugin.name(), plugin.version());
+        out::warn(format_args!("the plug-in is {name} {version}, and --maker says {} {}", named.plugin, named.version));
+    }
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    if options.is_forced {
+        engine.force_all();
+    }
+    let ends = drive(&mut engine, &options.units, options.jobs)?;
+    tell_clocks(&engine);
+    note_counts(&engine);
+    let lines = engine.lines();
+    let kept = ends.iter().filter(|(_, end)| matches!(end, End::Kept(_) | End::Restored(_)));
+    let made_by: MadeBy =
+        kept.clone().filter_map(|(unit, _)| Some((unit.clone(), engine.used(unit)?.maker.by.clone()))).collect();
+    let word = |unit: &String| match engine.outputs(unit)?.get("word")? {
+        Kept::Text(word) => Some((unit.clone(), word.clone())),
+        Kept::Path(..) => None,
+    };
+    let words: BTreeMap<String, String> = kept.filter_map(|(unit, _)| word(unit)).collect();
+    {
+        let _span = profile::Span::new(profile::Class::Free);
+        drop(engine);
+    }
+    plugin.end()?;
+    report(&ends, &made_by, &words, &options.maker.by)?;
+    report_lines(&lines)?;
+    tell_unfit();
+    Ok(ends.values().all(End::is_good))
+}
+
+/// For each unit that makes others, the text that the plug-in gave beside them.
+fn report_lines(lines: &[(String, String)]) -> Result<()> {
+    lines.iter().try_for_each(|(unit, text)| out::print(format_args!("units     {unit}: {text}")))
+}
+
+/// Names each accept that took nothing while a text began with it: it was meant for a beginning, which needs a `*`.
+fn tell_unfit() {
+    for (one, what) in accept::unfit() {
+        out::warn(accept::unfit_line(&one, &what));
+    }
+}
+
+/// Notes what the layers did for the line of `INCREMENTAL_PROFILE`.
+fn note_counts(engine: &Engine) {
+    let counts = engine.counts();
+    profile::note("answers_from_layers", counts.kept as u64);
+    profile::note("layers_that_no_longer_held", counts.dropped as u64);
+    profile::note("questions_to_the_plug_in", counts.asked as u64);
+    profile::note("paths_looked_at", engine.paths_looked_at() as u64);
+    profile::note("paths_looked_at_again", engine.looked_again() as u64);
+}
+
+fn say_status(options: &Options) -> Result<()> {
+    let (world, mut store, _lock) = enter(options)?;
+    let mut plugin = start(options, &world, &mut store)?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    if options.is_forced {
+        engine.force_all();
+    }
+    let now = status(&mut engine, &options.units)?;
+    engine.keep_digests();
+    for path in engine.held_open() {
+        out::print(format_args!(
+            "open      {}: somebody has it open for writing, so each run reads it. What they write through memory while a \
+             unit runs, and take back before it ends, nobody sees",
+            path.strip_prefix(&options.root).unwrap_or(&path).display()
+        ))?;
+    }
+    for (unit, now) in now {
+        let text = match now {
+            Now::Holds(by) => format!("holds     {unit}: {}", seen(by)),
+            Now::Restores(by, outputs, elsewhere) => match say::elsewhere(&elsewhere) {
+                None => format!("restores  {unit}: {} ({})", outputs.join(", "), seen(by)),
+                Some(words) => format!("restores  {unit}: {} ({}; {words})", outputs.join(", "), seen(by)),
+            },
+            Now::Runs(why) => format!("runs      {unit}: {}", because(&why)),
+            Now::Waits(need) => format!("waits     {unit}: it needs {need}"),
+            Now::Unplaced(unplaced) => format!("fails     {unit}: {unplaced}"),
+        };
+        out::print(text)?;
+    }
+    note_counts(&engine);
+    drop(engine);
+    let ended = plugin.end();
+    tell_unfit();
+    ended
+}
+
+/// Changes what only the plug-in itself read.
+fn check_beside(options: &Options) -> Result<bool> {
+    if !options.is_watched || !options.watch.accepted.iter().any(|one| one == PLUG_IN) {
+        return Err(Error::new("--beside needs --watch and --accept plug-in: without them all that is seen counts"));
+    }
+    let (_, _, _lock) = enter(options)?;
+    let (mut open, mut start) =
+        (|| open(options, Store::open_to_run), |world: &World, store: &mut Store| start(options, world, store));
+    let report = change_what_the_plug_in_read(&mut open, &mut start, &options.maker, options.beside, options.jobs)?;
+    for one in &report.unsaid {
+        let (file, changed, one) = (&one.file, one.change.text(), &one.answer);
+        let one = json!({
+            "file": file, "changed": changed, "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now,
+            "rests_on": one.rests_on,
+        });
+        out::print(one)?;
+    }
+    for one in &report.missed {
+        let one = json!({
+            "file": one.file, "changed": one.change.text(), "unit": one.unit.unit, "kept": one.unit.kept, "now": one.unit.now,
+            "failed": one.unit.failed,
+        });
+        out::print(one)?;
+    }
+    for (file, change, why) in &report.stopped {
+        out::warn(format_args!("with {file} changed ({}) the plug-in stopped: {why}", change.text()));
+    }
+    if report.files.is_empty() {
+        return Err(Error::new("nothing was checked: the plug-in read no file of the project outside the units"));
+    }
+    let (files, units, missed) = (report.files.len(), report.units, report.missed.len());
+    out::warn(format_args!(
+        "{files} files were changed, {units} kept units ran again, and {missed} gave something else"
+    ));
+    let (answers, unsaid) = (report.answers, report.unsaid.len());
+    out::warn(format_args!(
+        "{answers} answers were compared, and {unsaid} changed without saying that they rest on that file"
+    ));
+    let is_good = report.missed.is_empty() && report.unsaid.is_empty();
+    let open: Vec<&str> = report.files.difference(&report.judged).map(String::as_str).collect();
+    if is_good && !open.is_empty() {
+        let what = "with each change of them the plug-in stopped, so nobody knows what would be kept";
+        return Err(Error::new(format!("{} files were not checked: {what}: {}", open.len(), open.join(", "))));
+    }
+    Ok(is_good)
+}
+
+/// Looks if what is kept in another place is what a new run gives there.
+fn check_elsewhere(options: &Options, root: &Path) -> Result<bool> {
+    run(options)?;
+    let store = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?.join("elsewhere");
+    if store.exists() {
+        return Err(Error::new(format!("{} is of another check: remove it", store.display())));
+    }
+    let there = Options { root: root.to_owned(), ..options.clone() };
+    let anew = Options { store: Some(store.clone()), ..there.clone() };
+    let (world, mut moved_store, _lock) = enter(&there)?;
+    let (new_world, mut new_store) = open(&anew, Store::open_to_run)?;
+    let mut plugin = start(&there, &world, &mut moved_store)?;
+    let mut new_plugin = start(&anew, &new_world, &mut new_store)?;
+    let mut moved = Engine::new(world, moved_store, Some(&mut plugin), options.maker.clone())?;
+    let mut fresh = Engine::new(new_world, new_store, Some(&mut new_plugin), options.maker.clone())?;
+    let done = in_another_place(&mut moved, &mut fresh, options.jobs);
+    drop((moved, fresh));
+    let removed = std::fs::remove_dir_all(&store).map_err(|error| Error::new(format!("{}: {error}", store.display())));
+    let (units, differ) = done?;
+    removed?;
+    plugin.end()?;
+    new_plugin.end()?;
+    for one in &differ {
+        out::print(json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed}))?;
+    }
+    if units == 0 {
+        return Err(Error::new("nothing was checked: no unit is kept in the other place"));
+    }
+    out::warn(format_args!(
+        "{units} units are kept in the other place, and {} of them would give something else",
+        differ.len()
+    ));
+    Ok(differ.is_empty())
+}
+
+fn check(options: &Options) -> Result<bool> {
+    if options.beside > 0 {
+        return check_beside(options);
+    }
+    if let Some(root) = &options.elsewhere {
+        return check_elsewhere(options, root);
+    }
+    let (world, mut store, _lock) = enter(options)?;
+    let mut plugin = start(options, &world, &mut store)?;
+    let mut engine = Engine::new(world, store, Some(&mut plugin), options.maker.clone())?;
+    let (answers, differences) = engine.check()?;
+    for one in &differences {
+        let one = json!({
+            "asker": one.asker, "question": one.question, "kept": one.kept, "now": one.now, "rests_on": one.rests_on,
+        });
+        out::print(one)?;
+    }
+    let (units, reruns) = rerun(&mut engine, &options.units, options.rerun, options.jobs)?;
+    for one in &reruns {
+        let one = json!({"unit": one.unit, "kept": one.kept, "now": one.now, "failed": one.failed, "new": one.new});
+        out::print(one)?;
+    }
+    let (looked, unwaited) = unwaited(&mut engine, &options.units)?;
+    for (unit, why) in &unwaited {
+        out::print(json!({"unit": unit, "unwaited": why}))?;
+    }
+    tell_clocks(&engine);
+    {
+        let _span = profile::Span::new(profile::Class::Free);
+        drop(engine);
+    }
+    plugin.end()?;
+    if answers + units + looked == 0 {
+        return Err(Error::new(
+            "nothing was checked: the store has no kept answer and no record, and no unit that holds ran again",
+        ));
+    }
+    out::warn(format_args!("{answers} kept answers were asked again, and {} differ", differences.len()));
+    out::warn(format_args!("{units} units that hold ran again, and {} gave something else", reruns.len()));
+    let what = "say that the plug-in did not wait for the clock after their last write before it said that they ended";
+    out::warn(format_args!(
+        "{looked} units have a record, and the newest records of {} of them {what}",
+        unwaited.len()
+    ));
+    Ok(differences.is_empty() && reruns.is_empty() && unwaited.is_empty())
+}
+
+fn show(options: &Options) -> Result<()> {
+    let dir = options.store.as_ref().ok_or_else(|| Error::new("--store is missing"))?;
+    // It only looks, so where no store is it makes none and has nothing to print.
+    let Some(store) = Store::open_to_show(dir)? else { return Ok(()) };
+    tell_refused(&store);
+    for record in options.units.iter().flat_map(|unit| store.records(unit)) {
+        let (asked, carried) = record.asked_and_carried();
+        let facts = |lists: &[Notes]| -> Value {
+            let notes = lists.iter().flat_map(|list| list.iter()).map(|note| store.facts.notes.get(*note));
+            notes.map(|note| json!([store.facts.questions.get(note.question), &note.answer])).collect()
+        };
+        let mut shown = json!({
+            "id": record.first(), "unit": record.unit, "at_ms": record.at_ms, "took_ms": record.took_ms,
+            "by": record.maker.by, "plugin": [record.maker.plugin, record.maker.version], "ended": record.ended,
+            "complete": record.complete, "observed_by": record.observed_by,
+            "never_compared": never_compared(record.observed_by),
+            "outputs": record.outputs,
+            "asked": facts(asked),
+        });
+        // The digest of the list of all that it saw, and the name of the object with the keys of what it used of that
+        if let Some(sees) = &record.sees {
+            shown["sees"] = json!({"view": views::to_hex(&sees.view), "keys": sees.keys, "list": sees.list});
+            if !sees.carried.is_empty() {
+                let of_before = |before: &UsedBefore| json!([before.keys, before.list, before.runs]);
+                shown["sees"]["carried"] = sees.carried.iter().map(of_before).collect();
+            }
+        }
+        if !carried.is_empty() {
+            let lists = record.carried.iter().zip(carried);
+            let notes = lists.flat_map(|(runs, list)| list.iter().map(move |note| (runs, *note)));
+            let shown_as = |(runs, note)| {
+                let note = store.facts.notes.get(note);
+                json!([store.facts.questions.get(note.question), &note.answer, runs])
+            };
+            shown["carried"] = notes.map(shown_as).collect();
+        }
+        out::print(shown)?;
+    }
+    Ok(())
+}
+
+/// The texts of `--by` with which records were made, for each unit.
+type MadeBy = BTreeMap<String, BTreeMap<String, String>>;
+
+fn report(
+    ends: &BTreeMap<String, End>,
+    made_by: &MadeBy,
+    words: &BTreeMap<String, String>,
+    given: &BTreeMap<String, String>,
+) -> Result<()> {
+    for (unit, end) in ends {
+        // Where the record was made with another text for a name given now, that text: nothing runs for it.
+        let by = made_by.get(unit);
+        let then = given.iter().filter_map(|(name, now)| {
+            let then = by?.get(name).filter(|then| *then != now)?;
+            Some(format!("{name}={then}"))
+        });
+        let then: Vec<String> = then.collect();
+        let from = if then.is_empty() { String::new() } else { format!("from {}: ", then.join(", ")) };
+        let named = words.get(unit).map_or_else(|| unit.clone(), |word| format!("{unit} ({word})"));
+        out::print(line(&named, end, &from))?;
+    }
+    Ok(())
+}
+
+fn serve(options: &Options) -> Result<()> {
+    let (world, mut store, _lock) = enter(options)?;
+    let (from, to) = (std::io::stdin(), out::Waits(std::io::stdout().lock()));
+    if options.plugin.is_empty() {
+        let mut engine = Engine::new(world, store, None, options.maker.clone())?;
+        let served = host::serve(&mut engine, from, to);
+        tell_clocks(&engine);
+        return served;
+    }
+    let mut plugin = start(options, &world, &mut store)?;
+    let plugged: &mut dyn Plugin = &mut plugin;
+    let mut engine = Engine::new(world, store, Some(plugged), options.maker.clone())?;
+    let served = host::serve(&mut engine, from, to);
+    tell_clocks(&engine);
+    drop(engine);
+    served?;
+    plugin.end()
+}
+
+/// Says once for each file system that held an output and whose clock does not serve that nothing there can be kept.
+fn tell_clocks(engine: &Engine) {
+    for why in engine.clocks() {
+        out::warn(format_args!("nothing here can be kept: {why}"));
+    }
+}
+
+fn withdraw(options: &Options) -> Result<()> {
+    let withdrawal = match options.withdrawal.clone().ok_or_else(|| Error::new("give --record, --off or --on"))? {
+        Withdrawal::Record { id, .. } => Withdrawal::Record { id, why: options.why.clone() },
+        Withdrawal::Off { .. } => Withdrawal::Off { why: options.why.clone() },
+        Withdrawal::On => Withdrawal::On,
+    };
+    let (_, store) = open(options, Store::open)?;
+    let withdrawal = match withdrawal {
+        Withdrawal::Record { id, why } => {
+            let record = store.record(&id).ok_or_else(|| Error::new(format!("the store has no record {id}")))?;
+            Withdrawal::Record { id: record.first().to_owned(), why }
+        }
+        other => other,
+    };
+    out::print(store.withdraw(&withdrawal)?)?;
+    Ok(())
+}
+
+fn collect(options: &Options) -> Result<()> {
+    let (_, mut store) = open(options, Store::open)?;
+    // After a part of its results is gone, `leanplug` can keep a module by a file that nobody makes any more.
+    if store.units().any(|unit| store.records(unit).iter().any(|record| record.maker.plugin == "lean")) {
+        let why = "nothing was removed: this store has results of leanplug, which stay all or go all";
+        return Err(Error::new(format!("{why}. The README of that plug-in has the line that empties it")));
+    }
+    if options.drop_refused {
+        store.drop_refused()?;
+    }
+    let collected = store.collect(Duration::from_secs(options.days * 24 * 60 * 60), store::LOOKED_AT)?;
+    out::print(format_args!("removed {} files of records and {} objects", collected.records, collected.objects))?;
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let began = Instant::now();
+    profile::begin();
+    // Nobody else has a file open in this process.
+    apart::set(Opens::Here);
+    let mut given = std::env::args_os().skip(1);
+    let command = given.next();
+    let done = options(given).and_then(|options| match command.as_deref().and_then(|command| command.to_str()) {
+        Some("run") => run(&options).map(|good| u8::from(!good)),
+        Some("status") => say_status(&options).map(|()| 0),
+        Some("check") => check(&options).map(|good| u8::from(!good)),
+        Some("show") => show(&options).map(|()| 0),
+        Some("host") => serve(&options).map(|()| 0),
+        Some("withdraw") => withdraw(&options).map(|()| 0),
+        Some("collect") => collect(&options).map(|()| 0),
+        Some("version") => out::print(format_args!("incremental-engine {}", incremental::COMMIT)).map(|()| 0),
+        _ => Err(Error::new(USAGE)),
+    });
+    if profile::is_on() {
+        profile::write(began);
+    }
+    match done {
+        Ok(code) => ExitCode::from(code),
+        Err(error) => {
+            out::warn(format_args!("incremental: {error}"));
+            ExitCode::from(2)
+        }
+    }
+}

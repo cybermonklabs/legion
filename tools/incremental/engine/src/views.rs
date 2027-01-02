@@ -7,6 +7,7 @@
 use crate::facts::{Facts, Map, NoteNo, Numbers, QuestionNo, Set};
 use crate::file::{self, UnreadViews};
 use crate::message::{Answer, Group};
+use crate::store::Record;
 use sha2::{Digest as _, Sha256};
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -222,6 +223,52 @@ impl Views {
             }
         }
         self.met(digest)
+    }
+
+    /// Whether this holds of one of all the notes that the run of this record saw: those of the record, and those of the list that
+    /// its unit saw in part then, with all lists that this one names. `None` where it holds of no note of the record and nobody took
+    /// that list in ([`Views::find`]). Each question of a list counts, whoever gives its answer, and also where it comes again.
+    ///
+    /// `known` keeps what was found of each list, so one that many records name is gone through once. `is` has to say the same of a
+    /// note each time.
+    ///
+    /// What the unit rests on as it is asked today has the list of now in place of that one: `Sight::notes_now` in the engine.
+    pub fn any_then(
+        &self,
+        record: &Record,
+        known: &mut Map<ViewNo, bool>,
+        mut is: impl FnMut(NoteNo) -> bool,
+    ) -> Option<bool> {
+        if record.notes.iter().flat_map(|list| list.iter()).any(|note| is(*note)) {
+            return Some(true);
+        }
+        let Some(sees) = &record.sees else { return Some(false) };
+        let view = self.met(&sees.view)?;
+        // Each of these names the one after it.
+        let mut open = if known.contains_key(&view) { Vec::new() } else { vec![(view, 0)] };
+        while let Some((at, place)) = open.last_mut() {
+            let holds = match self.items(*at).get(*place) {
+                Some(Item::Note(note)) => is(*note),
+                Some(Item::View(next)) => match known.get(next) {
+                    Some(holds) => *holds,
+                    None => {
+                        open.push((*next, 0));
+                        continue;
+                    }
+                },
+                None => {
+                    known.insert(*at, false);
+                    open.pop();
+                    continue;
+                }
+            };
+            if holds {
+                known.extend(open.drain(..).map(|(at, _)| (at, true)));
+            } else {
+                *place += 1;
+            }
+        }
+        Some(known[&view])
     }
 
     /// Every list below these, themselves included, each after those that it names.
@@ -474,6 +521,16 @@ impl Keys {
             }
         }
         None
+    }
+
+    /// Whether each of these keys is among those used.
+    pub fn have_all(&self, keys: &[Group]) -> bool {
+        keys.iter().all(|(kinds, names)| {
+            kinds.iter().all(|kind| {
+                let mine = self.of_kinds(&[*kind]);
+                names.iter().all(|name| self.kind_with(&mine, *name).is_some())
+            })
+        })
     }
 
     /// The places of the groups that have one of these kinds.

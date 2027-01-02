@@ -11,6 +11,44 @@ autoexamples = false
 [lib]
 name = "incremental"
 
+[[test]]
+name = "heap"
+harness = false
+
+[[bin]]
+name = "incremental-engine"
+path = "src/main.rs"
+
+[[bin]]
+name = "toy-plugin"
+path = "examples/toy.rs"
+test = false
+
+[[bin]]
+name = "test-plugin"
+path = "tests/programs/plugin.rs"
+test = false
+
+[[bin]]
+name = "marked-plugin"
+path = "tests/programs/marked.rs"
+test = false
+
+[[bin]]
+name = "forms-program"
+path = "tests/programs/forms.rs"
+test = false
+
+[[bin]]
+name = "pair-plugin"
+path = "tests/programs/pair.rs"
+test = false
+
+[[bin]]
+name = "pipeline-plugin"
+path = "tests/programs/pipeline.rs"
+test = false
+
 [dependencies]
 memchr = "2"
 serde = { version = "1", features = ["derive", "rc"] }

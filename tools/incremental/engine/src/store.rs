@@ -8,6 +8,7 @@ use crate::foreseen::{self, Entry};
 use crate::hidden;
 use crate::left;
 use crate::links;
+use crate::mark;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
 use crate::place::{Below, Search};
 use crate::profile::{self, Class, Span};
@@ -117,6 +118,46 @@ pub struct Sees {
     pub keys: Option<String>,
     /// Whether it used the list itself.
     pub list: bool,
+    /// What the runs before it used, as far as the unit rests on those ([`Unit::carry_runs`](crate::message::Unit::carry_runs)),
+    /// each only with the smallest number of runs ago.
+    pub carried: Vec<UsedBefore>,
+}
+
+/// What an earlier run used of what its unit sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsedBefore {
+    /// How many runs ago.
+    pub runs: usize,
+    /// As [`Sees::keys`].
+    pub keys: Option<String>,
+    /// As [`Sees::list`].
+    pub list: bool,
+    /// Whether a run after that one, up to that of the record, used all of these keys too. Then nobody has to read them.
+    pub is_within: bool,
+}
+
+impl Sees {
+    /// Whether the unit rests on all that it saw.
+    pub fn uses_all(&self) -> bool {
+        self.keys.is_none() || self.carried.iter().any(|before| before.keys.is_none())
+    }
+
+    /// Whether it rests on the list itself.
+    pub fn uses_list(&self) -> bool {
+        self.list || self.carried.iter().any(|before| before.list)
+    }
+
+    /// The names of the objects with all keys on which it rests, where it does not rest on all that it saw.
+    pub fn objects(&self) -> impl Iterator<Item = &String> {
+        let carried = self.carried.iter().filter(|before| !before.is_within);
+        self.keys.iter().chain(carried.filter_map(|before| before.keys.as_ref()))
+    }
+
+    /// Whether the record says by name that the unit rests on what this run used.
+    pub fn names(&self, used: &UsedBefore) -> bool {
+        let has = |keys: &Option<String>| keys.is_none() || *keys == used.keys;
+        (self.uses_list() || !used.list) && (has(&self.keys) || self.carried.iter().any(|before| has(&before.keys)))
+    }
 }
 
 impl Record {
@@ -538,7 +579,8 @@ pub struct Packed {
 }
 
 impl Store {
-    /// Opens the directory, and makes it if it is not there.
+    /// Opens the directory, and makes it if it is not there. One that is no store is an error, and nothing is written to it
+    /// ([`mark`]). So it is for each other way to open one.
     pub fn open(dir: &Path) -> Result<Self> {
         Self::open_with(dir, Takes::All)
     }
@@ -549,7 +591,14 @@ impl Store {
         Self::open_with(dir, Takes::None)
     }
 
+    /// Opens the store to show what is in it, and writes nothing there, also where a run would. None where no store is there.
+    pub fn open_to_show(dir: &Path) -> Result<Option<Self>> {
+        mark::is_there(dir)?;
+        if dir.join("records").is_dir() { Self::read_in(dir, Takes::All).map(Some) } else { Ok(None) }
+    }
+
     fn open_with(dir: &Path, takes: Takes) -> Result<Self> {
+        mark::make(dir)?;
         for part in PARTS {
             fs::create_dir_all(dir.join(part)).on(dir.join(part).display())?;
         }
@@ -558,6 +607,11 @@ impl Store {
             remove(&layers)?;
         }
         fs::create_dir_all(&layers).on(layers.display())?;
+        Self::read_in(dir, takes)
+    }
+
+    /// The store in this directory with its records.
+    fn read_in(dir: &Path, takes: Takes) -> Result<Self> {
         let dir = dir.canonicalize().on(dir.display())?;
         let mut store = Self {
             dir,
@@ -755,8 +809,15 @@ impl Store {
         Ok(Some(Packed { name, bytes, objects: objects.into_iter().collect(), first, withdrawn: of_it, off }))
     }
 
-    /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last.
+    /// Whether a store is there with its records and its withdrawals: [`Store::open`] makes those last. An error where something
+    /// else is there, as a run there would end with it.
     fn is_whole(dir: &Path) -> Result<bool> {
+        mark::is_there(dir)?;
+        Self::has_all(dir)
+    }
+
+    /// The same of a store that is only read, which nobody has to have made with an engine ([`Store::packed_without`]).
+    fn has_all(dir: &Path) -> Result<bool> {
         let withdrawals = dir.join("withdrawals");
         Ok(withdrawals.try_exists().on(withdrawals.display())? && dir.join("records").is_dir())
     }
@@ -768,7 +829,7 @@ impl Store {
         if !self.given.iter().any(|given| given == dir) {
             self.given.push(dir.to_owned());
         }
-        if !Self::is_whole(dir)? {
+        if !Self::has_all(dir)? {
             return Ok(());
         }
         let mut withdrawn = Rc::default();
@@ -3238,7 +3299,7 @@ impl Store {
     ) -> Result<HashSet<String>> {
         let records = self.each_record().filter(|record| !goes.contains(&record.id));
         let sees: Vec<Sees> = records.filter_map(|record| record.sees.clone()).collect();
-        named.extend(sees.iter().filter_map(|sees| sees.keys.clone()));
+        named.extend(sees.iter().flat_map(Sees::objects).cloned());
         let mut open: Vec<Digest> = sees.into_iter().map(|sees| sees.view).collect();
         for entry in fs::read_dir(&self.dir).on(self.dir.display())? {
             let entry = entry.on(self.dir.display())?;
@@ -3508,6 +3569,7 @@ pub fn key_in(dir: &Path) -> Result<hidden::Key> {
     if let Some(key) = read()? {
         return Ok(key);
     }
+    mark::is_there(dir)?;
     let (scratch, key) = (scratch_in(&dir.join("scratch")), hidden::Key::random()?);
     let file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&scratch);
     match file.and_then(|mut file| file.write_all(key.bytes())) {

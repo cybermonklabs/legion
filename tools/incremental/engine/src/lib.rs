@@ -3,36 +3,42 @@
 //! The engine knows no language. A plug-in, which is a program that speaks [`message`], tells it which units of work there
 //! are, runs them, and answers the questions that only the plug-in understands.
 
-// The upper half of the engine, in the next pull request, calls what nothing here calls.
-#![allow(dead_code)]
-
 /// The commit from which this program was built, with `+dirty` where its tree differed from it, or `unknown` (`build.rs`).
 pub const COMMIT: &str = env!("INCREMENTAL_BUILT_COMMIT");
 
 pub mod ability;
 pub mod accept;
+mod alone;
 pub mod apart;
 pub mod aside;
 pub mod away;
 pub mod back;
 pub mod clock;
 pub mod decide;
+pub mod drive;
+pub mod engine;
 pub mod facts;
 pub mod file;
 pub mod foreseen;
 pub mod hidden;
 pub mod hold;
+pub mod host;
+pub mod kit;
 pub mod left;
 mod links;
 pub mod makers;
+pub mod mark;
+pub mod memory;
 pub mod message;
 pub mod out;
 pub mod place;
 pub mod plan;
 pub mod plugin;
 pub mod profile;
+pub mod races;
 pub mod reads;
 pub mod reason;
+pub mod say;
 pub mod start;
 pub mod stays;
 pub mod store;
