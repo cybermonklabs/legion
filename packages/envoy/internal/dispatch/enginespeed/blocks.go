@@ -667,10 +667,12 @@ func (w *writer) misplaced(e *edges, text string, change span, upload bool) bool
 
 // compareBlocks changes generated blocks at any place, inside marks too, and holds what the engine
 // answers from a piece against what it answers from the whole block. Half of the blocks are stored in
-// the Go copy's spelling. If moved, the borders of the windows are put where they do not belong.
-func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool) {
+// the Go copy's spelling. If moved, the borders of the windows are put where they do not
+// belong. With only a kind of place, it takes that kind's blocks and changes, and prints no sums.
+func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, moved bool, only *kind) map[string]int {
 	holdersFrom, windowsFrom = 1, 1
 	w := &writer{random: rand.New(rand.NewPCG(seed, 11))}
+	moveBorders = nil
 	if moved {
 		moveBorders = w.misplaced
 	}
@@ -688,8 +690,10 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 	refusals := map[string]*refusal{}
 	all := newClock()
 	for range count {
-		made := w.richBlock()
-		if w.random.IntN(3) > 0 {
+		made := ""
+		if only != nil {
+			made = only.make(w)
+		} else if made = w.richBlock(); w.random.IntN(3) > 0 {
 			made = w.withLoneSigns(made)
 		}
 		first, err := canonical(made, notes)
@@ -719,7 +723,11 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 					within = span{start, start + size}
 				}
 				change := changedBlock{Changes: w.changesIn(within), Footnotes: notes}
-				if w.random.IntN(4) == 0 {
+				if only != nil && only.places != nil {
+					if change.Changes = only.places(w, op, block, text); change.Changes == nil {
+						continue
+					}
+				} else if w.random.IntN(4) == 0 {
 					if op == "edit blocks" {
 						change.Changes = []oneChange{{within.to, within.to, " " + w.newText()}}
 					} else if at := w.endIn(text); at >= 0 {
@@ -804,27 +812,51 @@ func compareBlocks(engine *mdengine.Engine, count int, seed uint64, show int, mo
 			}
 		}
 	}
+	sum := map[string]int{}
 	for _, key := range slices.Sorted(maps.Keys(tallies)) {
 		t := tallies[key]
+		sum["changes"] += t.changes
+		sum["pieces"] += t.cut
+		sum["differ"] += t.differ
+		if only != nil {
+			continue
+		}
 		fmt.Printf("CUT %s: changes %d, from pieces %d, from several %d, differ %d, refused both ways %d\n", key, t.changes, t.cut, t.several, t.differ, t.refused)
 	}
 	for _, note := range slices.Sorted(maps.Keys(all.notes)) {
 		if strings.HasPrefix(note, noStretch) || strings.HasPrefix(note, tookStretch) {
-			fmt.Printf("NOTE %s: %d\n", note, all.notes[note])
+			if only == nil {
+				fmt.Printf("NOTE %s: %d\n", note, all.notes[note])
+			}
+			if where, ok := strings.CutPrefix(note, tookStretch); ok {
+				sum[where] += all.notes[note]
+			}
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(refusals)) {
-		fmt.Printf("REFUSED %s: %d, the Go copy takes %d\n", key, refusals[key].refused, refusals[key].goTakes)
+		if only == nil || refusals[key].goTakes > 0 {
+			fmt.Printf("REFUSED %s: %d, the Go copy takes %d\n", key, refusals[key].refused, refusals[key].goTakes)
+		}
 	}
+	return sum
 }
 
 func (w *writer) textblockIn(block *pmdoc.Node) (start, size int) {
-	type found struct{ start, size int }
-	var all []found
+	all := textblocksOf(block)
+	if len(all) == 0 {
+		return 0, 0
+	}
+	one := all[w.random.IntN(len(all))]
+	return one.from, one.to - one.from
+}
+
+// textblocksOf gives the places of the letters of each textblock in a block, in units.
+func textblocksOf(block *pmdoc.Node) []span {
+	var all []span
 	var walk func(node *pmdoc.Node, at int)
 	walk = func(node *pmdoc.Node, at int) {
 		if isText(node) && !slices.ContainsFunc(node.Children, isText) {
-			all = append(all, found{at + 1, sizeOf(node) - 2})
+			all = append(all, span{at + 1, at + sizeOf(node) - 1})
 			return
 		}
 		at++
@@ -834,9 +866,5 @@ func (w *writer) textblockIn(block *pmdoc.Node) (start, size int) {
 		}
 	}
 	walk(block, 0)
-	if len(all) == 0 {
-		return 0, 0
-	}
-	one := all[w.random.IntN(len(all))]
-	return one.start, one.size
+	return all
 }

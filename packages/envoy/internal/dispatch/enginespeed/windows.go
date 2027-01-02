@@ -649,10 +649,15 @@ func (w *window) endsIn() []string {
 	}
 	from, to := placeAt(w.p.node, w.inner.from), placeAt(w.p.node, w.inner.to-1)
 	if !w.starts && marked(w.p.runs[from.Run].at.from) || !w.ends && marked(w.p.runs[to.Run].at.from) {
-		out = append(out, "in a marked run")
+		out = append(out, inMarkedRun)
+		if slices.ContainsFunc(slices.Collect(maps.Keys(w.outside.Signs)), func(name string) bool {
+			return slices.ContainsFunc(loneSigns, func(sign string) bool { return strings.Contains(name, sign) })
+		}) {
+			out = append(out, besideASign)
+		}
 	}
 	if w.p.inCell && (w.starts || w.ends) {
-		out = append(out, "at the end of a cell")
+		out = append(out, atCellsEnd)
 	}
 	return out
 }

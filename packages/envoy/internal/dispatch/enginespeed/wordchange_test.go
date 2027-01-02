@@ -82,3 +82,14 @@ func TestChangesStandAtWholeCharacters(t *testing.T) {
 		}
 	}
 }
+
+func TestTheCellsOfATableAreFoundBetweenItsUprightLines(t *testing.T) {
+	text := "> | a | b |\n> | --- | --- |\n> | one \\| two |  |\n> | x | y `\\|` |"
+	var got []string
+	for _, cell := range cellsOf(text) {
+		got = append(got, text[cell.from:cell.to])
+	}
+	if want := []string{"a", "b", "one \\| two", "", "x", "y `\\|`"}; !slices.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+}
