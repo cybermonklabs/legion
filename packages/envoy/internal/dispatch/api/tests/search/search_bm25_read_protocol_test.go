@@ -433,8 +433,8 @@ func seedSimpleProtocolCorpus(t *testing.T, database *store.Store) {
 			select key, created_by, ` + text("number + 1") + `, updated_at from issues`},
 		{"the asks", `insert into asks (issue_key, author, question, created_at)
 			select key, created_by, ` + text("number + 2") + `, updated_at from issues`},
-		{"the messages", `insert into messages (issue_key, author, body, created_at)
-			select key, created_by, ` + text("number + 3") + `, updated_at from issues`},
+		{"the messages", `insert into comments (issue_key, author, body, created_at, moved)
+			select key, created_by, ` + text("number + 3") + `, updated_at, true from issues`},
 		{"the documents", `insert into artifacts (project_key, slug, name, kind, created_by, created_at)
 			select p.key, 'sheet-' || n, initcap(` + text("n + 4") + `) || '.md', 'doc', ` + author + `, now() - (n || ' days')::interval from ` + sized},
 		{"the documents' text", `insert into artifact_versions (artifact_id, number, markdown, authors)

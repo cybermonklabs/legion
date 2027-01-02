@@ -957,15 +957,15 @@ func TestBroadcastReadsLegacyUnpositionedRecipientsByCreatedAtAndID(t *testing.T
 	}
 	for _, recipient := range legacy {
 		if _, err := database.Pool.Exec(ctx, `
-			insert into messages (id, issue_key, author, body, target, broadcast_id, created_at)
-			values ($1, null, $2, $3, $4, $5, $6)
-		`, recipient.id, author, "Legacy broadcast.", "session:"+recipient.sessionID, broadcastID, createdAt); err != nil {
+			insert into comments (id, direct_session_id, author, body, broadcast_id, created_at, moved)
+			values ($1, $2, $3, $4, $5, $6, true)
+		`, recipient.id, recipient.sessionID, author, "Legacy broadcast.", broadcastID, createdAt); err != nil {
 			t.Fatalf("insert legacy message for %s: %v", recipient.sessionID, err)
 		}
 	}
 	var position *int
 	if err := database.Pool.QueryRow(ctx,
-		`select broadcast_position from messages where id = $1`, legacy[0].id).Scan(&position); err != nil {
+		`select broadcast_position from comments where id = $1`, legacy[0].id).Scan(&position); err != nil {
 		t.Fatalf("read legacy broadcast position: %v", err)
 	}
 	if position != nil {

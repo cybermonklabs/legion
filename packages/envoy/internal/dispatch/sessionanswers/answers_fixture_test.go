@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -576,6 +577,8 @@ type writtenMessage struct {
 	model.Message
 	owner     eventOwner
 	replyBody string
+	head      string
+	session   *string
 }
 
 func (f *answersFixture) broadcast(author model.Actor, body, delivery string) string {
@@ -589,21 +592,31 @@ func (f *answersFixture) message(m fixtureMessage) *writtenMessage {
 		ID: uuid.NewString(), Author: m.author, Body: m.body, Target: m.target, CreatedAt: m.at,
 		Deliveries: []model.MessageDelivery{},
 	}}
+	written.head = written.ID
 	if m.issue != "" {
 		written.owner = issueOwner(m.issue)
 		written.IssueKey = &m.issue
+	} else if session, ok := strings.CutPrefix(*m.target, "session:"); ok {
+		written.session = &session
 	}
+	var answerTarget *string
 	if m.inReplyTo != nil {
 		written.InReplyTo = &m.inReplyTo.ID
 		written.replyBody = m.inReplyTo.Body
+		written.head, written.session = m.inReplyTo.head, m.inReplyTo.session
+		if m.author.Kind == "session" {
+			answerTarget = m.target
+		}
 	}
 	if m.broadcast != "" {
 		written.BroadcastID = &m.broadcast
 	}
 	f.exec(`
-		insert into messages (id, issue_key, author, body, target, in_reply_to, created_at, broadcast_id, broadcast_position)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, case when $8::uuid is not null then $9::integer end)
-	`, written.ID, written.IssueKey, f.encode(m.author), m.body, m.target, written.InReplyTo, m.at, written.BroadcastID, m.position)
+		insert into comments (id, issue_key, direct_session_id, author, body, answer_target, answers, reply_to, created_at,
+		                      broadcast_id, broadcast_position, moved)
+		values ($1, $2, $3, $4, $5, $6, $7, nullif($8::uuid, $1::uuid), $9, $10, case when $10::uuid is not null then $11::integer end, true)
+	`, written.ID, written.IssueKey, written.session, f.encode(m.author), m.body, answerTarget, written.InReplyTo, written.head,
+		m.at, written.BroadcastID, m.position)
 	return written
 }
 
@@ -633,11 +646,20 @@ func (f *answersFixture) commentReceipt(c *writtenComment, session, state string
 	}, at)
 }
 
-func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, state string, at time.Time) {
+func (f *answersFixture) mentionTarget(m *writtenMessage, delivery string) {
 	f.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, created_at)
-		values ($1, 1, $2, $3, $4, $5)
-	`, m.ID, delivery, session, state, at)
+		insert into comment_mentions (comment_id, target, delivery, resolved_session_id)
+		values ($1, $2, $3, case when $2::text like 'session:%' then substring($2::text from 9) end)
+		on conflict (comment_id, target) do nothing
+	`, m.ID, m.Target, delivery)
+}
+
+func (f *answersFixture) messageAttempt(m *writtenMessage, session, delivery, state string, at time.Time) {
+	f.mentionTarget(m, delivery)
+	f.exec(`
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, created_at)
+		values ($1, $2, 1, $3, $4, $5, $6)
+	`, m.ID, m.Target, delivery, session, state, at)
 }
 
 func (f *answersFixture) messageDelivery(m *writtenMessage, session, delivery, state string, at time.Time) {
@@ -674,12 +696,13 @@ func (f *answersFixture) commandDelivery(m *writtenMessage, attempt int, a comma
 	if a.reply != nil {
 		replyID = &a.reply.ID
 	}
+	f.mentionTarget(m, a.mode)
 	f.exec(`
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state,
+		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state,
 		                                error, reply_id, accepted_at, accepted_as, requested_by, created_at)
-		values ($1, $2, $3, $4, $5, nullif($6, ''), $7, $8,
-		        case when $8::timestamptz is not null then 'user_turn' end, $9, $10)
-	`, m.ID, attempt, a.mode, answersReader, a.state, a.failure, replyID, a.acceptedAt,
+		values ($1, $2, $3, $4, $5, $6, nullif($7, ''), $8, $9,
+		        case when $9::timestamptz is not null then 'user_turn' end, $10, $11)
+	`, m.ID, m.Target, attempt, a.mode, answersReader, a.state, a.failure, replyID, a.acceptedAt,
 		f.encode(m.Author), m.CreatedAt)
 	actor := m.Author
 	if a.failure != "" {
@@ -705,13 +728,13 @@ func (f *answersFixture) deleteComment(c *writtenComment, at time.Time, topics .
 
 func (f *answersFixture) editMessage(m *writtenMessage, body string, at time.Time, topics ...string) {
 	m.Body, m.EditedAt = body, &at
-	f.exec(`update messages set body = $2, edited_at = $3 where id = $1`, m.ID, body, at)
+	f.exec(`update comments set body = $2, edited_at = $3 where id = $1`, m.ID, body, at)
 	f.event(m.owner, "message.edited", m.Author, model.MessageEventPayload{Message: m.Message, ReplyBody: m.replyBody}, at, topics...)
 }
 
 func (f *answersFixture) deleteMessage(m *writtenMessage, at time.Time, topics ...string) {
 	m.Body, m.DeletedAt, m.DeletedBy = "", &at, &m.Author
-	f.exec(`update messages set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, m.ID, at, f.encode(m.Author))
+	f.exec(`update comments set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, m.ID, at, f.encode(m.Author))
 	f.event(m.owner, "message.deleted", m.Author, model.MessageEventPayload{Message: m.Message}, at, topics...)
 }
 

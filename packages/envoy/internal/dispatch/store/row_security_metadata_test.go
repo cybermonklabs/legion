@@ -8,8 +8,6 @@ import (
 	"maps"
 	"slices"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *testing.T) {
@@ -46,15 +44,15 @@ func TestWriterPlacementDistinguishesCredentialRecipientAndUnknownProject(t *tes
 			t.Errorf("actor=%s recorded=%t: home=%s writer=%v known=%t origin=%s recipient=%v", row.actor, row.recorded, home, writerProject, known, origin, recipientProject)
 		}
 	}
-	changeRow(t, database, `insert into messages (author, target, body) values
-		('{"kind":"user","id":"carol","project":"ALPHA"}', 'session:recipient', 'writer placement')`)
-	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "messages")
+	changeRow(t, database, `insert into comments (author, direct_session_id, body) values
+		('{"kind":"user","id":"carol","project":"ALPHA"}', 'recipient', 'writer placement')`)
+	metadata, err := RowSecurityMetadataFor(RowSecurityClasses, "comments")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var decides, known bool
 	var writerProject, recipientProject, origin string
-	statement := fmt.Sprintf(`select %s, %s, %s, %s, %s from public.messages t where t.body = 'writer placement'`, metadata.Placement.WriterDecides, metadata.Placement.WriterProject, metadata.Placement.WriterProjectKnown, metadata.Placement.WriterOrigin, metadata.Placement.RecipientProject)
+	statement := fmt.Sprintf(`select %s, %s, %s, %s, %s from public.comments t where t.body = 'writer placement'`, metadata.Placement.WriterDecides, metadata.Placement.WriterProject, metadata.Placement.WriterProjectKnown, metadata.Placement.WriterOrigin, metadata.Placement.RecipientProject)
 	if err := database.Pool.QueryRow(ctx, statement).Scan(&decides, &writerProject, &known, &origin, &recipientProject); err != nil {
 		t.Fatal(err)
 	}
@@ -168,29 +166,17 @@ func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
-	messagesAlone(t, database)
-	ctx := context.Background()
+	beginKeyFills(t, database)
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
-	changeRow(t, database, `insert into messages (issue_key, target, author, body) values
+	changeRow(t, database, `insert into comments (issue_key, direct_session_id, author, body) values
 		('ALPHA-1', null, '{"kind":"user","id":"carol"}', 'parent placement'),
-		(null, 'person:carol', '{"kind":"user","id":"carol"}', 'known absent project')`)
-	rows, err := database.Pool.Query(ctx, `select body, writer_decides, writer_project_known, writer_project from messages order by body`)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type placed struct {
-		Body    string
-		Decides bool
-		Known   bool
-		Project *string
-	}
-	stored, err := pgx.CollectRows(rows, pgx.RowToStructByPos[placed])
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(stored) != 2 || stored[0].Body != "known absent project" || !stored[0].Decides || !stored[0].Known || stored[0].Project != nil || stored[1].Body != "parent placement" || stored[1].Decides || !stored[1].Known || stored[1].Project != nil {
-		t.Fatalf("stored placement %+v", stored)
+		(null, 'conversation', '{"kind":"user","id":"carol"}', 'known absent project')`)
+	for body, want := range map[string]string{
+		"parent placement":     `{"project_key":"ALPHA","owner":null,"writer_decides":null,"writer_project_known":null,"writer_project":null}`,
+		"known absent project": `{"project_key":null,"owner":"person:carol","writer_decides":true,"writer_project_known":true,"writer_project":null}`,
+	} {
+		requireRowSecurityFields(t, database.Pool.QueryRow(t.Context(), `select to_jsonb(t) from comments t where body = $1`, body), want)
 	}
 }
 

@@ -322,7 +322,7 @@ func (world *accessCaseWorld) seedShortItems(t *testing.T) {
 			apitest.SeedExec(t, world.Database, "a comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
 				id, place.issue, apitest.IdPrefixAuthor, "A remark, "+name+".")
 		case "message":
-			apitest.SeedExec(t, world.Database, "a message", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+			apitest.SeedExec(t, world.Database, "a message", `insert into comments (id, issue_key, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
 				id, place.issue, apitest.IdPrefixAuthor, "A note, "+name+".")
 		case "artifact":
 			slug := strings.ReplaceAll(name, " ", "-") + "-md"

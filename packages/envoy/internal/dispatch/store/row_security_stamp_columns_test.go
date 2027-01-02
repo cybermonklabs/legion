@@ -646,7 +646,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	seedStampSources(t, database)
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},
-		{"writer", "messages", "author"},
+		{"writer", "broadcasts", "author"},
 		{"copy", "delivery_intents", "post_id"},
 		{"protection", "handoffs", "project_key"},
 	} {
@@ -737,8 +737,8 @@ func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 			}
 		}
 	}
-	changeRow(t, database, `create or replace trigger zz_row_security_stamp before insert or update of author on public.messages for each row execute function public.messages_row_security_stamp()`)
-	if writer, wrote := record(t, "messages", "body", "text"); !wrote || writer == "GAMMA erin t" {
-		t.Errorf("without body in its list, a message still records the credential of a new body: %q (written %t)", writer, wrote)
+	changeRow(t, database, `create or replace trigger zz_row_security_stamp before insert or update of author on public.broadcasts for each row execute function public.broadcasts_row_security_stamp()`)
+	if writer, wrote := record(t, "broadcasts", "body", "text"); !wrote || writer == "GAMMA erin t" {
+		t.Errorf("without body in its list, a broadcast still records the credential of a new body: %q (written %t)", writer, wrote)
 	}
 }
