@@ -35,9 +35,9 @@ func UnreadDirectRepliesCTE(viewer string) string {
 		from comments c join direct_roots on c.reply_to = direct_roots.root_id
 	),
 	direct_marks as (
-		select session_id, read_through, cleared_before, pinned_at, greatest(read_through, cleared_before) as at
+		select session_id, greatest(read_through, cleared_before) as at
 		from user_agents
-		where login = $2 and ($3::text is null or session_id = $3::text)
+		where login = $2 and ($3::text is null or session_id = $3::text) and num_nonnulls(read_through, cleared_before) > 0
 	),
 	` + unread + ` as (
 		select direct_thread.session_id, direct_thread.root_id,

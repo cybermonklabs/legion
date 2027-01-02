@@ -536,12 +536,17 @@ func userAgentStatesQuery(viewer string) string {
 	with` + core.UnreadDirectRepliesCTE(viewer) + `,
 	unread as (
 		select session_id, count(*)::int as unread from unread_direct_replies group by session_id
+	),
+	marked as (
+		select session_id, cleared_before, read_through, pinned_at
+		from user_agents
+		where login = $2 and ($3::text is null or session_id = $3::text)
 	)
-	select coalesce(direct_marks.session_id, unread.session_id),
-	       direct_marks.cleared_before, direct_marks.read_through,
-	       coalesce(unread.unread, 0), direct_marks.pinned_at
-	from direct_marks
-	full join unread on unread.session_id = direct_marks.session_id
+	select coalesce(marked.session_id, unread.session_id),
+	       marked.cleared_before, marked.read_through,
+	       coalesce(unread.unread, 0), marked.pinned_at
+	from marked
+	full join unread on unread.session_id = marked.session_id
 	order by 1
 `
 }
