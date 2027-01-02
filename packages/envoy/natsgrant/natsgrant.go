@@ -971,7 +971,6 @@ func JSRead() Permissions {
 			jsAPI + "CONSUMER.NAMES.*",
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
-			jsAPI + "STREAM.MSG.GET." + topology.ControllerFeedReceiptsStream,
 		},
 		Subscribe: []string{JSReadInbox + ".>"},
 	})
