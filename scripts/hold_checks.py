@@ -1,15 +1,19 @@
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from collections import defaultdict
+from pathlib import Path
 
 
 EVENTS = {"account-disabled", "account-enabled", "identifier-recycled", "address-bound"}
 CONSUMERS = {"dispatch", "cipherd", "envoy-broker"}
 REFUSALS = {"dispatch": (401, "MEMBERSHIP_HELD"), "cipher": (400, "membership_held"),
             "listener": (401, "MEMBERSHIP_HELD")}
+RIG_IMAGES = ("sign-in", "dispatch", "cipher", "listener")
+IMAGE_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 DISPATCH_QUERY = r"""BEGIN READ ONLY;
 SELECT EXISTS (
@@ -78,6 +82,33 @@ def evidence(variable, arguments, timeout):
     return read_json([executable, *arguments], f"{variable} {arguments[0]}", timeout=timeout, stdin=subprocess.DEVNULL)
 
 
+def expected_rig_images():
+    setting = "HOLD_SIGNIN_RIG_IMAGES"
+    path = os.environ.get(setting)
+    need(setting, bool(path), "no production release image list configured")
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise Verdict(2, setting, f"could not read release images ({type(error).__name__})") from error
+    expected = {}
+    for name in RIG_IMAGES:
+        digest = member(data, name, str, setting)
+        need(setting, IMAGE_DIGEST.fullmatch(digest), f"could not read the release digest for {name}")
+        expected[name] = digest
+    return expected
+
+
+def verify_rig_images(data, expected):
+    images = member(data, "images", dict, "rig release")
+    for name, digest in expected.items():
+        observed = images.get(name)
+        need("release-image-read", isinstance(observed, str) and IMAGE_DIGEST.fullmatch(observed),
+             f"could not read the {name} image digest")
+        require("release-image-match", observed == digest,
+                f"{name.capitalize()} image is {observed}, expected {digest}")
+    print("rig images " + " ".join(f"{name}={digest}" for name, digest in expected.items()))
+
+
 def database(stack, database_name, query):
     setting = f"HOLD_{stack.upper()}_{database_name.upper()}_PGSERVICE"
     service = os.environ.get(setting)
@@ -107,7 +138,7 @@ def zero_holds(stack):
 
 def signin_stack(stack):
     data = evidence("HOLD_SIGNIN_STACK_READ", ["signin", "--stack", stack], 120)
-    require("stack-active", member(data, "active", bool, "people history"), f"{stack} people history is inactive")
+    active = member(data, "active", bool, "people history")
     replicas = member(data, "replicas", list, "sign-in")
     names = unique_names([member(row, "name", str, "sign-in replica") for row in replicas], "sign-in replicas")
     need("sign-in replicas", bool(names), "could not read any replica")
@@ -149,12 +180,15 @@ def signin_stack(stack):
             require("consumer-key", key in keys, f"{pod_name} names a different signing key")
         instances_count += len(instances)
         pod_count += len(pods)
+    require("stack-active", active, f"{stack} people history is inactive")
     print(f"{stack} replicas={len(replicas)} consumers={len(readers)} instances={instances_count} recorded_pods={pod_count}")
 
 
 def signin_rig():
+    images = expected_rig_images()
     data = evidence("HOLD_SIGNIN_RIG", ["burst", "--accounts", "100"], 900)
-    require("rig", member(data, "isolated", bool, "rig"), "isolated rig required")
+    require("burst-rig-isolation", member(data, "isolated", bool, "rig"), "isolated rig required")
+    verify_rig_images(data, images)
     consumers = unique_names(member(data, "consumers", list, "rig"), "rig consumers")
     require("burst-consumers", CONSUMERS <= consumers, "missing consumers: " + ", ".join(sorted(CONSUMERS - consumers)))
     holds = member(data, "holds", list, "rig burst")
@@ -243,8 +277,10 @@ def bound_live(switch):
     args = ["bound", "--probe-ms", "200"]
     if switch:
         args.append("--switch")
+    images = expected_rig_images()
     data = evidence("HOLD_SIGNIN_RIG", args, 5400)
-    require("rig", member(data, "isolated", bool, "rig"), "isolated rig required")
+    require("bound-rig-isolation", member(data, "isolated", bool, "rig"), "isolated rig required")
+    verify_rig_images(data, images)
     active, forward = rollout(data) if switch else ({}, [])
     renewal = member(data, "renewal", dict, "issuer renewal")
     scheduled = member(renewal, "scheduled", bool, "issuer renewal")
@@ -257,6 +293,7 @@ def bound_live(switch):
             and committed >= requested, "could not tie the held address and commit to the scheduled renewal")
 
     grouped = defaultdict(list)
+    answers = []
     for probe in member(data, "probes", list, "rig probes"):
         name = member(probe, "replica", str, "rig probe")
         path = member(probe, "path", str, name)
@@ -267,18 +304,20 @@ def bound_live(switch):
              f"could not read a response for {path} at {at} ms")
         print(f"{at} ms {path} {name} {status} {code}".rstrip(), flush=True)
         grouped[path, name].append((at, status, code))
+        answers.append((at, path, name, status, code))
     expected = {"dispatch", "cipher"} if switch else set(REFUSALS)
     need("rig probes", expected <= {path for path, _ in grouped},
          "missing probes: " + ", ".join(sorted(expected - {path for path, _ in grouped})))
 
     end = forward[0]["at_ms"] if switch else None
     active_pods = {pod["replica"] for pod in active.get("serving", [])}
+    settled_at = committed
     if switch:
         require("active-before-renewal", active["at_ms"] < requested and committed < end,
                 "renewal and commit must follow activation and precede the issuer update")
         need("Dispatch", all(("dispatch", name) in grouped for name in active_pods), "missing probe from a first-phase replica")
     for (path, name), probes in sorted(grouped.items()):
-        if switch and path == "dispatch" and name not in active_pods:
+        if switch and (path == "listener" or (path == "dispatch" and name not in active_pods)):
             continue
         probes.sort()
         first_probe(probes, requested, name)
@@ -298,20 +337,23 @@ def bound_live(switch):
             require("pre-roll-refusal", within, f"{name} did not refuse under Google's issuer within 10 seconds")
         elif path == "cipher":
             require("cipher-hold-refusal", within, f"{name} did not refuse the machine login within 10 seconds")
+        if switch:
+            settled_at = max(settled_at, held[0] if within else end)
 
     if switch:
+        for at, path, name, status, code in sorted(answers):
+            if at >= settled_at and path in expected:
+                require("no-lapsed-refusal", (status, code) == REFUSALS[path],
+                        f"{path} {name} returned {status} {code} at {at} ms")
         for index, stage in enumerate(forward):
             at = stage["at_ms"]
             stop = forward[index + 1]["at_ms"] if index + 1 < len(forward) else None
             targets = [("dispatch", pod["replica"]) for pod in stage["serving"]]
             targets.extend((path, name) for path, name in grouped if path == "cipher")
             for path, name in targets:
-                responses = [(t, status, code) for t, status, code in grouped[path, name]
-                             if t >= at and (stop is None or t < stop)]
-                need(name, bool(responses), f"could not read {path} during {stage['stage']}")
-                for t, status, code in responses:
-                    require("no-lapsed-refusal", (status, code) == REFUSALS[path],
-                            f"{name} answered {status} {code} at {t} ms during {stage['stage']}")
+                responses = grouped.get((path, name), ())
+                need(name, any(t >= at and (stop is None or t < stop) for t, _, _ in responses),
+                     f"could not read {path} during {stage['stage']}")
     else:
         connections = member(data, "connections", list, "rig open connections")
         by_path = {member(row, "path", str, "rig open connection"): row for row in connections}
@@ -333,6 +375,8 @@ def main(check, args):
     parser.epilog = (
         "A read command writes one JSON value on stdout with the observations from this invocation. "
         "Use milliseconds on a shared clock for rig observations. "
+        "HOLD_SIGNIN_RIG_IMAGES names a JSON file of expected production release digests "
+        "(sign-in, dispatch, cipher, listener), compared to the rig response's images object. "
         "The zero-holds check also reads PostgreSQL with "
         "HOLD_<STAGING|PRODUCTION>_<DISPATCH|CIPHER>_PGSERVICE."
     )

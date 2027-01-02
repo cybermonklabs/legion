@@ -9,6 +9,8 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parent
 EVENTS = ["account-disabled", "account-enabled", "identifier-recycled", "address-bound"]
+IMAGES = {"sign-in": "sha256:" + "1" * 64, "dispatch": "sha256:" + "2" * 64,
+          "cipher": "sha256:" + "3" * 64, "listener": "sha256:" + "4" * 64}
 
 SOURCE = '''#!/usr/bin/env python3
 import json
@@ -67,6 +69,7 @@ def bound_observations(switch=False):
         probes.append(("listener", "listener-1", 401, "MEMBERSHIP_HELD"))
     data = dict(
         isolated=True,
+        images=IMAGES.copy(),
         probes=[probe(path, replica, 800) for path, replica, _, _ in probes] +
                [probe(path, replica, 1200, code=word, status=status) for path, replica, status, word in probes],
         renewal=dict(address="fixture@example.test", at_ms=900, scheduled=True, error="invalid_grant"),
@@ -109,6 +112,7 @@ def stack_observations():
 def burst_observations():
     return dict(
         isolated=True,
+        images=IMAGES.copy(),
         consumers=["dispatch", "cipherd", "envoy-broker"],
         holds=[dict(address=f"test-{n}@example.test", committed_ms=n * 100,
                     applied_ms={name: n * 100 + 400 for name in ("dispatch", "cipherd", "envoy-broker")})
@@ -127,8 +131,11 @@ class HoldChecks(unittest.TestCase):
                 path.chmod(0o755)
             (root / "response.json").write_text(json.dumps([source_args, data]))
             (root / "db.json").write_text(json.dumps(database))
+            images = root / "expected-images.json"
+            images.write_text(json.dumps(IMAGES))
             env = dict(os.environ, FIXTURE=str(root / "response.json"), DB_FIXTURE=str(root / "db.json"),
                        CALL_LOG=str(root / "calls"), HOLD_SIGNIN_RIG=str(root / "capture"),
+                       HOLD_SIGNIN_RIG_IMAGES=str(images),
                        HOLD_SIGNIN_STACK_READ=str(root / "capture"),
                        HOLD_STAGING_DISPATCH_PGSERVICE="dispatch", HOLD_STAGING_CIPHER_PGSERVICE="cipher",
                        HOLD_PRODUCTION_DISPATCH_PGSERVICE="dispatch", HOLD_PRODUCTION_CIPHER_PGSERVICE="cipher",
@@ -143,6 +150,13 @@ class HoldChecks(unittest.TestCase):
     def test_bound_live(self):
         good = bound_observations()
         cases = [("complete", good, 0, "PASS")]
+        cases.append(("shared staging", dict(good, isolated=False), 1, "isolated rig required"))
+        cases.append(("wrong image", dict(good, images=dict(IMAGES, dispatch="sha256:" + "5" * 64)),
+                      1, "Dispatch image"))
+        cases.append(("missing image", dict(good, images={"sign-in": IMAGES["sign-in"]}), 2, "image"))
+        different = copy.deepcopy(good)
+        different["hold"]["address"] = "different@example.test"
+        cases.append(("different hold address", different, 1, "tie the held address"))
         late = copy.deepcopy(good)
         late["probes"][4]["at_ms"] = 11200
         cases.append(("stopped cipher reader", late, 1, "cipher-1"))
@@ -190,10 +204,33 @@ class HoldChecks(unittest.TestCase):
         cases.append(("reverse issuer switch", back, 1, "issuer-2 has unexpected issuers"))
         lapsed = copy.deepcopy(good)
         lapsed["probes"][9].update(status=200, code="")
-        cases.append(("new replica serves during the issuer update", lapsed, 1, "during issuer-2"))
+        cases.append(("new replica serves during the issuer update", lapsed, 1, "dispatch-new-1 returned 200"))
         both = copy.deepcopy(good)
         both["rollout"][1]["serving"][1]["replica"] = "dispatch-unknown"
         cases.append(("first update replaces both replicas", both, 1, "did not preserve"))
+        for name, replica, at in [
+            ("retired replica still serves", "dispatch-1", 1450),
+            ("new replica serves before snapshot", "dispatch-new-1", 1300),
+            ("unlisted replica still serves", "dispatch-3", 1500),
+        ]:
+            bad = copy.deepcopy(good)
+            bad["probes"].append(probe("dispatch", replica, at))
+            cases.append((name, bad, 1, f"{replica} returned 200"))
+        issuer = copy.deepcopy(good)
+        for snapshot in issuer["rollout"][:2]:
+            snapshot["serving"][1]["issuer"] = "signin"
+        cases.append(("stream update changes the issuer", issuer, 1, "changed issuer before the hold"))
+        stream = copy.deepcopy(good)
+        stream["rollout"][2]["serving"][1]["stream"] = False
+        cases.append(("stream update omits settings", stream, 1, "stream-2 has unexpected stream settings"))
+        renewal = copy.deepcopy(good)
+        renewal["renewal"]["at_ms"] = 380
+        for row in renewal["probes"][:3]:
+            row["at_ms"] = 360
+        cases.append(("renewal before activation", renewal, 1, "renewal and commit must follow activation"))
+        clock = copy.deepcopy(good)
+        clock["rollout"][2]["at_ms"] = clock["rollout"][1]["at_ms"]
+        cases.append(("rollout clock repeats", clock, 1, "clock did not advance"))
         for name, data, status, text in cases:
             with self.subTest(name=name):
                 self.run_check("bound-live", ["--rig", "--switch"], data,
@@ -209,6 +246,8 @@ class HoldChecks(unittest.TestCase):
             ("legacy hold recorded", legacy, ["ada@example.test"], 1,
              "Dispatch has held_since or legacy holds: ada@example.test"),
             ("missing sign-in hold", legacy, [], 1, "sign-in has no hold for ada@example.test"),
+            ("empty legacy column", dict(empty, dispatch=dict(legacy_column=True, held=[])), [], 1, "Dispatch has held_since"),
+            ("sign-in record without Dispatch row", empty, ["hold@example.test"], 1, "hold@example.test"),
             ("cipher holds", cipher, [], 1, "fran@example.test"),
             ("unread sign-in", empty, None, 2, "UNKNOWN"),
             ("unread Dispatch", dict(cipher=[]), [], 2, "Dispatch"),
@@ -235,6 +274,10 @@ class HoldChecks(unittest.TestCase):
         no_history = copy.deepcopy(good)
         no_history["replicas"][1]["history"] = 503
         cases.append(("history error", no_history, 1, "sign-in-1"))
+        drift = copy.deepcopy(good)
+        drift["replicas"][1]["signing_key"] = "key-b"
+        cases.append(("replicas disagree on key", drift, 1, "different signing keys"))
+        cases.append(("missing configured consumer", dict(good, readers=good["readers"][:2]), 1, "envoy-broker"))
         mismatch = copy.deepcopy(good)
         mismatch["readers"][1]["serving"][0]["signing_key"] = "wrong"
         cases.append(("different key", mismatch, 1, "cipherd-0"))
@@ -243,9 +286,11 @@ class HoldChecks(unittest.TestCase):
         cases.append(("missing redirect", redirect, 1, "redirect"))
         for field in ("enforcing_build", "stream", "recorded"):
             bad = copy.deepcopy(good)
+            bad["active"] = False
             bad["readers"][0]["serving"][0][field] = False
             cases.append((field, bad, 1, "dispatch-0"))
         three = copy.deepcopy(good)
+        three["active"] = False
         three["readers"][0]["instances"].append(dict(name="dispatch-older-1", events=EVENTS[:3]))
         cases.append(("older instance declares three", three, 1, "dispatch-older-1"))
         no_reader = copy.deepcopy(good)
@@ -263,6 +308,9 @@ class HoldChecks(unittest.TestCase):
     def test_signin_rig(self):
         good = burst_observations()
         cases = [("complete", good, 0, "holds=100 consumers=3")]
+        cases.append(("shared staging in burst", dict(good, isolated=False), 1, "isolated rig required"))
+        cases.append(("unknown burst image", dict(good, images={"cipher": IMAGES["cipher"]}), 2, "image"))
+        cases.append(("missing burst consumer", dict(good, consumers=["dispatch", "cipherd"]), 1, "envoy-broker"))
         pool = copy.deepcopy(good)
         pool["max_pool_wait_ms"]["cipher"] = 101
         cases.append(("pool with two connections", pool, 1, "cipher"))
