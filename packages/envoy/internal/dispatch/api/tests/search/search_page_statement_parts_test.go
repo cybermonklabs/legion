@@ -119,14 +119,15 @@ func logPageBenchParts(t *testing.T, database *store.Store, kinds, form, class s
 	for _, part := range parts {
 		var walls, backends, pods []float64
 		rows := 0
+		search := ""
 		var failure error
 		for range runs {
-			wall, backend, pod, count, err := replayPageBenchPart(database, part)
+			wall, backend, pod, count, ef, err := replayPageBenchPart(database, part)
 			if err != nil {
 				failure = err
 				break
 			}
-			walls, rows = append(walls, wall), count
+			walls, rows, search = append(walls, wall), count, ef
 			if backend >= 0 {
 				backends = append(backends, backend)
 			}
@@ -138,45 +139,57 @@ func logPageBenchParts(t *testing.T, database *store.Store, kinds, form, class s
 			t.Logf("PART kinds=%s form=%s class=%s part=%s kind=%s error %v", kinds, form, class, part.name, part.kind, failure)
 			continue
 		}
-		t.Logf("PART kinds=%s form=%s class=%s part=%s kind=%s wall_median_ms=%.2f backend_cpu_median_ms=%.2f pod_cpu_median_ms=%.2f wall_p95_ms=%.2f runs=%d rows=%d recorded_ms=%.2f",
+		t.Logf("PART kinds=%s form=%s class=%s part=%s kind=%s wall_median_ms=%.2f backend_cpu_median_ms=%.2f pod_cpu_median_ms=%.2f wall_p95_ms=%.2f runs=%d rows=%d recorded_ms=%.2f ef_search=%s",
 			kinds, form, class, part.name, part.kind, pageBenchPercentile(walls, 0.5), pageBenchPercentile(backends, 0.5), pageBenchPercentile(pods, 0.5),
-			pageBenchPercentile(walls, 0.95), len(walls), rows, part.statement.took)
+			pageBenchPercentile(walls, 0.95), len(walls), rows, part.statement.took, search)
 	}
 }
 
-func replayPageBenchPart(database *store.Store, part pageBenchPart) (wall, backend, pod float64, count int, err error) {
+func replayPageBenchPart(database *store.Store, part pageBenchPart) (wall, backend, pod float64, count int, search string, err error) {
 	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return 0, 0, 0, 0, fmt.Errorf("begin: %w", err)
+		return 0, 0, 0, 0, "", fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	for _, setting := range replayedSettings(part.statement.settings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
-			return 0, 0, 0, 0, fmt.Errorf("send the recorded settings: %w", err)
+			return 0, 0, 0, 0, "", fmt.Errorf("send the recorded settings: %w", err)
 		}
 	}
 	for _, earlier := range part.before {
 		if _, err := tx.Exec(ctx, earlier.sql, earlier.args...); err != nil {
-			return 0, 0, 0, 0, fmt.Errorf("send the batch's settings: %w", pageBenchFailure(err))
+			return 0, 0, 0, 0, "", fmt.Errorf("send the batch's settings: %w", pageBenchFailure(err))
 		}
 	}
 	if _, err := tx.Exec(ctx, "set local statement_timeout = '120s'"); err != nil {
-		return 0, 0, 0, 0, err
+		return 0, 0, 0, 0, "", err
+	}
+	if err := tx.QueryRow(ctx, `select coalesce(current_setting('hnsw.ef_search', true), '')`).Scan(&search); err != nil {
+		return 0, 0, 0, 0, "", err
 	}
 	backendBefore, backendOK := pageBenchBackendCPU(ctx, tx)
 	podBefore, podOK := pageBenchPodCPU(database)
 	started := time.Now()
 	rows, err := tx.Query(ctx, part.statement.sql, part.statement.args...)
 	if err != nil {
-		return 0, 0, 0, 0, pageBenchFailure(err)
+		return 0, 0, 0, 0, "", pageBenchFailure(err)
 	}
 	for rows.Next() {
 		count++
+		values, err := rows.Values()
+		if err != nil {
+			continue
+		}
+		for _, value := range values {
+			if elements, ok := value.([]any); ok {
+				count += len(elements) - 1
+			}
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, 0, 0, 0, pageBenchFailure(err)
+		return 0, 0, 0, 0, "", pageBenchFailure(err)
 	}
 	wall = pageBenchMS(time.Since(started))
 	backend, pod = -1, -1
@@ -186,5 +199,5 @@ func replayPageBenchPart(database *store.Store, part pageBenchPart) (wall, backe
 	if podAfter, ok := pageBenchPodCPU(database); ok && podOK {
 		pod = podAfter - podBefore
 	}
-	return wall, backend, pod, count, nil
+	return wall, backend, pod, count, search, nil
 }

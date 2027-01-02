@@ -190,7 +190,7 @@ func (q *meaningQueue) mergeDepth(arm *meaningVectorArmKind) int {
 }
 
 func (q *meaningQueue) walkSearch(arm *meaningVectorArmKind) string {
-	return strconv.Itoa(min(q.walkDepth(arm), meaningWalkSearchTop))
+	return strconv.Itoa(min(cmp.Or(Of(q.s).meaningGraphKindOf(arm).Search, q.walkDepth(arm)), meaningWalkSearchTop))
 }
 
 const meaningWalkSearchTop = 1000

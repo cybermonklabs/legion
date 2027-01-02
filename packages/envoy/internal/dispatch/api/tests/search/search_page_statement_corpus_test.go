@@ -64,7 +64,7 @@ func TestPageStatementOnCorpus(t *testing.T) {
 	}
 	recorder := &pageBenchRecorder{settings: map[*pgx.Conn][]string{}, started: map[*pgx.Conn]time.Time{}}
 	traced := storetest.TracedStore(t, database, recorder)
-	handler, deps := newPageBenchHandler(t, traced, corpusQueryEmbedder(t, database))
+	handler, deps, served := newPageBenchHandler(t, traced, corpusQueryEmbedder(t, database))
 	testserver.SeedMember(t, database, deps, pageBenchReader, "full", "")
 	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/search?q=reads&keywords_only=true", nil, pageBenchReader); response.Code != http.StatusOK {
 		t.Fatalf("the search that drains the queue: status=%d", response.Code)
@@ -101,15 +101,31 @@ func TestPageStatementOnCorpus(t *testing.T) {
 	}
 
 	queries := append(corpusReadsQueries(t, database), corpusReadsQuery{class: "meaning-only", text: "zqxvbnmeaningword"})
+	queries = append(queries, corpusReadsQuery{class: "two-common", text: queries[0].text + " " + queries[1].text},
+		corpusReadsQuery{class: "two-rare", text: queries[1].text + " " + queries[2].text})
 	searches, runs := pageBenchCount("PAGE_BENCH_SEARCHES", 7), pageBenchCount("PAGE_BENCH_RUNS", 20)
 	planned := map[string]bool{}
 	forms := os.Getenv("PAGE_BENCH_FORMS")
 	for _, form := range []struct {
 		name   string
 		header string
-	}{{"today", ""}, {"arms", "on"}, {"all", "all"}} {
+		ask    func(store.MeaningGraphKind) store.MeaningGraphKind
+	}{
+		{"today", "", nil},
+		{"arms", "on", nil},
+		{"walk150", "on", pageBenchAskWalk(0, 150, 400, 400)},
+		{"wide1000", "on", pageBenchAskWalk(1000, 400, 400, 400)},
+		{"all", "all", nil},
+	} {
 		if forms != "" && !slices.Contains(strings.Split(forms, ","), form.name) {
 			continue
+		}
+		served.Hooks.MeaningGraphTuning = form.ask
+		if form.ask != nil {
+			for _, kind := range store.MeaningGraphKinds {
+				tuned := form.ask(kind)
+				t.Logf("DIAG form=%s graph_kind=%s exact_bound=%d L=%d D=%d one_project=%d search=%d", form.name, tuned.Key, tuned.ExactBound, tuned.L, tuned.D, tuned.OneProjectDepth, tuned.Search)
+			}
 		}
 		for _, query := range queries {
 			values := url.Values{"q": {query.text}, "limit": {"20"}}
@@ -129,6 +145,7 @@ func TestPageStatementOnCorpus(t *testing.T) {
 				routes = append(routes, pageBenchMS(time.Since(started)))
 				if podAfter, afterOK := pageBenchPodCPU(database); podOK && afterOK {
 					pods = append(pods, podAfter-podBefore)
+					t.Logf("EACH form=%s class=%s route_ms=%.1f pod_cpu_ms=%.1f", form.name, query.class, routes[len(routes)-1], podAfter-podBefore)
 				}
 				statements = recorder.take()
 				sum := 0.0
@@ -495,7 +512,17 @@ func (r *pageBenchRecorder) take() []pageBenchStatement {
 	return taken
 }
 
-func newPageBenchHandler(t *testing.T, database *store.Store, embedder embed.Embedder) (http.Handler, core.Deps) {
+func pageBenchAskWalk(search, rows, merged, oneProject int) func(store.MeaningGraphKind) store.MeaningGraphKind {
+	bound := pageBenchCount("PAGE_BENCH_ASK_BOUND", 4079)
+	return func(kind store.MeaningGraphKind) store.MeaningGraphKind {
+		if kind.Key == "ask" {
+			kind.ExactBound, kind.Search, kind.L, kind.D, kind.OneProjectDepth = bound, search, rows, merged, oneProject
+		}
+		return kind
+	}
+}
+
+func newPageBenchHandler(t *testing.T, database *store.Store, embedder embed.Embedder) (http.Handler, core.Deps, *api.ServerForTest) {
 	t.Helper()
 	broker := events.NewBroker()
 	documentService := docs.New(docs.Deps{
@@ -518,8 +545,9 @@ func newPageBenchHandler(t *testing.T, database *store.Store, embedder embed.Emb
 		t.Fatalf("create the API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	testcleanup.Add(t, api.Register(mux, t.Context(), deps).Wait)
-	return mux, deps
+	served := api.RegisterForTest(mux, t.Context(), deps)
+	testcleanup.Add(t, api.ServerBackgroundForTest(served).Wait)
+	return mux, deps, served
 }
 
 func pageBenchMS(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }

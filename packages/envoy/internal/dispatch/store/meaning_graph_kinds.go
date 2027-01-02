@@ -15,6 +15,7 @@ type MeaningGraphKind struct {
 	ExactBound           int
 	BytesPerRow          int
 	L, D                 int
+	Search               int
 	OneProjectDepth      int
 	FilteredExactWindows int64
 	FilteredPassRows     int64
