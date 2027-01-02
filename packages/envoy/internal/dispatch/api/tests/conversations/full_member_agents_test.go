@@ -99,7 +99,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	onIssue := apitest.CreateIssueMessage(t, rig.Handler, issues[publicProject], map[string]any{"body": "A question.", "target": "session:" + readOnIssue, "delivery": "btw"}, member).ID
 	mint := func(name string, scopes []string, projects ...string) string {
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens",
 			map[string]any{"name": name, "scopes": scopes, "projects": projects}, member)
 		return apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint "+name, minted, http.StatusCreated)).Token
 	}
@@ -250,7 +250,7 @@ func TestAFullMemberFindsNoAgentWhoseTokenLostAPrivateProjectThatTheyAreNotOn(t 
 		sent := apitest.PostAgentMessage(t, rig.Handler, agent, map[string]any{"body": "A question.", "delivery": "btw"}, member)
 		conversations[agent] = apitest.DecodeBody[model.Message](t, apitest.WantStatus(t, "ask "+agent, sent, http.StatusCreated)).ID
 	}
-	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.AgentTokensPath,
 		map[string]any{"name": "a token for the public project", "scopes": []string{model.ScopePerson}, "projects": []string{publicProject}}, member)
 	personal := apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint the member's token", minted, http.StatusCreated)).Token
 	held := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)

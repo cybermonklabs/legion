@@ -72,7 +72,7 @@ type AppContext struct {
 	conversationTreeOff            bool
 	rumScript                      []byte
 	rumIntakeURL                   url.URL
-	endedV2, goingV2               endedRoutes
+	endedV1, endedV2, goingV2      endedRoutes
 }
 
 // AppContextOptions is the explicit-injection bundle startup_services.go assembles
@@ -301,6 +301,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		conversationTreeOff: opts.ConversationTreeOff,
 		rumScript:           rumScript,
 		rumIntakeURL:        rumIntakeURL,
+		endedV1:             newEndedRoutes(endedV1Routes),
 		endedV2:             newEndedRoutes(EndedV2Routes),
 		goingV2:             newEndedRoutes(goingV2Routes),
 	}, nil

@@ -579,7 +579,7 @@ func v2IssueContinuationReadsTheWholeListOnceOnABuiltServer(t *testing.T, part i
 	var mintedReadOnly struct {
 		Token string `json:"token"`
 	}
-	mintResp := sendAs(t, member, http.MethodPost, "/api/v1/me/agent-tokens",
+	mintResp := sendAs(t, member, http.MethodPost, "/api/v2/me/agent-tokens",
 		`{"name":"continuation-built-reader","scopes":["`+model.ScopeRead+`","`+model.ScopePerson+`"]}`)
 	if mintResp.status != http.StatusCreated || json.Unmarshal(mintResp.body, &mintedReadOnly) != nil || mintedReadOnly.Token == "" {
 		t.Fatalf("mint read-only personal token: %s", mintResp)

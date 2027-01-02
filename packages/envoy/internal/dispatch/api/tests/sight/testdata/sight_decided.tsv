@@ -371,9 +371,6 @@ collaborator	GET /api/v2/issues/{key}/collaborators	items[].session_id
 counted	POST /api/v1/issues/{key}/status-change	(status 409 PARENT_STATUS_CONFLICT)
 item	GET /api/v1/issues/{key}/events	[].payload.result_id
 item	GET /api/v2/issues/{key}/events	items[].payload.result_id
-person	GET /api/v1/people	[].email
-person	GET /api/v1/people	[].name
-person	GET /api/v1/users	users[].login
 person	GET /api/v2/users	items[].login
 person	GET /api/v2/users	items[].name
 priority	GET /api/v1/priorities	priorities[].title

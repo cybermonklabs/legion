@@ -1,0 +1,13 @@
+kind: Removed
+body: |-
+  The `/api/v1` document (`schemas/dispatch-openapi/`) no longer describes 14 routes that answer `410 API_V1_ENDED`:
+  `GET /credential-grants`, `POST /credential-grants/{id}/revoke`, `POST /credential-requests/machine-lookup`,
+  `POST /credential-requests/{id}/deny`, `POST /credential-requests/{id}/dismiss`, `GET /credentials/capabilities`,
+  `GET` and `POST /me/agent-tokens`, `PATCH` and `DELETE /me/agent-tokens/{id}`, `GET /people`,
+  `GET /users`, `GET /repositories/{owner}/{repo}/snippet` and `GET /settings/architecture-sources`.
+  `@legion/contracts` no longer exports the types that only they used:
+  - `ApproverGrantsResponse`, `DirectoryPerson`, `DispatchUser`, `ListUsersResponse` and `StateResponse` are gone. The `/api/v2` answers have types of their own.
+  - Import `AgentToken`, `ApproverGrantResp`, `CreateAgentTokenInput`, `CreatedAgentToken`, `CredentialCapabilities`, `DismissResponse`, `GitHubSnippetAnswer`, `GitHubSnippetLines`, `MachineLookupRequest`, `RecordDecisionResp`, `RecordEnrollmentResp`, `RecordResponse` and `UpdateAgentTokenScopesInput` from `@legion/contracts/dispatch-api-v2`.
+time: 2027-01-01T06:00:00Z
+custom:
+  Issue: INFRA-10470

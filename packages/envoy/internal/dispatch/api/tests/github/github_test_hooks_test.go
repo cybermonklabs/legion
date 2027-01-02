@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -43,7 +42,7 @@ func TestTheReadClaimHookEndsEachClaimOnce(t *testing.T) {
 	}
 }
 
-func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing.T) {
+func TestBothGitHubSnippetRoutesKeepTheOriginalValidationTime(t *testing.T) {
 	t.Parallel()
 	rig := newSnippetAuthorityRig(t, "PUBLIC")
 	answer, _ := testserver.SnippetAnswer(t, rig.response(t, 0, "alice", apitest.SnippetCommit, "main.go"))
@@ -51,7 +50,7 @@ func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing
 	apitest.SeedExec(t, rig.database, "aged visibility", `update github_repository_visibility set validated_at = now() - interval '23 hours'`)
 	ofRepository := apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12)
 	for _, target := range []string{
-		strings.Replace(ofRepository, "v2", "v1", 1), ofRepository, apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
+		ofRepository, apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
 	} {
 		response := apitest.DispatchRequest(t, rig.handlers[1], http.MethodGet, target, nil, "alice")
 		answer, _ := testserver.SnippetAnswer(t, response)
@@ -69,30 +68,24 @@ func TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime(t *testing
 	}
 }
 
-func TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders(t *testing.T) {
+func TestBothGitHubSnippetRoutesDeclareTheAuthorityHeaders(t *testing.T) {
 	t.Parallel()
-	testserver.EachOpenAPIVersion(t, func(t *testing.T, version core.ApiVersionForTest) {
-		var document struct {
-			Paths map[string]map[string]struct {
-				Responses map[string]struct {
-					Headers map[string]any `json:"headers"`
-				} `json:"responses"`
-			} `json:"paths"`
-		}
-		if err := json.Unmarshal(testserver.RenderOpenAPI(t, version), &document); err != nil {
-			t.Fatal(err)
-		}
-		paths := []string{fmt.Sprintf("/api/v%d/repositories/{owner}/{repo}/snippet", version)}
-		if version == core.ApiV2ForTest {
-			paths = append(paths, "/api/v2/snippets")
-		}
-		for _, path := range paths {
-			headers := document.Paths[path]["get"].Responses["200"].Headers
-			for _, name := range []string{"Cache-Control", "X-Dispatch-Snippet-Repository-ID", "X-Dispatch-Snippet-Validity-Ms"} {
-				if headers[name] == nil {
-					t.Fatalf("%s schema does not declare %s", path, name)
-				}
+	var document struct {
+		Paths map[string]map[string]struct {
+			Responses map[string]struct {
+				Headers map[string]any `json:"headers"`
+			} `json:"responses"`
+		} `json:"paths"`
+	}
+	if err := json.Unmarshal(testserver.RenderOpenAPI(t, core.ApiV2ForTest), &document); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/api/v2/repositories/{owner}/{repo}/snippet", "/api/v2/snippets"} {
+		headers := document.Paths[path]["get"].Responses["200"].Headers
+		for _, name := range []string{"Cache-Control", "X-Dispatch-Snippet-Repository-ID", "X-Dispatch-Snippet-Validity-Ms"} {
+			if headers[name] == nil {
+				t.Fatalf("%s schema does not declare %s", path, name)
 			}
 		}
-	})
+	}
 }

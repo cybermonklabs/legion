@@ -1,7 +1,6 @@
 package access
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -119,7 +118,7 @@ type credentialDecisionInput struct {
 	Scopes *[]string `json:"scopes,omitempty"`
 }
 
-func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor, approve bool) (cipherwire.DecideRequest, bool) {
+func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model.Actor) (cipherwire.DecideRequest, bool) {
 	body, ok := s.readRelayBody(w, r)
 	if !ok {
 		return cipherwire.DecideRequest{}, false
@@ -131,11 +130,7 @@ func (s *Server) decisionFor(w http.ResponseWriter, r *http.Request, actor model
 			return cipherwire.DecideRequest{}, false
 		}
 	}
-	decision := cipherwire.DecideRequest{Approver: model.CanonicalLogin(actor.ID), Code: input.Code}
-	if approve {
-		decision.Scopes = input.Scopes
-	}
-	return decision, true
+	return cipherwire.DecideRequest{Approver: model.CanonicalLogin(actor.ID), Code: input.Code, Scopes: input.Scopes}, true
 }
 
 func (s *Server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
@@ -160,86 +155,11 @@ func (s *Server) approveCredentialRecord(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	decision, ok := s.decisionFor(w, r, actor, true)
+	decision, ok := s.decisionFor(w, r, actor)
 	if !ok {
 		return
 	}
 	answer, err := client.Approve(r.Context(), r.PathValue("id"), decision, BrokerApproverAtBrowser(r))
-	s.RelayBrokerResponse(w, r, answer.Body, err)
-}
-
-func (s *Server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	decision, ok := s.decisionFor(w, r, actor, false)
-	if !ok {
-		return
-	}
-	answer, err := client.Deny(r.Context(), r.PathValue("id"), decision, BrokerApproverAtBrowser(r))
-	s.RelayBrokerResponse(w, r, answer.Body, err)
-}
-
-func (s *Server) machineLookup(w http.ResponseWriter, r *http.Request) (cipherwire.MachineLookupRequest, bool) {
-	var lookup cipherwire.MachineLookupRequest
-	body, ok := s.readRelayBody(w, r)
-	if !ok {
-		return lookup, false
-	}
-	decoder := json.NewDecoder(bytes.NewReader(body))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&lookup); err != nil || !json.Valid(body) {
-		code := apicode.InvalidLookup
-		apirefusal.WriteBody(w, r, refusalform.V1, apicode.Relayed(code.Name(), code.Status()), 0, func(string) any {
-			return BrokerRefusalV2{Code: code.Name(), Error: BrokerFixedMessages[code]}
-		})
-		return lookup, false
-	}
-	return lookup, true
-}
-
-func (s *Server) lookupMachineCredential(w http.ResponseWriter, r *http.Request) {
-	_, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	lookup, ok := s.machineLookup(w, r)
-	if !ok {
-		return
-	}
-	answer, err := client.MachineLookup(r.Context(), lookup, BrokerApproverAtBrowser(r))
-	s.RelayBrokerResponse(w, r, answer.Body, err)
-}
-
-func (s *Server) dismissCredentialRecord(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	answer, err := client.Dismiss(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
-	s.RelayBrokerResponse(w, r, answer.Body, err)
-}
-
-func (s *Server) listCredentialGrants(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	login, ok := resolveApproverMe(w, r, actor)
-	if !ok {
-		return
-	}
-	answer, err := client.Grants(r.Context(), login)
-	s.RelayBrokerResponse(w, r, answer.Body, err)
-}
-
-func (s *Server) revokeCredentialGrant(w http.ResponseWriter, r *http.Request) {
-	actor, client, ok := s.BrokerCaller(w, r)
-	if !ok {
-		return
-	}
-	answer, err := client.RevokeByApprover(r.Context(), r.PathValue("id"), model.CanonicalLogin(actor.ID))
 	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 

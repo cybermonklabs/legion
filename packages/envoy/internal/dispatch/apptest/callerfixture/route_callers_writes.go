@@ -379,23 +379,11 @@ func CallerWriteSends() map[string]CallerWrite {
 	})
 	add("POST /api/v1/projects/{key}/results", project("/results", callerPassingResult))
 
-	broker := func(path, action string, body any, answer func(record string) any) CallerWrite {
-		return func(t *testing.T, tour *testserver.RouteTour) CallerSend {
-			record := "caller-" + uuid.NewString()
-			tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+action, http.StatusOK, answer(record))
-			return CallerSend{Target: path + record + action, Body: body}
-		}
-	}
-	add("POST /api/v1/credential-requests/{id}/approve", broker("/api/v1/credential-requests/", "/approve", map[string]any{"code": "ABCD-1234"},
-		func(string) any { return map[string]any{"credential_id": "caller-credential", "state": "approved"} }))
-	add("POST /api/v1/credential-requests/{id}/deny", broker("/api/v1/credential-requests/", "/deny", map[string]any{"code": "ABCD-1234"},
-		func(string) any { return map[string]any{"state": "denied"} }))
-	add("POST /api/v1/credential-requests/{id}/dismiss", broker("/api/v1/credential-requests/", "/dismiss", nil,
-		func(record string) any {
-			return map[string]any{"record_id": record, "dismissed_by": "alice", "dismissed_at": "2026-11-19T00:00:00Z"}
-		}))
-	add("POST /api/v1/credential-grants/{id}/revoke", func(*testing.T, *testserver.RouteTour) CallerSend {
-		return CallerSend{Target: "/api/v1/credential-grants/" + uuid.NewString() + "/revoke"}
+	add("POST /api/v1/credential-requests/{id}/approve", func(t *testing.T, tour *testserver.RouteTour) CallerSend {
+		record := "caller-" + uuid.NewString()
+		tour.Secrets.Answer(http.MethodPost, "/v1/credential-requests/"+record+"/approve", http.StatusOK,
+			map[string]any{"credential_id": "caller-credential", "state": "approved"})
+		return CallerSend{Target: "/api/v1/credential-requests/" + record + "/approve", Body: map[string]any{"code": "ABCD-1234"}}
 	})
 
 	add("PATCH /api/v1/asks/{id}", byID("/api/v1/asks/", "", aliceAsk, map[string]any{"question": "Which way does alice go now?"}))

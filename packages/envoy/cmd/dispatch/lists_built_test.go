@@ -95,7 +95,7 @@ func (p *dispatchProcess) personalToken(t *testing.T, login string, scopes ...st
 	if err != nil {
 		t.Fatalf("encode %s's token request: %v", login, err)
 	}
-	answer := p.send(t, http.MethodPost, "/api/v1/me/agent-tokens", string(body), asUser(login))
+	answer := p.send(t, http.MethodPost, "/api/v2/me/agent-tokens", string(body), asUser(login))
 	var minted struct {
 		Token string `json:"token"`
 	}

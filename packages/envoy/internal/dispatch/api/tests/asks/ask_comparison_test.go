@@ -123,7 +123,7 @@ func (w *comparisonWorld) tokenInDemo(person string, also ...string) string {
 
 func (w *comparisonWorld) mintedInDemo(person string, also ...string) apitest.AgentTokenResponse {
 	w.Helper()
-	minted := apitest.DispatchRequest(w.T, w.handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := apitest.DispatchRequest(w.T, w.handler, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": "helper", "projects": append([]string{"DEMO"}, also...)}, person)
 	if minted.Code != http.StatusCreated {
 		w.Fatalf("mint %s's token: %d %s", person, minted.Code, minted.Body.String())

@@ -253,7 +253,7 @@ func TestMyRepliesCountsASessionUnderThePersonsOwnToken(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Own token", "A spec")
-	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "mine"}, "alice")
+	minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "mine"}, "alice")
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint token: status=%d body=%s", minted.Code, minted.Body.String())
 	}

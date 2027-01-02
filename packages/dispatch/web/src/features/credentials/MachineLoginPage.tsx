@@ -1,5 +1,6 @@
-import type { DecisionResponse, RecordResponse } from "@legion/contracts";
+import type { DecisionResponse } from "@legion/contracts";
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
+import type { RecordResponse } from "@legion/contracts/dispatch-api-v2";
 import { Button, Field, Input } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, type ReactNode, useId, useState } from "react";

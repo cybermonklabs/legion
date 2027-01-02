@@ -225,7 +225,7 @@ func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 				apitest.SeedExec(t, db, "make VAULT private", `update projects set owner='alice', visibility='private' where key='VAULT'`)
 				apitest.E4IssueTitle(t, mux, private, "alice", privateTitle)
 				for _, login := range []string{"alice", "bob"} {
-					caller, human, err := api.ServerOptionalActorForTest(served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
+					caller, human, err := api.ServerOptionalActorForTest(served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/users", nil, login))
 					if err != nil || !human {
 						t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 					}
@@ -475,7 +475,7 @@ func e4RequireRunHidden(t *testing.T, mux http.Handler, id, login, hidden string
 
 func e4RequireProjectAccess(t *testing.T, served *api.ServerForTest, login, project string, want bool) {
 	t.Helper()
-	caller, human, err := api.ServerOptionalActorForTest(served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, login))
+	caller, human, err := api.ServerOptionalActorForTest(served, apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/users", nil, login))
 	if err != nil || !human {
 		t.Fatalf("resolve %s: human=%t err=%v", login, human, err)
 	}
@@ -872,7 +872,7 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 			}
 			requireAccess := func(cookie *http.Cookie, login string, want bool) {
 				t.Helper()
-				request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v1/people", nil, "").WithContext(ctx)
+				request := apitest.NewDispatchRequest(t, http.MethodGet, "/api/v2/users", nil, "").WithContext(ctx)
 				request.AddCookie(cookie)
 				caller, human, err := api.ServerOptionalActorForTest(served, request)
 				if err != nil || !human || caller.ID != login {

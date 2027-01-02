@@ -183,10 +183,8 @@ func TestTheSnippetReadsDeclareEachQueryKeyThatTheyRefuseARequestWithout(t *test
 	t.Parallel()
 	rig := newSnippetRig(t)
 	publicProjectNaming(t, rig, "OPEN", apitest.SnippetRepository)
-	ofRepository := apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12)
 	targets := map[string]string{
-		"/api/v1/repositories/{owner}/{repo}/snippet": strings.Replace(ofRepository, "/api/v2", "/api/v1", 1),
-		"/api/v2/repositories/{owner}/{repo}/snippet": ofRepository,
+		"/api/v2/repositories/{owner}/{repo}/snippet": apitest.SnippetTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
 		"/api/v2/snippets": apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
 	}
 	routes := api.ServerRoutesForTest(testserver.DirectServer(rig.Deps))

@@ -96,8 +96,6 @@ func plantQuestion(t *testing.T, database *store.Store, person, project, words s
 		graphstore.KindInteraction, id, graphstore.TupleAuthoredBy, graphstore.KindPerson, person)
 }
 
-// plantDeliveryOfAHiddenAgentsMessage gives the person an agent in SEEN that got a direct message from an agent of HIDDEN.
-// That one writes as its person, so the parties of the message don't name it.
 func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, person string) {
 	t.Helper()
 	agent := "session-of-SEEN-" + uuid.NewString()
@@ -112,8 +110,7 @@ func plantDeliveryOfAHiddenAgentsMessage(t *testing.T, database *store.Store, pe
 }
 
 type listReader struct {
-	name string
-	// session is false for a person at the sign-in and for a personal token.
+	name    string
 	session bool
 	get     func(t *testing.T, target string) *httptest.ResponseRecorder
 	send    func(t *testing.T, method, target string, body any) *httptest.ResponseRecorder
@@ -200,12 +197,13 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		return []string{"A remark on " + of + ".", "A remark on " + of + "'s document.", of + "'s rule", "An unplaced rule on " + of, "A verdict on " + of, "A finding on " + of,
 			"A chained verdict on " + of, "A risk heading on " + of, "What is " + of + " for?"}
 	}
+	sourcesOf := func(project string) string { return "/api/v2/projects/" + project + "/architecture-sources" }
 	rows := []struct {
 		target       string
 		seen, hidden []string
 	}{
 		{"/api/v1/settings/project-default-assignees", []string{apitest.SightSeen}, []string{apitest.SightHidden}},
-		{"/api/v1/settings/architecture-sources", []string{"acme/seen", "/projects/SEEN/"}, []string{"acme/hidden", "/projects/HIDDEN/", "At work in HIDDEN"}},
+		{sourcesOf(apitest.SightSeen), []string{"acme/seen"}, []string{"At work in HIDDEN"}},
 		{"/api/v1/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v2/settings/new-issue", []string{"filed-by-hand"}, []string{apitest.SightHiddenSession}},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", written(apitest.SightSeen), append(written(apitest.SightHidden), "At work in HIDDEN")},
@@ -213,8 +211,6 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		{"/api/v1/people/" + apitest.SightControl + "/nodes", []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?person=" + apitest.SightControl, []string{"A remark on SEEN.", graphstore.TupleDeliveredTo}, []string{"A remark on HIDDEN.", reachesAPrivateAgent}},
 		{"/api/v2/nodes?project=" + apitest.SightSeen + "&person=" + apitest.BrokerTestPerson, []string{"A remark on SEEN."}, nil},
-		{"/api/v1/people", []string{apitest.SightControl}, nil},
-		{"/api/v1/users", []string{apitest.SightControl}, nil},
 		{"/api/v2/users", []string{apitest.SightControl}, nil},
 	}
 	personPages := []string{"/api/v1/people/%s/nodes", "/api/v2/nodes?person=%s"}
@@ -248,13 +244,24 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 			}
 		}
 	}
+	hiddenSources := []string{"acme/hidden", "At work in HIDDEN"}
+	for _, reader := range members {
+		require("while HIDDEN is private", reader, sourcesOf(apitest.SightHidden), hiddenSources, nil)
+	}
 	for _, reader := range others {
-		of := func(project string) string {
-			response := reader.get(t, "/api/v2/nodes?project="+project+"&person="+apitest.BrokerTestPerson)
-			return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), project, "THE-KEY")
-		}
-		if hidden, missing := of(apitest.SightHidden), of("NOSUCH"); hidden != missing {
-			t.Errorf("the nodes of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", reader.name, hidden, missing)
+		for what, target := range map[string]func(project string) string{
+			"nodes": func(project string) string {
+				return "/api/v2/nodes?project=" + project + "&person=" + apitest.BrokerTestPerson
+			},
+			"architecture sources": sourcesOf,
+		} {
+			of := func(project string) string {
+				response := reader.get(t, target(project))
+				return strings.ReplaceAll(fmt.Sprintf("%d %s", response.Code, response.Body.String()), project, "THE-KEY")
+			}
+			if hidden, missing := of(apitest.SightHidden), of("NOSUCH"); hidden != missing {
+				t.Errorf("the %s of HIDDEN as %s: %s, want what a project that doesn't exist answers: %s", what, reader.name, hidden, missing)
+			}
 		}
 		for _, page := range personPages {
 			of := func(login string) string {
@@ -301,6 +308,9 @@ func TestTheseListsGiveAPrivateProjectToItsMembersAlone(t *testing.T) {
 		}
 	}
 	f.HiddenNoLonger(t)
+	for _, reader := range others {
+		require("while every project is public", reader, sourcesOf(apitest.SightHidden), hiddenSources, nil)
+	}
 	for _, row := range rows {
 		for _, reader := range others {
 			require("while every project is public", reader, row.target, slices.Concat(row.seen, row.hidden), nil)
@@ -314,7 +324,7 @@ func TestAQuestionAskedOutsideAnyProjectIsHeldToWhoAskedIt(t *testing.T) {
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
 	f := routedrives.SightFixtureOn(t, rig, nil)
 	personal := func(name string, projects ...string) string {
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": name, "projects": projects}, person)
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, apitest.AgentTokensPath, map[string]any{"name": name, "projects": projects}, person)
 		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
 		return apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token
 	}
@@ -536,16 +546,12 @@ func TestTheseListsReadAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		}
 		return judged, all
 	}
-	// A person's nodes are always held to the project of a check's result, so only the rule for a node tells their hiding
-	// form. Whether the page is shown is a statement of its own. While a project is private, two more statements find the
-	// person's sessions that the reader sees.
 	const ofAProject, ofANode = "->'sees'", access.Marker + "StoreNodeClause"
 	lists := []struct {
 		target, condition string
 		judged, hiding    int
 	}{
 		{"/api/v1/settings/project-default-assignees", ofAProject, 1, 0},
-		{"/api/v1/settings/architecture-sources", ofAProject, 1, 0},
 		{"/api/v2/words?reader=" + url.QueryEscape(apitest.SightOutsider), ofAProject, 1, 0},
 		{"/api/v1/people/" + apitest.BrokerTestPerson + "/nodes", ofANode, 2, 2},
 		{"/api/v2/nodes?person=" + apitest.BrokerTestPerson, ofANode, 2, 2},

@@ -263,7 +263,7 @@ func (s *rulesServer) requireStoredAsResults(t *testing.T, issue, id, head, stat
 
 func (s *rulesServer) attemptsReadOnlyToken(t *testing.T) string {
 	t.Helper()
-	answer := s.process.call(t, http.MethodPost, "/api/v1/me/agent-tokens", `{"name":"results rules read-only","scopes":["read"]}`, http.StatusCreated)
+	answer := s.process.call(t, http.MethodPost, "/api/v2/me/agent-tokens", `{"name":"results rules read-only","scopes":["read"]}`, http.StatusCreated)
 	var minted struct {
 		Token string `json:"token"`
 	}

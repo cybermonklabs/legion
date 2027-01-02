@@ -289,7 +289,7 @@ func TestUnreadableRowsLiveTester(t *testing.T) {
 	browser := unreadableCaller{name: "browser", headers: func(*testing.T, string, string) http.Header {
 		return http.Header{"Cookie": {openAPILiveCookie(signIn.cookie)}}
 	}}
-	minted := proof.send(t, browser, http.MethodPost, "/api/v1/me/agent-tokens", nil, `{"name":"Unreadable rows proof","scopes":["person"]}`)
+	minted := proof.send(t, browser, http.MethodPost, "/api/v2/me/agent-tokens", nil, `{"name":"Unreadable rows proof","scopes":["person"]}`)
 	minted.require(t, http.StatusCreated, "")
 	personalToken := openAPILiveJSON[struct{ Token string }](t, minted).Token
 	if personalToken == "" {

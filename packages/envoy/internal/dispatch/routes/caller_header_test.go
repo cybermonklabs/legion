@@ -197,7 +197,7 @@ func (rig *callerRig) personalToken(t *testing.T, owner callerCredential, name s
 	var minted struct {
 		Token string `json:"token"`
 	}
-	response := rig.send(t, owner, http.MethodPost, "/api/v1/me/agent-tokens", string(body), http.StatusCreated)
+	response := rig.send(t, owner, http.MethodPost, "/api/v2/me/agent-tokens", string(body), http.StatusCreated)
 	if err := json.Unmarshal(response.Body.Bytes(), &minted); err != nil || minted.Token == "" {
 		t.Fatalf("the minted token %s answers no plaintext (%v)", response.Body.String(), err)
 	}

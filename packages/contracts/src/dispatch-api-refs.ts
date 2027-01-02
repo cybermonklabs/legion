@@ -1,7 +1,7 @@
 import { z } from "zod";
-import type { GitHubSnippetAnswer } from "./dispatch-api.generated";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
 import type { GitHubSnippetMetadata } from "./dispatch-api-limits";
+import type { GitHubSnippetAnswer } from "./dispatch-api-v2.generated";
 import { lazySchema } from "./lazy-schema";
 
 export interface GitHubSnippetRead extends GitHubSnippetAnswer {

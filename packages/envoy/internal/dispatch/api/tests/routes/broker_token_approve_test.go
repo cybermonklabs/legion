@@ -22,15 +22,11 @@ import (
 )
 
 var credentialCreationRows = map[string][]string{
-	"POST /api/v1/me/agent-tokens":                    nil,
-	"PATCH /api/v1/me/agent-tokens/{id}":              nil,
-	"POST /api/v2/me/agent-tokens":                    nil,
-	"PATCH /api/v2/me/agent-tokens/{id}":              nil,
-	"POST /api/v1/credential-requests/machine-lookup": nil,
-	"POST /api/v1/credential-requests/{id}/approve":   nil,
-	"POST /api/v1/credential-requests/{id}/deny":      nil,
-	"POST /api/v2/machine-login-lookups":              nil,
-	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
+	"POST /api/v2/me/agent-tokens":                  nil,
+	"PATCH /api/v2/me/agent-tokens/{id}":            nil,
+	"POST /api/v1/credential-requests/{id}/approve": nil,
+	"POST /api/v2/machine-login-lookups":            nil,
+	"PUT /api/v2/credential-requests/{id}/state":    {"approved", "denied"},
 }
 
 func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *testing.T, routes []core.ApiRouteForTest) {

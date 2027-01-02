@@ -38,7 +38,7 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	person := asUser(dispatchTestLogin)
 	mint := func(t *testing.T, body map[string]any) httpAnswer {
 		t.Helper()
-		return process.send(t, http.MethodPost, "/api/v1/me/agent-tokens", encodedBody(t, body), person)
+		return process.send(t, http.MethodPost, "/api/v2/me/agent-tokens", encodedBody(t, body), person)
 	}
 	minted := func(t *testing.T, answer httpAnswer) expiringToken {
 		t.Helper()
@@ -72,11 +72,9 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Run("a mint naming no expires_at is listed 90 days after its created_at", func(t *testing.T) {
 		token := minted(t, mint(t, map[string]any{"name": "the default expiry", "scopes": []string{model.ScopePerson}}))
 		want := expiryDatabaseLater(t, database, token.CreatedAt, "90 days")
-		for _, list := range []string{"/api/v1", "/api/v2"} {
-			if listed := listedExpiringToken(t, process, list, token.ID); !listed.ExpiresAt.Equal(want) {
-				t.Errorf("GET %s/me/agent-tokens lists expires_at %s for created_at %s, want %s", list,
-					listed.ExpiresAt.Format(time.RFC3339Nano), token.CreatedAt.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
-			}
+		if listed := listedExpiringToken(t, process, token.ID); !listed.ExpiresAt.Equal(want) {
+			t.Errorf("the token list names expires_at %s for created_at %s, want %s",
+				listed.ExpiresAt.Format(time.RFC3339Nano), token.CreatedAt.Format(time.RFC3339Nano), want.Format(time.RFC3339Nano))
 		}
 	})
 
@@ -96,7 +94,7 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 	t.Run("a change of scopes keeps the expiry", func(t *testing.T) {
 		named := expiryDatabaseNow(t, database).Add(20 * 24 * time.Hour)
 		token := minted(t, mint(t, map[string]any{"name": "its scopes change", "scopes": []string{model.ScopePerson}, "expires_at": named.Format(time.RFC3339Nano)}))
-		patched := process.send(t, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID,
+		patched := process.send(t, http.MethodPatch, "/api/v2/me/agent-tokens/"+token.ID,
 			encodedBody(t, map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}), person)
 		var answered expiringToken
 		if patched.status != http.StatusOK || json.Unmarshal(patched.body, &answered) != nil {
@@ -107,11 +105,9 @@ func TestAPersonalTokensExpiryOnTheRunningServer(t *testing.T) {
 			t.Errorf("the patch answered scopes %q and expires_at %s, want person and approve and the %s the mint named",
 				answered.Scopes, answered.ExpiresAt.Format(time.RFC3339Nano), named.Format(time.RFC3339Nano))
 		}
-		for _, list := range []string{"/api/v1", "/api/v2"} {
-			if listed := listedExpiringToken(t, process, list, token.ID); !listed.ExpiresAt.Equal(named) {
-				t.Errorf("GET %s/me/agent-tokens lists expires_at %s after the patch, want %s", list,
-					listed.ExpiresAt.Format(time.RFC3339Nano), named.Format(time.RFC3339Nano))
-			}
+		if listed := listedExpiringToken(t, process, token.ID); !listed.ExpiresAt.Equal(named) {
+			t.Errorf("the token list names expires_at %s after the patch, want %s",
+				listed.ExpiresAt.Format(time.RFC3339Nano), named.Format(time.RFC3339Nano))
 		}
 	})
 
@@ -162,29 +158,20 @@ func expiryDatabaseLater(t *testing.T, database *store.Store, at time.Time, inte
 	return later
 }
 
-func listedExpiringToken(t *testing.T, process *dispatchProcess, prefix, id string) expiringToken {
+func listedExpiringToken(t *testing.T, process *dispatchProcess, id string) expiringToken {
 	t.Helper()
-	var tokens []expiringToken
-	if prefix == "/api/v2" {
-		var page struct {
-			Items []expiringToken `json:"items"`
-		}
-		listed := process.call(t, http.MethodGet, "/api/v2/me/agent-tokens?limit=200", "", http.StatusOK)
-		if err := json.Unmarshal(listed, &page); err != nil {
-			t.Fatalf("decode GET /api/v2/me/agent-tokens: %v: %s", err, listed)
-		}
-		tokens = page.Items
-	} else {
-		listed := process.call(t, http.MethodGet, "/api/v1/me/agent-tokens", "", http.StatusOK)
-		if err := json.Unmarshal(listed, &tokens); err != nil {
-			t.Fatalf("decode GET /api/v1/me/agent-tokens: %v: %s", err, listed)
-		}
+	var page struct {
+		Items []expiringToken `json:"items"`
 	}
-	for _, token := range tokens {
+	listed := process.call(t, http.MethodGet, "/api/v2/me/agent-tokens?limit=200", "", http.StatusOK)
+	if err := json.Unmarshal(listed, &page); err != nil {
+		t.Fatalf("decode GET /api/v2/me/agent-tokens: %v: %s", err, listed)
+	}
+	for _, token := range page.Items {
 		if token.ID == id {
 			return token
 		}
 	}
-	t.Fatalf("GET %s/me/agent-tokens lists no token %s", prefix, id)
+	t.Fatalf("GET /api/v2/me/agent-tokens lists no token %s", id)
 	return expiringToken{}
 }

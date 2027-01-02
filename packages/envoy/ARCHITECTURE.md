@@ -1677,7 +1677,8 @@ The six share one module, which pins their dependency versions, and one image; t
   `internal/dispatch/routes/v2/refusalfaults/` holds one file for each old route that answers such a case otherwise, with a line for each of those refusals, and a test refuses any other, so that list only gets shorter.
   `internal/dispatch/api/testdata/v2-refusal-codes-beside.txt` names the codes that stand beside the cases, because a caller does something else next.
   An `/api/v1` address that no route serves answers `410 API_V1_ENDED`.
-  The answer names what took the address's place: the route that the file of the same method and path in `ended/` names, or the one in `going/` once that route is served.
+  The answer names what took the address's place, where Dispatch serves it: first the route that the address's own file in `internal/dispatch/routes/v1/ended/` names, which an address has when its new route under `/api/v2` has another path.
+  After that it names the route that the file of the same method and path in `v2/ended/` names, or the one in `v2/going/` once that route is served.
   Where that file names `none` or a successor `for programs:`, the answer names the list of the routes alone.
   In every other case it names the same path under `/api/v2` where a route serves it, unless a word stands where the route takes the id of an issue, a project, an artifact, an ask, a comment or a message, and otherwise the list alone.
   It also gives the shell command that installs the newest `dispatch` into a new directory under `/tmp` and leaves the installed plugin as it is, because a session keeps the `dispatch` command it started with long after a deploy.
@@ -1843,6 +1844,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Production's access log of the last 24 hours names the programs to check.
   A person's own computer or Sandbox, an open page and a call that somebody types hold no route: each gets the `410`, which says what to do instead.
   The route's file then moves from `internal/dispatch/routes/v2/going/` to `ended/` beside it, where each route that its line names must be served already, or from `testdata/v1-routes/` to `testdata/v1-ended/`, where it stays empty.
+  A route of `/api/v1` whose new route under `/api/v2` has another path also gets a file in `internal/dispatch/routes/v1/ended/`, whose one line names that new route.
 
 - Expand a schema in one release and contract it in a later one, once no running build uses the old shape (see the [store's rolling release guidance](internal/dispatch/store/README.md#rolling-releases)).
 

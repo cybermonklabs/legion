@@ -385,7 +385,7 @@ func (s *e2eServer) cookieWrite(t *testing.T, host, origin string, header http.H
 		sent.Set("Origin", origin)
 	}
 	sent.Set("Cookie", session.Name+"="+session.Value)
-	return s.exchange(t, s.caller, http.MethodPost, e2eAt(host, "/api/v1/me/agent-tokens"), host, sent, `{"name":"a cookie write at `+host+`"}`)
+	return s.exchange(t, s.caller, http.MethodPost, e2eAt(host, "/api/v2/me/agent-tokens"), host, sent, `{"name":"a cookie write at `+host+`"}`)
 }
 
 func (s *e2eServer) servedCookieWrites(t *testing.T, session *http.Cookie) []e2eObservation {

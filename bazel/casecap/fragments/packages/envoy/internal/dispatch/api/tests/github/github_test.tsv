@@ -16,15 +16,15 @@
 ["TestAppInstallationGitHubFailureAnswers502"]	300
 ["TestAppInstallationPathIsHeldToTheNamesGitHubAllows"]	300
 ["TestAppInstallationWithoutAnAppKeyAnswers503"]	300
+["TestBothGitHubSnippetRoutesDeclareTheAuthorityHeaders"]	300
+["TestBothGitHubSnippetRoutesKeepTheOriginalValidationTime"]	300
 ["TestGitHubAccountKeyedDisconnectSignsInBeforeItsKeyAndEndsOnlyItsOwnPrincipalsConnection"]	300
 ["TestGitHubAuthorityEventHeldPublicAnswerCannotRestoreAuthority"]	300
 ["TestGitHubAuthorityEventHintEvictsBothProcessesAndReachesBrowserRelay"]	300
 ["TestGitHubAuthorityEventMissedHintUsesDurableStateAndReconnectCatchup"]	300
 ["TestGitHubAuthorityHooksAreAbsentWithoutTestHooks"]	300
 ["TestGitHubSnippetAnotherReadersInflightReadGrantsNothing"]	300
-["TestGitHubSnippetBothVersionSchemasDeclareAuthorityHeaders"]	300
 ["TestGitHubSnippetExpiredAuthoritySharesOneWinner"]	300
-["TestGitHubSnippetHeadersOnBothVersionsKeepOriginalValidationTime"]	300
 ["TestGitHubSnippetHeldResultCannotRestoreInvalidation"]	300
 ["TestGitHubSnippetMissingVisibilityAndDenialRetry"]	300
 ["TestGitHubSnippetPublicAnswerMakesNoPrivateProof"]	300

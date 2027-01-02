@@ -24,19 +24,6 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
-func (s *Server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
-	seen, arguments := core.ProjectRowsSeen(r.Context(), "project_key")
-	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where true`+seen+` order by project_key, id`, arguments...)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	for _, source := range sources {
-		core.SuccessorValue(r, "key", source.Project)
-	}
-	routing.WriteJSON(w, http.StatusOK, sources)
-}
-
 func (s *Server) listProjectArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	sources, err := querySources(r.Context(), s.Deps.Store.Pool, `where project_key = $1 order by id`, key)

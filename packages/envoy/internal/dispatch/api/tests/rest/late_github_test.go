@@ -74,7 +74,7 @@ func TestGitHubWritesWhoseSignInEndsWhileGitHubIsHeldStoreNothing(t *testing.T) 
 				mint("importing late")
 				end = func(t *testing.T) {
 					t.Helper()
-					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v2/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
 						t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
 					}
 				}

@@ -25,7 +25,7 @@ func MintPersonalToken(t *testing.T, handler http.Handler, login, name string, s
 	if scopes != nil {
 		body["scopes"] = scopes
 	}
-	minted := DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", body, login)
+	minted := DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", body, login)
 	if minted.Code != http.StatusCreated {
 		t.Fatalf("mint %s's %q token: status=%d body=%s", login, name, minted.Code, minted.Body.String())
 	}

@@ -85,7 +85,7 @@ func ReadOnlyPersonalTokens(t *testing.T, rig *BrokerTokenRig) []ReadOnlyWalkTok
 	t.Helper()
 	tokens := make([]ReadOnlyWalkToken, 0, len(apitest.ReadOnlyPersonalTokenSets))
 	for _, set := range apitest.ReadOnlyPersonalTokenSets {
-		minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{"name": set.Name, "scopes": set.Scopes})
+		minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": set.Name, "scopes": set.Scopes})
 		if minted.Code != http.StatusCreated {
 			t.Fatalf("mint %s: status=%d body=%s", set.Name, minted.Code, minted.Body.String())
 		}

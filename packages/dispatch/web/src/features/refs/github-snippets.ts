@@ -1,4 +1,5 @@
-import type { GitHubAccountStatus, GitHubSnippetLines } from "@legion/contracts";
+import type { GitHubAccountStatus } from "@legion/contracts";
+import type { GitHubSnippetLines } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { parseGitHubRepository } from "@legion/contracts/github-repository-names";
 import type { LinkPreviewDrawer } from "@legion/proof-editor";

@@ -69,7 +69,7 @@ func fixedMessageRowName(version core.ApiVersionForTest, table string, code apic
 
 func fixedMessageCases(routes []core.ApiRouteForTest, table fixedMessageTable) (cases []fixedMessageCase, unanswered []string) {
 	for _, code := range sortedCodes(table.messages) {
-		for _, version := range []core.ApiVersionForTest{core.ApiV2ForTest, core.ApiV1ForTest} {
+		for _, version := range []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest} {
 			name := fixedMessageRowName(version, table.rows, code)
 			want, why := table.answer(routes, version, code)
 			if why != "" {
@@ -254,13 +254,8 @@ type brokerRelayRequest struct {
 }
 
 var brokerRelayRequests = []brokerRelayRequest{
-	{"GET /api/v1/credential-grants", "/api/v1/credential-grants?approver=me", nil, access.BrokerGrantsCallForTest},
-	{"POST /api/v1/credential-grants/{id}/revoke", "/api/v1/credential-grants/" + brokerFixedGrant + "/revoke", nil, access.BrokerRevokeGrantCallForTest},
 	{"GET /api/v1/credential-requests", "/api/v1/credential-requests?approver=me", nil, access.BrokerPendingCallForTest},
-	{"POST /api/v1/credential-requests/machine-lookup", "/api/v1/credential-requests/machine-lookup", map[string]any{"code": brokerFixedMachineCode}, access.BrokerLookupCallForTest},
 	{"POST /api/v1/credential-requests/{id}/approve", "/api/v1/credential-requests/" + brokerFixedRecord + "/approve", nil, access.BrokerDecisionCallForTest},
-	{"POST /api/v1/credential-requests/{id}/deny", "/api/v1/credential-requests/" + brokerFixedRecord + "/deny", nil, access.BrokerDecisionCallForTest},
-	{"POST /api/v1/credential-requests/{id}/dismiss", "/api/v1/credential-requests/" + brokerFixedRecord + "/dismiss", nil, access.BrokerDismissalCallForTest},
 	{"GET /api/v2/credential-grants", "/api/v2/credential-grants", nil, access.BrokerGrantsCallForTest},
 	{"DELETE /api/v2/credential-grants/{id}", "/api/v2/credential-grants/" + brokerFixedGrant, nil, access.BrokerRevokeGrantCallForTest},
 	{"GET /api/v2/credential-requests", "/api/v2/credential-requests", nil, access.BrokerPendingCallForTest},

@@ -33,7 +33,7 @@ func TestEachV1RouteNamesAServedSuccessor(t *testing.T) {
 		served[route.Method+" "+route.Pattern] = true
 	}
 	for _, route := range mounted {
-		for _, pattern := range []string{route.Successor.Pattern, route.Successor.None, route.Successor.Threads} {
+		for _, pattern := range []string{route.Successor.Pattern, route.Successor.Threads} {
 			if name := route.Successor.Method + " /api/v2" + pattern; pattern != "" && !served[name] {
 				t.Errorf("the Successor of %s %s is %s, which this build does not serve: name the route that took its place", route.Method, route.Pattern, name)
 			}

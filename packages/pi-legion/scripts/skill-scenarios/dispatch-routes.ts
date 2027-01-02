@@ -10,14 +10,7 @@ const PRIORITY_WRITE_ROUTES = [
 ] as const;
 
 export const CREDENTIAL_ROUTES = [
-  ["POST", "/api/v1/credential-grants/{id}/revoke"],
-  ["POST", "/api/v1/credential-requests/machine-lookup"],
   ["POST", "/api/v1/credential-requests/{id}/approve"],
-  ["POST", "/api/v1/credential-requests/{id}/deny"],
-  ["POST", "/api/v1/credential-requests/{id}/dismiss"],
-  ["POST", "/api/v1/me/agent-tokens"],
-  ["DELETE", "/api/v1/me/agent-tokens/{id}"],
-  ["PATCH", "/api/v1/me/agent-tokens/{id}"],
   ["DELETE", "/api/v2/credential-grants/{id}"],
   ["PUT", "/api/v2/credential-requests/{id}/state"],
   ["POST", "/api/v2/machine-login-lookups"],
@@ -94,7 +87,6 @@ const BOTH_API_TEXT_FIELDS = [
   ["PUT", "/issues/{key}/steps/{id}", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/experiment", ["report"]],
   ["PUT", "/issues/{key}/steps/{id}/rating", ["rating_reason", "report"]],
-  ["POST", "/me/agent-tokens", ["name"]],
   ["POST", "/me/push-subscriptions", ["device_label"]],
   ["PATCH", "/priorities/{id}", ["description", "title"]],
   ["POST", "/projects", ["name"]],
@@ -131,6 +123,7 @@ const OTHER_TEXT_ROUTES: readonly TextRoute[] = [
   ["POST", "/api/v2/artifacts/{id}/rebuilds", "none", ["markdown"]],
   ["POST", "/api/v2/asks/{id}/instructed-rewrites", "none", ["instructions"]],
   ["PUT", "/api/v2/asks/{id}/rewrite", "none", ["instructions"]],
+  ["POST", "/api/v2/me/agent-tokens", "none", ["name"]],
   ["PUT", "/api/v2/asks/{id}/state", "none", ["reason", "text"]],
   ["POST", "/api/v2/issues/{key}/lenses", "none", ["findings.[]", "verdict"]],
   [

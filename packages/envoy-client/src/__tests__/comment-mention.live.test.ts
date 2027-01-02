@@ -211,7 +211,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
     let personal: Promise<string> | undefined;
     const personsToken = (): Promise<string> => {
-      personal ??= asPerson<{ token: string }>("POST", "/api/v1/me/agent-tokens", {
+      personal ??= asPerson<{ token: string }>("POST", "/api/v2/me/agent-tokens", {
         name: "comment-mention-live",
         scopes: ["person"],
       }).then((minted) => minted.token);

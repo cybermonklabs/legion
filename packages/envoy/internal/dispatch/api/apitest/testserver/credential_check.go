@@ -169,7 +169,7 @@ func NewCheckPairOn(t *testing.T, database, b *store.Store, check time.Duration,
 
 func (p *CheckPair) Mint(t *testing.T, body map[string]any) (id, secret string) {
 	t.Helper()
-	response := p.A.Serve(t, http.MethodPost, "/api/v1/me/agent-tokens", body, p.Cookie)
+	response := p.A.Serve(t, http.MethodPost, "/api/v2/me/agent-tokens", body, p.Cookie)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("mint a token on A: status=%d body=%s", response.Code, response.Body.String())
 	}

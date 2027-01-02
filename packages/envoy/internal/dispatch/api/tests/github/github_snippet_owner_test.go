@@ -101,7 +101,7 @@ func TestASnippetOfAPrivateProjectsRepositoryReachesItsReadersAloneUnderRowSecur
 				t.Helper()
 				ofRepository := apitest.SnippetTarget(repository, ref, "main.go", 10, 12)
 				for _, target := range []string{
-					ofRepository, strings.Replace(ofRepository, "/api/v2", "/api/v1", 1), apitest.SnippetsTarget(repository, ref, "main.go", 10, 12),
+					ofRepository, apitest.SnippetsTarget(repository, ref, "main.go", 10, 12),
 				} {
 					request := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
 					request.Header.Set("If-None-Match", "*")

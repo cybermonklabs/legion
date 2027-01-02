@@ -125,7 +125,7 @@ func (w goingWorld) agentThatCanLoseProjects(t *testing.T, name string, projects
 
 func (w goingWorld) mintToken(t *testing.T, person goingCaller, name string, projects ...string) goingCaller {
 	t.Helper()
-	minted := person.send(t, w.rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := person.send(t, w.rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens",
 		map[string]any{"name": name, "scopes": []string{model.ScopePerson}, "projects": projects})
 	apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)
 	plaintext := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token

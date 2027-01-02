@@ -186,16 +186,12 @@ func TestDelegationAllowedOperations(t *testing.T) {
 					}
 				})
 			}
-			lookup := prefix + "/credential-requests/machine-lookup"
-			if prefix == "/api/v2" {
-				lookup = prefix + "/machine-login-lookups"
-			}
 			for _, forbidden := range []struct {
 				path string
 				body any
 			}{
 				{prefix + "/issues/" + own.Issue + "/results", body},
-				{lookup, map[string]any{"code": "ABCD-1234"}},
+				{"/api/v2/machine-login-lookups", map[string]any{"code": "ABCD-1234"}},
 			} {
 				t.Run(forbidden.path+" stays refused", func(t *testing.T) {
 					before, counts := delegationEffectSnapshot(t, rig), resultCounts(t)

@@ -1835,7 +1835,6 @@ run_reads() {
   require_commands psql
   loopback_database_url "$database_url" || fixture_fail "read DATABASE_URL" "it names no one loopback PostgreSQL"
 
-  check_reads_alike users-v1 "/api/v1/users" 'any(.users[]; .login == $l)'
   check_reads_alike users-v2 "/api/v2/users" 'any(.items[]; .login == $l)'
   reads_known_sessions known-sessions-v1 "/api/v1/agents/known" '[.sessions[].session_id] == [$o]'
   reads_known_sessions known-sessions-v2 "/api/v2/known-sessions" '[.items[].session_id] == [$o]'
@@ -1897,7 +1896,6 @@ readonly -a openapi_expected_losers=(
   'POST /api/v1/comments/{id}/accept'
   'POST /api/v1/comments/{id}/reject'
   'POST /api/v1/comments/{id}/reopen'
-  'GET /api/v1/users'
   'GET /api/v1/agents/known'
   'GET /api/v1/issues/{key}/subscribers'
   'GET /api/v1/artifacts/{id}/subscribers'

@@ -80,7 +80,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	if aliceTokens.Code != http.StatusOK {
 		t.Fatalf("list alice agent tokens: status=%d body=%s", aliceTokens.Code, aliceTokens.Body.String())
 	}
-	listed := tokenRowsOf(t, "/api/v2", aliceTokens)
+	listed := tokenRowsOf(t, aliceTokens)
 	if len(listed) != 1 || listed[0].ID != minted.ID || listed[0].Name != "architect" || listed[0].Prefix != minted.Prefix {
 		t.Fatalf("alice agent tokens = %#v", listed)
 	}
@@ -89,7 +89,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	if bobTokens.Code != http.StatusOK {
 		t.Fatalf("list bob agent tokens: status=%d body=%s", bobTokens.Code, bobTokens.Body.String())
 	}
-	if got := tokenRowsOf(t, "/api/v2", bobTokens); len(got) != 0 {
+	if got := tokenRowsOf(t, bobTokens); len(got) != 0 {
 		t.Fatalf("bob agent tokens = %#v, want none", got)
 	}
 
@@ -119,7 +119,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	}
 
 	usedTokens := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agent-tokens", nil, "alice")
-	used := tokenRowsOf(t, "/api/v2", usedTokens)
+	used := tokenRowsOf(t, usedTokens)
 	if len(used) != 1 || used[0].LastUsedAt == nil {
 		t.Fatalf("personal-token use did not record last_used_at: %#v", used)
 	}
@@ -128,7 +128,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 		t.Fatalf("read with personal token: status=%d body=%s", response.Code, response.Body.String())
 	}
 	usedTokens = apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agent-tokens", nil, "alice")
-	used = tokenRowsOf(t, "/api/v2", usedTokens)
+	used = tokenRowsOf(t, usedTokens)
 	if len(used) != 1 || used[0].LastUsedAt == nil || !used[0].LastUsedAt.Equal(firstUsedAt) {
 		t.Fatalf("last_used_at updated more than once per minute: first=%s second=%v", firstUsedAt, used)
 	}
@@ -137,7 +137,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 	if own.Code != http.StatusOK {
 		t.Fatalf("list alice's tokens with her own token: status=%d body=%s", own.Code, own.Body.String())
 	}
-	if got := tokenRowsOf(t, "/api/v2", own); len(got) != 1 || got[0].ID != minted.ID {
+	if got := tokenRowsOf(t, own); len(got) != 1 || got[0].ID != minted.ID {
 		t.Fatalf("alice's own token listed %#v, want the row her browser lists", got)
 	}
 
@@ -166,7 +166,7 @@ func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
 		}
 	}
 	revokedTokens := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agent-tokens", nil, "alice")
-	if got := tokenRowsOf(t, "/api/v2", revokedTokens); len(got) != 1 || got[0].RevokedAt == nil {
+	if got := tokenRowsOf(t, revokedTokens); len(got) != 1 || got[0].RevokedAt == nil {
 		t.Fatalf("revoked agent token list = %#v", got)
 	}
 
@@ -265,7 +265,7 @@ func listedScopes(t *testing.T, handler http.Handler, login string) [][]string {
 		t.Fatalf("list %s's tokens: status=%d body=%s", login, response.Code, response.Body.String())
 	}
 	var listed [][]string
-	for _, row := range tokenRowsOf(t, "/api/v2", response) {
+	for _, row := range tokenRowsOf(t, response) {
 		listed = append(listed, append([]string{row.Name}, row.Scopes...))
 	}
 	return listed
@@ -456,7 +456,7 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 			}
 		}
 		reads("after the revoke", http.StatusUnauthorized)
-		listed := tokenRowsOf(t, "/api/v2", apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agent-tokens", nil, "alice"))
+		listed := tokenRowsOf(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agent-tokens", nil, "alice"))
 		index := slices.IndexFunc(listed, func(row apitest.AgentTokenRow) bool { return row.ID == minted.ID })
 		if index < 0 || listed[index].RevokedAt == nil {
 			t.Fatalf("%s: alice's tokens are listed %+v, want this one revoked", name, listed)

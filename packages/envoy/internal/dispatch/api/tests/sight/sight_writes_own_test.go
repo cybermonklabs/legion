@@ -148,26 +148,24 @@ func (w *sightWalk) own(writer sightCaller, person string, past *sightPast) {
 	send(boxed, "the requests to the own session to leave a hidden issue", http.MethodGet, unsubscribe, sessions, nil, false)
 	send(boxed, "the report that the own session left a hidden issue", put, unsubscribe+"/{event_id}/report", sessions+"/"+events.EnvelopeEventID(request.ID)+"/report", nil, false)
 
-	for at, v := range []string{"/api/v1", "/api/v2"} {
-		tokens := v + "/me/agent-tokens"
-		pair("a token that lists the hidden project", post, tokens, tokens, map[string]any{"name": "a new token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}})
-		listing := map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}
-		made := ask("a token that lists a visible project", post, tokens, tokens, listing)
-		if writer.agent != nil {
-			made = w.made(sightCaller{who: writer.who, login: person}, sightWrite{step: "a token of the agent's person", method: post, path: tokens, body: listing})
+	const tokens = apitest.AgentTokensPath
+	pair("a token that lists the hidden project", post, tokens, tokens, map[string]any{"name": "a new token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightHidden}})
+	listing := map[string]any{"name": "a visible token", "scopes": []string{model.ScopePerson}, "projects": []string{apitest.SightSeen}}
+	made := ask("a token that lists a visible project", post, tokens, tokens, listing)
+	if writer.agent != nil {
+		made = w.made(sightCaller{who: writer.who, login: person}, sightWrite{step: "a token of the agent's person", method: post, path: tokens, body: listing})
+	}
+	ends := func(whose, token string) {
+		if token == "" {
+			return
 		}
-		ends := func(whose, token string) {
-			if token == "" {
-				return
-			}
-			ask(whose+" changed", patch, tokens+"/{id}", tokens+"/"+token, map[string]any{"scopes": []string{model.ScopePerson}})
-			ask(whose+" deleted", remove, tokens+"/{id}", tokens+"/"+token, nil)
-			ask(whose+" revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+token, nil)
-		}
-		ends("an own new token", sightMadeID(made))
-		if at < len(past.tokens) {
-			ends("an own earlier token that lists HIDDEN", past.tokens[at])
-		}
+		ask(whose+" changed", patch, tokens+"/{id}", tokens+"/"+token, map[string]any{"scopes": []string{model.ScopePerson}})
+		ask(whose+" deleted", remove, tokens+"/{id}", tokens+"/"+token, nil)
+		ask(whose+" revoked", remove, "/api/v2/tokens/{id}", "/api/v2/tokens/"+token, nil)
+	}
+	ends("an own new token", sightMadeID(made))
+	if len(past.tokens) > 0 {
+		ends("an own earlier token that lists HIDDEN", past.tokens[0])
 	}
 	ask("an own GitHub account removed", remove, "/api/v2/me/github-account", "/api/v2/me/github-account", nil)
 	const push = "/api/v2/me/push-subscriptions"

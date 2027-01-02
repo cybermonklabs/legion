@@ -7,11 +7,7 @@ package access
 
 type AgentStateRowForTest = agentStateRow
 
-type DispatchUserForTest = dispatchUser
-
 type IssueEventPageErrorV2ForTest = issueEventPageErrorV2
-
-type ListUsersResponseForTest = listUsersResponse
 
 type ProjectDefaultAssigneeForTest = projectDefaultAssignee
 

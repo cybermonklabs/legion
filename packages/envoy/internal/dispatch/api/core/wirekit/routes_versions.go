@@ -20,7 +20,6 @@ type Successor struct {
 	Query   string
 	Path    map[string]string
 	Deleted bool
-	None    string
 	Threads string
 }
 
@@ -40,11 +39,6 @@ func SuccessorIs(method, target string, bindings ...string) Successor {
 func DeletedFor(method, target string, bindings ...string) Successor {
 	next := SuccessorIs(method, target, bindings...)
 	next.Deleted = true
-	return next
-}
-
-func (next Successor) WhenNone(pattern string) Successor {
-	next.None = pattern
 	return next
 }
 

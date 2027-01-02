@@ -104,7 +104,7 @@ func DecodeSocketFrameAs[T any](t *testing.T, data []byte) T {
 
 func MintAgentToken(t *testing.T, handler http.Handler) AgentTokenResponse {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{"name": "delivery-probe"}, "alice")
+	response := DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{"name": "delivery-probe"}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("mint an agent token: status=%d body=%s", response.Code, response.Body.String())
 	}

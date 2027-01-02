@@ -36,6 +36,7 @@ go_library(
         "testhooks.go",
     ],
     embedsrcs = glob([
+        "v1/ended/**",
         "v2/ended/**",
         "v2/going/**",
     ]),  # keep

@@ -64,7 +64,7 @@ func TestADeliveryLeavesWithoutTheOriginOfAnAgentOfAPrivateProject(t *testing.T)
 			}
 			token := "agent-token"
 			if test.ownPrivate {
-				minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens",
+				minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens",
 					map[string]any{"name": "a token for OPEN", "projects": []string{"OPEN"}}, "alice")
 				token = apitest.DecodeBody[apitest.AgentTokenResponse](t, apitest.WantStatus(t, "mint a token for OPEN", minted, http.StatusCreated)).Token
 				apitest.SeedExec(t, database, "make the project of the posts private", `update projects set visibility = 'private', owner = 'alice' where key = 'OPEN'`)

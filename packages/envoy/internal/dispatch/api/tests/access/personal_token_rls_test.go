@@ -22,16 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func missingTokenCode(version string) apicode.Code {
-	if version == "/api/v2" {
-		return apicode.AgentTokenNotFound
-	}
-	return apicode.NotFound
-}
-
-var tokenRevokeAddresses = []struct{ version, revokes string }{
-	{"/api/v1", "/api/v1/me/agent-tokens"}, {"/api/v2", "/api/v2/me/agent-tokens"}, {"/api/v2", "/api/v2/tokens"},
-}
+var tokenRevokeAddresses = []string{apitest.AgentTokensPath, "/api/v2/tokens"}
 
 func mintTokenListing(t *testing.T, handler http.Handler, path, name string, projects ...string) apitest.AgentTokenResponse {
 	t.Helper()
@@ -44,61 +35,55 @@ func mintTokenListing(t *testing.T, handler http.Handler, path, name string, pro
 
 func TestAPersonManagesTheirOwnTokensAlone(t *testing.T) {
 	t.Parallel()
-	for _, version := range tokenRouteVersions {
-		t.Run(version, func(t *testing.T) {
-			t.Parallel()
-			rig := testserver.NewPersonalTokenRig(t)
-			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
-			missing := missingTokenCode(version)
-			mint := func() (int, string, apitest.AgentTokenResponse) {
-				response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{"name": "writer"}, apitest.AccessFull, "mint-the-writer")
-				return response.Code, response.Body.String(), apitest.DecodeBody[apitest.AgentTokenResponse](t, response)
-			}
-			status, body, writer := mint()
-			if status != http.StatusCreated || !slices.Equal(writer.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
-				t.Fatalf("mint the writer: %d %s", status, body)
-			}
-			if status, body, _ := mint(); status != http.StatusConflict || strings.Contains(body, writer.Token) {
-				t.Fatalf("repeat the keyed mint: %d %s, want 409 without the token", status, body)
-			}
-			expires := testserver.DatabaseNow(t, rig.Database.Pool).Add(24 * time.Hour)
-			reader := mintTokenAt(t, handler, path, apitest.AccessFull, "reader", []string{model.ScopeRead}, &expires)
-			other := mintTokenAt(t, handler, path, apitest.AccessOwner, "other", []string{model.ScopePerson}, nil)
+	rig := testserver.NewPersonalTokenRig(t)
+	handler, path := rig.OnRequests(t), apitest.AgentTokensPath
+	mint := func() (int, string, apitest.AgentTokenResponse) {
+		response := apitest.KeyedRequest(t, handler, http.MethodPost, path, map[string]any{"name": "writer"}, apitest.AccessFull, "mint-the-writer")
+		return response.Code, response.Body.String(), apitest.DecodeBody[apitest.AgentTokenResponse](t, response)
+	}
+	status, body, writer := mint()
+	if status != http.StatusCreated || !slices.Equal(writer.Scopes, []string{model.ScopePerson, model.ScopeApprove}) {
+		t.Fatalf("mint the writer: %d %s", status, body)
+	}
+	if status, body, _ := mint(); status != http.StatusConflict || strings.Contains(body, writer.Token) {
+		t.Fatalf("repeat the keyed mint: %d %s, want 409 without the token", status, body)
+	}
+	expires := testserver.DatabaseNow(t, rig.Database.Pool).Add(24 * time.Hour)
+	reader := mintTokenAt(t, handler, path, apitest.AccessFull, "reader", []string{model.ScopeRead}, &expires)
+	other := mintTokenAt(t, handler, path, apitest.AccessOwner, "other", []string{model.ScopePerson}, nil)
 
-			listed := listedTokens(t, handler, version, apitest.AccessFull)
-			if len(listed) != 2 || listed[0].ID != reader.ID || !listed[0].ExpiresAt.Equal(expires) || listed[1].ID != writer.ID {
-				t.Fatalf("listed tokens = %+v, want the person's reader and writer alone", listed)
-			}
+	listed := listedTokens(t, handler, apitest.AccessFull)
+	if len(listed) != 2 || listed[0].ID != reader.ID || !listed[0].ExpiresAt.Equal(expires) || listed[1].ID != writer.ID {
+		t.Fatalf("listed tokens = %+v, want the person's reader and writer alone", listed)
+	}
 
-			patch := func(id string, scopes ...string) (int, string) {
-				response := apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": scopes}, apitest.AccessFull)
-				return response.Code, response.Body.String()
-			}
-			if status, body := patch(writer.ID, model.ScopePerson); status != http.StatusOK {
-				t.Fatalf("narrow the writer: %d %s", status, body)
-			}
-			if got := listedToken(t, handler, version, apitest.AccessFull, writer.ID); !slices.Equal(got.Scopes, []string{model.ScopePerson}) {
-				t.Fatalf("the narrowed writer holds %v, want person", got.Scopes)
-			}
-			apitest.WantAccess(t, "change a read-only token", apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+reader.ID,
-				map[string]any{"scopes": []string{model.ScopePerson}}, apitest.AccessFull), http.StatusBadRequest, apicode.TokenScopesInput)
-			for what, id := range map[string]string{"another person's token": other.ID, "no token": apitest.MissingResult} {
-				apitest.WantAccess(t, "change "+what, apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id,
-					map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, apitest.AccessFull), http.StatusNotFound, missing)
-				apitest.WantAccess(t, "revoke "+what, apitest.DispatchRequest(t, handler, http.MethodDelete, path+"/"+id, nil, apitest.AccessFull),
-					http.StatusNotFound, missing)
-			}
+	patch := func(id string, scopes ...string) (int, string) {
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id, map[string]any{"scopes": scopes}, apitest.AccessFull)
+		return response.Code, response.Body.String()
+	}
+	if status, body := patch(writer.ID, model.ScopePerson); status != http.StatusOK {
+		t.Fatalf("narrow the writer: %d %s", status, body)
+	}
+	if got := listedToken(t, handler, apitest.AccessFull, writer.ID); !slices.Equal(got.Scopes, []string{model.ScopePerson}) {
+		t.Fatalf("the narrowed writer holds %v, want person", got.Scopes)
+	}
+	apitest.WantAccess(t, "change a read-only token", apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+reader.ID,
+		map[string]any{"scopes": []string{model.ScopePerson}}, apitest.AccessFull), http.StatusBadRequest, apicode.TokenScopesInput)
+	for what, id := range map[string]string{"another person's token": other.ID, "no token": apitest.MissingResult} {
+		apitest.WantAccess(t, "change "+what, apitest.DispatchRequest(t, handler, http.MethodPatch, path+"/"+id,
+			map[string]any{"scopes": []string{model.ScopePerson, model.ScopeApprove}}, apitest.AccessFull), http.StatusNotFound, apicode.AgentTokenNotFound)
+		apitest.WantAccess(t, "revoke "+what, apitest.DispatchRequest(t, handler, http.MethodDelete, path+"/"+id, nil, apitest.AccessFull),
+			http.StatusNotFound, apicode.AgentTokenNotFound)
+	}
 
-			for _, token := range []apitest.AgentTokenResponse{writer, reader} {
-				apitest.RequireTaken(t, "revoke "+token.Name, apitest.DispatchRequest(t, handler, http.MethodDelete, path+"/"+token.ID, nil, apitest.AccessFull), http.StatusNoContent)
-				apitest.WantAccess(t, "act through the revoked "+token.Name,
-					apitest.AgentRequest(t, handler, http.MethodGet, path, nil, token.Token), http.StatusUnauthorized, apicode.TokenRevoked)
-			}
-			kept := listedToken(t, handler, version, apitest.AccessOwner, other.ID)
-			if kept.RevokedAt != nil || !slices.Equal(kept.Scopes, other.Scopes) {
-				t.Fatalf("the other person's token = %+v, want it as it was minted", kept)
-			}
-		})
+	for _, token := range []apitest.AgentTokenResponse{writer, reader} {
+		apitest.RequireTaken(t, "revoke "+token.Name, apitest.DispatchRequest(t, handler, http.MethodDelete, path+"/"+token.ID, nil, apitest.AccessFull), http.StatusNoContent)
+		apitest.WantAccess(t, "act through the revoked "+token.Name,
+			apitest.AgentRequest(t, handler, http.MethodGet, path, nil, token.Token), http.StatusUnauthorized, apicode.TokenRevoked)
+	}
+	kept := listedToken(t, handler, apitest.AccessOwner, other.ID)
+	if kept.RevokedAt != nil || !slices.Equal(kept.Scopes, other.Scopes) {
+		t.Fatalf("the other person's token = %+v, want it as it was minted", kept)
 	}
 }
 
@@ -122,34 +107,30 @@ func TestATokenListsOnlyProjectsItsMakerSees(t *testing.T) {
 		{apitest.AccessRestricted, []string{"PRIV"}, apicode.TokenProjectsInput},
 		{apitest.AccessRestricted, nil, apicode.ProjectsRequired},
 	} {
-		for _, version := range tokenRouteVersions {
-			what := row.maker + " mints a token that lists " + strings.Join(row.projects, ",") + " on " + version
-			response := apitest.DispatchRequest(t, handler, http.MethodPost, version+"/me/agent-tokens",
-				map[string]any{"name": what, "projects": row.projects, "scopes": []string{model.ScopePerson}}, row.maker)
-			if !row.refusal.IsZero() {
-				apitest.WantAccess(t, what, response, http.StatusBadRequest, row.refusal)
-				continue
-			}
-			apitest.RequireTaken(t, what, response, http.StatusCreated)
-			if got := apitest.DecodeBody[apiaccess.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
-				t.Errorf("%s: it lists %v", what, got)
-			}
+		what := row.maker + " mints a token that lists " + strings.Join(row.projects, ",")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, apitest.AgentTokensPath,
+			map[string]any{"name": what, "projects": row.projects, "scopes": []string{model.ScopePerson}}, row.maker)
+		if !row.refusal.IsZero() {
+			apitest.WantAccess(t, what, response, http.StatusBadRequest, row.refusal)
+			continue
+		}
+		apitest.RequireTaken(t, what, response, http.StatusCreated)
+		if got := apitest.DecodeBody[apiaccess.CreateAgentTokenResponse](t, response).Projects; !slices.Equal(got, row.projects) {
+			t.Errorf("%s: it lists %v", what, got)
 		}
 	}
 }
 
 func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 	t.Parallel()
-	for _, at := range tokenRevokeAddresses {
-		t.Run(at.version+", revoked at "+at.revokes, func(t *testing.T) {
+	for _, revokes := range tokenRevokeAddresses {
+		t.Run("revoked at "+revokes, func(t *testing.T) {
 			t.Parallel()
-			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
 			for _, project := range []string{"OPEN", "PRIV", "GONE"} {
 				rig.Project(t, project)
 			}
-			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
-			missing := missingTokenCode(version)
+			handler, path := rig.OnRequests(t), apitest.AgentTokensPath
 			mint := func(name string, projects ...string) apitest.AgentTokenResponse {
 				t.Helper()
 				return mintTokenListing(t, handler, path, name, projects...)
@@ -161,7 +142,7 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 				var body any
 				target := path
 				if method == http.MethodDelete {
-					target = at.revokes
+					target = revokes
 				}
 				if id != "" {
 					target += "/" + id
@@ -179,7 +160,7 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 				answer := call(token, http.MethodGet, "")
 				apitest.RequireTaken(t, when, answer, http.StatusOK)
 				var got, names []string
-				for _, row := range tokenRowsOf(t, version, answer) {
+				for _, row := range tokenRowsOf(t, answer) {
 					got = append(got, row.Name)
 				}
 				for _, token := range want {
@@ -194,7 +175,7 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 			refused := func(when, token string, target apitest.AgentTokenResponse) {
 				t.Helper()
 				for _, method := range []string{http.MethodPatch, http.MethodDelete} {
-					apitest.WantAccess(t, when+": "+method+" "+target.Name, call(token, method, target.ID), http.StatusNotFound, missing)
+					apitest.WantAccess(t, when+": "+method+" "+target.Name, call(token, method, target.ID), http.StatusNotFound, apicode.AgentTokenNotFound)
 				}
 			}
 			changes := func(when, token string, target apitest.AgentTokenResponse) {
@@ -223,7 +204,7 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 			lists("the person after they lost the project", "", narrow, public, wide, spare, stale)
 			apitest.RequireTaken(t, "the wide token revokes itself", call(wide.Token, http.MethodDelete, wide.ID), http.StatusNoContent)
 			apitest.RequireTaken(t, "the person revokes a token whose project is no more", call("", http.MethodDelete, stale.ID), http.StatusNoContent)
-			if row := listedToken(t, handler, version, apitest.AccessFull, wide.ID); row.RevokedAt == nil {
+			if row := listedToken(t, handler, apitest.AccessFull, wide.ID); row.RevokedAt == nil {
 				t.Errorf("the wide token revoked itself and stays live: %+v", row)
 			}
 		})
@@ -232,14 +213,12 @@ func TestATokenReachesNoTokenThatListsAProjectItDoesNotSee(t *testing.T) {
 
 func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 	t.Parallel()
-	for _, at := range tokenRevokeAddresses {
-		t.Run(at.version+", revoked at "+at.revokes, func(t *testing.T) {
+	for _, revokes := range tokenRevokeAddresses {
+		t.Run("revoked at "+revokes, func(t *testing.T) {
 			t.Parallel()
-			version := at.version
 			rig := testserver.NewPersonalTokenRig(t)
 			rig.Project(t, "PRIV")
-			handler, path := rig.OnRequests(t), version+"/me/agent-tokens"
-			missing := missingTokenCode(version)
+			handler, path := rig.OnRequests(t), apitest.AgentTokensPath
 			narrow, wide, spare := mintTokenListing(t, handler, path, "narrow"), mintTokenListing(t, handler, path, "wide", "PRIV"), mintTokenListing(t, handler, path, "spare", "PRIV")
 			rig.MakePrivate(t, "PRIV")
 			rig.Admit(t, "PRIV", apitest.AccessFull)
@@ -256,7 +235,7 @@ func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 				}
 				target := path
 				if method == http.MethodDelete {
-					target = at.revokes
+					target = revokes
 				}
 				request := apitest.NewDispatchRequest(t, method, target+"/"+spare.ID, body, login)
 				if token != "" {
@@ -274,21 +253,18 @@ func TestARepeatedTokenWriteGivesItsStoredAnswerOnlyWithinReach(t *testing.T) {
 				written := send(writer.token, http.MethodPatch, key, narrowed)
 				apitest.RequireTaken(t, writer.name+" changes the spare token", written, http.StatusOK)
 				apitest.RequireTaken(t, "change it once more without a key", send("", http.MethodPatch, "", whole), http.StatusOK)
-				apitest.WantAccess(t, "the narrow token repeats the write of "+writer.name, send(narrow.Token, http.MethodPatch, key, narrowed), http.StatusNotFound, missing)
+				apitest.WantAccess(t, "the narrow token repeats the write of "+writer.name, send(narrow.Token, http.MethodPatch, key, narrowed), http.StatusNotFound, apicode.AgentTokenNotFound)
 				repeated := send(writer.token, http.MethodPatch, key, narrowed)
 				if repeated.Code != http.StatusOK || repeated.Header().Get(contracts.IdempotencyReplayedHeader) == "" || repeated.Body.String() != written.Body.String() {
 					t.Errorf("%s repeats its write: %d %s, want the stored %s", writer.name, repeated.Code, repeated.Body, written.Body)
 				}
-				if got := listedToken(t, handler, version, apitest.AccessFull, spare.ID).Scopes; !slices.Equal(got, whole) {
+				if got := listedToken(t, handler, apitest.AccessFull, spare.ID).Scopes; !slices.Equal(got, whole) {
 					t.Errorf("after %s repeated its write the spare token holds %v, want %v", writer.name, got, whole)
 				}
 			}
-			if version != "/api/v2" {
-				return
-			}
 			const key = "revoke-the-spare-token"
 			apitest.RequireTaken(t, "the wide token revokes the spare one", send(wide.Token, http.MethodDelete, key, nil), http.StatusNoContent)
-			apitest.WantAccess(t, "the narrow token repeats the revoke", send(narrow.Token, http.MethodDelete, key, nil), http.StatusNotFound, missing)
+			apitest.WantAccess(t, "the narrow token repeats the revoke", send(narrow.Token, http.MethodDelete, key, nil), http.StatusNotFound, apicode.AgentTokenNotFound)
 			apitest.RequireTaken(t, "the wide token repeats its revoke", send(wide.Token, http.MethodDelete, key, nil), http.StatusNoContent)
 		})
 	}

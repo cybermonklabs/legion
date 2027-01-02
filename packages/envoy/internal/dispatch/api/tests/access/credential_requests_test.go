@@ -63,13 +63,7 @@ func TestEveryBrokerRouteNotesTheActingAgentWhereItActs(t *testing.T) {
 		withoutBroker string
 	}{
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", code, ""},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", code, ""},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, ""},
-		{http.MethodPost, "/api/v1/credential-requests/machine-lookup", code, ""},
-		{http.MethodGet, "/api/v1/credential-grants?approver=me", nil, ""},
-		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", nil, ""},
 		{http.MethodGet, "/api/v1/credential-requests?approver=me", nil, "null"},
-		{http.MethodGet, "/api/v1/credentials/capabilities", nil, `{"machine_code_page":false,"dispatch_sign_in":false}`},
 		{http.MethodGet, "/api/v2/credential-requests", nil, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "approved"}, ""},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", map[string]any{"state": "dismissed"}, ""},
@@ -289,36 +283,33 @@ func TestCredentialRouteRelaysRequestBodyVerbatim(t *testing.T) {
 	}
 }
 
-func TestALookupThatTheBrokerWouldRefuseGetsItsCodeAndAsksItNothing(t *testing.T) {
+func TestALookupThatIsNotOneJSONValueAsksTheBrokerNothing(t *testing.T) {
 	t.Parallel()
 	rig := apitest.NewFakeBrokerRig(t)
 	handler := testserver.NewCredentialTestHandler(t, rig.Server.URL)
-	for body, want := range map[string]struct {
-		status int
-		sent   string
-	}{
-		`{"code":"ABCD-1234"}`:         {http.StatusOK, `{"code":"ABCD-1234"}`},
-		``:                             {http.StatusBadRequest, ""},
-		`{"code":`:                     {http.StatusBadRequest, ""},
-		`{"machine_code":"ABCD-1234"}`: {http.StatusBadRequest, ""},
-		`{"code":"ABCD-1234"} {"code":"WXYZ-5678"}`:    {http.StatusBadRequest, ""},
-		`{"code":"ABCD-1234"} and what comes after it`: {http.StatusBadRequest, ""},
-	} {
+	lookup := func(body string) *httptest.ResponseRecorder {
 		rig.LastBody = ""
-		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/credential-requests/machine-lookup", map[string]any{}, "alice")
+		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/machine-login-lookups", map[string]any{}, "alice")
 		request.Body, request.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
 		response := httptest.NewRecorder()
 		handler.ServeHTTP(response, request)
-		if response.Code != want.status || rig.LastBody != want.sent {
-			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want %d and %q", body, response.Code, response.Body.String(), rig.LastBody, want.status, want.sent)
-			continue
+		return response
+	}
+	const whole = `{"code":"ABCD-1234"}`
+	if response := lookup(whole); response.Code != http.StatusOK || rig.LastBody != whole {
+		t.Fatalf("the lookup %q = %d %s, and the broker saw %q; want 200 and the body", whole, response.Code, response.Body.String(), rig.LastBody)
+	}
+	for _, body := range []string{"", `{"code":`, whole + ` {"code":"WXYZ-5678"}`, whole + " and what comes after it"} {
+		response := lookup(body)
+		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != apicode.InvalidJSON.Name() || rig.LastBody != "" {
+			t.Errorf("the lookup %q = %d %s, and the broker saw %q; want 400 %s and nothing", body, response.Code, code, rig.LastBody, apicode.InvalidJSON.Name())
 		}
-		if want.status == http.StatusOK {
-			continue
-		}
-		if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; code != apicode.InvalidLookup.Name() {
-			t.Errorf("the lookup %q is refused as %s, want the broker's %s", body, code, apicode.InvalidLookup.Name())
-		}
+	}
+	const route = "POST /v1/machine-logins/lookup"
+	rig.StatusByRoute[route], rig.BodyByRoute[route] = http.StatusBadRequest, `{"code":"CODE_REQUIRED","error":"a code is required"}`
+	response := lookup(`{"machine_code":"ABCD-1234"}`)
+	if code := apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code; response.Code != http.StatusBadRequest || code != apicode.CodeRequired.Name() || rig.LastBody != `{"code":""}` {
+		t.Errorf("a lookup without a code = %d %s, and the broker saw %q; want its 400 %s", response.Code, code, rig.LastBody, apicode.CodeRequired.Name())
 	}
 }
 
@@ -424,7 +415,7 @@ func TestALimitedMemberApprovesNoMachineLoginWithAnyCredential(t *testing.T) {
 	approve("a full member", http.StatusOK, "", func(whole []string) []string { return whole })
 
 	testserver.SeedMember(t, rig.Database, rig.Deps, guest, "restricted", project)
-	minted := atBrowser(http.MethodPost, "/api/v1/me/agent-tokens",
+	minted := atBrowser(http.MethodPost, apitest.AgentTokensPath,
 		map[string]any{"name": "approves", "scopes": []string{model.ScopePerson, model.ScopeApprove}, "projects": []string{project}})
 	apitest.RequireTaken(t, "a limited member makes a token that holds approve", minted, http.StatusCreated)
 	credentials["a token that they made as a limited member"] = byBearer(apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token)
@@ -543,12 +534,7 @@ func TestDecisionsNameTheCallerNeverTheBrowsersApprover(t *testing.T) {
 	}{
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserBody, decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", browserScopes, decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", browserBody, decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/deny", browserScopes, decision("deny"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPost, "/api/v1/credential-requests/rec1/approve", nil, decision("approve"), `{"approver":"alice"}`},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", browserBody, decision("dismiss"), `{"approver":"alice"}`},
-		{http.MethodPost, "/api/v1/credential-requests/rec1/dismiss", nil, decision("dismiss"), `{"approver":"alice"}`},
-		{http.MethodPost, "/api/v1/credential-grants/grant1/revoke", browserBody, grantRevoke, `{"approver":"alice"}`},
 		{http.MethodDelete, "/api/v2/machine-logins/cred1", browserBody, loginRevoke, `{"approver":"alice"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserBody), decision("approve"), `{"approver":"alice","code":"ABCD-1234"}`},
 		{http.MethodPut, "/api/v2/credential-requests/rec1/state", deciding("approved", browserScopes), decision("approve"), `{"approver":"alice","code":"ABCD-1234","scopes":["person"]}`},

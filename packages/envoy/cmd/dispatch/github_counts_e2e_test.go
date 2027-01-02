@@ -520,7 +520,7 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 			Token string `json:"token"`
 		}
 		if minted.status != http.StatusCreated || json.Unmarshal(minted.body, &token) != nil || !strings.HasPrefix(token.Token, "dsp_") {
-			t.Fatalf("POST /api/v1/me/agent-tokens with the session cookie answered %s, want 201 and a personal token", e2eSummary(minted))
+			t.Fatalf("POST /api/v2/me/agent-tokens with the session cookie answered %s, want 201 and a personal token", e2eSummary(minted))
 		}
 		personal = token.Token
 	})

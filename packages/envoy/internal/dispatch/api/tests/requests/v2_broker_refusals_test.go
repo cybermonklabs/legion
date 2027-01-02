@@ -233,8 +233,8 @@ func brokerRouteOf(patterns []string, called string) bool {
 }
 
 const (
-	v1StandInForAnEndedList   = "/api/v1/credential-grants?approver=me"
-	v1StandInForAnEndedRevoke = "/api/v1/credential-grants/grant1/revoke"
+	v1StandInForAnEndedList   = "/api/v1/credential-requests?approver=me"
+	v1StandInForAnEndedRevoke = "/api/v1/credential-requests/rec1/approve"
 )
 
 func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T) {
@@ -246,7 +246,7 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		name              string
 		v2Route           string
 		v2Path, v1Path    string
-		v2Body, v1Body    any
+		v2Body            any
 		v1Method          string
 		call              access.BrokerCallForTest
 		status            int
@@ -259,31 +259,31 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 	}{
 		{
 			name: "a grant list the broker refuses", v2Route: "GET /api/v2/credential-grants",
-			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
-			call: access.BrokerGrantsCallForTest, status: http.StatusBadRequest,
+			v2Path: "/api/v2/credential-grants",
+			call:   access.BrokerGrantsCallForTest, status: http.StatusBadRequest,
 			body: `{"code":"APPROVER_IS_GROUP","error":"approver names a person, not a group","answer_id":"answer-1"}`,
 			want: apicode.ApproverIsGroup, message: "the approver must be a person, not a group", members: map[string]any{"answer_id": "answer-1"},
 		},
 		{
 			name: "Dispatch's own token, expired", v2Route: "GET /api/v2/credential-grants",
-			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
-			call: access.BrokerGrantsCallForTest, status: http.StatusUnauthorized,
+			v2Path: "/api/v2/credential-grants",
+			call:   access.BrokerGrantsCallForTest, status: http.StatusUnauthorized,
 			body: `{"code":"ACCOUNT_TOKEN_EXPIRED","error":"the caller's identity token has expired","answer_id":"answer-2"}`,
 			want: apicode.AccountTokenExpired, message: "the secrets broker refused Dispatch's own ServiceAccount token: it has expired",
 			members: map[string]any{"answer_id": "answer-2"},
 		},
 		{
 			name: "Dispatch's own pod, which an operator has ended", v2Route: "GET /api/v2/credential-grants",
-			v2Path: "/api/v2/credential-grants", v1Method: http.MethodGet, v1Path: "/api/v1/credential-grants?approver=me",
-			call: access.BrokerGrantsCallForTest, status: http.StatusForbidden,
+			v2Path: "/api/v2/credential-grants",
+			call:   access.BrokerGrantsCallForTest, status: http.StatusForbidden,
 			body: `{"code":"service_ended","error":"the operator has ended the pod","answer_id":"answer-15"}`,
 			want: apicode.ServiceEnded, message: "the secrets broker refused Dispatch's own ServiceAccount token: an operator has ended this pod of Dispatch or its account",
 			members: map[string]any{"answer_id": "answer-15"},
 		},
 		{
 			name: "a grant that keeps moving", v2Route: "DELETE /api/v2/credential-grants/{id}",
-			v2Path: "/api/v2/credential-grants/grant1", v1Method: http.MethodPost, v1Path: "/api/v1/credential-grants/grant1/revoke",
-			call: access.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
+			v2Path: "/api/v2/credential-grants/grant1",
+			call:   access.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
 			body:    `{"code":"GRANT_MOVING","error":"the grant moved while it was revoked; send it again","answer_id":"answer-3"}`,
 			want:    apicode.GrantMoving,
 			message: "the grant moved to another box each time the revoke read it, so nothing was revoked: run the same revoke again",
@@ -310,7 +310,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a deny whose code's lookup the broker refuses", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "denied", "code": code},
-			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/deny", v1Body: map[string]any{"code": code},
 			call: access.BrokerLookupCallForTest, status: http.StatusBadRequest,
 			body: `{"code":"INVALID_LOOKUP","error":"body must be one valid JSON object","answer_id":"answer-6"}`,
 			want: apicode.InvalidLookup, message: "the machine login lookup is not one the secrets broker accepts",
@@ -319,7 +318,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a dismissal of a request still pending", v2Route: "PUT /api/v2/credential-requests/{id}/state",
 			v2Path: "/api/v2/credential-requests/rec1/state", v2Body: map[string]any{"state": "dismissed"},
-			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/rec1/dismiss",
 			call: access.BrokerDismissalCallForTest, status: http.StatusConflict,
 			body: `{"code":"RECORD_PENDING","error":"the request can still be decided","answer_id":"answer-7"}`,
 			want: apicode.RecordPending, message: "this credential request is still pending, so it cannot be dismissed",
@@ -328,7 +326,6 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a code no machine login has", v2Route: "POST /api/v2/machine-login-lookups",
 			v2Path: "/api/v2/machine-login-lookups", v2Body: map[string]any{"code": code},
-			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/machine-lookup", v1Body: map[string]any{"code": code},
 			call: access.BrokerLookupCallForTest, status: http.StatusNotFound,
 			body: `{"code":"NO_SUCH_CODE","error":"no login waits on that code","answer_id":"answer-8"}`,
 			want: apicode.NoSuchCode, message: "no pending machine login has this code", members: map[string]any{"answer_id": "answer-8"},
@@ -365,12 +362,11 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		},
 		{
 			name: "a code the call does not declare", v2Route: "DELETE /api/v2/credential-grants/{id}",
-			v2Path: "/api/v2/credential-grants/grant1", v1Method: http.MethodPost, v1Path: "/api/v1/credential-grants/grant1/revoke",
-			call: access.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
+			v2Path: "/api/v2/credential-grants/grant1",
+			call:   access.BrokerRevokeGrantCallForTest, status: http.StatusConflict,
 			body:    `{"code":"GRANT_SHIFTING","error":"a code a newer broker answers","answer_id":"answer-12"}`,
 			want:    apicode.AgentSecretsRefusalUndeclared,
 			message: "the secrets broker answered 409 GRANT_SHIFTING", members: map[string]any{"answer_id": "answer-12"},
-			v1Code: "GRANT_SHIFTING",
 		},
 		{
 			name: "a declared code at a status the call does not declare", v2Route: "DELETE /api/v2/machine-logins/{id}",
@@ -383,12 +379,11 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 		{
 			name: "a refusal of Dispatch's token at a status the call does not declare", v2Route: "POST /api/v2/machine-login-lookups",
 			v2Path: "/api/v2/machine-login-lookups", v2Body: map[string]any{"code": code},
-			v1Method: http.MethodPost, v1Path: "/api/v1/credential-requests/machine-lookup", v1Body: map[string]any{"code": code},
 			call: access.BrokerLookupCallForTest, status: http.StatusUnauthorized,
 			body:    `{"code":"ACCOUNT_NOT_LISTED","error":"this account is not in BROKER_API_ACCOUNTS","answer_id":"answer-14"}`,
 			want:    apicode.AgentSecretsRefusalUndeclared,
 			message: "the secrets broker answered 401 ACCOUNT_NOT_LISTED",
-			members: map[string]any{"answer_id": "answer-14"}, v1Code: "ACCOUNT_NOT_LISTED",
+			members: map[string]any{"answer_id": "answer-14"},
 		},
 		{
 			name: "an answer that names no code", v2Route: "GET /api/v2/me/signins",
@@ -422,9 +417,12 @@ func TestTheBrokersRefusalIsTypedOnV2AndRelayedUnderItsOwnCodeOnV1(t *testing.T)
 			if retryAfter := v2.Header().Get("Retry-After"); retryAfter != test.retryAfter {
 				t.Errorf("%s %s answered Retry-After %q, want the broker's %q", method, test.v2Path, retryAfter, test.retryAfter)
 			}
+			if test.v1Path == "" {
+				return
+			}
 
 			broker.Refuse(test.status, test.body, test.retryAfter)
-			v1 := apitest.DispatchRequest(t, handler, test.v1Method, test.v1Path, bodyOrEmpty(test.v1Body), "alice")
+			v1 := apitest.DispatchRequest(t, handler, test.v1Method, test.v1Path, map[string]any{}, "alice")
 			var relayed map[string]any
 			if err := json.Unmarshal(v1.Body.Bytes(), &relayed); err != nil {
 				t.Fatalf("%s %s answered %d %s, which is no JSON object: %v", test.v1Method, test.v1Path, v1.Code, v1.Body.String(), err)

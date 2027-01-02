@@ -16,7 +16,7 @@ import (
 func TestAnUnboundPersonalDeployNamesItsProvedAccount(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)
-	minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+	minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 		"name": "unbound-deployer", "scopes": []string{},
 	})
 	if minted.Code != http.StatusCreated {

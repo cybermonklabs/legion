@@ -725,7 +725,7 @@ func TestARepeatedStepWhoseRowItsCallerMayNotReadNamesTheStepsThatCommitted(t *t
 	expires := apiform.Timestamp(testserver.DatabaseNow(t, rig.Database.Pool).Add(24 * time.Hour))
 	mint := func(name string, projects []string) string {
 		t.Helper()
-		minted := rig.AsPerson(t, http.MethodPost, "/api/v1/me/agent-tokens", map[string]any{
+		minted := rig.AsPerson(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{
 			"name": name, "scopes": []string{model.ScopePerson}, "projects": projects, "expires_at": expires,
 		})
 		apitest.RequireTaken(t, "mint "+name, minted, http.StatusCreated)

@@ -32,14 +32,11 @@ var sightEchoedProject = []string{"GET /api/v1/related-checks", "GET /api/v2/rel
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1":                                        "the list of the server's routes, no project's row",
-	"GET /api/v1/credential-grants":                      "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialGrantsResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
 	"GET /api/v1/credential-requests":                    "the secrets broker's own list for the name that Dispatch asks with, relayed as it comes; TestListCredentialPendingResolvesApproverMeToCallerCanonicalLogin holds that name to the caller's",
-	"GET /api/v1/credentials/capabilities":               "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/dashboard/builds":                       "the builds of the page that the server hands out, no project's row",
 	"GET /api/v1/github/app-installation/{owner}/{repo}": "the GitHub App's installation on a repository, no project's row",
 	"GET /api/v1/going/capability":                       "the server's own setup, the same for every caller: no project's row",
 	"GET /api/v1/limits":                                 "the server's own setup, the same for every caller: no project's row",
-	"GET /api/v1/me/agent-tokens":                        "the caller's own tokens alone, which name a project by its key",
 	"GET /api/v1/me/documents/{id}/read":                 "the caller's own mark, a version number and a time: no text and no id beyond the document the call names",
 	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",

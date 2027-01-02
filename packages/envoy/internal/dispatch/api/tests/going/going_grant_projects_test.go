@@ -56,7 +56,7 @@ func TestARunOnAPersonalTokenReadsWhatTheTokenReads(t *testing.T) {
 		{"a full member's token that lists none", unlisting, nil,
 			map[string]int{apitest.PrivateTestProject: http.StatusNotFound, apitest.BrokerTestProject: http.StatusOK}},
 	} {
-		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/me/agent-tokens",
+		minted := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/me/agent-tokens",
 			map[string]any{"name": of.name, "scopes": []string{model.ScopePerson}, "projects": of.lists}, of.login)
 		apitest.RequireTaken(t, "mint "+of.name, minted, http.StatusCreated)
 		token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted).Token

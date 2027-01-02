@@ -237,7 +237,7 @@ func TestTargetedMessageDeliveryRetriesAndAcceptsOnlyTargetReplies(t *testing.T)
 		t.Fatalf("agent frame actor = %#v, want session s2", agentFrame.Event.Actor)
 	}
 
-	personalTokenResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/me/agent-tokens", map[string]string{
+	personalTokenResponse := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]string{
 		"name": "btw-owner",
 	}, "alice")
 	if personalTokenResponse.Code != http.StatusCreated {

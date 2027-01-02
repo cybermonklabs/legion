@@ -88,7 +88,7 @@ func openAPILiveCredentials(t *testing.T, rig *e2eRig, server *e2eServer, client
 	mintPersonal := func(scope string) string {
 		headers := browser(t, "", "")
 		headers.Set("Origin", e2eCanonical)
-		answer := readOpenAPILive(t, client, http.MethodPost, server.process.url("/api/v1/me/agent-tokens"), e2eCanonicalHost,
+		answer := readOpenAPILive(t, client, http.MethodPost, server.process.url("/api/v2/me/agent-tokens"), e2eCanonicalHost,
 			headers, fmt.Sprintf(`{"name":"OpenAPI %s proof","scopes":[%q]}`, scope, scope))
 		answer.require(t, http.StatusCreated, "")
 		minted := openAPILiveJSON[struct{ Token string }](t, answer)

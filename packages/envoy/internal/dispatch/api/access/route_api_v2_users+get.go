@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/users", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/users"),
+		Read:  core.ReadNoHistory,
 		Description: fmt.Sprintf("Everyone who has signed in, by lowercase email, each {login, name}: the assignee picker's "+
 			"options, and the directory of people. name is null until a sign-in supplies a name claim. A stored name "+
 			"keeps at most %d Unicode code points after control characters and invisible format characters other than "+

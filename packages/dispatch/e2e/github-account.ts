@@ -334,14 +334,8 @@ export async function linkThroughSettings(
   return result;
 }
 
-export function snippetPath(
-  version: 1 | 2,
-  repo: string,
-  lines: Readonly<Record<string, string>>
-): string {
-  return version === 1
-    ? `/api/v1/repositories/${repo}/snippet?${new URLSearchParams(lines)}`
-    : `/api/v2/snippets?${new URLSearchParams({ repo, ...lines })}`;
+export function snippetPath(repo: string, lines: Readonly<Record<string, string>>): string {
+  return `/api/v2/snippets?${new URLSearchParams({ repo, ...lines })}`;
 }
 
 export async function readSnippet(
@@ -349,12 +343,11 @@ export async function readSnippet(
   repo: string,
   query: { readonly blob: string; readonly from: number; readonly to?: number },
   options: {
-    readonly version?: 1 | 2;
     readonly process?: DispatchProcess;
     readonly origin?: string;
   } = {}
 ): Promise<SnippetRead> {
-  const path = snippetPath(options.version ?? 2, repo, {
+  const path = snippetPath(repo, {
     blob: query.blob,
     from: String(query.from),
     ...(query.to === undefined ? {} : { to: String(query.to) }),

@@ -389,7 +389,6 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/agents/{session_id}/answers":                    {"since": "window start"},
 	"/api/v1/events/log":                                     {"after": "log position"},
 	"/api/v1/references":                                     {"since": "log position"},
-	"/api/v1/credential-grants":                              {"approver": "me selects the caller"},
 	"/api/v1/credential-requests":                            {"approver": "me selects the caller"},
 	"/api/v1/artifacts/{id}/text":                            {"blocks": "answer form"},
 	"/api/v1/issues/{key}/asks":                              {"thread": "answer form"},
@@ -406,7 +405,6 @@ var v1AnswerQueryFilters = map[string]map[string]string{
 	"/api/v1/agents/pods":                                    {"id": "the drive session whose pod is read"},
 	"/api/v1/inbox":                                          {"assignee": "me selects the caller"},
 	"/api/v1/agents/{session_id}/stream/history":             {"before": "history cursor: probe asks for support and reads no turn"},
-	"/api/v1/repositories/{owner}/{repo}/snippet":            {"blob": "file at the link's commit", "from": "first line", "to": "last line"},
 	"/api/v1/github/_test/authority":                         {"kind": "authority record kind"},
 	"/api/v1/writes/_test/attempts":                          {"method": "the write's method", "path": "the write's path"},
 }

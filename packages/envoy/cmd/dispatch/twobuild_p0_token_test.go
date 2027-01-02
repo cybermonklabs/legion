@@ -59,7 +59,7 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 			Token  string   `json:"token"`
 			Scopes []string `json:"scopes"`
 		}
-		answer := minter.process.call(t, http.MethodPost, "/api/v1/me/agent-tokens",
+		answer := minter.process.call(t, http.MethodPost, "/api/v2/me/agent-tokens",
 			jsonBody(t, map[string]any{"name": minter.name, "scopes": minter.scopes}), http.StatusCreated)
 		if err := json.Unmarshal(answer, &minted); err != nil || minted.ID == "" || minted.Token == "" {
 			t.Fatalf("decode %s: %v: %s", minter.name, err, answer)
@@ -93,16 +93,18 @@ func TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds(t *testing.T) {
 						t.Errorf("%s %s: %s, want %d", request.method, request.path, answer, request.status)
 					}
 				}
-				listed := process.process.send(t, http.MethodGet, "/api/v1/me/agent-tokens", "", bearer)
+				listed := process.process.send(t, http.MethodGet, "/api/v2/me/agent-tokens?limit=200", "", bearer)
 				if listed.status != http.StatusOK {
-					t.Fatalf("GET /api/v1/me/agent-tokens: %s, want 200", listed)
+					t.Fatalf("GET /api/v2/me/agent-tokens: %s, want 200", listed)
 				}
-				var rows []twobuildListedToken
-				if err := json.Unmarshal(listed.body, &rows); err != nil {
+				var page struct {
+					Items []twobuildListedToken `json:"items"`
+				}
+				if err := json.Unmarshal(listed.body, &page); err != nil {
 					t.Fatalf("decode the token list: %v: %s", err, listed.body)
 				}
-				if !slices.Contains(rows, twobuildListedToken{ID: token.id}) {
-					t.Errorf("GET /api/v1/me/agent-tokens answered %s, which does not list the token %s", listed.body, token.id)
+				if !slices.Contains(page.Items, twobuildListedToken{ID: token.id}) {
+					t.Errorf("GET /api/v2/me/agent-tokens answered %s, which does not list the token %s", listed.body, token.id)
 				}
 			})
 		}
