@@ -3,6 +3,8 @@ package rolestore_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -296,6 +298,23 @@ func changeOfNothing(t *testing.T, r *rig) {
 			})
 		}
 	}
+	t.Run("two that do not agree, with more void copies than a record takes", func(t *testing.T) {
+		s := newWriterScene(t, r)
+		first, second := onService(4), onListener(4)
+		first.Place, second.Place = rolelease.Place{Number: 700, At: lost}, rolelease.Place{Number: 700, At: lost}
+		for i := range roles.GroupVoidMax {
+			first.Place.Void = append(first.Place.Void, fmt.Sprintf("%064x", i))
+			second.Place.Void = append(second.Place.Void, fmt.Sprintf("%064x", i+3))
+		}
+		s.writes(firstBucket, small, first)
+		s.writes(copyBucket, small, second)
+		whole := rolestore.GroupChange{Side: roles.GroupListener, Roles: []string{}}
+		written, err := rolestore.ChangeGroup(testwait.Context(t), r.asWriter(t, r.cluster.URL()), small, whole)
+		kept, all := written.Record.Place.Void, slices.Compact(slices.Sorted(slices.Values(slices.Concat(first.Place.Void, second.Place.Void))))
+		if got := slices.Sorted(slices.Values(slices.Concat(kept, written.LeftOut))); err != nil || len(kept) != roles.GroupVoidMax || !slices.Equal(got, all) {
+			t.Errorf("ChangeGroup keeps %d void copies and leaves out %q, %v; want %d kept, and each other one named", len(kept), written.LeftOut, err, roles.GroupVoidMax)
+		}
+	})
 	s := newWriterScene(t, r)
 	written, err := rolestore.ChangeGroup(testwait.Context(t), r.asWriter(t, r.cluster.URL()), bus.RoleGroupRest, rolestore.GroupChange{Side: roles.GroupService})
 	if err != nil {
