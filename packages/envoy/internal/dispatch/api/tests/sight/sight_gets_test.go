@@ -27,13 +27,15 @@ import (
 type sightLeftOut struct {
 	route, field, why string
 	limitedOnly       bool
+	query             string
+	unseeingOnly      bool
 }
 
 var sightUnshown = []sightLeftOut{
-	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone", false},
-	{"GET /api/v1/agents/{session_id}/messages", "[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
-	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true},
-	{"GET /api/v2/activity", "items[]", "a blocker in a project the caller does not read is no blocker for them, as row security on issue links holds it; the issue stands in the group it otherwise fits, which can move it past the end of a page", false},
+	{"GET /api/v2/search-records", "items[]", "a record that names no project goes, once a project is private, to its maker and to a caller who sees every project; a limited member reads their own records alone", false, "", false},
+	{"GET /api/v1/agents/{session_id}/messages", "[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true, "", false},
+	{"GET /api/v2/agents/{session_id}/messages", "items[]", "of an agent that somebody else works with, a limited member reads the threads that they wrote in", true, "", false},
+	{"GET /api/v2/activity", "items[]", "a blocker in a project the caller does not read is no blocker for them, as row security on issue links holds it; the issue stands in the group it otherwise fits, which can move it past the end of a page", false, "state=open", true},
 }
 
 type sightGets struct {
@@ -374,9 +376,11 @@ func (g *sightGets) mayRefuse(route core.ApiRouteForTest, reader sightCaller, ta
 	return false
 }
 
-func (g *sightGets) mayLack(route, field string, reader sightCaller) bool {
+func (g *sightGets) mayLack(route, field string, reader sightCaller, target string) bool {
+	_, query, _ := strings.Cut(target, "?")
 	for _, one := range sightUnshown {
-		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) {
+		if one.route == route && strings.HasPrefix(field, one.field) && (reader.limited || !one.limitedOnly) &&
+			(one.query == "" || slices.Contains(strings.Split(query, "&"), one.query)) && (!one.unseeingOnly || !reader.seesHidden()) {
 			g.needed[one] = true
 			return true
 		}
@@ -413,7 +417,7 @@ func (g *sightGets) gives(route core.ApiRouteForTest, reader sightCaller, call a
 		return
 	}
 	maps.DeleteFunc(lacks, func(_ string, fields []string) bool {
-		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader) })
+		return taken(response) && !slices.ContainsFunc(fields, func(field string) bool { return !g.mayLack(name, field, reader, call.Target) })
 	})
 	if len(lacks) == 0 {
 		return

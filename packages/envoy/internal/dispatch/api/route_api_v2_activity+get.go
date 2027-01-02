@@ -39,9 +39,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"request's clock. Each row's open gives its group, its state in a few words with their tone, when it last " +
 			"moved, its due date, its open questions for a person and its blockers. The answer's open gives the cut, " +
 			"the root, the issues below the root and how many are done, the counts of the scope and of each group, " +
-			"the not-started issues by status, the facts the records lack and a digest of the list, which leaves out " +
-			"the cut, so two pages share it only when the rest of the answer is the same. Every figure of state=open " +
-			"comes from Dispatch's own records. " +
+			"the not-started issues by status, the facts the records lack and a digest of the whole list and its " +
+			"counts before limit and offset, which leaves out the cut, so every page of one unchanged list has the " +
+			"same digest. Every figure of state=open comes from Dispatch's own records. " +
 			"view=hours answers the chart: the answer's hours names the whole UTC hours the window touches, from the " +
 			"hour that holds from to the hour that holds the cut, and each row's hours gives the agents at once in " +
 			"each of those hours (the work time of the issue's agent sessions in the hour over the hour, the hour " +
