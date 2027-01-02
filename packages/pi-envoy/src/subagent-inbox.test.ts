@@ -23,7 +23,11 @@ const FIRST = { mayBeRepeat: false };
 
 function fixture(
   save?: () => Promise<void>,
-  host: { readonly queues?: boolean; readonly sends?: () => void | Promise<void> } = {}
+  host: {
+    readonly queues?: boolean;
+    readonly sends?: () => void | Promise<void>;
+    readonly reading?: () => void;
+  } = {}
 ) {
   const entries: unknown[] = [];
   const sent: string[] = [];
@@ -41,7 +45,10 @@ function fixture(
       getSessionId: () => "ses_child",
       getSessionFile: () => undefined,
       ensureOnDisk: async () => undefined,
-      getEntries: () => entries,
+      getEntries: () => {
+        host.reading?.();
+        return entries;
+      },
       ...(save === undefined ? {} : { flushSyncThenConfirm: save }),
     },
   } satisfies SessionContext;
@@ -276,7 +283,10 @@ function currentLine(eventId: string, reads: Map<string, number>, firstRead?: ()
   );
 }
 
-const spendSlice = () => Bun.sleepSync(LOOP_SLICE_MS + 10);
+const spendSlice = () => {
+  const end = performance.now() + LOOP_SLICE_MS + 1;
+  while (performance.now() < end) {}
+};
 
 const mail = (eventId: string) => ({
   ...identity,
@@ -338,13 +348,57 @@ test("a closed subagent reads no more of its conversation", async () => {
 
   const delivery = host.inbox.deliver(mail("mail-a"), "mail-a").catch((error: unknown) => error);
   await host.inbox.close();
-  const turn = Promise.withResolvers<void>();
-  setTimeout(turn.resolve, 0);
-  await turn.promise;
+  await settle();
 
   expect(await delivery).toBeInstanceOf(Error);
-  expect(["one", "two", "three"].filter((eventId) => reads.has(`${eventId}.details`))).toEqual([]);
+  expect([...reads.keys()]).toEqual([]);
   expect(host.sent).toEqual([]);
+});
+
+test("a message that comes while the one before it reads waits for that one's save", async () => {
+  const reads = new Map<string, number>();
+  const saved = Promise.withResolvers<void>();
+  const host = fixture(() => saved.promise);
+  let second: Promise<void> | undefined;
+  host.entries.push(
+    currentLine("slow", reads, () => {
+      second = host.inbox.deliver(mail("mail-b"), "mail-b");
+    }),
+    currentLine("next", reads)
+  );
+
+  const first = host.inbox.deliver(mail("mail-a"), "mail-a");
+  await settle();
+  if (second === undefined) throw new Error("the second message never came");
+  expect(host.sent).toEqual(["mail-a"]);
+
+  saved.resolve();
+  await Promise.all([first, second]);
+  expect(host.sent).toEqual(["mail-a", "mail-b"]);
+  await host.inbox.close();
+});
+
+test("a message that fails leaves the one after it behind the one before it", async () => {
+  const reads = new Map<string, number>();
+  let fails = false;
+  const host = fixture(async () => undefined, {
+    reading: () => {
+      if (fails) throw new Error("the child's conversation cannot be read");
+    },
+  });
+  host.entries.push(currentLine("slow", reads, spendSlice), currentLine("next", reads));
+
+  const first = host.inbox.deliver(mail("mail-a"), "mail-a");
+  const second = host.inbox.deliver(mail("mail-b"), "mail-b");
+  fails = true;
+  const failed = host.inbox.deliver(mail("mail-c"), "mail-c").catch((error: unknown) => error);
+  fails = false;
+  const third = host.inbox.deliver(mail("mail-d"), "mail-d");
+
+  expect(await failed).toBeInstanceOf(Error);
+  await Promise.all([first, second, third]);
+  expect(host.sent).toEqual(["mail-a", "mail-b", "mail-d"]);
+  await host.inbox.close();
 });
 
 test("the subagents of a session read their conversations one after another", async () => {
