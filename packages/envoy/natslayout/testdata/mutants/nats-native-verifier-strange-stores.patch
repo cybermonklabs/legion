@@ -1,0 +1,17 @@
+# nats-native-verifier-strange-stores: a store that is none of the new servers may stand there.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/the-log
+# must fail: TestTheVerifierRefusesEachHoleAtNative/a-store-of-today
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -1343,9 +1343,7 @@
+ 				continue
+ 			}
+ 			for _, stream := range a.JetStream.Streams {
+-				if !slices.Contains(streams, stream) {
+-					j.refuse(RuleStorePlaced, a.Name, stream, "it is no store of the new servers")
+-				}
++				_ = stream
+ 			}
+ 		}
+ 	}

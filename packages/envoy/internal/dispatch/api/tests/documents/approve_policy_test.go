@@ -8,19 +8,21 @@ import (
 	"strings"
 	"testing"
 
-	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 	t.Parallel()
 	review := core.RouteRowForTest{
-		Method: http.MethodPost, Pattern: "/things/{id}/reviews", Versions: core.OnlyV2ForTest, ApproveOnly: true,
-		Body: core.RequestBodyForTest{Kind: core.BodyJSONForTest},
+		Method: http.MethodPost, Pattern: "/things/{id}/reviews", Versions: routing.OnlyV2, ApproveOnly: true,
+		Body: routing.RequestBody{Kind: routing.BodyJSON},
 	}
 	state := core.RouteRowForTest{
-		Method: http.MethodPut, Pattern: "/things/{id}/state", Versions: core.OnlyV2ForTest, ApproveOnly: true, ApproveStates: []string{"approved", "denied"},
-		Body: core.RequestBodyForTest{Kind: core.BodyStateUnionForTest, Arms: map[string]reflect.Type{
+		Method: http.MethodPut, Pattern: "/things/{id}/state", Versions: routing.OnlyV2, ApproveOnly: true, ApproveStates: []string{"approved", "denied"},
+		Body: routing.RequestBody{Kind: routing.BodyStateUnion, Arms: map[string]reflect.Type{
 			"approved": reflect.TypeFor[struct{}](), "denied": reflect.TypeFor[struct{}](), "dismissed": reflect.TypeFor[struct{}](),
 		}},
 	}
@@ -41,7 +43,7 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		}, nil},
 		{"no state for a route that takes several", []core.RouteRowForTest{stateless}, []string{stateRoute}},
 		{"a state for a route that takes none", []core.RouteRowForTest{with(review, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved"} })}, []string{reviewRoute}},
-		{"a state for a route the decoder does not read", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.OfINFRA979 = true })}, []string{stateRoute}},
+		{"a state for a route the decoder does not read", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.Undecoded = true })}, []string{stateRoute}},
 		{"a state the route does not declare", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.ApproveStates = []string{"approved", "settled"} })}, []string{stateRoute}},
 		{"states with no grant", []core.RouteRowForTest{with(state, func(row *core.RouteRowForTest) { row.ApproveOnly = false })}, []string{stateRoute}},
 		{"the approval asks alone with no grant", []core.RouteRowForTest{with(stateless, func(row *core.RouteRowForTest) { row.ApproveOnly, row.ApproveApprovalAsks = false, true })}, []string{stateRoute}},
@@ -50,9 +52,9 @@ func TestTheApprovePolicyRefusesAGrantItsRouteCannotHold(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var table []core.ApiRouteForTest
 			for _, row := range test.rows {
-				table = append(table, dispatchapi.MountRowForTest(row)...)
+				table = append(table, requestkit.MountRowForTest(row)...)
 			}
-			faults := core.ApprovePolicyFaults(table)
+			faults := asks.ApprovePolicyFaults(table)
 			if len(faults) != len(test.faults) {
 				t.Fatalf("the faults = %q; want one for each of %q", faults, test.faults)
 			}

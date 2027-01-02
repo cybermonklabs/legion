@@ -25,9 +25,11 @@ import {
 import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
   relayPosition,
+  type SavedFollows,
   savedFollows,
   withoutEmptyTopics,
 } from "@legion/envoy-client/host/saved-follows"
+import { recordLost } from "@legion/envoy-client/host/session-mail-news"
 import { rememberedTopics } from "@legion/envoy-client/stream-topics"
 import type { ClaudeHostRecords } from "./claude-host-records"
 import type { ClaudeKeeper, ClaudeKeeperCapability, ClaudeKeeperFailure } from "./claude-keeper"
@@ -104,7 +106,10 @@ interface EarlierRow {
   readonly row: RowReference
   readonly identity: HandledIdentity
   readonly legacy?: true
+  readonly markedAt?: number
 }
+
+const COMES_AGAIN_MS = (72 * 60 + 5) * 60_000
 
 export type TakeoverRecords = Pick<
   HostFileRecords,
@@ -404,6 +409,11 @@ export async function takeOverClaudeRecords(options: {
     const completions = await completionsOf(historical.kind === "found" ? historical.value : [])
     if (completions.kind !== "found") return completions
     const imports: HostRecord[] = [...completions.value]
+    const isLost =
+      (missing || view.initialization === undefined) &&
+      historical.kind === "found" &&
+      historical.value.some(({ markedAt = -Infinity }) => markedAt > now - COMES_AGAIN_MS)
+    if (isLost) imports.push(hostRecord(binding, "native-session", recordLost(now), now))
     imports.push(
       ...computed.value.map((record) => {
         if (record.kind === "follow-change" && record.payload.operation === "replace") {
@@ -467,9 +477,11 @@ export async function takeOverClaudeRecords(options: {
   }
 }
 
-export function claudeRecordReplay(view: RecordView): ReplayStateFile {
-  const { state = { topics: [] }, position = { follows: {} } } = savedFollows(view)
-  return { ledger: [], state, consumer: position }
+export type RestoredFollows = ReplayStateFile & Partial<Pick<SavedFollows, "lastAskAt">>
+
+export function claudeRecordReplay(view: RecordView): RestoredFollows {
+  const { state = { topics: [] }, position = { follows: {} }, lastAskAt } = savedFollows(view)
+  return { ledger: [], state, consumer: position, lastAskAt }
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
@@ -496,18 +508,24 @@ export function claudeRecordStateWriter(
     binding: runtime.binding,
     now: runtime.now,
     inOrder: write,
-    saved: async () => restored.state,
-    append: (change) => runtime.append([runtime.record("follow-change", change)]),
-    appendIf: async (batch, may) =>
-      (await runtime.appendIf(batch, may)) ? undefined : await runtime.read(),
+    saved: async (known) => known ?? restored.state,
+    current: async () => savedFollows(await runtime.read()),
+    append: (lines) =>
+      runtime.append(
+        lines.map(({ change, askedAt }) => runtime.record("follow-change", change, askedAt)),
+      ),
+    appendIf: runtime.appendIf,
   })
+  const withOwnTimes = (snapshot: ReplayStateFile["consumer"]) =>
+    snapshot && { ...snapshot, follows: follows.ownTimes(snapshot.follows) }
   return {
     ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
+    takeChanges: follows.takeChanges,
     claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot
       return write(async () => {
-        const position = newest
+        const position = withOwnTimes(newest)
         const text = JSON.stringify(position)
         if (position === undefined || text === saved) return
         await runtime.append([runtime.record("relay-position", relayPosition(position))])
@@ -515,7 +533,12 @@ export function claudeRecordStateWriter(
       })
     },
     idle: () => writing,
-    state: () => ({ ledger: [], state: follows.newest() ?? restored.state, consumer: newest }),
+    state: () => ({
+      ledger: [],
+      state: follows.newest() ?? restored.state,
+      consumer: withOwnTimes(newest),
+    }),
+    knownTopics: () => (follows.known() ?? restored.state)?.topics ?? [],
     areFollowsSaved: follows.isSaved,
   }
 }

@@ -2,46 +2,66 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/intaketest"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/intake/queue"
+	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/stretchr/testify/require"
 )
 
-var shortBounds = []string{"-ldflags", "-X main.drainLimitBuild=1s -X main.storeCheckBoundBuild=2s -X main.githubBoundBuild=1s"}
+var shortBounds = []string{"-ldflags", "-X main.drainLimitBuild=1s -X main.githubBoundBuild=2s"}
 
-func receiverProcess(t *testing.T, url string, environment ...string) (*cmdtest.Process, string, string) {
-	t.Helper()
-	return receiverProcessOf(t, cmdtest.Build(t, name), url, false, environment...)
+type backend struct {
+	name, write string
+	fixture     func(testing.TB, queuetest.Hook) *queuetest.Fixture
 }
 
-func shortBoundsProcess(t *testing.T, url string, environment ...string) (*cmdtest.Process, string, string) {
-	t.Helper()
-	return receiverProcessOf(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: shortBounds}), url, false, environment...)
+var builtBackends = []backend{
+	{"PubSub", "Publish", queuetest.NewPubSub},
+	{"SQS", "SendMessage", func(t testing.TB, hook queuetest.Hook) *queuetest.Fixture {
+		return queuetest.NewSQS(t, time.Now, hook)
+	}},
 }
 
-func receiverProcessWithPort(t *testing.T, url string, platformPort bool, environment ...string) (*cmdtest.Process, string, string) {
+func queueEnvironment(t *testing.T, fixture *queuetest.Fixture) []string {
 	t.Helper()
-	return receiverProcessOf(t, cmdtest.Build(t, name), url, platformPort, environment...)
+	ci, _ := fixture.Addresses(t, "ci")
+	other, _ := fixture.Addresses(t, "other")
+	return append(fixture.Env(), "ENVOY_INTAKE_QUEUE_CI="+ci, "ENVOY_INTAKE_QUEUE_OTHER="+other)
 }
 
-func receiverProcessOf(t *testing.T, binary, url string, platformPort bool, environment ...string) (*cmdtest.Process, string, string) {
+func receiverProcess(t *testing.T, fixture *queuetest.Fixture, environment ...string) (*cmdtest.Process, string, string) {
+	t.Helper()
+	return receiverProcessOf(t, cmdtest.Build(t, name), false, append(queueEnvironment(t, fixture), environment...)...)
+}
+
+func shortBoundsProcess(t *testing.T, fixture *queuetest.Fixture, environment ...string) (*cmdtest.Process, string, string) {
+	t.Helper()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: shortBounds})
+	return receiverProcessOf(t, binary, false, append(queueEnvironment(t, fixture), environment...)...)
+}
+
+func receiverProcessOf(t *testing.T, binary string, platformPort bool, environment ...string) (*cmdtest.Process, string, string) {
 	t.Helper()
 	var process *cmdtest.Process
 	var public, observations string
@@ -66,7 +86,7 @@ func receiverProcessOf(t *testing.T, binary, url string, platformPort bool, envi
 		command := exec.Command(binary)
 		command.Env = append([]string{
 			"ENVOY_GITHUB_WEBHOOK_SECRET=" + intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET=" + intaketest.SlackSecret,
-			"NATS_URLS=" + url, listen, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
+			listen, "ENVOY_INTAKE_METRICS_LISTEN=" + metrics,
 		}, environment...)
 		process = cmdtest.Start(t, name, command)
 		testwait.Until(t, "receiver to bind or refuse its listeners", func() (string, bool) {
@@ -119,77 +139,51 @@ func awaitCLIHealth(t *testing.T, process *cmdtest.Process, base, path string, s
 	})
 }
 
+func readQueued(t *testing.T, q queue.Queue) delivery.Stored {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 3*time.Second)
+	defer cancel()
+	taken, err := q.Take(ctx, 1)
+	require.NoError(t, err)
+	require.Len(t, taken, 1)
+	stored, err := delivery.Read(taken[0].Message())
+	require.NoError(t, err)
+	require.NoError(t, taken[0].Confirm(ctx))
+	return stored
+}
+
 func TestStopDrainsAndMakesNoConsumer(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
-	conn := testnats.Connect(t, url)
-	intaketest.MakeStores(t, conn)
-	js, err := conn.JetStream(testnats.MaxWait(t))
-	require.NoError(t, err)
-	advisories, err := conn.SubscribeSync("$JS.EVENT.ADVISORY.CONSUMER.CREATED.>")
-	require.NoError(t, err)
-	defer advisories.Unsubscribe()
-	require.NoError(t, conn.Flush())
-	process, public, observations := receiverProcess(t, url)
+	var reads atomic.Int32
+	fixture := queuetest.NewPubSub(t, func(_ context.Context, op, _ string) error {
+		if op == "Pull" || op == "CreateSubscription" {
+			reads.Add(1)
+		}
+		return nil
+	})
+	process, public, observations := receiverProcess(t, fixture)
 	awaitCLIHealth(t, process, observations, "/readyz", 200)
 	github := intaketest.GitHubRequest(t, public+"/webhook/github", "push", "cli-github", []byte(`{"ref":"refs/heads/main"}`), nil)
 	require.Equal(t, 200, intaketest.Send(t, github))
 	slack := []byte(`{"type":"event_callback","event_id":"cli-slack","event":{"type":"app_mention"}}`)
 	require.Equal(t, 200, intaketest.Send(t, intaketest.SlackRequest(t, public+"/webhook/slack", slack, time.Now())))
-	for _, route := range delivery.Routes() {
-		messages := intaketest.Take(t, js, route, 1)
-		d, err := delivery.Read(testnats.Context(t), messages[0], nil)
-		require.NoError(t, err)
-		require.Equal(t, "cli-"+string(route), d.SenderID)
-	}
-	large := bytes.Repeat([]byte("x"), 600<<10)
-	for range 2 {
-		require.Equal(t, 200, intaketest.Send(t, intaketest.GitHubRequest(t, public+"/webhook/github", "push", "cli-large", large, nil)))
-	}
 	process.Terminate(t)
 	process.WaitExit(t, "graceful shutdown")
 	require.Zero(t, process.Cmd.ProcessState.ExitCode(), process.Output.String())
+	require.Zero(t, reads.Load(), "the receiver tried to read or create a subscription")
+	_, other := fixture.Queue(t, "other")
+	ids := []string{readQueued(t, other).ID(), readQueued(t, other).ID()}
+	require.ElementsMatch(t, []string{"cli-github", "cli-slack"}, ids)
+	require.Positive(t, reads.Load(), "the probe did not see the test's receipt read")
+	before := reads.Load()
+	fixture.RequirePubSubSubscriptionCreationDenied(t, testwait.Context(t), "other")
+	require.Equal(t, before+1, reads.Load(), "the probe did not see the refused CreateSubscription")
 	for _, line := range strings.Split(strings.TrimSpace(process.Output.String()), "\n") {
 		var record map[string]any
 		require.NoError(t, json.Unmarshal([]byte(line), &record), line)
 	}
-	require.NoError(t, conn.Flush())
-	pending, _, err := advisories.Pending()
-	require.NoError(t, err)
-	require.Zero(t, pending, "receiver created a consumer")
 }
 
-func TestTheBuiltReceiverRefusesAbsentStoresAndDurables(t *testing.T) {
-	t.Parallel()
-	for _, absent := range []string{bus.IntakeDeliveriesStream, "OBJ_" + bus.IntakeBodiesBucket, bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
-		t.Run(absent, func(t *testing.T) {
-			t.Parallel()
-			url := testnats.URL(t)
-			conn := testnats.Connect(t, url)
-			intaketest.MakeStores(t, conn)
-			js, err := conn.JetStream(testnats.MaxWait(t))
-			require.NoError(t, err)
-			if strings.HasPrefix(absent, "envoy-intake-") {
-				require.NoError(t, js.DeleteConsumer(bus.IntakeDeliveriesStream, absent))
-			} else {
-				require.NoError(t, js.DeleteStream(absent))
-			}
-			process, _, _ := receiverProcess(t, url)
-			process.WaitExit(t, "missing store refusal")
-			require.Equal(t, 1, process.Cmd.ProcessState.ExitCode(), process.Output.String())
-			require.Contains(t, process.Output.String(), strings.TrimPrefix(absent, "OBJ_"))
-			if strings.HasPrefix(absent, "envoy-intake-") {
-				_, err = js.ConsumerInfo(bus.IntakeDeliveriesStream, absent)
-				require.ErrorIs(t, err, nats.ErrConsumerNotFound)
-			} else {
-				_, err = js.StreamInfo(absent)
-				require.ErrorIs(t, err, nats.ErrStreamNotFound)
-			}
-		})
-	}
-}
-
-// If this test fails because it is brittle, delete it.
 func TestBuiltReceiverHelpNamesOnlyItsSettings(t *testing.T) {
 	t.Parallel()
 	command := exec.Command(cmdtest.Build(t, name), "--help")
@@ -198,5 +192,178 @@ func TestBuiltReceiverHelpNamesOnlyItsSettings(t *testing.T) {
 	command.Stdout, command.Stderr = &out, &errors
 	require.NoError(t, command.Run())
 	require.Equal(t, 1, strings.Count(out.String(), "usage: "+name))
+	require.Contains(t, out.String(), "ENVOY_INTAKE_QUEUE_CI")
+	require.Contains(t, out.String(), "ENVOY_INTAKE_QUEUE_OTHER")
+	require.NotContains(t, out.String(), "NATS_")
 	require.Empty(t, errors.String(), "--help writes usage once, to stdout only")
+}
+
+type heldPublishDiagnostic struct {
+	stream  string
+	entered chan<- string
+	release <-chan struct{}
+	mu      sync.Mutex
+	first   sync.Once
+}
+
+func (w *heldPublishDiagnostic) Write(data []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if bytes.Contains(data, []byte(`"msg":"intake Pub/Sub publish unconfirmed"`)) {
+		w.first.Do(func() { w.entered <- w.stream })
+		<-w.release
+	}
+	return len(data), nil
+}
+
+func TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline(t *testing.T) {
+	const childEnv = "ENVOY_TEST_HELD_PUBLISH_DIAGNOSTIC"
+	if os.Getenv(childEnv) == "" {
+		self, err := os.Executable()
+		require.NoError(t, err)
+		command := exec.CommandContext(t.Context(), self, "-test.run=^TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline$")
+		command.Env = append(os.Environ(), childEnv+"=1")
+		output, err := command.CombinedOutput()
+		require.NoError(t, err, string(output))
+		return
+	}
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, op, _ string) error {
+		if op == "Publish" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, err)
+	public := net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	observations := net.JoinHostPort(host, strconv.Itoa(ports[1]))
+	env := append(queueEnvironment(t, fixture),
+		"ENVOY_GITHUB_WEBHOOK_SECRET="+intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET="+intaketest.SlackSecret,
+		"ENVOY_INTAKE_LISTEN="+public, "ENVOY_INTAKE_METRICS_LISTEN="+observations)
+	for _, item := range fixture.Env() {
+		key, value, ok := strings.Cut(item, "=")
+		require.True(t, ok)
+		t.Setenv(key, value)
+	}
+	githubBoundBuild = "300ms"
+	entered, release := make(chan string, 2), make(chan struct{})
+	defer close(release)
+	stdout := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
+	stderr := &heldPublishDiagnostic{stream: "stderr", entered: entered, release: release}
+	ctx, cancel := context.WithCancel(t.Context())
+	stopped := make(chan int, 1)
+	go func() { stopped <- run(ctx, stopWindowOf(ctx), nil, env, stdout, stderr) }()
+	t.Cleanup(func() {
+		cancel()
+		require.Zero(t, testwait.Receive(t, "receiver to stop", stopped))
+	})
+	testwait.Until(t, "receiver to be ready", func() (int, bool) {
+		status, _ := cliHealth(t, "http://"+observations, "/readyz")
+		return status, status == http.StatusOK
+	})
+	webhook := func(id string) webhookAnswer {
+		request := intaketest.GitHubRequest(t, "http://"+public+"/webhook/github", "push", id, []byte(`{}`), nil)
+		answered, _ := startWebhook(&http.Client{Timeout: time.Second}, request)
+		return testwait.Receive(t, "refusal answer", answered)
+	}
+	first := webhook("diagnostic-that-waits")
+	require.NoError(t, first.err)
+	require.Equal(t, http.StatusServiceUnavailable, first.status)
+	stream := testwait.Receive(t, "first publish diagnostic to block", entered)
+	second := webhook("separate-refusal")
+	require.NoError(t, second.err, "the second refusal must finish while the first diagnostic is blocked")
+	require.Equal(t, http.StatusServiceUnavailable, second.status)
+	require.Equal(t, "stdout", stream)
+	client := &http.Client{Timeout: 2 * time.Second}
+	pending := make([]<-chan webhookAnswer, 66)
+	for i := range pending {
+		request := intaketest.GitHubRequest(t, "http://"+public+"/webhook/github", "push", "overflow-"+strconv.Itoa(i), []byte(`{}`), nil)
+		pending[i], _ = startWebhook(client, request)
+	}
+	for _, answer := range pending {
+		result := testwait.Receive(t, "overflow refusal answer", answer)
+		require.NoError(t, result.err)
+		require.Equal(t, http.StatusServiceUnavailable, result.status)
+	}
+	testwait.Until(t, "running receiver to count dropped diagnostics", func() (int, bool) {
+		response, err := client.Get("http://" + observations + "/metrics")
+		if err != nil {
+			return 0, false
+		}
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(body), "\n") {
+			if number, ok := strings.CutPrefix(line, "envoy_intake_publish_diagnostics_dropped_total "); ok {
+				count, err := strconv.Atoi(number)
+				require.NoError(t, err)
+				return count, count > 0
+			}
+		}
+		return 0, false
+	})
+}
+
+func TestBuiltReceiverAnswersWhenStdoutHasNoReader(t *testing.T) {
+	t.Parallel()
+	fixture := queuetest.NewPubSub(t, func(ctx context.Context, op, _ string) error {
+		if op == "Publish" {
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	})
+	host, ports, err := testport.LoopbackPorts(2)
+	require.NoError(t, err)
+	public := net.JoinHostPort(host, strconv.Itoa(ports[0]))
+	observations := net.JoinHostPort(host, strconv.Itoa(ports[1]))
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: name, Flags: shortBounds})
+	command := exec.Command(binary)
+	command.Env = append(queueEnvironment(t, fixture),
+		"ENVOY_GITHUB_WEBHOOK_SECRET="+intaketest.GitHubSecret, "ENVOY_SLACK_SIGNING_SECRET="+intaketest.SlackSecret,
+		"ENVOY_INTAKE_LISTEN="+public, "ENVOY_INTAKE_METRICS_LISTEN="+observations)
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	defer writer.Close()
+	require.NoError(t, reader.Close())
+	command.Stdout, command.Stderr = writer, t.Output()
+	require.NoError(t, command.Start())
+	exited := make(chan error, 1)
+	go func() { exited <- command.Wait() }()
+	t.Cleanup(func() {
+		defer command.Process.Kill()
+		_ = command.Process.Signal(os.Interrupt)
+		require.NoError(t, testwait.Receive(t, "receiver to stop", exited))
+	})
+	testwait.Until(t, "receiver with closed stdout to be ready", func() (int, bool) {
+		code, _ := cliHealth(t, "http://"+observations, "/readyz")
+		return code, code == http.StatusOK
+	})
+	for i := range 2 {
+		request := intaketest.GitHubRequest(t, "http://"+public+"/webhook/github", "push", "closed-stdout-"+strconv.Itoa(i), []byte(`{}`), nil)
+		require.Equal(t, http.StatusServiceUnavailable, intaketest.Send(t, request))
+	}
+}
+
+func TestPublishDiagnosticQueueBoundsPendingLines(t *testing.T) {
+	t.Parallel()
+	entered, release := make(chan string, 1), make(chan struct{})
+	defer close(release)
+	stdout := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
+	registry := metrics.New()
+	logger := publishDiagnosticLogger(t.Context(), stdout, registry)
+	const message = "intake Pub/Sub publish unconfirmed"
+	testwait.Returns(t, "first diagnostic to queue", func() {
+		logger.Warn(message)
+	})
+	require.Equal(t, "stdout", testwait.Receive(t, "first diagnostic to reach the blocked writer", entered))
+	testwait.Returns(t, "remaining diagnostic offers to finish", func() {
+		for range 67 {
+			logger.Warn(message)
+		}
+	})
+	const metric = "envoy_intake_publish_diagnostics_dropped_total"
+	require.Contains(t, string(registry.Text(metric)), "\n"+metric+" 3\n")
 }

@@ -54,15 +54,15 @@ async function seedIssue(title: string, head: string) {
 }
 
 // SLOW(>=2s): 2.3 s - a project, its default repository, a pull request in the fake GitHub, a
-test("the Verification tab lists every check of the document, each with the results recorded against it", async ({
+test("the Verification view lists every check of the document, each with the results recorded against it", async ({
   browser,
 }, testInfo) => {
-  const issue = await seedIssue("Verification tab", secondHead);
+  const issue = await seedIssue("Verification view", secondHead);
   await createIssueArtifact(issue.key, {
     content: `How ${issue.key} is proved.
 
 :::check{#c-passed serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Draw no checks and the row fails."}
-The tab lists every check of the document.
+The view lists every check of the document.
 :::
 
 :::check{#c-failed serves="dispatch://${issue.key}/spec#b-r2" surface="cli" run="bun test web/src" negative_control="Record no result and the check reads no result."}
@@ -82,7 +82,6 @@ A check nobody has run yet reads no result.
       commit: secondHead,
       negative_control: "Removed the list and the run failed.",
       observed: "3 checks listed",
-      role: "tester",
       run: "bun run e2e -- e2e/verification.e2e.ts",
       surface: "browser",
       verdict: "pass",
@@ -97,7 +96,6 @@ A check nobody has run yet reads no result.
       failed: 2,
       negative_control: "Fixed the panel and the run passed.",
       observed: "2 failed",
-      role: "tester",
       run: "bun test web/src",
       surface: "cli",
       verdict: "fail",
@@ -119,7 +117,7 @@ A check nobody has run yet reads no result.
       "No pass stands",
     ]);
 
-    const passed = checks.filter({ hasText: "The tab lists every check of the document." });
+    const passed = checks.filter({ hasText: "The view lists every check of the document." });
     await expect(passed).toHaveAttribute("data-pass-stands", "yes");
     await expect(passed.getByTestId("verification-check-roles")).toHaveText("from tester");
     await expect(passed.getByTestId("verification-check-when")).toHaveText("before_merge");
@@ -176,7 +174,6 @@ The history of this check.
         commit: secondHead,
         negative_control: "Broke the check and it failed.",
         observed: `Run ${index} counted.`,
-        role: "tester",
         run: "check",
         surface: "cli",
         verdict: "pass",
@@ -287,7 +284,6 @@ A result at another commit of the linked repository names that repository.
       commit: linkedHead,
       negative_control: "Moved the linked pull request's head and this result was left behind.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -299,7 +295,6 @@ A result at another commit of the linked repository names that repository.
       commit: linkedOther,
       negative_control: "Opened a pull request at this commit and the result stood at its head.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -354,7 +349,6 @@ A result at the head is a pass that stands.
       commit: firstHead,
       negative_control: "Kept the head where it was and the result stood at it.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -376,7 +370,6 @@ A result at the head is a pass that stands.
       commit: secondHead,
       negative_control: "Moved the head again and this result was left behind too.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -435,7 +428,6 @@ A retracted pass stands for nothing.
       commit: secondHead,
       negative_control: "Recorded the fail alone and no pass stood.",
       observed: "41 passed, 0 failed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -447,7 +439,6 @@ A retracted pass stands for nothing.
       commit: secondHead,
       failed: 1,
       observed: "40 passed, 1 failed",
-      role: "reviewer",
       verdict: "fail",
     },
     reviewer
@@ -459,7 +450,6 @@ A retracted pass stands for nothing.
       commit: secondHead,
       negative_control: "Left the pass unretracted and it stood.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -534,12 +524,9 @@ const brokenCIChecks = [
     id: "c-control",
     rule: "a check proved by CI names its negative control",
   },
-  {
-    block: `:::check{#c-old ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check that already holds a result.\n:::\n`,
-    id: "c-old",
-    rule: "this check already holds a recorded result, so it does not become CI's; write a new check block under a new id and delete this one",
-  },
 ] as const;
+
+const heldCICheck = `:::check{#c-old ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check that already holds a result.\n:::\n`;
 
 // SLOW(>=2s): 4.6 s - a project, its default repository, a pull request in the fake GitHub, a
 test("a pasted check block whose ci_check breaks a rule loses it, and the Activity names the rule", async ({
@@ -565,7 +552,6 @@ End.
       commit: secondHead,
       negative_control: "Broke the list and the run failed.",
       observed: "41 passed",
-      role: "tester",
       verdict: "pass",
     },
     tester
@@ -581,7 +567,7 @@ End.
     const valid = `:::check{#c-fresh ci_check="${ciRun}" negative_control="Break it and the run fails."}\nA check CI proves under a new id.\n:::\n`;
     await paste(page, {
       html: "",
-      text: [...brokenCIChecks.map(({ block }) => block), valid].join("\n"),
+      text: [...brokenCIChecks.map(({ block }) => block), heldCICheck, valid].join("\n"),
     });
 
     await expect
@@ -593,7 +579,7 @@ End.
       .toEqual({
         "c-control": false,
         "c-fresh": true,
-        "c-old": false,
+        "c-old": true,
         "c-run": false,
         "c-when": false,
       });
@@ -606,6 +592,7 @@ End.
       await expect(ciCheckOf(id)).toHaveCount(0);
     }
     await expect(ciCheckOf("c-fresh")).toHaveText(ciRun);
+    await expect(ciCheckOf("c-old")).toHaveText(ciRun);
 
     await page.goto(`/issues/${issue.key}/activity`);
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
@@ -613,13 +600,14 @@ End.
       await expect(rows.filter({ hasText: `refused check ${id}: ${rule}` })).toHaveCount(1);
     }
     await expect(rows.filter({ hasText: "refused check c-fresh" })).toHaveCount(0);
+    await expect(rows.filter({ hasText: "refused check c-old" })).toHaveCount(0);
   } finally {
     await alice.close();
   }
 });
 
 // SLOW(>=2s): seeds a project, its default repository, an issue with one check, a merged pull
-test("a merged pull request's head reads as the final head of a merged pull request on the Verification tab", async ({
+test("a merged pull request's head reads as the final head of a merged pull request on the Verification view", async ({
   browser,
 }) => {
   await createProject({ key: "VER", name: "Verification" });
@@ -652,8 +640,8 @@ test("a merged pull request's head reads as the final head of a merged pull requ
   await createIssueArtifact(issue.key, {
     content: `How ${issue.key} is proved.
 
-:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the tab calls it a plain head."}
-The tab names a merged pull request's head as its final head.
+:::check{#c-merged serves="dispatch://${issue.key}/spec#b-r1" surface="browser" run="bun run e2e -- e2e/verification.e2e.ts" negative_control="Drop basis.merged and the view calls it a plain head."}
+The view names a merged pull request's head as its final head.
 :::
 `,
     name: "verification.md",
@@ -665,7 +653,6 @@ The tab names a merged pull request's head as its final head.
       commit: firstHead,
       negative_control: "Dropped basis.merged and it read as an open head.",
       observed: "Recorded on merged PR #7 final head.",
-      role: "tester",
       run: "bun run e2e -- e2e/verification.e2e.ts",
       surface: "browser",
       verdict: "pass",
@@ -679,7 +666,6 @@ The tab names a merged pull request's head as its final head.
       commit: secondHead,
       negative_control: "Dropped basis.merged and it read as an open head.",
       observed: "Recorded on open PR #8 head.",
-      role: "tester",
       run: "bun run e2e -- e2e/verification.e2e.ts",
       surface: "browser",
       verdict: "pass",

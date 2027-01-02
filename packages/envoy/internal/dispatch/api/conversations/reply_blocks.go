@@ -1,20 +1,15 @@
 package conversations
 
 import (
-	"context"
 	"errors"
 
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func DeferredRefusal(err error) (refusal, failure error) {
@@ -33,11 +28,4 @@ type replyRowPlan struct {
 	changes     model.ReferenceChanges
 	write       writequeue.Step
 	refusal     error
-}
-
-func lockReplyParentMessage(ctx context.Context, tx pgx.Tx, id string) error {
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		core.QueueReplyParentMessageLock(b, id)
-		return nil
-	})
 }

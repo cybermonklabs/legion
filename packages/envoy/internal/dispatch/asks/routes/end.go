@@ -77,7 +77,7 @@ func (h *Routes) answer(w http.ResponseWriter, r *http.Request, person model.Act
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written, true
 }
 
@@ -216,7 +216,7 @@ func (h *Routes) resolve(w http.ResponseWriter, r *http.Request, closer model.Ac
 	if err != nil {
 		return refused(err)
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written.Ask, true
 }
 
@@ -261,14 +261,16 @@ func (h *Routes) Decline(w http.ResponseWriter, r *http.Request) {
 	if !h.decode(w, r, &input) {
 		return
 	}
-	ask, ok := h.decline(w, r, person, id, input, nil)
+	ask, ok := h.decline(w, r, person, id, input, nil, nil)
 	if !ok {
 		return
 	}
 	h.Kit.Answer(w, http.StatusOK, h.shaped(r, ask))
 }
 
-func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Actor, id string, input DeclineAskInput, read asking.ReadBack) (asks.Ask, bool) {
+func (h *Routes) decline(
+	w http.ResponseWriter, r *http.Request, person model.Actor, id string, input DeclineAskInput, expectedEditedAt json.RawMessage, read asking.ReadBack,
+) (asks.Ask, bool) {
 	if h.refusePersonPod(w, r, ToDecline) {
 		return asks.Ask{}, false
 	}
@@ -276,7 +278,7 @@ func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Ac
 	if !ok {
 		return asks.Ask{}, false
 	}
-	note, err := DeclineNoteOf(input.Note)
+	decline, err := DeclineOf(input.Note, expectedEditedAt)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
@@ -284,22 +286,31 @@ func (h *Routes) decline(w http.ResponseWriter, r *http.Request, person model.Ac
 	if !h.mayRead(w, r) {
 		return asks.Ask{}, false
 	}
-	written, err := h.Asks.Decline(r.Context(), id, note, person, read)
+	written, err := h.Asks.Decline(r.Context(), id, decline, person, read)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return asks.Ask{}, false
 	}
-	h.Kit.Wrote(r.Context(), id, nil, written.Events...)
+	h.Kit.Wrote(r.Context(), id, nil, written.CommittedAt, written.Events...)
 	return written.Ask, true
 }
 
-// DeclineNoteOf is the note of a decline as it is stored, or why a request may not give it.
-func DeclineNoteOf(sent *string) (string, error) {
+// DeclineOf is the decline that a request gives, or why its form is refused: its note as it is stored,
+// and the version of the ask that expectedEditedAt names, where the request sends it.
+func DeclineOf(sent *string, expectedEditedAt json.RawMessage) (asking.Decline, error) {
 	note := strings.TrimSpace(pmdoc.LineFeeds(textOf(sent)))
 	if length := text.Units16(note); length > contracts.DispatchEventBodyMax {
-		return "", apiform.CapExceeded("note", length, contracts.DispatchEventBodyMax)
+		return asking.Decline{}, apiform.CapExceeded("note", length, contracts.DispatchEventBodyMax)
 	}
-	return note, nil
+	editedAt, named, err := precondition("expected_edited_at", expectedEditedAt)
+	if err != nil {
+		return asking.Decline{}, err
+	}
+	decline := asking.Decline{Note: note}
+	if named {
+		decline.Read = &asking.Version{EditedAt: editedAt}
+	}
+	return decline, nil
 }
 
 type (
@@ -314,11 +325,13 @@ type (
 		Reason string       `json:"reason" required:"true"`
 		Actor  *model.Actor `json:"actor"`
 	}
-	// DeclineAskStateInput declines the ask.
+	// DeclineAskStateInput declines the ask. ExpectedEditedAt names the version of the ask that the
+	// person read, as AnswerAskInput's does; a decline that sends none declines the version the ask holds.
 	DeclineAskStateInput struct {
-		State  string       `json:"state"`
-		Reason *string      `json:"reason"`
-		Actor  *model.Actor `json:"actor"`
+		State            string          `json:"state"`
+		Reason           *string         `json:"reason"`
+		ExpectedEditedAt json.RawMessage `json:"expected_edited_at"`
+		Actor            *model.Actor    `json:"actor"`
 	}
 )
 
@@ -440,7 +453,7 @@ func (h *Routes) putDecline(w http.ResponseWriter, r *http.Request, ask asks.Ask
 			return true, h.chargeUnchanged(w, r, person, body.Actor)
 		}
 	}
-	_, ok = h.decline(w, r, person, ask.ID, DeclineAskInput{Note: body.Reason, Actor: body.Actor}, written.ReadBack)
+	_, ok = h.decline(w, r, person, ask.ID, DeclineAskInput{Note: body.Reason, Actor: body.Actor}, body.ExpectedEditedAt, written.ReadBack)
 	return false, ok
 }
 

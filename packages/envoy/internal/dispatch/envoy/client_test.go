@@ -41,14 +41,6 @@ func withLogger(logger *slog.Logger) Option {
 	return func(c *Client) { c.logger = logger }
 }
 
-func identityTokenFile(t *testing.T) (path, token string) {
-	t.Helper()
-	path = filepath.Join(t.TempDir(), "listener-account-token")
-	token = accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour))
-	writeAccountToken(t, path, token)
-	return path, token
-}
-
 func TestSendDistinguishesAReceiptTimeoutFromARefusal(t *testing.T) {
 	held, reached := make(chan struct{}), make(chan struct{}, 1)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -111,7 +103,7 @@ func TestSendSeparatesNoLiveSessionFromOtherRefusals(t *testing.T) {
 	}{
 		{name: "no live session", status: http.StatusNotFound, body: `{"error":"no live session s1"}`, notFound: true},
 		{name: "a 404 with no reason", status: http.StatusNotFound},
-		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 (planner) does not advertise steer"}`},
+		{name: "a capability refusal", status: http.StatusForbidden, body: `{"error":"session s1 does not advertise steer"}`},
 		{name: "the listener broke", status: http.StatusInternalServerError, body: `{"error":"nats: timeout"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -355,14 +347,14 @@ func TestEveryCallIsSentThroughTheHTTPClientWithHTTPClientNames(t *testing.T) {
 	client := New("http://"+testport.Refused(t), withHTTPClient(&http.Client{Transport: transport}), sendIdentity(t))
 	ctx := context.WithValue(context.Background(), callerMark{}, "the caller's mark")
 	if _, err := client.Send(ctx, SendInput{TargetSession: "s1", Message: "m", IdempotencyKey: "m1:steer"}); err != nil {
-		t.Fatalf("a send through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+		t.Fatalf("a send through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	if _, err := client.Sessions(ctx); err != nil {
-		t.Fatalf("a sessions read through the client WithHTTPClient names = %v, want the answer its transport gave", err)
+		t.Fatalf("a sessions read through the client withHTTPClient names = %v, want the answer its transport gave", err)
 	}
 	want := []string{"POST /v1/messages/send: the caller's mark", "GET /v1/sessions: the caller's mark"}
 	if got := transport.requests(); !slices.Equal(got, want) {
-		t.Fatalf("the transport WithHTTPClient names was handed %q, want %q", got, want)
+		t.Fatalf("the transport withHTTPClient names was handed %q, want %q", got, want)
 	}
 }
 
@@ -544,26 +536,6 @@ func TestListReadsTellARefillingListenerFromAnUnavailableOne(t *testing.T) {
 	}
 }
 
-func TestInterestReturnsOneSessionsTopics(t *testing.T) {
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/interests/s1" || r.Method != http.MethodGet {
-			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"session_id":"s1","topics":["notifications.dispatch.issue.T-1.>"],"updated_at":42}`))
-	}))
-	defer listener.Close()
-
-	interest, err := New(listener.URL).Interest(context.Background(), "s1", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := listenerwire.InterestRow{Interest: listenerwire.Interest{SessionID: "s1", Topics: []string{"notifications.dispatch.issue.T-1.>"}, UpdatedAt: 42}}
-	if !reflect.DeepEqual(interest, want) {
-		t.Fatalf("interest = %#v, want %#v", interest, want)
-	}
-}
-
 func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 	for _, tc := range []struct {
 		session string
@@ -577,7 +549,7 @@ func TestInterestReportsNotFoundForAnUnknownSession(t *testing.T) {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
 		}))
-		_, err := New(listener.URL).Interest(context.Background(), tc.session, "")
+		_, err := New(listener.URL).Interest(context.Background(), tc.session, "notifications.dispatch.issue.T-1.marker")
 		listener.Close()
 		if !errors.Is(err, ErrNotFound) {
 			t.Fatalf("%d for %s: err = %v, want ErrNotFound", tc.status, tc.session, err)
@@ -1006,6 +978,7 @@ func TestRoleAndSendReportAStartingListenerAsUnavailable(t *testing.T) {
 		{status: http.StatusGatewayTimeout, body: `{"error":"upstream timed out"}`, unavailable: true, reason: "upstream timed out"},
 		{status: http.StatusServiceUnavailable, body: ``, unavailable: true, reason: "503"},
 		{status: http.StatusBadRequest, body: `{"error":"message is required"}`, reason: "message is required"},
+		{status: http.StatusForbidden, body: `{"error":"` + listenerwire.PublishDeniedPrefix + `: the bus denied the publish"}`, reason: listenerwire.PublishDeniedPrefix},
 	} {
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.WriteHeader(tc.status)
@@ -1495,11 +1468,12 @@ func TestPublishToRoleAnswersEachStatus(t *testing.T) {
 		{name: "a 404 naming nothing", status: http.StatusNotFound},
 		{
 			name: "a holder that does not take the mode", status: http.StatusForbidden,
-			body:    `{"error":"session s1 (planner) does not advertise steer","reason":"capability"}`,
-			refusal: "session s1 (planner) does not advertise steer",
+			body:    `{"error":"session s1 does not advertise steer","reason":"capability"}`,
+			refusal: "session s1 does not advertise steer",
 		},
 		{name: "a listener that is starting", status: http.StatusServiceUnavailable, body: `{"error":"service starting"}`},
 		{name: "an answer that does not decode", status: http.StatusAccepted, body: `{"event_id":`},
+		{name: "a 2xx that no listener answers a publish with", status: http.StatusCreated, body: `{"event_id":"envelope-5","holder":"s1"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var asked map[string]any

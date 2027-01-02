@@ -26,6 +26,18 @@ import (
 
 func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) {
 	t.Parallel()
+	requireLoadsReadOneState(t, 0)
+}
+
+func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamedPartTwo(t *testing.T) {
+	t.Parallel()
+	requireLoadsReadOneState(t, 1)
+}
+
+// requireLoadsReadOneState stores and loads every second history from first on. Two tests share the histories,
+// so that each stays under the limit of 60 seconds for one test on a busy runner.
+func requireLoadsReadOneState(t *testing.T, first int) {
+	t.Helper()
 	fixtures := readHistoryFixtures(t)
 	parked, lost, gone := parkedHistory(t)
 	unfoldable, _ := unfoldableHistory()
@@ -39,6 +51,32 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 		t.Fatalf("open the rooms pool: %v", err)
 	}
 	ctx := context.Background()
+	stored := func(t *testing.T, versioned *PgVersioned, rows [][]byte) string {
+		t.Helper()
+		artifactID := createDocument(t, database, "history")
+		updates := make([]BrowserUpdate, len(rows))
+		for index, row := range rows {
+			updates[index] = BrowserUpdate{Update: row, ContentChanged: true}
+		}
+		if _, err := versioned.AppendUpdatesWithCredit(ctx, artifactID, updates); err != nil {
+			t.Fatalf("store the history: %v", err)
+		}
+		return artifactID
+	}
+	// The modes differ only in how a load folds the stored rows, and a load reads them in a read-only
+	// transaction. So each fixture's history is stored once, and both modes read the same rows.
+	storing := NewPgVersioned(database)
+	var histories []foldedFixture
+	for index := first; index < len(fixtures); index += 2 {
+		fixture := fixtures[index]
+		history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
+		handed := cloneHistory(history)
+		artifactID := stored(t, storing, handed)
+		if changed := changedUpdate(handed, history); changed >= 0 {
+			t.Fatalf("%s: storing the history changed update %d of the %d handed in", fixture.Name, changed, len(history))
+		}
+		histories = append(histories, foldedFixture{name: fixture.Name, artifactID: artifactID, rows: len(history), want: readMerged(t, history)})
+	}
 	for _, mode := range []struct {
 		name  string
 		limit int64
@@ -59,17 +97,14 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 				}
 				held = held[:0]
 			}
-			stored := func(t *testing.T, rows [][]byte) string {
-				t.Helper()
-				artifactID := createDocument(t, database, "history")
-				appendUpdates(t, versioned, artifactID, rows...)
-				return artifactID
-			}
-			load := func(t *testing.T, artifactID string) []byte {
+			load := func(t *testing.T, artifactID string, rows int) []byte {
 				t.Helper()
 				loaded, err := versioned.Load(ctx, artifactID)
 				if err != nil {
 					t.Fatalf("load: %v", err)
+				}
+				if loaded.Version != persistence.Version(rows) {
+					t.Fatalf("the load read version %d, want one for each of the %d stored updates", loaded.Version, rows)
 				}
 				requireFoldHeld(t, "the load")
 				return loaded.Update
@@ -86,30 +121,27 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 
 			t.Run("one row", func(t *testing.T) {
 				row := fixtures[0].update
-				artifactID := stored(t, [][]byte{row})
-				if got := load(t, artifactID); !bytes.Equal(got, row) {
+				artifactID := stored(t, versioned, [][]byte{row})
+				if got := load(t, artifactID, 1); !bytes.Equal(got, row) {
 					t.Fatalf("the load returned %d bytes, want the %d-byte row as stored", len(got), len(row))
 				}
 				requireReadsAs(t, "the cold read", coldRead(t, artifactID), readMerged(t, [][]byte{row}))
 			})
 			t.Run("many rows", func(t *testing.T) {
-				for index, fixture := range fixtures {
-					history := documentHistory(t, fixture.update, fixtures[(index+1)%len(fixtures)].update)
-					artifactID := stored(t, history)
-					want := readMerged(t, history)
-					requireReadsAs(t, fixture.Name+": the load", load(t, artifactID), want)
-					requireReadsAs(t, fixture.Name+": the cold read", coldRead(t, artifactID), want)
+				for _, built := range histories {
+					requireReadsAs(t, built.name+": the load", load(t, built.artifactID, built.rows), built.want)
+					requireReadsAs(t, built.name+": the cold read", coldRead(t, built.artifactID), built.want)
 				}
 			})
 			t.Run("parked items", func(t *testing.T) {
-				artifactID := stored(t, parked)
-				requireParkedArrive(t, "the load", load(t, artifactID), lost, gone)
+				artifactID := stored(t, versioned, parked)
+				requireParkedArrive(t, "the load", load(t, artifactID, len(parked)), lost, gone)
 				requireParkedArrive(t, "the cold read", coldRead(t, artifactID), lost, gone)
 			})
 			t.Run("a log the fold cannot apply", func(t *testing.T) {
 				shrinkPendingItems(t, nil, versioned)
-				artifactID := stored(t, unfoldable)
-				if got := load(t, artifactID); !bytes.Equal(got, unfoldableMerged) {
+				artifactID := stored(t, versioned, unfoldable)
+				if got := load(t, artifactID, len(unfoldable)); !bytes.Equal(got, unfoldableMerged) {
 					t.Fatalf("the load returned %d bytes, want the %d-byte merge of its stored updates", len(got), len(unfoldableMerged))
 				}
 				if _, err := versioned.LoadDocument(ctx, artifactID); !errors.Is(err, ErrDocumentUnloadable) {
@@ -119,6 +151,35 @@ func TestALoadReadsOneStateWhetherItFoldsTheLogInMemoryOrStreamed(t *testing.T) 
 			})
 		})
 	}
+}
+
+// foldedFixture is one fixture's stored history and the reading the merged history gives.
+type foldedFixture struct {
+	name       string
+	artifactID string
+	rows       int
+	want       documentReading
+}
+
+func cloneHistory(history [][]byte) [][]byte {
+	cloned := make([][]byte, len(history))
+	for index, update := range history {
+		cloned[index] = bytes.Clone(update)
+	}
+	return cloned
+}
+
+// changedUpdate returns the index of the first update of got that differs from want, or -1.
+func changedUpdate(got, want [][]byte) int {
+	if len(got) != len(want) {
+		return min(len(got), len(want))
+	}
+	for index := range got {
+		if !bytes.Equal(got[index], want[index]) {
+			return index
+		}
+	}
+	return -1
 }
 
 func TestABufferedFoldWaitsForASlotWithinItsContext(t *testing.T) {
@@ -519,10 +580,17 @@ func TestAReadOfAStoredDocumentStopsAtTheFirstStepAfterItsEnd(t *testing.T) {
 			}, nil,
 		},
 		{
-			"the source of a rebuild", []string{"the read of the row", "the end of the rows", "the merging of the guarded parts"},
+			"the source of a rebuild, with a guarded part and an update that cannot be read",
+			[]string{
+				"the read of row 1", "the read of row 2", "the end of the rows", "the merging of the guarded parts",
+				"the restoring of what they make", "the count of what still waits", "the reading of the text",
+			},
 			func(ctx context.Context) error {
-				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update, 3: guarded.later}}
-				_, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base}), cuts)
+				cuts := &guardedCuts{parts: map[int64][]byte{2: guarded.update}}
+				source, err := NewPgVersioned(nil).rebuildSourceFrom(ctx, "room", memoryUpdates([][]byte{guarded.base, {0xff}}), cuts)
+				if err == nil && (source.Refused == nil || source.Doc != nil) {
+					return fmt.Errorf("the update that cannot be read was taken: %+v", source)
+				}
 				return err
 			}, nil,
 		},

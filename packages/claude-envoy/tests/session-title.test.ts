@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process"
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
-import { settledInRealTime } from "@legion/test-fixtures/fake-clock"
+import { settledInRealTime, turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
 import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
@@ -894,7 +894,6 @@ test("failed readiness and a pre-aborted operation send no key", async () => {
   expect(existsSync(pane.sent)).toBe(false)
 })
 
-// If this test fails because it is brittle, delete it.
 test.each([
   ["ids", "timeout"],
   ["leader", "timeout"],
@@ -903,80 +902,78 @@ test.each([
 ] as const)(
   "the complete ps lookup bounds an uncooperative %s command and inherited pipe on %s",
   async (phase, ending) => {
-    const pane = foregroundPane({ platform: "darwin", parentPid: () => 900 })
-    const idsAnswerSeconds = 3
+    const boundMs = 6_000
+    const idsAnswerMs = 3_000
+    const pane = foregroundPane(
+      { platform: "darwin", parentPid: () => 900, timeoutMs: boundMs },
+      undefined,
+      {},
+    )
+    const idsAsked = join(pane.directory, "ids-asked")
+    const idsAnswer = join(pane.directory, "ids-answer")
+    const descendant = join(pane.directory, "descendant")
+    const standing = `[ -d ${shellQuote(pane.directory)} ]`
     writeFileSync(
       join(pane.directory, "ps"),
       `#!/bin/sh
 if [ "$4" = "pgid=,tpgid=" ] && [ "${phase}" = leader ]; then
-  sleep ${idsAnswerSeconds}
+  : > ${shellQuote(idsAsked)}
+  while ${standing} && [ ! -e ${shellQuote(idsAnswer)} ]; do sleep 0.02; done
   printf '800 800\\n'
   exit 0
 fi
-# The marker first: the lookup kills this ps at its bound, so a step before the marker can leave
-# the run unrecorded on a loaded runner, and the assertion that the ps ran would read a file
-# nothing wrote.
-printf started > "$FOREGROUND_STARTED"
 trap "" TERM
-(while [ -d ${shellQuote(pane.directory)} ]; do sleep 0.02; done) &
-printf '%s' "$!" > "$FOREGROUND_DESCENDANT.tmp" && mv "$FOREGROUND_DESCENDANT.tmp" "$FOREGROUND_DESCENDANT"
+(while ${standing}; do sleep 0.02; done) &
+printf '%s' "$!" > ${shellQuote(`${descendant}.tmp`)}
+mv ${shellQuote(`${descendant}.tmp`)} ${shellQuote(descendant)}
 wait
 `,
       { mode: 0o755 },
     )
-    const marker = join(pane.directory, "started")
-    const descendant = join(pane.directory, "descendant")
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        join(import.meta.dir, "fixtures/foreground-timeout.ts"),
-        ending,
-        String(Date.now() + timeLeft()),
-        String(idsAnswerSeconds * 1_000),
-      ],
-      {
-        env: {
-          ...process.env,
-          FOREGROUND_STARTED: marker,
-          FOREGROUND_DESCENDANT: descendant,
-          ...NO_TRANSPILER_CACHE,
-        },
-        stdin: "pipe",
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
+    const abort = new AbortController()
+    let readiness = 0
+    let hasAnswered = false
+    jest.useFakeTimers()
     try {
-      if (ending === "abort") {
-        await waitFor(
-          async () => existsSync(descendant),
-          "the uncooperative ps to start its descendant",
+      const answering = pane.input
+        .key(
+          "Escape",
+          writing(
+            async () => {
+              readiness += 1
+              return true
+            },
+            () => true,
+          ),
+          abort.signal,
         )
-        child.stdin.write("abort")
+        .then(
+          () => "unexpected key",
+          (error: unknown) => String(error),
+        )
+        .finally(() => {
+          hasAnswered = true
+        })
+      let passedMs = 0
+      if (phase === "leader") {
+        await turnsUntil("ps to be asked for the groups", () => existsSync(idsAsked))
+        passedMs = idsAnswerMs
+        jest.advanceTimersByTime(passedMs)
+        writeFileSync(idsAnswer, "")
       }
-      child.stdin.end()
-      const [output, error, code] = await settled(
-        "the foreground-timeout fixture to answer",
-        Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]),
-      )
-      expect(error).toBe("")
-      expect(code).toBe(0)
-      const result = JSON.parse(output) as { order: string[]; ready: number; reason: string }
-      expect(result.order).toEqual(
-        ending === "timeout"
-          ? ["5999 ms", "answer", `${idsAnswerSeconds * 1_000 + 5_999} ms`]
-          : ["abort", "answer", "1 s after the abort"],
-      )
-      expect(result.reason).toContain("foreground")
-      expect(result.ready).toBe(0)
-      expect(existsSync(marker)).toBe(true)
+      await turnsUntil("the uncooperative ps to start its descendant", () => existsSync(descendant))
+      if (ending === "abort") abort.abort()
+      else {
+        jest.advanceTimersByTime(boundMs - passedMs - 1)
+        await turn()
+        expect(hasAnswered).toBe(false)
+        jest.advanceTimersByTime(1)
+      }
+      expect(await settledInRealTime("the lookup to end", answering)).toContain("foreground")
+      expect(readiness).toBe(0)
       expect(existsSync(pane.sent)).toBe(false)
     } finally {
-      child.kill("SIGKILL")
+      jest.useRealTimers()
       const pid = existsSync(descendant) ? readFileSync(descendant, "utf8") : ""
       if (/^[1-9]\d*$/.test(pid) && Number(pid) > 1) {
         try {
@@ -985,7 +982,6 @@ wait
       }
     }
   },
-  150_000,
 )
 
 interface CapturedPs {

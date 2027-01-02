@@ -3,6 +3,7 @@ package checks
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,12 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,7 +63,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
-	if !core.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
+	if !checkkit.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
 		earlierContext.Environment == "" || laterContext.Environment == "" {
 		core.WriteError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
 		return
@@ -70,7 +73,7 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
 	}
-	callerProject, _, err := s.CallerProject(r)
+	callerProject, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -80,12 +83,31 @@ func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request)
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, annotation)
+	routing.WriteJSON(w, http.StatusOK, annotation)
 }
 
-func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResultSupersession, error) {
+func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
+	var kept displaymodel.CheckResultSupersession
+	err := json.Unmarshal(stored, &kept)
+	if err == nil {
+		var seen bool
+		if seen, err = core.SeesResult(r.Context(), s.Deps.Store.Pool, kept.Supersedes); err == nil && !seen {
+			err = invalidSupersessionPair()
+		}
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+	}
+	return stored, err == nil
+}
+
+func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
 	pool := s.Deps.Store.Pool
-	later, err := readSupersessionPair(ctx, pool, id, annotation, callerProject)
+	later, err := readSupersessionPair(ctx, pool, viewer, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
@@ -110,7 +132,10 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 	if err := store.LockOwner(ctx, tx, store.IssueOwner(later.CheckIssueKey)); err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
-	current, err := readSupersessionPair(ctx, tx, id, annotation, callerProject)
+	if ctx, viewer, err = core.SnapshotViewerOf(ctx, tx); err != nil {
+		return displaymodel.CheckResultSupersession{}, err
+	}
+	current, err := readSupersessionPair(ctx, tx, viewer, id, annotation, callerProject)
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
 	}
@@ -126,15 +151,19 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 		return displaymodel.CheckResultSupersession{}, core.Errorf(apicode.ResultSupersessionConflict,
 			"the measurement's subject changed while Dispatch checked the branch; retry the annotation")
 	}
-	if err := tx.QueryRow(ctx, `
+	err = tx.QueryRow(ctx, `
 		insert into check_result_supersessions (later_result_id, earlier_result_id, reason, earlier_context, later_context, recorded_by, legacy_branches_attested)
-		values ($1, $2, $3, $4, $5, $6, $7) returning created_at`,
+		values ($1, $2, $3, $4, $5, $6, $7) on conflict (later_result_id) do nothing returning created_at`,
 		id, annotation.Supersedes, annotation.Reason, annotation.EarlierContext, annotation.LaterContext,
-		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt); err != nil {
+		annotation.Actor, annotation.LegacyBranchesAttested).Scan(&annotation.CreatedAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return displaymodel.CheckResultSupersession{}, explainedAlready()
+	}
+	if err != nil {
 		return displaymodel.CheckResultSupersession{}, fmt.Errorf("record a check result supersession: %w", err)
 	}
 	event, err := s.AppendEvent(ctx, tx, model.ResultSuperseded.New(core.IssueOwner(current.CheckIssueKey).Event(annotation.Actor), annotation.Actor, model.CheckResultSupersededEventPayload{
-		ResultID: current.ID, Supersedes: annotation.Supersedes, CheckBlockID: current.CheckBlockID, CommitSHA: current.CommitSHA,
+		ResultID: current.ID, Supersedes: annotation.Supersedes, CheckBlockID: current.CheckBlockID,
 	}))
 	if err != nil {
 		return displaymodel.CheckResultSupersession{}, err
@@ -146,7 +175,9 @@ func (s *Server) recordResultSupersession(ctx context.Context, id string, annota
 	return annotation, nil
 }
 
-func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annotation displaymodel.CheckResultSupersession, callerProject string) (displaymodel.CheckResult, error) {
+func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.Viewer, id string, annotation displaymodel.CheckResultSupersession,
+	callerProject core.ProjectTie,
+) (displaymodel.CheckResult, error) {
 	later, err := readCheckResult(ctx, q, id)
 	if err != nil {
 		return displaymodel.CheckResult{}, err
@@ -157,19 +188,22 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 	if !later.RecordedAt.IsZero() && !later.Actor.Proven {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the later measurement must have been recorded by a verified author")
 	}
-	if !core.IndependentSupersessionActor(annotation.Actor, later) {
+	if !checkkit.IndependentSupersessionActor(annotation.Actor, later) {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionForbidden, "the explanation needs an independent reviewer of the later result")
 	}
-	earlier, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+`
-		where id = $1 and check_artifact_id = $2 and check_block_id = $3`,
-		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID))
+	earlier, err := checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+`
+		where id = $1 and check_artifact_id = $2 and check_block_id = $3 and `+access.ResultClause("check_results", "$4"),
+		annotation.Supersedes, later.CheckArtifactID, later.CheckBlockID, access.VisibilityArgument(viewer)))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return displaymodel.CheckResult{}, invalidSupersessionPair()
 	}
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
-	if callerProject != "" {
+	if !core.IssueKeySeen(ctx)(earlier.IssueKey) {
+		return displaymodel.CheckResult{}, invalidSupersessionPair()
+	}
+	if callerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)
 		if err != nil {
 			return displaymodel.CheckResult{}, err
@@ -191,7 +225,7 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 			apiform.IdentityOf(present.Actor) == apiform.IdentityOf(annotation.Actor) {
 			return later, nil
 		}
-		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
+		return displaymodel.CheckResult{}, explainedAlready()
 	}
 	var retracted bool
 	err = q.QueryRow(ctx, `select exists (select 1 from check_result_retractions where result_id in ($1, $2))`, id, earlier.ID).Scan(&retracted)
@@ -202,6 +236,10 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, id string, annota
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultRetracted, "a retracted measurement cannot take part in a new supersession")
 	}
 	return later, nil
+}
+
+func explainedAlready() error {
+	return core.Errorf(apicode.ResultSupersessionConflict, "this result already has a supersession explanation")
 }
 
 func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, result displaymodel.CheckResult) (string, error) {
@@ -223,7 +261,7 @@ func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, re
 	if err != nil {
 		return "", err
 	}
-	if core.ParentReadThroughOwn(heads, *own, repo) {
+	if checkkit.ParentReadThroughOwn(heads, *own, repo) {
 		return *own, nil
 	}
 	return repo, nil
@@ -232,7 +270,7 @@ func (s *Server) supersessionRepository(ctx context.Context, q store.Queryer, re
 func (s *Server) verifySupersessionBranch(ctx context.Context, repository, branch, commit string) error {
 	ctx, cancel := s.Clock().WithTimeout(ctx, githubapp.RequestTimeout)
 	defer cancel()
-	contains, err := s.ExactResultCommitOnBranch(ctx, repository, branch, commit)
+	contains, err := checkkit.Of(s.Server).ExactResultCommitOnBranch(ctx, repository, branch, commit)
 	switch {
 	case errors.Is(err, githubapp.ErrNoBranch):
 		return core.Errorf(apicode.ResultSupersessionInput, "the annotation must name an existing branch of the measurement's repository")
@@ -246,12 +284,12 @@ func (s *Server) verifySupersessionBranch(ctx context.Context, repository, branc
 }
 
 func validateSupersessionBranches(earlier, later displaymodel.CheckResult, annotation displaymodel.CheckResultSupersession) error {
-	attested := core.VerifiedLegacyBranchAttestation(annotation)
+	attested := checkkit.VerifiedLegacyBranchAttestation(annotation)
 	if annotation.LegacyBranchesAttested && earlier.RunBranch != "" && later.RunBranch != "" {
 		return core.Errorf(apicode.ResultSupersessionInput, "attest_legacy_branches requires a missing historical run branch")
 	}
 	for _, result := range []displaymodel.CheckResult{earlier, later} {
-		if core.MatchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
+		if checkkit.MatchesSupersessionBranch(result, annotation.LaterContext.Branch, attested) {
 			continue
 		}
 		if result.RunBranch != "" {
@@ -292,7 +330,7 @@ func invalidSupersessionPair() error {
 }
 
 func readCheckResult(ctx context.Context, q core.Queryer, id string) (displaymodel.CheckResult, error) {
-	result, err := core.ScanCheckResult(q.QueryRow(ctx, core.CheckResultSelect+` where id = $1`, id))
+	result, err := checkkit.ScanCheckResult(q.QueryRow(ctx, checkkit.CheckResultSelect+` where id = $1`, id))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return displaymodel.CheckResult{}, core.Errorf(apicode.ResultNotFound, "result not found")
 	}

@@ -38,8 +38,6 @@ export const OPEN_BLOCK_ASK_THE_HUMAN =
 
 const SETTLES_ON_ITS_OWN = "it settles into a version on its own in about two seconds";
 
-export const OPEN_BLOCK_SETTLES = `Once it is answered, ${SETTLES_ON_ITS_OWN}.`;
-
 export const OPEN_BLOCK_WAIVED =
   "If they waive it, close the block with dispatch resolve-ask (--kind resolved, their words as the --reason)";
 

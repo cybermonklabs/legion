@@ -17,16 +17,20 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   message no live session can take is kept for one hour for the next session that holds the
   role. Envoy also keeps its own state in JetStream key-value buckets:
   which session is subscribed to what (`envoy_interests`), each session's registration and when it
-  last registered (`envoy_sessions`), who holds each role (`envoy_roles`), pull request check
-  results (`envoy_ci_state`), and, per machine, which listener delivers (`envoy_listener`). Shared
-  listeners keep the stream and their buckets at or above the deployment's `ENVOY_NATS_REPLICAS`
-  ([Keeping the stream](#keeping-the-stream)).
+  last registered (`envoy_sessions`), when a session whose registration lapsed last registered
+  (`envoy_last_seen`), who holds each role (`envoy_roles`), pull request check results
+  (`envoy_ci_state`), and, per machine, which listener delivers and what it has delivered
+  (`envoy_listener`). Shared listeners keep the stream and their buckets at or above the
+  deployment's `ENVOY_NATS_REPLICAS` ([Keeping the stream](#keeping-the-stream)).
 - **The listener** is an HTTP service in front of it. It takes webhooks in, publishes them as
   events, and delivers events to the agent sessions that subscribed to them. Agents and Legion
   call its `/v1` API to subscribe, publish, claim roles, and send messages. For each session it
   keeps a durable consumer on the stream and delivers the stored messages from it in order, each
   marked delivered only when the session has it, so a session that was down or disconnected gets
   them when it is back ([Messages a session missed](#messages-a-session-missed)).
+
+A program that is no agent gets messages with the command `envoy-follow`
+([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
 
 ## How GitHub events arrive
 
@@ -56,35 +60,35 @@ notifications.github.<owner>.<repo>.pr.<n>.mention    comments that mention the 
 notifications.github.<owner>.<repo>.pr.<n>.checks     a commit's checks have all finished
 notifications.github.<owner>.<repo>.merge_group      queue group checks requested or destroyed
 notifications.github.<owner>.<repo>.repository       repository lifecycle or visibility
-notifications.github.unknown.unknown.installation   installation deleted or suspended
-notifications.github.unknown.unknown.installation_repositories  repositories removed
+notifications.github.unknown.unknown.installation   installation created, deleted, suspended, unsuspended or its new permissions accepted
+notifications.github.unknown.unknown.installation_repositories  repositories added or removed
 notifications.github.unknown.unknown.github_app_authorization   authorization revoked
 notifications.github.<owner>.<repo>.push.branch.<ref> a branch push
 notifications.github.<owner>.<repo>.workflow.<file>.<action>  a workflow run with no pull request
 notifications.github.<owner>.<repo>.default_branch.workflow.<file>.<action>.<event>  the same run, when it ran on the default branch
+notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>  a workflow run that GitHub associates with pull request <n>
 notifications.github.<owner>.<repo>.job.<run_id>.completed    a finished Actions job on the default branch, of a run with no pull request
-notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery whole, GitHub's body as its payload
+notifications.github.<owner>.<repo>.ci.<event>.<action>       a CI delivery's copy, with the fields Dispatch's CI intake reads
 notifications.github.<owner>.<repo>.stream.<n>.<type>         a watched pull request's GitHub Event Streams event (cipher's)
-notifications.github.<owner>.<repo>.readiness                an event that can change whether a pull request is ready
+notifications.github.<owner>.<repo>.readiness                a changed branch ruleset, which can change whether a pull request is ready
 notifications.github.<owner>.<repo>.body                     a pull request, review or push delivery once more, with its whole github_body
 ```
 
 With `ENVOY_GITHUB_REPOSITORY_CACHE=on`, the webhook listener publishes on `notifications.github.repository_cache` after a branch push, repository rename or transfer, or default branch edit.
 The payload names the repository and either the exact branch that moved or the repository's GitHub ID.
-The daemon subscribes to this subject so it can recheck the affected value on demand.
+The daemon subscribes to this subject so it can recheck the affected value on demand, and passes each notice to the repository's cache, which fetches from GitHub on it.
 While the setting is unset, nothing is published there, and the daemon learns of the change when what it knows is old enough to be checked again: 30 minutes for the head of a branch, and 24 hours for a repository's default branch or a new name.
+A repository cache then fetches when an issue pod names a tip it lacks, or one hour after its last fetch.
 
-An agent session receives `ci`, `stream`, `readiness` and `body` topics only when its subscription
-names that kind in the kind position, the token after the repository. For example,
-`notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository
-events other than those kinds. To follow one, use `notifications.github.<owner>.<repo>.ci.>`,
-`….stream.>`, `….readiness` or `….body`. The owner and repository may be wildcards
-(`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind
-name. Dispatch's intake leaves out `ci`, `stream` and `body` and names two specific subjects
-itself, `….stream.*.merge_conflict` and
-`….readiness`. While its NATS grant refuses those filters, Dispatch's intake uses the one filter
-`notifications.github.>`; it then receives the `body` copies too and acknowledges each without
-decoding it, so a copy changes no merge window.
+An agent session receives `ci`, `stream`, `readiness`, `body` and `pr_workflow` topics only when its subscription names that kind in the kind position, the token after the repository.
+For example, `notifications.github.<owner>.<repo>.>` and `notifications.github.<owner>.<repo>.*` take repository events other than those kinds,
+and `notifications.github.<owner>.<repo>.pr.<n>.>` takes no `pr_workflow` topic.
+To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness`, `….body` or `….pr_workflow.<n>.>`.
+The owner and repository may be wildcards (`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind name.
+Dispatch's intake leaves out `ci`, `stream`, `body` and `pr_workflow` and names two specific subjects itself, `….stream.*.merge_conflict` and `….readiness`.
+Of the `readiness` messages it applies a ruleset's alone: it acknowledges those of check runs and commit statuses, which a listener of an older release still sends while its CI copies are on, and the merge window reads these checks from GitHub and the CI record.
+While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
+it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
 With `ENVOY_GITHUB_BODIES=on`, pull request, review and push envelopes carry `github_event` and
 `github_body`. On the delivery's own envelopes (its `pr`, `review`, `mention` and `push` topics)
@@ -93,26 +97,30 @@ action, and the fields used to check the delivery's identity. Of a push's commit
 commit's `added`, `removed` and `modified` lists. It leaves out a pull request's and a review's
 `html_url` and a push's `compare`, so a reader that needs more reads the body copy below.
 If the projection does not fit, `github_body_omitted` identifies the delivery's object instead.
-A `repository_ruleset` delivery from the readiness App carries them too, on its `….readiness`
-envelope, with GitHub's ruleset body whole as `github_body`. Other events do not carry these
-fields. The capped `payload` is unchanged.
+Other events, except the four kinds below, do not carry these fields. The capped `payload` is unchanged.
+A `repository_ruleset` delivery of the webhook of the merge window's App
+(`ENVOY_MERGE_WINDOW_APP_ID`) goes out as a `….readiness` envelope that carries no GitHub body:
+its payload (`kind` `ruleset`) names the repository as `repo`, or, for an organization's ruleset,
+the organization as `org` on the subject `notifications.github.<org>.~organization.readiness`.
+It only starts the merge window's decisions, which read the branch's rules from GitHub.
 The listener then publishes each pull request, review and push delivery once more, last, after the
 delivery's CI copy records, on its repository's `body` subject under its current name alone: the
 envelope the stream holds for the delivery, with the same `event_id`, `trace_id` and `issued_at`
 when GitHub sent the delivery again, and the whole projection as `github_body`. The whole
 projection keeps every field the event's decoder reads, push commit entries intact, and the fields
 ctx-memory reads: the repository's and the installation's `id`, a pull request's `id`, `url`,
-author `id` and `type` and assignees' `login`, and a review author's `id` and `type`. A ruleset's
-readiness envelope gets no copy. A reader that needs the whole body reads that subject. The copy
-is the whole projection, or the `github_body_omitted` marker where the copy does not fit within the
-hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's own envelope went
-as the marker. The omission is shared across a delivery's own envelopes: once one goes as the
-marker, each one after it takes the same marker, even where its own cut would fit (a mentioning
-review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the ones before
-it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`) with the
-delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy. A copy
-write that fails for any other cause than its size fails the delivery (HTTP 503), so a redelivery
-can store the copy. An attempt whose copy the hub refuses
+author `id` and `type` and assignees' `login`, a review author's `id` and `type`, and of an
+edited pull request's `changes` the `title` and `body` it names, each as `{}`, without the old
+text. A ruleset's readiness envelope gets no copy. A reader that needs the whole body reads that
+subject. The copy is the whole projection, or the `github_body_omitted` marker where the copy does
+not fit within the hub's max payload less 8 KiB, the hub refuses it as too large, or the delivery's
+own envelope went as the marker. The omission is shared across a delivery's own envelopes: once one
+goes as the marker, each one after it takes the same marker, even where its own cut would fit (a
+mentioning review's `….pr.<n>.mention` envelope comes before its `….pr.<n>.review` envelope); the
+ones before it keep their cut body. The listener logs `github body copy omitted` (`copy=marker`)
+with the delivery, the topic, the marker's `body_bytes` and the reason when it stores a marker copy.
+A copy write that fails for any other cause than its size fails the delivery (HTTP 503), so a
+redelivery can store the copy. An attempt whose copy the hub refuses
 even as the marker (its limit fell since the delivery's own envelope was stored) adds no copy, and
 the delivery still goes; a copy an earlier attempt stored stays. After the delivery's required
 work, the merge-state record included, and only with the time that work left, the listener then
@@ -122,10 +130,39 @@ stored the delivery's own envelope, widened by a minute on each side, for at mos
 copy stored outside that window, a lookup that fails and one with no time left read as no copy, and
 the line is logged.
 
-With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores the full body of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
+With `ENVOY_GITHUB_BODIES=on`, `issues`, `issue_comment`, `pull_request_review_comment` and
+`sub_issues` envelopes also carry `github_event` and `github_body`. Each of the delivery's own
+envelopes (its `issue`, `comment`, `mention` and `sub_issue` topics) carries the fields ctx-memory
+reads to build the delivery's record, and no others, so ctx-memory reads none of these objects
+from GitHub:
+
+- every kind: the action, the repository's `id` and `full_name`, and the installation's `id`
+- an issue: its `number`, `title`, `body`, `html_url`, `state`, `created_at`, `updated_at`, author
+  `login`, `id` and `type`, assignees' `login`, and `pull_request` (as `{}`) where GitHub sends it
+- an issue delivery that holds `changes`, such as an edit or a transfer: the `title` and `body`
+  they name, each as `{}`, without the old text
+- a comment: the issue's or pull request's `number`, and the comment's `id`, `body`, `html_url`,
+  `created_at`, `updated_at` and author `login`, `id` and `type`
+
+Of a `sub_issues` delivery the body keeps only the issue of the delivery's own repository:
+`parent_issue` for `sub_issue_added` and `sub_issue_removed`, `sub_issue` for `parent_issue_added`
+and `parent_issue_removed`. The other issue can be in a repository whose readers must not see it.
+Values stay as GitHub sent them: an `assignees` list of `[]` stays `[]`, and an author of `null`
+stays `null`.
+
+ctx-memory requires all of these fields but the repository's `full_name` and `id`, the
+installation's `id`, an issue's `created_at` and `changes`, and `pull_request`. ctx-memory reads an
+issue whose body lacks `created_at` from GitHub. A body that lacks a required field goes as
+`github_body_omitted` on each envelope. Its `body_omitted` names the field, and its `number` and
+`object_id` name the item (the issue's or comment's `id`). These kinds get no `body` copy, because
+their own envelopes carry the whole projection.
+
+With `ENVOY_GITHUB_CI_COPIES=on`, the webhook listener stores a copy of a continuous integration (CI) delivery in `ENVOY_CI_COPIES` for up to 12 hours.
+Leave it off until every Dispatch process runs the release that [searches needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits).
+The copy holds only the members of the body that Dispatch's CI intake reads, as GitHub sent them, except that a check run's `output.title` and `output.summary` each keep at most their first 2,000 characters; `githubbody.ProjectCICopy` names the members of each kind.
 It copies `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (using its state in place of the action), and a pull request's `enqueued` and `dequeued` actions.
 Only the merge window's App (`ENVOY_MERGE_WINDOW_APP_ID`) can supply a `status` copy.
-A body past the bus's maximum payload is stored as a marker that names the delivery and object.
+A copy past the bus's maximum payload is stored as a marker that names the delivery and object.
 Dispatch reads a body-free receipt for every copy from `ENVOY_CI_RECEIPTS`, which retains receipts for up to 72 hours.
 A receipt names its copy by sequence and by the epoch of the `ENVOY_CI_COPIES` stream that holds it: the stream's creation time in Unix microseconds.
 The listener takes the epoch before it publishes the copy, and after the stream acknowledges the copy it asks the stream's leader for the epoch again.
@@ -145,8 +182,9 @@ Before you delete or recreate `ENVOY_CI_COPIES`, and when you see that line, fol
 
 Follow `notifications.github.<owner>.<repo>.ci.>` explicitly to receive these events; an ordinary repository wildcard receives neither the copy nor the receipt.
 The webhook listener writes session references and receipts only when a registered `ci` subscription matches the delivery. The subscription still matches while its session is disconnected.
-A session follows a single notification stream: its listener resolves the stored reference to the available body or marker on the existing topic, then delivers the body-free receipt.
-If the body or marker has expired, a session that already followed the receipt when the message was stored, as `ci.>` does, receives the receipt alone.
+A session follows a single notification stream: its listener delivers the body-free receipt, then resolves the stored reference to the available copy or marker on the existing topic.
+If the body or marker has expired, a session that already followed the receipt when it was stored, as `ci.>` does, receives the receipt alone.
+While the listener holds no record of such a session, as when its store of session records is not open, the session can get both.
 Any other session receives the message without its body: one that follows only `ci.<event>.>` or one exact topic, one whose `ci.>` is newer than the message, and one that follows `ci.>` under a repository's former name, since the receipt goes out under the current name alone.
 Its payload then has `body_omitted` and no `body_bytes`, and its `event_id`, `source_event_id` and deduplication key are those of the whole message.
 Each is kept for up to 72 hours, and a session that has not received it by then is told that messages may be missing.
@@ -192,6 +230,20 @@ and every `legion-verdict` run: the App's suite is the empty one GitHub makes on
 another App is no verdict, so it is dropped too. A commit status named `legion-verdict` is no check
 run: it stays in the settlement's `statuses` as an entry of its own.
 
+The payload's `check_run_details` lists distinct current or unresolved check runs, including runs with the same name.
+Each detail keeps its own outcome, check-run id, App, suite, URL, and recorded workflow identity.
+`run_counts` counts current outcomes and unresolved membership; `failing_checks` links current failed runs.
+`superseded_run_ids` names the recorded runs that others replaced; a run in neither it nor `check_run_details` is not shown to be replaced.
+The short summary uses the run-level census, and says that the result is incomplete before any count where a run is unresolved.
+The existing `check_runs`, status groups, `check_runs_by_app`, and `concluded_runs` remain name-level compatibility data, not evidence that every run passed.
+
+Derive counts from complete readable nonempty details, even when supplied counts are unreadable.
+Absent, empty, null, or unreadable details mean unknown run-level counts and result, even beside green legacy fields.
+Only successful current entries in a complete readable nonempty detail list support an all-passed report.
+A GitHub Actions suite holds settlement until its newest attempt has completed and GitHub's own run count shows that every member is recorded.
+A run of a rerun that still reads unfinished after that is listed and counted as running or queued, and where a webhook has written the record the listener asks Dispatch to read its result from GitHub.
+[Ordering pull request check settlements](https://github.com/cybermonklabs/legion/blob/main/skills/envoy/references/check-settlement.md) says how a consumer counts, keeps and orders these runs.
+
 A `merge_group` payload has `kind`, `action`, `repo`, `head_sha`, `head_ref`,
 `base_sha` and `base_ref`. Its action is `checks_requested` or `destroyed`.
 A `destroyed` payload also has `reason`, why GitHub destroyed the group: `dequeued`,
@@ -202,23 +254,28 @@ Dispatch records the group for its merge window.
 Repository authority events use numeric repository ids, not repository names, to end cached authority.
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
-Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
-Their actions are `deleted`, `suspend` and, for `installation_repositories`, `removed`.
-If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and Dispatch invalidates every repository.
+Installation events carry `installation_id`, the installation's `account` login and the comma-separated `repository_ids` that GitHub lists.
+Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
+If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.
+On such an event for an action that ends authority, Dispatch invalidates every repository.
+An `added` event also names the added repositories, as `owner/name`, in the comma-separated `added_repositories`.
+The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority and invalidates nothing.
+On a grant, Dispatch marks each enabled architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
+For `added`, those are the sources of the repositories that `added_repositories` names; for the other grants, the sources of the installation or of its `account`.
+The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
 Unknown delivery fields do not change its meaning, and unsupported actions publish nothing.
-Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
+For an action that ends authority, Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.
 A failed durable write is retried.
 Neither a publicized event nor a delayed event grants source access.
 The `dispatch_github_authority` notification prompts hot-cache eviction, with durable generation checks after a reconnect.
 The browser stream carries the ownerless `github_repository.invalidated` event.
 
-A dot in an owner, repository, or ref name is written `_` in the subject, so `acme/site.io` is
-`notifications.github.acme.site_io`. A redelivered webhook is recognised and stored once: an event
-is keyed by its `X-GitHub-Delivery` GUID. The webhook overlap check measures whether copies
-delivered through separate App webhooks share a GUID.
+A dot, white space, a `*`, a `>` or a control character in an owner, a repository, a ref name or a workflow's file name is written `_` in the subject, so `acme/site.io` is `notifications.github.acme.site_io`.
+A redelivered webhook is recognised and stored once: an event is keyed by its `X-GitHub-Delivery` GUID.
+The webhook overlap check measures whether copies delivered through separate App webhooks share a GUID.
 
 A workflow run's payload names the run's trigger event as `event` (`schedule`, `push`,
 `workflow_dispatch` and GitHub's others), beside its `run_id`, `head_branch`, `status` and
@@ -231,6 +288,17 @@ The copy is published before the `workflow` envelope, with the same payload and 
 session that follows both topics is handed the run once, on the copy's topic. A copy whose topic
 would be longer than the bus takes is not published, the listener logs the run, and the `workflow`
 envelope still goes out.
+
+A workflow run that GitHub associates with a pull request (its `pull_requests` list is not empty) has no `workflow` envelope.
+It is published instead on `notifications.github.<owner>.<repo>.pr_workflow.<n>.<file>.<action>`,
+once for each of the first two pull requests the run lists, with the `workflow` envelope's payload and dedupe key.
+The listener logs `github pull request workflow copies dropped` with the numbers of any others,
+and `github pull request workflow copy dropped` for a copy whose topic would be longer than the bus takes.
+A subscriber to `notifications.github.acme.widgets.pr_workflow.42.pr_yml.completed` hears each finished run of `pr.yml` for pull request 42,
+and reads its `run_id`, `run_attempt`, `head_sha` and `conclusion`.
+A run on the default branch that GitHub associates with a pull request, and whose event is not `pull_request` or `pull_request_target`,
+keeps its `default_branch` copy and its `workflow` envelope, and its `pr_workflow` envelopes go between them.
+GitHub lists no pull request for a run of a fork's pull request, so that run stays on its `workflow` topic.
 
 The listener logs one `github published` line for each topic of each delivery it publishes, with
 the delivery's GUID, its event and action, the topic, the key, the hook target's id
@@ -286,7 +354,7 @@ that failed (`failed`). A delivery that found one record while the store could n
 counts in both.
 A `workflow_run` delivery that names no pull request goes onto the same records with what it
 says of its check suite: the event that started its run, its workflow file, its run id and its
-attempt with that attempt's start. Each record it changes logs a `github recorded` line with
+attempt with that attempt's start and end. Each record it changes logs a `github recorded` line with
 `pr`, that record's pull request, `suite_id`, `workflow_event`, `attempt` and `held="true"`; a
 record past its bounds logs `github ci suite event record refused`. While the listener's copy does not
 follow the store, it finds the records in the same way as above, and only a failed request gives the
@@ -298,15 +366,16 @@ refused` or `failed` the same way; a `pending` status, one whose delivery lists 
 branches none of which is at the commit, and a `status` delivery of any other webhook change no
 record. Dispatch's own CI record keeps every state of each status, `pending` included, and no
 creator (the [CI intake](/legion/dispatch/server/ci-intake/) guide).
-Body-derived string fields in these two lines are cut to their first 256 bytes before quoting;
+Body-derived string fields in these two lines have each credential of a known form replaced by
+`[redacted]`, and are then cut to at most 256 bytes, at a character boundary, before quoting;
 `member_digests` is not cut, since a cut list would leave members out.
-A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id`
-and `effect`: `published`, `ci-recorded` or `ignored`. A CI-branch outcome also has `records`, the
-number of successful stores, including zero when all observations were ignored. A delivery
-that names no pull request is `published` if it publishes a regular envelope (such as a finished
-Actions job on the default branch). Otherwise it is `ci-recorded` with the `records` count if it
-changes any held records, `published` if it publishes another envelope, or `ignored`. A stored CI copy changes the outcome
-to `published` only for `workflow_job` and `workflow_run`. A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
+A delivery that finishes successfully logs `github delivery outcome` with `delivery`, `target_id` and `effect`: `published`, `ci-recorded` or `ignored`.
+A CI-branch outcome also has `records`, the number of successful stores, including zero when all observations were ignored.
+A delivery that names no pull request is `published` if it publishes a regular envelope (such as a finished Actions job on the default branch).
+Otherwise it is `ci-recorded` with the `records` count if it changes any held records, `published` if it publishes another envelope, or `ignored`.
+A `workflow_run` delivery that names a pull request is `published` when it publishes a `pr_workflow` envelope.
+A stored CI copy changes the outcome to `published` only for `workflow_job` and `workflow_run`.
+A failed delivery logs no outcome, unless only its merge-state record failed, though it may have recorded or published some observations before the failure.
 Fields in these lines are quoted except the numeric `records` and `attempt`.
 
 An unread error returned while recording a CI observation makes the delivery answer `503`
@@ -321,40 +390,59 @@ The precheck and post-create application of pending attempts are separate.
 If a new fault interrupts the latter, an ERROR names the pending key; that error does not
 retry the delivery or prove later recovery.
 
-Each CI record has a bound of 384 KiB. A write that would take a record past it first trims the
-record: it drops the runs of each completed GitHub Actions check suite whose jobs later runs
-superseded, keeps the suite and its workflow facts, records in the suite the attempt it trimmed
-(`trimmed_attempt`) and the highest check run it dropped (`trimmed_through`), and logs
-`ci record trimmed the runs of superseded check suites to stay within its bound` with `suites` and
-`runs`. A suite keeps its runs where they can still decide a check: for each job name, workflow
-file and event, the suite of the newest run, the suite of the newest completed run that was not
-skipped (a reader falls back to it if a newer run that has not completed ends skipped), the newest
-suite of each, and each suite that can supply the newest skipped run; a suite that
-holds a check's current run, a ci-ok run from before ci-ok's evidence end, a run that has not
-completed, two jobs of one name in one attempt, or runs of one name that did not conclude alike
-and that its attempts do not place apart; a suite whose workflow facts or path the record lacks;
-and a suite the record does not hold whole. A webhook delivery of a run, or of its job attempt
-or dropped-run note, or the listener's repair of a dropped run and its job attempt, at or below
-the suite's `trimmed_through` changes nothing, so a late or
-repeated delivery cannot put a dropped run back; a whole listing read from GitHub can, and the
-write trims again if it must. A later attempt of a trimmed suite, or a completion that counts
-more runs, is checked for its runs again. Where nothing is left to trim,
-the record keeps none of the delivery's observation and is marked overflowed; where the mark
-itself would pass the bound, the record also drops its run history, which no reader reads from an
-overflowed record, and a record with no run history to drop may pass the bound by the mark's 18
-bytes, to at most 393,234 bytes: the bucket sets no value limit of its own, and the NATS server's
-`max_payload` is 1,048,576 bytes. The refusal logs `github ci record refused` (or its `suite`, `suite event` or
-`status` form), the line the webhook-refused alarm counts, whose error names the record's key,
-`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery
-of it would meet the same full record. A redelivery that meets the refusal again logs the line
-behind `redelivery <delivery>: `, which the alarm does not count, so the alarm counts each
-delivery's first refusal only. An overflowed record refuses in the same way each later
+Each CI record has a bound of 384 KiB. A write that would take a record past it stores the record's
+run list compressed, as `packed_runs`: every check run with its result, its link, its times and its
+attempt. The record drops no run, so a run that a later one replaced keeps its own result and link
+where a further re-run makes it current again. A packed record says `runs_whole` false beside the
+list and holds a suite `packed_runs` that never completes. So a listener that cannot read the list
+settles nothing from the record, while it still records the head's deliveries, and a Dispatch that
+cannot read it takes no CI result from the record. Two readers need no list, since the record holds
+the newest run of each check name beside it: the merge window, where CI events do not serve Dispatch,
+and the copy that Dispatch keeps of a merged commit's runs. A record has no whole run list where it
+holds that suite and no packed list that can be read, where an entry of the list names no run, where
+the list takes more than 4 MiB unpacked, and where an earlier build dropped the runs of a suite and
+marked it `trimmed_attempt` or `trimmed_through`. Dispatch then takes no CI result from the record,
+though those two readers still take its newest run of each check name, and a completed suite that
+lacks its runs holds the head, until a listing of the head brings the runs back. Until then this
+listener writes the suite `packed_runs` in the record, so that no earlier listener settles what is
+left.
+
+A head's settlement has a bound of its own, 983,040 bytes, and lists each current run and the id of
+each replaced one. A head with several thousand check runs can pass it while its packed record still
+fits. The listener shortens no settlement to make it fit, so such a head gets no further one, not even
+one that gives each check name's newest run alone. A settlement published before stays the head's
+last, and can say that every check passed although one has failed since. The listener measures the
+settlement when it publishes it, not when it records a delivery: while one workflow run's start is
+not recorded yet, no run of its jobs' names counts as replaced, so the settlement lists each of them
+in full. Past the bound the listener logs `checks settlement refused` and keeps the refused state's
+hash in the record as `refused_hash`. The record still takes every later delivery, and the listener
+tries the settlement again once what it reports changes: the head's current runs, suites or
+statuses, its list of runs becoming whole, or the merge window's result. While the record lacks a
+workflow run's start or attempt, or its list of runs is not whole, the listener asks Dispatch to read
+the head, at the growing pauses of a held head.
+
+Where the packed record would pass its bound, or the list takes more than 4 MiB unpacked and so is
+not packed, the record keeps none of the delivery's observation and is marked overflowed. Where the
+mark itself would pass the bound, the record also drops its run history, which no reader reads from
+an overflowed record, and may then pass the bound by the mark's 18 bytes, to at most 393,234 bytes.
+A record that is larger still, as one stored before this bound can be, is emptied: its checks,
+suites, statuses and claim go too, and it keeps its head, its overflow and webhook marks, and its
+count of settlements. The bucket sets no value limit of its own, and the NATS server's `max_payload`
+is 1,048,576 bytes. A claim of a settlement and Dispatch's hold of a verify request are writes of
+the record too: one that would take it past its bound marks it overflowed in the same way, publishes
+nothing and logs `ci record refused a settlement's mark past its bound` once. A delivery's refusal
+logs `github ci record refused` (or its `suite`, `suite event` or `status` form), the line the
+webhook-refused alarm counts, whose error names the record's key,
+`<owner>.<repo>.pr<number>.<sha>`. The delivery goes on and is answered `200`, as a redelivery of it
+would meet the same full record. A redelivery that meets the refusal again logs the line behind
+`redelivery <delivery>: `, which the alarm does not count, so the alarm counts each delivery's first
+refusal only. An overflowed record refuses in the same way each later
 write that would change it; a refused job-attempt or dropped-run note logs `github CI job attempt
 refused` or `github dropped CI run note refused`, which the alarm also counts, and the note still
-goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no
-whole run list, and the record stays overflowed until the bucket's age limit removes it, 7 days
-after its last write, or the pull request gets a new head. A size refusal from NATS itself leaves
-no mark and answers `503`, so a redelivery can store the delivery once NATS accepts it.
+goes onto the commit's other records. Dispatch reads an overflowed record as one that holds no whole
+run list, and the record stays overflowed until the bucket's age limit removes it, 7 days after its
+last write, or the pull request gets a new head. A size refusal from NATS itself leaves no mark and
+answers `503`, so a redelivery can store the delivery once NATS accepts it.
 
 A failed delivery's line, `github publish failed: <error>` (or `refused`, `in process`, or a CI
 record's `github ci record failed: <error>`), names after the error the delivery, its event and,
@@ -385,13 +473,16 @@ event (its `app_mentions:read` scope). The listener checks every delivery's sign
 Slack's `url_verification` challenge included, and answers `401` to one that does not match. The repository's
 `packages/envoy/internal/intake/receiver/legion-app-manifest.yaml` creates such an app: the `app_mentions:read`,
 `chat:write`, `files:read`, `channels:history` and `groups:history` bot scopes and the `app_mention` bot event.
-The standalone intake receiver also serves `/webhook/slack`: it checks the raw signature against its own `ENVOY_SLACK_SIGNING_SECRET` and stores the request before it answers.
-Nothing delivers a mention it stores to a session until the intake processor runs, so keep the app's request URL on the listener until then.
+An installation that uses the standalone intake receiver sends Slack webhooks to the receiver's `/webhook/slack` route.
+The receiver checks the signature and stores the request in the cloud queue.
+The listener reads that queue and passes the delivery through the same Slack handler.
 
 A session gets a mention only while the listener holds the list of private projects that Dispatch writes, since a
 Slack message names no project. Until that list stands, the mention waits. After 72 hours the stream drops it, and the session is not told.
 So a listener without Dispatch gives no session a mention, and `envoy_private_projects_absent` reads 1 there.
-The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on.
+The exception is a listener that connects as a static NATS user: its list is always empty, so it passes each mention on, and the gauge reads 0.
+Each waiting mention keeps one of the 1,024 places that a session has for messages it has not settled. A session with 1,024 mentions
+waiting gets no other mail until some of them expire.
 
 The two history scopes are what a thread read needs: Slack's `conversations.replies`, which an
 agent calls to read the thread of a mention posted inside one, needs
@@ -488,15 +579,15 @@ message either
 Dispatch publishes every change it records to NATS itself, under the thing it belongs to:
 
 ```text
-notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue in a project
-notifications.dispatch.issue.<KEY>.<type>                an issue, e.g. issue.updated, ask.answered
+notifications.dispatch.issue.<PROJECT>.<KEY>.<type>      an issue, e.g. issue.updated, ask.answered
 notifications.dispatch.document.<PROJECT>.<slug>.<type>  a project document
 notifications.dispatch.project.<PROJECT>.<type>          project settings
 ```
 
-Dispatch publishes issue events, including events for documents owned by an issue, on both issue subjects.
-Both copies carry the same event ID and dedupe key, so a host that follows both shows the event once.
-If the stored event has no project, Dispatch publishes it only on the key-only issue subject.
+Dispatch publishes each event of an issue, or of a document that an issue owns, once, on the subject that names the issue's project.
+Only `check_in.changed` is not published there: it goes to the sessions it names (below).
+A session that follows the issue by its key alone, `notifications.dispatch.issue.<KEY>.>`, gets the event too, because the listener delivers what either form of the topic names.
+A program that reads the stream itself finds the event only on the subject that names the project.
 
 Unlinked project documents and project settings keep their own subjects.
 
@@ -504,29 +595,38 @@ To print the next document event published within 30 seconds, run `go run ./cmd/
 Set `ENVOY_ALLOW_REMOTE_NATS=1` where `envoy.json` names a server on another machine.
 Where that server requires a user, also set `NATS_NKEY_SEED_FILE` or `NATS_SERVICE_TOKEN_FILE`: `natstail` never uses `envoy.natsSeed`.
 
-A Legion run's records go out on a family of their own:
+Workflow records go out on a family of their own:
 
 ```text
-notifications.dispatch.record.<PROJECT>.<KEY>.<type>     a Legion run's step.recorded and plan.recorded
+notifications.dispatch.record.<PROJECT>.<KEY>.<type>     step.recorded, plan.recorded and milestone.recorded
 ```
 
 Each write of a step record or of a run's plan that sets a field appends one `step.recorded` or `plan.recorded`; a write that sets none appends none.
-The event is a row of Dispatch's event log that no issue owns, so it never moves the issue's `last_seq`: no `expected_sequence` fence, no unread mark and no list of the issue's events sees it, and no Legion daemon receives it.
-It carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload: the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, but with `plan_document` null, since a write does not read the plan), with `id` the workflow node's id and `changed` the fields of the record that write set.
+A change to a milestone, including removal, appends one `milestone.recorded` with `issue`, `id` and `removed` in its payload.
+When an estimate changes, `expected_change` gives its `before` and `after` values, with null for an absent estimate.
+Each event is a row of Dispatch's event log that no issue owns, so it leaves the issue's update time, sequence and unread mark alone.
+On the subject, the event carries `id`, `issue_key` and `project` (the issue the record is about), `type`, `seq` 0, `quiet: true` and the payload.
+A step or plan carries the record as its route answers it (`GET /api/v2/issues/<KEY>/steps` for a step, with `plan_document` null), with `id` the workflow node's id and `changed` the fields of the record that write set.
 `changed` names each field the write stored, a field it stored as null among them: a default plan's first write names `artifact_id` and `version`, which it stores empty.
 So a reader learns each run's plan, when each run of a step started and ended, its result, and the step a failed or stopped run sent its task back to (`returned_to`).
 A run's `attempt` is its place among the issue's runs of its task, step and kind as that write left them: a later write of another run of the same step can move it with no event of its own, so a reader that needs it current orders those runs by `generation`, then `started_at` (a run with none first), then `id`.
+While a project is private, Dispatch's event lists and its live feed give a reader who does not see every project the run's place at the read among the runs that the reader sees.
+A listener cannot count them, so while a project is private, and at an edge listener always, a frame leaves `attempt` out.
 The records wake no session, and a session's Envoy plugin shows them only to a Legion controller; a controller that wants them subscribes to `notifications.dispatch.record.<PROJECT>.<KEY>.>`.
 A session receives the records as it receives an issue's events.
 A record can reach a reader twice, since the outbox sends a failed send again, and the records of one run can arrive out of order, since each write's record is sent on its own: keep one copy per event `id`, and take a run's newest write by event `id`, which rises with the order the run's writes committed in.
 An event past the largest message the bus takes, as a plan of thousands of tasks can be, goes out as Dispatch's stand-in: its payload holds only the payload's short fields (the record's `id`, `issue` and `changed` among them) and `payload_omitted: true`, and the event keeps its `id`.
-A reader that needs the rest uses `GET /api/v1/events/log?after=<id - 1>&limit=1` and checks that the returned `id` matches the notification.
-The global event logs and the live and resumed WebSocket feeds omit step and plan records whose issues the reader cannot see when Dispatch queries the event.
-Step and plan record rows have a null `issue_key`. Their payload names the issue in `payload.issue`, regardless of whether the plan lists steps or tasks.
+A reader that needs the rest uses `GET /api/v2/events?after=<id - 1>&limit=1` and checks that the `id` of the event in `items` matches the notification.
+The global event logs and the live and resumed WebSocket feeds show a record only to readers who can see its issue.
+The stored step, plan and milestone records have a null `issue_key` and name the issue in `payload.issue`.
 An agent that wants a run's state reads `GET /api/v2/issues/<KEY>/steps`.
+A check-in reminder, `check_in.reminded`, is also a record of the issue and no event of the issue: its `issue_key` is null and `payload.issue` names the issue, so it moves no unread mark.
+Dispatch publishes it on no subject, so no session gets it; a reader of the issue's project sees it in the global event logs and the live and resumed WebSocket feeds.
 
-Each build says whether it publishes the records: its `notifications.dispatch.server.started` announcement carries `emits`, `["step.recorded", "plan.recorded"]` for a build with these events, and `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`, and Dispatch stores both lists in the build's row of `server_build_announcements`.
-A row without the lists is a build that publishes neither event and adds no field.
+Each build's `notifications.dispatch.server.started` announcement carries `emits`, currently `["step.recorded", "plan.recorded", "milestone.recorded"]`.
+It also carries `emits_fields`, the fields the build adds to events that existed before it, each `<event type>:<field>`.
+Dispatch stores both lists in the build's row of `server_build_announcements`.
+A row without the lists is a build that publishes none of these records and adds no field.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.
 A reader that needs every write therefore reads the tables `workflow_nodes` and `workflow_tuples`.
@@ -534,6 +634,8 @@ A reader that needs every write therefore reads the tables `workflow_nodes` and 
 All of them are kept in the stream. Some are also delivered straight to an agent:
 
 - An issue with a route sends its waking events to that role or session.
+  Dispatch reads the route when it publishes the event, normally up to about 125 ms after the commit, and later when it tries again.
+  So a role set as the route right after a person created the issue can get `issue.created` too.
 - Every session that follows an ask gets its answer, edits, resolution, and replies on its own
   inbox topic.
 - A person's reply to a comment reaches every session that wrote a comment in its thread, and
@@ -547,9 +649,9 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
-  mention. The session that holds the issue's claim still gets every reply until it releases the
-  claim, and a session the issue is routed to gets them while the route names it. A later comment
-  of the session in the thread rejoins it,
+  mention. The session that holds the issue's claim still gets the reply, and so does the session
+  the issue is routed to: as both stand when the reply is written, or, with
+  `DISPATCH_RECIPIENTS_AT_COMMIT=off`, when the outbox sends it. A later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -558,15 +660,23 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
-  that issue. A message a person sends to one session reaches only that session. Dispatch reads
-  the claim when it publishes the event, so a retry after the claim changed hands reaches the new
-  holder.
+  that issue. A message a person sends to one session reaches only that session.
+  The write records at the event's commit every session that the event goes to, whatever the reason.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT=off` Dispatch instead reads the claim's holder and the route when it sends the copy.
+  A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
+  With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  A role route's copy reaches whoever holds the role when the copy is delivered.
+  In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
+- A `check_in.changed` event goes only to the sessions that its payload names, `session_id` and `previous_session_id`, on each one's own inbox topic, and on no topic of the issue.
+  It shows no card and starts no agent turn, also for a Legion controller.
 
-Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
+Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
+A limited member gets the same code for each session of which Dispatch knows no login that names the project of the question or the thread, or, where that is in no project, one that the member sees.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+Only a person can remove one whose ID has more than 1,024 bytes: Dispatch refuses what a session with such an ID writes in its own name with `400 ACTOR_KIND`.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
@@ -592,8 +702,9 @@ An issue with no priority of its own takes the priority of the nearest issue abo
 one. When a write to another issue changes that priority, or the issue it comes from (a change or
 a clear of an own priority above it, a move or a detach of an issue above it), Dispatch appends
 one `issue.updated` on the issue, in the same transaction as the write and with the writer as its
-actor, and publishes it on the issue's topic. Its payload is the whole issue, and its `changed`
-names `resolved_priority`, `priority_from` or both, whichever moved, and nothing else: an own P0
+actor, and publishes it on the issue's topic. Its payload is the whole issue without its strategic
+priorities (`advances`, `advances_revision`), which no published event holds, and its `changed` names
+`resolved_priority`, `priority_from` or both, whichever moved, and nothing else: an own P0
 set or cleared on an issue under a P0 issue names only `priority_from` on each issue under it that
 takes its priority from it, since their priority stays P0. The event is quiet: its envelope says
 `quiet: true`, it wakes no route or claimant, and a session subscribed to the issue's topic is not
@@ -617,18 +728,15 @@ The results routes report failures they encounter when they read CI, regardless 
 A reset of the event log publishes no state again: until a check's next event, only a change of its
 state counts as a change.
 
-A release of Dispatch that withheld the event still stored
-each state, and the first start of a release that appends it publishes one event for each of
-those stored states. None of them is a change anybody made then, so each such event carries
-`quiet: true` in its payload and its envelope, and a session subscribed to the issue's topic is not
-shown it. A check's state of no result (`state: no`, `reason: no_result`) before any CI run of the
-check ended at the head carries `quiet: true` the same way where the check held no state at the
-head, as each check of a push's new head does and as a check a version of the Verification
-document adds does at each open head, or where the check already held a state of no result there:
-it tells a session of no change it can act on. A state of no result that replaces a pass, a fail
-or `unknown`, or that follows a CI run that ended proving nothing (`neutral`, `skipped`,
-`cancelled`), is not quiet. The `yes` of a check new at a head that already holds states, as a
-check a version of the Verification document adds is, carries `quiet: true` too, since a check
+Some `check.state_changed` events carry `quiet: true` in the payload and the envelope, and a session
+subscribed to the issue's topic is not shown them. A check's state of no result (`state: no`,
+`reason: no_result`) before any CI run of the check ended at the head is quiet where the check
+held no state at the head, as each check of a push's new head does and as a check a version of the
+Verification document adds does at each open head, or where the check already held a state of no
+result there: it tells a session of no change it can act on. A state of no result that replaces a
+pass, a fail or `unknown`, or that follows a CI run that ended proving nothing (`neutral`,
+`skipped`, `cancelled`), is not quiet. The `yes` of a check new at a head that already holds states,
+as a check a version of the Verification document adds is, carries `quiet: true` too, since a check
 added alone makes no head ready; its fail and its `unknown` do not. Where a version removes a
 check and no check's own event at a head carries the head's new set, Dispatch publishes the set
 form (`check: null`) there. The form is quiet unless the removal can make the head ready.
@@ -670,7 +778,7 @@ It is a request, not the end of the subscription:
   The report is a `subscription.removed` event with `reported: true` and the request's event in `request_event_id`.
   Dispatch sends it to no agent.
 
-A person asks it for any session, at a browser or with a credential that holds the `person` scope.
+A person asks it for any session that they may see, at a browser or with a credential that holds the `person` scope.
 A session asks it for itself alone, with a credential that proves the session.
 A credential that neither holds that scope nor proves a session, such as the shared token, gets `403 OAUTH_SCOPE_REQUIRED`, whether or not it names one in `actor`, and Dispatch records nothing.
 The session's subscription then ends in the agent's own program, or a person unsubscribes the agent on the page.
@@ -683,7 +791,7 @@ Where the listener refuses, the request stays open, the agent is told once, and 
 
 A request has no time limit and nobody can take it back, so it also ends a subscription that the agent makes before its program acts.
 Until the report, the subscriber lists show the session with `unsubscribe_requested: true`, also where Envoy's records name none of the topics any more, for as long as Envoy knows the session.
-A reader who may not see a session, by the rule of the agents list, gets its row with no title and no state, and with `last_seen` the time of its newest open request, or 0 where it has none.
+A reader who may not see a session, by the rule of the agents list, gets no row for it, and a request to unsubscribe it answers as for a session that follows nothing: `404 SUBSCRIBER_NOT_FOUND`, or the listener's own failure.
 A `subscription.removed` event without `reported: true` is a request too, and no sign that the agent has stopped.
 
 ## Topics and subscriptions
@@ -691,23 +799,45 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | Topic | What it is |
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
-| `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above. |
-| `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
-| `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
-| `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
+| `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above, but for what Dispatch sends to one session at `DISPATCH_SESSION_DELIVERY=envoy`, such as a direct message or a mention, which always arrives here. |
+| `notifications.role.<PROJECT>.<role>` | A role, held by one session at a time, under the role's own project, or `_` where its name holds no project. Dispatch writes a role's topic in this form, whichever project the message is about. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
+| `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
+| `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Every event of one Dispatch issue. |
+| `notifications.dispatch.issue.<KEY>.>` | The old form, which names no project. A session that follows it gets the same events. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
 | `notifications.legion.<project>.controller` | A Legion project's controller, from a Legion daemon of an earlier release. A current daemon sends its controller notices to the controller's role, `notifications.role.legion-<project>-controller`, once the controller's session holds that role live. |
 | `notifications.slack.*.<channel>.mention` | Every mention of the Slack app in one channel, whatever the team. |
 | `notifications.envoy.exceptions.<topic>` | A delivery to `<topic>` that failed, or a role send the API refused `404` because nobody holds `<topic>`'s role, with the reason. |
 | `notifications.team.program.<name>` | Messages of a program of the deployment, under the source `program`. Envoy's publish route takes a message there from nobody. |
-| `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`. For a subscription to such a `notifications.` topic, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
+| `notifications.team.<name>` | A team topic you name, such as `notifications.team.deploy-squad.all`. The stream keeps it like every other notification topic, so it reaches each session subscribed to it once, from that session's own consumer, also one that was away or restarted, and a session that subscribes later gets nothing published before it followed. A publish through the listener is answered once the stream stored it. A publish to a `notifications.` topic no stream subject captures is refused by name, since nothing would store it for a session to read; so is a publish to a topic outside `notifications.`, and one to a topic with a part between two dots that is empty or holds a `*`, a `>`, white space or a control character. For a subscription to a `notifications.` topic no stream subject captures, the listener answers 200, and nothing reaches the session on it until a stream subject captures it. |
 
 The `envoy_subscribe` and `envoy_unsubscribe` tools add `notifications.` to a short topic before
 they send it to the listener. For example, `github.acme.widgets.pr.7.>` is sent as
 `notifications.github.acme.widgets.pr.7.>`. The listener registers only `notifications.` topics;
 a topic whose first token is a wildcard is not registered. A subscription to `<subject>.>` also
 covers `<subject>` itself, so subscribing to a pull request's `.>` gets its lifecycle events as
-well as its comments and checks.
+well as its comments and checks. Removing `<subject>.>` also removes `<subject>`, unless the agent
+subscribed to `<subject>` by its own name: that subscription stays until the agent names it. A
+person who removes a subscription in Dispatch ends the same topics.
+
+Both tools answer with the same fields in Oh My Pi, Claude Code and Codex.
+
+| Tool | Field | What it holds |
+| --- | --- | --- |
+| `envoy_subscribe` | `added` | The topics that the session follows from now on. |
+| `envoy_subscribe` | `already` | The named topics that the session followed before. |
+| `envoy_subscribe` | `refused` | Each `topic` that the listener refuses for the session's projects, with its `reason`. The session does not follow it. |
+| `envoy_subscribe` | `warnings` | What is wrong with a named topic, for example that no stream captures it, or that it is empty. |
+| `envoy_unsubscribe` | `removed` | The topics that the session no longer follows. |
+| `envoy_unsubscribe` | `kept` | The topics that stay: the session's own inbox and the topics of its role. |
+| both | `registration_error` | Why the listener did not take the change. The session saves the change and tries again. Without this field, the listener took it. |
+
+Where the session's records do not hold the change yet, a restart can undo it. Claude Code and Codex
+then say so in `warnings`, which `envoy_unsubscribe` has only in that case. Oh My Pi answers
+`saved: false` instead.
+
+Both tools are refused while the session stops, and `envoy_subscribe` is refused while inbound
+messages are off. A refused call changes nothing.
 
 The listener's publish route (`POST /v1/messages/publish`) and send route
 (`POST /v1/messages/send`) take the sources `dispatch` and `github` from almost no caller, since a
@@ -751,6 +881,9 @@ Dispatch's settings), sends no direct message through the listener's send route.
 session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it
 on the session's subject itself (`QueueForUnknownSession`).
 
+With `DISPATCH_SESSION_DELIVERY=envoy`, Dispatch sends no direct message through this route.
+It asks the listener's endpoint `sends_resolve`, which judges the message as this route does, and then stores it on the stream itself, under the message id that this route would use and on the subject that this route uses for a send with a `project`.
+
 On a send with the source `dispatch`, Dispatch's principal can set the optional field `project`: the key of the project that the message's event belongs to, or `_` for an event of no project.
 With it, the listener stores the message on Dispatch's own subject for the session, `notifications.dispatch.agent.<project>.<session_id>`, and the envelope's `topic` is `notifications.agent.<project>.<session_id>`.
 Without it, the listener stores the message on the session's inbox, `notifications.agent.<session_id>`.
@@ -766,13 +899,23 @@ receives each event in either form, whichever form it subscribed with. A subscri
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
 
+Some subscriptions in the old form receive no event of an issue: those with a wildcard that fits only the subject without the project, such as `notifications.dispatch.issue.*.comment.created`.
+The warning says so and names the form that receives them, `notifications.dispatch.issue.*.*.comment.created`.
+The session keeps its other subscriptions, and they work as before.
+
+Dispatch writes a role's topic in the form with the project alone, with the role's own project or `_`: in the `topic` of a message for the role, and in the destinations that it records for an event.
+It reads a stored destination in either form.
+The publication id of a copy, the keys that order and match copies, and the role's kept lane, `notifications.envoy.kept.role.<role>`, stay in the form without the project.
+
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
 holds the role and no daemon takes a handoff, the listener can keep an eligible message for one
 hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
 Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or when the listener cannot confirm that the caller may see the claim. Otherwise, if the claim's holder is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
-`holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
-its role. The next session to hold the role live before `kept_until` is handed each kept message
+`holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known and the caller may see the registration it is of. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
+its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
+project not counted, because no session can claim it: the publish is answered `404` with the reason
+`unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
 session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
@@ -806,19 +949,23 @@ stream storing the message for the holder is no receipt: a holder that loses the
 session answers the message sends none, and on a shared listener the message goes on to the role's
 next holder or to its dead letter. An edge listener cannot move a message on, so it sends a former
 holder's session every message on its subject that its token allows, at least once under one event id.
+A missing receipt does not prove that no session took the message. None comes where the listener no
+longer holds the message when the session answers it, where the session answered the notice of a
+too-large message before the message itself, where the receipt is refused for good, or where it
+could not be stored and the listener had already acknowledged the message or no copy of it comes
+again.
 No other sender gets a receipt.
 A daemon's dead letter has a key beginning `envoy.dead-letter.`, while its receipt has one beginning `envoy.receipt.`.
 Both carry the key the daemon gave the message in `source_dedupe_key`.
 Other senders' kept dead letters carry a random event id and a minted `publish.<random id>` key, recorded before the first send and reused on a repeat.
 A copy that Dispatch answers for sends neither.
-A role publish that sent a
-forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx`
-refusal or a `504`, which say that nothing was stored. It is answered `200`, `202` when the listener
-keeps the message for the role's next holder, or `503`: with code `maybe_stored`, or with code
-`stored_copy_unread` when the stream already knew the message from an earlier request, the listener
-has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping
-the message again failed), and no forward of this request went unanswered. After either `503`,
-send it again under the same key. A kept publish that repeats a dedupe key while its first copy
+A role publish that sent a forward the stream may hold, and that the listener did not withdraw, is never answered with a `4xx` refusal or a `504`, which say that nothing was stored.
+It is answered `200` or `503`.
+The `503` has the code `maybe_stored`.
+It has the code `stored_copy_unread` instead when the stream already knew the message from an earlier request, the listener has no copy it can answer with (it could not read that copy, or a kept copy had ended and keeping the message again failed), and no forward of this request went unanswered.
+Where nobody holds the role any more, the listener answers the `maybe_stored` at once: it keeps nothing for the role's next holder and hands nothing to its daemon, since the session that held the role may have the message.
+After either `503`, send it again under the same key: that request has no forward in doubt, so the listener delivers the message, keeps it or hands it over.
+A kept publish that repeats a dedupe key while its first copy
 is still kept stores nothing new.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
@@ -846,6 +993,7 @@ Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that fi
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error: it writes no comment about it, and a mention or a message to that role stays `queued`.
 A failed keep is not a `404` in these cases. A keep that is too large is the `413`, also for a
 message that the stream already knows and whose copy was handed over or has ended: the answer says both. A keep of a
 message that the stream already knows, when the listener cannot read the copy or how far the role has read, or, for a reason other
@@ -990,8 +1138,9 @@ role meanwhile (`holder`), or `queued` with no session for a `202`, while the li
 copy for the role's first holder. Dispatch chooses no stopped session itself, and names the
 session the listener returns by its own record of session titles. When the listener's expiry
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
-session answered as `failed`, with no envelope, so a person can retry it. When the notice says
-`forward_unconfirmed`, the attempt's error says the holder may already have the message, and the
+session answered as `failed`, with no envelope, so a person can retry it. When the attempt read `sent`,
+the notice says `forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's
+error says that a session may already have the message, and the
 targeted message's card warns beside its Retry that sending it in a different mode delivers it
 again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
@@ -999,29 +1148,36 @@ when its send reports. A target whose lookup carries neither field, and a send t
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
 daemon's answering record says it does not answer, so no lookup carries either field.
 
-An event Dispatch routes to a role that no live session holds is kept on the role for one hour,
-as a role message is. When that hour ends with no session taking it, Dispatch keeps the event
-for the role again, up to three times in all; a session that holds the role by then is sent it
-instead. If the third keep also ends with no session taking it, Dispatch stops and writes one
-comment that says so, at once. The comment names the event and the role, says when Dispatch first
-kept the event, when it stopped and why, and what to do. Where Envoy did not confirm whether the
-last copy arrived, the comment says that Dispatch does not know whether the event reached the role.
-It is on the event's issue, or on the issue of the document the event is about, or on the project
-document. An event whose project document is deleted gets no comment, only a line in the server's
-log. Dispatch writes the comment itself, so the comment notifies no route and is not sent to the
-role either.
-A role of another project than the comment's is "a role of another project" there, and an event that
-tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
+Envoy keeps an event that Dispatch routes to a role while no live session takes it.
+When a listener serves the role, it keeps the event for one hour.
+When that hour ends with no session taking it, Dispatch keeps the event for the role again, up to three times in all.
+A session that holds the role by then is sent it instead.
+If the third keep also ends with no session taking it, Dispatch stops and writes one comment.
+When the role service itself serves the role, its mailbox keeps the event for up to 72 hours while no holder confirms it.
+Dispatch also stops retrying a role's copy 72 hours after its first try, before it sends again, whichever side serves the role.
+That end writes the same comment.
+An event of the controller feed has no retry limit.
+The comment names the event and the role and says when Dispatch first tried to send it, or that the time is not known.
+It says when Dispatch stopped, why, and what to do.
+Where Envoy did not confirm whether a copy arrived, the comment says that Dispatch does not know whether the event reached the role.
+It is on the event's issue, or on the issue of the document the event is about, or on the project document.
+An event whose project document is deleted gets no comment, only a line in the server's log.
+Dispatch writes the comment itself, so the comment notifies no route and is not sent to the role either.
+A role of another project than the comment's is "a role of another project" there, and an event that tells of another project's issue, such as `child.status` or a check's result, is "an event" without its times and reason:
 the server's log has the rest.
 
-A comment or a message to a role gets such a comment too when it ends undelivered: when Envoy keeps it
-for the role and no session takes it in time, and when Dispatch gives it up with no final answer from
-Envoy. The comment is on the issue or the project document that the post is on. It names the post and
-the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
-Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post
-reached the role. Dispatch writes none for a post that was deleted, for a mention that an edit took
-out, and for a post whose later attempt is on its way or arrived. A role of another project is not
-named in this comment either.
+A comment or a message to a role gets such a comment too when it ends undelivered.
+It can end when a kept copy expires, the role service gives a final refusal, or Dispatch gets no final answer before its retry deadline.
+Dispatch stops retrying a post to a role at most 72 hours after its first try.
+A comment or a message to another target keeps its existing bound: at most 24 hours after its write when first tried in that day, and otherwise at most 72 hours from the earlier of its write and its attempt's creation.
+A post to a role that Dispatch never tried follows that same rule until its first try.
+A message meant only for a running session still ends after its first day.
+The comment is on the issue or the project document that the post is on.
+It names the post and the role, says when Dispatch first tried to send the post, when it stopped and why, and what to do.
+Where one of the tries may have arrived, the comment says that Dispatch does not know whether the post reached the role.
+Dispatch writes none for a post that was deleted, for a mention that an edit took out, and for a post whose later attempt is on its way or arrived.
+It also writes none where somebody who wrote the post, or asked for one of its tries, may not see a project that the role's name gives: only the server's log then tells that the post ended undelivered.
+A role of another project is not named in this comment either.
 
 ### What a restored session gets
 
@@ -1111,7 +1267,8 @@ registration naming a port above 0 is refused `400` naming the `port` field, and
 
 A message that Dispatch sends to one session or to a role, such as a comment that mentions it, a direct message or an event of an issue routed to it, never needs that notice.
 Dispatch leaves 8 KiB of the NATS payload limit free in each of them.
-One that does not fit that way arrives with its text left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin names the route that reads the whole text.
+One that does not fit that way arrives with its long parts left out: it keeps its ids, its project and its author, its payload carries `payload_omitted: true`, and the session's Envoy plugin reads the text from Dispatch, or names the route that reads it.
+The plugin reads the text alone. So where a comment on an issue or a document also lost the replacement text of a suggestion or the passage it stands on, its card names them in `left_out`, with the route that answers the whole comment.
 
 The listener deletes the consumer when the session deregisters. Otherwise it deletes it once the
 session's registration record, quiet long enough to read `gone` (`ENVOY_SESSION_GONE_HORIZON`, an
@@ -1145,6 +1302,9 @@ An edge listener runs the retry by name in its ordinary single-pod holder work, 
 A shared listener without a lease still runs the sweep passes and installs the observers.
 A consumer that no delete of the listener's reaches goes at the server's inactive threshold, which
 records no resume point: only the listener's own delete records one.
+A session that comes back after that is given a new consumer that starts no later than the oldest
+old message that the listener has on record as unanswered and that the stream still holds. So it is
+handed that message, and is told that messages may be missing only for those that are gone.
 What outlives the consumer is the place in the stream the session had reached: before each delete
 the listener records that place on a lane of the stream
 only it reads, `notifications.envoy.resume.<session_id>`, which the stream keeps for its 72 hours,
@@ -1162,7 +1322,7 @@ ledger's limits: 72 hours and 20,000 frames (`DELIVERY_LEDGER_TTL_MS` and `DELIV
 - **What comes this way:** the session's inbox, `notifications.agent.<session_id>` (direct
   messages, Dispatch deliveries, and the forwards of role messages to a role it holds), and the
   topics it follows that the stream keeps, such as an issue's
-  `notifications.dispatch.issue.<KEY>.>`.
+  `notifications.dispatch.issue.<PROJECT>.<KEY>.>`.
 - **What does not:** anything published on a topic before the session followed it, and anything
   on a topic that no stream subject captures.
   The listener refuses by name a publish to such a `notifications.` topic, since no session would
@@ -1199,7 +1359,7 @@ notification topic.
 
 - **What comes back after a break:** everything the consumer holds, in the order it was published:
   messages on the session's inbox topic, `notifications.agent.<session_id>`, and on the topics it
-  follows, such as an issue's `notifications.dispatch.issue.<KEY>.>` or a team's
+  follows, such as an issue's `notifications.dispatch.issue.<PROJECT>.<KEY>.>` or a team's
   `notifications.team.<name>`, up to 72 hours old.
   A message the session had not finished when it left the stream is told: the session hears once that messages may be missing, at its next registration or with its next message.
   A session that was owed nothing is told nothing, however long it was away.
@@ -1255,21 +1415,34 @@ it names, such as the caller's own; `subagents` and `untitled` take only `true` 
 `exclude_ids` takes the bounds of `ids`. A request that sends `machine`, `subagents`, `untitled`,
 `exclude_ids` or `limit` more than once, or one of them with an escape that does not decode or that
 a semicolon that is not escaped joins to another pair (`title=a;limit=5` is `400` naming `limit`),
-is `400` naming the key, and a query of more than 10,000 parameters is `400`. `machine`, `subagents`,
+is `400` naming the key, and so is an empty `machine` (`machine=`). A query of more than 10,000
+parameters, Go's default bound for a query (`net/url`), is `400`. `machine`, `subagents`,
 `untitled` and `exclude_ids` apply after the caller's own view and the hold on private projects, so
-what they keep or leave out tells nothing of a session the caller may not see; `ids`, `dir` and
-`title` apply before that hold.
+what they keep or leave out tells nothing of a session the caller may not see. `ids` applies before
+that hold, and `dir` and `title` once it has judged the session's own projects, before its roles and
+topics.
 `listenerwire.SessionsQuery` holds these keys for a Go client.
 
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
-session's id, cut from one read of the listener's session copy: each session comes once, however
-sessions register, leave or change meanwhile. `limit=<n>`, from 1 to 1000
+session's id, from one read of the listener's session copy: each session comes once, however
+sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
+no entry in the copy. The listener asks each of those whether it runs, at most 128 at a time and for
+one second in all, and lists one that it had no time to ask as `unresponsive`, whether or not it
+runs. Both kinds come from that one read of the copy, so a session that registers again during the
+request is not lost between them. One that registers while the listener waits for its answer is still
+left out where nobody answers for it. The added ones name no directory and no
+machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
 and the header `Envoy-Total`: how many sessions those kept. An answer holds every session the
 selectors keep when it has no `limit`, or when its `Envoy-Total` equals its row count. No answer
 continues another: there is no next link and no token. An empty, malformed or out-of-range `limit`
 is `400` naming `limit`.
+While a listener that is neither an edge nor the one beside Dispatch cannot read which projects are
+private, a request from any caller but Dispatch gets `503` with `Retry-After: 1` and no rows, its
+body's `code` and `reason` both `private_projects_unknown`, once a listed session that `ids`, `dir`
+and `title` keep needs that list to be judged, whatever `limit`, `machine`, `subagents`, `untitled`
+or `exclude_ids` it sends.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -1310,7 +1483,10 @@ a session measures its age at the current time throughout. So during that time
 `live` field can call a session `unresponsive` that `GET /v1/sessions` still lists `live`.
 
 The role claim reaper, an unsubscribe (an administrator's `DELETE /v1/interests/<session_id>` too) and a registration by a session whose token may not
-hold the role can release a role claim. The reaper keeps a claim renewed inside the live
+hold the role can release a role claim.
+A listener that is neither an edge nor a host's own first stores a record of the release, so the role's next holder gets the role messages that the former holder did not read.
+Where that record does not store, the claim stands: the unsubscribe or the registration gets `503` with `Retry-After: 1`, and the reaper tries again at its next run.
+The reaper keeps a claim renewed inside the live
 window whatever its holder's session record says: a holder renews its claim by registering, and
 the process that holds it keeps the role. Past that window the reaper weighs the claim on its
 holder's session, as it always has: it keeps the claim while that session is not yet `gone` and
@@ -1338,8 +1514,10 @@ renew the claim: the claim reads the same either way. So the listener refuses th
 claims nothing, rather than hand a live holder's role away, while it cannot read its own view of
 the role claims (a listener that has just restarted is still filling it), while that view's
 last full read of the role claims is more than 2 minutes old (see
-[Health and readiness](#health-and-readiness)), and while the listener's own renewal of that role
-for its holder failed inside the live window. In the first case the answer is the bus-unavailable
+[Health and readiness](#health-and-readiness)), and while a renewal of that role for its holder
+failed inside the live window on that listener or on another listener pod of the same machine,
+which share their record of failed renewals. In the first case, and when a pod cannot read that
+shared record, the answer is the bus-unavailable
 `503` with `Retry-After: 1`. In the other two NATS did answer, and the answer is the `409` the
 second process gets while the first still answers for the claim: it names the claimant's own
 session as the holder, carries no `Retry-After`, and its error opens with
@@ -1480,30 +1658,35 @@ With `scoped_nats_intake` the daemon opens four more consumers, each under its o
 `legion-go-<project>-project` and `-project-access` read those Dispatch project events, and
 `-private-dispatch` and `-private-project` read the daemon's own private subjects.
 The daemon acknowledges each message once it has handled it.
+Boot creates each of these new Dispatch consumers at the place that the daemon's database holds for it.
+Where the database holds none, the consumer begins at the old Dispatch consumer's (`legion-go-<project>-dispatch`) acknowledgement floor plus one, or at the first message of its own subject where the old consumer already has its scoped filter.
+Where the database holds none and the daemon has no old consumer, it starts them at the next message.
 
-The listener reports three kinds of wake on `notifications.legion.wake`: `role_message` for a
-role with no live holder,
+The listener reports three kinds of wake, on the subjects that the next paragraphs name:
+`role_message` for a role with no live holder,
 `agent_message` for a direct message to a gone session, and `followed_topic` for a message on a
-topic a gone session follows, naming the session and the subject. A shared listener reports a
+topic a gone session follows, naming the session and, unless a private project can be its owner,
+the topic. A shared listener reports a
 followed-topic wake once for a session and a subject in each five minutes, and once more each time
 the session has run and stopped again within them. An edge listener reports none. The listener also
 publishes `listener_ready` to say that it is reporting. The daemon sends its own notices to roles and to the
 controller through the listener's HTTP API, not over NATS.
 
-The listener stores each wake of a known project a second time, on that project's own wake
+The listener stores each wake of a known public project a second time, on that project's own wake
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
 wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's logical publication id is the report's key, and the project copy's is that key, a
-colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+Their event id and dedupe key are a hash of the report's key, since the key can name the issue, the
+role or the repository of another project. The shared copy's logical publication id is that hash, and
+the project copy's is the hash, a colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
 opaque storage id from its operation kind and logical id.
-A report counts as stored only when both copies are stored.
+A report counts as stored only when each copy that is due is stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
 An agent or followed-topic wake's project is the `legion_project` in the session's `legion_agents`
 entry. One message to a gone session stores one `agent_message` wake on each
 subject, whichever listeners judge it. A wake of no project the listener knows, of a role that is
 not a Legion role or of a session whose entry is missing or could not be read, goes on
-`notifications.legion.wake` alone, and the listener counts it on
+`notifications.legion.wake` alone unless its role names a private project, and the listener counts it on
 `envoy_listener_wakes_without_project_total`, by `kind` and by `cause` (`not_a_legion_role`,
 `no_entry` or `unread`); the five possible series read 0 from the listener's start.
 `unread` includes a failed or timed-out read, a registry that is not open, and an entry that does
@@ -1511,7 +1694,23 @@ not decode.
 Each listener counts each no-project wake it decides, whether or not the publish succeeds.
 `listener_ready` names no project and goes on `notifications.legion.wake` alone at the listener's
 start and every five minutes, except while its last one still waits for NATS.
-The shared subject carries every wake and `listener_ready`.
+The shared subject carries every wake of a public project that a listener reports, and
+`listener_ready`. It also carries each wake of a session for which the listener knows no project,
+and such a session can be a private project's. That wake names the session's id, and no topic of a
+private project.
+The wake of a private project, by its session's entry or by its role, goes on that project's own wake
+subject alone, `notifications.legion.<project>.wake`, so the daemon of no other project reads it.
+While the listener has no list of the private projects, it stores a project's wake on that subject,
+and cannot tell if the shared copy is due. It tries a wake that a request raised again until it has
+the list, or stops. It tries the wake of a stored message again only at that message's next
+deliveries, and a wake of its sweep of kept role messages at the next sweep.
+While any project is private, a wake names its topic only where that is a topic of the wake's own
+project or of a public one: a topic of a private project, and one that tells no project, such as a
+GitHub repository's, is left out. A daemon resumes the session without the topic too.
+The stream also keeps a private project's own wake subject,
+`private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
+there. The role service, where it holds the project's roles, stores the wake of a private project's
+role there and on no other subject.
 The listener keeps these reports until NATS has them, however long NATS is away: the exceptions of
 messages it could not deliver, `listener_ready`, and the wakes that a send through its HTTP API
 raises.
@@ -1525,10 +1724,14 @@ It then logs one line that names the report and counts it on `envoy_listener_rep
 by `kind` and by `cause` (`refused`, `full` or `stopped`).
 The listener's publish route refuses every wake subject, the shared one and each
 `notifications.legion.<token>.wake` for any one token, with `400` naming the subject.
+It also refuses each topic that does not begin with `notifications.`, a private project's wake subject
+among them.
 An edge listener's earlier `403` can refuse it first.
 Neither refusal stores a message or raises a wake.
 
-The daemon uses these fixed consumer names and the hand-off consumer's `legion-go-<token>-answers`.
+The daemon uses these fixed consumer names.
+The hand-off consumer uses `legion-go-<token>-answers`, where `<token>` is the project's letters and digits in lower case.
+No daemon release opens `legion-go-<token>-answers` yet.
 In `legion.yaml`, `consumer_names` accepts only `fixed`; an absent key or one with no value (null) uses that default.
 The loader refuses `fresh`: the daemon's database pool refuses the statements outside a transaction that fresh names need.
 Write `consumer_names: fixed`, or remove the key.
@@ -1572,8 +1775,9 @@ stream leader about matching Dispatch events. These requests use `CONSUMER.CREAT
 matching event is not confirmed, recovery changes nothing and tries again.
 An unanswered probe cannot establish that a quiet consumer reached a hold's target.
 
-The daemon does not ask for the stream's info: `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the
-grant, and no part of the daemon uses it.
+The daemon does not ask for the stream's info, which can disclose subject names:
+`$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` is in the grant, and no part of the daemon uses it.
+The login of a `daemon/-/-` entry does not hold it.
 
 Once its consumers are open, the daemon requests deletion of its project's retired
 `legion-go-<project>-dispatch-server` consumer.
@@ -1588,6 +1792,8 @@ A `daemon/-/-` entry grants the `-dispatch-server` delete for the account's own 
 It grants no delete of `legion-go-<project>-github`, and a daemon with scoped intake asks for none, so
 a consumer of that name from an earlier release stays on the stream. It holds back no message, and
 nothing under that entry can read it.
+A start under that entry deletes `legion-go-<project>-dispatch-server`, so do not start the daemon where messages wait in that consumer which `legion-go-<project>-dispatch` will not deliver.
+That is so where they are older than the place of `legion-go-<project>-dispatch`, and where neither the hub nor the daemon's database has a place for it, since it then begins at the next message.
 A user of either hub that should delete the retired consumers sets `permissions` in place of
 `daemon` and includes the table's entries, the applicable delete subjects for its project and a
 copy of the publish denies that the hub renders for `daemon: true`, as above.
@@ -1611,11 +1817,68 @@ unlisted consumers on the stream, so only its own filter keeps another project's
 It can also create a push consumer whose delivery subject is any subject at
 all, so it can send the stream's messages to subjects it may not publish to itself: role lanes,
 other clients' inboxes, `agentstream.*.control`. Treat the daemon's seed as a credential of the
-whole stream and of every subject a push consumer can deliver to. Its `_INBOX.>` subscription
+whole stream and of every subject a push consumer can deliver to.
+The wide grant may create such a consumer under any name but that of a configured protected durable that the daemon does not own, and it goes on delivering after the entry is narrowed.
+So read the consumers of `ENVOY_NOTIFICATIONS` (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`), and look at each that has a delivery subject.
+Keep `listener-<machine id>`, which each listener has, and `delivery-events`, `legion-state-events` and `delivery-jobs`, which are Dispatch's: an older Dispatch needs `delivery-jobs` during a roll and after a rollback.
+Where you do not know who owns another one, ask first, and delete it only once you know that no service uses it.
+The broker lets no login delete a consumer that has one of the daemon's own names (`packages/envoy/natsgrant/protected.go`), so such a one stays until a login from outside the broker that may delete it does so.
+The daemon's `_INBOX.>` subscription
 also receives every reply any client on the server gets, key-value reads and watch updates
 included, such as the listener's `envoy_roles` and `envoy_sessions` watchers. Under a `daemon/-/-`
 entry NATS itself refuses a daemon the stored notices of a project outside its account's exchange
 projects.
+
+At each start the daemon sets the filter of every consumer that its release opens, and the consumer keeps its place in the stream.
+A consumer that its release does not open keeps the filter that it has, another project's included, and the scoped grant lets the daemon pull every consumer that the broker's release lists.
+To read the filters, list the stream's consumers named `legion-go-<project>-*` and `legion-go-<token>-answers`, `<token>` the key's letters and digits in lower case, with their filters, as a NATS user that may read them (`nats consumer report ENVOY_NOTIFICATIONS`, then `nats consumer info`).
+Each filter must be one of those that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` gives that name.
+Where such a filter differs, run a daemon release that opens the consumer.
+No daemon release opens `legion-go-<token>-answers` yet.
+Where that consumer exists with another filter, set the one that `DaemonConsumers` gives it by one consumer update, and do not delete the consumer.
+Send the update under the daemon's own account, with replies below that account's own inbox prefix (`natsgrant.InboxPrefix`): its login may set that filter and no other.
+Leave the consumer's other fields as they are, and read its filter and its place back.
+Try this on a staging hub first, with messages that wait and messages in hand.
+The start of a daemon under `daemon/-/-` is finished once each consumer that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` names has the filter that it gives that name, and `legion-go-<project>-dispatch-server` is gone.
+Each start asks the hub to delete that consumer, so restart the daemon where the list still shows it.
+A `legion-go-<project>-github` that an earlier release left does not keep the start open: `DaemonConsumers` gives it no filter, and the scoped grant lets the daemon read none of it.
+
+Before the entry becomes `-`, the broker must run `legion-envoy-v74.0.0` or later, and the daemon `legion-v42.0.12` or later.
+An earlier broker still lets a daemon at `-` read `legion-go-<project>-github`.
+An earlier daemon can open that consumer at its start, or read the info of `ENVOY_NOTIFICATIONS`.
+At `-`, a broker of `legion-envoy-v74.0.0` or later refuses it the consumer, and one whose scoped grant does not hold `$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS` refuses it the info too.
+A daemon that is refused either does not start, so upgrade the daemon before the broker.
+With `role_service: true`, the daemon starts only with `scoped_nats_intake: true` and its own service token, and its error names the setting that is missing: only a `daemon/-/-` entry lets it send to the role service.
+So to bring a daemon back to an earlier release, first take `role_service` out of its `legion.yaml`, then set its entry to `daemon/-/*`, then bring the daemon back.
+
+Where the daemon already runs on the hub, keep the broker entry at `*` while enabling `scoped_nats_intake` on the daemon release.
+Once it runs with the new calls, and the broker runs an Envoy release that lists each consumer of that daemon release, switch the broker entry to `-` and restart the daemon to replace its existing grants.
+A project whose daemon does not run on the hub needs none of the steps under an entry that is still `*`.
+Give the broker the entry `daemon/-/-` first, with the broker and the daemon at the releases above, and the broker on an Envoy release that lists each consumer of the daemon's release.
+Then start the daemon with its own service token and `scoped_nats_intake: true`, and check as above that the start is finished.
+Where an older daemon of the project ran on that hub before, this start takes over its consumers, and opens the new Dispatch consumers as above.
+
+Before each opt-in to `scoped_nats_intake`, run `packages/envoy/scripts/daemon-release-gate.sh --deployment <owner/repo> --project <KEY> --context <kube-context> --daemon <namespace>/<deployment> <first-scoped-release-commit>`.
+It checks the image pin and the image that each pod of the daemon's Deployment runs.
+Opt in only on `GATE OPEN` (exit 0): `GATE SHUT` (exit 1) means the pin or a running daemon is older than the commit, and `UNKNOWN` (exit 3) means one of them could not be read.
+A project whose daemon runs no pod gives `GATE SHUT` where its pin is too old, and `UNKNOWN` where its pin passes.
+For a project with `replicas: 0` or `daemon: false` in the project manifest, the gate does not read the pin and gives `UNKNOWN` whatever the pin is.
+On either `UNKNOWN`, before the first start, read from the commit of the pinned image that it holds the first scoped release's commit.
+
+Before the first private project of a stack turns private intake on, all of these must hold:
+
+- The start of its daemon under `-` is finished, as above.
+
+- No daemon of the stack still has an entry with `*`, or the person who answers for the private projects has accepted that.
+  Such a daemon can read every message of `ENVOY_NOTIFICATIONS`, and other clients' replies through `_INBOX.>`.
+  It can also take messages from the consumers of another project's daemon and acknowledge them, so that the other daemon never gets them.
+  The listeners keep that right to `_INBOX.>` until their account is separate.
+
+- You have looked at each consumer of `ENVOY_NOTIFICATIONS` that has a delivery subject, as above, and at each `legion-go-<project>-github` that an earlier release left.
+
+Keep private intake off while a consumer with a delivery subject has no known owner.
+Keep it off too while a `legion-go-<project>-github` has a delivery subject, no filter, or a filter outside `notifications.github.>`.
+A login from outside the broker must first correct or remove such a consumer: the daemon's own login may not.
 
 When `envoy-infra:gcp:NatsHub` or `envoy-infra:gcp:ClusteredNatsHub` renders this user,
 `daemon: true` selects `core.DaemonPermissions()`, the table without the earlier consumers'
@@ -1623,6 +1886,7 @@ delete, with the hub's denies of protected consumers. `permissions` names the ta
 delete and a copy of those denies. A user sets one of the two.
 
 The NATS client library chooses the `$JS.API` subjects.
+Before you start the daemon under a new or changed NATS credential or grant, stop and ask the Legion owner which credential to use, where to mount it, and in what order to roll it out.
 To check a grant, run the daemon under that grant against a real server.
 Create the consumers, restart onto them, check that the daemon acknowledges a Dispatch event, a
 wake report on each of its three wake subjects and a stored notice, and read their lag with
@@ -1630,7 +1894,7 @@ wake report on each of its three wake subjects and a stored notice, and read the
 The daemon logs every refusal at error as `NATS refused the daemon a permission: its NATS user
 lacks that grant`, with the operation and subject.
 See `packages/daemon/internal/daemon/nats_permissions_test.go` for permission checks against the
-hub's server images and `docs/kubernetes/configuration.md` for the credential configuration.
+hub's server images.
 
 ## Running the listener
 
@@ -1654,7 +1918,7 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_LISTEN_HOST`, `PORT` | Where to listen. Defaults: `127.0.0.1` and `9020`. |
 | `ENVOY_PROXY_PORT` | An optional second port for a trusted TCP proxy. This port requires a PROXY protocol v1 or v2 TCP header and uses the peer address from that header. Only trusted proxies may reach it. The main port does not read PROXY headers. Both ports use the same authentication. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | The proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet: comma-separated CIDRs, IPv4 or IPv6, each written as the network it names and none `/0`; an entry refused, an IPv4-mapped IPv6 prefix among them, refuses startup, naming its position. From a peer in them, the caller is the entry second to last of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; every entry left of it is the client's own text and chooses nothing. That address is the caller record's `peer` and the broker token check's per-address bucket. A request from such a peer without that line is answered `400`, and one without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) `401`, counted in `envoy_listener_proxy_refusals_total` by route and logged with its forwarded caller: every machine that reaches the proxy reaches the listener through it. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. A peer outside the ranges is served as before. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. |
-| `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. |
+| `ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION` | Set to `1` for old daemons that do not include `source_session` in role publishes. If the role has no live holder, the listener can keep the publish for one hour. For these publishes, the listener hands the message to a stopped role's daemon only if the publish explicitly requests a handoff. The default behavior stays unchanged. The setting has no effect on a role whose group the role service serves: there such a publish needs a live holder. |
 | `ENVOY_LISTENER_SOURCE_CHECK` | `true` makes the listener refuse a message whose `source` may not publish on its subject, whose `source_session` is a publisher's name, or whose topic does not match its subject. Unset, empty or `false`, the default, checks nothing; any other value refuses startup. Read [when to turn it on and off](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/gcp-dispatch-inputs.md#nats-routing-replicas-and-consumers) first. `/v1/messages/send` and `/v1/messages/publish` answer such a request `400` with the field and value, and store nothing. A stored message is refused before each delivery and each copy. A publisher's copy that needs its first subject in a header keeps that header even where the copy is too large with it. The listener's letters to a session wait until their own subject takes them, and never go to the session's agent subject instead. `envoy_source_messages_refused_total{reason,source,path}` counts the refusals, and the listener writes one INFO line for each. A copy that arrives without that header is refused too, with a line at ERROR beside it. |
 | `ENVOY_LISTENER_FINISHED_BODY_LIMIT` | Set to `1` to add a 1,000,000-byte finished-body limit on send and publish: the stored envelope, including its sender stamp, encoded again as one JSON string. Live role forwards include their prefix and holder epoch; a kept forward reserves the widest epoch and time it can be given. Refusals are `413`, recorded `too_large` and counted separately from server payload refusals. Off by default. The server's wire limit applies in both modes. |
 | `ENVOY_API_TOKEN` | The bearer token `/v1` callers must send. |
@@ -1662,9 +1926,10 @@ drops the message at the ack wait, with no redelivery, so a session never receiv
 | `ENVOY_OIDC_ACCOUNTS` | The service accounts whose tokens the OIDC pair admits, as `system:serviceaccount:<namespace>:<name>` subjects separated by commas or spaces. Unset or empty, every account the issuer signs for is admitted; a value that names no account, only spaces or commas, refuses startup, and so does a stray comma that leaves an entry empty. Any pod of a cluster can get a token for any audience, so set it on a listener that takes no shared token. |
 | `ENVOY_OIDC_GOOGLE_AUDIENCE`, `ENVOY_OIDC_GOOGLE_ACCOUNTS` | Also accept a Google identity token that Google signed for that audience, for a caller that runs on Google Cloud and holds no Kubernetes token, such as a Cloud Run service. The accounts are service account addresses separated by commas or spaces; the token must name one of them, with its address verified, so the caller asks its metadata server for the token with `format=full`. Set both or neither. Google's discovery document is read as the issuer's above: while it cannot be read, such a token is answered `503` and the listener serves everything else, and `/healthz`'s `google` field and the gauge's `issuer="google"` series report it. |
 | `ENVOY_DISPATCH_PRINCIPAL` | Dispatch's own account: a `system:serviceaccount:<namespace>:<name>` subject the OIDC pair admits, or a Google service account address the Google pair admits. A listener Dispatch sends through must name it, and Dispatch must present its own identity to that listener (`ENVOY_ACCOUNT_TOKEN_FILE`, or `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` on Google Cloud), or Dispatch sends no direct message through the listener's send route: every Dispatch send carries the source `dispatch`, which `/v1/messages/send` takes only from a request whose token proves this account. A message to a session that no store of the listener knows still goes where Dispatch has NATS, unless it is `connected_only`, since Dispatch publishes it on the session's subject itself (`QueueForUnknownSession`). Other callers that send source `dispatch` get `403` naming `source`, as do all callers while this value is unset. Only a request whose token proves this account may carry `role` (on a send), `dispatch_post` (on a publish) or `keep_for` (on either); a Legion daemon's own broker token may also carry `keep_for` on a role publish, which makes no publish Dispatch's own. Other callers that send one of these fields get `403`, as do all callers but that daemon's token while this value is unset. If the role moved to another live holder and the send does not set `connected_only`, the listener keeps the message for that holder and answers `202` with `kept`. If the role's claim does not name the send's target, the role has no live holder, no Legion daemon takes the send, and the send names neither a `source_session` nor a keep time (`keep_for`), the listener keeps nothing and answers `404` with `role_not_kept`. The publish route's `404` omits the code. If the send names a `source_session` or a keep time, the listener keeps it and answers `202`. A send that sets `connected_only` gets `409` in each of these cases, and nothing is kept. The start log's `listener role marks:` line names this account as the one caller whose send may carry `role` and source `dispatch`, or no caller while this value is unset. A value no configured identity pair can prove prevents startup. |
+| `ENVOY_DISPATCH_ENDPOINTS` | `on` makes the listener answer the NATS requests that a Dispatch at `DISPATCH_SESSION_DELIVERY=envoy` makes of it; `off`, the default, answers none, and any other value refuses startup. Set it only on the listener beside Dispatch. `dispatch_endpoints` on its `/healthz` says whether it serves them ([the setting's conditions](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/deploy/README.md)). |
 | `ENVOY_ALLOWED_HOSTS` | Comma-separated host names or addresses, with no port, that a listener with no bearer serves `/v1` to besides loopback. Set it to each name clients reach such a listener by, such as a forward to it. |
 | `ENVOY_PROOF_ORIGINS` | Comma-separated origins the listener is reached at beside `ENVOY_PUBLIC_URL`, such as a second name while its callers move to it: a broker token's DPoP proof may name any of them, or `ENVOY_PUBLIC_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it. It is one of the broker-token settings, so it refuses startup without `ENVOY_AGENT_SECRETS_URL`. |
-| `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener uses this count when it creates the `ENVOY_NOTIFICATIONS` stream or one of its own buckets (`legion_agents`, `envoy_listener`, `envoy_dpop_proofs`, and `envoy_merge_state` on a listener with the GitHub route). The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state` with `envoy-infra buckets create`, using this count when the variable is set for the command or `--replicas` says so. The shared listener raises the stream and all these buckets when it finds fewer copies, at start (`envoy_known_sessions` excepted) and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch reads it only for its webhook redelivery bucket. |
+| `ENVOY_NATS_REPLICAS` | The deployment's replica count, a whole number from 1 to 5; default `1`. The shared listener uses this count when it creates the `ENVOY_NOTIFICATIONS` stream or one of its own buckets (`legion_agents`, `envoy_listener`, `envoy_dpop_proofs`, and `envoy_merge_state` on a listener with the GitHub route). The operator provisions `envoy_interests`, `envoy_roles`, `envoy_sessions`, `envoy_known_sessions` and `envoy_ci_state` with `envoy-infra buckets create`, using this count when the variable is set for the command or `--replicas` says so. The hub's deploy provisions `envoy_last_seen`, and a shared listener raises its copies with the others once it has opened it. The shared listener raises the stream and all these buckets when it finds fewer copies, at start (`envoy_known_sessions` excepted) and every 30 seconds after ([Keeping the stream](#keeping-the-stream)). More than 1 needs a clustered NATS: a single server refuses it. Any other value refuses startup. Give every shared listener and each `envoy-infra buckets create` the same value. Dispatch reads it only for its webhook redelivery bucket. |
 | `ENVOY_STREAM_MAX_BYTES` | The `ENVOY_NOTIFICATIONS` stream's size limit, a positive whole number of bytes. At the limit, the stream refuses every new message and keeps earlier messages until they reach their age limit. The listener answers a refused GitHub webhook `503`; Dispatch's redelivery sweep retries on doubling backoff until GitHub records the delivery or 72 hours have passed since its first failed attempt. Dispatch's outbox retries its event, and agent sends get `stream ENVOY_NOTIFICATIONS is full`. Size the limit above what the stream takes in 72 hours at its busiest, with room to spare. Unset, the listener creates the stream without a limit and preserves any configured limit. Set, it raises a smaller limit at start and every 30 seconds; it never lowers one. Give every shared listener the same value. Dispatch does not read it. See [Keeping the stream](#keeping-the-stream). A limit above the account's largest stream size makes the listener exit at start with an error naming the variable. |
 | `ENVOY_NOTIFICATIONS_RETENTION` | `limits` (default) leaves deployed retention unchanged. `interest` switches only after the session listener's retention durable (`keep-to-max-age-g<stream generation>`) covers every notification subject, so notifications survive without an active consumer. Any other value refuses startup. Enable `interest` only after every consumer runs a build that supports it. Set it on the session listener; the listener beside Dispatch makes no retention change. Enable it in production only after the pinned NATS build passes the production-shaped load test with consumer deletes, restart, leader change and the switch itself. On nats-server 2.15.4, a consumer delete held every publish for up to 16 seconds, a restart or leader change was still unhealthy after about 30 minutes, and the switch checked the stream against every consumer. For rollback, remove `interest` from all listeners, change the stream to limits retention, then roll back the binary; keep the durable. See [Keeping the stream](#keeping-the-stream). |
 | `ENVOY_SENDER_MESSAGES_PER_MINUTE` | How many messages one agent session may send through this listener in a minute, sends and publishes together: a whole number from 0 to 60000. Unset, blank or `0` sets no limit. A message past the limit is answered `429` with a sentence that says when the session can send it again ([The sender limit](#the-sender-limit)). Any other value refuses startup with an error that names the variable. |
@@ -1740,6 +2005,11 @@ Neither has a sample before the listener's NATS connection opens the spent-proof
 listener answer is kept until the moment the listener sent its introspection, on its own clock,
 plus `min(valid_for, 6 seconds)`.
 
+`envoy_listener_serves_untold_total` counts the registrations and relay sockets that the listener could
+not tell the auth service of, since its account lacks the right. Give its account the caller name
+`listener` when it is above 0
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path)).
+
 A listener that raises a bucket to `ENVOY_NATS_REPLICAS` copies needs
 `$JS.API.STREAM.UPDATE.KV_<bucket>` for that bucket; the `envoy-infra` grant for a listener includes it.
 If the grant refuses the raise at start, the listener stays up and not ready, logs the bucket and
@@ -1757,7 +2027,8 @@ Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deploymen
 One with `ENVOY_STREAMS_OPERATOR_MADE=1` does neither and runs no keeper.
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
 A start never writes fewer copies or a smaller limit than it found.
-But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit, retention or metadata it read before another start's update.
+A start, a keeper pass and the switch to interest retention each read the stream again right before they write it.
+But JetStream's stream update has no compare-and-swap: a start can still write back old subjects, copies, limit, retention or metadata when another start's update comes between that read and its write.
 
 Any other shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
@@ -1817,10 +2088,12 @@ subject arrives before a durable covers it.
 Dispatch and edge listeners do not reconcile the notification stream.
 
 The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
-the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
-switch to interest retention set no value of their own, and a listener of a lower stream
-generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
-batch reports no such setting, and the listener's writes carry none.
+it reads it right before each write, and keeps atomic batches (`allow_atomic`) off. A start, a
+keeper pass and the switch to interest retention set no value of their own, so a setting that is
+turned on while a start waits for the stream's leader stays on; one that changes between that read
+and the write can still be undone. A listener of a lower stream generation, whose writes would drop
+the setting, leaves the stream as it is. A server that knows no fast batch reports no such setting,
+and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap
@@ -1888,8 +2161,11 @@ the session and to read the topic the copy names. If it may not see the session,
 session never registered, a repeat of the same message to the same topic or role gets the
 envelope of the request with the copy's `event_id`, its times and the reply it asks for. A copy
 that names no session is whole only to its own request, since no caller can prove it owns it, with
-one exception: a Legion daemon, proven by its token, that repeats the same message under a
-daemon's key.
+three exceptions for callers that may read the topic the copy names. A Legion daemon, proven by its
+token, repeats the same message under a daemon's key, and the copy names no other daemon as its
+sender. A session whose send the role service hands
+over repeats the same message, names no session either and uses another key. Dispatch, whose send
+the role service hands over, repeats its own message.
 A copy that names the daemon's own session is whole to it only for the same message too, so other words under one key are never taken for a repeat.
 Everyone else who repeats the key gets nothing the sender wrote. A request that sends the header
 `Envoy-Reads: key-taken` learns only that the key is taken: the copy's `event_id`, its times, its
@@ -2143,10 +2419,11 @@ and while a standby is replaced, one pod less can take the delivery lease over.
 The ECS health check reads `/livez` once its task has been ready, so it acts on neither answer.
 
 The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` with
-`Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind its session or
-interest copy: before `/v1` opens, before the copy's first complete read, and once the copy has not
-followed its bucket for longer than 2 minutes (half the bucket's `MaxAge` when that is shorter),
-such as through a NATS outage. That answer is "try again", never an empty list: a session missing
+`Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind a copy they
+read, the sessions, the interests or, with `include=unresponsive`, the known sessions: before `/v1`
+opens, before the copy's first complete read, and once the copy has not followed its bucket for
+longer than 2 minutes (half the bucket's `MaxAge` when that is shorter), such as through a NATS
+outage. That answer is "try again", never an empty list: a session missing
 from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
 the bucket again keeps every row until it completes.
 
@@ -2159,7 +2436,9 @@ every issue of project `TEST` in the project form, matches
 `notifications.dispatch.issue.TEST.TEST-2.marker` and not `notifications.dispatch.issue.TEST-2.marker`.
 `GET /v1/interests/<session_id>?subject=<subject>` answers one session's row with its topics
 narrowed the same way, and `topics` is `[]` when none matches. With no `subject`, or an empty one,
-both answer every topic. The list answers the same `refilling` `503` as the whole list, and an
+both answer every topic.
+Both leave a row's `last_seen` out where the caller may not see the registration it is of, and a caller that may not see every private project reads each row's `updated_at` as `0`.
+The list answers the same `refilling` `503` as the whole list, and an
 edge listener refuses it as it refuses the whole list; at the edge a session reads its own row
 alone, with the topics of its token's projects alone, before the narrowing.
 

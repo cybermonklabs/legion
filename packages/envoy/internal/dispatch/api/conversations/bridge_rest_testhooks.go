@@ -3,46 +3,44 @@
 package conversations
 
 import (
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var ConversationViewerForTest = conversationViewer
+type BroadcastSummaryForTest = broadcastSummary
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
 
-var ListIssueRootMessagesQueryForTest = listIssueRootMessagesQuery
+var ListIssueMessageRootsQueryForTest = listIssueMessageRootsQuery
 
 const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
 
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
-var LockDeliveredMessageForTest = lockDeliveredMessage
+var LockCommentMentionForTest = lockCommentMention
 
-var LockMessageAttemptTxForTest = lockMessageAttemptTx
-
-var LockReplyParentMessageForTest = lockReplyParentMessage
-
-var LockWithdrawnMessagesForTest = lockWithdrawnMessages
+var LockWithdrawnPostsForTest = lockWithdrawnPosts
 
 var MessageThreadPageQueryForTest = messageThreadPageQuery
 
-func NewPendingMessageDeliveryForTest(f PendingMessageDeliveryFieldsForTest) *PendingMessageDelivery {
-	return &PendingMessageDelivery{resolved: f.Resolved}
+func NewQueuedSendForTest(f QueuedSendFieldsForTest) *QueuedSend {
+	return &QueuedSend{body: f.Body, delivery: f.Delivery, sessionID: f.SessionID}
 }
 
 func NewSendOutcomeForTest(f SendOutcomeFieldsForTest) *SendOutcome {
 	return &SendOutcome{envelopeID: f.EnvelopeID, queued: f.Queued}
 }
 
-func NewSettlementTxForTest(f apiMoveCore.SettlementTxFieldsForTest) *settlementTx {
+func NewSettlementTxForTest(f core.SettlementTxFieldsForTest) *settlementTx {
 	return &settlementTx{Tx: f.Tx, cutoff: f.Cutoff}
 }
 
-type PendingMessageDeliveryFieldsForTest struct {
-	Resolved ResolvedMention
+type QueuedSendFieldsForTest struct {
+	Body      string
+	Delivery  string
+	SessionID string
 }
 
 var ReceiptErrorForTest = receiptError

@@ -10,12 +10,30 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   What every page shares, the requests, the query cache, the live socket that says what changed and the controls, sits outside the features, so a page adds no transport or control of its own (Modules).
 
 - `e2e/` is the Playwright suite, which runs against a real Dispatch server and its fakes.
-  The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from typed fixtures or recorded traffic.
+  The stubbed layer (`e2e/stub/`) runs without that server and answers browser requests from the shared fake in `e2e/fake/` or from recorded traffic; `bun run ui` serves the same fake to a page in the Vite development server (`UI.md`).
+  By default, `linux-sandbox` passes through the machine's `/etc/hosts` and `/etc/resolv.conf` without including their contents in the test's cache key, so machines with different copies can share a cached result.
+  With `--nosandbox_default_allow_network`, `linux-sandbox` gives actions without `requires-network` only loopback, so they cannot reach external nameservers listed in `/etc/resolv.conf`.
 
 - API types come from `@legion/contracts`, generated from the server's Go route table.
   Browser runtime helpers and Going constants come from schema-free contracts subpaths rather than the schema barrels.
   The browser does not load Zod or configure its schema compiler.
   The editor is `@legion/proof-editor`, whose live edits reach the server's document room over Hocuspocus.
+
+- Markdown tables in live and earlier document versions draw inside a scroll box owned by the proof editor's table node view.
+  Text that needs to wrap contributes at most 24 em to a column's minimum width, and header controls add their width separately.
+  Short columns keep their natural width.
+  Wrapping columns use the remaining pane width.
+  The table scrolls sideways in its box when its minimum widths exceed that space.
+  The node views supply slots for the shared search field, column filters, chips and pager.
+  A table of more than 50 rows opens on its first page: the node view marks the frame and a style rule hides the later source rows, so that page needs no row model.
+  A writer can show all rows to edit them, and that choice lasts until Read by page or a page reload.
+  A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
+  Read by page moves a writer's selection out of the rows that the first page hides.
+  The authenticated app keeps each table's view in memory across editor remounts.
+  The first press on Sort or Search and filter loads its row model.
+  With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
+  A cut or a writer's copy goes to the editor unless such a table is in the selection.
+  A copy of a whole table gives its matching rows in the order shown.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
@@ -29,52 +47,168 @@ Each concern goes through one module (paths under `web/src/`):
 
 - Requests: `api/client.ts`, which holds deadlines, idempotency keys, headers and the refusal body.
 
-- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages and assembles one complete array for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
-  Every other list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's.
-  Walks share their request capacity within a tab, and check the rows where pages meet and each page's total before accepting the array, because a concurrent change can shift offset pages.
-  That check is no full guarantee: an issue that itself moves or joins while another leaves, within one walk, can be missing from that walk, and the one that left can still be in it.
+- Lists that come in pages: `api/whole-list.ts`, which reads every page and gives one complete array, for a priority's issues, a document's issue query, the priorities and a project's documents.
+  A concurrent change can shift offset pages, so neighbouring pages overlap by one row.
+  The reader accepts a walk only if that row is the same on both pages and if every page's total is the number of rows it holds.
+  After a full last page it reads one page more, because a route can count its rows in another statement than the one that lists them.
+  A walk that fails a check starts again, and after three walks the read of a priority list fails, since a partial list would look complete.
+  Those checks miss three combinations of changes within one walk.
+  When a row moves from a later page to an earlier one while another leaves and a third joins, the walk lacks the row that moved and holds the one that left.
+  When a row joins among the rows already read while another of them leaves, the walk lacks the one that joined and holds the one that left.
+  When the row that two pages share moves down while another leaves and a third joins, the walk lacks a row that did not change.
+  A project's documents come oldest first, so none of them moves and a new one comes last.
+  Their walk therefore counts when it holds as many rows as its first page's total, so that documents an agent adds during it never make it start again.
+  After three walks that deletions disturbed, the read of the documents gives its last walk instead of failing, since the read that the last deletion's event brings corrects the page.
+  A person can move a priority, and its route has no other order to ask for, so a walk of the priorities that took more than one page counts only when the next walk gives the same rows in the same order.
+  When only that second reading is missing after three walks, a fourth walk gives it, so one change alone never makes the read fail.
+  All paged reads of a priority's issues and of the documents' issue queries in a tab share four page slots, which bounds what one tab asks of the server.
+  Each read of another list has four of its own, so that reads which get no answer hold up no later one.
+
+- A project's done issues: `api/done-issues.ts`, which `features/project/done-issues-data.ts` reads in one of two ways.
+  In the view's own order, newest close first with no narrowing but a Closed window, the server pages, and each row brings the facts of its plan.
+  In any other order, and with any other filter, the browser sorts and filters one whole list, and reads the facts by key for the rows of the table's page, because the whole list has no facts and a project can have thousands of done issues.
+  The page asks for the newer values of the route only while one build serves (`readDeployment`), its own or another, since a server of the build before refuses them; until then it lists the whole and leaves the facts empty.
+  After a rollback the one build that serves can be such a server: its first refusal stands until a reload, because each further try would take the rows away while it waits.
+  `GET /api/v2/issues` answers a project that the reader lost with an empty list, as it answers a project with no done issue.
+  So the view believes an empty answer only after a read of the projects that started later still lists the project, and shows that it loads until then.
+  The tab that is not open holds its count of 0 back by the same rule.
+
+- Priority issue lists: `api/issue-pages.ts` reads the list of one named priority in pages, for the query cache and table actions, because one request for the whole list takes longer as the priority grows and a page does not.
+  It also compares the status and the rank of the row that two pages share, so that a shared row that moved down cannot hide a row that did not change.
+  An issue that itself moves or joins while another leaves, within one walk, can still be missing from that walk, and the one that left can still be in it.
+  A document's issue query (`api/issue-query.ts`) reads pages through the same reader, from the issue collection that filters rows by the reader's access.
   An issue that does not change is never lost, and the read that the change's event brings corrects the table; Finish of an interrupted table action has no such read.
+  Every other issue list is read whole: `none`, `any`, a priority's list narrowed to the reader's own issues, to named statuses or to moved issues, and a project's open issues.
   Keeping the walk in one query lets the refresh scheduler finish it before reading again and keeps the previous complete rows visible meanwhile.
 
-- Whole lists: `everyRow` in `api/whole-list.ts` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
+- An issue's "Referenced by": `features/refs/referenced-by-pages.ts` keeps one owner of the reads for each issue and surface, since the lists of one issue on one surface draw from the same cached pages, and a press, a refresh or a Retry in one of them decides what each other one may say.
+  A list itself keeps only the number of rows it may draw and its own press that is out, and a press whose read fails leaves that number as it was.
+  The server pages by offset, so a link that goes while a later page is out moves the rows behind it, and that page skips one.
+  The refresh that follows brings the row back; where it fails, the count can equal the rows drawn while one is missing, so the new page's foot keeps Show more over more than one page, and a press with no held row left to draw reads again from the first page.
+  A press that reads again and finds no more rows ends Show more until a later answer differs or a refresh fails, since the count can name a row that no page gives.
+  That end says only that no more rows can be read: a list that draws fewer rows than the pages hold still names how many are left.
+  A read keeps how many rows it was sent to reach, since the rows held or drawn when it fails do not say what somebody asked for: Retry goes on to that number, or to more where a later press or open asks for more.
+  `features/refs/referenced-by-model-fixture.ts` states these rules apart from the list's code and checks them after each event of a sequence.
+  Two checks beside it, in `features/refs/referenced-by-model-asked-fixture.ts`, take nothing from the list's code or from that model, so a mistake that both make still shows: no list draws more rows than were asked for, and no list that waits for rows is left without a read, those rows or Retry.
+
+- A priority's history: `everyPriorityAct` in `api/queries.ts` reads it oldest first and without `api/whole-list.ts`, because it grows at its end, so an act that lands meanwhile shifts no page and needs no new walk.
+  An act that commits after a later one can still land among the read ones, so its pages overlap by one row too, and the read starts again when that row is another.
+
+- A live stream: `readStream` and `eventStream` in `api/client.ts` read it outside the browser's HTTP cache.
+  A stream can share its address with a plain read, as a definition's draft does, and a browser holds a second read of an address back until the headers of the first arrive.
+  A proxy can keep those headers until the stream's first word, and the plain read, which says that the definition is done, must not wait for that.
+
+- Whole lists: `everyRow` in `@legion/contracts/whole-list` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
   Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
   That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
+  The followers of an issue or of a document are read in `session_id` order and then sorted newest heartbeat first, because in the server's default order each heartbeat moves a session, so a reading of several pages would seldom count.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.
   What the ending of a write leaves open is decided once, by `endingOf` in `keyed-write.ts`: a write of which a send got no answer may have been saved, unless a handler of Dispatch refuses a later send under the same key, since Dispatch looks the key up first and names it on such an answer (`ApiError.beforeKey`).
   `KEY_REUSED` says that the key is another request's, for example of the same write at an address before it moved, so after it the write may have been saved too; `writeUnderKey` keeps that with the write.
   One refusal of a handler names no key, `THREAD_FORBIDDEN` for a comment that has no issue and no document, so after it the write may still have been saved.
-  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of an unsubscribe or an unfollow reads it through `endedWithoutVerdict` and `retryNote`.
+  The store keeps that fact with the write, over a reload and a Retry, and each row of Pending changes and each alert of a keyed write reads it through `endedWithoutVerdict`, and gives the last answer of Dispatch after the doubt.
   A row that names a conflict offers no Retry, so it reads `endedWithoutVerdict` alone: after a doubt it says the doubt and the last answer.
-  The alert of "Stop turn", the alert of a file's upload and the row of a broadcast read it through `endedWithoutVerdict` too.
+  An alert takes the sentence from `doubtedNote` where it says in words of its own what the next press does, and from `stoppedNote` or `keptNote` where its Retry sends the same write.
+  Where the handler gave that answer after a doubt, the alert and the row of Pending changes say the doubt and that answer, and the Retry goes by the answer as it does without a doubt.
+  A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
+  A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
+  So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
+  `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
+  An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
+  The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
+  The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
+  The row in Pending changes of any write that names a version which is no longer the current one (`isPreconditionFailed`), such as an upload or an edit of a comment, says so and offers no Retry, since the row can only send the same version again.
   After an upload in doubt a page reads the list of artifacts alone, not the issue: a failed read of the issue draws its error in place of the page, and the file on the upload line would go with it.
-  The alerts of other features go by the last answer and by whether the reader stopped the write.
+
+- A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
+  A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.
+  `useSubjectWrites` gives such a place the row, with a Retry where `retryCanHelp` allows one; `useHeldDecline` reads the row of a decline, and `useHeldRefusalOf` the one that a row of the Inbox's list says.
+  A place keeps for itself only which refusal it has read aloud, as `AskRetryRefusals` does for the Inbox, so a refusal is one alert and is not read again after a reload.
+  A new press that stands for the refused one takes its row away (`replacesRefused`), but never a row in doubt, and only where the words of the person stand somewhere else on the page: a request for changes on a document and a changed answer keep their row, since the row alone holds the words, and a request for changes on a question does not, since its note is still in the box.
+  Cancel of that request takes the row away in the same way (`takeAwayRefused`).
+  The dialog of a decline is the exception to both: it keeps the refusal that it sent again, so its words stay while the Retry is out, and a new decline takes the place of a row in doubt too, since the dialog holds the note and a question is declined once.
+  The findings on the form of The Spec stay on a card as long as the row still has that refusal (`form-refusals.ts`), and are an alert each time a card draws them.
+  `useKeyedWrite` keeps one link from a failed press to its row in Pending changes: the id of the row.
+  A Retry of the alert reads that row first: it waits for a send of the row that is out, sends the row again where its refusal retries under its key, and otherwise takes the row's place under a new key.
+  A Retry of the row that lands ends the alert, and so does a Discard; one that is refused or stopped gives the alert that ending.
+  So neither place offers a write again that the other has made.
   A list that unsubscribes or unfollows its agents draws the press from the stored write (`useListedWrite`), not from the press of its own page, so its alert and its held buttons go by the same outcome as the row in Pending changes, also after a reload and after a Retry in either place.
   The list draws its newest refusal alone, and none that is older than a press it has seen taken since; the row stays until the reader retries it, discards it or presses the same agent again.
+
+- What a page does for a kept refusal: drawing only shows, and what belongs once is tied to the answer, with a mark in the row that it was done (`Writes.once`), since a page draws a row again at each visit and after each reload.
+  The first card that draws the findings on the form of The Spec takes that mark and writes the note and the choice together (`takeFormFindings`), so what the person changes afterwards stays as they left it.
+  The same mark guards the new read of a question after a refusal that says the question or its answer is another one now (`READ_AGAIN_REFUSALS`), and a mark of its own guards the choice that is filled from the answer that was sent.
+  A new refusal of the row clears the first mark and keeps the second.
+  The box of Request changes on a document takes no mark: it has the findings as its first text at each opening.
+  The row also keeps which versions of the documents its press was about (`about`), written when the person presses and not again at a Retry, since a Retry under the same key can get the answer about the old versions.
+  A card and that box take the findings only where the page shows those versions; a place that shows others says nothing of them, unless the person pressed its Retry there (`keptOfVersions`), and Pending changes says them in either case.
+  The same holds for an Approve of the page itself whose document got a newer version while it was out: the place where the person pressed says the findings and fills nothing, and the row stays.
+  A row without versions, which an older build kept, says its message and fills no box.
+  Rows and drafts belong to one tab (`sessionStorage`), so two tabs that draw the same question have a row, a mark, a note and a choice each, and neither changes those of the other.
+
+- What a Retry of an old line may change when it is refused or stopped: that line, and what the page shows of the version that the line was sent for.
+  A note, a choice, an open change of an answer, the findings of the version on the page and the words about a newer line stay as they are, whichever place made the Retry.
+  So the findings of a line fill the note and the choice only while both stand as that line sent them (`standsAsSent`), and a line about a question that changed gives the notice of it only on a page that still shows the question as it was (`answersThisQuestion`).
+  A place that draws the line of one question or one document takes, of several, the one made last (`lastMadeOf`), not the one sent last, since a Retry sends an older one again.
+  A line keeps the time of its first press (`firstPressedAt`), also when a Retry on the page takes its place, so which one was made last stays the same after a Retry and after a reload (`byFirstPress`).
+  A list whose rows share one line, Unfollow on a question and Unsubscribe on an issue (`useListedWrite`), takes the one sent last.
+  A Retry that lands changes the page as any answer does.
 
 - The words of an unsubscribe: `features/issue/unsubscribe-words.ts`, since a person's unsubscribe is a request until the agent's own program reports it, and no page says "unsubscribed" before that report.
 
 - Reader queries: `api/query-client.ts` removes the previous reader's queries before the shell draws a changed signed-in login, including a login change from another tab that sends no sign-out response.
 
 - Refreshes: `api/event-refresh.ts` alone maps an event to the reads it can change, `eventRefreshTargets` for an event this build reads and `unknownEventTargets` for one it cannot; query keys are literal arrays reused for the same data, so a key prefix reaches every read of it.
+  A change of access, and a resume whose replay is not complete, drop the lists of references before those are read again, because what was read before belongs to the old access.
+  A lost connection alone keeps them: its replay brings each event that was missed, a change of access among them, so to drop them would only take the rows and the place from the reader.
+  The other lists, which `lostConnectionReads` names, are dropped as soon as the connection is lost, because the missed events may include a loss of access: they hide what the reader may have lost without waiting for the replay.
+
+- What a request is for: each request carries one of the words `initial`, `interactive`, `background` and `write`, which `api/read-purpose.ts` gives it.
+  A read is `background` when the page starts it by itself, as for an event, a poll or the window's focus.
+  Only code that runs before the first `await` of a read still knows what the read started as.
+  A function that reads again after an `await` or in a timer therefore takes `sameRead()` before its first `await`, and makes each later read through it.
+  Without that, the later pages of a background read count as a person's, in the server's access log and in the budget of the next item.
+  Code that reads without an act of the person starts its read in `readingAs(backgroundRead(), ...)`.
+
+- Background reads: `api/background-budget.ts`, one budget for all tabs of a browser, because each tab reads again what an event changes.
+  Without it, one browser could send thousands of reads in a minute.
+  The budget gives 30 starts at once and then one each 750 ms, so that all tabs together start at most 120 background reads in any 60 seconds.
+  What a person does is not counted and never waits: a first load, a press, a write, and a view that opens and asks for a read.
+  The refresh scheduler (`api/query-refresh.ts`) takes a start before it begins a read.
+  A read that waits there is only owed: it blocks no button, and the person's own read of the same thing pays it.
+  Each background request that the scheduler did not count takes a start of its own in `api/client.ts`.
+  When a person asks for a read that waits there, its wait ends, also where the read shares a request with others (`promote` in `api/read-purpose.ts`).
+  A person who reaches the end of a list during the list's own refresh, or presses the button there, ends the wait of that refresh too, because the next page follows it (`pagingHeld` in `components/row-paging.ts`).
+  A view that only draws what the page holds, as an agent's name does, asks for no read and ends no wait.
+  The budget is one record in IndexedDB, and where the browser has Web Locks, the tabs take turns at it.
+  The tab that has the turn looks again at what it owes at least each 750 ms, so a read that an event names goes before a long list that still waits.
+  A hidden tab takes no start and gives up its turn.
+  The question who is signed in is therefore a person's read when another tab reports another person, when another tab closes in the middle of a sign-out, and when the server closes the live socket because the sign-in ended.
+  If it waited, a hidden tab would keep the former person's page, or hold back its person's writes.
+  A tab that IndexedDB refuses keeps a budget of its own, so several such tabs can pass the limit together.
+
+- A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.
+  A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
+  It reads the document's other data again only where that text is another object than the one it opened (`openedText` in `features/doc/ProofDocument.tsx`): TanStack Query keeps the old object where a read answers the same, and a text that changed and came back is a new one.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
-  A delivery view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
+  A view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
   It keeps its revisions, since the server can still send it a delta computed from them.
   A view that was refused because its reader does not see its issue or project loses its data at once, so no page draws beside the error what is hidden now; the server has then ended the subscription, so no delta follows.
   A view that was refused because its reader does not see its project is asked for again once `api/event-feed.ts` hears a change of project access or of an access group, or has missed events.
 
 - The address in Agents, Architecture, Artifacts, Inbox, Priorities, Project and Search: `lib/page-address.ts`, so every parameter follows one rule.
 
-- Controls: a page draws search, sort and filter controls, tables, panels, chips, radio or check menus and radio groups with the shared components of `components/`.
+- Controls: a page draws search, sort and filter controls, tables, panels, radio or check menus and radio groups with the shared components of `components/`, and chips with `Chip`, `ChipText` and `ChoiceChips` of `packages/design`.
 
-- The frame of `ModalForm`, `ConfirmDialog` and `NameVersionDialog`: `features/shell/AppDialog.tsx`.
+- The frame of a dialog that the design package draws: `features/shell/AppDialog.tsx`.
   The package's frame comes in `panel-parts`, the script that every page asks for right after its first draw.
-  A dialog that opens before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` until it closes, so no letter typed in it is lost.
-  `components/EarlyList.tsx` does the same for a list.
+  A dialog that is first drawn before that, or after that script was refused, is drawn with the package's `EarlyDialogPopup` for as long as it stays in the page, so no letter typed in it is lost.
+  `components/EarlyList.tsx` does the same for a list and for a column's text filter.
 
-- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `features/shell/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
-  It tells the dialogs of its part, which leave the screen with it, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
+- Parts of a page that stay mounted while they are hidden, as the tabs of an issue do: `components/KeptPanel.tsx` hides them, since a dialog stands at the end of the page and not in the part that opened it.
+  It tells the dialogs of its part, which leave the screen with it, hold neither the page nor its keys meanwhile, keep their typed words and come back with it; a dialog of a part that is only `hidden` stays on the screen.
 
 - Choosing a person: a button or field whose work is to choose a person draws `components/PeoplePicker.tsx`, so every page offers the same list, shows an address in whole, and takes no person's address in a field of its own.
   An "@" in a text, a table's own filters, which offer what stands in its rows, and the owner of a priority, which names a controller or a tree more often than a person, are not such fields.
@@ -88,13 +222,21 @@ Each concern goes through one module (paths under `web/src/`):
   When a row that carries the Send arrives, late or not, the Send stands at that row.
   Dispatch can still accept a Send after the window, so the window's end says only where the view draws the Send, not that no turn will take it.
 
-- Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines, as around the Agents page's list and the Conversation's turns.
+- Words selected in the Conversation tree while its lines move: `components/KeptSelection.tsx`, around the tree's lines and its three views, as around the Agents page's list and the Conversation's turns.
 
 - Nearness of a long list's cards to the reader's screen: `lib/near-cards.ts`, one rule for the Conversation's cards, a long Inbox thread's earlier replies and the agent live view's turns, so a card far from the screen holds its work the same way in each; a list drawn in a scroller of its own measures nearness against that scroller, in its own heights; the live view also lets a turn's work go once the reader leaves it far behind, so a transcript read through whole keeps only the turns near the reader drawn in full.
 
-- The reader's own scroll: `features/doc/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`features/shell/ViewportAnchor.tsx`) is outside it.
+- A long list on a page that scrolls: `components/RowWindow.tsx`, which mounts the rows on the screen and a few beyond them, reads the next page as the reader nears the end, and keeps mounted each row that its list names in `kept`.
+  A Board column names the card that has or last had the focus, so the keys go on from it far off the screen, and the dragged card, so it stays under the pointer while the page scrolls.
+  Lists that share one scroll, as the Board's columns do, give `sharedScroll` the place where they keep their rows' heights, and none of them then moves the page.
+  Such a list mounts each row above its last mounted one until that row is measured, so a row that mounts above the screen later takes the space that it had, and the rows on the screen move with the page alone.
+  The Board keeps its cards' heights while it is closed, so Back draws each card at its old place; a card that has changed since is measured again.
+  Two columns can show one card in two versions while the column that it left has not read again, so each version has its own height.
+  A project's Documents tab keeps its rows' heights in the same way, although it is one list: Back then finds its place, and a page that loads while the person scrolls moves no row on the screen.
 
-- Keys: `useKeymap` (`features/shell/keymap.ts`), one stack of scopes, so an open dialog's keys win.
+- The reader's own scroll: `lib/readers-scroll.ts`, one answer to whether the reader has moved on for the document's, the Inbox answer's and the agent live view's keepers of the reader's place, so none fights a scroll that may still be moving the page, which WebKit's animated wheel scroll ends at the first write; the issue list's anchor (`components/ViewportAnchor.tsx`) is outside it, and so is the focus that a list gives back once it is read again (`features/doc/read-again-focus.ts`), which a press, a key, the wheel or a touch ends too.
+
+- Keys: `useKeymap` (`hooks/keymap.ts`), one stack of scopes, so an open dialog's keys win.
 
 - Keys typed into a document that stops taking text: `features/shell/typing-hold.ts`, which holds them so that none becomes a command, since the person who types has not seen that the cursor is gone.
   A hold starts where the field that has the cursor stops taking keys without an act of the person: the document's text, an answer box in it or its link address box is taken away, built again or turned read-only, for whatever reason and however long ago.
@@ -111,13 +253,13 @@ Each concern goes through one module (paths under `web/src/`):
   A focus set by script on a control or in another field ends nothing.
   A modal dialog over the document has its own keys, also those that press a button in it, and the hold goes on when they have closed it, since the press that opened it, as on a picture or a comment's highlight, went into a text that takes none, or it opened by itself.
   A press of the pointer in a layer of the page's own, as in the comments sheet, ends the hold like one beside the document.
-  The browser's own dialog (`features/refs/picture-lightbox.ts`) has no scope in the keymap, so there the keys reach the browser alone and no listener of the page.
+  A press in a modal layer that holds nothing to press, as on a picture at full size (`features/refs/PictureViewer.tsx`), only closes that layer, so the hold goes on.
   Tab alone is typing, as it is in the editor (`packages/proof-editor/ARCHITECTURE.md`), so it is held too.
   A held key reaches no listener and no focused control, going down or coming up, and a field that a script has focused takes no text, paste or composition either.
   The browser keeps its own shortcuts with Ctrl or Cmd and the F keys, but for those that move or delete in a text and those that the page or the editor binds.
   `main.tsx` imports it before every other module but `first-route.ts`, which adds no listener, because listeners on `window` run in the order in which they were added, and other modules add theirs as they load.
 
-- What counts as sent: `sendMade` in `features/shell/typing-hold.ts`.
+- What counts as sent: `sendMade` in `lib/key-send.ts`.
   An Enter in a writing box is a send only if a write was made while that key was handled, so no form has to say that it refused or swallowed one.
   Three Enters excuse the loss without a write, because the person was done there: one that closes its box at once, one in the link address box that shows no `invalid` event, and one in a box that is only read while its answer is out, as after a click on Send.
   `features/writes/useKeyedWrite.ts` and `features/conversation/useComposerSend.ts` ask for it as they make a write, before any wait, and give what it answers to the write (`refused` in `features/writes/write-store.ts`), which calls it once the write is refused; a write that the page keeps to send again is not refused.
@@ -151,13 +293,19 @@ Each concern goes through one module (paths under `web/src/`):
   From then on the page counts as drawn for that load, whatever it reads later, so a press anywhere ends the hold, as the line says.
 
 - Agents: `features/refs/AgentName.tsx`, or `useAgentText` for a string, so every surface shows the same title, state and link.
+  The issues table, in Done and in Open, reads the names of the agents that it draws, because a project can have thousands of issues.
+  It reads the names of every issue's agents only while the view searches, filters, groups or orders by them, or while the list of a filter by them is open.
 
-- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`features/activity/ActivityTab.tsx`).
+- The address of a file that a stored text holds: `fileAtVersion` in `features/refs/file-address.ts`, so a picture or a link at an old file route is drawn by the address that the page itself uses for a file.
+  The stored text keeps its address: a drawn link carries it in `data-dispatch-href`, which a quote, a copy and a click read.
+  A handler that follows links in place leaves each link for which `downloadsFile` is true to `LinkClickHost` (`features/refs/link-open.ts`), which reads the file's id and downloads the file.
+
+- The control that reads a list's next page: when the last page takes it away with the focus on it, the focus goes to the first row of that page, else to the row before it, else to the list's section (`hooks/useNextPageFocus.ts`, for an issue's Activity and a project's Documents).
 
 - Words selected in a list whose rows move: `components/KeptSelection.tsx`, around the Agents page's list and the Conversation's turns, so a row that moves takes no words from the reader's selection; words whose row is folded now, or with other words between their ends, are not selected again, nor are any once the focus has moved.
 
 - Focus: a control that cannot act is held (`components/held-press.ts`), not disabled, which would drop the reader's focus; a press that removes a control hands focus on through `components/focus-place.ts`.
-  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, or a control held with nothing to do, keeps no press live.
+  The press follows its write (`pressFollowsWrite` in `features/writes/write-store.ts`): it stays live while the write is out, however late, then until the reads that its callbacks start have an answer, and it moves the focus only from where it put it; where the ending leaves open whether the write was made, it stays until `ACTION_BOUND_MS` after that end, or until those reads have an answer where that is later; a refusal that is Dispatch's verdict, except of an issue's priority, which moves its card or row (`issue-field-writes.ts`), or a control held with nothing to do, keeps no press live.
   A keyed write ends with its callbacks, and its press lasts until Dispatch has answered the reads that they start: each read that its `onSuccess`, `onSettled` or `reread` starts before its first `await`, and its `onError` where the write may have been made (`notingReads` in `api/query-client.ts`).
   What counts is the answer to the write's own read, also where it is queued behind an earlier one that a hidden tab or a lost network has paused, or the next answer where it got none: so the control can be pressed again while a late read can still take it away, and the focus is handed on when it does.
   A send of the composer, a change to the kept edits and an answered pick of an issue's field do not go through `useKeyedWrite`, and keep their press the same way through `pressThroughReads`; so do a `useReadBound` hold (`api/read-bound.ts`) and a press on a list of agents (`useListedWrite`), whose read the write store starts.
@@ -168,21 +316,38 @@ Each concern goes through one module (paths under `web/src/`):
   A native label press belongs to its associated held control, except when the reader presses an independently interactive descendant of the label.
   A site whose own hand-off places the focus registers as an owner of a press's loss of a control inside it (`useFocusLossOwner`); once a press's control has left the page, and before that module walks the page for the loss, it asks the owners around the lost control from the nearest outward, and the first that takes the loss answers it, so the walk of a press that its write keeps live does not override the site's own hand-off; a control that its landing only disables goes straight to the walk.
   Before the agent workspace's generic pane fallback (`features/agent-view/workspace-focus.ts`) answers a lost control, `resolveHeldControlLoss` (`components/focus-place.ts`) resolves that exact loss through the active press's saved place and site owners; explicit workspace structural and resize hand-offs retain priority, and a pending claim defers to the site's request-settlement handler instead of starting a workspace fallback.
-  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the three places that the next item names.
-  A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
+  An editor or composer that the reader closes gives the focus back to the control that opened it while that control is drawn, else to a control or region that stays (`hooks/useFocusHandOff.ts`; the issue page's composer through its own give-back in `features/issue-page/IssueComposer.tsx`); a close they did not make moves nothing, except in the places that the item on focus without a press names.
+  A repeated Enter, Space or digit that has picked, that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is an Enter or Space that the page never saw go down; an input method's repeat passes.
 
-- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/inbox/second-press.ts`).
+- A second press: in the Inbox the next item takes the place of the one just sent, so a second click on Answer, Approve or Reply would send that one too (`features/writes/second-press.ts`).
   For one second the next item refuses a press at the same spot or with the same keys (Enter and Ctrl+Enter are two).
-  Its button is not held meanwhile, unlike a control that cannot act: a press more than 24 px away works at once.
+  Its button is not held meanwhile, unlike a control that cannot act: a press works at once when it lands more than 24 px from the click that sent, or from the click that opened the item when nothing was sent, and from every click at that spot since then.
   For a finger, the same spot is anything within 100 px, since a phone takes two taps that far apart for one double tap.
+  Text the reader puts in without a key ends the run as a typed key does: a paste, a drop, a replacement such as a spelling fix, and WebKit's dictation, whose input event has an empty `inputType`; a held Enter and a click on a radio or checkbox do not.
   An item also refuses a press like the one that brought it: the second of two taps on a list row would land on its Approve.
+  An item takes at once a repeat of the action that sent it, so that a Retry works, also on a row that leaves during its send and comes back refused.
+  An answer or an approval takes that repeat at once only while it would name the version the first send named, since Dispatch refuses a send for a version that changed and the words were written for the old one.
+  Each send names its action (`PressAction`): an answer, a question back, an approval, a decline and a reply are different actions, so a press on Approve like the one on Reply that asked back waits out the second.
+  When the reader pressed at that spot or with the same keys again after the item left and before it came back, or while it was held, that press can have opened it anew or the documents that free it are unread, so a Retry then waits out the second as any other press does.
   Cancel of a form and a press that closes the Decline dialog start the same second, since each can uncover a button that sends.
   In Pending changes and in the sign-in page's kept changes each row is an item, since the focus goes to the next row's button after a press; Discard and Stop trying start the same second (`features/writes/PendingWritesIndicator.tsx`, `features/writes/KeptWrites.tsx`).
-  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves and when the next one comes, however late, since each of the three can bring a button under the reader's hand that they have not read yet.
+  The second starts again when an answer, approval, decline or question back lands, when the sent item leaves, when the next one comes, however late, and when Approve, held while its request's documents load or while the reader's question back or upload is out, becomes free, since each of the four can bring a button under the reader's hand that they have not read yet.
+  When the version that Approve, Answer or Send request for changes would name changes, none of the three sends until a second after the new version is drawn, at any place and by any key, and no other press or key ends that second early, since nobody can have read the new version in that time and the line that tells of a refused send can move the button further than 24 px.
+  When the reading pane holds these controls until it draws the version they name, that version changes when the pane draws it, so a version the reader picks to read changes none.
+  A press whose pointer or key was down when the version changed sends nothing however long it stays down, since it went down on the older version; the next press goes by the second.
+  A question back, a decline and a reply name no version, so a change of version holds none of them (`NAMES_THE_VERSION`).
+
+- Focus of the button for more rows, in Waiting on you, a tile of Progress and Threads: it goes away once no row is left, after the reader's press or because another person took the last rows away.
+  Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
+  The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the reader does not see the button: it stands outside the window, or behind the title or the box at the foot.
 
 - Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
-  In the issue page's facts, the focus on a failed action's line goes to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`).
+  The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
+  The focus on the Retry of a comment thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
+  The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
+
+- When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
 
 ## Layout
 
@@ -203,7 +368,7 @@ Each concern goes through one module (paths under `web/src/`):
 5. A header or row shows an element when the reader acts on it there, when it reports something wrong now or when it shows the item's place in a tree or an order, such as its parent or priority.
    Put each other property in Details as a label and value.
    Show a property once if it is already visible on the page at every width outside a closed disclosure.
-   Remove a property that seems to serve no reader only after its page's owner decides and the decision is recorded in Dispatch.
+   Remove a property only after a check finds that nobody uses it, and record that check in Dispatch first.
    At narrow widths all properties remain reachable as their groups wrap to the next line.
 
 6. A change in what is shown or where it appears follows a state the reader can see or set.
@@ -214,6 +379,11 @@ Each concern goes through one module (paths under `web/src/`):
 - Give each screen one primary element and place the surrounding controls after it.
   Use `text-xl`, `text-sm` and `text-xs` (20, 14 and 12 px) for type, and space elements in 4px steps.
   Use colour to indicate state.
+
+- A mark that only its colour draws, such as a bar, a line or a dot, also names a system colour for forced colours, in its class list in `web/src/theme/classes.ts`.
+  Use `CanvasText` for an ordinary mark, `Highlight` for one that must stand out, such as a late bar, and `LinkText` for a link.
+  Forced colours replace every colour that is not a system colour, so without one the mark vanishes or looks like the others.
+  `e2e/timeline.e2e.ts` checks the timeline's marks under forced colours.
 
 - Explain how to use the app on a help page, with those explanations kept out of text below controls, placeholders and tooltips.
   When an icon or a control's position communicates its purpose, omit visible text and keep an accessible name (`aria-label`).
@@ -244,8 +414,8 @@ It starts the opened page's own scripts, and on a Markdown page the Markdown eng
 It imports only the pages' loaders (`web/src/route-loaders.ts`) and the engine's loader, not the route table, so it stays near the start of the first script; `web/src/first-route.test.ts` checks that order and those imports.
 Fetch hints in the page were tried in its place and downloaded each page script twice.
 
-`KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only Search, which loads after the first draw, and the pages use them.
-A file that is not in the list goes to the scripts of the pages that share it, and those have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
+`KEPT_IN_FIRST_SCRIPT` in `web/vite.config.ts` names the files that stay in the first script although only scripts that load later use them: Search, and beside it the pages or, for `answer-status.ts`, the answer card.
+A file that is not in the list goes to the scripts that share it, and those of the pages have limits of their own (`web/route-budgets.json`); if a file in the list is renamed or moved, the build stops and names it.
 
 The notification worker does not handle page or asset requests, so installing it leaves the rolling-release notice and failed-download recovery in the page.
 Its script has no build-specific imports or data, so the same worker runs through a rolling release.
@@ -264,4 +434,4 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 
 - `.dispatch/architecture/dispatch-agent-conversations.md`: the live view of an agent, `web/src/features/agent-view/`.
 
-- `.dispatch/architecture/dispatch-broadcast.md`: one person's message to several sessions, sent from the Agents page, `web/src/features/agents/`.
+- `.dispatch/architecture/dispatch-broadcast.md`: one person's post to several sessions, which Dispatch writes as a direct post to each, sent from the Agents page, `web/src/features/agents/`.

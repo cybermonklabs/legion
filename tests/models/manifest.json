@@ -238,7 +238,7 @@
         { "name": "mayHaveRunMarked", "kind": "witness" },
         { "name": "checkpointCoversCall", "kind": "witness" },
         { "name": "cancelKilledRunning", "kind": "witness" },
-        { "name": "attachedWhileStarting", "kind": "witness" },
+        { "name": "attachedWhileStarting", "kind": "witness", "depths": ["deep"] },
         { "name": "notStartedReported", "kind": "witness" }
       ],
       "faults": [
@@ -405,7 +405,7 @@
             {
               "name": "witness-one",
               "part": "witness",
-              "members": ["attachedWhileStarting", "duplicateAcknowledged"]
+              "members": ["duplicateAcknowledged"]
             },
             {
               "name": "witness-two",
@@ -476,6 +476,43 @@
       "inputs": []
     },
     {
+      "id": "agentsession-liveness",
+      "kind": "quint",
+      "protocol": "A started harness turn ends or the driver sets the session aside with a recorded reason, under fair progress and recovery.",
+      "owner": "INFRA-9156",
+      "dir": "tests/models/agentsession-liveness",
+      "code": [
+        "packages/daemon/internal/agentsession/driver",
+        "packages/daemon/internal/agentsession/executor"
+      ],
+      "quint": { "main": "liveness.qnt", "module": "liveness", "tests": [] },
+      "properties": [{ "name": "TurnEventuallyEnds", "kind": "hold", "temporal": true }],
+      "faults": [],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G",
+            "timeout": "25s",
+            "timeouts": { "transpile": "25s" }
+          }
+        },
+        "deep": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G",
+            "timeout": "25s",
+            "timeouts": { "transpile": "25s" }
+          }
+        }
+      },
+      "inputs": [
+        { "path": "tests/models/agentsession/protocol.qnt", "depth": "deep", "use": "quint-test" }
+      ]
+    },
+    {
       "id": "revocation",
       "kind": "quint",
       "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",
@@ -524,6 +561,9 @@
         "packages/envoy/internal/mergestate",
         "packages/envoy/internal/webhook/github.go",
         "packages/envoy/internal/dispatch/githubapp/client.go",
+        "packages/envoy/internal/dispatch/githubapp/graphql.go",
+        "packages/envoy/internal/dispatch/githubapp/installation_tokens.go",
+        "packages/envoy/internal/dispatch/githubapp/installations.go",
         "packages/envoy/cmd/listener/merge_state.go",
         "packages/envoy/cmd/dispatch/merge_state.go",
         "packages/envoy/cmd/dispatch/startup_github_loops.go"
@@ -792,6 +832,8 @@
         "packages/daemon/internal/intake/giveup.go",
         "packages/daemon/internal/workflow/engine_dispatch.go",
         "packages/envoy/internal/dispatch/api/core/status_change.go",
+        "packages/envoy/internal/dispatch/api/core/wirekit/status_change.go",
+        "packages/envoy/internal/dispatch/api/issues/issuekit/status_change.go",
         "packages/envoy/internal/dispatch/api/issues/status_change.go"
       ],
       "quint": {
@@ -850,6 +892,139 @@
             "heap": "4G",
             "module": "dispatch_intake_deep",
             "timeouts": { "fault": "15m", "transpile": "2m" }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "lock-order",
+      "kind": "quint",
+      "protocol": "This model covers the order in which the Legion daemon's transactions ask Postgres for locks, across the trees and the projects of one database: the leader gate, the engine's keys, the project barrier, the tree keys, the lock of admission, the advisory locks that guard one check, and the rows.",
+      "owner": "INFRA-6532",
+      "dir": "tests/models/lock-order",
+      "code": [
+        "packages/daemon/internal/daemon/selected_claim_states.go",
+        "packages/daemon/internal/platform/pg/gate.go",
+        "packages/daemon/internal/platform/pg/keys.go",
+        "packages/daemon/internal/platform/pg/locks.go",
+        "packages/daemon/internal/platform/pg/opening.go",
+        "packages/daemon/internal/record/intake_failures.go",
+        "packages/daemon/internal/record/selected_claims.go",
+        "packages/daemon/internal/record/store_outbox_catchups.go",
+        "packages/daemon/internal/record/store_outbox_leases.go",
+        "packages/daemon/internal/store/migrations/20261212082621_tree_locks.up.sql",
+        "packages/daemon/internal/store/scoped.go",
+        "packages/daemon/internal/treelock/treelock.go"
+      ],
+      "quint": {
+        "main": "lock_order_checks.qnt",
+        "module": "lock_order_ci",
+        "tests": []
+      },
+      "properties": [
+        { "name": "noWaitCycle", "kind": "hold" },
+        { "name": "rowsWrittenUnderTheirTree", "kind": "hold" },
+        { "name": "movesHoldBothTrees", "kind": "hold" },
+        { "name": "treesShareNoRow", "kind": "hold" },
+        { "name": "projectsShareOnlyAdmission", "kind": "hold" },
+        { "name": "twoTreesAtOnce", "kind": "witness" },
+        {
+          "name": "everyTransactionEnds",
+          "kind": "hold",
+          "temporal": true,
+          "depths": ["deep"],
+          "stage": "exhaustive"
+        }
+      ],
+      "faults": [
+        {
+          "name": "pass-takes-no-barrier",
+          "patch": "tests/models/lock-order/faults/pass-takes-no-barrier.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        },
+        {
+          "name": "exclusive-takes-a-global-lock",
+          "patch": "tests/models/lock-order/faults/exclusive-takes-a-global-lock.patch",
+          "violates": "projectsShareOnlyAdmission",
+          "stage": "simulate"
+        },
+        {
+          "name": "facts-write-the-stream-position",
+          "patch": "tests/models/lock-order/faults/facts-write-the-stream-position.patch",
+          "violates": "treesShareNoRow",
+          "stage": "simulate"
+        },
+        {
+          "name": "facts-run-exclusive",
+          "patch": "tests/models/lock-order/faults/facts-run-exclusive.patch",
+          "violates": "twoTreesAtOnce",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "tree-keys-unsorted",
+          "patch": "tests/models/lock-order/faults/tree-keys-unsorted.patch",
+          "violates": "noWaitCycle",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "tree-keys-before-the-barrier",
+          "patch": "tests/models/lock-order/faults/tree-keys-before-the-barrier.patch",
+          "violates": "rowsWrittenUnderTheirTree",
+          "stage": "simulate"
+        },
+        {
+          "name": "barrier-raised-in-place",
+          "patch": "tests/models/lock-order/faults/barrier-raised-in-place.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        },
+        {
+          "name": "second-barrier-in-place",
+          "patch": "tests/models/lock-order/faults/second-barrier-in-place.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        },
+        {
+          "name": "row-dropped-before-its-lock",
+          "patch": "tests/models/lock-order/faults/row-dropped-before-its-lock.patch",
+          "violates": "noWaitCycle",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "second-run-stays-narrow",
+          "patch": "tests/models/lock-order/faults/second-run-stays-narrow.patch",
+          "violates": "everyTransactionEnds",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "move-forgets-its-destination",
+          "patch": "tests/models/lock-order/faults/move-forgets-its-destination.patch",
+          "violates": "movesHoldBothTrees",
+          "stage": "exhaustive"
+        },
+        {
+          "name": "sweep-tells-one-issue-at-a-time",
+          "patch": "tests/models/lock-order/faults/sweep-tells-one-issue-at-a-time.patch",
+          "violates": "noWaitCycle",
+          "stage": "simulate"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": { "seed": "0x9065", "samples": 2000, "steps": 40 },
+          "exhaustive": { "workers": 1, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 60, "module": "lock_order_deep" },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "lock_order_deep",
+            "timeout": "25m",
+            "timeouts": { "fault": "10m", "transpile": "2m" }
           }
         }
       },
@@ -977,24 +1152,23 @@
     {
       "id": "role-service",
       "kind": "quint",
-      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",
+      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, and tells the sender of each message that ends unread, also after one of its stores is lost.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-service",
       "code": ["packages/envoy/rolelease"],
       "quint": {
-        "main": "role_service_checks.qnt",
+        "main": "role_service_ci.qnt",
         "module": "role_service_ci",
         "tests": ["role_service_test.qnt"]
       },
       "properties": [
         { "name": "noMessageEndsUntold", "kind": "hold" },
+        { "name": "theFirstEndDecides", "kind": "hold" },
         { "name": "noEffectOfAFormerHolder", "kind": "hold" },
         { "name": "noActOfAFormerHolder", "kind": "hold" },
-        { "name": "noSuspendedRoleLost", "kind": "hold" },
         { "name": "noAgentShutOut", "kind": "hold" },
         { "name": "delivered", "kind": "witness" },
         { "name": "endedByAge", "kind": "witness" },
-        { "name": "keptThroughALoss", "kind": "witness" },
         { "name": "changedHands", "kind": "witness" }
       ],
       "faults": [
@@ -1034,46 +1208,34 @@
           "violates": "noMessageEndsUntold"
         },
         {
-          "name": "soft-claim-ignores-the-key",
-          "patch": "tests/models/role-service/faults/soft-claim-ignores-the-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["softClaimAfterALossTest"]
-        },
-        {
-          "name": "none-waits-before-the-key",
-          "patch": "tests/models/role-service/faults/none-waits-before-the-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["softClaimAfterALossTest"]
-        },
-        {
-          "name": "pass-takes-a-lost-lease-as-released",
-          "patch": "tests/models/role-service/faults/pass-takes-a-lost-lease-as-released.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["passAfterALossTest"]
-        },
-        {
-          "name": "key-deleted-before-the-lease",
-          "patch": "tests/models/role-service/faults/key-deleted-before-the-lease.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["crashOfAHardClaimTest"]
-        },
-        {
-          "name": "own-claim-deletes-its-key",
-          "patch": "tests/models/role-service/faults/own-claim-deletes-its-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["ownClaimUnderWayTest"]
-        },
-        {
-          "name": "release-leaves-the-key",
-          "patch": "tests/models/role-service/faults/release-leaves-the-key.patch",
-          "violates": "noAgentShutOut",
-          "tests": ["releaseOfAMarkedSessionTest"]
-        },
-        {
           "name": "delete-of-a-newer-copy",
           "patch": "tests/models/role-service/faults/delete-of-a-newer-copy.patch",
           "violates": "noMessageEndsUntold",
           "tests": ["slowEndOfAnOldCopyTest"]
+        },
+        {
+          "name": "notice-before-the-end-is-decided",
+          "patch": "tests/models/role-service/faults/notice-before-the-end-is-decided.patch",
+          "violates": "theFirstEndDecides",
+          "tests": ["receiptWhileThePassEndsItsCopyTest"]
+        },
+        {
+          "name": "end-of-an-earlier-copy-is-ignored",
+          "patch": "tests/models/role-service/faults/end-of-an-earlier-copy-is-ignored.patch",
+          "violates": "theFirstEndDecides",
+          "tests": ["storedAgainAfterItsReceiptTest"]
+        },
+        {
+          "name": "end-without-the-copy-check",
+          "patch": "tests/models/role-service/faults/end-without-the-copy-check.patch",
+          "violates": "noMessageEndsUntold",
+          "tests": ["lateReceiptOfAnOldCopyTest"]
+        },
+        {
+          "name": "standing-end-is-not-finished",
+          "patch": "tests/models/role-service/faults/standing-end-is-not-finished.patch",
+          "violates": "noMessageEndsUntold",
+          "tests": ["receiptLeftUndoneTest", "refusalLeftUndoneTest"]
         }
       ],
       "depths": {
@@ -1087,560 +1249,11 @@
           "exhaustive": { "workers": 4, "heap": "3G", "view": "view" }
         },
         "deep": {
-          "simulate": { "samples": 100000, "steps": 60, "module": "role_service_deep" }
-        }
-      },
-      "inputs": []
-    },
-    {
-      "id": "suspended-marks",
-      "kind": "quint",
-      "protocol": "This model covers the mark that an owner sets on a suspended agent's session, the answers of fan-out and the role service to it, and what each reader concludes from it after a pause, a stop or a loss of a store.",
-      "owner": "INFRA-9512",
-      "dir": "tests/models/suspended-marks",
-      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
-      "quint": {
-        "main": "suspended_marks.qnt",
-        "module": "suspended_marks",
-        "tests": ["suspended_marks_test.qnt"]
-      },
-      "properties": [
-        {
-          "name": "frozenMissedNothing",
-          "kind": "hold"
-        },
-        {
-          "name": "markedKeepsRole",
-          "kind": "hold"
-        },
-        {
-          "name": "workingKeepsRole",
-          "kind": "hold"
-        },
-        {
-          "name": "endHolds",
-          "kind": "hold"
-        },
-        {
-          "name": "lateEndHarmless",
-          "kind": "hold"
-        },
-        {
-          "name": "listStays",
-          "kind": "hold"
-        },
-        {
-          "name": "wakesTold",
-          "kind": "hold"
-        },
-        {
-          "name": "startsAfterLoss",
-          "kind": "hold"
-        },
-        {
-          "name": "startsForCause",
-          "kind": "hold"
-        },
-        {
-          "name": "frozenHearsMail",
-          "kind": "hold"
-        },
-        {
-          "name": "endNotRefusedForGood",
-          "kind": "hold"
-        },
-        {
-          "name": "agentFrozen",
-          "kind": "witness"
-        },
-        {
-          "name": "mailBeforeAnswers",
-          "kind": "witness"
-        },
-        {
-          "name": "mailBetweenAnswers",
-          "kind": "witness"
-        },
-        {
-          "name": "mailAfterAnswers",
-          "kind": "witness"
-        },
-        {
-          "name": "mailBeforeFreeze",
-          "kind": "witness"
-        },
-        {
-          "name": "takeoverBesidePausedOwner",
-          "kind": "witness"
-        },
-        {
-          "name": "lostMarkQuietly",
-          "kind": "witness"
-        },
-        {
-          "name": "lostWakeQuietly",
-          "kind": "witness"
-        },
-        {
-          "name": "lostMarks",
-          "kind": "witness"
-        },
-        {
-          "name": "lostFanout",
-          "kind": "witness"
-        },
-        {
-          "name": "lostRoles",
-          "kind": "witness"
-        },
-        {
-          "name": "lostMailbox",
-          "kind": "witness"
-        },
-        {
-          "name": "lostLog",
-          "kind": "witness"
-        },
-        {
-          "name": "lostPlaces",
-          "kind": "witness"
-        },
-        {
-          "name": "lostAll",
-          "kind": "witness"
-        },
-        {
-          "name": "roleTakenAfterOwnerGone",
-          "kind": "witness"
-        },
-        {
-          "name": "listEndsInOutage",
-          "kind": "witness"
-        },
-        {
-          "name": "secondAgentMarked",
-          "kind": "witness"
-        }
-      ],
-      "faults": [
-        {
-          "name": "answer-before-the-logs-last-message",
-          "patch": "tests/models/suspended-marks/faults/answer-before-the-logs-last-message.patch",
-          "violates": "frozenMissedNothing",
-          "tests": ["answerBeforeTheLogsLastMessageTest"]
-        },
-        {
-          "name": "answer-without-the-newest-number",
-          "patch": "tests/models/suspended-marks/faults/answer-without-the-newest-number.patch",
-          "violates": "frozenMissedNothing",
-          "tests": ["answerWithoutTheNewestNumberTest"]
-        },
-        {
-          "name": "answer-names-a-later-copy",
-          "patch": "tests/models/suspended-marks/faults/answer-names-a-later-copy.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["answerNamesALaterCopyTest"]
-        },
-        {
-          "name": "answer-names-no-stores",
-          "patch": "tests/models/suspended-marks/faults/answer-names-no-stores.patch",
-          "violates": "startsAfterLoss",
-          "tests": ["answerNamesNoStoresTest"]
-        },
-        {
-          "name": "slice-starts-without-comparison",
-          "patch": "tests/models/suspended-marks/faults/slice-starts-without-comparison.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["sliceStartsWithoutComparisonTest"]
-        },
-        {
-          "name": "answered-mark-is-not-compared",
-          "patch": "tests/models/suspended-marks/faults/answered-mark-is-not-compared.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["answeredMarkIsNotComparedTest"]
-        },
-        {
-          "name": "lost-wake-never-read-back",
-          "patch": "tests/models/suspended-marks/faults/lost-wake-never-read-back.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["lostWakeNeverReadBackTest"]
-        },
-        {
-          "name": "place-names-no-mailbox",
-          "patch": "tests/models/suspended-marks/faults/place-names-no-mailbox.patch",
-          "violates": "frozenMissedNothing",
-          "tests": ["placeNamesNoMailboxTest"]
-        },
-        {
-          "name": "role-message-after-the-mark-was-read",
-          "patch": "tests/models/suspended-marks/faults/role-message-after-the-mark-was-read.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["roleMessageAfterTheMarkWasReadTest"]
-        },
-        {
-          "name": "own-end-read-before-the-mark",
-          "patch": "tests/models/suspended-marks/faults/own-end-read-before-the-mark.patch",
-          "violates": "lateEndHarmless",
-          "tests": ["ownEndReadBeforeTheMarkTest"]
-        },
-        {
-          "name": "own-end-names-no-sign-in",
-          "patch": "tests/models/suspended-marks/faults/own-end-names-no-sign-in.patch",
-          "violates": "lateEndHarmless",
-          "tests": ["ownEndNamesNoSignInTest"]
-        },
-        {
-          "name": "own-end-of-a-lost-log",
-          "patch": "tests/models/suspended-marks/faults/own-end-of-a-lost-log.patch",
-          "violates": "lateEndHarmless",
-          "tests": ["ownEndOfALostLogTest"]
-        },
-        {
-          "name": "list-of-a-lost-log-counts",
-          "patch": "tests/models/suspended-marks/faults/list-of-a-lost-log-counts.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["listOfALostLogCountsTest"]
-        },
-        {
-          "name": "missing-list-is-not-noticed",
-          "patch": "tests/models/suspended-marks/faults/missing-list-is-not-noticed.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["listEndsInAnOutageTest", "listJudgedBeforeTheMarkTest"]
-        },
-        {
-          "name": "slice-knows-no-mark-without-the-store",
-          "patch": "tests/models/suspended-marks/faults/slice-knows-no-mark-without-the-store.patch",
-          "violates": "frozenHearsMail",
-          "tests": ["sliceStartsWithoutTheMarksTest"]
-        },
-        {
-          "name": "renewal-ignores-an-unknown-mark",
-          "patch": "tests/models/suspended-marks/faults/renewal-ignores-an-unknown-mark.patch",
-          "violates": "listStays",
-          "tests": ["renewalIgnoresAnUnknownMarkTest"]
-        },
-        {
-          "name": "owner-forgets-its-answers",
-          "patch": "tests/models/suspended-marks/faults/owner-forgets-its-answers.patch",
-          "violates": "startsAfterLoss",
-          "tests": ["newAnswerCountsAsTheOldOneTest"]
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "55s",
           "simulate": {
-            "seed": "0x9518",
-            "samples": 300,
-            "sharded_samples": 1500,
-            "steps": 40
-          },
-          "legs": [
-            {
-              "name": "checks",
-              "part": "witness",
-              "members": [
-                "agentFrozen",
-                "mailBeforeAnswers",
-                "mailBetweenAnswers",
-                "mailAfterAnswers",
-                "mailBeforeFreeze",
-                "takeoverBesidePausedOwner",
-                "lostMarkQuietly",
-                "lostWakeQuietly",
-                "lostMarks",
-                "lostFanout",
-                "lostRoles",
-                "lostMailbox",
-                "lostLog",
-                "lostPlaces",
-                "lostAll",
-                "roleTakenAfterOwnerGone",
-                "listEndsInOutage",
-                "secondAgentMarked"
-              ]
-            },
-            {
-              "name": "answer-faults",
-              "part": "scripted",
-              "members": [
-                "answer-before-the-logs-last-message",
-                "answer-names-a-later-copy",
-                "answer-names-no-stores",
-                "answer-without-the-newest-number"
-              ]
-            },
-            {
-              "name": "compare-faults",
-              "part": "scripted",
-              "members": [
-                "answered-mark-is-not-compared",
-                "slice-starts-without-comparison",
-                "lost-wake-never-read-back",
-                "slice-knows-no-mark-without-the-store"
-              ]
-            },
-            {
-              "name": "list-faults",
-              "part": "scripted",
-              "members": [
-                "list-of-a-lost-log-counts",
-                "missing-list-is-not-noticed",
-                "renewal-ignores-an-unknown-mark"
-              ]
-            },
-            {
-              "name": "own-end-faults",
-              "part": "scripted",
-              "members": [
-                "own-end-names-no-sign-in",
-                "own-end-of-a-lost-log",
-                "own-end-read-before-the-mark"
-              ]
-            },
-            {
-              "name": "wake-faults",
-              "part": "scripted",
-              "members": [
-                "owner-forgets-its-answers",
-                "place-names-no-mailbox",
-                "role-message-after-the-mark-was-read"
-              ]
-            }
-          ]
-        },
-        "deep": {
-          "simulate": {
-            "samples": 200000,
-            "steps": 60
-          }
-        }
-      },
-      "inputs": []
-    },
-    {
-      "id": "suspended-marks-small",
-      "kind": "quint",
-      "protocol": "This instance of the suspended-marks model is searched whole: one session, any number of suspends, two processes of its owner side by side, one message, and one loss of the store of marks or of the last mark in it.",
-      "owner": "INFRA-9512",
-      "dir": "tests/models/suspended-marks",
-      "code": ["packages/envoy/listenerwire/native/marks.go", "packages/envoy/marks"],
-      "quint": {
-        "main": "suspended_marks_small.qnt",
-        "module": "suspended_marks_small",
-        "tests": ["suspended_marks_owner_test.qnt"]
-      },
-      "properties": [
-        {
-          "name": "holdsAtEachStep",
-          "kind": "hold"
-        },
-        {
-          "name": "bothMarkOneSuspend",
-          "kind": "witness"
-        },
-        {
-          "name": "frozenBesideAnOldEnd",
-          "kind": "witness",
-          "depths": ["deep"]
-        },
-        {
-          "name": "frozenAfterTheLoss",
-          "kind": "witness"
-        }
-      ],
-      "faults": [
-        {
-          "name": "mark-read-before-complete",
-          "patch": "tests/models/suspended-marks/faults/mark-read-before-complete.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["markReadBeforeCompleteTest"]
-        },
-        {
-          "name": "silence-read-before-the-mark",
-          "patch": "tests/models/suspended-marks/faults/silence-read-before-the-mark.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["silenceReadBeforeTheMarkTest"]
-        },
-        {
-          "name": "old-end-hits-the-next-mark",
-          "patch": "tests/models/suspended-marks/faults/old-end-hits-the-next-mark.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["endAfterAQuietLossTest"]
-        },
-        {
-          "name": "answer-without-the-id",
-          "patch": "tests/models/suspended-marks/faults/answer-without-the-id.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["answerWithoutTheIdTest"]
-        },
-        {
-          "name": "end-without-its-condition",
-          "patch": "tests/models/suspended-marks/faults/end-without-its-condition.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["endWithoutItsConditionTest"]
-        },
-        {
-          "name": "end-judged-before-the-key",
-          "patch": "tests/models/suspended-marks/faults/end-judged-before-the-key.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["endJudgedBeforeTheKeyTest"]
-        },
-        {
-          "name": "end-before-the-agent-has-signed-in",
-          "patch": "tests/models/suspended-marks/faults/end-before-the-agent-has-signed-in.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["endBeforeTheAgentHasSignedInTest"]
-        },
-        {
-          "name": "freeze-by-an-old-process",
-          "patch": "tests/models/suspended-marks/faults/freeze-by-an-old-process.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["freezeByAnOldProcessTest"]
-        },
-        {
-          "name": "owner-only-hears-its-reader",
-          "patch": "tests/models/suspended-marks/faults/owner-only-hears-its-reader.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["ownerOnlyHearsItsReaderTest"]
-        },
-        {
-          "name": "owed-end-is-dropped",
-          "patch": "tests/models/suspended-marks/faults/owed-end-is-dropped.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["owedEndIsDroppedTest"]
-        },
-        {
-          "name": "suspend-forgets-an-owed-end",
-          "patch": "tests/models/suspended-marks/faults/suspend-forgets-an-owed-end.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["suspendForgetsAnOwedEndTest"]
-        },
-        {
-          "name": "older-end-is-left",
-          "patch": "tests/models/suspended-marks/faults/older-end-is-left.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["olderEndIsLeftTest"]
-        },
-        {
-          "name": "end-is-not-noted",
-          "patch": "tests/models/suspended-marks/faults/end-is-not-noted.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["endIsNotNotedTest"]
-        },
-        {
-          "name": "complete-before-the-marks",
-          "patch": "tests/models/suspended-marks/faults/complete-before-the-marks.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["completeBeforeTheMarksTest"]
-        },
-        {
-          "name": "mark-of-a-lost-store-counts",
-          "patch": "tests/models/suspended-marks/faults/mark-of-a-lost-store-counts.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["completeBeforeTheMarksTest"]
-        },
-        {
-          "name": "record-read-before-the-store",
-          "patch": "tests/models/suspended-marks/faults/record-read-before-the-store.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["recordReadBeforeTheStoreTest"]
-        },
-        {
-          "name": "store-is-not-asked-again",
-          "patch": "tests/models/suspended-marks/faults/store-is-not-asked-again.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["storeIsNotAskedAgainTest"]
-        },
-        {
-          "name": "starting-agent-is-not-marked-again",
-          "patch": "tests/models/suspended-marks/faults/starting-agent-is-not-marked-again.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["startingAgentIsNotMarkedAgainTest"]
-        },
-        {
-          "name": "mark-written-again-under-its-id",
-          "patch": "tests/models/suspended-marks/faults/mark-written-again-under-its-id.patch",
-          "violates": "holdsAtEachStep",
-          "tests": ["markWrittenAgainUnderItsIdTest"]
-        }
-      ],
-      "depths": {
-        "ci": {
-          "limit": "55s",
-          "simulate": {
-            "seed": "0x9512",
-            "samples": 300,
-            "sharded_samples": 400,
-            "steps": 60
-          },
-          "legs": [
-            {
-              "name": "checks",
-              "part": "witness",
-              "members": ["bothMarkOneSuspend", "frozenAfterTheLoss"]
-            },
-            {
-              "name": "mark-faults",
-              "part": "scripted",
-              "members": [
-                "answer-without-the-id",
-                "freeze-by-an-old-process",
-                "mark-written-again-under-its-id",
-                "starting-agent-is-not-marked-again"
-              ]
-            },
-            {
-              "name": "end-faults",
-              "part": "scripted",
-              "members": [
-                "end-without-its-condition",
-                "end-judged-before-the-key",
-                "end-before-the-agent-has-signed-in",
-                "old-end-hits-the-next-mark"
-              ]
-            },
-            {
-              "name": "owed-end-faults",
-              "part": "scripted",
-              "members": [
-                "older-end-is-left",
-                "end-is-not-noted",
-                "owed-end-is-dropped",
-                "suspend-forgets-an-owed-end"
-              ]
-            },
-            {
-              "name": "loss-faults",
-              "part": "scripted",
-              "members": [
-                "owner-only-hears-its-reader",
-                "mark-of-a-lost-store-counts",
-                "store-is-not-asked-again"
-              ]
-            },
-            {
-              "name": "order-faults",
-              "part": "scripted",
-              "members": [
-                "mark-read-before-complete",
-                "silence-read-before-the-mark",
-                "complete-before-the-marks",
-                "record-read-before-the-store"
-              ]
-            }
-          ]
-        },
-        "deep": {
-          "exhaustive": {
-            "workers": 4,
-            "heap": "4G",
-            "timeouts": {
-              "hold": "170m",
-              "witness": "10m",
-              "fault": "10m",
-              "transpile": "8m"
-            }
+            "samples": 100000,
+            "steps": 60,
+            "main": "role_service_checks.qnt",
+            "module": "role_service_deep"
           }
         }
       },
@@ -1912,8 +1525,16 @@
         { "name": "WalkBackComplete", "kind": "hold" }
       ],
       "faults": [
-        { "name": "no-condition", "patch": "tests/models/way-a/faults/no-condition.patch", "violates": "NoRepeat" },
-        { "name": "raw-header", "patch": "tests/models/way-a/faults/raw-header.patch", "violates": "NoRepeat" }
+        {
+          "name": "no-condition",
+          "patch": "tests/models/way-a/faults/no-condition.patch",
+          "violates": "NoRepeat"
+        },
+        {
+          "name": "raw-header",
+          "patch": "tests/models/way-a/faults/raw-header.patch",
+          "violates": "NoRepeat"
+        }
       ],
       "depths": {
         "ci": {
@@ -3774,7 +3395,11 @@
           "patch": "tests/models/way-a/faults/bid-without-gap.patch",
           "violates": "AtLeastOnce"
         },
-        { "name": "no-place-last", "patch": "tests/models/way-a/faults/no-place-last.patch", "violates": "AtLeastOnce" }
+        {
+          "name": "no-place-last",
+          "patch": "tests/models/way-a/faults/no-place-last.patch",
+          "violates": "AtLeastOnce"
+        }
       ],
       "depths": {
         "ci": {
@@ -4965,7 +4590,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -5099,7 +4728,11 @@
           "name": "no-pass-on-return",
           "patch": "tests/models/way-a/faults/no-pass-on-return.patch",
           "violates": "VP3L",
-          "tests": ["gone1BackBNoPassFaultTest", "gone1BackDNoPassFaultTest", "gone2BackDNoPassFaultTest"]
+          "tests": [
+            "gone1BackBNoPassFaultTest",
+            "gone1BackDNoPassFaultTest",
+            "gone2BackDNoPassFaultTest"
+          ]
         },
         {
           "name": "out-over-hand",
@@ -5309,10 +4942,7 @@
         "module": "way_a_list_found_checks",
         "tests": []
       },
-      "properties": [
-        { "name": "VP1R", "kind": "hold" },
-        { "name": "NoTakeLive", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VP1R", "kind": "hold" }, { "name": "NoTakeLive", "kind": "hold" }],
       "faults": [
         {
           "name": "write-without-condition",
@@ -5324,7 +4954,11 @@
           "patch": "tests/models/way-a/faults/word-copies-at-signin.patch",
           "violates": "VP1R"
         },
-        { "name": "word-own-only", "patch": "tests/models/way-a/faults/word-own-only.patch", "violates": "VP1R" }
+        {
+          "name": "word-own-only",
+          "patch": "tests/models/way-a/faults/word-own-only.patch",
+          "violates": "VP1R"
+        }
       ],
       "depths": {
         "ci": {
@@ -5532,10 +5166,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_1_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "copies-past-end",
@@ -5591,10 +5222,7 @@
         "module": "way_a_moves_shown_checks",
         "tests": ["way_a_moves_shown_2_test.qnt"]
       },
-      "properties": [
-        { "name": "VAllShown", "kind": "hold" },
-        { "name": "VOrder", "kind": "hold" }
-      ],
+      "properties": [{ "name": "VAllShown", "kind": "hold" }, { "name": "VOrder", "kind": "hold" }],
       "faults": [
         {
           "name": "came-with-ignored",
@@ -5900,6 +5528,625 @@
         },
         "deep": {
           "exhaustive": { "workers": 2, "heap": "1G" }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order",
+      "kind": "quint",
+      "protocol": "The publish order of Dispatch's outbox: each committed event of an owner reaches each of its destinations once within the stream's duplicate window, and in order, over fast batches, lost answers, a lost stream leader, an orderly stop, a holder that was paused and a hold that changes process.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_ci",
+        "tests": ["publish_order_test.qnt", "publish_order_session_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        },
+        {
+          "name": "sessionBatch",
+          "kind": "witness",
+          "stage": "simulate"
+        },
+        {
+          "name": "outboxAgrees",
+          "kind": "hold",
+          "go_test": "replay"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/outbox",
+          "run": "^TestTheOutboxKeepsTheModelsPublishOrder$",
+          "tags": ["testhooks"],
+          "postgres": true
+        }
+      ],
+      "faults": [
+        {
+          "name": "publish-before-commit",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/publish-before-commit.patch",
+          "violates": "onlyCommitted"
+        },
+        {
+          "name": "session-before-topic",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/session-before-topic.patch",
+          "violates": "sessionInOrder"
+        },
+        {
+          "name": "takeover-different-id",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/takeover-different-id.patch",
+          "violates": "once",
+          "tests": ["takeoverDifferentIDTest"]
+        },
+        {
+          "name": "batch-and-single-id-forms",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-and-single-id-forms.patch",
+          "violates": "inOrder",
+          "tests": ["batchAndSingleIdFormsTest"]
+        },
+        {
+          "name": "batch-past-a-gap",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-past-a-gap.patch",
+          "violates": "inOrder",
+          "tests": ["batchPastAGapTest"]
+        },
+        {
+          "name": "send-past-the-hold",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/send-past-the-hold.patch",
+          "violates": "inOrder",
+          "tests": ["sendPastTheHoldTest"]
+        },
+        {
+          "name": "batch-of-sent-events",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/batch-of-sent-events.patch",
+          "violates": "nothingLost",
+          "tests": ["batchOfSentEventsTest"]
+        },
+        {
+          "name": "highest-id-read-in-the-take",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/highest-id-read-in-the-take.patch",
+          "violates": "nothingLost",
+          "tests": ["highestIdReadInTheTakeTest"]
+        },
+        {
+          "name": "mark-after-the-hold",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-after-the-hold.patch",
+          "violates": "nothingLost",
+          "tests": ["markAfterTheHoldTest", "stopAfterTheHoldTest"]
+        },
+        {
+          "name": "stop-marks-open-sends",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/stop-marks-open-sends.patch",
+          "violates": "nothingLost",
+          "tests": ["stopMarksNoOpenSendTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": ["typecheck", "test", "simulate"]
+            },
+            {
+              "name": "go-tests",
+              "stages": ["go-tests"]
+            }
+          ],
+          "simulate": {
+            "seed": "0x7177",
+            "samples": 5000,
+            "steps": 50,
+            "trace_module": "publish_order_ci_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 100000,
+            "steps": 60,
+            "trace_module": "publish_order_ci_straight"
+          },
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_deep",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "fault": "30m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-small",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is searched whole: two events and one fault of any kind.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_small",
+        "tests": []
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "everyEventPublished",
+          "kind": "hold",
+          "temporal": true,
+          "depths": ["deep"]
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "deferred-event-never-due",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/deferred-event-never-due.patch",
+          "violates": "everyEventPublished"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_small_deep",
+            "temporal_module": "publish_order_small_stop",
+            "timeouts": {
+              "hold": "90m",
+              "temporal": "60m",
+              "fault": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-release",
+      "kind": "quint",
+      "protocol": "This instance of the publish-order model is a release that is searched whole: a process of the build that the release replaces, which looks every recipient up, beside one of the new build, while no commit records recipients.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_release",
+        "tests": ["publish_order_release_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "recipients-recorded-beside-the-earlier-build",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/recipients-recorded-beside-the-earlier-build.patch",
+          "violates": "nothingLost",
+          "tests": ["theEarlierBuildLooksRecipientsUpTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "exhaustive": {
+            "workers": 4,
+            "heap": "2G"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "module": "publish_order_release_deep",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-handover",
+      "kind": "quint",
+      "protocol": "The same release, in which a process can also stop in order and hand the hold over.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_handover",
+        "tests": ["publish_order_handover_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "strictOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "published",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "recipients-recorded-beside-the-earlier-build",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/recipients-recorded-beside-the-earlier-build.patch",
+          "violates": "strictOrder",
+          "tests": ["aHandoverKeepsTheSessionsOrderTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x7177",
+            "samples": 5000,
+            "steps": 50,
+            "trace_module": "publish_order_handover_straight"
+          }
+        },
+        "deep": {
+          "exhaustive": {
+            "workers": 4,
+            "heap": "4G",
+            "timeouts": {
+              "hold": "60m",
+              "witness": "15m",
+              "transpile": "5m"
+            }
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-lookup",
+      "kind": "quint",
+      "protocol": "Recipients that no commit recorded, which each pass looks up again, beside the wake of an issue that waits for the event's and the access of the session's person to the project. Each of them can change between two passes. An event is marked once each copy that its last pass chose was answered. A lookup that changes after a take-over still breaks the order at one destination: inOrder is a known violation.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order.qnt",
+        "module": "publish_order_lookup",
+        "tests": ["publish_order_lookup_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "nothingLost",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "violate"
+        }
+      ],
+      "faults": [
+        {
+          "name": "wake-left-out-of-the-settle",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/wake-left-out-of-the-settle.patch",
+          "violates": "nothingLost",
+          "tests": ["anEventSettlesWithItsWakeTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x717b",
+            "samples": 300,
+            "steps": 40,
+            "trace_module": "publish_order_lookup_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "trace_module": "publish_order_lookup_straight"
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-delivery",
+      "kind": "quint",
+      "protocol": "The outbox's delivery paths for several owners: ids from one sequence beside each owner's own, direct copies, forwards to a role's holder, mentions over HTTP and dependency wakes, copies kept for a role without a holder, and a refusal, its stand-in and a second refusal that is final. A kept copy whose handover failed still breaks the order: inOrder is a known violation.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox", "packages/envoy/cmd/listener"],
+      "quint": {
+        "main": "publish_order_delivery.qnt",
+        "module": "publish_order_delivery",
+        "tests": ["publish_order_delivery_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "onlyCommitted",
+          "kind": "hold"
+        },
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "directOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "sessionInOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "settledWhole",
+          "kind": "hold"
+        },
+        {
+          "name": "refusedIsFinal",
+          "kind": "hold"
+        },
+        {
+          "name": "inOrder",
+          "kind": "violate",
+          "stage": "simulate"
+        },
+        {
+          "name": "deliveryPathsAgree",
+          "kind": "hold",
+          "go_test": "delivery-replay"
+        },
+        {
+          "name": "listenerDrainAgrees",
+          "kind": "hold",
+          "go_test": "listener-drain-replay"
+        }
+      ],
+      "go_tests": [
+        {
+          "name": "delivery-replay",
+          "module": "packages/envoy",
+          "package": "./internal/dispatch/outbox",
+          "run": "^(TestTheOutboxKeepsTheModelsDeliveryPaths|TestTheDeliveryReplayRejectsStoragePastARefusedSend)$",
+          "tags": ["testhooks"],
+          "postgres": true
+        },
+        {
+          "name": "listener-drain-replay",
+          "module": "packages/envoy",
+          "package": "./cmd/listener",
+          "run": "^TestPublishOrderDeliveryModelReplaysRealListenerKeptDrain$",
+          "tags": ["testhooks"]
+        }
+      ],
+      "faults": [
+        {
+          "name": "role-forward-on-a-key-of-its-own",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/role-forward-on-a-key-of-its-own.patch",
+          "violates": "directOrder",
+          "tests": ["aKnownHolderSharesTheSessionAndIntentKeyTest"]
+        },
+        {
+          "name": "sequence-outside-the-lock",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/sequence-outside-the-lock.patch",
+          "violates": "directOrder",
+          "tests": ["oneOwnerHasOneOpenTransactionTest"]
+        },
+        {
+          "name": "mark-before-each-answer",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-before-each-answer.patch",
+          "violates": "settledWhole",
+          "tests": ["anEventIsMarkedAfterItsLastAnswerTest"]
+        },
+        {
+          "name": "mark-before-the-stored-copys-answer",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/mark-before-the-stored-copys-answer.patch",
+          "violates": "settledWhole",
+          "tests": ["aStoredCopyIsNotYetAnsweredTest"]
+        },
+        {
+          "name": "refusal-not-settled",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/refusal-not-settled.patch",
+          "violates": "refusedIsFinal",
+          "tests": ["aSecondRefusalIsFinalTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "legs": [
+            {
+              "name": "quint",
+              "stages": ["typecheck", "test", "simulate"]
+            },
+            {
+              "name": "go-tests",
+              "stages": ["go-tests"]
+            }
+          ],
+          "simulate": {
+            "seed": "0x717c",
+            "samples": 300,
+            "steps": 40,
+            "main": "publish_order_delivery_replay.qnt",
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "main": "publish_order_delivery_replay.qnt",
+            "module": "publish_order_delivery_ci",
+            "trace_module": "publish_order_delivery_kept_replay"
+          }
+        }
+      },
+      "inputs": []
+    },
+    {
+      "id": "publish-order-role-service",
+      "kind": "quint",
+      "protocol": "Copies of an event that go to a role through Envoy's role service, which the outbox uses where Deps.RoleSender is set: one publication id for every try, a repeat of a copy without its payload, and each answer of the service. No test replays this entry on the Go code.",
+      "owner": "INFRA-7177",
+      "dir": "packages/envoy/internal/dispatch/outbox/publishorder",
+      "code": ["packages/envoy/internal/dispatch/outbox"],
+      "quint": {
+        "main": "publish_order_role_service.qnt",
+        "module": "publish_order_role_service",
+        "tests": ["publish_order_role_service_test.qnt"]
+      },
+      "properties": [
+        {
+          "name": "once",
+          "kind": "hold"
+        },
+        {
+          "name": "laneOrder",
+          "kind": "hold"
+        },
+        {
+          "name": "settledStored",
+          "kind": "hold"
+        },
+        {
+          "name": "allSettled",
+          "kind": "witness"
+        }
+      ],
+      "faults": [
+        {
+          "name": "another-id-for-each-try",
+          "patch": "packages/envoy/internal/dispatch/outbox/publishorder/faults/another-id-for-each-try.patch",
+          "violates": "once",
+          "tests": ["everyTryHasOneIDTest"]
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "55s",
+          "simulate": {
+            "seed": "0x717d",
+            "samples": 300,
+            "steps": 40,
+            "trace_module": "publish_order_role_service_straight"
+          }
+        },
+        "deep": {
+          "simulate": {
+            "samples": 20000,
+            "steps": 60,
+            "trace_module": "publish_order_role_service_straight"
+          }
         }
       },
       "inputs": []

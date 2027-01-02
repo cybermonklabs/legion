@@ -1,13 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import type { IssueAskRow, IssueDetails } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { afterFrameAndTasks } from "../../__tests__/frames";
-import type { IssueAskRow, IssueDetails } from "../../api/types";
+import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { decision } from "../decision-card/decision-fixture";
 import { entryOf } from "../issue-page/decisions-filter/decisions-fixtures";
 import { FocusedNodeProvider, useFocusedNode } from "../issue-page/focused-node";
@@ -367,6 +367,24 @@ test("Show the next five keeps the focus while items are left, and gives it to t
   }
 });
 
+test("Show the next five gives its focus to the first item that was not drawn at the press, also where it was drawn before", async () => {
+  const items = questions(WAITING_STEP + 3);
+  const view = drawList(items.slice(1), "new");
+  try {
+    const pushedOut = screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP}`);
+    view.redraw(items);
+    expect(pushedOut.isConnected).toBe(false);
+    const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
+    act(() => more.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP}`)).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Show the next five gives its focus to the last item itself when the items left go away and none comes", () => {
   const items = questions(WAITING_STEP + 1);
   const view = drawList(items, "new");
@@ -378,6 +396,31 @@ test("Show the next five gives its focus to the last item itself when the items 
     expect(screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP - 1}`)).toHaveFocus();
   } finally {
     view.unmount();
+  }
+});
+
+test("Show the next five gives its focus to the last item, and leaves the page of a reader who scrolled away from it", async () => {
+  const items = questions(WAITING_STEP * 2 + 1);
+  const sight = installIntersectionObserver();
+  const scrollBy = spyOn(window, "scrollBy");
+  const view = drawList(items, "new");
+  try {
+    const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
+    act(() => more.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more).toHaveFocus();
+    const last = screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP * 2 - 1}`);
+    spyOn(last, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 5000, 600, 120));
+    sight.hide(more);
+    view.redraw(items.slice(0, WAITING_STEP * 2));
+    expect(more.isConnected).toBe(false);
+    expect(last).toHaveFocus();
+    expect(scrollBy).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    scrollBy.mockRestore();
+    sight.restore();
   }
 });
 

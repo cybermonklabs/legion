@@ -14,7 +14,7 @@ func insertRecipientEvents(t *testing.T, store *Store, n int) []int64 {
 		var id int64
 		if err := store.Pool.QueryRow(ctx, `
 			insert into events (seq, type, actor, payload, notify)
-			values (0, 'comment.created', '{"kind":"user","id":"alice"}', '{}', false)
+			values (0, 'comment.created', '{"kind":"user","id":"alice"}', jsonb_build_object('id', gen_random_uuid()), false)
 			returning id
 		`).Scan(&id); err != nil {
 			t.Fatalf("append an event: %v", err)
@@ -92,6 +92,24 @@ func TestATruncateOfEventsEmptiesTheRecipientTables(t *testing.T) {
 		}
 		if rows != 2 {
 			t.Errorf("event %d, which no delete named, keeps %d rows, want its 2", kept[0], rows)
+		}
+	})
+	t.Run("delete the events and their rows in one statement", func(t *testing.T) {
+		t.Parallel()
+		store := openTestStore(t)
+		insertRecipientEvents(t, store, 2)
+
+		if _, err := store.Pool.Exec(t.Context(), `
+			with recipients as (delete from event_recipients), written as (delete from event_recipients_written), gone as (delete from events)
+			select 1
+		`); err != nil {
+			t.Fatalf("delete the events and their rows: %v", err)
+		}
+
+		for _, table := range []string{"event_recipients", "event_recipients_written"} {
+			if got := recipientEventIDs(t, store, table); len(got) != 0 {
+				t.Errorf("after the delete of every event %s holds the events %v, want none", table, got)
+			}
 		}
 	})
 }

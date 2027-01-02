@@ -1,6 +1,8 @@
 package server
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -18,7 +20,9 @@ import (
 )
 
 var engineSends = []string{
-	seriesOf("session", "ended", "expired"), seriesOf("session", "ended", "recipient_refused"), seriesOf("session", "unavailable", "stores_unavailable"),
+	seriesOf("session", "ended", "expired"), seriesOf("session", "ended", "recipient_refused"),
+	seriesOf("session", "unavailable", "stores_unavailable"), seriesOf("session", "unavailable", "stores_maybe_stored"),
+	seriesOf("session", "unavailable", "listener_serves"),
 }
 
 func seriesOf(kind, outcome, reason string) string {
@@ -63,6 +67,26 @@ func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
 		Reason:             native.DeadLetterReason{Kind: "unreadable"},
 	})
 	counts("publish.refused", seriesOf("session", "ended", "recipient_refused"))
+	engine = world.EngineOn(storetest.Around(world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name == "Outcomes.Write" {
+			return errors.New("the store does not answer")
+		}
+		return do()
+	}))
+	require.NoError(t, conn.Flush())
+	answers, err := session.conn.SubscribeSync(session.replies + ".>")
+	require.NoError(t, err)
+	require.NoError(t, session.conn.Flush())
+	counts("publish.no-outcome", seriesOf("session", "unavailable", "stores_maybe_stored"))
+	message, err := answers.NextMsgWithContext(testwait.Context(t))
+	require.NoError(t, err)
+	answer, err := native.DecodeRoleSendAnswer(message.Data)
+	require.NoError(t, err)
+	require.Equal(t, native.RoleSendAnswer{
+		PublicationID: "publish.no-outcome", Outcome: native.RoleSendOutcomeUnavailable, Reason: native.RoleUnavailableMaybeStored, RetryAfterMS: native.RoleUnavailableRetryMS,
+	}, answer)
+	engine = world.Engine()
+	counts("publish.no-outcome", seriesOf("session", "delivered", ""))
 	world.Serve(roleservice.Groups{StoreTime: world.Now()})
 	engine = world.Engine()
 	counts("publish.no-group", seriesOf("session", "unavailable", "stores_unavailable"))

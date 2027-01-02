@@ -7,42 +7,30 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 )
 
 // RouteDescription is the description the route's declaration states.
 func RouteDescription(route core.Route) string { return core.RouteRouteForTest(&route).Description }
 
 // CallerAuth is the auth the route indexes print for a caller rule.
-func CallerAuth(rule core.Caller) string { return api.CallerRuleAuthForTest(rule) }
-
-func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
-	var declared []core.RouteDeclForTest
-	seen := map[core.RouteRef]bool{}
-	for _, route := range routes {
-		if core.RouteRefRowForTest(core.ApiRouteRefForTest(&route)) || seen[(*core.ApiRouteRefForTest(&route))] {
-			continue
-		}
-		seen[(*core.ApiRouteRefForTest(&route))] = true
-		declared = append(declared, core.RouteRegistryDeclarationsForTest(core.RouteRegistriesOfForTest(core.PackageRegistriesForTest(), core.RouteRefModuleForTest(core.ApiRouteRefForTest(&route))))[core.RouteRefIndexForTest(core.ApiRouteRefForTest(&route))])
-	}
-	return declared
-}
+func CallerAuth(rule core.Caller) string { return requestkit.CallerRuleAuthForTest(rule) }
 
 // EveryEventStreamIsAsked is TestEveryEventStreamIsAskedForItsCaller's check.
 func EveryEventStreamIsAsked(t *testing.T, hooked []core.Route) {
 	everyEventStreamIsAsked(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
-// EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
-// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
-func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
-	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil))
+// EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is the walk of
+// TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1 and the three after it.
+func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route, group int) {
+	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil), group)
 }
 
-// ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is the walk of
-// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends1 (half 0) and 2 (half 1).
-func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route, half int) {
-	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil), half)
+// ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
+// TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
+func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route) {
+	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil))
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is
@@ -72,8 +60,7 @@ func TheStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.Route)
 	theStoreAddsNoReachAndNoReadChangesShape(t, api.ComposedRoutesForTest(served, nil))
 }
 
-// TheV2GoingTableIsTheSuccessorsOfTheV1Table is TestTheV2GoingTableIsTheSuccessorsOfTheV1Table's
-// walk.
-func TheV2GoingTableIsTheSuccessorsOfTheV1Table(t *testing.T, served []core.Route) {
-	theV2GoingTableIsTheSuccessorsOfTheV1Table(t, api.ComposedRoutesForTest(served, nil))
+// TheGoingTableHoldsOnlyRowsItCanCall is TestTheGoingTableHoldsOnlyRowsItCanCall's walk.
+func TheGoingTableHoldsOnlyRowsItCanCall(t *testing.T, served []core.Route) {
+	theGoingTableHoldsOnlyRowsItCanCall(t, api.ComposedRoutesForTest(served, nil))
 }

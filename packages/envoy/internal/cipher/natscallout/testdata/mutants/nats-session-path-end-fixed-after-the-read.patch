@@ -4,34 +4,32 @@
 # must fail: TestALoginJudgedByThePathBeforeAChangeEndsInTime/a_request_that_names_no_time
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -498,10 +498,7 @@
- func loginEnd(issued, received time.Time, decision Decision, draw func() float64) (time.Time, bool) {
- 	left := min(userLife, decision.Expires.Sub(received))
- 	if issued.IsZero() {
--		if left <= unnamedTimeReserve {
--			return time.Time{}, false
--		}
--		issued, left = received.Truncate(time.Second), left-unnamedTimeReserve
-+		issued = received.Truncate(time.Second)
- 	}
- 	if decision.EndUnread {
- 		left = min(left, unreadEndLife)
-@@ -509,7 +506,7 @@
- 	if shortest := natsgrant.ShortestCalloutLife(left); draw != nil && shortest < left {
+@@ -527,17 +527,11 @@
+ 	if shortest := natscred.ShortestCalloutLife(left); draw != nil && shortest < left {
  		left = shortest + time.Duration(draw()*float64(left-shortest))
  	}
 -	return issued.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
 +	return received.Add((left + time.Second - 1).Truncate(time.Second)), left > 0
  }
  
- func issued(protected *natsgrant.ProtectedConsumers, decision Decision) natsgrant.Permissions {
+ func longestLeft(issued, received time.Time, decision Decision) time.Duration {
+ 	left := min(userLife, decision.Expires.Sub(received))
+-	if issued.IsZero() {
+-		if left <= unnamedTimeReserve {
+-			return 0
+-		}
+-		left -= unnamedTimeReserve
+-	}
+ 	if decision.EndUnread {
+ 		left = min(left, unreadEndLife)
+ 	}
 --- a/packages/envoy/internal/cipher/natscallout/stored_path.go
 +++ b/packages/envoy/internal/cipher/natscallout/stored_path.go
-@@ -26,6 +26,7 @@
- 		if admission, err = admitPath(ctx, deps, valid.answer); err != nil {
+@@ -50,6 +50,7 @@
  			return Decision{}, err
  		}
+ 		decision.Path = admission.Path
 +		decision.Expires = deps.now().Add(sessionLife)
- 		if decision.Grant, err = pathGrant(deps, valid.answer.Session, admission, decision.Grant); err != nil {
+ 		if decision.Grant, err = pathGrant(deps, valid, admission, decision.Account, decision.Grant); err != nil {
  			return Decision{}, err
  		}

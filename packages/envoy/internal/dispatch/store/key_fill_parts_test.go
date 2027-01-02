@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -27,6 +29,7 @@ func openCrowdedBlock(t *testing.T) (*Store, keyFill) {
 	database.locking.Clock = clock
 	changeRow(t, database, `create table crowded_block (id int primary key, fills int not null default 0, padding text);
 		alter table crowded_block alter column padding set storage plain;
+		grant select on crowded_block to dispatch_reader;
 		create function fill_crowded_block(first tid, past tid) returns bigint language plpgsql as $$
 		declare changed bigint;
 		begin
@@ -337,7 +340,7 @@ func TestARowThatRanOutOfTimeGetsItsTablesLongerLimitAndASaveThatWaitsForItSucce
 			}()
 			testwait.Until(t, "the save to wait for the row that the fill holds", func() (waits, met bool) {
 				if err := database.Pool.QueryRow(t.Context(), `select exists (select from pg_stat_activity where $1::int = any(pg_blocking_pids(pid)))`,
-					tx.Conn().PgConn().PID()).Scan(&waits); err != nil {
+					BackendPID(tx)).Scan(&waits); err != nil {
 					t.Fatal(err)
 				}
 				return waits, waits

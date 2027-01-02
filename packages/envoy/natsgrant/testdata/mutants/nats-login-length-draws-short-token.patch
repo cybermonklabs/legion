@@ -3,10 +3,13 @@
 # must fail: TestLoginLengthDrawsFromTimeLeft/almost-two-minutes
 --- a/packages/envoy/natscred/service.go
 +++ b/packages/envoy/natscred/service.go
-@@ -875,6 +875,3 @@
+@@ -114,9 +114,6 @@
+ // each login's end from here, so it logs in again before the shortest login ends whether or not the
+ // hub draws. A callout that draws must take its shortest draw from this function, so the two agree.
  func ShortestCalloutLife(left time.Duration) time.Duration {
 -	if left < ShortestDrawnToken {
 -		return left
 -	}
  	return left * 7 / 10
  }
+ 

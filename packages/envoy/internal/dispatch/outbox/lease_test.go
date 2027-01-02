@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -110,7 +111,7 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 				on conflict (id) do update set attempted_at = excluded.attempted_at;
 			return new;
 		end $$;
-		create trigger test_outbox_attempt after update on events for each row
+		create trigger test_outbox_attempt after update on event_delivery_state for each row
 			when (new.attempt_count > old.attempt_count) execute function test_outbox_attempt();
 	`); err != nil {
 		t.Fatalf("record the database moment of each failed attempt: %v", err)
@@ -121,7 +122,7 @@ func recordAttemptMoment(t *testing.T, database *store.Store) func(id int64) {
 		var attemptedAt, due time.Time
 		if err := database.Pool.QueryRow(t.Context(), `
 			select e.attempt_count, a.attempted_at, e.next_attempt_at
-			from events e join test_outbox_attempts a using (id) where e.id = $1
+			from event_delivery e join test_outbox_attempts a using (id) where e.id = $1
 		`, id).Scan(&attempt, &attemptedAt, &due); err != nil {
 			t.Fatalf("read event %d's failed attempt and back-off: %v", id, err)
 		}
@@ -159,7 +160,7 @@ func startRetryTest(t *testing.T, outbox *Outbox) (stop func(), retryNow func(id
 // retry timer that the resting holder already armed. Updating an event does not wake the holder.
 func plantRetry(t *testing.T, database *store.Store, timers *clocktest.Fake, ids ...int64) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `update events set next_attempt_at = now() where id = any($1)`, ids); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `update event_delivery_state set next_attempt_at = now() where id = any($1)`, ids); err != nil {
 		t.Fatalf("make events %v due: %v", ids, err)
 	}
 	waitFor(t, fmt.Sprintf("the holder's armed retry timer for events %v", ids), func() bool {
@@ -252,10 +253,10 @@ func (s countingSender) Request(subject string, item contracts.Envelope, opts en
 // none, and the outbox then sends them one at a time. An outcome answered as the call returns is
 // counted and passed on as such, since the outbox reads that stop at once; a later one is counted
 // before the outbox reads the batch's outcome, while each of its answers passes on as it comes.
-func (s countingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+func (s countingSender) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	sends := s.Sender.PublishBatchAsync(ctx, items)
 	count := func(answered envoybustest.BatchOutcome) {
-		for _, item := range items[:min(answered.Sent, len(items))] {
+		for _, item := range storedEnvelopes(items[:min(answered.Sent, len(items))]) {
 			s.counter.add(item)
 		}
 	}
@@ -282,7 +283,7 @@ func startProcess(t *testing.T, name string, database *store.Store, url string, 
 // can be nil.
 func startProcessWith(t *testing.T, name string, database *store.Store, url string, counter *sendCounter, with func(*envoybustest.Client, *Deps), set func(*Outbox), options ...envoybustest.ConnectOption) *process {
 	t.Helper()
-	client, err := envoybustest.Connect([]string{url}, options...)
+	client, err := envoybustest.Connect([]string{url}, append([]envoybustest.ConnectOption{envoybustest.WithLogger(envoybustest.Logger(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("connect %s's NATS client: %v", name, err)
 	}
@@ -297,6 +298,7 @@ func startProcessWith(t *testing.T, name string, database *store.Store, url stri
 		Publisher: countingClient{Client: client, counter: counter},
 		Broker:    p.broker,
 		Listen:    database.Pool.Listener,
+		Events:    hubtest.Wakes(t, database, events.EventsChannel)[0],
 	}
 	if with != nil {
 		with(client, &deps)
@@ -339,12 +341,10 @@ func publishing(processes ...*process) []string {
 // p would, and returns it.
 func writeMessage(t *testing.T, p *process, body string) model.Event {
 	t.Helper()
-	event := appendEvent(t, p.store, p.broker, model.Event{
+	return appendEvent(t, p.store, p.broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: body}},
 	})
-	p.broker.Publish(event)
-	return event
 }
 
 // waitForPublished waits until event is marked published and was sent to every subject once.
@@ -473,8 +473,8 @@ func serveSilentListen(conn net.Conn) {
 }
 
 // An idle outbox scans nothing: no claim runs while no event is written and no retry falls due.
-// An event another process commits - which reaches this one only through the database, not its
-// broker - is claimed at once by the LISTEN on dispatch_events, and a back-off is claimed when it
+// An event another process commits - which reaches this one only through its read of the log
+// (Deps.Events), not its broker - is claimed on that one wake, and a back-off is claimed when it
 // falls due, by the one timer armed to it, with nothing else waking the outbox in between. Every
 // step is read from what the outbox and the database recorded - the waits armed, the claims made,
 // the moment the database marked the event published - and never from how long a step took.
@@ -487,12 +487,13 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	holdClock := clocktest.New(time.Time{})
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(holdClock), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener})
+	log := make(chan struct{}, 1)
+	outbox := New(Deps{Store: database, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener, Events: log})
 	timers := clocktest.New(time.Time{})
 	outbox.holdClock, outbox.clock = holdClock, timers
 	type armedWait struct {
@@ -530,6 +531,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "fresh", IssueKey: new("T-1"), Body: "fresh"}},
 	})
+	log <- struct{}{}
 	waitFor(t, "the event another process committed claimed", func() bool {
 		return outbox.claims.Load() != idleFrom
 	})
@@ -541,11 +543,12 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	// start the batch that follows it and the scan has still to arm whatever comes of that.
 	atRest("the outbox resting after the other process's event")
 
-	// The other process's insert wakes the holder, which arms its retry to the back-off's due time.
+	// The other process's commit wakes the holder, which arms its retry to the back-off's due time.
 	armedBefore := len(armedWaits())
 	// The waits this back-off's own scan armed, read afresh each time: the slice only grows.
 	waitsSince := func() []armedWait { return armedWaits()[armedBefore:] }
 	backedOff, _ := appendBackedOffEvent(t, other, stagedAhead)
+	log <- struct{}{}
 	waitFor(t, "the retry timer armed for the inserted back-off", func() bool { return len(waitsSince()) > 0 })
 	atRest("the holder resting with the back-off's timer armed")
 	since := waitsSince()
@@ -554,7 +557,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 	}
 	var left int64
 	if err := database.Pool.QueryRow(t.Context(), `
-		select (extract(epoch from next_attempt_at - now()) * 1000000)::bigint from events where id = $1
+		select (extract(epoch from next_attempt_at - now()) * 1000000)::bigint from event_delivery where id = $1
 	`, backedOff.ID).Scan(&left); err != nil {
 		t.Fatalf("read the back-off's remaining time: %v", err)
 	}
@@ -569,7 +572,7 @@ func TestTheOutboxDoesNotScanWhileIdle(t *testing.T) {
 			t.Fatalf("one tick before retry the back-off is published at %v, still ahead: %v; want unpublished and ahead", at, beforeDue)
 		}
 		makeDue(t, other, backedOff)
-		if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at from events where id = $1`, backedOff.ID).Scan(&due); err != nil {
+		if err := database.Pool.QueryRow(t.Context(), `select next_attempt_at from event_delivery where id = $1`, backedOff.ID).Scan(&due); err != nil {
 			t.Fatalf("read the planted back-off deadline: %v", err)
 		}
 		if made := outbox.claims.Load() - since[0].claims; made != 0 {
@@ -615,7 +618,7 @@ func appendBackedOffEvent(t *testing.T, database *store.Store, wait time.Duratio
 		t.Fatalf("append event: %v", err)
 	}
 	var due time.Time
-	if err := tx.QueryRow(ctx, `update events set next_attempt_at = now() + make_interval(secs => $2), attempt_count = 1 where id = $1 returning next_attempt_at`,
+	if err := tx.QueryRow(ctx, `update event_delivery_state set next_attempt_at = now() + make_interval(secs => $2), attempt_count = 1 where id = $1 returning next_attempt_at`,
 		event.ID, wait.Seconds()).Scan(&due); err != nil {
 		t.Fatalf("back the event off: %v", err)
 	}
@@ -633,7 +636,7 @@ func backOffState(t *testing.T, database *store.Store, eventID int64) (published
 	t.Helper()
 	var ahead *bool
 	if err := database.Pool.QueryRow(context.Background(),
-		`select published_at, now() < next_attempt_at from events where id = $1`, eventID).Scan(&published, &ahead); err != nil {
+		`select published_at, now() < next_attempt_at from event_delivery where id = $1`, eventID).Scan(&published, &ahead); err != nil {
 		t.Fatalf("read the event's back-off state: %v", err)
 	}
 	return published, ahead != nil && *ahead
@@ -650,7 +653,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	database, move := databaseMoment(t, storetest.Open(t), fake)
 	seedIssue(t, database, "T-1", nil)
 	counter := &sendCounter{}
-	start := func(name string, database *store.Store, tracer *statementTracer) (*process, func() int64) {
+	start := func(name string, database *store.Store, tracer *storetest.StatementArgsRecorder) (*process, func() int64) {
 		var rests func() int64
 		p := startProcessWith(t, name, database, url, counter, func(_ *envoybustest.Client, deps *Deps) {
 			deps.Store = tracedStore(t, deps.Store, tracer)
@@ -660,7 +663,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}, envoybustest.WithWindowClock(fake))
 		return p, rests
 	}
-	firstSQL, secondSQL := &statementTracer{}, &statementTracer{}
+	firstSQL, secondSQL := &storetest.StatementArgsRecorder{}, &storetest.StatementArgsRecorder{}
 	first, _ := start("first", database, firstSQL)
 	waitFor(t, "the first process holding the publisher hold", first.outbox.Publishing)
 	second, standbyRest := start("second", storetest.SecondProcess(t, database), secondSQL)
@@ -677,7 +680,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 	requireExclusive()
 	lapse := epoch.Add(publisherHoldOptions.TTL)
 	fake.AwaitArmedAt(t, "the standby's timer to the first take's database lapse", lapse)
-	takes := func() int { return len(secondSQL.matching("insert into duty_holds")) }
+	takes := func() int { return len(secondSQL.Matching("insert into duty_holds")) }
 	initial := takes()
 	if initial == 0 {
 		t.Fatal("the standby did not try the live publisher hold before waiting")
@@ -704,7 +707,7 @@ func TestOnlyOneOutboxPublishesAtATime(t *testing.T) {
 		}
 		requireExclusive()
 	}
-	if got := len(firstSQL.matching("update duty_holds set expires_at")); got != 10 {
+	if got := len(firstSQL.Matching("update duty_holds set expires_at")); got != 10 {
 		t.Fatalf("the holder sent %d renewals, want 10", got)
 	}
 }
@@ -1011,6 +1014,65 @@ func TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther(t *testing.T) {
 	requireNoTakeBackWhileSilent(t, recorder, silent, working, probes)
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testing.T) {
+	recorder := &logtest.Recorder{}
+	logtest.SetDefault(t, recorder)
+	_, url := testnats.Start(t)
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	envoybustest.SetStreamAllowsBatches(t, conn, true)
+	proxy := testnats.StartProxy(t, url)
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	seedSecondIssue(t, database, "T-2")
+	counter := &sendCounter{}
+	fake := clocktest.New(time.Time{})
+	ack := clocktest.New(time.Time{})
+	probes := &probeClock{Clock: fake, fake: fake}
+	silent := startProcessWith(t, "silent", database, proxy.URL(), counter, nil, probes.setOutboxWithHoldClock(t),
+		envoybustest.WithWindowClock(probes), envoybustest.WithPublishAcknowledgementClock(ack))
+	waitFor(t, "the first process taking the publisher hold", silent.outbox.Publishing)
+	working := startProcess(t, "working", storetest.SecondProcess(t, database), url, counter)
+
+	openBatch := func(issue string) (written []model.Event, waitEnd time.Time) {
+		t.Helper()
+		held := proxy.Withhold(contracts.DispatchIssueSubject("TT", issue, "message.created"), "")
+		t.Cleanup(held.Drop)
+		written = make([]model.Event, 2)
+		for i := range written {
+			written[i] = model.Event{
+				IssueKey: &issue, Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("%s-message-%d", issue, i), IssueKey: &issue, Body: "in a batch"}},
+			}
+		}
+		written = appendEvents(t, working.store, working.broker, written...)
+		testwait.Receive(t, "the first message of "+issue+"'s batch held", held.Held())
+		waitEnd = ack.Now().Add(windowAckWait)
+		ack.AwaitArmedAt(t, "the wait for the first answer of "+issue+"'s batch", waitEnd)
+		return written, waitEnd
+	}
+	first, firstEnd := openBatch("T-1")
+	ack.Advance(time.Second)
+	second, _ := openBatch("T-2")
+	proxy.Freeze()
+	t.Cleanup(proxy.Restore)
+	ack.Set(firstEnd)
+	probeEnd := fake.Now().Add(probeTimeout)
+	fake.AwaitArmedAt(t, "the silent holder's probe after its first batch went unanswered", probeEnd)
+	fake.Set(probeEnd)
+	waitFor(t, "the working process publishing the events of both batches", func() bool {
+		for _, event := range append(slices.Clone(first), second...) {
+			if publishedAt(t, database, event.ID) == nil {
+				return false
+			}
+		}
+		return working.outbox.Publishing()
+	})
+	requireReleasedForNATSLost(t, recorder, silent)
+}
+
 // A killed holder cannot notify the standby. The standby must arm its own timer
 // to the lapse it reads and try again when that timer fires.
 func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *testing.T) {
@@ -1060,6 +1122,51 @@ func TestAStandbyTakesTheHoldOfAHolderThatStoppedRenewingOnceItsRowLapses(t *tes
 	}
 }
 
+func TestOneCommitWakesTheOutboxOnceWhereTheProcessReadsTheLogForIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedIssue(t, database, "T-1", nil)
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into duty_holds (name, holder, expires_at) values ($1, $2, now() + $3::interval)
+	`, publisherHold, uuid.New(), stagedAhead); err != nil {
+		t.Fatalf("give the publisher hold to another process, so that nothing takes the outbox's wakes: %v", err)
+	}
+	log, ranks := make(chan struct{}, 1), make(chan struct{}, 1)
+	broker := events.NewBroker()
+	outbox := New(Deps{
+		Store: database, Publisher: &recordingPublisher{}, Broker: broker, Listen: database.Pool.Listener, Events: log,
+		RunRankOrders: func(ctx context.Context, wake <-chan struct{}) {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-wake:
+					ranks <- struct{}{}
+				}
+			}
+		},
+	})
+	t.Cleanup(runOn(t, outbox))
+	testwait.Receive(t, "the outbox's LISTEN", ranks)
+	testwait.Receive(t, "the catch-up wake after it", outbox.wake)
+
+	writeMessage(t, &process{store: database, broker: broker}, "one commit")
+	for _, channel := range []string{events.EventsChannel, "dispatch_rank_orders"} {
+		if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, channel); err != nil {
+			t.Fatalf("notify %s: %v", channel, err)
+		}
+	}
+	testwait.Receive(t, "a notification sent after the event's", ranks)
+	select {
+	case <-outbox.wake:
+		t.Fatal("the commit's broadcast or a notification of the event log's channel woke the outbox, which the process's read of the log wakes too")
+	default:
+	}
+	log <- struct{}{}
+	testwait.Receive(t, "the outbox's one wake for the commit", outbox.wake)
+}
+
 // A standby waits for the hold to be released or to lapse, or for its NATS connection
 // to change. With those wakes excluded, 100 commits must cause no take or expiry read.
 func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
@@ -1076,33 +1183,36 @@ func TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites(t *testing.T) {
 	waitFor(t, "the holder taking the publisher hold", holder.outbox.Publishing)
 	stagePublisherHold(t, database, holder.outbox.instance)
 
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the standby's NATS client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
+	log := make(chan struct{})
 	standby := New(Deps{
 		Store:     tracedStore(t, storetest.SecondProcess(t, database), tracer),
 		Publisher: client,
 		Broker:    events.NewBroker(),
 		Listen:    database.Pool.Listener,
+		Events:    log,
 	})
 	standby.clock = clocktest.New(time.Time{})
 	waits := standbyWaits(t, standby)
 	t.Cleanup(runOn(t, standby))
 	waitFor(t, "the standby waiting with no LISTEN catch-up wake pending", func() bool { return waits() > 0 })
-	takes, reads := len(tracer.matching("insert into duty_holds")), len(tracer.matching("from duty_holds where name"))
+	takes, reads := len(tracer.Matching("insert into duty_holds")), len(tracer.Matching("from duty_holds where name"))
 	var last model.Event
 	for index := range 100 {
 		last = writeMessage(t, holder, fmt.Sprintf("message %d", index))
+		testwait.Returns(t, "the standby taking the commit's wake", func() { log <- struct{}{} })
 	}
 	waitForPublished(t, database, counter, last)
 	if standby.Publishing() {
 		t.Fatal("the standby publishes while the holder holds the publisher hold")
 	}
-	takes = len(tracer.matching("insert into duty_holds")) - takes
-	reads = len(tracer.matching("from duty_holds where name")) - reads
+	takes = len(tracer.Matching("insert into duty_holds")) - takes
+	reads = len(tracer.Matching("from duty_holds where name")) - reads
 	if takes != 0 || reads != 0 {
 		t.Fatalf("the standby sent %d takes and %d lapse reads while the holder wrote 100 events, want zero of each", takes, reads)
 	}
@@ -1163,7 +1273,7 @@ func TestABatchPastThePublisherHoldsDeadlineSendsAndRecordsNothingMore(t *testin
 	}
 	var published, attempted int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) filter (where published_at is not null), count(*) filter (where attempt_count <> 0) from events
+		select count(*) filter (where published_at is not null), count(*) filter (where attempt_count <> 0) from event_delivery
 	`).Scan(&published, &attempted); err != nil {
 		t.Fatalf("read the events: %v", err)
 	}
@@ -1387,12 +1497,12 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	// Time reads are distinct but no renewal can fall due while the record runs.
 	renewals := steppingClock{clocktest.New(time.Time{})}
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals))
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithWindowClock(renewals), envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's NATS client: %v", err)
 	}
@@ -1416,7 +1526,7 @@ func TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal(t *testing.T) {
 		t.Fatalf("publish ended %s, want %s", end, holdLost)
 	}
 	returned := renewals.Now()
-	if got := len(tracer.matching("update duty_holds set expires_at")); got != 0 {
+	if got := len(tracer.Matching("update duty_holds set expires_at")); got != 0 {
 		t.Fatalf("%d renewals ran before the record found the hold another's, want none", got)
 	}
 	select {
@@ -1691,7 +1801,7 @@ func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T)
 	t.Parallel()
 	publisher := &lateWatcher{first: make(chan struct{}), next: make(chan struct{})}
 	change := sync.OnceFunc(func() { close(publisher.first) })
-	outbox := New(Deps{Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
+	outbox := New(Deps{Store: storetest.Open(t), Publisher: publisher, Broker: events.NewBroker(), Listen: func(ctx context.Context) (*pgx.Conn, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}})

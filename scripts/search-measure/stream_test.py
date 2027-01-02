@@ -69,11 +69,6 @@ def ask(ask_id, **extra):
             **extra}
 
 
-def message(message_id, in_reply_to=None, **extra):
-    return {"id": message_id, "body": f"The body of {message_id}", "created_at": "2026-11-03T10:00:00Z",
-            "in_reply_to": in_reply_to, "target": None, **extra}
-
-
 MARKDOWN = '# A heading\n\nA café\'s "quoted", comma-laden line,\twith a tab.\n\nAnd a second paragraph.\n'
 
 
@@ -108,16 +103,10 @@ def harvest_routes():
         "/api/v2/artifacts/spec-b1": {"version": 1, "markdown": "The spec of BETA-1."},
         "/api/v2/issues/ALPHA-1/comments": [comment("c-a1-1"), comment("c-a1-2", reply_to="c-a1-1", resolved=True)],
         "/api/v2/issues/ALPHA-1/asks": [ask("ask-a1")],
-        "/api/v2/issues/ALPHA-1/messages": [
-            message("m-1", replies=[message("m-2", "m-1"), message("m-3", "m-2")]),
-            message("m-4", target="role:reviewer", replies=[]),
-        ],
         "/api/v2/issues/ALPHA-2/comments": [],
         "/api/v2/issues/ALPHA-2/asks": [],
-        "/api/v2/issues/ALPHA-2/messages": [],
         "/api/v2/issues/BETA-1/comments": [comment("c-b1")],
         "/api/v2/issues/BETA-1/asks": [ask("ask-b1", options=["yes", "no"], answer={"choice": "yes"}, state="answered")],
-        "/api/v2/issues/BETA-1/messages": [message("m-5", replies=[message("m-6", "m-5")])],
         "/api/v2/artifacts/plan/comments": [comment("c-plan")],
         "/api/v2/artifacts/plan/asks": [ask("ask-plan")],
         "/api/v2/search-coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
@@ -136,7 +125,7 @@ HARVEST_SAID = [
     "5 documents from the project lists",
     "7 documents, 1 issues' primary unread",
     "6 documents with text, 1 unread",
-    "4 comments, 3 asks, 6 messages, 1 issues unread, 1 project documents' comments and asks unread",
+    "4 comments, 3 asks, 1 issues unread, 1 project documents' comments and asks unread",
 ]
 HARVESTED_ASKS = [
     {"id": "ask-a1", "issue_key": "ALPHA-1", "artifact_id": None, "question": "The question of ask-a1?",
@@ -145,20 +134,6 @@ HARVESTED_ASKS = [
      "options": ["yes", "no"], "answer": {"choice": "yes"}, "state": "answered", "created_at": "2026-11-03T09:00:00Z"},
     {"id": "ask-plan", "issue_key": None, "artifact_id": "plan", "question": "The question of ask-plan?",
      "options": [], "answer": None, "state": "open", "created_at": "2026-11-03T09:00:00Z"},
-]
-HARVESTED_MESSAGES = [
-    {"id": "m-1", "issue_key": "ALPHA-1", "body": "The body of m-1", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": None, "target": None},
-    {"id": "m-2", "issue_key": "ALPHA-1", "body": "The body of m-2", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": "m-1", "target": None},
-    {"id": "m-3", "issue_key": "ALPHA-1", "body": "The body of m-3", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": "m-2", "target": None},
-    {"id": "m-4", "issue_key": "ALPHA-1", "body": "The body of m-4", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": None, "target": "role:reviewer"},
-    {"id": "m-5", "issue_key": "BETA-1", "body": "The body of m-5", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": None, "target": None},
-    {"id": "m-6", "issue_key": "BETA-1", "body": "The body of m-6", "created_at": "2026-11-03T10:00:00Z",
-     "in_reply_to": "m-5", "target": None},
 ]
 
 
@@ -181,12 +156,7 @@ class RefusingReads(V2Reads):
 
 class HarvestTest(unittest.TestCase):
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.root = pathlib.Path(directory.name)
-        environment = mock.patch.dict(os.environ, {"TMPDIR": str(self.root)})
-        environment.start()
-        self.addCleanup(environment.stop)
+        self.root = pathlib.Path(private_tmpdir(self))
 
     def harvest(self, chunk, routes=None, dispatch=None):
         out = self.root / f"chunk-{chunk}"
@@ -211,7 +181,7 @@ class HarvestTest(unittest.TestCase):
         whole, whole_said, whole_asked, whole_mapped = self.harvest(WHOLE)
         self.assertEqual({urlsplit(route).path for route in harvest_routes()} - set(whole_asked), set())
         self.assertEqual(sorted(whole), ["asks.jsonl", "comments.jsonl", "coverage.json", "documents.jsonl",
-                                         "issues.jsonl", "messages.jsonl", "projects.json"])
+                                         "issues.jsonl", "projects.json"])
         self.assertEqual(ids(whole["issues.jsonl"], "key"), ["ALPHA-1", "ALPHA-2", "ALPHA-3", "BETA-1"])
         documents = [json.loads(line) for line in whole["documents.jsonl"].decode().splitlines()]
         self.assertEqual([(document["artifact_id"], document["issue_key"]) for document in documents],
@@ -228,8 +198,6 @@ class HarvestTest(unittest.TestCase):
                          [["c-a1-1", "ALPHA-1", None], ["c-a1-2", "ALPHA-1", None], ["c-b1", "BETA-1", None],
                           ["c-plan", None, "plan"]])
         self.assertEqual([json.loads(line) for line in whole["asks.jsonl"].decode().splitlines()], HARVESTED_ASKS)
-        self.assertEqual([json.loads(line) for line in whole["messages.jsonl"].decode().splitlines()],
-                         HARVESTED_MESSAGES)
         self.assertEqual(json.loads(whole["coverage.json"]), {"total_items": 19, "kinds": {"issue": 4, "document": 6}})
         self.assertEqual([line for line in whole_said if not PROGRESS.match(line)], HARVEST_SAID)
         self.assertEqual(whole_mapped, [("text_of", 7), ("issue_items", 4), ("document_items", 2)])
@@ -358,6 +326,32 @@ AWKWARD = [
 ]
 
 
+def private_tmpdir(test):
+    """Point TMPDIR at a directory of the test's own until the test ends, remove the directory then, and return
+    its path."""
+    directory = test.enterContext(tempfile.TemporaryDirectory())
+    test.enterContext(mock.patch.dict(os.environ, {"TMPDIR": directory}))
+    return directory
+
+
+def scratch_database(test, prefix):
+    """Create a database named prefix and a fresh suffix on the test's Postgres server, drop it when the test ends,
+    and return its name and the URL that selects it.
+
+    The server is SEARCH_MEASURE_TEST_PG_DSN, else LEGION_TEST_PG_DSN. With neither set the test skips, and under
+    GITHUB_ACTIONS it fails."""
+    server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
+    if not server:
+        missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            test.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
+        test.skipTest(missing)
+    database = f"{prefix}_{uuid.uuid4().hex}"
+    load_fixture.psql(server, f'create database "{database}"')
+    test.addCleanup(load_fixture.psql, server, f'drop database if exists "{database}"')
+    return database, load_fixture.replace_database(server, database)
+
+
 class CopyTextFormatTest(unittest.TestCase):
     r"""The data load_fixture.copy writes for a row holding each awkward value, read as psql and
     PostgreSQL read it: psql ends the data at the first line that is only `\.`, and PostgreSQL reads a
@@ -365,11 +359,7 @@ class CopyTextFormatTest(unittest.TestCase):
     that keeps the script, so no server is needed."""
 
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
-        environment.start()
-        self.addCleanup(environment.stop)
+        private_tmpdir(self)
 
     def written(self, row):
         scripts = []
@@ -435,21 +425,8 @@ class CopyIntoPostgresTest(unittest.TestCase):
     run, and drops it after."""
 
     def setUp(self):
-        server = os.environ.get("SEARCH_MEASURE_TEST_PG_DSN") or os.environ.get("LEGION_TEST_PG_DSN")
-        if not server:
-            missing = "no Postgres server: set SEARCH_MEASURE_TEST_PG_DSN or LEGION_TEST_PG_DSN"
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                self.fail(missing + "; under GITHUB_ACTIONS a test this run cannot serve fails, never skips")
-            self.skipTest(missing)
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        environment = mock.patch.dict(os.environ, {"TMPDIR": directory.name})
-        environment.start()
-        self.addCleanup(environment.stop)
-        self.database = f"search_measure_copy_{uuid.uuid4().hex}"
-        load_fixture.psql(server, f'create database "{self.database}"')
-        self.addCleanup(load_fixture.psql, server, f'drop database if exists "{self.database}"')
-        self.dsn = load_fixture.replace_database(server, self.database)
+        self.database, self.dsn = scratch_database(self, "search_measure_copy")
+        private_tmpdir(self)
 
     def test_a_dbname_in_the_query_string_selects_no_other_database(self):
         joint = "&" if "?" in self.dsn else "?"

@@ -11,10 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	issueswire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 )
 
 func delegationOperations(prefix string, scene apitest.DelegationScene) []apitest.DelegationOperation {
@@ -34,9 +33,9 @@ func delegationOperations(prefix string, scene apitest.DelegationScene) []apites
 		{Name: "document anchored comment", Method: http.MethodPost, Path: prefix + "/artifacts/" + scene.Document + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On the project notes.", "anchor": map[string]any{"artifact": scene.Document, "quote": "A project document."}}},
 		{Name: "document thread reply", Method: http.MethodPost, Path: prefix + "/artifacts/" + scene.Document + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "A document reply.", "reply_to": scene.DocumentComment}},
 		{Name: "mention delivery reply", Method: http.MethodPost, Path: prefix + "/comments/" + scene.Mentioned + commentReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The mentioned subject answers.", "attempt": 1, "reply_to_block": "b1", "quote": "Can you answer?", "occurrence": 0}},
-		{Name: "issue message", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "message.created", Body: map[string]any{"body": "A message from the subject."}},
-		{Name: "message thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "message.answered", Body: map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.Message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
-		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Delivered + messageReply, Kind: "message", Event: "message.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
+		{Name: "issue message", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message from the subject."}},
+		{Name: "message thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/messages", Kind: "message", Event: "comment.created", Body: map[string]any{"body": "A message-thread answer.", "in_reply_to": scene.Message, "in_reply_to_block": "b1", "quote": "A note", "occurrence": 0}},
+		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Delivered + messageReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
 		{Name: "resolve thread", Method: resolveMethod, Path: resolvePath, Kind: "resolution", Event: "comment.resolved", Body: resolveBody},
 	}
 }
@@ -60,7 +59,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 				suffix = "/replies"
 			}
 			operation := apitest.DelegationOperation{
-				Name: "own conversation reply", Method: http.MethodPost, Kind: "message", Event: "message.answered",
+				Name: "own conversation reply", Method: http.MethodPost, Kind: "comment", Event: "comment.answered",
 				Path: prefix + "/messages/" + scene.Conversation + suffix,
 				Body: map[string]any{"attempt": 1, "body": "The stopped subject's conversation answer."},
 			}
@@ -116,7 +115,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 		apitest.StoreRankOrder(t, rig.Database, own.Key, "board_rank_alone")
 		testserver.SettlePendingDocuments(t, rig.Database, rig.Served)
 		testserver.AwaitBackgroundWrites(t, rig.Served)
-		ordinaryToken, ordinaryCaller := delegationOrdinarySubjectToken(t, rig)
+		ordinaryToken, ordinaryCaller := rig.SubjectsOwnToken(t)
 		ordinary := func(t *testing.T, path string, body any) *httptest.ResponseRecorder {
 			t.Helper()
 			return rig.Serve(ordinaryCaller.Presenting(t, http.MethodPost, path, ordinaryToken, body))
@@ -137,8 +136,8 @@ func TestDelegationAllowedOperations(t *testing.T) {
 		for _, prefix := range []string{"/api/v1", "/api/v2"} {
 			t.Run(prefix+"/delivery-rank", func(t *testing.T) {
 				path := prefix + "/projects/" + own.Key + "/delivery-rank"
-				request := issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{own.Issue}}
-				bands := []deliveryrank.BandEntries{{Band: "all", Returned: []string{}, Starting: []string{own.Issue}}}
+				request := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{own.Issue}}
+				bands := []issueswire.RankBand{{Band: "all", Returned: []string{}, Starting: []string{own.Issue}}}
 				named := testserver.RequireDeliveryRank(t, ordinary(t, path, request), own.Key, bands)
 				delegated := testserver.RequireDeliveryRank(t, rig.Send(t, http.MethodPost, path, request, ""), own.Key, bands)
 				delegated.ReadAt = named.ReadAt
@@ -146,17 +145,17 @@ func TestDelegationAllowedOperations(t *testing.T) {
 					t.Fatalf("delegated rank = %+v; want ordinary named session's %+v", delegated, named)
 				}
 				foreign := prefix + "/projects/" + other.Key + "/delivery-rank"
-				foreignBody := issues.DeliveryRankRequestForTest{Returned: []string{}, Starting: []string{other.Issue}}
+				foreignBody := issueswire.DeliveryRankRequest{Returned: []string{}, Starting: []string{other.Issue}}
 				namedRefusal := ordinary(t, foreign, foreignBody)
 				delegatedRefusal := rig.Send(t, http.MethodPost, foreign, foreignBody, "")
-				apitest.AssertRankRouteRefusal(t, namedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
-				apitest.AssertRankRouteRefusal(t, delegatedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
+				apitest.RequireRefused(t, namedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
+				apitest.RequireRefused(t, delegatedRefusal, http.StatusForbidden, "PROJECT_SCOPE")
 				if apitest.GateRefusalOf(delegatedRefusal) != apitest.GateRefusalOf(namedRefusal) {
 					t.Fatalf("foreign delegated rank = %s; want ordinary refusal %s", delegatedRefusal.Body.String(), namedRefusal.Body.String())
 				}
 				invalid := json.RawMessage(`{"returned":[],"starting":null}`)
-				apitest.AssertRankRouteRefusal(t, ordinary(t, path, invalid), http.StatusBadRequest, "INVALID_BODY")
-				apitest.AssertRankRouteRefusal(t, rig.Send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, "INVALID_BODY")
+				apitest.RequireRefused(t, ordinary(t, path, invalid), http.StatusBadRequest, "INVALID_BODY")
+				apitest.RequireRefused(t, rig.Send(t, http.MethodPost, path, invalid, ""), http.StatusBadRequest, "INVALID_BODY")
 			})
 			for _, project := range []apitest.ProjectFixture{own, other} {
 				t.Run(prefix+"/dry-run/"+project.Key, func(t *testing.T) {
@@ -180,7 +179,7 @@ func TestDelegationAllowedOperations(t *testing.T) {
 						ordinary(t, path, unknown),
 						rig.Send(t, http.MethodPost, path, unknown, ""),
 					} {
-						apitest.AssertRankRouteRefusal(t, response, http.StatusBadRequest, "UNKNOWN_CHECK")
+						apitest.RequireRefused(t, response, http.StatusBadRequest, "UNKNOWN_CHECK")
 					}
 					if after := resultCounts(t); after != before {
 						t.Fatalf("refused dry run changed result rows/events from %v to %v", before, after)

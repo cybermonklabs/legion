@@ -5,23 +5,43 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
-	leaderTry  = time.Second
-	storeLimit = 5 * time.Second
+	storeLimit       = 5 * time.Second
+	unavailableAfter = 500 * time.Millisecond
+	leaderTry        = unavailableAfter + bus.LeaderAskLimit + 250*time.Millisecond
 )
 
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
-	ctx, cancel := context.WithTimeout(ctx, storeLimit)
+	ctx, cancel := context.WithTimeout(bus.ShareLeaderAsks(ctx), storeLimit)
 	defer cancel()
+	var answer error
+	noting := func(ctx context.Context) (T, error) {
+		value, err := ask(ctx)
+		if err != nil && !bus.BucketMissing(err) && !Silent(err) {
+			answer = err
+		}
+		return value, err
+	}
+	value, err := bus.AskLeader(ctx, func(ctx context.Context) (T, error) { return untilAnswered(ctx, noting) })
+	switch {
+	case answer != nil && Silent(err):
+		err = fmt.Errorf("%w, though %w: %w", err, errAnswered, answer)
+	case answer == nil && !Silent(err) && errors.Is(err, context.DeadlineExceeded):
+		err = fmt.Errorf("the time ended between two questions, and %w: %w", bus.ErrUnanswered, err)
+	}
+	return value, err
+}
+
+func untilAnswered[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
 	limit, _ := ctx.Deadline()
 	for {
 		try, end := context.WithTimeout(ctx, leaderTry)
@@ -42,28 +62,33 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 }
 
 func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
+	info, err := askStreamInfo(ctx, conn, stream)
+	eventline.APIError("streamInfo", "STREAM.INFO", err)
+	return info, err
+}
+
+func askStreamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
-		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
-		if err != nil {
-			return jetstream.StreamInfo{}, err
-		}
-		var answer struct {
-			jetstream.StreamInfo
-			Error *jetstream.APIError `json:"error"`
-		}
-		if err := json.Unmarshal(reply.Data, &answer); err != nil {
-			return jetstream.StreamInfo{}, err
-		}
-		if answer.Error != nil {
-			return jetstream.StreamInfo{}, answer.Error
-		}
-		cluster := answer.Cluster
-		if cluster == nil || cluster.Leader == "" || answer.Config.Replicas > 1 && cluster.LeaderSince == nil || slices.ContainsFunc(cluster.Replicas, func(peer *jetstream.PeerInfo) bool {
-			return peer.Name == cluster.Leader
-		}) {
-			return jetstream.StreamInfo{}, errors.New("the server that answered does not lead it")
-		}
-		return answer.StreamInfo, nil
+		return bus.AskTwice(func() (jetstream.StreamInfo, error) {
+			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
+			if err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			var answer struct {
+				jetstream.StreamInfo
+				Error *jetstream.APIError `json:"error"`
+			}
+			if err := json.Unmarshal(reply.Data, &answer); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			if answer.Error != nil {
+				return jetstream.StreamInfo{}, answer.Error
+			}
+			if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+				return jetstream.StreamInfo{}, err
+			}
+			return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
+		})
 	})
 	if err != nil {
 		return jetstream.StreamInfo{}, fmt.Errorf("read stream %s: %w", stream, err)

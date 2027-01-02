@@ -20,7 +20,9 @@ import { expectStillOnBody, scrollOffsets } from "./frames";
 import { hidePhoneOptions, inboxSearchBox, openFilterFields } from "./inbox-filter";
 import {
   backToList,
+  expectMarkSquare,
   headControls,
+  headMenu,
   inboxPane,
   inboxRow,
   openCardMore,
@@ -112,20 +114,9 @@ async function expectOwnCheckBoxPresses(page: Page): Promise<void> {
   const { bottom } = await edges(page.locator("[data-inbox-phone-bar]"));
   const { top } = await edges(page.locator("[data-inbox-row]").first());
   expect(top, "the first row begins where the bar ends").toBe(bottom);
-  const checkBoxes = page.locator("[data-inbox-row-head] label");
-  await expect(checkBoxes).toHaveCount(2);
-  const heights = await checkBoxes.evaluateAll((labels) =>
-    labels.map((label) => {
-      const { left, width } = label.getBoundingClientRect();
-      return Array.from({ length: window.innerHeight }, (_, y) =>
-        label.contains(document.elementFromPoint(left + width / 2, y + 0.5))
-      ).filter(Boolean).length;
-    })
-  );
-  expect(
-    Math.min(...heights),
-    `the least height that takes a tap for a row's check box, of ${heights.join(" and ")} px`
-  ).toBeGreaterThanOrEqual(44);
+  const rows = await drawnIds(page);
+  expect(rows).toHaveLength(2);
+  for (const [at, id] of rows.entries()) await expectMarkSquare(page, id, `of row ${at + 1}`);
 }
 
 // If this test fails because it is brittle, delete it.
@@ -160,8 +151,9 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
 
     const options = bar.getByRole("button", { exact: true, name: "Inbox options" });
     await options.click();
-    for (const name of ["Filter", "View"]) {
-      await expect(page.getByRole("button", { exact: true, name })).toBeVisible();
+    const sheet = page.getByRole("dialog", { name: "Inbox options" });
+    for (const name of ["Filter", "List"]) {
+      await expect(sheet.getByRole("group", { exact: true, name })).toBeVisible();
     }
     await expect(
       page
@@ -169,7 +161,7 @@ test("on a phone the Inbox lists its first row and returns focus when Search clo
         .getByRole("button", { exact: true, name: "Done" })
     ).toHaveAttribute("aria-pressed", "false");
     await options.click();
-    await expect(page.getByRole("button", { exact: true, name: "Filter" })).toBeHidden();
+    await expect(sheet).toHaveCount(0);
   } finally {
     await alice.close();
   }
@@ -361,7 +353,7 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
 });
 
 // If this test fails because it is brittle, delete it.
-test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
+test("on a phone a narrowed Inbox counts its filters on Inbox options and names and clears each in the Filter group @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -381,22 +373,24 @@ test("on a phone a narrowed Inbox counts its filters on Inbox options and lists 
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(0);
     const panel = await openFilterFields(page);
-    const chips = panel.getByRole("button", { name: /^Remove .* filter$/ });
-    await expect(chips).toHaveCount(3);
-    await expect(clear).toHaveCount(0);
+    const type = panel.getByRole("button", { exact: true, name: "Filter by type" });
+    const assignee = panel.getByRole("button", { exact: true, name: "Filter by assignee" });
+    await expect(type).toHaveText("TypeQuestion");
+    await expect(assignee).toHaveText("AssigneeEveryone");
 
-    for (const name of [
-      "Remove Type: Question filter",
-      "Remove Assignee: everyone filter",
-      /^Remove Asks from .* filter$/,
-    ]) {
-      const chip = panel.getByRole("button", { exact: true, name });
-      await expect(chip).toBeVisible();
-      await chip.click();
-      await expect(chip).toHaveCount(0);
-    }
-    await page.keyboard.press("Escape");
-    await expect(panel).toHaveCount(0);
+    await type.click();
+    await page
+      .getByRole("listbox", { name: "Type options" })
+      .getByRole("option", { name: /^Question\b/ })
+      .click();
+    await expect(type).toHaveText("TypeAny");
+    await expect(options).toHaveAccessibleDescription("2 active filters");
+    const agent = panel.getByRole("button", { name: /^Remove Asks from .* filter$/ });
+    await agent.click();
+    await expect(agent).toHaveCount(0);
+    await expect(options).toHaveAccessibleDescription("1 active filter");
+    await panel.getByRole("button", { exact: true, name: "Clear filters" }).click();
+    await expect(assignee).toHaveText("AssigneeYou");
     await hidePhoneOptions(page);
     await expect(options).toHaveAccessibleDescription("");
     await expect(control(page, CONTROL.chip)).toHaveCount(0);
@@ -438,7 +432,7 @@ test("on a phone emptying a search the address brought keeps the search box open
   }
 });
 
-// SLOW(>=2s): two questions and a thread seeded, then one item scrolled and walked by key.
+// SLOW(>=2s): two questions and a thread seeded, then one item scrolled twice and walked by key.
 // If this test fails because it is brittle, delete it.
 test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
   browser,
@@ -462,9 +456,21 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await page.keyboard.press("Enter");
     await expect(more).toHaveAttribute("aria-expanded", "true");
     await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    await page.keyboard.press("Tab");
-    await expect(view.locator("[data-ask-more-menu]")).toBeVisible();
+    await expect(headMenu(page)).toBeVisible();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
+
+    await page.keyboard.press("Escape");
+    await expect(headMenu(page)).toBeHidden();
+    await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
+    await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect(more, "More keeps the focus while the reader scrolls it away").toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(headMenu(page)).toBeVisible();
+    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
+    await expect.poll(async () => (await edges(strip)).top).toBe(0);
+    expect((await edges(more)).top, "More stands under the strip, in sight").toBeGreaterThanOrEqual(
+      (await edges(strip)).bottom
+    );
   } finally {
     await alice.close();
   }
@@ -496,7 +502,7 @@ test("on a phone f opens the search and h focuses the question's Snooze without 
     await backToList(page);
     await selectRow(page, seed.longId);
     await expect(paneScroller(page)).toBeFocused();
-    await expect(view.locator("[data-ask-more-menu]")).toBeHidden();
+    await expect(headMenu(page)).toBeHidden();
     await page.keyboard.press("h");
     await expect(snooze).toBeFocused();
     await expect(snooze).toBeVisible();
@@ -518,7 +524,7 @@ test("on a phone the search bar's key over an open More closes More first, and a
     const page = await openPhoneInbox(alice, "/", 1);
     await selectRow(page, ask.id);
     const more = moreControl(page);
-    const menu = readingView(page).locator("[data-ask-more-menu]");
+    const menu = headMenu(page);
     const snooze = readingView(page).locator("[data-inbox-snooze]");
     const list = page.getByRole("listbox", { name: /^Snooze .* options$/ });
     const bar = page.getByRole("dialog", { name: "Search" });
@@ -529,7 +535,6 @@ test("on a phone the search bar's key over an open More closes More first, and a
         await more.click();
         await expect(more).toHaveAttribute("aria-expanded", "true");
         await expect(menu).toBeVisible();
-        await page.keyboard.press("Tab");
       } else {
         await snooze.click();
         await expect(list).toBeVisible();
@@ -612,7 +617,7 @@ test("on a phone Reviews in More and Request changes in the foot, pressed as Saf
     const foot = readingView(page).locator("[data-held-foot]");
 
     await more.click();
-    const reviews = readingView(page).locator("[data-ask-more-menu] [data-ask-reviews]");
+    const reviews = headMenu(page).getByRole("menuitem", { exact: true, name: "Reviews" });
     await reviews.evaluate((button) =>
       button.addEventListener("mousedown", (event) => event.preventDefault())
     );
@@ -696,19 +701,7 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
       menu.getByRole("menuitem", { exact: true, name: "Open page" }),
       "More's panel does not hold the question's controls"
     ).toHaveCount(1);
-    expect(
-      await menu.evaluate((panel) => {
-        const column = panel.closest('[data-testid="inbox-pane-scroller"]');
-        return (
-          column !== null &&
-          panel.getBoundingClientRect().bottom > column.getBoundingClientRect().bottom
-        );
-      }),
-      "More's panel at 320 by 180 is not taller than the room the reading column gives it"
-    ).toBe(true);
-    await expectRunsPast(paneScroller(page), "the reading column with More open at 320 by 180", {
-      axis: "y",
-    });
+    await expectRunsPast(menu, "More at 320 by 180", { axis: "y" });
 
     const stops = await walkTabStops(page, { bound: 300 });
     expectNoUnnamedScrollStop({ "phone Inbox More at 320 by 180": stops });

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Keep this lane outside notifications.>, which legacy Host credentials can publish to.
@@ -105,7 +106,10 @@ func (c *Client) PublishEnrolledDirectSend(ctx context.Context, subject string, 
 	if err := c.sessionCopyTooLarge(item, msgID, header); err != nil {
 		return StoredAck{}, err
 	}
-	return c.publishAckOnAs(ctx, subject, item, true, header, msgID)
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
+		return StoredAck{}, subjectNotDeployed(subject)
+	}
+	return c.publishStoredEnvelope(ctx, subject, item, msgID, nil, header, nil, native.OriginHeaderRoomBytes)
 }
 
 func DirectSendOnFrame(sessionID, streamID string, msg SessionMessage) (DirectSendAttempt, DirectSendPublication) {
@@ -230,16 +234,23 @@ const (
 
 func awaitDirectSendRecord[T any](ctx context.Context, c *Client, subject string) (T, error) {
 	endRead := false
+	own := c.ownClock()
+	began := own.Now()
 	for {
 		read := c.lastStoredMessageOnce
-		if deadline, ok := ctx.Deadline(); ok && !endRead && time.Until(deadline) <= directSendRecordEndRead {
+		deadline, bounded := ctx.Deadline()
+		if bounded && !endRead && deadline.Sub(own.Now()) <= directSendRecordEndRead {
 			read, endRead = c.LastStoredMessage, true
 		}
 		value, found, err := readDirectSendRecord[T](ctx, read, subject)
 		if found || err != nil {
 			return value, err
 		}
-		if err := clock.Real().Sleep(ctx, directSendRecordPoll); err != nil {
+		pause := own.Now().Sub(began) / 8
+		if bounded {
+			pause = min(pause, deadline.Sub(own.Now())-directSendRecordEndRead)
+		}
+		if err := clock.Real().Sleep(ctx, max(pause, directSendRecordPoll)); err != nil {
 			return value, err
 		}
 	}

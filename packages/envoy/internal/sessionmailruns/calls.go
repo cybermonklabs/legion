@@ -126,7 +126,7 @@ func (w *world) serve(c call) []byte {
 		} else if c.heartbeat.Mail != nil {
 			a.Mail = w.stores.heartbeat()
 			if time.Now().Before(w.unknownUntil) {
-				a.Mail = &native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: ms(w.data.World.Unavailable.d())}
+				a.Mail = &native.HeartbeatMail{State: native.HeartbeatMailStateUnknown, RetryAfterMs: ms(w.unknownWait)}
 			}
 		}
 		return must(native.EncodeHeartbeatAnswer(a))
@@ -135,7 +135,7 @@ func (w *world) serve(c call) []byte {
 			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Result: &native.SessionListResult{Status: native.SessionListStatusEnded}}))
 		}
 		if time.Now().Before(w.listWaitsUntil) {
-			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Refusal: tryAgain(20 * time.Second)}))
+			return must(native.EncodeSessionListAnswer(native.SessionCallAnswer[native.SessionListResult]{RequestID: c.requestID, Refusal: tryAgain(w.listWait)}))
 		}
 		if carries := len(c.list.Add)+len(c.list.Remove) > 0; carries && !c.list.Whole && time.Now().Before(w.changesFindNone) {
 			w.stores.restore("lists", "none", false, false)
@@ -146,8 +146,8 @@ func (w *world) serve(c call) []byte {
 	case native.SessionCallVerbMail:
 		result, no := w.stores.page(c.rights, *c.mail, w.pageLimit())
 		switch {
-		case w.longWait:
-			w.longWait, result, no = false, nil, tryAgain(30*longestWait)
+		case w.longWait > 0:
+			result, no, w.longWait = nil, tryAgain(w.longWait), 0
 		case time.Now().Before(w.noListUntil):
 			result, no = nil, &refusal{Code: native.SessionCallRefusalNoList}
 		case time.Now().Before(w.mailWaitsUntil):

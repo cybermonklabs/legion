@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync/atomic"
@@ -13,27 +14,30 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -75,21 +79,24 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsTries        bus.StartTries
-	natsClient       *bus.Client
-	replyPath        *bus.ReplyPath
-	outboxLaneWindow int
-	presence         *streamPresence
-	agentStream      agentstream.Source
-	agentPublisher   core.AgentPublisher
+	natsTries          bus.StartTries
+	natsLog            *slog.Logger
+	natsClient         *bus.Client
+	replyPath          *bus.ReplyPath
+	outboxLaneWindow   int
+	outboxRoundTrips   *outbox.RoundTrips
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentRelay         acpview.Dial
+	agentPublisher     core.AgentPublisher
+	natsAccess         natsAccesses
+	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
+	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
+	roleSender         rolesend.Sender
 
-	database                  *store.Store
+	database, requests        *store.Store
 	mergeWindow               []string
-	approvalCheck             mergewindow.ApprovalCheck
-	mergeableReadSince        time.Time
 	attributor                *delivery.Attributor
-	intakeLimits              delivery.IntakeLimits
-	githubRateFirstAfter      time.Duration
 	webDistDir                string
 	release                   readiness.Build
 	dashboardEntry            string
@@ -104,15 +111,16 @@ type startupState struct {
 	requestIdentity        identity.Identity
 	identityCache          *identity.Cache
 	broker                 *events.Broker
+	stopCount              func()
+	sendLastStamps         func(by time.Time)
 	documentService        *docs.Service
 	rooms                  *envoybus.Rooms
 	specForm               core.SpecForm
-	decisionStep           *docs.DecisionStep
 	serviceTokens          *oidc.VerifierSet
 	issuerHealth           issuers
 	embedder               embed.Embedder
 	keepWarm               *embed.AzureClient
-	meaningVectorResidency *core.MeaningVectorResidency
+	meaningVectorResidency *searchkit.MeaningVectorResidency
 	gitHubCalls            *githubrate.Counter
 	githubRatePublications *metrics.Counter
 	built                  routes.AppContextOptions
@@ -145,21 +153,25 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	intakeStops      []stopStep
-	waitFill         func()
-	countStops       []stopStep
-	waitPush         func()
-	waitKeepWarm     func()
-	waitCancel       func()
-	waitMergeReads   func()
-	stopGitHubRate   func()
-	exitAfterIntakes func()
-	announcer        *startup.Announcer
-	background       api.Background
-	routesHandler    http.Handler
-	serving          chan struct{}
-	exitDeadline     time.Time
-	stopping         stopProgress
+	intakes            *intakeJoin
+	waitFill           func()
+	countStops         []stopStep
+	waitPush           func()
+	waitKeepWarm       func()
+	waitCancel         func()
+	waitMergeReads     func()
+	waitMergeBot       func()
+	upkeepStopped      <-chan struct{}
+	testerWaitsStopped <-chan struct{}
+	embeddingStopped   <-chan struct{}
+	stopGitHubRate     func()
+	exitAfterIntakes   func()
+	announcer          *startup.Announcer
+	background         api.Background
+	routesHandler      http.Handler
+	serving            chan struct{}
+	exitDeadline       time.Time
+	stopping           stopProgress
 }
 
 type startupWakes struct {
@@ -168,9 +180,8 @@ type startupWakes struct {
 	ciServing                                         <-chan struct{}
 	gitHubAuthority                                   <-chan struct{}
 	excerpts, editNotices, events, checkStates        <-chan struct{}
+	leftBlockIndexes                                  *docs.LeftBlockIndexes
 	blockIndexTest                                    blockIndexTestWake
-	factsEvents, factsState, factsChanges             <-chan struct{}
-	factsWorkflow                                     *legionfacts.WorkflowSignals
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
@@ -178,8 +189,9 @@ type startupWakes struct {
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
-	searchItemsEvents, outboxEvents                   <-chan struct{}
+	searchItemsQueue, outboxEvents                    <-chan struct{}
 	fileText                                          documents.FileTextWakes
+	versionWords                                      [search.VersionWordsBuilders]<-chan struct{}
 	taskProgressOwed, taskProgressMembership          <-chan struct{}
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}

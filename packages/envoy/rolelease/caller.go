@@ -42,52 +42,89 @@ const (
 	CallerDispatch CallerKind = "dispatch"
 	CallerDaemon   CallerKind = "daemon"
 	CallerOperator CallerKind = "operator"
+
+	// CallerUnnamed sends through a listener and names no session, as a scheduled job does. It reads no notice.
+	CallerUnnamed CallerKind = "unnamed"
+	// CallerListener is a listener that names nobody for whom it calls.
+	CallerListener CallerKind = "listener"
 )
 
 // Caller is who calls, from the verified sign-in and never from the text of the call.
 //
 // Principal is an opaque text that is only compared, and goes into no log and no message. That of a session
 // is a digest, since the text behind it can hold an address. It is empty for a session whose sign-in names
-// none: two such sessions are not known to belong to one person. Owner is the program that suspends and
-// resumes the session.
+// none: two such sessions are not known to belong to one person.
+//
+// Limited is a session of a person who sees no public project beside those that its token names, or of whom
+// nobody says that they see more.
+//
+// Ceiling is what the listener that passed the call on serves. It limits nothing where it is not known: for a
+// listener of every project, and for a caller that calls the service itself.
 type Caller struct {
 	Kind      CallerKind
 	Principal string
 	Session   string
 	Context   string
-	Owner     string
 	Projects  []string
 	SeesAll   bool
+	Limited   bool
+	Ceiling   Visibility
 }
 
-// Sees says whether the caller sees project: one that its token names, a public one, or
-// contracts.NoProject.
+// Sees says whether the caller sees project: one that its token names, and if it is not Limited, a public one and
+// contracts.NoProject. What its ceiling leaves out it never sees, and a ceiling leaves out contracts.NoProject.
 func (c Caller) Sees(project string, public Public) Answer {
-	if c.SeesAll {
+	switch {
+	case !c.Reaches(project):
+		return No
+	case c.SeesAll, slices.Contains(c.Projects, project):
 		return Yes
+	case c.Limited:
+		return No
 	}
-	return sees(project, c.Projects, public)
+	return sees(project, public)
+}
+
+// Reaches says whether the listener that passed the call on serves project. A caller that calls the service itself
+// reaches every project.
+func (c Caller) Reaches(project string) bool {
+	return !c.Ceiling.Known || slices.Contains(c.Ceiling.Projects, project)
+}
+
+func (c Caller) names(project string) bool {
+	return c.Reaches(project) && slices.Contains(c.Projects, project)
 }
 
 func (c Caller) sight() Visibility {
 	if c.SeesAll {
 		return Visibility{}
 	}
-	return Visibility{Known: true, Projects: distinct(c.Projects)}
+	return Visibility{Known: true, Projects: distinct(c.Projects), Limited: c.Limited}
 }
 
-func (c Caller) hearsHolders() Caller {
-	c.SeesAll = c.SeesAll || c.Kind != CallerSession
-	return c
+func (c Caller) seesSession(h Holder, public Public) Answer {
+	switch {
+	case c.SeesAll, c.Kind != CallerSession && c.Kind != CallerUnnamed, h.Session == c.Session && c.Session != "":
+		return Yes
+	case !h.Sees.Known:
+		return No
+	case len(h.Sees.Projects) == 0 && !c.Ceiling.Known && !c.Limited:
+		return Yes
+	}
+	seen := No
+	for _, project := range h.Sees.Projects {
+		switch c.Sees(project, public) {
+		case Yes:
+			return Yes
+		case Unknown:
+			seen = Unknown
+		}
+	}
+	return seen
 }
 
-func (c Caller) seesSession(h Holder) bool {
-	return c.SeesAll || h.Session == c.Session && c.Session != "" ||
-		slices.ContainsFunc(h.Sees.Projects, func(project string) bool { return slices.Contains(c.Projects, project) })
-}
-
-func sees(project string, named []string, public Public) Answer {
-	if project == contracts.NoProject || slices.Contains(named, project) {
+func sees(project string, public Public) Answer {
+	if project == contracts.NoProject {
 		return Yes
 	}
 	return public(project)

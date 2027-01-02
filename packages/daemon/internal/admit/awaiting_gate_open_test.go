@@ -295,8 +295,8 @@ func TestAGateWaitAnsweredByTheGateSwitchedOffResumesInThatPass(t *testing.T) {
 			resumes = append(resumes, startText(t, pool, "LEGION-100", config.DesignGateOff, request))
 		}
 	}
-	if len(resumes) != 1 || !strings.Contains(resumes[0], "closed at version 3") {
-		t.Fatalf("architect starts = %q, want one resume saying the gate is closed at version 3", resumes)
+	if len(resumes) != 1 || !strings.Contains(resumes[0], "holds nothing at version 3") {
+		t.Fatalf("architect starts = %q, want one resume saying the switched-off gate holds nothing at version 3", resumes)
 	}
 }
 

@@ -1,10 +1,13 @@
 package rolestore_test
 
 import (
+	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/roleservice/storetest"
+	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -41,26 +45,22 @@ func TestStoreContract(t *testing.T) {
 	t.Run("a spoiled value", func(t *testing.T) { spoiledValues(t, r, client) })
 	t.Run("groups", func(t *testing.T) {
 		storetest.TestGroups(t, func(t *testing.T) (roleservice.GroupRecords, func(roleservice.Groups)) {
-			return open(t, groupsStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
+			return open(t, groupsStream, copyStream).Groups, func(g roleservice.Groups) { r.serve(t, g) }
 		})
 	})
 	t.Run("presence", func(t *testing.T) {
 		storetest.TestPresence(t, func(t *testing.T) storetest.PresenceRig {
+			stores := open(t, presenceStream)
+			back := func(ago time.Duration) { rolestoretest.WriterBack(t, r.conn, ago) }
+			back(time.Hour)
 			return storetest.PresenceRig{
-				Store: open(t, presenceStream).Presence,
+				Store: stores.Presence, Back: back,
 				Seen:  func(session, process string) { r.seen(t, session, process) },
+				Takes: func(session, process string, modes ...string) { r.takes(t, session, process, modes...) },
 				Gone:  func(session, process string) { r.drop(t, native.PresenceBucket, presenceKey(t, session, process)) },
-				Lose:  func() { r.lose(t, presenceStream) },
+				Lose:  func() { r.lose(t, presenceStream); back(time.Hour) },
 			}
 		})
-	})
-	t.Run("marks", func(t *testing.T) {
-		marks := open(t).Marks
-		mark, readErr := marks.Read(t.Context(), "ses_1")
-		standing, listErr := marks.Standing(t.Context())
-		if readErr != nil || listErr != nil || mark != (rolelease.Mark{Stands: rolelease.No}) || len(standing) > 0 {
-			t.Errorf("the mark is read as %+v (%v), and %v stand (%v), want none", mark, readErr, standing, listErr)
-		}
 	})
 	t.Run("projects", func(t *testing.T) {
 		storetest.TestProjects(t, func(t *testing.T) (roleservice.Projects, func(string, rolelease.Answer)) {
@@ -110,6 +110,25 @@ func TestStoreContract(t *testing.T) {
 			}}
 		})
 	})
+	t.Run("notices without the calls", func(t *testing.T) {
+		r.empty(t, bus.Stream)
+		calls := r.clientAs(t, r.cluster.URL(), r.pusher)
+		stores, end, err := rolestore.Open(t.Context(), client, calls, rolestore.NewSeen(time.Now), nil, slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(end)
+		calls.Close()
+		if err := stores.Notices.Push(t.Context(), storetest.PushSubject, nil); !errors.Is(err, nats.ErrConnectionClosed) {
+			t.Errorf("a push says %v, want %v", err, nats.ErrConnectionClosed)
+		}
+		if err := stores.Notices.Store(t.Context(), storetest.NoticeSubject, "notice.role.3", nil); err != nil {
+			t.Errorf("store a notice: %v", err)
+		}
+		if stored, err := testnats.StoredMessages(r.js, bus.Stream); err != nil || len(stored) != 1 {
+			t.Errorf("%d notices are stored (%v), want one", len(stored), err)
+		}
+	})
 	t.Run("held", func(t *testing.T) {
 		storetest.TestHeld(t, func(t *testing.T) storetest.HeldRig {
 			stores := open(t, leasesStream)
@@ -123,17 +142,14 @@ func (r *rig) serve(t *testing.T, groups roleservice.Groups) {
 	if groups.Small.Side == roleservice.SideMissing {
 		return
 	}
+	sides := map[roleservice.Side]roles.GroupSide{
+		roleservice.SideListener: roles.GroupListener, roleservice.SideService: roles.GroupService, roleservice.SideMoving: roles.GroupMoving,
+	}
 	record := func(group roleservice.Group) roles.Group {
-		said := roles.Group{LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt}
-		switch group.Side {
-		case roleservice.SideListener:
-			said.Side = roles.GroupListener
-		case roleservice.SideService:
-			said.Side = roles.GroupService
-		default:
-			said.Side, said.From, said.StartedAt = roles.GroupMoving, roles.GroupListener, moved
+		return roles.Group{
+			Side: sides[group.Side], From: sides[group.From],
+			StartedAt: group.StartedAt, LeasesLostAt: group.LeasesLostAt, RestoredAt: group.RestoredAt,
 		}
-		return said
 	}
 	small := record(groups.Small)
 	small.Roles = slices.Sorted(maps.Keys(groups.InSmall))

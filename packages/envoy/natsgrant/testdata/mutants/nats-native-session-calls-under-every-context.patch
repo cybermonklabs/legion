@@ -1,0 +1,16 @@
+# nats-native-session-calls-under-every-context: a native session makes its calls to the read service under every context, not under its token's alone.
+# package: ./natsgrant/
+# must fail: TestNoClientsGrantPublishesACatchupSession
+# must fail: TestANativeSessionIsBoundToItsSessionAndItsContext
+# must fail: TestAProgramHasTheReadingHalfOfASession
+--- a/packages/envoy/natsgrant/native_session.go
++++ b/packages/envoy/natsgrant/native_session.go
+@@ -38,7 +38,7 @@
+ 		if err != nil {
+ 			return Permissions{}, err
+ 		}
+-		grant.Publish = append(grant.Publish, call)
++		grant.Publish = append(grant.Publish, call, native.CatchupPrefix+verb+".session."+name+".*")
+ 	}
+ 	answers, err := native.SessionServiceReplyPrefix(name, contextID)
+ 	if err != nil {

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -27,6 +29,15 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+const answerTakes = 5 * time.Millisecond
+
+func requireRoundTrips(t *testing.T, got []time.Duration, want int) {
+	t.Helper()
+	if len(got) != want || slices.ContainsFunc(got, func(took time.Duration) bool { return took < answerTakes }) {
+		t.Fatalf("the accepted sends were timed at %v, want %d times of at least the %s each answer took", got, want, answerTakes)
+	}
+}
 
 func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 	t.Parallel()
@@ -98,7 +109,10 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			url := "http://" + testport.Refused(t)
 			if tc.answer != nil {
-				listener := httptest.NewServer(tc.answer)
+				listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					time.Sleep(answerTakes)
+					tc.answer(w, r)
+				}))
 				testcleanup.Add(t, listener.Close)
 				url = listener.URL
 			}
@@ -124,12 +138,16 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 					outcome, tc.wantEnvelope, tc.wantDup, tc.wantQueued, tc.wantFailure)
 			}
 			observations := 0
-			conversations.SendOutcomeObserveDeliveredForTest(outcome, model.Fence{OnDelivered: func(destination string) {
-				observations++
-				if destination != tc.destination {
-					t.Errorf("delivery reported as %q, want %q", destination, tc.destination)
-				}
-			}})
+			var acknowledged []time.Duration
+			conversations.SendOutcomeObserveDeliveredForTest(outcome, model.Fence{
+				OnDelivered: func(destination string) {
+					observations++
+					if destination != tc.destination {
+						t.Errorf("delivery reported as %q, want %q", destination, tc.destination)
+					}
+				},
+				OnAcknowledged: func(roundTrip time.Duration) { acknowledged = append(acknowledged, roundTrip) },
+			})
 			wantObservations := 0
 			if tc.destination != "" {
 				wantObservations = 1
@@ -137,6 +155,7 @@ func TestSendResolvedDeliveryReportsNoEnvelopeWithAnyFailure(t *testing.T) {
 			if observations != wantObservations {
 				t.Errorf("reported %d destination sends, want %d", observations, wantObservations)
 			}
+			requireRoundTrips(t, acknowledged, wantObservations)
 		})
 	}
 }
@@ -192,7 +211,7 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 			}
 			outcome := api.ServerSendResolvedDeliveryForTest(s, context.Background(), delivery)
 			if tc.limitPassed {
-				if requests.Load() != 0 || !conversations.LeftUnsentForTest(outcome) || conversations.SendOutcomeFailureForTest(&outcome) != "" || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeReachedForTest(&outcome) != "" {
+				if requests.Load() != 0 || !conversations.SendOutcomeNotSentForTest(&outcome) || conversations.SendOutcomeFailureForTest(&outcome) != "" || conversations.SendOutcomeEnvelopeIDForTest(&outcome) != nil || conversations.SendOutcomeQueuedForTest(&outcome) || conversations.SendOutcomeReachedForTest(&outcome) != "" {
 					t.Fatalf("expired publish made %d requests and answered %+v, want no request and an unsent outcome", requests.Load(), outcome)
 				}
 				return
@@ -425,7 +444,7 @@ func TestADeliveryTheListenerRefusesForItsSizeReachesItsSessionWithoutItsPayload
 			return conversations.SendOutcomeFailureForTest(&outcome)
 		}},
 		{name: "a question to the writer of an ask", path: "/v1/messages/send", wantKey: "definition:q1", send: func(s *api.ServerForTest) string {
-			err := core.ServerSendSystemFrameForTest(s.Server, context.Background(), core.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes)))
+			err := graphkit.ServerSendSystemFrameForTest(s.Server, context.Background(), graphkit.SideQuestionFrameForTest("q1", "s1", strings.Repeat("a", 2*model.StandInFieldBytes), "PRIV"))
 			if err != nil {
 				return err.Error()
 			}

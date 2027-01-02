@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/writequeue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,19 +26,18 @@ import (
 
 // blockIndexDocumentBatch is how many owed documents one block-index tick reads,
 // blockIndexItemBatch how many items owed an index with the block grammar and, separately, how
-// many comments, messages and asks owed a block index of their own blocks;
+// many comments and asks owed a block index of their own blocks;
 // blockIndexWindowBatch how many owners with blocks and no embedding window it gives windows
 // to and blockIndexRetireBatch the most window owners one kind's pass of the whole-text
 // retirement reads, and the most rows the retirement deletes in one tick across the kinds;
 // blockIndexStep is the default wait before the next tick while any batch was full,
-// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation and
-// RunRefsFormsReconciliation use these with a zero interval. A nonzero interval, which only a
+// BlockIndexReconcileInterval the default wait once none is. RunBlockIndexReconciliation,
+// RunRefsFormsReconciliation and RunObjectNodes use these with a zero interval. A nonzero interval, which only a
 // test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces both waits, including the wait
 // after an attempt that did not run. The owed reads go through partial indexes
 // (document_block_versions_owed, document_block_versions_store_owed, block_grammar_owed_enqueued,
-// comment_block_state_owed, message_block_state_owed, ask_block_state_owed), and the window arm's
-// reads through the markers' own (document_block_versions_windows_owed,
-// comment_block_state_windows_owed, message_block_state_windows_owed,
+// comment_block_state_owed, ask_block_state_owed), and the window arm's reads through the markers'
+// own (document_block_versions_windows_owed, comment_block_state_windows_owed,
 // ask_block_state_windows_owed), so a tick that finds nothing owed reads nothing else.
 const (
 	blockIndexDocumentBatch     = 20
@@ -47,6 +48,10 @@ const (
 	BlockIndexReconcileInterval = 30 * time.Second
 )
 
+// BlockIndexOwedWait is when to ask again for a block that waits for its index: the pass comes within
+// BlockIndexReconcileInterval, and a large document can need more than one run of defaultBlockPassRun.
+const BlockIndexOwedWait = BlockIndexReconcileInterval + 2*defaultBlockPassRun
+
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
 // same whichever process writes it, so two processes indexing the same batch is work done twice
 // for one result. It is exported for the memory harness, which takes this lease itself for the
@@ -55,19 +60,28 @@ const (
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
 
+// MovedPostsLease names the lease the moved posts' tick runs under (ReconcileMovedPosts). Only
+// this build runs that tick: under BlockIndexLease, a worker of the release before that served each
+// period first, with a tick that never marks a copied post, could hold the marks back for a whole
+// rollout. It is exported for the two-build rows, which hold it to hold the marks back.
+const MovedPostsLease = "moved-posts"
+
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
 // (BlockIndexTick.Cursor): the owed documents, and, for each owner kind the window arm walks
-// ("document", "comment", "message", "ask"), the owner its batch of that kind starts after. A
-// zero value starts every read from the beginning.
+// ("document", "comment", "ask"), the owner its batch of that kind starts after. A zero value
+// starts every read from the beginning.
+//
+// Unfinished are the documents whose pass a run left unfinished. A tick starts with them.
 //
 // Retire is the same for the retirement arm, keyed by the whole-text kind the arm retires
-// ("document", "comment", "message", "ask") and holding the owner key of a window - the id up
-// to the first #, so an item's carries its "<kind>/" prefix - that kind's next pass starts
-// after.
+// ("document", "comment", "ask") and holding the owner key of a window - the id up to the first
+// #, so an item's carries its "<kind>/" prefix - that kind's next pass starts after.
 type BlockIndexCursors struct {
-	Documents string
-	Windows   map[string]string
-	Retire    map[string]string
+	Documents  string
+	Unfinished []string
+	Windows    map[string]string
+	Retire     map[string]string
+	Owed       OwedCount
 }
 
 // BlockIndexTick is what one tick of the block-index reconciliation did (ReconcileBlockIndex).
@@ -83,9 +97,6 @@ type BlockIndexTick struct {
 	Marked               int
 	Comments             int
 	AnotherBuild         bool
-	ObjectNodes          int
-	OrphansGone          int
-	StaleLensesGone      int
 	OwedDocuments        int
 	OwedTexts            int
 	OwedItems            int
@@ -123,31 +134,44 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
 // One tick per lease, at start and then on interval, until ctx ends. A zero interval uses
-// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is.
+// blockIndexStep while a batch is full and BlockIndexReconcileInterval once none is. The same loop,
+// on the same goroutine and its one lease connection, makes the moved posts' ticks
+// (ReconcileMovedPosts) under MovedPostsLease in the same way, each at the wait its own last tick
+// asked for.
 //
-// The ticks are duty.RunLeasedAfterEachPassTo's, each one the wait the pass before it asked for after
-// that pass returned, and so is the period each runs under: a tick inside it is one some process
-// already made. With a zero interval, a tick that could not run waits BlockIndexReconcileInterval.
-// With a nonzero interval, it waits that interval instead.
-func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, interval time.Duration) {
-	runReconcileAfterEachPass(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, interval, s.blockIndexPass())
+// The ticks are duty.RunLeasedPassesAfterEachTo's, each one the wait the tick of its lease before it
+// asked for after that tick returned, and so is the period each runs under: a tick inside it is one
+// some process already made. With a zero interval, a tick that could not run waits
+// BlockIndexReconcileInterval. With a nonzero interval, it waits that interval instead. Under
+// MovedPostsLease, which only this build takes, the process that holds a lease or served its period
+// does this work. Under BlockIndexLease, which the release before takes too, it can be a process of
+// that release, which runs that release's block index rather than this build's: this build's
+// block-index arms then wait for a period that a process of this build serves first.
+//
+// Between the ticks, left wakes the loop for the documents whose index a write has just left to it,
+// under BlockIndexLease alone.
+func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, left *LeftBlockIndexes, interval time.Duration) {
+	duty.RunLeasedPassesAfterEachTo(poolguard.WithTransactionTracking(ctx), s.logger, leases, cmp.Or(interval, BlockIndexReconcileInterval), s.blockIndexPasses(left, interval)...)
 }
 
-func (s *Service) blockIndexPass() func(context.Context) time.Duration {
-	var cursors BlockIndexCursors
-	var logged BlockIndexTick
-	var repair WindowMembershipRepair
-	liveAhead := liveAheadDocuments{}
-	return func(ctx context.Context) time.Duration {
-		var wait time.Duration
-		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &repair, &logged)
-		return wait
+func (s *Service) blockIndexPasses(left *LeftBlockIndexes, interval time.Duration) []duty.LeasedPass {
+	loop := s.newBlockIndexLoop()
+	return []duty.LeasedPass{
+		{Lease: BlockIndexLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
+			return cmp.Or(interval, loop.tick(ctx))
+		}, Between: duty.BetweenTicks{
+			Wake: left.wakes(), Retry: blockIndexStep,
+			Pass: func(ctx context.Context) bool { return loop.passOverLeft(ctx, left) },
+		}},
+		{Lease: MovedPostsLease, Pass: func(ctx context.Context, _ time.Duration) time.Duration {
+			return cmp.Or(interval, s.movedPostsTick(ctx))
+		}},
 	}
 }
 
-func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, tick func(context.Context) time.Duration) {
+func runReconcileAfterEachPass(ctx context.Context, logger *slog.Logger, leases duty.Leases, leaseName string, defaultRetry, interval time.Duration, between duty.BetweenTicks, tick func(context.Context) time.Duration) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), func(ctx context.Context, _ time.Duration) time.Duration {
+	duty.RunLeasedAfterEachPassTo(ctx, logger, leases, leaseName, cmp.Or(interval, defaultRetry), between, func(ctx context.Context, _ time.Duration) time.Duration {
 		return cmp.Or(interval, tick(ctx))
 	})
 }
@@ -167,7 +191,6 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	tick.Full = tick.Full || repairFull
 	if tick.Documents > 0 || tick.Items > 0 || tick.ItemBlocks > 0 || tick.Texts > 0 ||
 		tick.Windows > 0 || tick.Retired > 0 || tick.Events > 0 || tick.Marked > 0 || tick.Comments > 0 ||
-		tick.ObjectNodes > 0 || tick.OrphansGone > 0 || tick.StaleLensesGone > 0 ||
 		tick.AnotherBuild != logged.AnotherBuild || tick.LiveAhead != logged.LiveAhead ||
 		tick.OwedDocuments != logged.OwedDocuments || tick.OwedItems != logged.OwedItems ||
 		tick.OwedItemBlocks != logged.OwedItemBlocks || tick.OwedTexts != logged.OwedTexts ||
@@ -175,8 +198,7 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 		s.log().Info("dispatch: block index", "documents", tick.Documents, "items", tick.Items,
 			"item_blocks", tick.ItemBlocks, "texts", tick.Texts, "windows", tick.Windows,
 			"retired", tick.Retired, "events", tick.Events, "marked", tick.Marked,
-			"comments", tick.Comments, "object_nodes", tick.ObjectNodes, "orphans_gone", tick.OrphansGone,
-			"stale_lenses_gone", tick.StaleLensesGone,
+			"comments", tick.Comments,
 			"another_build", tick.AnotherBuild, "owed_documents", tick.OwedDocuments,
 			"owed_items", tick.OwedItems, "owed_item_blocks", tick.OwedItemBlocks,
 			"owed_texts", tick.OwedTexts, "live_ahead", tick.LiveAhead,
@@ -190,6 +212,25 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 	return BlockIndexReconcileInterval, tick.Cursor
 }
 
+func (s *Service) movedPostsTick(ctx context.Context) time.Duration {
+	owed, err := s.ReconcileMovedPosts(ctx)
+	switch {
+	case ctx.Err() != nil:
+	case err != nil:
+		s.log().Error("dispatch: moved posts could not mark copied posts owed their windows", "error", err)
+	case owed > 0:
+		s.log().Info("dispatch: moved posts", "windows_owed", owed)
+	}
+	return BlockIndexReconcileInterval
+}
+
+// ReconcileMovedPosts runs one moved posts' tick: it marks one group of the copied posts owed their
+// embedding windows, while no embedding waits, and answers how many it marked (oweMovedWindows). It
+// never hurries the next tick: a group it marked is windowed and embedded before it marks another.
+func (s *Service) ReconcileMovedPosts(ctx context.Context) (int, error) {
+	return s.oweMovedWindows(ctx)
+}
+
 type owedDocument struct {
 	id       string
 	version  int
@@ -200,56 +241,53 @@ type liveAheadDocuments map[string]owedDocument
 
 // ReconcileBlockIndex runs one tick: first the read of the events after its build's cursor, which
 // marks owed every document they name that this build's store has not stated at its version and
-// gives every comment they name whose row names no node its node (readEventsAfterCursor), then,
-// while this build owes it, the object pass: the nodes of the issues, documents, asks and messages
-// whose rows another build wrote with none, and the gone statement of each document node another
-// build left behind no row (writeObjectNodesAnotherBuildWrote), which reads those four tables whole
-// where every other read of the tick reads only what is owed; then one batch of the documents owed
-// a block index past
-// cursors.Documents (a document id; empty is the start), one batch of the items owed an index
-// with the block grammar, oldest first (refs.ReindexOwed), one batch of the comments, messages
-// and asks owed a block index of their own blocks, oldest owed_at first
-// (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the whole grammar,
-// oldest first (reindexOwedText), each in its own transaction and each under the item's owner
-// lock, taken before it reads the item, so it waits for a write of that item rather than
-// writing over the one that write planned - a direct message has no owner and needs none - and
-// then one batch of the owners whose embedding windows do not stand for their blocks
-// (windowDrift) and one slice of the window owners whose whole-text embeddings rows the windows
-// have replaced (retireWholeText). The item blocks run after the block grammar's items, so an
-// item that batch indexed, blocks included, is no longer owed, and before the windows, so an
-// item either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) -
-// is windowed by this tick rather than the next; the whole grammar's sources run after them, so
-// an item it would index the blocks of again is indexed once by each queue that holds it rather
-// than twice by one. A document that batch owes an index is indexed by the documents batch,
-// which owns that index, in this tick when it was already owed and in the next otherwise. The
-// documents are listed by keyset, so a document it skips never holds back the ones past it: the
-// tick's Cursor moves past every document its batch lists, indexed or not, and goes back to the
-// start once a batch lists fewer than a full one, and the window and retirement arms walk their
-// owners the same way. A document, item or source it cannot index for a reason of its own is
-// logged and left owed, so one never holds back the rest of its batch. liveAhead is the
-// documents the calling loop's earlier ticks found live ahead, which this tick counts again
-// without reading and keeps up to date.
+// gives every comment they name whose row names no node its node (readEventsAfterCursor), and
+// records there that this build owes the object pass, which another loop runs under a lease of its
+// own (RunObjectNodes); then one batch of the documents owed a block index past cursors.Documents
+// (a document id; empty is the start), after those whose pass the tick before left unfinished
+// (cursors.Unfinished), one batch of the items owed an index with the block grammar, oldest first
+// (refs.ReindexOwed), one batch of the comments and asks owed a block index of their own blocks,
+// oldest owed_at first (refs.IndexOwedItemBlocks), one batch of the sources owed an index with the
+// whole grammar, oldest first (reindexOwedText), each in its own transaction and each under the
+// item's owner lock, taken before it reads the item, so it waits for a write of that item rather
+// than writing over the one that write planned - a direct post has no owner, so it takes the post's
+// row instead (refs.LockCommentOwners), which keeps it apart from the forms drain of the post, and
+// a document's pass reads before the lock and commits in batches (runBlockPass) - and then one
+// batch of the owners whose embedding windows do not stand for their blocks (windowDrift) and one
+// slice of the window owners whose whole-text embeddings rows the windows have replaced
+// (retireWholeText). No arm lists a message: every stored message is a comment with the same id,
+// which owes an index of its own text. The item blocks run after the block grammar's items, so an
+// item that batch indexed, blocks included, is no longer owed, and before the windows, so an item
+// either batch indexed - which leaves its windows to this arm (refs.ItemIndexing.Queue) - is
+// windowed by this tick rather than the next; the whole grammar's sources run after them, so an
+// item it would index the blocks of again is indexed once by each queue that holds it rather than
+// twice by one. A document that batch owes an index is indexed by the documents batch, which owns
+// that index, in this tick when it was already owed and in the next otherwise. The documents are
+// listed by keyset, so a document it skips never holds back the ones past it: the tick's Cursor
+// moves past every document its batch lists, indexed, unfinished or not, and goes back to the start
+// once a batch lists fewer than a full one, and the window and retirement arms walk their owners
+// the same way. A document, item or source it cannot index for a reason of its own is logged and
+// left owed, so one never holds back the rest of its batch. liveAhead is the documents the calling
+// loop's earlier ticks found live ahead, which this tick counts again without reading and keeps up
+// to date.
 func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCursors, liveAhead liveAheadDocuments) (BlockIndexTick, error) {
+	ctx = poolguard.WithTransactionTracking(ctx)
 	if liveAhead == nil {
 		liveAhead = liveAheadDocuments{}
 	}
 	after := cursors.Documents
-	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after}}
-	eventsFull, debt, err := s.readEventsAfterCursor(ctx, &tick)
+	tick := BlockIndexTick{Cursor: BlockIndexCursors{Documents: after, Unfinished: cursors.Unfinished, Owed: cursors.Owed}}
+	eventsFull, err := s.readEventsAfterCursor(ctx, &tick)
 	switch {
 	case ctx.Err() != nil:
 		return tick, ctx.Err()
 	case err != nil:
 		s.log().Error("dispatch: block index could not read the events after its build's cursor", "error", err)
 	}
-	objectsLeft, err := s.writeObjectNodesAnotherBuildWrote(ctx, &tick, debt)
-	switch {
-	case ctx.Err() != nil:
-		return tick, ctx.Err()
-	case err != nil:
-		s.log().Error("dispatch: block index could not write the nodes of the rows another build wrote", "error", err)
+	ran, err := s.resumeUnfinished(ctx, &tick, liveAhead)
+	if err != nil {
+		return tick, err
 	}
-	eventsFull = eventsFull || objectsLeft
 	owed, err := s.owedDocuments(ctx, after)
 	if err != nil {
 		return tick, err
@@ -257,30 +295,10 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	documentsFull := len(owed) == blockIndexDocumentBatch
 	liveAhead.forgetUnlisted(after, owed, documentsFull)
 	for _, document := range owed {
-		if s.stillLiveAhead(liveAhead, document) {
-			tick.LiveAhead++
-			tick.Cursor.Documents = document.id
-			continue
-		}
-		delete(liveAhead, document.id)
-		cold := s.srv.GetDoc(document.id) == nil
-		indexed, ahead, err := s.indexOwedDocument(ctx, document, nil)
-		switch {
-		case ctx.Err() != nil:
-			return tick, ctx.Err()
-		case errors.Is(err, ErrDocNewerContent):
-			s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
-				"artifact", document.id, "error", LoggedError(err))
-		case err != nil:
-			s.log().Error("dispatch: block index skipped a document it could not index",
-				"artifact", document.id, "error", LoggedError(err))
-		case ahead:
-			tick.LiveAhead++
-			if cold && !document.markedAt.IsZero() && s.srv.GetDoc(document.id) == nil {
-				liveAhead[document.id] = document
+		if _, already := ran[document.id]; !already {
+			if err := s.tickDocument(ctx, &tick, liveAhead, document, s.blockPassRun); err != nil {
+				return tick, err
 			}
-		case indexed:
-			tick.Documents++
 		}
 		tick.Cursor.Documents = document.id
 	}
@@ -354,29 +372,132 @@ func (s *Service) ReconcileBlockIndex(ctx context.Context, cursors BlockIndexCur
 	}
 	tick.Full = documentsFull || len(items) == blockIndexItemBatch ||
 		len(itemBlocks) == blockIndexItemBatch || len(texts) == blockIndexItemBatch ||
-		windowsFull || tick.Retired > 0 || eventsFull
+		windowsFull || tick.Retired > 0 || eventsFull || len(tick.Cursor.Unfinished) > 0
 
-	var oldestOwed *time.Time
-	if err := s.store.Pool.QueryRow(ctx, `
-		select (select count(*) from document_block_versions n
-		        where n.version is null and not `+refs.DocumentRetired("n.artifact_id")+`) +
-		       (select count(*) from document_block_versions b
-		        where b.version is not null and `+refs.OwedMarkListed("b", "$1::integer")+`
-		          and not `+refs.DocumentRetired("b.artifact_id")+`),
-		       (select min(owed.owed_at) from (`+refs.OwedBlockIndexDebts+`
-		       ) owed),
-		       (select count(*) from block_grammar_owed),
-		       (select count(*) from refs_grammar_owed),
-		       (select count(*) from comment_block_state where owed_at is not null) +
-		       (select count(*) from message_block_state where owed_at is not null) +
-		       (select count(*) from ask_block_state where owed_at is not null)
-	`, s.markingRule).Scan(&tick.OwedDocuments, &oldestOwed, &tick.OwedItems, &tick.OwedTexts, &tick.OwedItemBlocks); err != nil {
-		return tick, fmt.Errorf("count what is owed a block index: %w", err)
+	if !tick.Cursor.Owed.stands(time.Now()) {
+		if tick.Cursor.Owed, err = s.countOwed(ctx); err != nil {
+			return tick, err
+		}
 	}
-	if oldestOwed != nil {
-		tick.OldestOwedDocumentAt = *oldestOwed
-	}
+	count := tick.Cursor.Owed
+	tick.OwedDocuments, tick.OwedItems, tick.OwedItemBlocks, tick.OwedTexts = count.documents, count.items, count.itemBlocks, count.texts
+	tick.OldestOwedDocumentAt = count.oldestDocumentAt
 	return tick, nil
+}
+
+// resumeUnfinished goes on with the documents whose pass the tick before left unfinished, and answers
+// those. They share the time of one run, and each gets one batch or one read at least, so that a
+// document with a writer that never pauses holds up none of the others.
+func (s *Service) resumeUnfinished(ctx context.Context, tick *BlockIndexTick, liveAhead liveAheadDocuments) (map[string]struct{}, error) {
+	ran := map[string]struct{}{}
+	if len(tick.Cursor.Unfinished) == 0 {
+		return ran, nil
+	}
+	owed, err := s.owedDocumentsAmong(ctx, tick.Cursor.Unfinished)
+	if err != nil {
+		return nil, err
+	}
+	tick.Cursor.Unfinished = nil
+	for _, document := range owed {
+		tick.Cursor.Unfinished = append(tick.Cursor.Unfinished, document.id)
+	}
+	started := time.Now()
+	for _, document := range owed {
+		ran[document.id] = struct{}{}
+		if err := s.tickDocument(ctx, tick, liveAhead, document, s.blockPassRun-time.Since(started)); err != nil {
+			return nil, err
+		}
+	}
+	return ran, nil
+}
+
+// tickDocument runs the pass of one document for up to limit. It answers only the end of ctx: a
+// document that it cannot index is logged and stays owed.
+func (s *Service) tickDocument(ctx context.Context, tick *BlockIndexTick, liveAhead liveAheadDocuments, document owedDocument, limit time.Duration) error {
+	if s.stillLiveAhead(liveAhead, document) {
+		tick.LiveAhead++
+		tick.finished(document.id)
+		return nil
+	}
+	delete(liveAhead, document.id)
+	cold := s.srv.GetDoc(document.id) == nil
+	indexed, ahead, err := s.runBlockPass(ctx, document, nil, limit)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if errors.Is(err, errPassUnfinished) {
+		if !slices.Contains(tick.Cursor.Unfinished, document.id) {
+			tick.Cursor.Unfinished = append(tick.Cursor.Unfinished, document.id)
+		}
+		return nil
+	}
+	tick.finished(document.id)
+	switch {
+	case errors.Is(err, ErrDocNewerContent):
+		s.log().Warn("dispatch: block index skipped a document holding an element this build cannot read",
+			"artifact", document.id, "error", LoggedError(err))
+	case err != nil:
+		s.log().Error("dispatch: block index skipped a document it could not index",
+			"artifact", document.id, "error", LoggedError(err))
+	case ahead:
+		tick.LiveAhead++
+		if cold && !document.markedAt.IsZero() && s.srv.GetDoc(document.id) == nil {
+			liveAhead[document.id] = document
+		}
+	case indexed:
+		tick.Documents++
+	}
+	return nil
+}
+
+func (tick *BlockIndexTick) finished(artifactID string) {
+	tick.Cursor.Unfinished = slices.DeleteFunc(tick.Cursor.Unfinished, func(id string) bool { return id == artifactID })
+}
+
+// OwedCount is what one count of the owed work found. A slow count stands for some ticks: while a
+// release's rule makes every document owed, it reads far more than the 20 documents a tick indexes.
+type OwedCount struct {
+	documents, items, itemBlocks, texts int
+	oldestDocumentAt                    time.Time
+	countedAt                           time.Time
+	took                                time.Duration
+}
+
+const (
+	quickOwedCount = time.Second
+	owedCountRest  = 20
+)
+
+func (c OwedCount) stands(now time.Time) bool {
+	return c.took >= quickOwedCount && now.Sub(c.countedAt) < owedCountRest*c.took
+}
+
+var countOwedStatement = `
+	select (select count(*) from document_block_versions n
+	        where n.version is null and ` + refs.DocumentNotRetired("n.artifact_id") + `) +
+	       (select count(*) from document_block_versions b
+	        where b.version is not null and ` + refs.OwedMarkListed("b", "$1::integer") + `
+	          and ` + refs.DocumentNotRetired("b.artifact_id") + `),
+	       (select min(owed.owed_at) from (` + refs.OwedBlockIndexDebts + `
+	       ) owed),
+	       (select count(*) from block_grammar_owed where kind <> 'message'),
+	       (select count(*) from refs_grammar_owed where kind <> 'message'),
+	       (select count(*) from comment_block_state where owed_at is not null) +
+	       (select count(*) from ask_block_state where owed_at is not null)`
+
+func (s *Service) countOwed(ctx context.Context) (OwedCount, error) {
+	started := time.Now()
+	var count OwedCount
+	var oldest *time.Time
+	if err := s.store.Pool.QueryRow(ctx, countOwedStatement, s.markingRule).Scan(&count.documents, &oldest, &count.items, &count.texts, &count.itemBlocks); err != nil {
+		return OwedCount{}, fmt.Errorf("count what is owed a block index: %w", err)
+	}
+	if oldest != nil {
+		count.oldestDocumentAt = *oldest
+	}
+	count.countedAt = time.Now()
+	count.took = count.countedAt.Sub(started)
+	return count, nil
 }
 
 type windowOwner struct {
@@ -386,7 +507,7 @@ type windowOwner struct {
 	window func(ctx context.Context, id string) (bool, error)
 }
 
-var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk}
+var windowItemKinds = []refs.ItemKind{refs.ItemComment, refs.ItemAsk}
 
 func (s *Service) windowOwners() []windowOwner {
 	owners := []windowOwner{{
@@ -474,26 +595,25 @@ func (s *Service) overtaken(owner string, schema pmdoc.Schema) bool {
 }
 
 func (s *Service) windowDocument(ctx context.Context, artifactID string) (bool, error) {
-	source, err := s.lockWindowSource(ctx, artifactID, pgx.TxOptions{})
-	if errors.Is(err, ErrSchemaChangedDuringRead) {
-		return false, nil
-	}
+	source, err := s.lockWindowSource(ctx, artifactID, "", false)
 	if err != nil {
 		return false, err
 	}
-	defer source.tx.Rollback(ctx)
+	defer func() { _ = source.tx.Rollback(ctx) }()
 	if source.windowless || source.replaced {
 		return false, source.tx.Commit(ctx)
 	}
-	markdown, blocks, err := source.windowText()
 	var reason lastingRefusal
-	if err != nil && !errors.As(err, &reason) {
-		return false, err
+	if source.text.err != nil && !errors.As(source.text.err, &reason) {
+		return false, source.text.err
+	}
+	if reason != "" && source.judged == liveIsHeldByRoom {
+		return false, nil
 	}
 	if reason != "" {
-		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(err))
+		s.log().Warn("dispatch: a document's windows leave out the blocks that its stored content does not give", "artifact", artifactID, "reason", reason.Error(), "error", LoggedError(source.text.err))
 	}
-	if err := refs.WriteDocumentWindows(ctx, source.tx, artifactID, markdown, blocks); err != nil {
+	if stands, err := s.writeSourceWindows(ctx, &source, artifactID, ""); err != nil || !stands {
 		return false, err
 	}
 	if s.overtaken(artifactID, source.schema) {
@@ -633,26 +753,41 @@ func (s *Service) owedDocuments(ctx context.Context, after string) ([]owedDocume
 	if after != "" {
 		cursor = after
 	}
+	return s.readOwedDocuments(ctx, `
+			(select n.artifact_id from document_block_versions n
+			 where n.version is null and ($2::uuid is null or n.artifact_id > $2::uuid)
+			   and not `+refs.DocumentRetired("n.artifact_id")+`
+			 order by n.artifact_id limit $3)
+			union all
+			(select o.artifact_id from document_block_versions o
+			 where o.version is not null and `+refs.OwedMarkListed("o", "$1::integer")+`
+			   and ($2::uuid is null or o.artifact_id > $2::uuid)
+			   and not `+refs.DocumentRetired("o.artifact_id")+`
+			 order by o.artifact_id limit $3)
+	`, s.markingRule, cursor, blockIndexDocumentBatch)
+}
+
+func (s *Service) owedDocumentsAmong(ctx context.Context, artifactIDs []string) ([]owedDocument, error) {
+	return s.readOwedDocuments(ctx, `
+			select o.artifact_id from document_block_versions o
+			where o.artifact_id = any($2::uuid[]) and (o.version is null or `+refs.OwedMarkListed("o", "$1::integer")+`)
+			  and not `+refs.DocumentRetired("o.artifact_id")+`
+			order by o.artifact_id limit $3
+	`, s.markingRule, artifactIDs, len(artifactIDs))
+}
+
+// readOwedDocuments reads the newest version and the due settlement of each document that listed
+// selects, up to its last parameter, $3.
+func (s *Service) readOwedDocuments(ctx context.Context, listed string, args ...any) ([]owedDocument, error) {
 	rows, err := s.store.Pool.Query(ctx, `
 		select b.artifact_id::text,
 		       coalesce((select max(v.number) from artifact_versions v
 		                 where v.artifact_id = b.artifact_id and `+versions.IsDocument("v")+`), 0),
 		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
-		from (
-			(select n.artifact_id from document_block_versions n
-			 where n.version is null and ($1::uuid is null or n.artifact_id > $1::uuid)
-			   and not `+refs.DocumentRetired("n.artifact_id")+`
-			 order by n.artifact_id limit $2)
-			union all
-			(select o.artifact_id from document_block_versions o
-			 where o.version is not null and `+refs.OwedMarkListed("o", "$3::integer")+`
-			   and ($1::uuid is null or o.artifact_id > $1::uuid)
-			   and not `+refs.DocumentRetired("o.artifact_id")+`
-			 order by o.artifact_id limit $2)
-		) b
+		from (`+listed+`) b
 		order by b.artifact_id
-		limit $2
-	`, cursor, blockIndexDocumentBatch, s.markingRule)
+		limit $3
+	`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("list the documents owed a block index: %w", err)
 	}
@@ -682,11 +817,7 @@ func (s *Service) reindexOwedText(ctx context.Context, source refs.Owed) (bool, 
 	case "artifact":
 		return s.drainOwedDocument(ctx, source)
 	case "scope":
-		overtaken, err := s.reindexScope(ctx, source.ID)
-		if err != nil || overtaken {
-			return false, err
-		}
-		return refs.SettleOwed(ctx, s.store.Pool, source)
+		return s.settleScope(ctx, source)
 	}
 	return false, fmt.Errorf("re-index %s %s: not a kind the queue holds", source.Kind, source.ID)
 }
@@ -698,10 +829,6 @@ func oweDocumentIndex(ctx context.Context, exec refs.Execer, artifactID string, 
 	return nil
 }
 
-func queueDocumentIndexOwed(ctx context.Context, tx pgx.Tx, artifactID string, rule int) error {
-	return writeExec(ctx, tx, fmt.Sprintf("owe document %s a block index", artifactID), oweDocumentIndexStatement, artifactID, rule)
-}
-
 var oweDocumentIndexStatement = `
 	insert into document_block_versions (artifact_id, store_owed_at, store_owed_rule)
 	select id, now(), $2::integer from artifacts where id = $1::uuid
@@ -709,6 +836,13 @@ var oweDocumentIndexStatement = `
 		store_owed_at = coalesce(document_block_versions.store_owed_at, excluded.store_owed_at),
 		store_owed_rule = ` + refs.OwedRuleKept("document_block_versions", "excluded.store_owed_rule") + `
 `
+
+func oweDocumentWindows(ctx context.Context, tx pgx.Tx, artifactID string) error {
+	return writeExec(ctx, tx, fmt.Sprintf("owe document %s its windows", artifactID), `
+		update document_block_versions set windows_owed_at = now()
+		where artifact_id = $1::uuid and windows_owed_at is null
+	`, artifactID)
+}
 
 func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool, error) {
 	tx, err := s.store.Pool.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -721,207 +855,83 @@ func (s *Service) drainOwedDocument(ctx context.Context, source refs.Owed) (bool
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	settled, err := refs.SettleOwed(ctx, tx, source)
-	if err != nil || !settled {
+	// A reindex of the document writes the row of document_block_versions before the owed row too.
+	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
 		return false, err
 	}
-	if err := oweDocumentIndex(ctx, tx, source.ID, s.markingRule); err != nil {
+	settled, err := refs.SettleOwed(ctx, tx, source)
+	if err != nil || !settled {
 		return false, err
 	}
 	return true, tx.Commit(ctx)
 }
 
-func (s *Service) reindexScope(ctx context.Context, doc string) (overtaken bool, err error) {
-	sources, err := refs.ScopeSources(ctx, s.store.Pool, doc)
-	if err != nil {
-		return false, err
-	}
-	for _, source := range sources {
-		if source.Kind != "artifact" {
-			_, err := s.reindexScopeSource(ctx, source.Kind, source.ID)
-			switch {
-			case errors.Is(err, errIndexSchemaOvertaken):
-				overtaken = true
-			case err != nil:
-				return false, err
-			}
-			continue
-		}
-		body, _, found, err := refs.SourceText(ctx, s.store.Pool, source.Kind, source.ID)
-		if err != nil {
-			return false, err
-		}
-		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
-			continue
-		}
-		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {
-			return false, err
-		}
-	}
-	return overtaken, nil
-}
-
 var owedBlockIndexCondition = "b.version is null or " + refs.OwedMarkListed("b", "$2::integer")
 
-func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
-	type result struct {
-		indexed, liveAhead bool
-	}
-	made, err := underIndexSchema(ctx, func(ctx context.Context) (result, error) {
-		indexed, liveAhead, err := s.indexOwedDocumentAttempt(ctx, document, settle)
-		return result{indexed: indexed, liveAhead: liveAhead}, err
-	})
-	if errors.Is(err, errIndexSchemaOvertaken) {
-		return false, false, nil
-	}
-	return made.indexed, made.liveAhead, err
-}
-
-func (s *Service) indexOwedDocumentAttempt(ctx context.Context, document owedDocument, settle *refs.Owed) (indexed, liveAhead bool, err error) {
-	if document.version == 0 {
-		return false, false, nil
-	}
-	read, rendered, hasState, err := s.stampedText(ctx, document.id)
-	markdown, blocks := rendered.markdown, rendered.offsets
-	var unreadable error
-	switch {
-	case ctx.Err() != nil:
-		return false, false, ctx.Err()
-	case errors.Is(err, ErrDocumentUnloadable), errors.Is(err, ErrDocOutsideSchema):
-		unreadable = err
-	case errors.Is(err, ErrSchemaChangedDuringRead):
-		return false, false, nil
-	case err != nil:
-		return false, false, err
-	}
-
-	tx, err := s.store.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: wholeVersionBeginQuery})
+// indexPreparedPass writes all that is left of the pass, and answers its event and the number of
+// its writes. The event publishes the new links of the pass. Where each link has a position, the
+// pass has an event only if completes says that the index stood behind the text: an open page
+// loads its reads of the index again at that event.
+func (s *Service) indexPreparedPass(ctx context.Context, tx pgx.Tx, pass *preparedPass, rendered renderedVersion, completes bool) (published model.Event, writes int, err error) {
+	index, err := s.indexRenderedVersion(ctx, tx, rendered)
 	if err != nil {
-		return false, false, err
+		return model.Event{}, 0, err
 	}
-	defer tx.Rollback(ctx)
-	tx = FenceTransactionSchema(ctx, tx)
-	queued, _ := queueWrites(withWholeVersionBound(ctx), tx)
-	owner, _, err := lockArtifactOwner(queued, tx, document.id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, err
-	}
-	if owner.Retired {
-		return false, false, nil
-	}
-	var version int
-	var stored string
-	var stamp *int
-	var declared int
-	var versionAt time.Time
-	var owed bool
-	var markedAt *time.Time
-	err = tx.QueryRow(queued, `
-		select v.number, v.text, v.renderer_version, v.declared, v.created_at,
-		       `+owedBlockIndexCondition+`,
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id)
-		from document_block_versions b
-		join lateral (
-			select latest.number, `+versions.TextOf("latest")+` as text, latest.renderer_version,
-			       coalesce(`+versions.SchemaVersionOf("latest")+`, 0) as declared, latest.created_at
-			from artifact_versions latest
-			where latest.artifact_id = b.artifact_id and `+versions.IsDocument("latest")+`
-			order by latest.number desc limit 1
-		) v on true
-		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &stamp, &declared, &versionAt, &owed, &markedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, false, nil
-	}
-	if err != nil {
-		return false, false, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
-	}
-	if version != document.version || !owed {
-		return false, false, nil
-	}
-	switch {
-	case unreadable != nil || !hasState:
-		if replaced, err := documentReplaced(queued, tx, document.id, read); err != nil || replaced {
-			return false, false, err
+	if completes {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			refs.QueueStandingTexts(b, pass.artifactID, pass.version)
+			return nil
+		}); err != nil {
+			return model.Event{}, 0, err
 		}
-		if unreadable != nil {
-			s.log().Warn("dispatch: block index cannot read the document; its latest version is indexed with no blocks",
-				"artifact", document.id, "error", LoggedError(unreadable))
-		}
-		markdown, blocks = stored, nil
-	default:
-		switch judgeLive(markdown, stored, stamp, declared, markedAt != nil && !owner.Removed) {
-		case liveIsAhead:
-			return false, true, nil
-		case liveIsStray:
-			s.log().Warn("dispatch: block index read text that is not the document's latest version; the document stays owed for a later pass",
-				"artifact", document.id, "version", version)
-			return false, false, nil
-		}
-	}
-	if settle != nil {
-		owes, err := refs.StillOwed(queued, tx, *settle)
-		if err != nil || !owes {
-			return false, false, err
-		}
-	}
-	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
-	if err := s.serviceSeams.runAfterBlockIndexWrite(document.id, err); err != nil {
-		return false, false, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return false, false, err
-	}
-	if published.ID != 0 {
-		s.events.Publish(published)
-	}
-	return true, false, nil
-}
-
-func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int, versionAt time.Time, markdown string, blocks []pmdoc.BlockOffset, tree *pmdoc.Node) (model.Event, error) {
-	eventID, err := versionEventID(ctx, tx, owner, artifactID, version)
-	if err != nil {
-		return model.Event{}, err
-	}
-	publicationSeq := graphstore.LatestEvent
-	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
-	if err != nil {
-		return model.Event{}, err
 	}
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if err := ledger.writes.Send(ctx); err != nil {
-			return model.Event{}, err
+			return model.Event{}, 0, err
 		}
 	}
-	publishes, err := refs.Unstamped(ctx, tx, "artifact", artifactID)
+	publishes, err := refs.Unstamped(ctx, tx, "artifact", pass.artifactID)
 	if err != nil {
-		return model.Event{}, err
+		return model.Event{}, 0, err
 	}
-	payload := model.ReferencesPublishedEventPayload{ArtifactID: artifactID, Version: version}
-	if eventID != graphstore.NoEvent {
-		payload.VersionEventID = &eventID
+	var stamp writequeue.Step
+	if publishes {
+		stamp = func(b *store.WriteBatch) error {
+			refs.QueueStamp(b, "artifact", pass.artifactID)
+			return nil
+		}
 	}
-	var published model.Event
-	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		if publishes {
+	published, err = s.statePass(ctx, tx, pass, index.stated, stamp, completes)
+	return published, index.writes, err
+}
+
+// statePass states what the pass wrote in tx under the event of its version. Where stamp is given,
+// links of the pass have no position: statePass appends the event that publishes them, answers that
+// event, and stamp gives them its position. completes asks for the event without a link too.
+func (s *Service) statePass(ctx context.Context, tx pgx.Tx, pass *preparedPass, stated graphstore.Uncaused, stamp writequeue.Step, completes bool) (published model.Event, err error) {
+	payload := model.ReferencesPublishedEventPayload{ArtifactID: pass.artifactID, Version: pass.version}
+	if pass.eventID != graphstore.NoEvent {
+		payload.VersionEventID = &pass.eventID
+	}
+	err = write(ctx, tx, func(b *store.WriteBatch) error {
+		if stamp != nil || completes {
 			if err := s.events.QueueAppend(b, model.ReferencesPublished.New(model.Event{}, model.Actor{Kind: "system", ID: "block-index"}, payload),
 				func(event model.Event) { published = event }); err != nil {
 				return err
 			}
-			refs.QueueStamp(b, "artifact", artifactID)
 		}
-		graphstore.QueueCaused(b, stated, eventID)
+		if stamp != nil {
+			if err := stamp(b); err != nil {
+				return err
+			}
+		}
+		graphstore.QueueCaused(b, stated, pass.eventID)
 		return nil
-	}); err != nil {
-		return model.Event{}, err
-	}
-	return published, nil
+	})
+	return published, err
 }
 
-func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
+func versionEventID(ctx context.Context, q refs.BatchQueryer, issueKey *string, artifactID string, version int) (int64, error) {
 	eventID := graphstore.NoEvent
 	batch := &pgx.Batch{}
 	restore := store.QueueStatementTimeout(batch, versionEventStatementTimeout)
@@ -934,14 +944,14 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 		          and exists (select 1 from artifacts a where a.id = $2::uuid and a.is_primary))
 		order by id desc
 		limit 1
-	`, owner.IssueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
+	`, issueKey, artifactID, artifactID, strconv.Itoa(version), version == 1).QueryRow(func(row pgx.Row) error {
 		if err := row.Scan(&eventID); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		return nil
 	})
 	restore()
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return graphstore.NoEvent, fmt.Errorf("read the event that recorded version %d of %s: %w", version, artifactID, err)
 	}
 	return eventID, nil

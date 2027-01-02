@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch reads who may see a pull request, a project's repositories and a pull request's author from the pull request's stored head, its links, its title and its branch, and no longer from the record of merged pull requests (`delivery_pull_requests`). Only a deployment that saved the delivery settings (`PUT /api/v2/settings/delivery`) has rows there. In such a deployment:
+  A pull request that only this record tied to an issue of a private project is judged by its stored head, its links, its title and its branch, so a person outside the project can see it. To keep it hidden, link it from an issue of the project.
+  A repository that a project has only through a pull request of this record is no longer one of the project's repositories, so an edge listener withholds the repository's GitHub events from the project's agents. To keep it, link the pull request from the issue.
+  Dispatch no longer reads the default branch of a repository that only this record ties to an issue. To have it read, name the repository on an issue or as a project's default.
+  A Legion task that takes over a pull request stores no author where the stored head has none. There is nothing to do: Dispatch only stores and shows that author.
+  The live view `pipeline` leaves out a CI run whose pull request has no stored head and no link, for a reader who does not see every project. To keep the run, link the pull request from an issue that the reader sees.
+  Where only projects that a reader does not see name a repository, the GitHub proxy no longer shows that reader a pull request that only this record tied to an issue the reader sees. To keep it, link the pull request from that issue.
+time: 2027-01-01T06:17:00Z
+custom:
+  Issue: INFRA-10519

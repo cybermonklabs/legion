@@ -20,9 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func beginRefusedAtItsStep(t *testing.T, service *Service) pgx.Tx {
+func beginRefusedAtItsStep(t *testing.T, service *Service, atStep ...func()) pgx.Tx {
 	t.Helper()
-	refuse := func(context.Context, pgx.Tx) error { return errors.New("a step refused the transaction") }
+	refuse := func(context.Context, pgx.Tx) error {
+		for _, look := range atStep {
+			look()
+		}
+		return errors.New("a step refused the transaction")
+	}
 	tx, err := service.store.Pool.Begin(store.WithFenceStep(context.Background(), refuse))
 	if err != nil {
 		t.Fatalf("begin the write: %v", err)
@@ -119,6 +124,157 @@ func TestACommitRefusedBeforeItsCOMMITLeavesItsRoomAsItWas(t *testing.T) {
 	}
 }
 
+// A rebuild replaces a document's whole stored history and holds off every other rebuild of the
+// document until its transaction ends. Where a step refuses the commit, the stored history, its
+// generation and its clients stand as before, a room loads and writes on that history, and the next
+// rebuild of the document goes through.
+func TestARebuildWhoseCommitIsRefusedLeavesTheHistory(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = time.Hour
+	service.hooks = newTestHooks()
+	seedServiceText(t, service, artifactID, "Kept.\n")
+	closeDocumentRoom(t, service, artifactID)
+	ctx := t.Context()
+	stored := func() historyHead {
+		t.Helper()
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		head, err := transactionHistoryHead(ctx, tx, artifactID)
+		if err != nil {
+			t.Fatalf("read the stored history's head: %v", err)
+		}
+		return head
+	}
+	before, rows := stored(), historyCountOf(t, service, artifactID)
+
+	joined, ledger := service.Join(ctx, beginRefusedAtItsStep(t, service))
+	defer ledger.Discard()
+	if _, err := rebuildJoined(joined, service, artifactID, capRebuildEdit, func() {}); err != nil {
+		t.Fatalf("rebuild the document: %v", err)
+	}
+	if inside, err := transactionHistoryHead(joined, ledger.tx, artifactID); err != nil || inside.generation != before.generation+1 {
+		t.Fatalf("inside the write the history stands at generation %d (%v), want %d", inside.generation, err, before.generation+1)
+	}
+	if _, held := service.rebuilding.Load(artifactID); !held {
+		t.Fatal("the write does not hold the document's rebuild")
+	}
+	if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
+		t.Fatalf("the commit answered %v, want the step's refusal", err)
+	}
+
+	if _, held := service.rebuilding.Load(artifactID); held {
+		t.Error("the refused write still holds the document's rebuild")
+	}
+	if after := stored(); after != before {
+		t.Errorf("the refused rebuild left head %d of generation %d, want %d of %d", after.head, after.generation, before.head, before.generation)
+	}
+	if after := historyCountOf(t, service, artifactID); after != rows {
+		t.Errorf("the refused rebuild left the stored history %+v, want %+v", after, rows)
+	}
+	if retired, err := readRetiredClients(ctx, service.store.Pool, artifactID); err != nil || len(retired) != 0 {
+		t.Errorf("the refused rebuild retired %d clients (%v), want none", len(retired), err)
+	}
+	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
+		t.Fatalf("load the room after the refused rebuild: %v", err)
+	}
+	cursor := residentCursor(t, service, artifactID)
+	if waiting := inFlightVersions(cursor); cursor.heldThrough() != before.head || cursor.historyGeneration() != before.generation || len(waiting) != 0 {
+		t.Fatalf("the room stands at %d of generation %d with %v in flight, want %d of %d and none",
+			cursor.heldThrough(), cursor.historyGeneration(), waiting, before.head, before.generation)
+	}
+	requireRoomStillWrites(t, service, artifactID, 1)
+	closeDocumentRoom(t, service, artifactID)
+
+	if _, err := attemptRebuild(service, artifactID, capRebuildEdit, func() {}); err != nil {
+		t.Fatalf("rebuild the document after the refused rebuild: %v", err)
+	}
+	if after := stored(); after.generation != before.generation+1 {
+		t.Errorf("the next rebuild left generation %d, want %d", after.generation, before.generation+1)
+	}
+	if text := storedMarkdown(t, service.store, artifactID); !strings.Contains(text, "Kept.") || !strings.Contains(text, "Writing again as peer 1.") {
+		t.Errorf("the rebuilt document reads %q, want its text and the room's edit", text)
+	}
+}
+
+// A write on a document whose room is loading holds its versions in the load's record, or in the
+// room's cursor once the load has read the store, so that the room knows which updates it may miss.
+// Where a step refuses the write's commit, neither holds one of them, and the room stands at the
+// stored head, whether its load reads the store after the refusal or had read it before the write.
+func TestAWriteRefusedWhileItsRoomLoadsLeavesTheLoad(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		afterRead bool
+	}{
+		{name: "before the load reads the store"},
+		{name: "after the load read the store", afterRead: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = time.Hour
+			service.hooks = newTestHooks()
+			seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+			closeDocumentRoom(t, service, artifactID)
+			ctx := t.Context()
+			letLoad, loaded := holdRoomLoadAt(t, service, artifactID, row.afterRead)
+			head := storedHead(t, service.store, artifactID)
+
+			var held []int64
+			tx := beginRefusedAtItsStep(t, service, func() {
+				load := service.currentLoad(artifactID)
+				load.mu.Lock()
+				instance := load.instance
+				load.mu.Unlock()
+				if row.afterRead {
+					held = inFlightVersions(&instance.cursor)
+					return
+				}
+				_, held = loadReservations(t, service, artifactID)
+			})
+			if _, _, err := lockArtifactOwner(ctx, tx, artifactID); err != nil {
+				t.Fatal(err)
+			}
+			joined, ledger := service.Join(ctx, tx)
+			defer ledger.Discard()
+			if _, err := service.ApplyOps(joined, artifactID, []model.EditOp{
+				{Op: "insert", Markdown: "Refused.", After: "Second."},
+			}, model.Actor{Kind: "session", ID: "agent-session"}, nil); err != nil {
+				t.Fatalf("write while the room loads: %v", err)
+			}
+			if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
+				t.Fatalf("the commit answered %v, want the step's refusal", err)
+			}
+			if len(held) == 0 {
+				t.Fatal("at the refusing step the loading room held none of the write's versions")
+			}
+			if appended, reserved := loadReservations(t, service, artifactID); len(appended)+len(reserved) != 0 {
+				t.Errorf("after the refusal the load's record holds %v as stored and %v as reserved, want none", appended, reserved)
+			}
+
+			letLoad()
+			if err := testwait.Receive(t, "the room to load", loaded); err != nil {
+				t.Fatalf("load the room after the refusal: %v", err)
+			}
+			cursor := residentCursor(t, service, artifactID)
+			if waiting := inFlightVersions(cursor); cursor.heldThrough() != head || len(waiting) != 0 {
+				t.Fatalf("the loaded room stands at %d with %v in flight, want %d and none", cursor.heldThrough(), waiting, head)
+			}
+			if counters, err := service.RoomCounters(artifactID); err != nil || counters.RoomFailures != 0 {
+				t.Errorf("the refusal failed %d rooms (%v), want none", counters.RoomFailures, err)
+			}
+			requireRoomStillWrites(t, service, artifactID, 1)
+			if text := storedMarkdown(t, service.store, artifactID); strings.Contains(text, "Refused.") {
+				t.Errorf("the store holds the refused write: %q", text)
+			}
+		})
+	}
+}
+
 // A settlement that writes nothing of its own into its room still stores, with its version, the
 // browser edits that the room holds unstored (Ledger.flushThrough). Where a step refuses its commit,
 // the room holds no more than those edits, so it does not fail: each edit is stored once by its own
@@ -134,10 +290,10 @@ func TestARefusedSettlementThatOnlyFlushedAnEditLeavesItsRoom(t *testing.T) {
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+	if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 		t.Fatalf("hold the room's appends: %v", err)
 	}
-	testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+	testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 	typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
 	testwait.Until(t, "Bob's edit to be handed to the room's persistence and held there", func() (int, bool) {
 		return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -165,7 +321,7 @@ func TestARefusedSettlementThatOnlyFlushedAnEditLeavesItsRoom(t *testing.T) {
 		t.Fatalf("after the refusal the document is at version %d and update %d, want %d and %d as before it", number, stored, saved, head)
 	}
 
-	service.hooks.releaseFlushHold(artifactID)
+	service.hooks.releasePersistenceHold(artifactID)
 	waitForLandedAppends(t, service, artifactID)
 	counters, err := service.RoomCounters(artifactID)
 	if err != nil {
@@ -206,10 +362,10 @@ func TestABrowserEditThatARefusedWriteFlushedIsStoredByItsOwnAppend(t *testing.T
 				t.Fatalf("load the room: %v", err)
 			}
 			waitForLandedAppends(t, service, artifactID)
-			if err := service.HoldRoomPersistenceUntilFlush(artifactID, time.Hour); err != nil {
+			if err := service.HoldRoomPersistence(artifactID, time.Hour); err != nil {
 				t.Fatalf("hold the room's appends: %v", err)
 			}
-			testcleanup.Add(t, func() { service.hooks.releaseFlushHold(artifactID) })
+			testcleanup.Add(t, func() { service.hooks.releasePersistenceHold(artifactID) })
 			typeInRoom(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "bob"}, appendBlocks(t, "Bob's paragraph.\n"))
 			testwait.Until(t, "Bob's edit to be handed to the room's persistence and held there", func() (int, bool) {
 				return 0, !service.hasPendingUpdates(artifactID) && service.hasDurableAppend(artifactID)
@@ -226,7 +382,7 @@ func TestABrowserEditThatARefusedWriteFlushedIsStoredByItsOwnAppend(t *testing.T
 				t.Fatal("the agent's write stored no edit of the room with its own, so nothing here is tested")
 			}
 			if row.queued {
-				service.hooks.releaseFlushHold(artifactID)
+				service.hooks.releasePersistenceHold(artifactID)
 				waitForLockWait(t, ctx, service.store, "%pg_advisory_xact_lock%", nil)
 			}
 			if err := ledger.Commit(ctx); !errors.As(err, new(*store.BeforeCommitError)) {
@@ -236,7 +392,7 @@ func TestABrowserEditThatARefusedWriteFlushedIsStoredByItsOwnAppend(t *testing.T
 				if stored := storedMarkdown(t, service.store, artifactID); strings.Contains(stored, "paragraph.") {
 					t.Fatalf("the refused write stored %q, want neither its own text nor the edit it flushed", stored)
 				}
-				service.hooks.releaseFlushHold(artifactID)
+				service.hooks.releasePersistenceHold(artifactID)
 			}
 
 			waitForLandedAppends(t, service, artifactID)

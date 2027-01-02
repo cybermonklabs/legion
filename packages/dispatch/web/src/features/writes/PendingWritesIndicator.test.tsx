@@ -15,17 +15,27 @@ import {
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { keptWriteOf } from "../../__tests__/reloaded-write";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import {
+  ApiError,
+  api,
+  askHandOnRequest,
+  claimReleaseRequest,
+  type WriteBounds,
+  type WriteMethod,
+} from "../../api/client";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
+import { writesOf } from "./useWrites";
+import { defineWriteKind, plainWrite } from "./write-kind";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
-import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import type { Writes } from "./write-store";
 import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 pressEachControlAtItsOwnPlace();
@@ -628,9 +638,15 @@ test("Enter pressed twice on one row's Discard takes that change away and sends 
 
 test("a Retry refused again sends again at once, and another row's Discard waits out the second for a like press alone", async () => {
   await onPageOnFakeClock(async (user, writes) => {
-    const { attempts, row } = await twoRefusedRows(writes, () => Promise.reject(verdict));
+    const { attempts, row } = await twoRefusedRows(
+      writes,
+      () => new Promise((_, reject) => setTimeout(() => reject(verdict), 150))
+    );
     act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
     await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    await tick(150);
     await settle();
     act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
     await tick(150);
@@ -875,6 +891,22 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
     unmount();
     patchIssue.mockRestore();
     tab.close();
+  }
+});
+
+test("the writes indicator keeps the ownership refusal and offers only Discard", async () => {
+  const { client, unmount } = mountIndicator();
+  const reason = "Only the person who turned on the check-in can move it.";
+  try {
+    indicatorWrite(writesOf(client), "Check-in moved", "PATCH", async () => {
+      throw new ApiError(403, { code: "CHECK_IN_NOT_OWNER", error: reason });
+    });
+    const indicator = within(await screen.findByTestId("pending-writes"));
+    await indicator.findByText(`Not saved: Check-in moved — ${reason}`);
+    expect(indicator.getByRole("button", { name: "Discard" })).toBeVisible();
+    expect(indicator.queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    unmount();
   }
 });
 
@@ -1258,12 +1290,12 @@ test("a 500 refusal still reads Not saved with its reason in a line that is no a
   }
 });
 
-async function stoppedIn(method: WriteMethod, label: string) {
+async function stoppedIn(method: WriteMethod, label: string, path = "/api/v1/issues/CORE-1") {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { client, unmount } = mountIndicator();
   indicatorWrite(writesOf(client), label, method, (bounds) => {
-    bounds.sent?.({ method, path: "/api/v1/issues/CORE-1" });
+    bounds.sent?.({ method, path });
     return Promise.reject(refusal);
   });
   await settle();
@@ -1296,6 +1328,84 @@ test("a stopped write that goes under its key says its Retry asks again under th
         `Not confirmed: CORE-1 set to done — it may have been saved. ${sameKeyRetryNote("saved")}`
       )
     ).toBeTruthy();
+  } finally {
+    unmount();
+    realClock();
+  }
+});
+
+test.each([
+  {
+    label: "Ask handed to bob",
+    made: "made",
+    request: askHandOnRequest("ask-1", "bob"),
+    unsure: "Not confirmed: Ask handed to bob — it may have been made.",
+  },
+  {
+    label: "Claim on CORE-1 released",
+    made: "saved",
+    request: claimReleaseRequest("CORE-1"),
+    unsure: "Not confirmed: Claim on CORE-1 released — it may have been saved.",
+  },
+])(
+  "a stopped $label does not say that a Retry makes no difference, now or after a reload",
+  async ({ label, made, request, unsure }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const first = mountIndicator();
+    const said = () =>
+      within(screen.getByTestId("pending-writes")).getByText(/^Not confirmed/).textContent;
+    let unmount = first.unmount;
+    try {
+      act(() => {
+        void writesOf(first.client)
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label,
+            made,
+            method: request.method,
+            presentation: "indicator",
+            write: (bounds) => {
+              bounds.sent?.(request);
+              return Promise.reject(refusal);
+            },
+          })
+          .catch(() => undefined);
+      });
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await jump(30 * 60_000);
+      expect(said()).toBe(unsure);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+      const key = writesOf(first.client).rows()[0]?.key ?? "";
+      const kept = keptWriteOf(key);
+      first.unmount();
+      const second = mountIndicator();
+      unmount = second.unmount;
+      window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+      act(() => writesOf(second.client).resume("alice"));
+      await settle();
+      expect(said()).toBe(unsure);
+    } finally {
+      unmount();
+      realClock();
+      window.sessionStorage.clear();
+    }
+  }
+);
+
+test("a stopped PUT that went under its key says how long its Retry is the same change, and what to check after that", async () => {
+  const path = "/api/v2/members/member%40example.com";
+  const { indicator, unmount } = await stoppedIn("PUT", "Member kind for member", path);
+  try {
+    expect(within(indicator).getByText(/^Not confirmed/u).textContent).toBe(
+      "Not confirmed: Member kind for member — it may have been saved. Retry sends it again. If " +
+        "you retry within 24 hours of the first try, Dispatch makes this change only once. After " +
+        "24 hours, a Retry is a new write, so check first that nobody has made a newer change."
+    );
   } finally {
     unmount();
     realClock();

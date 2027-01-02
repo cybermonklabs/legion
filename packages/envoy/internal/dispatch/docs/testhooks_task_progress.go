@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -252,7 +253,7 @@ func (h *taskProgressSeams) runInPublish(ctx context.Context, tx pgx.Tx) {
 
 func (h *taskProgressSeams) runPublishWritten(ctx context.Context, tx pgx.Tx) {
 	if h.publishWritten != nil {
-		h.publishWritten(ctx, tx.Conn().PgConn().PID())
+		h.publishWritten(ctx, store.ConnForTest(tx).PgConn().PID())
 	}
 }
 
@@ -282,7 +283,11 @@ type taskProgressRecord struct {
 	transaction taskProgressTransaction
 }
 
-func (r *taskProgressRecord) afterBegin(tx pgx.Tx) { r.transaction.pid = tx.Conn().PgConn().PID() }
+func (r *taskProgressRecord) afterBegin(tx pgx.Tx) {
+	if conn := store.ConnForTest(tx); conn != nil {
+		r.transaction.pid = conn.PgConn().PID()
+	}
+}
 
 func (r *taskProgressRecord) afterEnd(err error) {
 	if r.after == nil {

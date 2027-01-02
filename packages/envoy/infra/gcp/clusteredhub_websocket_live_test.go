@@ -131,8 +131,6 @@ func websocketProtectedConsumers(t *testing.T, args *gcp.ClusteredNatsHubArgs) *
 	return pc
 }
 
-var websocketTLS = gcp.WebsocketTLS
-
 func TestClusteredNatsHubWebsocketIdleHandshakeBound(t *testing.T) {
 	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)

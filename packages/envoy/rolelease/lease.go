@@ -14,21 +14,21 @@ const CopyAge = 72 * time.Hour
 const maxEpoch = native.JSONSequenceMax
 
 // Visibility is the projects that a session sees, each once and in bytewise order, where Known, and
-// unknown otherwise.
+// unknown otherwise. A session that is not Limited sees each public project beside them.
 type Visibility struct {
 	Known    bool
 	Projects []string
+	Limited  bool
 }
 
-// Holder is the session that holds a role. Principal is the last one that a claim of it named. Context is the
-// one that claimed last, where a push goes, and Sees is what it sees. If Sees is not known, no push and no
-// wake is held back.
+// Holder is the session that holds a role. Principal is the last one that a claim of it named, as Claim
+// writes it. Context is the one that claimed last, where a push goes, and Sees is what it sees. If Sees is
+// not known, no push and no wake is held back, except of mail that no login may read.
 type Holder struct {
 	Session      string
 	Process      string
 	Principal    string
 	Context      string
-	Owner        string
 	Sees         Visibility
 	ClaimedAt    time.Time
 	HandedBackAt time.Time
@@ -53,8 +53,8 @@ type holderWire struct {
 	Process      string    `json:"process"`
 	Principal    *string   `json:"principal"`
 	Context      string    `json:"context"`
-	Owner        string    `json:"owner"`
 	Sees         *[]string `json:"sees"`
+	Limited      bool      `json:"limited,omitempty"`
 	ClaimedAt    *int64    `json:"claimed_at"`
 	HandedBackAt *int64    `json:"handed_back_at"`
 }
@@ -70,7 +70,7 @@ type leaseWire struct {
 	GoneAt     *int64      `json:"gone_at"`
 }
 
-// WithGap notes that a message of the role ended unread at this time. The epoch stays as it is.
+// WithGap notes at this time that a message of the role ended unread. The epoch stays as it is.
 func (l Lease) WithGap(at time.Time) Lease {
 	if at.After(l.GapAt) {
 		l.GapAt = at
@@ -78,7 +78,7 @@ func (l Lease) WithGap(at time.Time) Lease {
 	return l
 }
 
-// Gap is the last time at which messages of the role ended unread or can have been lost, zero for
+// Gap is when it was last noted that messages of the role ended unread, or when they can have been lost, zero for
 // none. restoredAt is when the store of the role's group was last restored. It counts for 72 hours:
 // a message that was lost then would have ended by now.
 func (l Lease) Gap(restoredAt, now time.Time) time.Time {
@@ -112,8 +112,10 @@ func (l Lease) check() error {
 		return errors.New("the holder never claimed")
 	case h.Context != "" && !native.ValidContextID(h.Context):
 		return fmt.Errorf("%q is no context", h.Context)
+	case h.Sees.Limited && !h.Sees.Known:
+		return errors.New("a holder is limited to projects that nobody knows")
 	default:
-		return errors.Join(checkSession(h.Session, h.Process), checkOwner(h.Owner), checkProjects(h.Sees.Projects),
+		return errors.Join(checkSession(h.Session, h.Process), checkProjects(h.Sees.Projects),
 			checkTimes(l.GapAt, l.GoneAt, h.ClaimedAt, h.HandedBackAt))
 	}
 }
@@ -126,7 +128,7 @@ func EncodeLease(l Lease) ([]byte, error) {
 	}
 	if h := l.Holder; h != nil {
 		wire.Holder = &holderWire{
-			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context, Owner: h.Owner,
+			Session: h.Session, Process: h.Process, Principal: orNull(h.Principal), Context: h.Context, Limited: h.Sees.Limited,
 			ClaimedAt: millis(h.ClaimedAt), HandedBackAt: millis(h.HandedBackAt),
 		}
 		if h.Sees.Known {
@@ -145,8 +147,8 @@ func DecodeLease(role Role, raw []byte) (Lease, error) {
 		}
 		if h := wire.Holder; h != nil {
 			l.Holder = &Holder{
-				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context, Owner: h.Owner,
-				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees)},
+				Session: h.Session, Process: h.Process, Principal: orZero(h.Principal), Context: h.Context,
+				Sees:      Visibility{Known: h.Sees != nil, Projects: orZero(h.Sees), Limited: h.Limited},
 				ClaimedAt: instant(h.ClaimedAt), HandedBackAt: instant(h.HandedBackAt),
 			}
 		}

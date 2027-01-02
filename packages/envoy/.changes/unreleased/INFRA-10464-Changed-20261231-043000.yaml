@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `POST /api/v2/artifacts/{id}/edits` refuses an edit without a token that removes text it does not quote: `428 PRECONDITION_REQUIRED`. Such an edit could remove what another writer added after the caller read the document. The refusal covers a `delete` that names a block or picks a list item by its marker, `delete_row`, `delete_column`, a `retype` of a typed block, and a `replace` that rewrites the typed block around its quote. Read the document, and send the token of that read in `precondition`. Every other operation needs no token. The answer to an edit holds the document's new `token` only when the edit carried the document's token in `precondition.document`, since the sender of any other edit may not have read the whole document. `POST /api/v1/artifacts/{id}/edits` is unchanged.
+time: 2026-12-31T04:30:00Z
+custom:
+  Issue: INFRA-10464

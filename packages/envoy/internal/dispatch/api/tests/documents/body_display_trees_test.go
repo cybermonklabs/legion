@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -22,80 +23,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-const bodyTreeFooter = `<!-- legion: {"session":"s1","phase":"retro"} -->`
-
-func footedBody(words string) string {
-	return apitest.UnshownText(words) + "\n\n" + bodyTreeFooter
-}
-
-func treeStrings(t *testing.T, tree json.RawMessage) []string {
-	t.Helper()
-	var decoded any
-	if err := json.Unmarshal(tree, &decoded); err != nil {
-		t.Fatalf("decode the tree %s: %v", tree, err)
-	}
-	var held []string
-	var walk func(value any)
-	walk = func(value any) {
-		switch value := value.(type) {
-		case string:
-			held = append(held, value)
-		case []any:
-			for _, item := range value {
-				walk(item)
-			}
-		case map[string]any:
-			for _, item := range value {
-				walk(item)
-			}
-		}
-	}
-	walk(decoded)
-	return held
-}
-
 func requireBodyTreeWithoutTheFooter(t *testing.T, what string, answer *httptest.ResponseRecorder, treePath string, words ...string) {
 	t.Helper()
 	tree, held := apitest.ValueAt(t, answer, treePath)
 	if !held {
 		t.Fatalf("%s carries no %s:\n\t%s", what, treePath, answer.Body.String())
 	}
-	requireTreeWithoutTheFooter(t, what, tree, words...)
-}
-
-func requireTreeWithoutTheFooter(t *testing.T, what string, tree json.RawMessage, words ...string) {
-	t.Helper()
-	found := false
-	for _, text := range treeStrings(t, tree) {
-		if strings.Contains(text, "<!--") || strings.Contains(text, "legion:") {
-			t.Errorf("%s's body tree holds the footer as %q, want it drawn as nothing:\n\t%s", what, text, tree)
-		}
-		for _, word := range words {
-			found = found || text == word
-		}
-	}
-	if !found {
-		t.Errorf("%s's body tree holds no text node of %q, want the body's own words kept:\n\t%s", what, words, tree)
-	}
-}
-
-func requireTreeKeepsTheFooter(t *testing.T, what, want string, tree json.RawMessage) {
-	t.Helper()
-	for _, text := range treeStrings(t, tree) {
-		if text == bodyTreeFooter {
-			return
-		}
-	}
-	t.Errorf("%s holds no %q, want %s:\n\t%s", what, bodyTreeFooter, want, tree)
+	apitest.RequireTreeWithoutTheFooter(t, what, tree, words...)
 }
 
 func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
-	spec := "# Spec\n\nThe plan is written here. " + bodyTreeFooter + "\n"
+	spec := "# Spec\n\nThe plan is written here. " + apitest.BodyTreeFooter + "\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "BODYT", "Body trees", spec)
 
-	commentBody := footedBody("A **stored** comment")
+	commentBody := apitest.FootedBody("A **stored** comment")
 	commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": commentBody}, "alice")
 	if commented.Code != http.StatusCreated {
@@ -106,7 +49,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 		t.Fatalf("the comment stored %q, want %q", comment.Body, commentBody)
 	}
 
-	messageBody := footedBody("A **stored** message")
+	messageBody := apitest.FootedBody("A **stored** message")
 	messaged := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
 		map[string]any{"body": messageBody}, "alice")
 	if messaged.Code != http.StatusCreated {
@@ -120,7 +63,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	if asked.Code != http.StatusCreated {
 		t.Fatalf("create the ask: status=%d body=%s", asked.Code, asked.Body.String())
 	}
-	replyBody := footedBody("A **stored** reply")
+	replyBody := apitest.FootedBody("A **stored** reply")
 	replied := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
 		map[string]any{"body": replyBody, "ask_id": apitest.DecodeBody[model.Ask](t, asked).ID}, "alice")
 	if replied.Code != http.StatusCreated {
@@ -132,7 +75,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 		if !held {
 			t.Fatalf("the comment's write stored no body-mode tree of %q", commentBody)
 		}
-		requireTreeWithoutTheFooter(t, "the comment's stored row", stored, "stored")
+		apitest.RequireTreeWithoutTheFooter(t, "the comment's stored row", stored, "stored")
 		if _, latest := testserver.StoredTreeOf(t, database, commentBody); latest {
 			t.Errorf("the comment's write stored a latest-mode tree of %q, which no reader of a body asks for", commentBody)
 		}
@@ -151,7 +94,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 
 	t.Run("a write's own answer", func(t *testing.T) {
 		request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-			map[string]any{"body": footedBody("A **written** comment")}, "alice")
+			map[string]any{"body": apitest.FootedBody("A **written** comment")}, "alice")
 		request.Header.Set(texttrees.Header, "1")
 		written := httptest.NewRecorder()
 		handler.ServeHTTP(written, request)
@@ -181,7 +124,7 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 				t.Errorf("the event log's %s carries no trees[payload.body]", event.Type)
 				continue
 			}
-			requireTreeWithoutTheFooter(t, "the event log's "+event.Type, tree, "stored", "written")
+			apitest.RequireTreeWithoutTheFooter(t, "the event log's "+event.Type, tree, "stored", "written")
 		}
 		if posts == 0 {
 			t.Fatalf("the event log carried no comment.created or message.created: %s", answer.Body.String())
@@ -189,12 +132,12 @@ func TestBodyTreeOfAStoredCommentMessageAndReplyDrawsTheFooterAsNothing(t *testi
 	})
 
 	t.Run("a document keeps the comment", func(t *testing.T) {
-		answer := apitest.TreesRequest(t, handler, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", true)
+		answer := apitest.TreesRequest(t, handler, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", true)
 		tree, held := apitest.ValueAt(t, answer, "markdown_tree")
 		if !held {
 			t.Fatalf("the document's text carries no markdown_tree:\n\t%s", answer.Body.String())
 		}
-		requireTreeKeepsTheFooter(t, "the document's tree", "the comment kept as its author wrote it", tree)
+		apitest.RequireTreeKeepsTheFooter(t, "the document's tree", "the comment kept as its author wrote it", tree)
 	})
 }
 
@@ -205,7 +148,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 
 	t.Run("an Inbox row's subject", func(t *testing.T) {
 		commented := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-			map[string]any{"body": "A **comment** subject " + bodyTreeFooter + "\n\nMore words."}, "alice")
+			map[string]any{"body": "A **comment** subject " + apitest.BodyTreeFooter + "\n\nMore words."}, "alice")
 		if commented.Code != http.StatusCreated {
 			t.Fatalf("create root comment: status=%d body=%s", commented.Code, commented.Body.String())
 		}
@@ -216,7 +159,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 		}
 
 		messaged := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-			map[string]any{"body": "A **message** subject " + bodyTreeFooter + "\n\nMore words."}, "alice")
+			map[string]any{"body": "A **message** subject " + apitest.BodyTreeFooter + "\n\nMore words."}, "alice")
 		if messaged.Code != http.StatusCreated {
 			t.Fatalf("create root message: status=%d body=%s", messaged.Code, messaged.Body.String())
 		}
@@ -227,7 +170,7 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 		}
 
 		asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-			"question": "An **ask** subject " + bodyTreeFooter,
+			"question": "An **ask** subject " + apitest.BodyTreeFooter,
 			"options":  []map[string]string{{"label": "Yes"}},
 		}, "alice")
 		if asked.Code != http.StatusCreated {
@@ -248,32 +191,39 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 		if err := json.Unmarshal(answer.Body.Bytes(), &list); err != nil {
 			t.Fatalf("decode /api/v1/me/replies: %v", err)
 		}
+		subjects := map[string]string{rootComment.ID: "comment", rootMessage.ID: "message", ask.ID: "ask"}
 		seen := map[string]bool{}
 		for _, row := range list.Rows {
-			seen[row.Kind] = true
-			switch row.Kind {
-			case "comment", "message":
-				requireTreeWithoutTheFooter(t, "Inbox "+row.Kind+" row", json.RawMessage(row.SubjectTree), row.Kind)
-			case "ask":
-				requireTreeKeepsTheFooter(t, "Inbox ask row's subject_tree", "ask subjects read in latest mode", json.RawMessage(row.SubjectTree))
+			word, held := subjects[row.ThreadID]
+			if !held {
+				continue
+			}
+			seen[row.ThreadID] = true
+			switch {
+			case word == "ask" && row.Kind == "ask":
+				apitest.RequireTreeKeepsTheFooter(t, "Inbox ask row's subject_tree", "ask subjects read in latest mode", json.RawMessage(row.SubjectTree))
+			case word != "ask" && row.Kind == "comment":
+				apitest.RequireTreeWithoutTheFooter(t, "Inbox "+word+" thread's comment row", json.RawMessage(row.SubjectTree), word)
+			default:
+				t.Errorf("/api/v1/me/replies lists the %s thread as a %s row", word, row.Kind)
 			}
 		}
-		for _, kind := range []string{"comment", "message", "ask"} {
-			if !seen[kind] {
-				t.Errorf("/api/v1/me/replies had no %s row: %s", kind, answer.Body.String())
+		for thread, word := range subjects {
+			if !seen[thread] {
+				t.Errorf("/api/v1/me/replies had no row of the %s thread: %s", word, answer.Body.String())
 			}
 		}
 	})
 
 	t.Run("an ambiguous prefix's first line", func(t *testing.T) {
 		for nth := 1; nth <= 2; nth++ {
-			apitest.SeedAsk(t, database, issue.Key, apitest.ChosenID("ab000001", nth), "An **ask** line "+bodyTreeFooter)
+			apitest.SeedAsk(t, database, issue.Key, apitest.ChosenID("ab000001", nth), "An **ask** line "+apitest.BodyTreeFooter)
 			apitest.SeedExec(t, database, "a comment", `
 				insert into comments (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-			`, apitest.ChosenID("ab000002", nth), issue.Key, apitest.IdPrefixAuthor, "A **comment** line "+bodyTreeFooter)
+			`, apitest.ChosenID("ab000002", nth), issue.Key, apitest.IdPrefixAuthor, "A **comment** line "+apitest.BodyTreeFooter)
 			apitest.SeedExec(t, database, "a message", `
 				insert into messages (id, issue_key, author, body) values ($1::uuid, $2, $3::jsonb, $4)
-			`, apitest.ChosenID("ab000003", nth), issue.Key, apitest.IdPrefixAuthor, "A **message** line "+bodyTreeFooter)
+			`, apitest.ChosenID("ab000003", nth), issue.Key, apitest.IdPrefixAuthor, "A **message** line "+apitest.BodyTreeFooter)
 		}
 		for _, route := range []struct {
 			kind, path, word string
@@ -285,10 +235,10 @@ func TestBodyModeReachesReplySubjectsAndAmbiguousFirstLines(t *testing.T) {
 		} {
 			for _, candidate := range testserver.AmbiguousCandidates(t, handler, route.path, false, true) {
 				if route.bodyMode {
-					requireTreeWithoutTheFooter(t, route.kind+" candidate "+candidate.ID, json.RawMessage(candidate.FirstLineTree), route.word)
+					apitest.RequireTreeWithoutTheFooter(t, route.kind+" candidate "+candidate.ID, json.RawMessage(candidate.FirstLineTree), route.word)
 					continue
 				}
-				requireTreeKeepsTheFooter(t, route.kind+" candidate "+candidate.ID+"'s first_line_tree", "latest mode", json.RawMessage(candidate.FirstLineTree))
+				apitest.RequireTreeKeepsTheFooter(t, route.kind+" candidate "+candidate.ID+"'s first_line_tree", "latest mode", json.RawMessage(candidate.FirstLineTree))
 			}
 		}
 	})
@@ -414,7 +364,7 @@ func TestFirstLineTreesAreChosenPastTheMarkTheirTextStartsWith(t *testing.T) {
 			}
 
 			nodes := apitest.DecodeBody[struct {
-				Rows []core.PersonNodeForTest `json:"rows"`
+				Rows []graph.PersonNodeForTest `json:"rows"`
 			}](t, apitest.TreesRequest(t, handler, "/api/v1/people/alice/nodes", true))
 			found := false
 			for _, node := range nodes.Rows {
@@ -492,19 +442,21 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	const term = "sextantbody"
-	spec := "# Spec\n\nA **document** citing " + term + " here. " + bodyTreeFooter + "\n"
+	spec := "# Spec\n\nA **document** citing " + term + " here. " + apitest.BodyTreeFooter + "\n"
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCHB", "Search body trees", spec)
-
-	commentBody := "A **formatted** comment citing " + term + "\n\n" + bodyTreeFooter
-	if res := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-		map[string]any{"body": commentBody}, "alice"); res.Code != http.StatusCreated {
-		t.Fatalf("create the comment: status=%d body=%s", res.Code, res.Body.String())
+	written := func(what, path, body string) string {
+		t.Helper()
+		res := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+path, map[string]any{"body": body}, "alice")
+		if res.Code != http.StatusCreated {
+			t.Fatalf("create the %s: status=%d body=%s", what, res.Code, res.Body.String())
+		}
+		return apitest.DecodeBody[struct {
+			ID string `json:"id"`
+		}](t, res).ID
 	}
-
-	messageBody := "A **formatted** message citing " + term + "\n\n" + bodyTreeFooter
-	if res := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages",
-		map[string]any{"body": messageBody}, "alice"); res.Code != http.StatusCreated {
-		t.Fatalf("create the message: status=%d body=%s", res.Code, res.Body.String())
+	posts := map[string]string{
+		"comment": written("comment", "/comments", "A **formatted** comment citing "+term+"\n\n"+apitest.BodyTreeFooter),
+		"message": written("message", "/messages", "A **formatted** message citing "+term+"\n\n"+apitest.BodyTreeFooter),
 	}
 
 	var answer displaymodel.SearchResponse
@@ -513,31 +465,36 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 		t.Fatalf("decode the search answer: %v", err)
 	}
 	byKind := make(map[string]displaymodel.SearchResult, len(answer.Results))
+	byID := make(map[string]displaymodel.SearchResult, len(answer.Results))
 	for _, result := range answer.Results {
 		byKind[result.Kind] = result
+		byID[result.ID] = result
 	}
-	for _, kind := range []string{"comment", "message", "document"} {
-		if _, ok := byKind[kind]; !ok {
-			t.Fatalf("search for %q returned kinds %v, want %q: %s", term, byKind, kind, raw.Body.String())
+	if _, ok := byKind["document"]; !ok {
+		t.Fatalf("search for %q returned kinds %v, want a document: %s", term, byKind, raw.Body.String())
+	}
+	for what, id := range posts {
+		if hit, ok := byID[id]; !ok || hit.Kind != "comment" {
+			t.Fatalf("search for %q returned %v, want the %s %s as a comment hit: %s", term, byID, what, id, raw.Body.String())
 		}
 	}
 
-	for _, kind := range []string{"comment", "message"} {
-		t.Run(kind+" hit drops footer", func(t *testing.T) {
-			hit := byKind[kind]
+	for _, what := range []string{"comment", "message"} {
+		t.Run(what+" hit drops footer", func(t *testing.T) {
+			hit := byID[posts[what]]
 			if hit.SnippetTree == nil {
-				t.Fatalf("%s hit carries no snippet_tree", kind)
+				t.Fatalf("%s hit carries no snippet_tree", what)
 			}
-			requireTreeWithoutTheFooter(t, kind+" snippet", json.RawMessage(hit.SnippetTree), "formatted")
+			apitest.RequireTreeWithoutTheFooter(t, what+" snippet", json.RawMessage(hit.SnippetTree), "formatted")
 			highlighted := strings.Join(apitest.HighlightedText(t, json.RawMessage(hit.SnippetTree)), " ")
 			if !strings.Contains(strings.ToLower(highlighted), term) {
-				t.Errorf("%s hit highlights %q, want %q: %s", kind, highlighted, term, hit.SnippetTree)
+				t.Errorf("%s hit highlights %q, want %q: %s", what, highlighted, term, hit.SnippetTree)
 			}
 		})
 	}
 
-	if !strings.Contains(html.UnescapeString(byKind["comment"].Snippet), bodyTreeFooter) {
-		t.Errorf("comment hit's snippet = %q, want the footer kept in the raw snippet field", byKind["comment"].Snippet)
+	if comment := byID[posts["comment"]]; !strings.Contains(html.UnescapeString(comment.Snippet), apitest.BodyTreeFooter) {
+		t.Errorf("comment hit's snippet = %q, want the footer kept in the raw snippet field", comment.Snippet)
 	}
 
 	t.Run("document hit keeps comment", func(t *testing.T) {
@@ -545,7 +502,7 @@ func TestBodyModeSearchHitSnippetsDrawTheFooterAsNothing(t *testing.T) {
 		if hit.SnippetTree == nil {
 			t.Fatalf("document hit carries no snippet_tree")
 		}
-		requireTreeKeepsTheFooter(t, "document hit's snippet_tree", "latest mode", json.RawMessage(hit.SnippetTree))
+		apitest.RequireTreeKeepsTheFooter(t, "document hit's snippet_tree", "latest mode", json.RawMessage(hit.SnippetTree))
 	})
 }
 
@@ -601,7 +558,7 @@ func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "BODYREF")
 	cited := apitest.CreateReferenceAPIIssue(t, handler, "BODYREF")
 	footed := func(words string) string {
-		return apitest.UnshownText(words+" cites dispatch://"+cited.Key+".") + " " + bodyTreeFooter
+		return apitest.UnshownText(words+" cites dispatch://"+cited.Key+".") + " " + apitest.BodyTreeFooter
 	}
 	paragraph := footed("A **document** block")
 	citing := apitest.CreateSpecIssue(t, handler, "BODYREF", paragraph+"\n")
@@ -682,10 +639,10 @@ func TestBodyModeReachesEveryReferenceTextOfAComment(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.body {
-				requireTreeWithoutTheFooter(t, row.name, row.tree(t), "comment")
+				apitest.RequireTreeWithoutTheFooter(t, row.name, row.tree(t), "comment")
 				return
 			}
-			requireTreeKeepsTheFooter(t, row.name, "the footer kept as the latest mode reads it", row.tree(t))
+			apitest.RequireTreeKeepsTheFooter(t, row.name, "the footer kept as the latest mode reads it", row.tree(t))
 		})
 	}
 }

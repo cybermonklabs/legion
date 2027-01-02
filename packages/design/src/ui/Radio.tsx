@@ -1,11 +1,12 @@
 import { Radio as BaseRadio } from "@base-ui/react/radio";
 import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
 import { createContext, type ReactNode, useContext, useId, useRef } from "react";
+import { CHOICE_LOOK } from "./choice-look";
 import { CHOICE, CHOICE_ROW } from "./control-size";
 import { isHeld } from "./held";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
-import { passSendKey } from "./send-key";
+import { isSendKey, passSendKey } from "./send-key";
 
 type RadioLayout = "row" | "list";
 
@@ -107,7 +108,8 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary aria-disabled:cursor-default aria-disabled:opacity-60 data-[checked]:border-primary"
+        className={`${CHOICE_LOOK.radio} relative inline-flex size-4 items-center justify-center text-primary disabled:cursor-default disabled:opacity-60 aria-disabled:opacity-60`}
+        data-design-choice=""
         data-design-focus=""
         id={controlId}
         inputRef={input}
@@ -117,7 +119,7 @@ export function Radio<Value = string>({
           const composing = isInputMethodKey(event.nativeEvent);
           if (composing) event.preventBaseUIHandler();
           onKeyDown?.(event);
-          if (held || composing || event.key !== "Enter" || event.ctrlKey || event.metaKey) return;
+          if (held || composing || event.key !== "Enter" || isSendKey(event)) return;
           if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
         })}
         readOnly={held}

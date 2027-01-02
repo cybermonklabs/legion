@@ -16,10 +16,13 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 	if s.Deps.BrokerTokens == nil {
 		return core.ErrNoBrokerConfigured()
 	}
-	kept, _ := r.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
+	admitted, _, found := core.AdmittedCallerOf(r)
+	kept, socket := r.Context().Value(core.BrokerSocketKeptKey{}).(*core.BrokerSocketKept)
 	var from time.Time
-	if kept != nil {
-		from = kept.Get()
+	if socket {
+		admitted, from = kept.Admitted(), kept.Get()
+	} else if !found {
+		return core.ErrNoAdmittedCaller
 	}
 	if from.IsZero() {
 		from = s.Clock().Now()
@@ -31,9 +34,12 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 	checkCtx, cancel := s.Clock().WithDeadline(r.Context(), from.Add(window))
 	defer cancel()
 
-	_, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
+	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
-		if kept != nil {
+		if err := core.RequireSameBrokerActor(caller, admitted); err != nil {
+			return err
+		}
+		if socket {
 			kept.Set(nextKept)
 		}
 		return nil

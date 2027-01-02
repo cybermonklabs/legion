@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,24 +18,25 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/natslayout/reviewed"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // The role service's storage identity does its work across the accounts, as the auth service admits
 // it at each step: it sits in the role account; its watch on the leases, a push consumer in the
 // leases' account, gives it more values than fit without flow control and then a new one; it puts a
 // copy of role mail, reads it and purges it by its subject and sequence; it writes a group's record
-// and reads it; and the server tells it when its login ends. Its publish of the role mailboxes'
-// barrier, a direct get of a session's projects in fan-out's state, and a direct get of a group's record and a consumer
-// on that bucket are refused by its grant, and the last two also have no way out of the role
-// account for a client there that may send any request.
+// and reads it; and the server tells it when its login ends. Its publish of that stream's barrier,
+// a push to a session, a direct get of a session's newest value in fan-out's state, and a direct get of a
+// group's record and a consumer on that bucket are refused by its grant, and the last two also have no
+// way out of the role account for a client there that may send any request.
 func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 	t.Parallel()
-	leases, groups := kvStream(bus.RoleLeasesBucket), kvStream(bus.RoleGroupsBucket)
+	leases, groups, mailbox := kvStream(bus.RoleLeasesBucket), kvStream(bus.RoleGroupsBucket), topology.RoleMailStreamOf("ACME", "reviewer")
 	leaseKeys, groupKeys := "$KV."+bus.RoleLeasesBucket+".", "$KV."+bus.RoleGroupsBucket+"."
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			sides, added := storeSides(t, natsLayout(t, step), leases, native.RoleMailboxStream, groups, fanoutStream)
+			sides, added := storeSides(t, natsLayout(t, step), leases, mailbox.Name(), groups, fanoutStream)
 			probe := fixture(reviewed.IdentityReadinessProbe, natslayout.RoleAccount)
 			r := startStepRig(t, step, nil, "", append(added, probe)...)
 			side := func(stream string) *natsgo.Conn {
@@ -42,13 +44,13 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 			}
 			leaseSide := side(leases)
 			createIn(t, leaseSide, leases, leaseKeys+">")
-			mail := createIn(t, side(native.RoleMailboxStream), native.RoleMailboxStream, native.RoleMailboxPrefix+">")
+			mail := createIn(t, side(mailbox.Name()), mailbox.Name(), mailbox.Prefix()+">")
 			bucket := createIn(t, side(groups), groups, groupKeys+">")
 			fanoutSide := side(fanoutStream)
 			createIn(t, fanoutSide, fanoutStream, fanoutKeys+">")
-			projects, err := native.ProjectsKey("owner", "ses_a")
+			newest, err := native.FanoutRowKey(0, "ses_a")
 			require.NoError(t, err)
-			storeOn(t, fanoutSide, fanoutKeys+projects, "secret")
+			storeOn(t, fanoutSide, fanoutKeys+newest, "secret")
 			c, err := service(t, r.s.url, natsgrant.KindRoleStorage, "", "")
 			require.NoError(t, err, "the auth service refused the storage identity")
 			require.Equal(t, natslayout.RoleAccount, r.s.account(t, c.Conn))
@@ -73,9 +75,9 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				require.NoError(t, watch.Stop())
 			})
 			t.Run("mail", func(t *testing.T) {
-				subject := native.RoleMailboxPrefix + "ACME.reviewer.m1"
+				subject := mailbox.Prefix() + "ACME.reviewer.m1"
 				sequence := storeOn(t, c.Conn, subject, "for the reviewer")
-				read := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.MSG.GET."+native.RoleMailboxStream, []byte(`{"last_by_subj":"`+subject+`"}`))
+				read := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.MSG.GET."+mailbox.Name(), []byte(`{"last_by_subj":"`+subject+`"}`))
 				var answer struct {
 					Message struct {
 						Subject string `json:"subject"`
@@ -84,11 +86,11 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				}
 				require.NoError(t, json.Unmarshal(read.Data, &answer), "%s", read.Data)
 				require.Equal(t, [2]string{subject, "for the reviewer"}, [2]string{answer.Message.Subject, string(answer.Message.Data)})
-				purged := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.PURGE."+native.RoleMailboxStream,
+				purged := requireAPIAnswer(t, c.Conn, "$JS.API.STREAM.PURGE."+mailbox.Name(),
 					[]byte(`{"filter":"`+subject+`","seq":`+strconv.FormatUint(sequence+1, 10)+`}`))
 				require.True(t, succeeded(t, purged), "%s", purged.Data)
 				require.Zero(t, streamMsgs(t, mail))
-				requireRefusedPublish(t, c, bus.RoleMailboxHoldBarrier, "", []byte("a barrier"))
+				requireRefusedPublish(t, c, mailbox.HoldBarrier(), "", []byte("a barrier"))
 			})
 			t.Run("groups", func(t *testing.T) {
 				key := groupKeys + bus.RoleGroupSmall
@@ -105,9 +107,14 @@ func TestTheRoleServicesStorageWorksAcrossTheAccounts(t *testing.T) {
 				requireNoRespondersTo(t, wide.Conn, create, body)
 				require.False(t, consumerExists(t, bucket, "layout"))
 			})
-			t.Run("projects", func(t *testing.T) {
-				requireRefusedPublish(t, c, fanoutStreamGet+"."+fanoutKeys+projects, "", nil)
-				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+fanoutStream, "", []byte(`{"last_by_subj":"`+fanoutKeys+projects+`"}`))
+			t.Run("newest", func(t *testing.T) {
+				requireRefusedPublish(t, c, fanoutStreamGet+"."+fanoutKeys+newest, "", nil)
+				requireRefusedPublish(t, c, "$JS.API.STREAM.MSG.GET."+fanoutStream, "", []byte(`{"last_by_subj":"`+fanoutKeys+newest+`"}`))
+			})
+			t.Run("push", func(t *testing.T) {
+				live, err := native.SessionLiveSubject("ses_a", strings.Repeat("c", 64))
+				require.NoError(t, err)
+				requireRefusedPublish(t, c, live, "", []byte("mail waits"))
 			})
 			t.Run("login", func(t *testing.T) {
 				msg, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))

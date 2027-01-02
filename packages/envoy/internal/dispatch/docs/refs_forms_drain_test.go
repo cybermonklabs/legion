@@ -113,8 +113,8 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 		t.Fatalf("write the ask: %v", err)
 	}
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
-	if owed := formsOwedRows(t, database); len(owed) != 4 {
-		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources", owed)
+	if owed := formsOwedRows(t, database); len(owed) != 5 {
+		t.Fatalf("the forms queue holds %v after writes an older build makes, want the four sources and the message's comment", owed)
 	}
 
 	tick := reconcileRefsForms(t, service)
@@ -122,11 +122,12 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 	if tick.Texts != 3 || tick.Documents != 1 || tick.OwedTexts != 0 || tick.LiveAhead != 0 || tick.Unindexed != 0 {
 		t.Fatalf("pass = %#v, want three texts and the document indexed and nothing left owed", tick)
 	}
-	if owed := formsOwedRows(t, database); len(owed) != 0 {
-		t.Fatalf("the forms queue holds %v after the pass, want it empty", owed)
+	owed := formsOwedRows(t, database)
+	if _, left := owed["message "+message]; !left || len(owed) != 1 {
+		t.Fatalf("the forms queue holds %v after the pass, want the message's own row alone, which the older build drains", owed)
 	}
 	assertRef(t, database, "comment", comment, "issue", "CORE-2", refsGrammarWritten)
-	assertRef(t, database, "message", message, "issue", "CORE-2", refsGrammarWritten)
+	assertRef(t, database, "comment", message, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "ask", ask, "issue", "CORE-2", refsGrammarWritten)
 	assertRef(t, database, "artifact", notes, "issue", "CORE-2", refsGrammarWritten)
 	holder := holderOf(t, service, notes, "dispatch://CORE-2/plan")
@@ -239,7 +240,7 @@ func indexWhileTheFormsPassWaits(t *testing.T, database *store.Store, service *S
 	letCommit := sync.OnceFunc(func() { close(commit) })
 	defer letCommit()
 	reached := sync.OnceFunc(func() { close(written) })
-	service.afterBlockIndexWrite = func(string) error {
+	service.afterBlockIndexWrite = func(string, int) error {
 		reached()
 		<-commit
 		return nil
@@ -692,6 +693,7 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the document: %v", err)
 		}
+		offsets := blockOffsetsOf(blocks)
 		var versionAt time.Time
 		if err := database.Pool.QueryRow(ctx, `
 			select created_at from artifact_versions where artifact_id = $1 and number = $2
@@ -703,7 +705,10 @@ func TestABlockPassThatLosesTheFenceLeavesTheFormsRowOwed(t *testing.T) {
 			t.Fatalf("begin the index of version %d: %v", version, err)
 		}
 		defer tx.Rollback(ctx)
-		_, _, err = service.indexRenderedVersion(ctx, tx, document, version, versionAt, live, blockOffsetsOf(blocks), nil, nil, nil)
+		_, err = service.indexRenderedVersion(ctx, tx, renderedVersion{
+			artifactID: document, number: version, at: versionAt, markdown: live, blocks: offsets,
+			tree: versionTree(service.logger, document, live, offsets, nil),
+		})
 		if err != nil {
 			t.Fatalf("index version %d: %v", version, err)
 		}

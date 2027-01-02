@@ -1,12 +1,12 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -130,7 +130,7 @@
+@@ -127,7 +127,7 @@
    /// Whether session s may read, confirm, refuse or release under an epoch.
-   def mayAct(s: str, epoch: int, over: bool): str =
-     if (counts(now.lease)) {
--      if (now.lease.kind == "held" and now.lease.holder == s and now.lease.epoch == epoch) "yes" else "superseded"
-+      if (now.lease.kind == "held") "yes" else "superseded"
-     } else if (keyHolds(over) and now.key.session != s) "superseded"
-     else "claim_again"
+   def mayAct(s: str, epoch: int): str =
+     if (not(counts(now.lease))) "claim_again"
+-    else if (now.lease.kind == "held" and now.lease.holder == s and now.lease.epoch == epoch) "yes"
++    else if (now.lease.kind == "held") "yes"
+     else "superseded"
  
+   def sendAnswer(m: str, silent: bool, over: bool): str =

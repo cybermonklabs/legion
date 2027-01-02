@@ -1,23 +1,21 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { ArtifactUploadResponse, CommentWithTrees, Issue } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
-import type { UserEvent } from "@testing-library/user-event";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
-
 import { realClock } from "../../__tests__/fake-clock";
-import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import { lateEndings } from "../../__tests__/late-endings";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
-import type { ArtifactUploadResponse, Issue, Message } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 
 beforeAll(async () => {
@@ -65,9 +63,9 @@ function CurrentRoute(): ReactNode {
 const ANSWER_CARD_KEY = userPreferenceStorageKey("alice", "search.answer-card");
 
 interface Stubs {
-  readonly createAgentMessage: Mock<typeof api.createAgentMessage>;
+  readonly createDirectPost: Mock<typeof api.createDirectPost>;
   readonly createIssue: Mock<typeof api.createIssue>;
-  readonly createMessage: Mock<typeof api.createMessage>;
+  readonly createComment: Mock<typeof api.createComment>;
   readonly patchIssue: Mock<typeof api.patchIssue>;
   readonly queryClient: QueryClient;
   readonly restore: () => void;
@@ -83,8 +81,8 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
     {} as ArtifactUploadResponse
   );
   const patchIssue = spyOn(api, "patchIssue").mockResolvedValue(issue("CORE-7"));
-  const createMessage = spyOn(api, "createMessage").mockResolvedValue({} as Message);
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({} as Message);
+  const createComment = spyOn(api, "createComment").mockResolvedValue({} as CommentWithTrees);
+  const createDirectPost = spyOn(api, "createDirectPost").mockResolvedValue({} as CommentWithTrees);
   const capability = spyOn(api, "getGoingCapability").mockResolvedValue({
     answer: { configured: false, model: "" },
     can_change: false,
@@ -105,15 +103,15 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
       <QueryClientProvider client={queryClient}>
         <KeymapProvider>
           <CurrentRoute />
-          <SearchPalette onClose={() => {}} open />
+          <ShellSearch onClose={() => {}} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
   );
   return {
-    createAgentMessage,
+    createComment,
+    createDirectPost,
     createIssue,
-    createMessage,
     patchIssue,
     queryClient,
     restore: () => {
@@ -123,8 +121,8 @@ function openBar(settings: { label: string; session: string }, answerCard?: "off
         createIssue,
         uploadArtifact,
         patchIssue,
-        createMessage,
-        createAgentMessage,
+        createComment,
+        createDirectPost,
         capability,
       ]) {
         stub.mockRestore();
@@ -167,7 +165,7 @@ test(`Make a new issue from “${words}” hands the focus on at its press`, asy
     expect(screen.queryByRole("option", { name: `Make a new issue from “${words}”` })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Search" }));
     await act(async () => answer.resolve(issue("CORE-7")));
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(bar.createComment).toHaveBeenCalledTimes(1));
   } finally {
     stopFixup();
     bar.restore();
@@ -180,7 +178,7 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
   try {
     await user.click(await offerFor(user));
 
-    await waitFor(() => expect(bar.createMessage).toHaveBeenCalled());
+    await waitFor(() => expect(bar.createComment).toHaveBeenCalled());
     expect(bar.createIssue.mock.calls[0]?.[0]).toEqual({
       labels: ["from-the-bar"],
       project: "CORE",
@@ -192,10 +190,10 @@ test("accepting writes the words as the issue's first criterion, labels it, rout
       name: "verification.md",
     });
     expect(bar.patchIssue.mock.calls[0]?.[1]).toEqual({ route: "session:sess-1" });
-    expect(bar.createMessage.mock.calls[0]?.[1]).toEqual({
+    expect(bar.createComment.mock.calls[0]?.[1]).toEqual({
       body: words,
       delivery: "aside",
-      target: "session:sess-1",
+      mentions: [{ target: "session:sess-1" }],
     });
     await waitFor(() =>
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
@@ -218,7 +216,7 @@ test("with no session configured it makes the issue and says no conversation was
     );
     expect(screen.getByTestId("search-new-issue-said").textContent).toContain("CORE-7 is made");
     expect(bar.patchIssue).not.toHaveBeenCalled();
-    expect(bar.createMessage).not.toHaveBeenCalled();
+    expect(bar.createComment).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
     await user.click(screen.getByText("Open CORE-7"));
     await waitFor(() =>
@@ -250,6 +248,35 @@ test("the search catching up withdraws the row and leaves the line about the pre
   }
 });
 
+test("an offer that a refused create brings back is not marked, so Enter does not press it again", async () => {
+  const user = userEvent.setup();
+  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+  const answer = Promise.withResolvers<Issue>();
+  bar.createIssue.mockImplementation(() => answer.promise);
+  try {
+    await offerFor(user);
+    const input = screen.getByRole("combobox", { name: "Search" });
+    await user.keyboard("{ArrowUp}");
+    expect(input).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: `Make a new issue from “${words}”` }).id
+    );
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(bar.createIssue).toHaveBeenCalledTimes(1));
+    expect(screen.queryByText(`Make a new issue from “${words}”`)).toBeNull();
+
+    await act(async () =>
+      answer.reject(new ApiError(400, { code: "ISSUE_INPUT", error: "the title was refused" }))
+    );
+    await waitFor(() => screen.getByText(`Make a new issue from “${words}”`));
+    expect(input).not.toHaveAttribute("aria-activedescendant");
+    await user.keyboard("{Enter}");
+    expect(bar.createIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("a write refused after the create reports the issue as made and offers to create no more", async () => {
   const user = userEvent.setup();
   const bar = openBar({ label: "from-the-bar", session: "sess-1" });
@@ -265,7 +292,7 @@ test("a write refused after the create reports the issue as made and offers to c
       )
     );
     expect(bar.patchIssue).not.toHaveBeenCalled();
-    expect(bar.createMessage).not.toHaveBeenCalled();
+    expect(bar.createComment).not.toHaveBeenCalled();
     expect(screen.getByTestId("current-route").textContent).toBe("/projects/CORE/issues");
 
     expect(screen.queryByText(`Make a new issue from “${words}”`)).toBeNull();
@@ -279,50 +306,58 @@ test("a write refused after the create reports the issue as made and offers to c
   }
 });
 
-test("a create the person stopped says it may have been made, not that it could not be", async () => {
-  const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
-  try {
-    bar.createIssue.mockRejectedValue(
-      new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
-    );
-    const row = await offerFor(user);
-    jest.useFakeTimers();
-    await userOnFakeClock().click(row);
-    await stopTheLateWrite(bar.queryClient);
-    expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
-      stoppedWriteNote("the new issue", "made", {
-        anew: "Pressing Make a new issue again sends it as a new create.",
-      })
-    );
-  } finally {
-    realClock();
-    bar.restore();
+test.each(lateEndings)(
+  "a create %s says it may have been made, not that it could not be",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+    try {
+      bar.createIssue.mockRejectedValue(
+        new NetworkError("/api/v1/issues", new TypeError("Failed to fetch"))
+      );
+      const row = await offerFor(user);
+      jest.useFakeTimers();
+      await userOnFakeClock().click(row);
+      await end(bar.queryClient, bar.createIssue);
+      expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
+        stoppedWriteNote("the new issue", "made", {
+          anew: "Pressing Make a new issue again sends it as a new create.",
+          stopped,
+        })
+      );
+    } finally {
+      realClock();
+      bar.restore();
+    }
   }
-});
+);
 
-test("a write onto the issue the person stopped says it may have landed, not that it was refused", async () => {
-  const user = userEvent.setup();
-  const bar = openBar({ label: "from-the-bar", session: "sess-1" });
-  try {
-    bar.uploadArtifact.mockRejectedValue(
-      new NetworkError("/api/v1/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
-    );
-    const row = await offerFor(user);
-    jest.useFakeTimers();
-    await userOnFakeClock().click(row);
-    await stopTheLateWrite(bar.queryClient);
-    expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
-      `CORE-7 is made. ${stoppedWriteNote("its first criterion", "made", {
-        anew: "Nothing here makes it again: open CORE-7 to see whether it was.",
-      })}`
-    );
-    expect(bar.patchIssue).not.toHaveBeenCalled();
-  } finally {
-    realClock();
-    bar.restore();
+test.each(lateEndings)(
+  "a write onto the issue %s says it may have landed, not that it was refused",
+  async (_ending, { end, stopped }) => {
+    const user = userEvent.setup();
+    const bar = openBar({ label: "from-the-bar", session: "sess-1" });
+    try {
+      bar.uploadArtifact.mockRejectedValue(
+        new NetworkError("/api/v1/issues/CORE-7/artifacts", new TypeError("Failed to fetch"))
+      );
+      const row = await offerFor(user);
+      jest.useFakeTimers();
+      await userOnFakeClock().click(row);
+      await end(bar.queryClient, bar.uploadArtifact);
+      expect(screen.getByTestId("search-new-issue-said").textContent).toBe(
+        `CORE-7 is made. ${stoppedWriteNote("its first criterion", "made", {
+          anew: "Nothing here makes it again: open CORE-7 to see whether it was.",
+          stopped,
+        })}`
+      );
+      expect(bar.patchIssue).not.toHaveBeenCalled();
+    } finally {
+      realClock();
+      bar.restore();
+    }
   }
-});
+);
 
 async function fileUnderThePreview(answerCard: "off" | "on") {
   const user = userEvent.setup();
@@ -333,10 +368,10 @@ async function fileUnderThePreview(answerCard: "off" | "on") {
       expect(screen.getByTestId("current-route").textContent).toBe("/issues/CORE-7")
     );
     return {
-      agentMessages: bar.createAgentMessage.mock.calls.length,
+      agentMessages: bar.createDirectPost.mock.calls.length,
       created: bar.createIssue.mock.calls.map((call) => call[0]),
       criteria: bar.uploadArtifact.mock.calls.map((call) => [call[0], call[1]]),
-      messages: bar.createMessage.mock.calls.map((call) => [call[0], call[1]]),
+      messages: bar.createComment.mock.calls.map((call) => [call[0], call[1]]),
       routes: bar.patchIssue.mock.calls.map((call) => [call[0], call[1]]),
       said: screen.getByTestId("search-new-issue-said").textContent,
     };
@@ -357,7 +392,9 @@ const filedAlike = {
 test("with the answer card preview off, a new issue from the bar gets its route and the words as its first message, as on main", async () => {
   expect(await fileUnderThePreview("off")).toEqual({
     ...filedAlike,
-    messages: [["CORE-7", { body: words, delivery: "aside", target: "session:sess-1" }]],
+    messages: [
+      ["CORE-7", { body: words, delivery: "aside", mentions: [{ target: "session:sess-1" }] }],
+    ],
     said: "CORE-7 is made, and its first message went to the session sess-1.",
   });
 });

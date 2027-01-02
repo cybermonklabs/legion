@@ -97,7 +97,7 @@ func (s *UnreadableRowSeeds) Question(words string) apitest.UnreadableRowSeed {
 
 func (s *UnreadableRowSeeds) ApprovalRequest(title string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
-		issue := apitest.CreatedIssue(t, "file "+title, s.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+		issue := apitest.CreatedIssue(t, "file "+title, s.Rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": place.Project, "title": title + " in " + place.Project, "spec": "# Spec\n\nA passage to approve.\n", "force": true,
 		}))
 		return OpenApprovalAsk(t, s.Rig.Handler, issue.PrimaryArtifactID), ""
@@ -139,107 +139,90 @@ func (s *UnreadableRowSeeds) AcceptedSuggestion(word string) apitest.UnreadableR
 }
 
 func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
-	writes := []UnreadableRowWrite{
+	writes := apitest.JoinRows("RouteWrites", func(write UnreadableRowWrite) string { return write.Route }, []UnreadableRowWrite{
 		{Route: "PATCH /api/v1/comments/{id}", Method: http.MethodPatch, Path: "/api/v1/comments/{id}",
 			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
 			Missing: apicode.NotFound, Seed: s.Comment("A remark the v1 edit names.")},
-		{Route: "PATCH /api/v2/comments/{id}", Method: http.MethodPatch, Path: "/api/v2/comments/{id}",
-			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
-			Missing: apicode.CommentNotFound, Seed: s.Comment("A remark the v2 edit names.")},
-		{Route: "PUT /api/v2/comments/{id}/body", Method: http.MethodPut, Path: "/api/v2/comments/{id}/body",
-			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
-			Missing: apicode.CommentNotFound, Seed: s.CommentBody("A remark the body's replacement names.")},
 		{Route: "DELETE /api/v1/comments/{id}", Method: http.MethodDelete, Path: "/api/v1/comments/{id}",
 			RefusedBody: map[string]any{"actor": 7}, Missing: apicode.NotFound, Seed: s.Comment("A remark the v1 delete names.")},
-		{Route: "DELETE /api/v2/comments/{id}", Method: http.MethodDelete, Path: "/api/v2/comments/{id}",
-			RefusedBody: map[string]any{"actor": 7}, Missing: apicode.CommentNotFound, Seed: s.Comment("A remark the v2 delete names.")},
 		{Route: "POST /api/v1/comments/{id}/resolve", Method: http.MethodPost, Path: "/api/v1/comments/{id}/resolve",
 			Body: map[string]any{}, RefusedBody: map[string]any{"actor": 7}, namesSession: true, delegation: true,
 			Missing: apicode.NotFound, Seed: s.Comment("A remark the v1 resolve names.")},
-		{Route: "PUT /api/v2/comments/{id}/state resolved", Method: http.MethodPut, Path: "/api/v2/comments/{id}/state",
-			Body: map[string]any{"state": "resolved"}, RefusedBody: map[string]any{"state": "resolved", "actor": 7}, namesSession: true, delegation: true,
-			Missing: apicode.CommentNotFound, Seed: s.Comment("A remark the v2 resolve names.")},
 		{Route: "POST /api/v1/comments/{id}/accept", Method: http.MethodPost, Path: "/api/v1/comments/{id}/accept",
 			Body: map[string]any{}, RefusedBody: map[string]any{"actor": 7},
 			Missing: apicode.NotFound, Seed: s.Suggestion("bravo")},
-		{Route: "PUT /api/v2/comments/{id}/state accepted", Method: http.MethodPut, Path: "/api/v2/comments/{id}/state",
-			Body: map[string]any{"state": "accepted"}, RefusedBody: map[string]any{"state": "accepted", "actor": 7}, delegation: true,
-			Missing: apicode.CommentNotFound, Seed: s.Suggestion("delta")},
 		{Route: "POST /api/v1/comments/{id}/reject", Method: http.MethodPost, Path: "/api/v1/comments/{id}/reject",
 			Body: map[string]any{}, RefusedBody: map[string]any{"actor": 7},
 			Missing: apicode.NotFound, Seed: s.Suggestion("foxtrot")},
-		{Route: "PUT /api/v2/comments/{id}/state rejected", Method: http.MethodPut, Path: "/api/v2/comments/{id}/state",
-			Body: map[string]any{"state": "rejected"}, RefusedBody: map[string]any{"state": "rejected", "actor": 7}, delegation: true,
-			Missing: apicode.CommentNotFound, Seed: s.Suggestion("hotel")},
 		{Route: "POST /api/v1/comments/{id}/reopen", Method: http.MethodPost, Path: "/api/v1/comments/{id}/reopen",
 			Body: map[string]any{}, RefusedBody: map[string]any{"actor": 7},
 			Missing: apicode.NotFound, Seed: s.ResolvedComment("A remark the v1 reopen names.")},
-		{Route: "PUT /api/v2/comments/{id}/state open", Method: http.MethodPut, Path: "/api/v2/comments/{id}/state",
-			Body: map[string]any{"state": "open"}, RefusedBody: map[string]any{"state": "open", "actor": 7}, delegation: true,
-			Missing: apicode.CommentNotFound, Seed: s.ResolvedComment("A remark the v2 reopen names.")},
 		{Route: "PATCH /api/v1/messages/{id}", Method: http.MethodPatch, Path: "/api/v1/messages/{id}",
 			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
 			Missing: apicode.NotFound, Seed: s.Message("A note the v1 edit names.")},
-		{Route: "PATCH /api/v2/messages/{id}", Method: http.MethodPatch, Path: "/api/v2/messages/{id}",
-			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
-			Missing: apicode.MessageNotFound, Seed: s.Message("A note the v2 edit names.")},
 		{Route: "DELETE /api/v1/messages/{id}", Method: http.MethodDelete, Path: "/api/v1/messages/{id}",
 			RefusedBody: map[string]any{"actor": 7}, Missing: apicode.NotFound, Seed: s.Message("A note the v1 delete names.")},
-		{Route: "DELETE /api/v2/messages/{id}", Method: http.MethodDelete, Path: "/api/v2/messages/{id}",
-			RefusedBody: map[string]any{"actor": 7}, Missing: apicode.MessageNotFound, Seed: s.Message("A note the v2 delete names.")},
 		{Route: "POST /api/v1/results/{id}/retract", Method: http.MethodPost, Path: "/api/v1/results/{id}/retract",
 			Body: map[string]any{"reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"reason": 7}, namesSession: true,
 			Missing: apicode.ResultNotFound, Seed: s.Result(false)},
 		{Route: "POST /api/v1/results/{id}/retract, recorded on the public child against its parent's check", Method: http.MethodPost, Path: "/api/v1/results/{id}/retract",
 			Body: map[string]any{"reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"reason": 7}, namesSession: true,
 			Missing: apicode.ResultNotFound, Seed: s.Result(true)},
-		{Route: "PUT /api/v2/results/{id}/state retracted", Method: http.MethodPut, Path: "/api/v2/results/{id}/state",
-			Body: map[string]any{"state": "retracted", "reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
-			Missing: apicode.ResultNotFound, Seed: s.Result(false)},
-		{Route: "PUT /api/v2/results/{id}/state retracted, recorded on the public child against its parent's check", Method: http.MethodPut, Path: "/api/v2/results/{id}/state",
-			Body: map[string]any{"state": "retracted", "reason": apitest.UnreadableRowRetract}, RefusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
-			Missing: apicode.ResultNotFound, Seed: s.Result(true)},
 		{Route: "PATCH /api/v1/asks/{id}", Method: http.MethodPatch, Path: "/api/v1/asks/{id}",
 			Body: map[string]any{"question": "Which way, reworded through /api/v1?"}, RefusedBody: map[string]any{"question": 7}, namesSession: true,
 			Missing: apicode.NotFound, Seed: s.Question("Which way does the v1 reword take?")},
-		{Route: "PATCH /api/v2/asks/{id} question", Method: http.MethodPatch, Path: "/api/v2/asks/{id}",
-			Body: map[string]any{"question": "Which way, reworded through /api/v2?"}, RefusedBody: map[string]any{"question": 7}, namesSession: true,
-			Missing: apicode.AskNotFound, Seed: s.Question("Which way does the v2 reword take?")},
 		{Route: "PUT /api/v1/asks/{id}/asked-of", Method: http.MethodPut, Path: "/api/v1/asks/{id}/asked-of",
 			Body: map[string]any{"asked_of": apitest.BrokerTestPerson}, RefusedBody: map[string]any{"asked_of": 7}, PersonScope: true, PodDecision: true, restrictedLogin: true,
 			Missing: apicode.NotFound, Seed: s.Question("Which way does the v1 hand-on take?")},
-		{Route: "PATCH /api/v2/asks/{id} asked_of", Method: http.MethodPatch, Path: "/api/v2/asks/{id}",
-			Body: map[string]any{"asked_of": apitest.BrokerTestPerson}, RefusedBody: map[string]any{"asked_of": 7}, bodyPersonScope: true,
-			Missing: apicode.AskNotFound, Seed: s.Question("Which way does the v2 hand-on take?")},
 		{Route: "POST /api/v1/asks/{id}/answer", Method: http.MethodPost, Path: "/api/v1/asks/{id}/answer",
 			Body:        map[string]any{"selected": []string{"Yes"}, "expected_edited_at": nil},
 			RefusedBody: map[string]any{"selected": "Yes", "expected_edited_at": nil}, PersonScope: true, approveOnly: true, PodDecision: true,
 			Missing: apicode.NotFound, Seed: s.Question("Which way does the v1 answer take?")},
-		{Route: "PUT /api/v2/asks/{id}/state answered", Method: http.MethodPut, Path: "/api/v2/asks/{id}/state",
-			Body:        map[string]any{"state": "answered", "selected": []string{"Yes"}, "expected_edited_at": nil},
-			RefusedBody: map[string]any{"state": "answered", "selected": "Yes", "expected_edited_at": nil}, approveOnly: true, bodyPersonScope: true,
-			Missing: apicode.AskNotFound, Seed: s.Question("Which way does the v2 answer take?")},
 		{Route: "POST /api/v1/asks/{id}/resolve", Method: http.MethodPost, Path: "/api/v1/asks/{id}/resolve",
 			Body: map[string]any{"kind": "resolved", "reason": apitest.UnreadableRowReason}, RefusedBody: map[string]any{"kind": "resolved", "reason": 7}, namesSession: true,
 			Missing: apicode.NotFound, Seed: s.ApprovalRequest("The v1 resolve's approval request")},
-		{Route: "PUT /api/v2/asks/{id}/state resolved", Method: http.MethodPut, Path: "/api/v2/asks/{id}/state",
-			Body: map[string]any{"state": "resolved", "reason": apitest.UnreadableRowReason}, RefusedBody: map[string]any{"state": "resolved", "reason": 7}, namesSession: true,
-			Missing: apicode.AskNotFound, Seed: s.ApprovalRequest("The v2 resolve's approval request")},
-		{Route: "PUT /api/v2/asks/{id}/state retracted", Method: http.MethodPut, Path: "/api/v2/asks/{id}/state",
-			Body: map[string]any{"state": "retracted", "reason": apitest.UnreadableRowReason}, RefusedBody: map[string]any{"state": "retracted", "reason": 7}, namesSession: true,
-			Missing: apicode.AskNotFound, Seed: s.ApprovalRequest("The v2 retraction's approval request")},
 		{Route: "POST /api/v1/asks/{id}/decline", Method: http.MethodPost, Path: "/api/v1/asks/{id}/decline",
 			Body: map[string]any{"note": apitest.UnreadableRowDecline}, RefusedBody: map[string]any{"note": 7}, PersonScope: true, PodDecision: true,
 			Missing: apicode.NotFound, Seed: s.Question("Which way does the v1 decline take?")},
-		{Route: "PUT /api/v2/asks/{id}/state declined", Method: http.MethodPut, Path: "/api/v2/asks/{id}/state",
-			Body: map[string]any{"state": "declined", "reason": apitest.UnreadableRowDecline}, RefusedBody: map[string]any{"state": "declined", "reason": 7}, bodyPersonScope: true,
-			Missing: apicode.AskNotFound, Seed: s.Question("Which way does the v2 decline take?")},
-	}
+	}, apitest.RowsFor(&unreadableRowWritesByModule, s)...)
 	s.byRoute = make(map[string]UnreadableRowWrite, len(writes))
 	for _, write := range writes {
 		s.byRoute[write.Route] = write
 	}
 	return writes
+}
+
+var unreadableRowWritesByModule apitest.ModuleRows[func(s *UnreadableRowSeeds) []UnreadableRowWrite]
+
+// CheckInWrites are the writes of an issue's check-in, a part of the issue that its key names,
+// which hide the issue as the routes that declare HidesRow hide their row.
+func (s *UnreadableRowSeeds) CheckInWrites() []UnreadableRowWrite {
+	return []UnreadableRowWrite{
+		{Route: "PATCH /api/v2/issues/{key} check_in", Method: http.MethodPatch, Path: "/api/v2/issues/{key}",
+			Body: map[string]any{"check_in": map[string]any{"interval_hours": 4}}, PersonScope: true, Missing: apicode.IssueNotFound,
+			Seed: s.CheckIn("The changed check-in's issue")},
+		{Route: "PATCH /api/v2/issues/{key} check_in null", Method: http.MethodPatch, Path: "/api/v2/issues/{key}",
+			Body: map[string]any{"check_in": nil}, PersonScope: true, Missing: apicode.IssueNotFound,
+			Seed: s.CheckIn("The removed check-in's issue")},
+	}
+}
+
+// CheckIn seeds an issue of its own, since an issue holds one check-in, with a check-in that the
+// person turns on for a session that has worked on the issue, and names that issue.
+func (s *UnreadableRowSeeds) CheckIn(title string) apitest.UnreadableRowSeed {
+	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
+		issue := s.Rig.Issue(t, place.Project, title+" in "+place.Project, map[string]any{"spec": "# Spec\n\nAn issue with a check-in.\n"})
+		edit := apitest.SessionRequest(t, s.Rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts/spec/edits", map[string]any{
+			"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line the session wrote."}},
+			"summary": "The session's line",
+			"actor":   map[string]any{"kind": "session", "id": apitest.BrokerTestSession},
+		})
+		apitest.RequireTaken(t, "the session writes a line of the spec of "+issue, edit, http.StatusOK)
+		thread := SeededID(t, s.Rig.BrokerTokenRig, "comment", "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Report here."})
+		apitest.RequireTaken(t, "turn on the check-in of "+issue, s.Rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue,
+			map[string]any{"check_in": map[string]any{"thread_id": thread, "session_id": apitest.BrokerTestSession}}), http.StatusOK)
+		return issue, ""
+	}
 }
 
 func (s *UnreadableRowSeeds) As(route, row string, seed apitest.UnreadableRowSeed) UnreadableRowWrite {
@@ -429,9 +412,9 @@ func (s *UnreadableRowSeeds) DirectMessage(t *testing.T, _ apitest.UnreadableRow
 	}](t, sent).ID, ""
 }
 
-func (s *UnreadableRowSeeds) partylessMessage(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
+func (s *UnreadableRowSeeds) olderDirectMessage(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
 	id := uuid.NewString()
-	apitest.SeedExec(t, s.Rig.Database, "a direct message with no node", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
+	apitest.SeedExec(t, s.Rig.Database, "a direct message an older build wrote", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
 		id, nil, apitest.UnreadableRowOwnerAuthor, "A direct message an older build wrote.", "session:"+apitest.UnreadableRowRecipient)
 	return id, ""
 }
@@ -488,10 +471,10 @@ func (s *UnreadableRowSeeds) askOn(file string) apitest.UnreadableRowSeed {
 }
 
 func (s *UnreadableRowSeeds) NoProject(private apitest.UnreadableRowPlace, file string) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded) {
-	const noParties = "of a direct message with no parties"
+	const ofOlderBuild = "of a direct message an older build wrote"
 	var writes []UnreadableRowWrite
 	for _, route := range apitest.UnreadableRowMessageRoutes {
-		writes = append(writes, s.As(route, apitest.UnreadableRowBetweenParties, s.DirectMessage), s.As(route, noParties, s.partylessMessage))
+		writes = append(writes, s.As(route, apitest.UnreadableRowBetweenParties, s.DirectMessage), s.As(route, ofOlderBuild, s.olderDirectMessage))
 	}
 	fileComment := s.commentOn(file)
 	for _, route := range apitest.UnreadableRowCommentRoutes {
@@ -525,25 +508,22 @@ func (s *UnreadableRowSeeds) Sessions() {
 	SeedMember(s.T, s.Rig.Database, s.Rig.Deps, apitest.ListedPerson, "full", "")
 }
 
-func (s *UnreadableRowSeeds) writePartiedMessage(t *testing.T, id, author string, parties ...string) {
-	actor := `{"kind":"user","id":"` + author + `"}`
-	apitest.SeedExec(t, s.Rig.Database, "a direct message", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-		id, nil, actor, "A direct message between a person and a session.", parties[len(parties)-1])
-	apitest.SeedExec(t, s.Rig.Database, "the direct message's node", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
-		values ('message', $1, 'message', 'project', 'live', now(), $2::jsonb, 0, $3::text[])`, id, actor, parties)
+func (s *UnreadableRowSeeds) writeDirectPost(t *testing.T, id, author, session string) {
+	apitest.SeedExec(t, s.Rig.Database, "a direct post", `insert into comments (id, direct_session_id, author, body) values ($1::uuid, $2, $3::jsonb, $4)`,
+		id, session, `{"kind":"user","id":"`+author+`"}`, "A direct message between a person and a session.")
 }
 
-func (s *UnreadableRowSeeds) partiedMessage(author string, parties ...string) apitest.UnreadableRowSeed {
+func (s *UnreadableRowSeeds) DirectPost(author, session string) apitest.UnreadableRowSeed {
 	return func(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
 		id := uuid.NewString()
-		s.writePartiedMessage(t, id, author, parties...)
+		s.writeDirectPost(t, id, author, session)
 		return id, ""
 	}
 }
 
 func (s *UnreadableRowSeeds) Admitted(private apitest.UnreadableRowPlace) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded) {
 	const ofAdmitted = "whose conversation every open viewer reads"
-	admittedMessage := s.partiedMessage(apitest.UnreadableRowRestricted, "person:"+apitest.UnreadableRowRestricted, "session:"+apitest.UnreadableRowSesPub)
+	admittedMessage := s.DirectPost(apitest.UnreadableRowRestricted, apitest.UnreadableRowSesPub)
 	admittedFile := s.FileOf(apitest.UnreadableRowSesPub)
 	var writes []UnreadableRowWrite
 	for _, route := range apitest.UnreadableRowMessageRoutes {
@@ -561,7 +541,7 @@ func (s *UnreadableRowSeeds) Admitted(private apitest.UnreadableRowPlace) ([]Unr
 
 func (s *UnreadableRowSeeds) RefusedParty(private apitest.UnreadableRowPlace) ([]UnreadableRowWrite, []apitest.UnreadableRowSeeded, UnreadableRowWrite, apitest.UnreadableRowSeeded) {
 	const ofRefusedParty = "of a direct message whose person party may not read its session"
-	refusedPartyMessage := s.partiedMessage(apitest.UnlistedPerson, "person:"+apitest.UnlistedPerson, "session:"+apitest.UnreadableRowSesPubOwner)
+	refusedPartyMessage := s.DirectPost(apitest.UnlistedPerson, apitest.UnreadableRowSesPubOwner)
 	var writes []UnreadableRowWrite
 	for _, route := range apitest.UnreadableRowMessageRoutes {
 		writes = append(writes, s.As(route, ofRefusedParty, refusedPartyMessage))
@@ -581,7 +561,7 @@ func (s *UnreadableRowSeeds) Short(public apitest.UnreadableRowPlace, file strin
 		return rows
 	}
 	shortMessage := shortRows(s.Message("A note a short id names."), func(t *testing.T, id string) {
-		s.writePartiedMessage(t, id, apitest.BrokerTestPerson, "person:"+apitest.BrokerTestPerson, "session:"+apitest.UnreadableRowConversation)
+		s.writeDirectPost(t, id, apitest.BrokerTestPerson, apitest.UnreadableRowConversation)
 	})
 	shortComment := shortRows(s.Comment("A remark a short id names."), func(t *testing.T, id string) { s.writeFileComment(t, file, id) })
 	shortAsk := shortRows(s.resolvedAsk("Which way, named by a short id?"), func(t *testing.T, id string) { s.writeFileAsk(t, file, id) })

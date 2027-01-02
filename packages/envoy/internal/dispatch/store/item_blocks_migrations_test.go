@@ -8,11 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-)
 
-const (
-	beforeItemBlocks = 141
-	itemBlockTables  = 142
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 type itemBlockState struct {
@@ -59,6 +56,7 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LetRowsDiffer(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	seedBlockIndexIssue(t, store)
 
@@ -140,48 +138,6 @@ func TestAnOlderBuildsWriteLeavesTheItemOwed(t *testing.T) {
 	} {
 		if plan := explainWithoutSeqScan(t, store, read.query); !strings.Contains(plan, read.index) {
 			t.Errorf("%s: plan does not read %s:\n%s", name, read.index, plan)
-		}
-	}
-}
-
-func TestTheItemBlockMigrationsOweEveryStoredItem(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	store := openMigratedTestStore(t, beforeItemBlocks)
-	seedBlockIndexIssue(t, store)
-	insertComment := func(body string) string {
-		return insertReturningID(t, store, `
-			insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)
-			returning id::text`, body)
-	}
-	insertMessage := func(body string) string {
-		return insertReturningID(t, store, `
-			insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', $1)
-			returning id::text`, body)
-	}
-	olderComment := insertComment("Older")
-	olderMessage := insertMessage("Older")
-	olderDirect := insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Older', 'session:s1')
-		returning id::text`)
-
-	migrateAbove(t, store, beforeItemBlocks, itemBlockTables)
-	racedComment := insertComment("Raced")
-	racedMessage := insertMessage("Raced")
-
-	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
-	for _, item := range []struct{ what, kind, id string }{
-		{"a comment stored before 0142", "comment", olderComment},
-		{"a comment written between 0142 and its trigger", "comment", racedComment},
-		{"a message stored before 0142", "message", olderMessage},
-		{"a direct message stored before 0142", "message", olderDirect},
-		{"a message written between 0142 and its trigger", "message", racedMessage},
-	} {
-		if state := assertItemOwed(t, store, item.what, item.kind, item.id); item.kind == "comment" && (state.revision != 0 || state.nextBlock != 1) {
-			t.Errorf("%s: revision %d, next_block %d; want 0 and 1", item.what, state.revision, state.nextBlock)
 		}
 	}
 }

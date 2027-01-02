@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -425,7 +426,7 @@ func dispatchLeadTimes(t *testing.T, reader *telemetry.Reader) {
 func dispatchPublicReads(t *testing.T, store *telemetrytest.Store) {
 	// read counts the rows of project in view as login, those filter keeps; a project view is read
 	// over the fixture's window.
-	read := func(login telemetry.Login, view, project, filter string) int {
+	read := func(login eventstoreaccess.Login, view, project, filter string) int {
 		t.Helper()
 		query := "SELECT count() FROM events." + view + " WHERE project = '" + project + "'" + filter
 		if strings.HasPrefix(view, "project_") {
@@ -530,13 +531,6 @@ func dispatchHiddenBoardWithoutFilter(t *testing.T, reader *telemetry.Reader) {
 	}
 }
 
-// The reader's statements, sent to a server of the test's own that records each and answers a row
-// of events.issue_stage_figures as ClickHouse's JSONEachRow writes it: every statement keeps the
-// scope's project and the viewer's projects (has(...)), each a quoted literal, and asks for
-// JSONEachRow; the window views take the project's issues as 'DR-%' and the window to the
-// millisecond; a DateTime64 column decodes as a UTC time and NULL as nil. A scope whose project or
-// visible project is no project key, and an issue of another project, are refused before any
-// statement; no issue is no statement; and a deployment with no read login has no reader.
 func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	t.Parallel()
 	var (
@@ -581,7 +575,7 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	if wanted, _ := json.Marshal(want); string(got) != string(wanted) {
 		t.Errorf("the reader decodes events.issue_stage_figures' rows as\n%s\nwant\n%s", got, wanted)
 	}
-	if _, err := reader.IssueSegments(ctx, scope, []string{"DR-1"}); err != nil {
+	if _, err := reader.IssueSegments(ctx, scope, []string{"DR-1", "DR-10"}); err != nil {
 		t.Fatal(err)
 	}
 	since, until := readsSince, readsUntil.In(time.FixedZone("UTC+2", 2*3600))
@@ -606,7 +600,7 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 	)
 	reads := []string{
 		"FROM events.issue_stage_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1', 'DR-2')\n",
-		"FROM events.issue_segment_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1')\n",
+		"FROM events.issue_segment_figures\nWHERE " + viewer + " AND issue_key IN ('DR-1', 'DR-10')\n",
 		"FROM events.stage_stats(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
 		"FROM events.issue_type_summaries(issues = 'DR-%', " + window + "\nWHERE " + viewer + "\n",
 		"FROM events.project_ci_runs(project = 'DR', " + window + "\nWHERE " + viewer + "\n",
@@ -641,8 +635,8 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 			_, err := reader.IssueSegments(ctx, scope, []string{"DR-1", "DH-1"})
 			return err
 		}},
-		{"an issue that is no issue key", func() error {
-			_, err := reader.IssueStages(ctx, scope, []string{"DR-1') OR ('1"})
+		{"an issue of another project in a stage read", func() error {
+			_, err := reader.IssueStages(ctx, scope, []string{"DR-1", "DH-1"})
 			return err
 		}},
 	} {
@@ -650,12 +644,23 @@ func TestTheReadersStatementsKeepTheViewersProjects(t *testing.T) {
 			t.Errorf("the reader reads a scope of %s", refused.what)
 		}
 	}
+	for _, issue := range []string{"DR-0", "DR-00", "DR-007", "dr-1", "DR-1.5", "DR-1x", "DR-", "DR 7", "DR-1\n", "DR-1') OR ('1"} {
+		if _, err := reader.IssueSegments(ctx, scope, []string{"DR-1", issue}); err == nil {
+			t.Errorf("the reader reads segments of %q, which is no issue key", issue)
+		}
+		if _, err := reader.IssueStages(ctx, scope, []string{"DR-1", issue}); err == nil {
+			t.Errorf("the reader reads stages of %q, which is no issue key", issue)
+		}
+	}
 	if rows, err := reader.IssueSegments(ctx, scope, nil); rows != nil || err != nil {
 		t.Errorf("the reader's read of no issue = %v, %v, want none", rows, err)
+	}
+	if rows, err := reader.IssueStages(ctx, scope, nil); rows != nil || err != nil {
+		t.Errorf("the reader's stage read of no issue = %v, %v, want none", rows, err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(statements) != len(reads) {
-		t.Errorf("the refused reads and the read of no issue sent %q, want no statement", statements[len(reads):])
+		t.Errorf("the refused reads and the reads of no issue sent %q, want no statement", statements[len(reads):])
 	}
 }

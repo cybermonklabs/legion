@@ -46,7 +46,7 @@ const PersonTradeVariable = "PERSON_SIGNIN_TRADE"
 
 const PersonTradeOff = "off"
 
-var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "LEGION_PRIVATE_NAME_RULES", "NATS_NKEY_SEED", ClaudeModelKeyCommandSecret}
+var LaunchSecrets = []string{"ENVOY_TOKEN", "LEGION_GIT_ORIGIN_CA", "NATS_NKEY_SEED", ClaudeModelKeyCommandSecret}
 
 func urlPassword(value string) bool {
 	for rest := value; ; {
@@ -79,6 +79,8 @@ func PaneVariableRefusal(name, value string) string {
 		return "every launch sets it (the role catalog the agent runs)"
 	case name == RoleTypeVariable:
 		return "the launch of a custom plan role sets it (the type of its step, which picks its skills)"
+	case name == GeneratedRetroVariable:
+		return "the daemon sets it only when it generates the retrospective"
 	case name == GitBaseURLVariable:
 		return "the daemon tells every launch its git base URL itself (git_base_url in legion.yaml)"
 	}

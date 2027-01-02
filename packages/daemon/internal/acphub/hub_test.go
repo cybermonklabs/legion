@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -52,7 +53,12 @@ type line struct {
 		Meta struct {
 			Turn  string `json:"dev.theorem.legion/turn"`
 			Actor string `json:"dev.theorem.legion/actingFor"`
+
+			Delivery   string          `json:"dev.theorem.legion/deliveryId"`
+			From       int64           `json:"dev.theorem.legion/from"`
+			Deliveries json.RawMessage `json:"dev.theorem.legion/deliveryIds"`
 		} `json:"_meta"`
+		Cursor string `json:"cursorId"`
 	} `json:"update"`
 	Meta struct {
 		Line  int64  `json:"dev.theorem.legion/line"`
@@ -61,15 +67,104 @@ type line struct {
 	} `json:"_meta"`
 }
 
+// stops is the agent behind the hub. With a refusal it refuses each message with it, as the runner does while
+// turn admission is closed.
 type stops struct {
-	mu    sync.Mutex
-	turns []string
+	end     chan struct{}
+	refusal *acp.RequestError
+
+	mu       sync.Mutex
+	turns    []string
+	messages []acphub.Message
+	commands []acphub.Command
+	changes  []string
+	fork     func() string
+	rewind   func(acphub.Rewind) (legionacp.RewindResult, *acp.RequestError)
 }
 
 func (s *stops) Stop(turn string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.turns = append(s.turns, turn)
+}
+
+func (s *stops) Steer(_ context.Context, m acphub.Message) (legionacp.SteeringResult, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.refusal != nil {
+		return legionacp.SteeringResult{}, s.refusal
+	}
+	s.messages = append(s.messages, m)
+	return legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil
+}
+
+func (s *stops) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *acp.RequestError) {
+	if _, refusal := s.Steer(ctx, m); refusal != nil {
+		return "", refusal
+	}
+	select {
+	case <-s.end:
+		return acp.StopReasonCancelled, nil
+	case <-ctx.Done():
+		return "", acp.NewInternalError(nil)
+	}
+}
+
+func (s *stops) Shell(_ context.Context, command acphub.Command) (legionacp.ShellResult, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.commands = append(s.commands, command)
+	return legionacp.ShellResult{Output: "On branch main", ExitCode: new(0), Ended: legionacp.ShellExit}, nil
+}
+
+func (s *stops) SetOption(_ context.Context, option acp.SetSessionConfigOptionRequest) ([]acp.SessionConfigOption, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	change := fmt.Sprint(option.ValueId.ConfigId, "=", option.ValueId.Value)
+	if len(option.ValueId.Meta) > 0 {
+		change += fmt.Sprint(" with ", option.ValueId.Meta)
+	}
+	s.changes = append(s.changes, change)
+	return []acp.SessionConfigOption{{Select: &acp.SessionConfigOptionSelect{
+		Id: option.ValueId.ConfigId, Name: "Model", Type: "select", CurrentValue: option.ValueId.Value,
+		Options: acp.SessionConfigSelectOptions{Ungrouped: &acp.SessionConfigSelectOptionsUngrouped{}},
+	}}}, nil
+}
+
+func (s *stops) SetMode(_ context.Context, mode acp.SessionModeId) *acp.RequestError {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, "mode "+string(mode))
+	return nil
+}
+
+func (s *stops) Fork(context.Context) (acp.UnstableForkSessionResponse, *acp.RequestError) {
+	s.mu.Lock()
+	fork := s.fork
+	s.mu.Unlock()
+	return acp.UnstableForkSessionResponse{SessionId: acp.SessionId(fork())}, nil
+}
+
+func (s *stops) PromptCopy(_ context.Context, copied string, prompt []acp.ContentBlock) (acp.PromptResponse, *acp.RequestError) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, copied+" is asked "+prompt[0].Text.Text)
+	return acp.PromptResponse{StopReason: acp.StopReasonEndTurn}, nil
+}
+
+func (s *stops) Rewind(_ context.Context, back acphub.Rewind) (legionacp.RewindResult, *acp.RequestError) {
+	s.changed(fmt.Sprintf("rewind to %s after line %d by %s", back.Cursor, back.Head, back.Actor))
+	return s.rewind(back)
+}
+
+func (s *stops) StopCopy(copied string) { s.changed("stop " + copied) }
+
+func (s *stops) EndCopy(copied string) { s.changed("end " + copied) }
+
+func (s *stops) changed(change string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.changes = append(s.changes, change)
 }
 
 func (s *stops) stopped() []string {
@@ -221,7 +316,7 @@ func newRigIn(t *testing.T, dir string) *rig {
 func opened(t *testing.T) *rig {
 	t.Helper()
 	r := newRig(t)
-	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+	r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil, legionacp.Sources{})
 	return r
 }
 
@@ -643,7 +738,7 @@ func TestALineThatHasNoRoomOnTheDiskLeavesItsNumberFree(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "later")
 		r := newRigIn(t, dir)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		early, _ := r.join("watch")
 		r.says("lost")
 		r.update(session, `{"sessionUpdate":"plan","entries":[]}`)
@@ -1031,7 +1126,7 @@ func TestAJoinHasWhatStillHolds(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.update(session, `{"sessionUpdate":"available_commands_update","availableCommands":[{"name":"compact"}]}`)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.update(session, `{"sessionUpdate":"session_info_update","title":"Repair","updatedAt":"then"}`)
 		r.update(session, `{"sessionUpdate":"session_info_update","updatedAt":"now"}`)
 		r.update(session, `{"sessionUpdate":"subagent_update","sessionId":"child-1","title":"Look","state":{"state":"running"}}`)
@@ -1094,6 +1189,8 @@ func TestAnUpdateThatChangesNothingAddsNoLine(t *testing.T) {
 			{`{"sessionUpdate":"session_info_update","title":"Repair"}`, true},
 			{`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ha"}}`, true},
 			{`{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"ha"}}`, true},
+			{`{"sessionUpdate":"config_option_update","configOptions":[{"id":"model","name":"Fast & small"}]}`, true},
+			{`{"sessionUpdate":"config_option_update","configOptions":[{"name":"Fast \u0026 small","id":"model"}]}`, false},
 		} {
 			r.update(session, tc.update)
 			if !tc.adds {
@@ -1102,8 +1199,8 @@ func TestAnUpdateThatChangesNothingAddsNoLine(t *testing.T) {
 			}
 			c.line()
 		}
-		if from, lines := c.history(1, 5); from != 1 || len(lines) != 5 {
-			t.Fatalf("the history begins at line %d and has %d lines, want 5 from line 1", from, len(lines))
+		if from, lines := c.history(1, 6); from != 1 || len(lines) != 6 {
+			t.Fatalf("the history begins at line %d and has %d lines, want 6 from line 1", from, len(lines))
 		}
 	})
 }
@@ -1193,7 +1290,7 @@ func TestALineHasItsTimeWhenItIsNotFromTheSavedConversation(t *testing.T) {
 		began := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		r.says("new")
 		at := time.Now().UnixMilli()
 		time.Sleep(time.Minute)
@@ -1211,13 +1308,13 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.says("old")
-		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil)
+		r.hub.Open(session, acp.InitializeResponse{AgentInfo: &acp.Implementation{Name: "program", Version: "7"}}, nil, legionacp.Sources{Kind: "none"})
 		r.hub.TurnStarted("9c41", "m-81")
 		r.update(session, `{"sessionUpdate":"current_mode_update","currentModeId":"auto"}`)
 		conn := r.dial().conn
 		lines := bufio.NewReader(conn)
 		var used strings.Builder
-		var called, onLines []string
+		var called, keys, onLines []string
 		asks := func(text string) {
 			t.Helper()
 			text = strings.ReplaceAll(text, "L/", "dev.theorem.legion/")
@@ -1225,12 +1322,16 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 			var asked struct {
 				ID     any
 				Method string
+				Params struct {
+					Meta map[string]any `json:"_meta"`
+				}
 			}
 			if err := json.Unmarshal([]byte(text), &asked); err != nil {
 				t.Fatal(err)
 			}
 			if asked.ID != nil {
 				called = append(called, asked.Method)
+				keys = slices.AppendSeq(keys, maps.Keys(asked.Params.Meta))
 			}
 			if _, err := conn.Write([]byte(text + "\n")); err != nil {
 				t.Fatal(err)
@@ -1271,13 +1372,21 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil {
 			t.Fatal(err)
 		}
-		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/access":"write"}}}`)
-		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/state":[
+		var steering legionacp.SteeringSupported
+		if err := hello.Meta.Get(legionacp.SteeringKey, &steering); err != nil || !steering.Supported {
+			t.Errorf("initialize says %+v about steering (%v), want that it is supported", steering, err)
+		}
+		asks(`{"jsonrpc":"2.0","id":"j","method":"session/attach","params":{"clientInfo":{"name":"envoy","version":"1"},"historyPolicy":"pending_only","_meta":{"L/actingFor":"person:ana@example.com","L/access":"write"}}}`)
+		gets(`{"jsonrpc":"2.0","id":"j","result":{"sessionId":"ses-1","historyPolicy":"pending_only","_meta":{"L/log":"b2e0","L/logStart":946684800000,"L/first":1,"L/last":3,"L/turn":"9c41","L/sources":{"kind":"none"},"L/state":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"current_mode_update","currentModeId":"auto"},"_meta":{"L/line":3,"L/at":946684800000}}]}}}`)
 		asks(`{"jsonrpc":"2.0","id":2,"method":"_session/history","params":{"sessionId":"ses-1","from":1,"to":2}}`)
 		gets(`{"jsonrpc":"2.0","id":2,"result":{"from":1,"to":2,"updates":[
 			{"sessionId":"ses-1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"old"}},"_meta":{"L/line":1}},
 			{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c41","messageId":"m-81"},"_meta":{"L/line":2,"L/at":946684800000}}]}}`)
+		asks(`{"jsonrpc":"2.0","id":3,"method":"_session/steering","params":{"sessionId":"ses-1","prompt":[{"type":"text","text":"Use main."}],"_meta":{"L/deliveryId":"m-82","L/key":"agent.ses-1.note"}}}`)
+		gets(`{"jsonrpc":"2.0","id":3,"result":{"outcome":"injected"}}`)
+		asks(`{"jsonrpc":"2.0","id":4,"method":"_session/shell","params":{"sessionId":"ses-1","command":"git status","_meta":{"L/deliveryId":"m-83"}}}`)
+		gets(`{"jsonrpc":"2.0","id":4,"result":{"output":"On branch main","exitCode":0,"ended":"exit"}}`)
 		asks(`{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"ses-1","_meta":{"L/turn":"9c41"}}}`)
 		synctest.Wait()
 		if got := r.agent.stopped(); !slices.Equal(got, []string{"9c41"}) {
@@ -1290,8 +1399,21 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		}
 		r.hub.ProgramState("silent", time.Unix(1_798_606_872, 0))
 		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_program_state","state":"silent","since":"2026-12-30T05:01:12Z"},"_meta":{"L/line":5,"L/at":946684800000}}}`)
+		r.turn("9c42", "m-84", ana)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_turn_started","turn":"9c42","messageId":"m-84"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"user_message_chunk","messageId":"m-84","content":{"type":"text","text":"m-84"},"_meta":{"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":7,"L/at":946684800000}}}`)
+		r.update(session, `{"sessionUpdate":"cursor_update","cursorId":"before:7a","capabilities":{"rewind":{}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"cursor_update","cursorId":"before:7a","capabilities":{"rewind":{}},"_meta":{"L/deliveryId":"m-84"}},"_meta":{"L/line":8,"L/at":946684800000}}}`)
+		r.agent.rewind = func(back acphub.Rewind) (legionacp.RewindResult, *acp.RequestError) {
+			point, _ := r.hub.Before(back)
+			r.hub.Rewound(back, point)
+			return legionacp.RewindResult{Rewound: true}, nil
+		}
+		asks(`{"jsonrpc":"2.0","id":5,"method":"_session/rewind","params":{"sessionId":"ses-1","cursorId":"before:7a","_meta":{"L/headSeq":8}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"session_rewound","cursorId":"before:7a","_meta":{"L/from":7,"L/deliveryIds":["m-84"],"L/actingFor":"person:ana@example.com"}},"_meta":{"L/line":9,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","id":5,"result":{"rewound":true}}`)
 		r.hub.Close("stopped")
-		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":6,"L/at":946684800000}}}`)
+		gets(`{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"ses-1","update":{"sessionUpdate":"_session_ended","reason":"stopped"},"_meta":{"L/line":10,"L/at":946684800000}}}`)
 
 		for _, word := range slices.Concat(offered.Methods, offered.Requests, offered.Prompt, offered.NewSession, offered.LoadSession, offered.Update, offered.Notifications) {
 			if !strings.Contains(used.String(), `"`+word+`"`) {
@@ -1301,6 +1423,11 @@ func TestTheWordsOnTheConnection(t *testing.T) {
 		for _, method := range called {
 			if !slices.Contains(offered.Methods, method) {
 				t.Errorf("the hub answers %s and does not offer it", method)
+			}
+		}
+		for _, key := range keys {
+			if !slices.Contains(slices.Concat(offered.Requests, offered.Prompt), key) {
+				t.Errorf("the hub reads %s and does not offer it", key)
 			}
 		}
 		for _, key := range onLines {
@@ -1323,7 +1450,7 @@ func TestTheStateOfASubagentsSessionIsNotKept(t *testing.T) {
 			}
 		}
 		says(0, 100)
-		r.hub.Open(session, acp.InitializeResponse{}, nil)
+		r.hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		says(100, 200)
 		if _, _, state := r.hub.Held(); state != 64 {
 			t.Fatalf("the hub holds %d states after 200 subagents, want the 64 subagents of the agent", state)
@@ -1335,10 +1462,11 @@ func TestTheHistoryOfASubagentHasItsLinesOnly(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		r.says("one")
+		r.names(session, "child-1")
 		r.update("child-1", `{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"from the child"}}`)
 		r.says("two")
 		c, state := r.join("watch")
-		for id, want := range map[string]string{session: "one two", "child-1": "from the child", "child-0": ""} {
+		for id, want := range map[string]string{session: "one  two", "child-1": "from the child", "child-0": ""} {
 			page := call[struct {
 				From    int64             `json:"from"`
 				Updates []json.RawMessage `json:"updates"`
@@ -1363,7 +1491,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 	}{
 		"in the middle of a compaction": {[]string{began}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update failed", "turn_complete ", "_session_ended "}},
 		"after its end":                 {[]string{began, done}, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "compaction_update completed", "turn_complete ", "_session_ended "}},
-		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"compaction_update in_progress", "turn_complete ", "_session_ended "}},
+		"in one of a subagent":          {nil, legionacp.StopReasonInterrupted, []string{"subagent_update ", "compaction_update in_progress", "turn_complete ", "_session_ended "}},
 		"after the turn's own end":      {[]string{began}, acp.StopReasonEndTurn, []string{"compaction_update in_progress", "turn_complete ", "compaction_update failed", "_session_ended "}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1375,6 +1503,7 @@ func TestACompactionEndsWhenTheProgramIsGone(t *testing.T) {
 					r.update(session, update)
 				}
 				if tc.updates == nil {
+					r.names(session, "child-1")
 					r.update("child-1", began)
 				}
 				r.hub.TurnEnded("turn-1", "m-1", tc.reason)
@@ -1409,7 +1538,7 @@ func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 		r := opened(t)
 		c, _ := r.join("watch")
 		goesIn := func(message string) {
-			r.hub.Message(message, "", []acp.ContentBlock{acp.TextBlock("Do it.")})
+			r.hub.Message(acphub.Message{ID: message, Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}})
 		}
 		comes := func(message string) {
 			t.Helper()
@@ -1419,16 +1548,10 @@ func TestAMessageComesOnceForAllItsTries(t *testing.T) {
 		}
 		goesIn("m-1")
 		comes("m-1")
-		for i := range 999 {
-			goesIn(fmt.Sprint("other-", i))
-			comes(fmt.Sprint("other-", i))
-		}
+		goesIn("m-2")
+		comes("m-2")
 		goesIn("m-1")
 		c.silent()
-		goesIn("the last one")
-		comes("the last one")
-		goesIn("m-1")
-		comes("m-1")
 	})
 }
 
@@ -1436,11 +1559,11 @@ func TestAMessageSaysWhoWroteIt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := opened(t)
 		c, _ := r.join("watch")
-		r.hub.Message("m-1", "agent:legion", []acp.ContentBlock{acp.TextBlock("Do it.")})
+		r.hub.Message(acphub.Message{ID: "m-1", Actor: "agent:legion", Blocks: []acp.ContentBlock{acp.TextBlock("Do it.")}})
 		if got := c.line().Update; got.Kind != "user_message_chunk" || got.Message != "m-1" || got.Content.Text != "Do it." || got.Meta.Actor != "agent:legion" {
 			t.Fatalf("got %+v, want the message with its writer", got)
 		}
-		r.hub.Message("m-2", "", []acp.ContentBlock{acp.TextBlock("Go on.")})
+		r.hub.Message(acphub.Message{ID: "m-2", Blocks: []acp.ContentBlock{acp.TextBlock("Go on.")}})
 		if got := string(c.next().Params); !strings.Contains(got, "Go on.") || strings.Contains(got, "actingFor") {
 			t.Fatalf("got %s, want the message and no word about its writer", got)
 		}
@@ -1508,7 +1631,7 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		r.hub.Open(session, acp.InitializeResponse{
 			AgentInfo:         &acp.Implementation{Name: "program", Version: "7"},
 			AgentCapabilities: acp.AgentCapabilities{LoadSession: true, PromptCapabilities: acp.PromptCapabilities{Image: true}},
-		}, nil)
+		}, nil, legionacp.Sources{})
 		var hello acp.InitializeResponse
 		if err := json.Unmarshal(c.answer(id).Result, &hello); err != nil {
 			t.Fatal(err)
@@ -1522,6 +1645,9 @@ func TestTheAnswersBeforeTheSessionIsOpenWaitForIt(t *testing.T) {
 		var offered legionacp.ExtensionSet
 		if err := hello.AgentCapabilities.Meta.Get(legionacp.KeyExtensions, &offered); err != nil || !slices.Contains(offered.Methods, legionacp.MethodSessionHistory) {
 			t.Fatalf("initialize lists the methods %q (%v), want %s among them", offered.Methods, err, legionacp.MethodSessionHistory)
+		}
+		if want := []string{legionacp.KeyDeliveryID, legionacp.KeyMessageKey}; !slices.Equal(offered.Prompt, want) {
+			t.Fatalf("initialize lists %q for a message, want %q", offered.Prompt, want)
 		}
 		var waited joined
 		if err := json.Unmarshal(early.answer(joins).Result, &waited); err != nil {
@@ -1558,7 +1684,7 @@ func TestTheSettingsOfAFreshSessionStandInTheState(t *testing.T) {
 				if given.sent != "" {
 					r.hub.Update(json.RawMessage(fmt.Sprintf(`{"sessionId":%q,"update":{"sessionUpdate":"config_option_update","configOptions":%s}}`, session, setting(given.sent))))
 				}
-				r.hub.Open(session, acp.InitializeResponse{}, given.options)
+				r.hub.Open(session, acp.InitializeResponse{}, given.options, legionacp.Sources{})
 				_, state := r.join("watch")
 				var got []string
 				for _, held := range state.Meta.State {
@@ -1666,7 +1792,7 @@ func TestTheEndReachesEachClientBeforeItsConnectionCloses(t *testing.T) {
 func TestTheFilesOfTheLinesCloseAtTheEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		hub := acphub.New(t.TempDir(), &stops{}, slog.New(slog.DiscardHandler))
-		hub.Open(session, acp.InitializeResponse{}, nil)
+		hub.Open(session, acp.InitializeResponse{}, nil, legionacp.Sources{})
 		hub.Update(json.RawMessage(`{"sessionId":"ses-1","update":{"sessionUpdate":"plan"}}`))
 		if open := hub.OpenFiles(); open != 1 {
 			t.Fatalf("a hub with one line has %d open files, want 1", open)

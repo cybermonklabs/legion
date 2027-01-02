@@ -6,6 +6,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -13,16 +18,30 @@ const closeVerificationDescription = "Dispatch uses the live Verification checks
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: core.CallerRule{Kind: core.CallerIssueCloserForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI, Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
-			"Only the current managing parent's proven architect may supply a nonblank reason to cancel unfinished work. An unauthorized caller " +
-			"gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, missing or negative revision, or blank reason gives 400 CLOSE_INPUT. " +
-			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and to a personal token its reason names only what that token may read. Changing the actor, revision, or reason " +
-			"of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
+			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
+			"has no other proven architect, of the nearest issue above it in its Legion tree that has one. The tree of the issue, and of each ancestor, " +
+			"is the one the Legion daemon reports for it or, where it reports none, for its nearest ancestor that reports one. The walk stops at the " +
+			"Legion-labelled root, at an issue that reports itself as its tree's root, at an ancestor whose key is the issue's tree, and before an " +
+			"ancestor whose tree differs from the issue's. " +
+			"An ancestor whose key is the issue's tree counts as reporting that tree. While the issue's tree is known, an ancestor whose tree is " +
+			"unknown, as neither it nor any issue above it reports one, counts as another tree: it stops the walk, and as the parent it bars the " +
+			"parent's architect. While the issue's own tree is unknown, no tree stops the walk. " +
+			"The parent's architect may not cancel an issue that reports itself as a tree root, an issue whose key is its own tree, or one whose " +
+			"tree differs from the parent's. " +
+			"An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, or a reason " +
+			"with no visible character (a letter, digit, punctuation mark or symbol) gives 400 CLOSE_INPUT. " +
+			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. " +
+			"Dispatch rechecks a CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal when the issue is still open at the expected revision. " +
+			"When every blocker clears, the close record replaces the refusal. When a blocker remains or Dispatch cannot judge the repeat again, " +
+			"it returns the stored record. When other writes end each of its three attempts, it answers 503 WRITE_CONFLICT and keeps the stored record. " +
+			"Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
-			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
+			"Dispatch computes the standing check verdicts before taking the issue's lock and compares their inputs under the lock, and again under the project's lock before it writes. Repeated changes give 503 ISSUE_CHECKS_CHANGED. " +
 			"Under the lock, Dispatch answers already_closed for a done issue, then checks the rules in order. " +
 			"A changed revision gives CLOSE_REVISION_STALE. An open child gives CLOSE_CHILD_OPEN. An open attributed pull request " +
 			"gives CLOSE_PULL_REQUEST_OPEN. A non-cancelled task that merges separately gives CLOSE_DELIVERY_MISSING until it " +
@@ -32,32 +51,31 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"recorded default branch. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
-			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +
-			"generated/production/{generation}/{task key}), that check's attempt must take the merge's attempt as input and report " +
-			"the merge commit, and its pass must stand: a failure gives CLOSE_CHECK_FAILED and anything else CLOSE_CHECK_PENDING, " +
-			"whatever the other checks say, until a later attempt of that check passes or its slot is cancelled. " +
+			"CLOSE_CHECK_PENDING. For verified close of an issue with a task plan, each after_merge or default_branch check needs a pass for each applicable delivered merge. " +
+			"The tested build must contain that merge in the same repository. " +
 			"A defect gives CLOSE_DEFECT_OPEN until at least one task names it and every such task is delivered " +
 			"or cancelled with a recorded reason. An ask that is still open gives CLOSE_ASK_OPEN. " +
-			"A reason from the current managing parent permits cancellation when verification finds unfinished work and no child is open. " +
-			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor}. " +
+			"A permitted reason cancels the close when verification finds unfinished work and no direct child is open. " +
+			"Dispatch records the reason on the close request and appends issue.closed with close {disposition: cancelled, request_id, actor, reason}, " +
+			"and keeps the issue's check results. A cancelled close never records a pass. " +
 			"A verified close instead records disposition verified. The event and record commit in one transaction. " +
 			"The close record gives 200 for closed or already_closed, and 409 with error for a close refusal. " +
-			"The refusal names only issues the caller may read and counts the rest. A refusal from the shared PATCH status " +
+			"The refusal names only what the caller may read, and says without a number that something of another project is open. A refusal from the shared PATCH status " +
 			"write is returned without a close record.",
-		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: core.KindSingletonForAPI, Key: "{key}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.IssueCloseInput{}},
+		Handler: (&Server{Server: s}).closeIssue, Resource: "close", Kind: routing.KindSingleton, Key: "{key}",
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: core.IssueCloseInput{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: core.IssueCloseRecord{},
-			Refusals: []core.RouteAnswer{
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: issueCloseRefusalBody{}},
 				{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 			},
 		},
-		NoRequestKey: true, NoCommand: "program-only:verified-close",
+		NoRequestKey: true,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, core.ParentStatusConflictRefusal, core.GraphMovedRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),
@@ -67,8 +85,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 	admission := r.Context().Value(core.AdmittedIssueCloseKey{}).(core.AdmittedIssueClose)
 	ctx, key := r.Context(), r.PathValue("key")
-	request := admission.Request
-	if request == nil {
+	request := &admission.Request
+	if !admission.Prepared {
 		request = s.PrepareIssueClose(w, r, key, core.V2Body[core.IssueCloseInput](r), admission.Writer)
 		if request == nil {
 			return
@@ -78,18 +96,31 @@ func (s *Server) closeIssue(w http.ResponseWriter, r *http.Request) {
 		s.writeCloseRecord(w, r, *request.Record)
 		return
 	}
+	failed := func(err error) {
+		if core.AnswersConflict(r, err) {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		if pool, poolErr := s.ReadyPool(); poolErr == nil {
+			if stored, found := request.StoredAnswer(ctx, pool, key); found {
+				s.writeCloseRecord(w, r, stored)
+				return
+			}
+		}
+		s.WriteHandlerError(w, r, err)
+	}
 	inclusions, err := s.readCloseMergeInclusions(ctx, key, request.Expected)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		failed(err)
 		return
 	}
 	request.Inclusions = inclusions
 	done := "done"
-	if _, err := s.WriteIssue(ctx, core.IssueWriteCall{
+	if _, err := issuekit.Of(s.Server).WriteIssue(ctx, core.IssueWriteCall{
 		Writer: admission.Writer, Key: key, Fields: core.UpdateIssueInput{Status: &done},
 		Outliving: core.OutlivingTheClient(r), AdviceRoute: core.RouteName(ctx), Close: request,
 	}); err != nil {
-		s.WriteHandlerError(w, r, err)
+		failed(err)
 		return
 	}
 	if request.Record == nil {

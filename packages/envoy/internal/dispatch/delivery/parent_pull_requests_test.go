@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -226,6 +231,50 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 	}
 }
 
+func TestARecordTimeReadRecordsTheForksGitHubIDAndCreditsTheParentsPullRequestAtOnce(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 5)
+	if _, err := pool.Exec(ctx, `delete from project_repository_ids where repo = $1`, forkRepo); err != nil {
+		t.Fatal(err)
+	}
+	const sha = "51515151515151515151515151515151515151a5"
+	fake := newFakeGitHub(t)
+	fake.answerInstallation(parentRepo, http.StatusNotFound)
+	forkReads := serveForkOf(t, fake, forkRepo, parentRepo)
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{parentPullJSON(51, "Fix the popup", "legion/"+issue, sha, "open")})
+	})
+
+	client := fake.newTestClient()
+	recorded := func() int64 {
+		t.Helper()
+		var id int64
+		if err := pool.QueryRow(ctx, `select coalesce((select repository_id from project_repository_ids
+			where project = $1 and repo = $2), 0)`, deliveryProject, forkRepo).Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		return id
+	}
+	if _, err := NewAttributor().ReadCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read the fork's commit read-only: %v", err)
+	}
+	if id := recorded(); id != 0 {
+		t.Fatalf("a read-only read recorded GitHub id %d for %s", id, forkRepo)
+	}
+	if _, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, sha, time.Now()); err != nil {
+		t.Fatalf("read through the fork's commit: %v", err)
+	}
+	row, stored := readParentRow(t, ctx, pool, parentRepo, 51)
+	if id := recorded(); id != testRepositoryID(forkRepo) || !stored || creditedTo(row.issueKey) != issue || !row.complete {
+		t.Fatalf("after the first write %s holds GitHub id %d for %s (want %d), and (%s, 51) is stored %v, credited to %s, complete %v; want it credited to %s",
+			deliveryProject, id, forkRepo, testRepositoryID(forkRepo), parentRepo, stored, creditedTo(row.issueKey), row.complete, issue)
+	}
+	if reads := forkReads.Load(); reads != 2 {
+		t.Fatalf("the two reads made %d reads of %s, want one each, the read that names its parent", reads, forkRepo)
+	}
+}
+
 func TestAForksCIRecordMarksTheIssueOfTheParentsPullRequestItReads(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -317,6 +366,70 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	}
 }
 
+// A move takes the link-read keys of its two repositories in one statement, in the order of the
+// keys, as the walk of stored pull requests takes its pairs (lockStoredPullRequestHeads), so the
+// two never wait on each other in a cycle: while another transaction holds the lower key, the move
+// waits for it holding neither, and while another holds the higher key, the move waits for it
+// holding the lower one, which it took first.
+func TestAMoveTakesTheLinkReadKeysOfBothRepositoriesInTheirOrder(t *testing.T) {
+	t.Parallel()
+	const number = 91
+	for _, holdsLower := range []bool{true, false} {
+		name := "the higher key held"
+		if holdsLower {
+			name = "the lower key held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			var forkFirst bool
+			if err := pool.QueryRow(ctx, `select hashtextextended('pull-request-link-read:' || lower($1) || '#' || $3::bigint::text, 0)
+				< hashtextextended('pull-request-link-read:' || lower($2) || '#' || $3::bigint::text, 0)`, forkRepo, parentRepo, number).Scan(&forkFirst); err != nil {
+				t.Fatal(err)
+			}
+			lower, higher := parentRepo, forkRepo
+			if forkFirst {
+				lower, higher = forkRepo, parentRepo
+			}
+			held, other := higher, lower
+			if holdsLower {
+				held, other = lower, higher
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := advisorystore.LockPullRequestLinkReads(held, []int64{int64(number)}).Exec(ctx, holder); err != nil {
+				t.Fatalf("hold the link-read key of %s#%d: %v", held, number, err)
+			}
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			done := make(chan error, 1)
+			go func() {
+				_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: higher, number: number, urlRepo: lower})
+				done <- err
+			}()
+			testwait.Eventually(t, "the move to wait for the held key", func() bool { return advisoryWaiter(t, ctx, pool) })
+			free, err := advisorystore.TryPullRequestLinkReadShared(other, number).Try(ctx, holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdsLower && !free {
+				t.Errorf("the move holds the link-read key of %s#%d while it waits for %s#%d's", higher, number, lower, number)
+			}
+			if !holdsLower && free {
+				t.Errorf("the move waits for the link-read key of %s#%d without the lower key of %s#%d, want it taken first", higher, number, lower, number)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("move (%s, %d): %v", higher, number, err)
+			}
+		})
+	}
+}
+
 func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -333,7 +446,7 @@ func TestAParentsMergeIsNoMergeOfTheForkAndNoLinkedHead(t *testing.T) {
 	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`, linker, parentURL(95)); err != nil {
 		t.Fatalf("link %s to %s#95: %v", linker, parentRepo, err)
 	}
-	merges, err := NewAttributor().MergeOfIssue(ctx, pool, holder, HeadAnswers{})
+	merges, err := NewAttributor().MergeOfIssue(ctx, pool, holder, store.RepositoryWalk{}, HeadAnswers{})
 	if err != nil || len(merges) != 0 {
 		t.Fatalf("the merges of %s = %+v, %v; want none: the merge is the parent's", holder, merges, err)
 	}
@@ -437,7 +550,7 @@ func TestPreReleaseMergedHeadsWithoutIdentityAreOfferedToTheirReader(t *testing.
 	if err != nil || len(heads) != 1 || heads[0].Repo != forkRepo || heads[0].Number != 84 {
 		t.Errorf("head pass got %+v, %v, want only %s#84", heads, err, forkRepo)
 	}
-	parents, err := listDueParentPullRequests(ctx, pool, checked, 100)
+	parents, err := listDueParentPullRequests(ctx, pool, checked.Add(ParentPullRequestReadEvery), ParentPullRequestReadEvery, 100)
 	if err != nil || len(parents) != 1 || parents[0].Repo != parentRepo || parents[0].Number != 85 {
 		t.Errorf("parent pass got %+v, %v, want only %s#85", parents, err, parentRepo)
 	}
@@ -932,6 +1045,315 @@ func TestTheStoredPassHoldsAParentPullRequestByItsHeadRepositorysID(t *testing.T
 			}
 			if creditedTo(stored) != want {
 				t.Fatalf("after the stored pass the delivery row of (%s, %d) credits %q, want %q", forkRepo, number, creditedTo(stored), want)
+			}
+		})
+	}
+}
+
+// TestAParentPullRequestReadThroughTheForkIsJudgedByTheParentsCheck shows the privacy gate of the
+// project hold reading the repository whose merge window check shows a parent's pull request read
+// through its fork: the parent, whose row it is, not the fork, which the read names the pull
+// request under and holds it by the id of (attributionColumns.CheckRepo). PRIV records the fork's
+// id and names the fork, and the head branch names PRIV-1, an issue of another repository of PRIV.
+// Where PRIV is private and the parent's check public, PRIV's hold refuses the key: the read
+// credits nobody, the window owes the row no read for a hidden credit (hiddenCreditReadsOwed), and
+// a second read of the unchanged head credits nobody and is owed no read either. A gate that read
+// the fork credited PRIV-1, and each window read owed the row a read whose answer credited it
+// again. Where PRIV is public, its hold credits PRIV-1: the control that the reads show a credit.
+func TestAParentPullRequestReadThroughTheForkIsJudgedByTheParentsCheck(t *testing.T) {
+	t.Parallel()
+	public := false
+	for _, tc := range []struct {
+		name       string
+		visibility string
+		want       string
+	}{
+		{name: "a private project's key, the parent's check public", visibility: "private"},
+		{name: "control: a public project's key, the parent's check public", visibility: "public", want: "PRIV-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			// PRIV names the fork through PRIV-2 and records its id; PRIV-1 resolves to acme/tools.
+			seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
+			seedProjectRepositoryID(t, ctx, pool, "PRIV", forkRepo, testRepositoryID(forkRepo))
+			for _, issue := range []struct {
+				key    string
+				number int
+				repo   *string
+			}{{"PRIV-1", 1, nil}, {"PRIV-2", 2, new(forkRepo)}} {
+				if _, err := pool.Exec(ctx, `
+					insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+					values ($1, 'PRIV', $2, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1, $3)`,
+					issue.key, issue.number, issue.repo); err != nil {
+					t.Fatalf("seed issue %s: %v", issue.key, err)
+				}
+			}
+			if _, err := pool.Exec(ctx, `update projects set visibility = $1 where key = 'PRIV'`, tc.visibility); err != nil {
+				t.Fatalf("make PRIV %s: %v", tc.visibility, err)
+			}
+			seedWindowRepositoryRow(t, ctx, pool, parentRepo, &public)
+			const number = 75
+			head := fmt.Sprintf("%040x", number)
+			pull := parentPullJSON(number, "the work", "legion/PRIV-1", head, "open")
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			var pullReads atomic.Int32
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				pullReads.Add(1)
+				mustEncode(t, w, pull)
+			})
+			fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d/commits", parentRepo, number), func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{map[string]any{"sha": head, "commit": map[string]any{"message": "the work"}}})
+			})
+			client := fake.newTestClient()
+			windowRead := func() bool {
+				t.Helper()
+				if _, err := pool.Exec(ctx, hiddenCreditReadsOwed, parentRepo, false, MergeWindowRefreshChannel, "dispatch_test_window"); err != nil {
+					t.Fatalf("owe the reads a merge window read of %s owes: %v", parentRepo, err)
+				}
+				return linkReadOwed(t, ctx, pool, parentRepo, number)
+			}
+			check := func(read string) {
+				t.Helper()
+				row, stored := readParentRow(t, ctx, pool, parentRepo, number)
+				if !stored || row.readViaText() != forkRepo || !row.complete {
+					t.Fatalf("after %s (%s, %d) = %+v (stored %v), want it read via %s and complete", read, parentRepo, number, row, stored, forkRepo)
+				}
+				if creditedTo(row.issueKey) != tc.want {
+					t.Fatalf("after %s (%s, %d) credits %q by %q, want %q: PRIV is %s and the check of %s, whose row it is, public",
+						read, parentRepo, number, creditedTo(row.issueKey), row.source, tc.want, tc.visibility, parentRepo)
+				}
+				if got := heldRepositoryIDOf(t, ctx, pool, parentRepo, number); got != testRepositoryID(forkRepo) {
+					t.Fatalf("after %s (%s, %d) stores held_repository_id %d, want the fork's id %d", read, parentRepo, number, got, testRepositoryID(forkRepo))
+				}
+				if windowRead() {
+					t.Fatalf("after %s a merge window read of %s owes (%s, %d) a read, want none: its credit is the one the parent's check reads", read, parentRepo, parentRepo, number)
+				}
+			}
+
+			if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, client, nil, forkRepo, head, time.Now()); err != nil || written != 1 {
+				t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+			}
+			check("the read-through of the fork's commit")
+			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = $3 where repo = $1 and number = $2`,
+				parentRepo, number, time.Now().Add(-2*time.Hour)); err != nil {
+				t.Fatalf("age the read of (%s, %d): %v", parentRepo, number, err)
+			}
+			if err := NewReconcile(pool, client, nil, NewAttributor()).ReadParentPullRequests(ctx, time.Now()); err != nil {
+				t.Fatalf("read the parent pull requests: %v", err)
+			}
+			if reads := pullReads.Load(); reads != 1 {
+				t.Fatalf("control: the reconcile read %s#%d %d times, want once", parentRepo, number, reads)
+			}
+			check("the reconcile's read of the unchanged head")
+
+			if tc.visibility != "private" {
+				return
+			}
+			// Control: the window owes the row a read for the credit a gate that read the fork gave.
+			if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = 'PRIV-1', attribution_source = 'branch' where repo = $1 and number = $2`, parentRepo, number); err != nil {
+				t.Fatalf("credit (%s, %d) to PRIV-1: %v", parentRepo, number, err)
+			}
+			if !windowRead() {
+				t.Fatalf("control: a merge window read of %s owes (%s, %d), credited to PRIV-1, no read", parentRepo, parentRepo, number)
+			}
+		})
+	}
+}
+
+// storeParentPullUnderTheFork stores the parent's open pull request number, whose branch names
+// issue, as a read-through of the fork's commit stores it where the App is installed on the parent
+// (readThroughRowKey): under the fork's key, with the parent's url and no read_via, the row the
+// parent pull requests' move checks (pull_request_heads_moves_to). GitHub has no pull request of
+// that number in the fork.
+func storeParentPullUnderTheFork(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
+	t.Helper()
+	head := fmt.Sprintf("%040x", number)
+	fake := newFakeGitHub(t)
+	serveForkOf(t, fake, forkRepo, parentRepo)
+	pull := parentPullJSON(number, "the work", "legion/"+issue, head, "open")
+	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+		mustEncode(t, w, []any{pull})
+	})
+	if written, _, err := NewAttributor().ReadThroughCommitPulls(ctx, pool, fake.newTestClient(), nil, forkRepo, head, time.Now()); err != nil || written != 1 {
+		t.Fatalf("the read-through wrote %d rows, %v; want 1 and no error", written, err)
+	}
+	row, stored := readParentRow(t, ctx, pool, forkRepo, number)
+	if !stored || row.readViaText() != "" || row.url != parentURL(number) || row.state != "open" {
+		t.Fatalf("setup: (%s, %d) = %+v (stored %v), want the parent's open pull request keyed under the fork with no read_via", forkRepo, number, row, stored)
+	}
+	var movesTo *string
+	if err := pool.QueryRow(ctx, `select pull_request_heads_moves_to(repo, number, url, read_via) from pull_request_heads where repo = $1 and number = $2`,
+		forkRepo, number).Scan(&movesTo); err != nil || movesTo == nil || *movesTo != parentRepo {
+		t.Fatalf("setup: the move checks (%s, %d) for %v (%v), want %s", forkRepo, number, movesTo, err, parentRepo)
+	}
+}
+
+// storeForksOwnPull stores the fork's own open pull request number, credited to issue.
+func storeForksOwnPull(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string) {
+	t.Helper()
+	at := time.Now()
+	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+		Repo: forkRepo, Number: number, HeadSHA: fmt.Sprintf("%040x", 0xf000+number), HeadRef: "legion/" + issue, BaseRef: "main",
+		State: "open", IssueKey: &issue, AttributionSource: string(sourceBranch), AttributionComplete: true, Title: "the work",
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, number), EventAt: &at, CheckedAt: &at,
+		PullRepositoryID: testRepositoryID(forkRepo), PullRequestID: testPullRequestID(forkRepo, number),
+	}); err != nil {
+		t.Fatalf("store (%s, %d): %v", forkRepo, number, err)
+	}
+}
+
+func linkReadDueIn(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (bool, time.Duration) {
+	t.Helper()
+	var owed bool
+	var seconds float64
+	if err := pool.QueryRow(ctx, `select count(*) > 0, coalesce(max(extract(epoch from due_at - clock_timestamp())), 0)::float8
+		from pull_request_link_reads where repo = lower($1) and number = $2`, repo, number).Scan(&owed, &seconds); err != nil {
+		t.Fatalf("read when %s#%d's link read is due: %v", repo, number, err)
+	}
+	return owed, time.Duration(seconds * float64(time.Second))
+}
+
+func wantLinkReadDueInAMinute(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
+	t.Helper()
+	owed, in := linkReadDueIn(t, ctx, pool, repo, number)
+	switch {
+	case !owed:
+		t.Fatalf("after GitHub answered 404 for %s#%d, it owes no link read, want its read still owed", repo, number)
+	case in <= 0 || in > 2*time.Minute:
+		t.Fatalf("after GitHub answered 404 for %s#%d, its read is due in %s, want in about a minute", repo, number, in)
+	}
+}
+
+func loggedFor(logs *logtest.Buffer, level slog.Level, message string, number int) int {
+	n := 0
+	for line := range strings.Lines(logs.Lines(message)) {
+		if !strings.Contains(line, fmt.Sprintf(`"level":%q`, level.String())) {
+			continue
+		}
+		if strings.Contains(line, fmt.Sprintf(`"number":%d,`, number)) || strings.Contains(line, fmt.Sprintf(`"number":%d}`, number)) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestTheWindowLogsTheExpected404OfAParentsPullRequestAtInfo shows the merge window's read that a
+// link to the fork's pull request owes (readLinkedHeads) where the row under that key is the
+// parent's pull request #76, keyed under the fork, acme/widgets, by a read-through where the App is
+// installed on the parent. The window asks GitHub for the fork's own #76, which the fork does not
+// have and of which the window holds no facts: GitHub answers 404. That answer is what the window
+// expects of such a row, so it logs one info line, not the warning it logs for a pull request with
+// nothing to attribute. The read stays owed, so the window holds the pull request unread, and comes due again
+// in a minute, as before. The controls log the warning, as before: the fork's own row of #77, which
+// GitHub also answers 404 for, and the parent's pull request #78 under the fork's key where the window
+// holds facts of #78, whose 404 can hide lost access to the fork's own #78.
+func TestTheWindowLogsTheExpected404OfAParentsPullRequestAtInfo(t *testing.T) {
+	t.Parallel()
+	const (
+		info    = "GitHub answered not found for a pull request whose row holds the parent's pull request"
+		warning = "GitHub answered a pull request an issue link changed with nothing to attribute"
+	)
+	for _, tc := range []struct {
+		name     string
+		number   int
+		seed     func(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string)
+		expected bool
+		listed   bool
+	}{
+		{name: "the parent's pull request under the fork's key", number: 76, seed: storeParentPullUnderTheFork, expected: true},
+		{name: "control: the fork's own pull request", number: 77, seed: storeForksOwnPull},
+		{name: "control: the parent's pull request under the fork's key, where the window lists the number", number: 78, seed: storeParentPullUnderTheFork, listed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			var logs logtest.Buffer
+			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			ctx, pool := t.Context(), r.pool
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			tc.seed(t, ctx, pool, tc.number, issue)
+			if tc.listed {
+				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(tc.number),
+					"head_sha": fmt.Sprintf("head-%d", tc.number), "base_ref": "main", "draft": "false"})
+			}
+			url := fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, tc.number)
+			markLinks(t, ctx, pool, windowAttributor(), url)
+			if !linkReadOwed(t, ctx, pool, forkRepo, tc.number) {
+				t.Fatalf("setup: a link to %s owes the window no read", url)
+			}
+			if err := r.Refresh(ctx); err != nil {
+				t.Fatalf("the refresh after the link: %v", err)
+			}
+			if reads := windowRESTReads(fake)[fmt.Sprintf("%s#%d", forkRepo, tc.number)]; reads != 1 {
+				t.Fatalf("the refresh read %s#%d %d times, want once", forkRepo, tc.number, reads)
+			}
+			wantLinkReadDueInAMinute(t, ctx, pool, forkRepo, tc.number)
+			wantInfo, wantWarning := 0, 1
+			if tc.expected {
+				wantInfo, wantWarning = 1, 0
+			}
+			if got, gotWarning := loggedFor(&logs, slog.LevelInfo, info, tc.number), loggedFor(&logs, slog.LevelWarn, warning, tc.number); got != wantInfo || gotWarning != wantWarning {
+				t.Fatalf("after GitHub answered 404 for %s#%d, the window logged %d info lines and %d warnings for it, want %d and %d; logs:\n%s",
+					forkRepo, tc.number, got, gotWarning, wantInfo, wantWarning, logs.String())
+			}
+		})
+	}
+}
+
+// TestAReadOfTheForksWindowOwesNoReadOfItsParentsPullRequestKeyedUnderIt shows a read of the
+// fork's merge window repository owing no read of the parent's pull request #76 that a
+// read-through keyed under the fork, where the App is installed on the parent
+// (hiddenCreditReadsOwed). The window's read of that row asks GitHub for the fork's own #76, which
+// is none: GitHub answers 404, and a read owed it would be retried without end. The fork's own #77
+// is owed its read: by a read that turns the fork's check, and by one with no turn where its
+// credit is one the public check hides, PRIV-1, an issue of the private project PRIV that
+// resolves to another repository.
+func TestAReadOfTheForksWindowOwesNoReadOfItsParentsPullRequestKeyedUnderIt(t *testing.T) {
+	t.Parallel()
+	public := false
+	for _, tc := range []struct {
+		name   string
+		turned bool
+	}{
+		{name: "a read that turns the fork's check", turned: true},
+		{name: "a read with no turn, both credits hidden"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			seedWindowRepositoryRow(t, ctx, pool, forkRepo, &public)
+			const parents, own = 76, 77
+			storeParentPullUnderTheFork(t, ctx, pool, parents, issue)
+			storeForksOwnPull(t, ctx, pool, own, issue)
+			if !tc.turned {
+				seedProjectRepository(t, ctx, pool, "PRIV", "Private", "acme/tools")
+				if _, err := pool.Exec(ctx, `
+					insert into issues (key, project_key, number, title, status, created_by, rank)
+					values ('PRIV-1', 'PRIV', 1, 'PRIV-1', 'todo', '{"kind":"system","id":"test"}'::jsonb, 'PRIV-1')`); err != nil {
+					t.Fatalf("seed PRIV-1: %v", err)
+				}
+				if _, err := pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIV'`); err != nil {
+					t.Fatalf("make PRIV private: %v", err)
+				}
+				if _, err := pool.Exec(ctx, `update pull_request_heads set issue_key = 'PRIV-1' where repo = $1 and number in ($2, $3)`, forkRepo, parents, own); err != nil {
+					t.Fatalf("credit (%s, %d) and (%s, %d) to PRIV-1: %v", forkRepo, parents, forkRepo, own, err)
+				}
+			}
+			if _, err := pool.Exec(ctx, hiddenCreditReadsOwed, forkRepo, tc.turned, MergeWindowRefreshChannel, "dispatch_test_window"); err != nil {
+				t.Fatalf("owe the reads a merge window read of %s owes: %v", forkRepo, err)
+			}
+			if linkReadOwed(t, ctx, pool, forkRepo, parents) {
+				t.Errorf("the read of %s owes (%s, %d) a read, want none: the row is the parent's pull request, and the window's read of it asks GitHub for the fork's", forkRepo, forkRepo, parents)
+			}
+			if !linkReadOwed(t, ctx, pool, forkRepo, own) {
+				t.Errorf("control: the read of %s owes its own (%s, %d) no read", forkRepo, forkRepo, own)
 			}
 		})
 	}

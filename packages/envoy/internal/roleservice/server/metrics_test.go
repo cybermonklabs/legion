@@ -3,10 +3,13 @@ package server
 import (
 	"bytes"
 	"cmp"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,8 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -51,19 +56,38 @@ func TestEverySendSeriesReadsZeroBeforeTheFirstSend(t *testing.T) {
 		"stored":    {""},
 		"refused": {"forbidden_caller", "forbidden_mode", "holder_lapsed", "key_taken", "no_source_session",
 			"sender_mismatch", "session_stopped", "too_large", "topic_not_in_project", "unclaimed"},
-		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_unavailable",
-			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "stores_unavailable", "too_many_sends", "unreadable_answer"},
+		"unavailable": {"listener_failed", "listener_maybe_stored", "listener_publish_denied", "listener_serves", "listener_unavailable",
+			"no_answer", "no_connection", "no_listener", "sender_rate_limited", "stores_maybe_stored", "stores_unavailable", "too_many_sends", "unreadable_answer"},
 		"ended": {"expired", "recipient_refused"},
 		"error": {"foreign_reply", "invalid_request", "listener_refused"},
 	} {
 		for _, reason := range reasons {
-			for _, kind := range []string{"session", "listener", "dispatch", "daemon", "operator"} {
+			for _, kind := range []string{"session", "listener", "dispatch", "daemon", "operator", "unnamed"} {
 				want = append(want, fmt.Sprintf("%s{caller_kind=%q,outcome=%q,reason=%q} 0", SendsMetric, kind, outcome, reason))
 			}
 		}
 	}
 	want = append(want, SendsMetric+`{caller_kind="unknown",outcome="error",reason="foreign_reply"} 0`)
 	require.ElementsMatch(t, want, got)
+}
+
+var update = flag.Bool("update", false, "write testdata/served-series.txt from what the service serves now")
+
+// The alert rules of packages/envoy/alerts may name only a series of this list.
+func TestTheRoleServiceServesEverySeriesOfItsList(t *testing.T) {
+	t.Parallel()
+	base, _ := startServer(t, "nats://"+testport.Refused(t))
+	awaitReady(t, base, http.StatusServiceUnavailable)
+	served, err := metricstest.ServedSeries(scrape(t, base))
+	require.NoError(t, err)
+	file := filepath.Join("testdata", "served-series.txt")
+	if *update {
+		require.NoError(t, os.WriteFile(file, []byte(strings.Join(served, "\n")+"\n"), 0o644))
+		return
+	}
+	listed, err := os.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, string(listed), strings.Join(served, "\n")+"\n", "go test ./internal/roleservice/server/ -run '^%s$' -update writes %s again", t.Name(), file)
 }
 
 func TestEachSendIsCountedByItsCallersKindAndTheReasonThatTheServiceDecided(t *testing.T) {

@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -27,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -114,16 +114,18 @@ func shimAddress(bound, advertiseHost string) (string, error) {
 
 // prepareAgentRuns takes the boot's one read of the live claims, which openSupervision takes too.
 func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store.Store, claims []supervise.Claim, log *slog.Logger) error {
-	p.agentRegistry, p.agentRuns, p.agentProgramRole = nil, nil, nil
-	registry := taskway.NewRegistry()
-	if err := restoreAgentRuns(ctx, st, claims, registry); err != nil {
+	p.agentRegistry, p.agentRuns, p.agentProgramOf = nil, nil, nil
+	registry, runs := taskway.NewRegistry(), newTaskwayRuns()
+	if err := restoreAgentRuns(ctx, st, claims, registry, runs); err != nil {
+		return err
+	}
+	if err := p.taskEnds.restore(ctx, st, registry.Runs()); err != nil {
 		return err
 	}
 	if len(cfg.ACPRoles) > 0 || len(registry.Runs()) != 0 {
-		p.agentRegistry, p.agentRuns = registry, newTaskwayRuns()
-		p.agentProgramRole = func(role claim.Role) bool {
-			return role != claim.RoleController && cfg.ACPRole(role) && cfg.BackendFor(role) == runtime.BackendClaude
-		}
+		p.agentRegistry, p.agentRuns = registry, runs
+		p.agentRuns.limits = callLimits(cfg)
+		p.agentProgramOf = agentPrograms(cfg.ACPRole, cfg.BackendFor)
 		if len(cfg.ACPRoles) > 0 {
 			log.Info("taskway: the launcher runs the program of these roles, which read their task from Dispatch", "roles", cfg.ACPRoles)
 		}
@@ -134,20 +136,11 @@ func prepareAgentRuns(ctx context.Context, cfg config.Config, p *plan, st *store
 	return nil
 }
 
-// checkAgentLauncher refuses the start of a deployment whose runtime runs no agent program of its
-// own while its setting names roles that need one. Such a deployment gets no silent old way: it is
-// told what to change.
-func checkAgentLauncher(cfg config.Config, rt runtime.Runtime) error {
-	if len(cfg.ACPRoles) == 0 {
-		return nil
-	}
-	if _, ok := rt.(taskway.Launcher); !ok {
-		return fmt.Errorf("acp_roles names %s, and the %s runtime runs no agent program of its own: "+
-			"run this project under runtime.kubernetes, or take those roles out of acp_roles",
-			runtime.JoinRoles(cfg.ACPRoles), cfg.Runtime.Name)
-	}
-	return nil
+func configuredByCommand(programOf func(claim.Role) string, c supervise.Claim) bool {
+	return programOf != nil && programOf(c.ServedRole()) != ""
 }
+
+var _ = []taskway.Launcher{(*sandbox.Runtime)(nil), (*tmux.Runtime)(nil)}
 
 func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, p plan, st *store.Store, claims []supervise.Claim, apps appauth.Source, claimApps appauth.RoleApps, planRole planRoleReader,
 	pacer *wakepace.Pacer, interval time.Duration, refreshGate supervise.RefreshAdmitter, pauses *projectPause) (*supervision, error) {
@@ -179,10 +172,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.Project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	sup.claimCall = p.claimCall
+	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+		hello, stream.Options{
 			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
-			RecordTaskScopeEnd: sup.recordTaskScopeEnd,
+			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
+			NegotiateModelTotalsOnConnect: true,
 		})
 	if err != nil {
 		cancel()
@@ -213,26 +208,18 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		endDrain()
 		return nil, fmt.Errorf("build the %s runtime: %w", cfg.Runtime.Name, err)
 	}
-	var sessionStops sessionStopsInFlight
-	conns, specs := stagedSupervision(listener,
-		launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		sup, log)
-	if err := checkAgentLauncher(cfg, rt); err != nil {
-		cancel()
-		endDrain()
-		return nil, err
+	if panes, ok := rt.(*tmux.Runtime); ok {
+		listener.SetLauncherResolver(panes.LauncherResolver(hello))
 	}
-	if agentRuns != nil {
-		if launcher, ok := rt.(taskway.Launcher); ok {
-			conns = taskway.Conns(conns, agentRuns, launcher)
-		} else if len(agentRuns.Runs()) != 0 {
-			cancel()
-			endDrain()
-			return nil, errors.New("the runtime cannot serve a recorded living agent run")
-		}
+	var sessionStops sessionStopsInFlight
+	launches := launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole)
+	launches.runtime, launches.oldPods = rt, &sync.Map{}
+	conns, specs := stagedSupervision(listener, launches, sup, log)
+	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
+		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
 	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
-	gated.codexIssues = p.codexIssues
+	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
 		Conns:             conns,
@@ -247,56 +234,54 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			run, ordered := agentRuns.AgentRun(token)
 			return ordered && run.Generation == generation
 		},
-		TaskByCommand: func(c supervise.Claim) bool {
-			configured := p.agentProgramRole != nil && p.agentProgramRole(c.Role)
-			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
-		},
-		WorkerEvent:              p.workerEvent,
-		WorkerEventsWith:         p.workerEventsWith,
-		WorkerPrompt:             p.workerPrompt,
-		WorkerRelease:            p.workerRelease,
-		RoleCommits:              roleCommits(cfg.Deployment(), planRole),
-		CommentReviews:           cfg.Projects[cfg.Project].CommentReviews,
-		Secrets:                  p.secretsEnroller,
-		Registrar:                p.secretsRegistrar,
-		StepStands:               p.stepStands,
-		RecordStartFailure:       p.recordStartFailure,
-		WaitHolds:                p.waitHolds,
-		WaitTaskCurrent:          p.waitTaskCurrent,
-		LookHolds:                p.lookHolds,
-		RetroWakeHolds:           p.retroWakeHolds,
-		RetroAfterCloseHolds:     p.retroAfterCloseHolds,
-		PhaseRole:                p.phaseRole,
-		WaitsOnChildren:          p.waitsOnChildren,
-		RootHears:                p.rootHears,
-		RootTask:                 p.rootTask,
-		DesignNews:               p.designNews,
-		TaskText:                 p.taskText,
-		ReportTaskText:           p.reportTaskText,
-		TaskClaim:                st.HasTaskClaim,
-		BeforeStartCut:           p.beforeStartCut,
-		BeforeProcessStart:       p.beforeProcessStart,
-		TaskStartDue:             p.taskStartDue,
-		PodRoundWanted:           sup.wantPodRound,
-		TaskProcessHeld:          st.TaskProcessHeld,
-		TaskSessionOwed:          st.TaskSessionOwed,
-		RetireBoundReports:       p.retireBoundReports,
-		ReadReportRetryStart:     p.readReportRetryStart,
-		WorkingCopy:              p.workingCopy,
-		TreeClosable:             p.treeClosable,
-		ClaimActivity:            st.ClaimActivity,
-		LaunchStarted:            p.launchStarted,
-		SessionLost:              p.sessionLost,
-		SessionStoreFault:        p.sessionStoreFault,
-		ProviderErrorRunReached:  p.providerErrorRunReached,
-		ArchitectLaunchesFailing: p.architectLaunchesFailing,
-		SessionGone:              cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
-		RoleHolder:               p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
-		Clock:                    p.clock,
-		Log:                      log,
-		ClaimWriteRefused:        p.claimWriteRefused,
-		Worker:                   func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:               pg.BoundAfterAcquire,
+		TaskByCommand:           taskByCommand(p.agentProgramOf, rt, p.agentRuns),
+		WorkerEvent:             p.workerEvent,
+		WorkerEventsWith:        p.workerEventsWith,
+		WorkerPrompt:            p.workerPrompt,
+		WorkerRelease:           p.workerRelease,
+		RoleCommits:             roleCommits(cfg.Deployment(), planRole),
+		CommentReviews:          cfg.Projects[cfg.Project].CommentReviews,
+		Secrets:                 p.secretsEnroller,
+		Registrar:               p.secretsRegistrar,
+		StepStands:              p.stepStands,
+		RecordStartFailure:      p.recordStartFailure,
+		WaitHolds:               p.waitHolds,
+		WaitTaskCurrent:         p.waitTaskCurrent,
+		LookHolds:               p.lookHolds,
+		RetroWakeHolds:          p.retroWakeHolds,
+		RetroAfterCloseHolds:    p.retroAfterCloseHolds,
+		PhaseRole:               p.phaseRole,
+		WaitsOnChildren:         p.waitsOnChildren,
+		ExitAwaits:              p.exitAwaits,
+		RootHears:               p.rootHears,
+		RootTask:                p.rootTask,
+		DesignNews:              p.designNews,
+		TaskText:                p.taskText,
+		ReportTaskText:          p.reportTaskText,
+		TaskClaim:               st.HasTaskClaim,
+		BeforeStartCut:          p.beforeStartCut,
+		BeforeProcessStart:      p.beforeProcessStart,
+		TaskStartDue:            p.taskStartDue,
+		PodRoundWanted:          sup.wantPodRound,
+		TaskProcessHeld:         st.TaskProcessHeld,
+		TaskSessionOwed:         st.TaskSessionOwed,
+		RetireBoundReports:      p.retireBoundReports,
+		ReadReportRetryStart:    p.readReportRetryStart,
+		WorkingCopy:             p.workingCopy,
+		TreeClosable:            p.treeClosable,
+		ClaimActivity:           st.ClaimActivity,
+		LaunchStarted:           p.launchStarted,
+		SessionLost:             p.sessionLost,
+		SessionStoreFault:       p.sessionStoreFault,
+		ProviderErrorRunReached: p.providerErrorRunReached,
+		RoleFailed:              p.roleFailed,
+		SessionGone:             cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		RoleHolder:              p.roleHolder(cfg.EnvoyURL, st.Pool(), log),
+		Clock:                   p.clock,
+		Log:                     log,
+		ClaimWriteRefused:       p.claimWriteRefused,
+		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite:              pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,
@@ -323,9 +308,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginRelaunchable:  p.pluginRelaunchable,
 		NoPluginInstall:     noPluginInstallWithAdmission(cfg, p.codexIssues),
 		ProjectReleaseHolds: p.release.held,
+		PodRoundYields:      p.taskEnds.waitsForOthers,
 		PaneDataDirs:        paneDataDirs(rt, cfg),
 		StopRow:             outboxStopRow(st),
 		LiftStop:            st.LiftClaimStop,
+	}
+	if p.agentRuns != nil {
+		sup.deps.TaskWorkerKeyReady = p.agentRuns.readsIssuesOf
 	}
 	recorder := registryRecorder(cfg, p, st, log)
 	restoreRegistry := func(ctx context.Context) {
@@ -337,6 +326,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		read.Restore(ctx, p.project, append(everyClaimOf(ctx, st, p.project, log), controllerOfRecord(ctx, st, p.project, log)...))
 	}
 	sup.deps.Registered = recorder.Registered
+	if runs := p.agentRuns; runs != nil {
+		sup.deps.Registered = func(ctx context.Context, c supervise.Claim) {
+			recorder.Registered(ctx, c)
+			runs.sessionRegistered(c.Token)
+		}
+	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PausedController = pauses.service.Paused, pauses.service.ControllerPaused
 		sup.deps.PauseStands, sup.deps.PauseLaunchOwed = pauses.pauseStands, pauses.launchOwed
@@ -399,7 +394,6 @@ const (
 	heldCatchUpsRestoreCall  = "restore held catch-ups"
 	pauseReadCall            = "pause read"
 	holdRecordedSessionsCall = "hold recorded sessions"
-	askLivePauseStopsCall    = "ask live pause stops"
 	expeditePauseStopsCall   = "expedite pause stops"
 	readControllerClaimCall  = "read controller claim"
 	readControllerRecordCall = "read controller record"

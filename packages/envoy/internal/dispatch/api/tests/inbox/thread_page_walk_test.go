@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func pageJSON(t *testing.T, handler http.Handler, target, query string) apitest.ThreadPageJSON {
@@ -114,7 +115,7 @@ func fixtureTime(n int) time.Time {
 func timeFixtureEntry(t *testing.T, db *store.Store, table, id string, n int) string {
 	t.Helper()
 	at := fixtureTime(n)
-	apitest.LegionExec(t, db, "update "+table+" set created_at = $2 where id = $1", id, at)
+	facts.ExecItems(t, db.Pool, "update "+table+" set created_at = $2 where id = $1", id, at)
 	return at.Format(walkTimeLayout)
 }
 
@@ -176,7 +177,9 @@ func TestThreadPagesWalkEveryThreadOnceNewestActivityFirst(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, h, "PROJ", "Walking thread pages", "A spec with selected words.")
 	t.Run("asks", func(t *testing.T) { walkAskPages(t, h, db, issue.Key) })
 	t.Run("comments", func(t *testing.T) { walkCommentPages(t, h, db, issue.Key, issue.PrimaryArtifactID) })
-	t.Run("messages", func(t *testing.T) { walkMessagePages(t, h, db, issue.Key) })
+	t.Run("messages", func(t *testing.T) {
+		walkMessagePages(t, h, db, apitest.CreateInteractionIssue(t, h, "MSGS", "Walking message pages", "A spec").Key)
+	})
 }
 
 func walkCommentPages(t *testing.T, h http.Handler, db *store.Store, key, artifact string) {
@@ -223,7 +226,7 @@ func walkCommentPages(t *testing.T, h http.Handler, db *store.Store, key, artifa
 	walkThreadPages(t, h, target, "comments", "&artifact="+artifact, 1, want[:2], expected)
 }
 
-func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T) {
+func TestCommentThreadPagesOfPeopleAndOfNoPersonSplitTheThreads(t *testing.T) {
 	t.Parallel()
 	h, db := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, h, "PROJ", "People and selected text", "A spec with selected words.")
@@ -246,21 +249,73 @@ func TestCommentThreadPagePersonInHoldsThePeoplesAndTheTextsThreads(t *testing.T
 	anchored := create("On the spec", "", map[string]any{"anchor": map[string]any{"artifact": "spec", "quote": "selected words"}}, 4)
 	quoted := create("An agent's quoted words", "", nil, 5)
 	replier := model.Actor{Kind: "session", ID: "agent-replier"}
-	create("On the words", "", apitest.WithQuote(map[string]any{"reply_to": quoted, "actor": replier}, "reply_to_block", "b1", "quoted words", 0), 6)
+	onWords := create("On the words", "", apitest.WithQuote(map[string]any{"reply_to": quoted, "actor": replier}, "reply_to_block", "b1", "quoted words", 0), 6)
 	block := create("An agent's whole block", "", nil, 7)
-	create("On the block alone", "", map[string]any{"reply_to": block, "reply_to_block": "b1", "actor": replier}, 8)
-	create("An unanchored agent root", "", nil, 9)
+	onBlock := create("On the block alone", "", map[string]any{"reply_to": block, "reply_to_block": "b1", "actor": replier}, 8)
+	unanchored := create("An unanchored agent root", "", nil, 9)
 	token := apitest.MintPersonalToken(t, h, "alice", "Thread page fixture", nil)
 	owned := apitest.AgentRequest(t, h, http.MethodPost, target, map[string]any{
 		"body": "A session with a personal token", "actor": model.Actor{Kind: "session", ID: "agent-for-alice"},
 	}, token.Token)
-	timeFixtureEntry(t, db, "comments", testserver.CreatedID(t, owned), 10)
+	ownedID := testserver.CreatedID(t, owned)
+	timeFixtureEntry(t, db, "comments", ownedID, 10)
+	agents := []string{}
 	for i := range 25 {
-		create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)
+		agents = append([]string{create(fmt.Sprintf("New agent comment %d", i), "", nil, 11+i)}, agents...)
 	}
-	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
+	apitest.SeedPeople(t, db, apitest.MentionBob)
+	apitest.SeedExec(t, db, "a person who may not see the project", `insert into people (email, member_kind) values ($1, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, apitest.MentionCarol)
+	named := create("An agent's root that a reply names a person in", "", nil, 36)
+	naming := create("[@Carol](dispatch://person/"+apitest.MentionCarol+"), the replay reads the last checkpoint.", "",
+		map[string]any{"reply_to": named, "actor": replier}, 37)
+	var recorded, enrolled bool
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid and login = $2),
+		exists (select from user_threads where thread_id = $3::uuid)`, naming, apitest.MentionCarol, named).Scan(&recorded, &enrolled); err != nil ||
+		!recorded || enrolled {
+		t.Fatalf("the fixture decides nothing: the agent's reply names %s, kept %t, in an Inbox %t (%v), want true and false",
+			apitest.MentionCarol, recorded, enrolled, err)
+	}
+	mentioning := create("An agent's root that a reply mentions an agent in", "", nil, 38)
+	mention := create("@agent-replier, is the replay done?", "", map[string]any{
+		"reply_to": mentioning, "mentions": []map[string]any{{"target": "session:agent-replier"}},
+	}, 39)
+	var agentMentions, personMentions int
+	if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from comment_mentions where comment_id = $1::uuid),
+		(select count(*) from item_person_mentions where comment_id = $1::uuid)`, mention).Scan(&agentMentions, &personMentions); err != nil ||
+		agentMentions != 1 || personMentions != 0 {
+		t.Fatalf("the fixture decides nothing: the reply mentions %d agents and %d people (%v), want 1 and 0", agentMentions, personMentions, err)
+	}
+	daemon := model.Actor{Kind: "session", ID: core.LegionDaemonSessionOf(issue.Key)}
+	notices := []string{}
+	for i := range 21 {
+		notices = append([]string{create(fmt.Sprintf("The nightly sweep's notice %d", i), "", map[string]any{"actor": daemon}, 40+i)}, notices...)
+	}
+	early := create("An agent's root that a reply named a person in before names were kept", "", nil, 61)
+	earlyNaming := create("[@Bob](dispatch://person/"+apitest.MentionBob+"), the replay reads the last checkpoint.", "",
+		map[string]any{"reply_to": early, "actor": replier}, 62)
+	apitest.SeedExec(t, db, "a name written before names were kept", `with forgotten as (
+		delete from item_person_mentions where comment_id = $1::uuid
+	) insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at, last_reply_id)
+		select $2, c.reply_to, 'comment', i.project_key, c.issue_key, c.created_at - interval '1 microsecond', c.created_at, c.id
+		from comments c join issues i on i.key = c.issue_key where c.id = $1::uuid
+		on conflict (login, thread_id) do nothing`, earlyNaming, apitest.MentionBob)
+	if err := db.Pool.QueryRow(t.Context(), `select exists (select from item_person_mentions where comment_id = $1::uuid),
+		exists (select from user_threads where thread_id = $2::uuid and login = $3 and kind = 'comment')`,
+		earlyNaming, early, apitest.MentionBob).Scan(&recorded, &enrolled); err != nil || recorded || !enrolled {
+		t.Fatalf("the fixture decides nothing: the early name is kept %t and in the Inbox %t (%v), want false and true", recorded, enrolled, err)
+	}
+	people := []string{early, named, quoted, anchored, answered, person}
+	agents = append(append([]string{mentioning}, agents...), ownedID, unanchored, block)
+	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
+	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
+	requirePageIDs(t, h, target, "comments", "", 20, slices.Concat([]string{early}, notices, []string{mentioning, named}, agents[1:], people[2:])...)
 	apitest.DeleteThreadComment(t, h, quoted, "")
-	requirePageIDs(t, h, target, "comments", "&person=in", 2, quoted, anchored, answered, person)
+	requirePageIDs(t, h, target, "comments", "&person=in", 2, people...)
+	requirePageIDs(t, h, target, "comments", "&person=none", 20, agents...)
+	apitest.DeleteThreadComment(t, h, block, "")
+	apitest.RequireQuoted(t, "the thread that person=in holds, read by its id", apitest.GetRaw(t, h, "/api/v1/comments/"+quoted), onWords, apitest.Withheld)
+	apitest.RequireQuoted(t, "the thread that person=in leaves out, read by its id", apitest.GetRaw(t, h, "/api/v1/comments/"+block), onBlock, apitest.Unquoted)
 }
 
 func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {
@@ -292,15 +347,16 @@ func TestThreadPageAuthorKeepsTheThreadsTheActorWroteIn(t *testing.T) {
 		requirePageIDs(t, h, target, "comments", "&person=in&author="+authorSession(), 1, sessionReply)
 	})
 	t.Run("messages", func(t *testing.T) {
-		target := "/api/v1/issues/" + issue.Key + "/messages"
+		messages := apitest.CreateInteractionIssue(t, h, "MSGS", "Message threads by an author", "A spec")
+		target := "/api/v1/issues/" + messages.Key + "/messages"
 		user := func(id string) model.Actor { return model.Actor{Kind: "user", ID: id} }
 		agent := model.Actor{Kind: "session", ID: authorSession()}
-		person := seedPageMessage(t, db, issue.Key, user("alice"), nil, nil, 1)
-		answered := seedPageMessage(t, db, issue.Key, user("bob"), nil, nil, 2)
-		seedPageMessage(t, db, issue.Key, user("alice"), &answered, nil, 3)
-		session := seedPageMessage(t, db, issue.Key, agent, nil, new("role:reviewer"), 4)
-		sessionReply := seedPageMessage(t, db, issue.Key, user("bob"), nil, nil, 5)
-		seedPageMessage(t, db, issue.Key, agent, &sessionReply, nil, 6)
+		person := seedPageMessage(t, db, messages.Key, user("alice"), nil, nil, 1)
+		answered := seedPageMessage(t, db, messages.Key, user("bob"), nil, nil, 2)
+		seedPageMessage(t, db, messages.Key, user("alice"), &answered, nil, 3)
+		session := seedPageMessage(t, db, messages.Key, agent, nil, new("role:reviewer"), 4)
+		sessionReply := seedPageMessage(t, db, messages.Key, user("bob"), nil, nil, 5)
+		seedPageMessage(t, db, messages.Key, agent, &sessionReply, nil, 6)
 		requireThreadAuthors(t, h, target, "messages", []string{answered, person}, []string{sessionReply, session})
 		requirePageIDs(t, h, target, "messages", "&person=in&author=alice", 1, answered, person)
 		requirePageIDs(t, h, target, "messages", "&person=in&author="+authorSession(), 1, sessionReply)
@@ -347,12 +403,12 @@ func walkMessagePages(t *testing.T, h http.Handler, db *store.Store, key string)
 	t.Helper()
 	target := "/api/v1/issues/" + key + "/messages"
 	write := func(parent *string, n int) expectedThread {
-		input := map[string]any{"body": fmt.Sprintf("Message %d", n)}
-		if parent != nil {
-			input["in_reply_to"] = *parent
+		if parent == nil {
+			id := seedPageMessage(t, db, key, model.Actor{Kind: "user", ID: "alice"}, nil, nil, n)
+			return expectedThread{id, fixtureTime(n).Format(walkTimeLayout)}
 		}
-		row := apitest.CreateIssueMessage(t, h, key, input, "alice")
-		return expectedThread{row.ID, timeFixtureEntry(t, db, "messages", row.ID, n)}
+		row := apitest.CreateIssueMessage(t, h, key, map[string]any{"body": fmt.Sprintf("Message %d", n), "in_reply_to": *parent}, "alice")
+		return expectedThread{row.ID, timeFixtureEntry(t, db, "comments", row.ID, n)}
 	}
 	want := make([]expectedThread, 45)
 	for i := range want {
@@ -385,6 +441,11 @@ func seedPageMessage(t *testing.T, db *store.Store, key string, author model.Act
 	if err != nil {
 		t.Fatalf("seed message: %v", err)
 	}
+	if target != nil {
+		if _, err := db.Pool.Exec(t.Context(), `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', '', 'failed')`, id); err != nil {
+			t.Fatalf("seed message %s's first attempt: %v", id, err)
+		}
+	}
 	return id
 }
 
@@ -414,6 +475,11 @@ func TestMessageThreadPagePersonSplitsThreadsAndLeavesOutTheDaemons(t *testing.T
 	var newer []string
 	for i := range 25 {
 		newer = append(newer, write(daemon, nil, nil, 12+i))
+	}
+	if _, err := db.Pool.Exec(t.Context(), `
+		insert into comment_mentions (comment_id, target, delivery, added_at)
+		select id, 'session:added', 'steer', now() from unnest($1::uuid[]) as edited(id)`, []string{agentRoot, roleRoot}); err != nil {
+		t.Fatalf("add a mention to two first messages by an edit: %v", err)
 	}
 	requirePageIDs(t, h, target, "messages", "&person=none", 2, roleRoot)
 	requirePageIDs(t, h, target, "messages", "&person=in", 2, personRoot, sessionRoot, agentRoot, otherRoot)
@@ -452,9 +518,9 @@ func setAskActivity(t *testing.T, db *store.Store, id, column string, at time.Ti
 	default:
 		t.Fatalf("ask %s holds no %s to move", id, column)
 	}
-	change := asks.Recorded(state, answer, resolution)
+	change := asks.Change{State: state, Answer: answer, Resolution: resolution}
 	change.Who, change.At, change.Event = who, at, graphstore.NoEvent
-	apitest.SettleAskAsTheCatchUp(t, db, id, change)
+	apitest.SettleAskAsRecorded(t, db, id, change)
 }
 
 func walkAskPages(t *testing.T, h http.Handler, db *store.Store, key string) {

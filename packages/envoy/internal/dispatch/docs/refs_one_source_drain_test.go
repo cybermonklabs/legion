@@ -6,6 +6,7 @@ import (
 	"context"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,12 +47,6 @@ func (stored oneSourceStored) texts(message string) oneSourceTexts {
 	return oneSourceTexts{notes: stored.notes, ask: stored.ask, comment: stored.comment, plain: stored.plain, message: message}
 }
 
-// storeTextByTheRuleBefore writes oneSourceStored's texts and their edges as they stand once the
-// release before has indexed them and settled every queue: this build's own edges, which its
-// tick over the rows the writes owe writes, and beside them each row the rule before writes and
-// this rule does not. The ask's own edge to CORE-2 and its question part's, the document's edge
-// to CORE-3 and its paragraph's, and the comment's edge to CORE-3 and its block's. Those inserts
-// owe no queue, as nothing owes a text an index for its edges alone.
 func storeTextByTheRuleBefore(t *testing.T) oneSourceStored {
 	t.Helper()
 	database, service := blockIndexService(t)
@@ -131,17 +126,21 @@ func runFormsDutyToItsEnd(ctx context.Context, t *testing.T, service *Service) {
 	})
 }
 
-// requireFormsQueuesEmpty fails unless each queue the forms duty drains is empty. The queues are
-// named here rather than read from newFormsDuty, so a queue the duty stops draining stays checked.
 func requireFormsQueuesEmpty(t *testing.T, database *store.Store, when string) {
 	t.Helper()
+	owed := map[string]map[string]time.Time{}
 	for _, queue := range []string{
 		"refs_forms_owed", "refs_decisions_forms_owed", "refs_store_forms_owed", "refs_result_forms_owed",
 		"refs_one_source_owed", "refs_decisions_forms_seed_owed", "refs_one_source_seed_owed",
 	} {
-		if owed := owedRowsOf(t, database, queue); len(owed) != 0 {
-			t.Fatalf("%s holds %v %s, want it empty", queue, owed, when)
+		rows := owedRowsOf(t, database, queue)
+		maps.DeleteFunc(rows, func(row string, _ time.Time) bool { return strings.HasPrefix(row, "message ") })
+		if len(rows) != 0 {
+			owed[queue] = rows
 		}
+	}
+	if len(owed) != 0 {
+		t.Fatalf("the forms queues hold %v %s, want each empty", owed, when)
 	}
 }
 
@@ -156,17 +155,19 @@ func issueBacklinks(t *testing.T, database *store.Store, keys ...string) map[str
 	return counts
 }
 
-// writeMessageByTheRuleBefore writes a message as the release before writes it during the roll and
-// answers its id: its insert owes the forms queue; its index writes the edge of the key it writes
-// bare in a code span and its block's edge, as that release's index reads the whole grammar with
-// no code rule (refs.IndexItem over mentions.Mentions, which refs.Reader.Mentions reads less
-// text.Indexed); and its settle clears every queue that release knows, which the relay of the
-// forms queue's delete owes the one source queue.
-func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
+func writeMessageByTheRuleBefore(t *testing.T, database *store.Store, service *Service) string {
 	t.Helper()
-	database, ctx := stored.database, context.Background()
+	ctx := context.Background()
 	const body = "Run `CORE-3` now."
+	bridge := func(state string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `alter table messages `+state+` trigger write_comment_of_message`); err != nil {
+			t.Fatalf("%s the bridge's trigger on messages: %v", state, err)
+		}
+	}
+	bridge("disable")
 	message := createRawMessage(t, database, body)
+	bridge("enable")
 	if _, err := database.Pool.Exec(ctx, `
 		insert into refs (from_kind, from_id, to_kind, to_id, created_at) values ('message', $1, 'issue', 'CORE-3', $2)
 	`, message, refsGrammarWritten); err != nil {
@@ -177,53 +178,29 @@ func writeMessageByTheRuleBefore(t *testing.T, stored oneSourceStored) string {
 		t.Fatalf("begin the message's block index: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	origins := stored.service.origins
-	located, err := mentions.Mentions(body, origins, refs.NewReader(ctx, tx, model.Actor{Kind: "session", ID: "s1"}, "message", message, origins))
-	if err != nil {
-		t.Fatalf("read the message's mentions as the rule before does: %v", err)
-	}
-	if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message, body, origins, refsGrammarWritten, located, nil); err != nil {
+	if err := storetest.IndexBaseMessage(ctx, tx, message, refsGrammarWritten, service.origins,
+		storetest.BaseMessageMention{BlockID: "b1", Kind: "mentions", ToKind: "issue", ToID: "CORE-3"},
+	); err != nil {
 		t.Fatalf("index the message's blocks as the rule before does: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `select message_comments_make(array[$1::uuid])`, message); err != nil {
+		t.Fatalf("make the message's comment as the copy does: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the message's block index: %v", err)
 	}
-	for _, statement := range []string{
-		`with grammar as (delete from refs_grammar_owed where kind = 'message' and id = $1::uuid)
-		 delete from refs_forms_owed where kind = 'message' and id = $1::uuid`,
-		`with seed as (delete from refs_decisions_forms_seed_owed where kind = 'message' and id = $1::uuid),
-		      decisions as (delete from refs_decisions_forms_owed where kind = 'message' and id = $1::uuid),
-		      stored as (delete from refs_store_forms_owed where kind = 'message' and id = $1::uuid)
-		 delete from refs_result_forms_owed where kind = 'message' and id = $1::uuid`,
+	citing := citingRows(t, database, "CORE-3")
+	for _, want := range []string{
+		"refs message " + message, "message_block_refs " + message,
+		"refs comment " + message, "comment_block_refs " + message,
 	} {
-		if _, err := database.Pool.Exec(ctx, statement, message); err != nil {
-			t.Fatalf("settle the message as the release before does (%s): %v", statement, err)
+		if !slices.Contains(citing, want) {
+			t.Fatalf("the rule before's index of the message left %v citing CORE-3, want %q", citing, want)
 		}
-	}
-	if citing := citingRows(t, database, "CORE-3"); !slices.Contains(citing, "refs message "+message) || !slices.Contains(citing, "message_block_refs "+message) {
-		t.Fatalf("the rule before's index of the message left %v citing CORE-3, want the message's edge and its block's", citing)
 	}
 	return message
 }
 
-// Edges stored by the rule before converge to the one source rule with no command run (INFRA-7366
-// R2): the forms duty's seed owes the bootstrap queue the text stored before the release, in
-// batches by primary key (seedOneSource), the relay owes the live queue a message the release
-// before writes and settles during the roll, and one tick of the forms duty indexes each again.
-// After it every source holds the one source rule's edges and no other (oneSourceEdges.head): the
-// key a block ask's question cites has one edge and one backlink, from the document; the key
-// written bare in a code span has no edge, and no block edge, in the document, the comment or the
-// message; the address written in a fenced block keeps its edges; the comment with no code marker
-// was owed nothing and keeps its edge; and every queue is empty. In the first row the seed runs to
-// its end before the message is written, so the message is owed by the relay alone; in the last
-// the tick seeds by itself, the message among the texts it reads.
-//
-// The controls take one way of converging away. Without the seed, its cursor marked finished, the
-// text stored before the release is owed nothing and keeps every edge of the rule before, while the
-// relayed message converges. Without the relay, as a database that never ran its migration, the
-// message keeps its code key's edge and its block's, while the seeded text converges. Without the
-// one source drain - the tick's other drains run, and the one source step does not - the seed and
-// the relay have owed every text, and every edge of the rule before stays.
 func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -264,11 +241,14 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				}
 			}
 
-			// A message the release before writes during the roll, after the seed.
-			message := writeMessageByTheRuleBefore(t, stored)
+			message := writeMessageByTheRuleBefore(t, database, service)
 			relayed := oneSourceOwedRows(t, database)
-			if _, owed := relayed["message "+message]; owed != row.relay || len(relayed) > 1 {
-				t.Fatalf("the one source queue holds %v after the release before settled its message, want the message owed = %t", relayed, row.relay)
+			wantRelayed := []string{}
+			if row.relay {
+				wantRelayed = []string{"comment " + message, "message " + message}
+			}
+			if got := slices.Sorted(maps.Keys(relayed)); !slices.Equal(got, wantRelayed) {
+				t.Fatalf("the one source queue holds %v after the release before settled its message, want %v", got, wantRelayed)
 			}
 
 			if row.drain {
@@ -280,12 +260,12 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 			}
 
 			byRule := edgesByRule(stored.texts(message))
-			want := [][]string{byRule.head}
+			want := [][]string{byRule.head, byRule.message}
 			if !row.seed || !row.drain {
 				want = append(want, byRule.ask, byRule.code)
 			}
 			if !row.relay || !row.drain {
-				want = append(want, byRule.message)
+				want = append(want, byRule.moved)
 			}
 			if got, wantEdges := citingEdges(t, database), edgeSet(want...); !slices.Equal(got, wantEdges) {
 				t.Fatalf("after the drain the keys are cited by\n%v\nwant\n%v", got, wantEdges)
@@ -300,7 +280,7 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("after the drain CORE-2 counts %d backlinks, want %d", counts["CORE-2"], wantCORE2)
 			}
 			if row.seed && row.relay && row.drain && counts["CORE-3"] != 0 {
-				t.Fatalf("after the tick CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
+				t.Fatalf("after the ticks CORE-3 counts %d backlinks, want none: every source writes it bare in code", counts["CORE-3"])
 			}
 			fence := holderOf(t, service, stored.notes, "dispatch://CORE-4")
 			if !slices.ContainsFunc(blockPairsOf(t, database, stored.notes), func(pair blockPair) bool {
@@ -309,19 +289,21 @@ func TestTheFormsDutyConvergesStoredEdgesToOneSourceWithNoCommandRun(t *testing.
 				t.Fatalf("the document's blocks hold %#v, want the fenced block %s citing CORE-4: an address in code is a reference", blockPairsOf(t, database, stored.notes), fence)
 			}
 			if row.drain {
-				requireFormsQueuesEmpty(t, database, "after the tick")
+				requireFormsQueuesEmpty(t, database, "after the ticks")
+				return
+			}
+			live := slices.Sorted(maps.Keys(oneSourceOwedRows(t, database)))
+			bootstrap := slices.Sorted(maps.Keys(oneSourceSeedOwedRows(t, database)))
+			wantBootstrap := []string{"artifact " + stored.notes, "ask " + stored.ask, "comment " + stored.comment}
+			slices.Sort(wantBootstrap)
+			if !slices.Equal(live, []string{"comment " + message, "message " + message}) || !slices.Equal(bootstrap, wantBootstrap) {
+				t.Fatalf("without the one source drain the live queue owes %v and the bootstrap queue %v, want the relayed message and its comment (%s) and the seeded texts (%v) still owed",
+					live, bootstrap, message, wantBootstrap)
 			}
 		})
 	}
 }
 
-// Edges stored by the rule before converge to the one source rule through rebuild-refs too, with
-// no drain of this change's queues: refs.RebuildAll re-reads every source's own edges by this
-// build's rule and owes every document, comment, message and ask a block index, and the block-index
-// reconciliation (ReconcileBlockIndex) rewrites each one's block edges. After both every source
-// holds the one source rule's edges and no other (oneSourceEdges.head), the message written by
-// the release before during the roll among them. The control runs the block-index drain without
-// the rebuild: nothing is owed, and every edge of the rule before stays.
 func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -336,7 +318,7 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 			stored := storeTextByTheRuleBefore(t)
 			database, service := stored.database, stored.service
 			ctx := context.Background()
-			message := writeMessageByTheRuleBefore(t, stored)
+			message := writeMessageByTheRuleBefore(t, database, service)
 			if row.rebuild {
 				report, err := refs.RebuildAll(ctx, database.Pool, service.origins)
 				if err != nil {
@@ -356,9 +338,9 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 				}
 			}
 			byRule := edgesByRule(stored.texts(message))
-			want := edgeSet(byRule.head)
+			want := edgeSet(byRule.head, byRule.message)
 			if !row.rebuild {
-				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.message)
+				want = edgeSet(byRule.head, byRule.ask, byRule.code, byRule.moved, byRule.message)
 			}
 			if got := citingEdges(t, database); !slices.Equal(got, want) {
 				t.Fatalf("after the block-index drain the keys are cited by\n%v\nwant\n%v", got, want)

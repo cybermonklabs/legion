@@ -6,15 +6,15 @@ import os
 import re
 import subprocess
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path
 from urllib.parse import quote
 
 from dispatch_read import (DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, program_wrong,
                            read_items)
-from quality_run import block_reference
+from quality_run import block_reference, parse_time
 from quality_set import (REFERENCE_SET_ISSUE, Diagnostic, SetRefused, item_owner, read_set, read_set_header,
                          with_diagnostics)
 
@@ -179,10 +179,18 @@ class SetArtifacts:
         return None
 
 
+def issue_path(key, include=None):
+    """The read of one issue, without its artifacts member, which no step takes from an issue answer.
+    An item's issue read and the existence check then cost Dispatch the issue's row and its links;
+    the walk of the reference set's issues also reads their children."""
+    asked = f"include={include}&" if include else ""
+    return f"/api/v2/issues/{quote(key, safe='')}?{asked}exclude=artifacts"
+
+
 def require_issue(client, issue):
     """Refuse an issue that Dispatch does not hold."""
     try:
-        client.get(f"/api/v2/issues/{quote(issue, safe='')}")
+        client.get(issue_path(issue))
     except DispatchRefused as error:
         if error.status == 404 and not program_wrong(error):
             raise SetRefused(f"{issue}: no such issue") from error
@@ -196,14 +204,10 @@ def reference_tree(client, root=REFERENCE_SET_ISSUE):
         key = pending.pop()
         if key in seen:
             continue
-        answer = client.get(f"/api/v2/issues/{quote(key, safe='')}?include=children")
+        answer = client.get(issue_path(key, "children"))
         seen.add(key)
         pending.extend(child["key"] for child in answer["children"] or [])
     return seen
-
-
-class MessageNotInThread(SetRefused):
-    """A message that the read of its thread does not hold."""
 
 
 def _item_unavailable(refusal):
@@ -221,14 +225,16 @@ class ItemMetadata:
 class ItemReads:
     """Cache item metadata and judge excerpts for this server."""
 
+    # A set's message key names a post that is a comment with the same id, so it reads that comment.
     _routes = {"issue": "issues", "doc": "artifacts", "comment": "comments",
-               "message": "messages", "ask": "asks"}
+               "message": "comments", "ask": "asks"}
 
     def __init__(self, client, cache):
         self.client = client
         self.cache = Path(cache)
         self._known = {}
         self._rows = {}
+        self._rows_lock = threading.Lock()
         self._gone = {}
 
 
@@ -249,7 +255,7 @@ class ItemReads:
         if stamp is None:
             return None
         try:
-            at = datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+            at = parse_time(stamp)
             if at.tzinfo is not None:
                 return at
         except (AttributeError, ValueError):
@@ -258,28 +264,28 @@ class ItemReads:
 
     def gone(self, key):
         """Why Dispatch no longer returns the item, or None if it does: "deleted" when the item
-        is deleted or its read answers 410 ARTIFACT_DELETED, "not found" when the read answers 404
-        or a message is missing from its thread. Dispatch answers 404 also to a reader who may not
-        see the item's project. A 410 with another code stops the read."""
+        is deleted or its read answers 410 ARTIFACT_DELETED, "not found" when the read answers 404,
+        as Dispatch does also to a reader who may not see the item's project. A 410 with another
+        code stops the read."""
         if key not in self._gone:
             kind, _, identifier = key.partition(":")
             path = self._item_path(key)
             try:
                 row = self._row(path)
-                row = self.record(row, kind, identifier)
                 self._gone[key] = "deleted" if row.get("deleted_at") is not None else None
             except DispatchRefused as error:
                 if not _item_unavailable(error):
                     raise
                 self._gone[key] = {403: None, 404: "not found", 410: "deleted"}[error.status]
-            except MessageNotInThread:
-                self._gone[key] = "not found"
         return self._gone[key]
 
     def prefetch(self, keys, workers=PREFETCH_WORKERS):
-        """Read the items several at a time, so that the reads that follow come from memory or
-        the cache. A read that fails here is made again, in order, by the caller that needs it."""
+        """Read the items several at a time, or one at a time when the client has a pace, so that
+        the reads that follow come from memory or the cache. A read that fails here is made again,
+        in order, by the caller that needs it."""
         pending = [key for key in dict.fromkeys(keys) if key not in self._gone]
+        if getattr(self.client, "pace", 0) > 0:
+            workers = 1
         with ThreadPoolExecutor(max_workers=workers) as pool:
             list(pool.map(self._prefetch_one, pending))
 
@@ -299,6 +305,8 @@ class ItemReads:
         kind, _, identifier = key.partition(":")
         if kind not in self._routes or not identifier:
             raise SetRefused(f"{key}: unknown item key")
+        if kind == "issue":
+            return issue_path(identifier)
         return f"/api/v2/{self._routes[kind]}/{quote(identifier, safe='')}"
 
     def _cache_path(self, *parts):
@@ -306,9 +314,28 @@ class ItemReads:
         return self.cache / f"{digest}.json"
 
     def _row(self, path):
-        if path not in self._rows:
-            self._rows[path] = self.client.get(path)
-        return self._rows[path]
+        """The answer at path, read once for the whole run. Threads that ask for one path while it is
+        read wait for that read and share its answer or failure. A refusal that means the item is
+        unavailable is kept for the run, and each later caller gets a copy of it; after any other
+        failure the next caller reads again."""
+        with self._rows_lock:
+            row = self._rows.get(path)
+            reader = row is None
+            if reader:
+                row = self._rows[path] = Future()
+        if reader:
+            try:
+                row.set_result(self.client.get(path))
+            except BaseException as error:
+                if not (isinstance(error, DispatchRefused) and _item_unavailable(error)):
+                    with self._rows_lock:
+                        del self._rows[path]
+                row.set_exception(error)
+                raise
+        error = row.exception()
+        if isinstance(error, DispatchRefused):
+            raise DispatchRefused(error.status, error.body, error.code) from error
+        return row.result()
 
     def _load(self, key):
         kind, _, identifier = key.partition(":")
@@ -322,12 +349,9 @@ class ItemReads:
 
         try:
             row = self._row(path)
-            row = self.record(row, kind, identifier)
         except DispatchRefused as error:
             if not _item_unavailable(error):
                 raise
-            return ItemMetadata(None, None)
-        except MessageNotInThread:
             return ItemMetadata(None, None)
         if kind == "issue":
             owner = identifier
@@ -343,20 +367,50 @@ class ItemReads:
 
     def _cache(self, target, payload):
         self.cache.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.cache, delete=False) as stream:
-            temporary = Path(stream.name)
-            try:
-                json.dump(payload, stream)
-                stream.close()
-                temporary.replace(target)
-            finally:
-                temporary.unlink(missing_ok=True)
+        write_whole(target, lambda stream: json.dump(payload, stream))
 
-    def ranked_text(self, key, hit):
-        return self.text(key, hit.get("block_id"), hit.get("snippet"), block_sha256=hit.get("block_sha256"))
+    def text_sources(self, key):
+        """The item keys whose text the judge text of key may hold, or None when Dispatch does not have it."""
+        kind = key.partition(":")[0]
+        try:
+            row = self._row(self._item_path(key))
+            if kind == "issue":
+                return {key} | ({f"doc:{row['primary_artifact_id']}"} if row.get("primary_artifact_id") else set())
+            if kind == "doc":
+                return {key} | ({f"issue:{row['issue_key']}"} if row.get("issue_key") else set())
+            owner, _ = self._stands_on(row)
+            documents = {row.get("artifact_id"), (row.get("block_artifact") or {}).get("id"),
+                         (row.get("anchor") or {}).get("artifact_id")} - {None}
+            return {key} | {f"doc:{document}" for document in documents} | ({f"issue:{owner}"} if owner else set())
+        except DispatchRefused as error:
+            if not _item_unavailable(error):
+                raise
+            return None
 
-    def text(self, key, block_id=None, snippet=None, *, block_sha256=None):
-        """Return rubric text, or None when Dispatch does not have it."""
+    def holding_document(self, key):
+        """The key of the document whose text holds the ask key, or None when it is not known."""
+        try:
+            row = self._row(self._item_path(key))
+        except DispatchRefused as error:
+            if not _item_unavailable(error):
+                raise
+            return None
+        document = row.get("artifact_id") or (row.get("block_artifact") or {}).get("id")
+        return f"doc:{document}" if document else None
+
+    def _stands_on(self, row):
+        """The issue that a comment or ask belongs to, or else the project of its document."""
+        if row.get("issue_key") or not row.get("artifact_id"):
+            return row.get("issue_key"), None
+        artifact = self._row(self._item_path(f"doc:{row['artifact_id']}"))
+        return artifact.get("issue_key"), artifact.get("project")
+
+    def ranked_text(self, key, hit, *, fresh=False):
+        return self.text(key, hit.get("block_id"), hit.get("snippet"), block_sha256=hit.get("block_sha256"),
+                         fresh=fresh)
+
+    def text(self, key, block_id=None, snippet=None, *, block_sha256=None, fresh=False):
+        """Return rubric text, or None when Dispatch does not have it. fresh reads past the kept text."""
         kind, _, identifier = key.partition(":")
         path = self._item_path(key)
         if kind == "doc" and block_id:
@@ -366,6 +420,8 @@ class ItemReads:
         else:
             target = self._cache_path("judge-text", key, "")
         try:
+            if fresh:
+                raise FileNotFoundError(target)
             text = json.loads(target.read_text(encoding="utf-8"))
         except FileNotFoundError:
             try:
@@ -373,8 +429,6 @@ class ItemReads:
             except DispatchRefused as error:
                 if not _item_unavailable(error):
                     raise
-                return None
-            except MessageNotInThread:
                 return None
             if text is None:
                 return None
@@ -388,16 +442,6 @@ class ItemReads:
     def _issue_title(self, key):
         row = self._row(self._item_path(f"issue:{key}"))
         return f"{key} [{row['status']}]: {row['title']}"
-
-    @staticmethod
-    def record(row, kind, identifier):
-        """The item itself: a read of a reply to a message answers its whole thread, the root on top."""
-        if kind != "message" or row["id"] == identifier:
-            return row
-        for reply in row["replies"]:
-            if reply["id"] == identifier:
-                return reply
-        raise MessageNotInThread(f"message:{identifier}: message not found in its thread")
 
     def _document(self, identifier, include):
         row = self._row(f"{self._item_path(f'doc:{identifier}')}?include={include}")
@@ -425,26 +469,22 @@ class ItemReads:
             if excerpt is None:
                 return None
             return title, excerpt
-        record = self.record(row, kind, identifier)
-        owner, project = record.get("issue_key"), None
-        if not owner and record.get("artifact_id"):
-            artifact = self._row(self._item_path(f"doc:{record['artifact_id']}"))
-            owner, project = artifact.get("issue_key"), artifact.get("project")
+        owner, project = self._stands_on(row)
         title = kind.capitalize()
         if owner:
             title += f" on issue {self._issue_title(owner)}"
         elif project:
             title += f" on project {project}"
         if kind in ("comment", "message"):
-            return f"{title}\nAuthor kind: {record['author']['kind']}\n{record['body'][:1500]}"
+            return f"{title}\nAuthor kind: {row['author']['kind']}\n{row['body'][:1500]}"
         option_lines = []
-        for option in record.get("options") or ():
+        for option in row.get("options") or ():
             prefix = f"{option['id']}: " if option.get("id") else ""
             option_lines.append(f"{prefix}{option['label']} {option.get('description') or ''}".rstrip())
         options = "\n".join(option_lines)
-        answer = record.get("answer") or {}
+        answer = row.get("answer") or {}
         selected = ", ".join(answer.get("selected") or ())
-        return (f"{title}\nState: {record['state']}\nQuestion: {record['question']}\n"
+        return (f"{title}\nState: {row['state']}\nQuestion: {row['question']}\n"
                 f"Options:\n{options}\nLatest answer: {selected} {answer.get('text') or ''}").rstrip()[:1500]
 
 
@@ -465,6 +505,19 @@ def _block_excerpt(text, blocks, block_sha256):
         return None
     start = max(0, min(offset + width // 2 - 750, len(text) - 1500))
     return text[start:start + 1500]
+
+
+def write_whole(path, write):
+    """Write the file at path whole or not at all: write fills a temporary file beside it, which then
+    replaces it, so a write cut off part way leaves the previous file as it was."""
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            write(stream)
+            stream.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def write_artifact(issue, name, path, *, token=None, quiet=False):

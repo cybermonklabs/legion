@@ -1,14 +1,14 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useState } from "react";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   hasChecksOf,
   type NodeOperation,
   type NodeOperationResult,
@@ -18,11 +18,11 @@ import {
   type StateOperation,
   sendNodeOperations,
 } from "./conversation-wire";
+import { refusalWords } from "./refused-by-closing";
 import {
   type FrozenEdit,
   type LineKind,
   type LineWords,
-  refusalWords,
   type StoredNode,
   sameWords,
   storedAddress,
@@ -51,6 +51,7 @@ export interface UndoStep {
   readonly addresses: readonly string[];
   readonly text?: string;
   readonly wrote?: string;
+  readonly opening?: Opening;
   readonly created?: StoredNode & { readonly line: string };
   readonly place?: NodePlace;
   readonly request?: WriteRequest;
@@ -70,13 +71,21 @@ interface Press {
 
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
 
+export interface Opening {
+  readonly from: string;
+}
+
+export function openingBefore({ over }: FrozenEdit): Opening {
+  return { from: over[0]?.text ?? "" };
+}
+
 export interface NodeActs {
   readonly notes: ReadonlyMap<string, string>;
   readonly pending: ReadonlySet<string>;
   readonly undoSteps: readonly UndoStep[];
   accept(row: TreeRow): void;
   drop(row: TreeRow, gone: WriteRequest | undefined, again: WriteRequest | undefined): void;
-  edited(stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown): void;
+  edited(stored: StoredNode, edit: FrozenEdit, of: readonly Opening[], answer: unknown): void;
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
@@ -85,9 +94,9 @@ export interface NodeActs {
   undo(): void;
 }
 
-type NodePatch = (node: ConversationNode) => ConversationNode;
+export type NodePatch = (node: ConversationNode) => ConversationNode;
 
-function patchRead(
+export function patchRead(
   client: QueryClient,
   issueKey: string,
   patches: ReadonlyMap<string, NodePatch>
@@ -122,17 +131,20 @@ function applyAnswer(
     new Map(
       results.map((result) => {
         const text = texts.get(result.address);
-        const patch: NodePatch = (node) => ({
-          ...node,
-          revision: result.revision,
-          state:
-            result.state === "gone"
-              ? isRemoved(node.state)
-                ? node.state
-                : "rejected"
-              : result.state,
-          ...(text === undefined ? {} : { text, text_tree: undefined }),
-        });
+        const patch: NodePatch = (node) =>
+          Number(node.revision) > Number(result.revision)
+            ? node
+            : {
+                ...node,
+                revision: result.revision,
+                state:
+                  result.state === "gone"
+                    ? isRemoved(node.state)
+                      ? node.state
+                      : "rejected"
+                    : result.state,
+                ...(text === undefined ? {} : { text, text_tree: undefined }),
+              };
         return [result.address, patch];
       })
     )
@@ -389,29 +401,36 @@ export function useNodeActs({
   );
 
   const edited = useCallback(
-    (stored: StoredNode, edit: FrozenEdit, remember: boolean, answer: unknown) => {
+    (stored: StoredNode, edit: FrozenEdit, of: readonly Opening[], answer: unknown) => {
       const rows = [storedRowId(stored)];
       const address = nodeAddress(stored);
       const text = edit.text.trim();
       const results = resultsOf(answer);
       if (results.length > 0) applyAnswer(client, issueKey, results, new Map([[address, text]]));
       else {
-        const written: NodePatch = (node) => ({ ...node, text, text_tree: undefined });
+        const replaced = new Set([...edit.over.map((words) => words.text.trim()), text]);
+        const written: NodePatch = (node) =>
+          replaced.has(node.text.trim()) ? { ...node, text, text_tree: undefined } : node;
         patchRead(client, issueKey, new Map([[address, written]]));
       }
       note(rows, undefined);
-      if (!remember) return;
-      const was = edit.over[0]?.text ?? "";
-      setUndoSteps((before) => [
-        stamp({
-          addresses: [storedAddress(issueKey, stored)],
-          kind: "text",
-          rows,
-          text: was,
-          wrote: text,
-        }),
-        ...before,
-      ]);
+      const addresses = [storedAddress(issueKey, stored)];
+      setUndoSteps((before) =>
+        of.reduce<readonly UndoStep[]>((steps, opening, at) => {
+          const wrote = (of[at + 1]?.from ?? text).trim();
+          const others = steps.filter((each) => each.opening !== opening);
+          if (opening.from.trim() === wrote) return others;
+          const step = {
+            addresses,
+            kind: "text",
+            opening,
+            rows,
+            text: opening.from,
+            wrote,
+          } as const;
+          return [stamp(step), ...others];
+        }, before)
+      );
     },
     [client, issueKey, note, stamp]
   );
@@ -428,7 +447,7 @@ export function useNodeActs({
       const id = encodeURIComponent(created.id);
       const request: WriteRequest =
         created.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${id}` }
+          ? deleteCommentRequest(created.id)
           : {
               body: { kind: "retracted", reason: TREE_WORDS.takenBack },
               method: "POST",

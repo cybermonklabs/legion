@@ -7,21 +7,21 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/internal/rolestore"
 	"github.com/sjawhar/envoy/internal/serviceboot"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natsversion"
 )
 
 // DrainLimit is how long a stop may take: the longest wait of a send that runs, and two seconds to
@@ -29,39 +29,50 @@ import (
 const DrainLimit = native.RolePassWait + 2*time.Second
 
 // Run serves until ctx ends, and then drains. The NATS connections are made in the background and
-// again after each loss, so Run ends early only where the HTTP address does not serve.
-func Run(ctx context.Context, values Values, logger *slog.Logger) error {
+// again after each loss, so Run ends early only where the HTTP address does not serve. It calls failing before
+// it drains for that reason.
+func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger) error {
 	listener, err := net.Listen("tcp", values.Listen)
 	if err != nil {
 		return err
 	}
 	defer listener.Close()
-	return runOn(ctx, listener, &Shifts{
+	return RunOn(ctx, listener, &Shifts{
 		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
 		Calls: func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
 			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
 		},
-		Stores: func() (*nats.Conn, error) {
-			option, _ := natscred.RoleStorage(values.credential)
-			return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
-		},
-		Open: rolestore.Open,
-	}, logger)
+		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
+		Hub:    HubServes,
+		Open:   rolestore.Open,
+	}, failing, logger)
+}
+
+// HubServes is the refusal of the hub's rule for the server that conn is on, and nil where the service may use it.
+func HubServes(ctx context.Context, conn *nats.Conn) error {
+	return bus.NewHubGate(natsversion.ServiceRoleService, func() *nats.Conn { return conn }).Serving(ctx)
+}
+
+// ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again.
+func ConnectStores(values Values, logger *slog.Logger) (*nats.Conn, error) {
+	option, _ := natscred.RoleStorage(values.credential)
+	return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
-	return natsconn.Connect(strings.Join(urls, ","), nats.Name(name), credential, nats.CustomInboxPrefix(inbox), nats.NoReconnect(),
+	return bus.DialOnce(urls, nats.Name(name), credential, nats.CustomInboxPrefix(inbox),
 		nats.Timeout(5*time.Second), nats.PingInterval(time.Second), nats.MaxPingsOutstanding(2), nats.FlusherTimeout(5*time.Second),
 		nats.ErrorHandler(func(_ *nats.Conn, _ *nats.Subscription, err error) {
 			logger.Error("NATS reports an error on a connection", "connection", name, "error", err)
 		}))
 }
 
-func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *slog.Logger) error {
+func RunOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing func(), logger *slog.Logger) error {
 	registry := metrics.New()
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
+	shifts.seen = rolestore.NewSeen(time.Now)
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
 	ended := make(chan struct{})
@@ -85,6 +96,7 @@ func runOn(ctx context.Context, listener net.Listener, shifts *Shifts, logger *s
 	select {
 	case <-ctx.Done():
 	case served = <-failed:
+		failing()
 		cancel()
 	}
 	stopped := serviceboot.Run(ctx, DrainLimit, func(ctx context.Context) error {

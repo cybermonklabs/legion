@@ -1,8 +1,7 @@
 import { spyOn } from "bun:test";
+import type { Comment } from "@legion/contracts";
 import { act } from "@testing-library/react";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { Comment } from "../../api/types";
 import { KEY } from "../decision-card/decision-fixture";
 
 export function waitInAct(ms: number, first?: () => void): Promise<void> {

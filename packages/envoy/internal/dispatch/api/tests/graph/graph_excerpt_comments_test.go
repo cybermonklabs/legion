@@ -13,7 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -240,8 +241,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 				query            url.Values
 				piece            bool
 			}{
-				{"head", source.kind, source.id, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citing.ID}, "kind": {"mentions"}}, false},
-				{"block", "block", source.kind + "/" + source.id + "#b1", url.Values{"to": {ref}, "kind": {"part_of"}}, true},
+				{"head", "comment", source.id, url.Values{"from": {"dispatch://" + issue.Key + "/comment/" + citing.ID}, "kind": {"mentions"}}, false},
+				{"block", "block", "comment/" + source.id + "#b1", url.Values{"to": {ref}, "kind": {"part_of"}}, true},
 			} {
 				t.Run(mode.name, func(t *testing.T) {
 					for read := 1; read <= 2; read++ {
@@ -249,8 +250,8 @@ func TestBodyGraphExcerptsLogOncePerReadWithoutWholeTexts(t *testing.T) {
 						target := "/api/v1/references?" + mode.query.Encode()
 						var answer struct {
 							Edges []struct {
-								Node    model.GraphNode               `json:"node"`
-								Excerpt *core.GraphExcerptReadForTest `json:"excerpt"`
+								Node    model.GraphNode                   `json:"node"`
+								Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 							} `json:"edges"`
 						}
 						response := apitest.TreesRequest(t, handler, target, true)

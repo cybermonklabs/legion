@@ -240,8 +240,9 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 			seed:  "# Checks\n\n" + ciCheckOf("c1", heldCheck),
 			edit: func(t *testing.T, document string) bool {
 				t.Helper()
+				precondition := liveDocumentToken(t, service, document)
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					_, err := WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, nil)
+					_, err := WriteDocumentText(ctx, service, document, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), bob, nil, false, precondition)
 					return err
 				}); err != nil {
 					t.Fatalf("upload the check carrying ci_check: %v", err)
@@ -252,8 +253,8 @@ func TestACreatedDocumentOwesTheSettlementOfALaterEditThatNeedsOne(t *testing.T)
 				t.Helper()
 				if _, err := database.Pool.Exec(ctx, `
 					insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
-					values ('DOC-1', 'DOC-1', $1, 'c1', 2, 'digest', 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
-				`, document); err != nil {
+					values ('DOC-1', 'DOC-1', $1, 'c1', 2, $2, 'tester', repeat('a', 40), 'pass', '{"kind":"user","id":"alice"}')
+				`, document, checkTextSumOf(t, "# Checks\n\n"+ciCheckOf("c1", ciCheckKept), "c1")); err != nil {
 					t.Fatalf("record a result against c1: %v", err)
 				}
 			},

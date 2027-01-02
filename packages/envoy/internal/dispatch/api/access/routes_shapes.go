@@ -1,26 +1,12 @@
-// routes_shapes.go holds what a route's shape is written in: routeShape, the answers it names,
-// the query-parameter structs, and the check that every route states one. Each route states its
-// own shape in its own file (routeDecl.Shape): what it takes, what it answers, and with which
-// status. Paths, auth and prose alone would describe no body, so the shapes are the data the
-// OpenAPI documents are reflected out of (INFRA-1406), and a routeRow carries the same in its own
-// Query, Body and Shape columns (routes_versions.go). Nothing here changes behaviour: no handler
-// reads a type declared below, and the query structs are declarations alone -
-// `r.URL.Query().Get` and `.Has` differ on an absent key, so moving forty handlers' reads onto a
-// struct would be a behaviour change, and is not this file's business.
+// routes_shapes.go declares the query parameters of this package's routes and those of routes that
+// other subjects serve.
+// How a route states its shape is in core's routes_shapes.go.
 package access
 
 type ProjectArtifactsQuery struct {
 	Unlinked       bool   `query:"unlinked"`
 	IncludeDeleted bool   `query:"include_deleted"`
 	AsOf           string `query:"as_of"`
-}
-
-type RelatedQuery struct {
-	Title         string   `query:"title"`
-	Text          string   `query:"text"`
-	ExcludeIssue  string   `query:"exclude_issue"`
-	ExcludeIssues []string `query:"exclude_issues"`
-	KeywordsOnly  bool     `query:"keywords_only"`
 }
 
 type ProjectPlansQuery struct {
@@ -63,11 +49,12 @@ type MyRepliesQuery struct {
 }
 
 type SessionAnswersQuery struct {
-	Since           string `query:"since"`
-	MaxChars        int    `query:"max_chars"`
-	CommandOutcomes bool   `query:"command_outcomes"`
-	After           string `query:"after"`
-	AsOf            string `query:"as_of"`
+	Since            string `query:"since"`
+	MaxChars         int    `query:"max_chars"`
+	CommandOutcomes  bool   `query:"command_outcomes"`
+	TargetedComments bool   `query:"targeted_comments"`
+	After            string `query:"after"`
+	AsOf             string `query:"as_of"`
 }
 
 type knownSessionsQuery struct {

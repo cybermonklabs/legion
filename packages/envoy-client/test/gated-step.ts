@@ -97,13 +97,13 @@ export function gatedStepOf({
     const reported = await step;
     await running().accessWritten();
 
-    const resultsPath = `/api/v1/projects/${running().project}/results`;
+    const resultsPath = `/api/v2/projects/${running().project}/spec-check-results`;
     const since = () => {
       const lines = running().linesSince(mark);
       return {
-        refusals: lines.brokers.flat().filter((record) => record.message === REFUSAL_LINE),
+        refusals: lines.brokers.flat().filter((record) => record["message"] === REFUSAL_LINE),
         posts: lines.access.filter(
-          (record) => record.method === "POST" && record.path === resultsPath
+          (record) => record["method"] === "POST" && record["path"] === resultsPath
         ).length,
       };
     };

@@ -173,14 +173,14 @@ const handoverReadBound = roleHolderReadTimeout
 // did not answer, and a claimant whose own registration is not recorded with its principal, which
 // its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
-// handover record names it and the two still register as one principal (sessionSuccessorsHandler),
-// so that reply rule is held to this one too.
+// handover record or the replaced session's last list entry names it and the two are one principal
+// (sessionSuccessorsHandler), so that reply rule is held to this one too.
 //
 // Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
 // what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the
 // claim is refused as above and writes no handover record, and the claimant is told what a claim that
 // names a session with no record is told (claimHandover), or is refused as that claim is where the role
-// is too long for a record's subject (checkHandover).
+// and the two session ids are too long together for a record's subject (checkHandover).
 func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
 	const unrecorded = "the record of %s names no principal that a registration through a listener of this build recorded"
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
@@ -393,9 +393,12 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 	if err != nil {
 		return false, err
 	}
+	return scanHoldsUnread(ctx, cfg, newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList), record, next, true)
+}
+
+func scanHoldsUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, scan *takenSubjectScan, record bus.TakeoverRecord, next uint64, handover bool) (bool, error) {
 	base := takeoverBase(record)
 	stall := cfg.takeoverFaults.faults().mailCheckRead
-	scan := newTakenSubjectScan(cfg.client, record.Previous, 0, cfg.mailList)
 	for {
 		if stall != nil {
 			if err := stall(ctx, record.Previous); err != nil {
@@ -411,7 +414,7 @@ func handoverUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, reco
 		}
 		judged := judgeSource(cfg, message.Subject, message.Keep.Origin, message.Data)
 		if copyrules.LaneMessageRefusal(message.Subject, message.HeaderBlock) == "" && judged.reason == "" {
-			if _, kind := takenMessage(message, record, true, base); kind == takenRoleCopy || kind == takenDirectCopy {
+			if _, kind := takenMessage(message, record, handover, base); kind == takenRoleCopy || kind == takenDirectCopy {
 				return true, nil
 			}
 		}
@@ -528,10 +531,8 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return nil
 }
 
-const handedOverMark = ":handover:"
-
 func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
+	return contracts.LegacyAgentSubject(successor) + bus.HandedOverMark + eventID
 }
 
 func addressedSubject(message bus.StoredMessage, item contracts.Envelope) string {
@@ -546,7 +547,7 @@ func mayBeHandedOver(message bus.StoredMessage, item contracts.Envelope) bool {
 	if bus.KeyedMessageID(message.MsgID) {
 		return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) || strings.HasPrefix(item.DedupeKey, bus.PublishDedupePrefix)
 	}
-	return strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
+	return strings.HasPrefix(message.MsgID, message.Subject+bus.HandedOverMark)
 }
 
 func handedOverEventID(previous string, seq uint64) string {

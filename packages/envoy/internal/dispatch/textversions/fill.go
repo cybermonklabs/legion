@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
@@ -53,6 +54,7 @@ const (
 	// more for each MB of text the batch holds.
 	batchStatementBase  = 10 * time.Second
 	batchStatementPerMB = time.Second
+	maxGaveWay          = 20
 	// rereadFirst and rereadMax pace the reads of the horizon a fill makes while the horizon
 	// stands below an id an observation saw: 1 s, doubling to 8 s (rereadBackoff). rereadFirst,
 	// the base, is how soon the fill reads again a horizon whose writer ends at once, so such a
@@ -73,11 +75,13 @@ var rereadBackoff = retry.Backoff{Base: rereadFirst, Cap: rereadMax}
 const HoldName = "search-text-versions-fill"
 
 // The lines of the fill's batches that tests and measurements read: each batch's (filler.record),
-// each re-read batch's, and that of a batch that found the event log reset under the cursor.
+// each re-read batch's, that of the first batch in a row that gave way to another transaction, and
+// that of a batch that found the event log reset under the cursor.
 const (
-	batchMessage  = "dispatch: the keyword fill wrote a batch"
-	rereadMessage = "dispatch: the keyword fill read again what a fill of a lower rules version passed over"
-	resetMessage  = "dispatch: the event log was reset under the keyword fill's cursor; the fill emptied its table and starts again from the first event"
+	batchMessage   = "dispatch: the keyword fill wrote a batch"
+	rereadMessage  = "dispatch: the keyword fill read again what a fill of a lower rules version passed over"
+	gaveWayMessage = "dispatch: a batch of the keyword fill gave way to a transaction that holds a stored version; it runs again"
+	resetMessage   = "dispatch: the event log was reset under the keyword fill's cursor; the fill emptied its table and starts again from the first event"
 )
 
 type txBeginner interface {
@@ -126,6 +130,10 @@ type filler struct {
 	maxSweepRows  int
 	maxSweepBytes int64
 	maxStaleMarks int
+
+	maxEndsVersions int
+	maxEndsBytes    int64
+
 	fillHooks
 }
 
@@ -136,9 +144,10 @@ type progress struct {
 }
 
 // NewFiller is a fill on pool, up to horizon, with this build's rules, no hold, no pause and the
-// production bounds, which reads its times from c and waits with rest after each batch for as long
-// as the batch ran, and whose batches compute the reach with reachMargin (zero is the store's 1 s)
-// and read document versions in form, the database's (versionReadsOf).
+// production bounds, which reads its times from c. After each batch it hands rest the time that the
+// batch ran, and rest decides how long the fill waits. Its batches compute the reach with
+// reachMargin (zero is the store's 1 s) and read document versions in form, the database's
+// (versionReadsOf).
 func NewFiller(
 	pool txBeginner,
 	horizon *events.Horizon,
@@ -161,6 +170,9 @@ func NewFiller(
 		maxSweepRows:  sweepRows,
 		maxSweepBytes: sweepBytes,
 		maxStaleMarks: sweepStaleMarks,
+
+		maxEndsVersions: endsVersions,
+		maxEndsBytes:    endsBytes,
 	}
 }
 
@@ -202,18 +214,32 @@ func (f *filler) Pass(ctx context.Context) (int64, error) {
 // reads no event or reads every event left up to safe, and answers whether the horizon must be read
 // again, the log having been reset. A re-read batch (rereadBatch) is followed by the next batch
 // whatever it read, after its rest: the batches of the re-read run until one raises the rules
-// version, and then the batches of the events above the cursor.
+// version, and then the batches of the events above the cursor. A batch that gave way runs again
+// after its rest, maxGaveWay times in a row at most.
 func (f *filler) batchesTo(ctx context.Context, safe int64, log string) (bool, error) {
+	gaveWay := 0
 	for {
 		if f.pause != nil {
 			if err := f.pause(ctx); err != nil {
 				return false, err
 			}
 		}
+		started := f.clock.Now()
 		result, err := f.batch(ctx, safe, log)
 		if result.events > 0 || result.reread {
 			f.record(result)
 		}
+		if result.gaveWay && gaveWay < maxGaveWay {
+			gaveWay++
+			if gaveWay == 1 {
+				f.logger.Info(gaveWayMessage, "events_above", result.cursor)
+			}
+			if err := f.rest(ctx, f.clock.Now().Sub(started)); err != nil {
+				return false, err
+			}
+			continue
+		}
+		gaveWay = 0
 		switch {
 		case err != nil:
 			return false, err
@@ -256,6 +282,7 @@ type batchResult struct {
 	// oldHorizon one that found the horizon above the log's newest id, or read another log than
 	// the horizon's, one since reset, and wrote nothing.
 	reset, oldHorizon bool
+	gaveWay           bool
 	// reread is a re-read batch (rereadBatch): events is then how many events of the types it
 	// reads it read, from first, rows the versions it decided of those it read again, redone
 	// the rows it decided again and changed, and raised whether it read everything and raised the
@@ -272,10 +299,13 @@ const (
 	batchBoundsQuery = `select set_config('lock_timeout', '5s', true),
 	       set_config('idle_in_transaction_session_timeout', '10s', true),
 	       set_config('statement_timeout', $1, true)`
-	// batchStatementQuery sets each statement's time once the rules have decided the batch and
-	// counted its bytes ($1), before its insert, the statement that makes the vectors; a batch
-	// that holds no text keeps the time batchBoundsQuery set, which is the same.
+	// batchStatementQuery sets the time of each statement that follows ($1), by the bytes counted
+	// so far. Before a batch writes stored versions, batchWriteQuery sets it instead, with how
+	// long a statement waits for a lock.
 	batchStatementQuery = `select set_config('statement_timeout', $1, true)`
+	giveWaySQL          = `set_config('lock_timeout',
+		(greatest(1, floor(extract(epoch from current_setting('deadlock_timeout')::interval) * 250))::bigint)::text, true)`
+	batchWriteQuery = `select set_config('statement_timeout', $1, true), ` + giveWaySQL
 	// lockCursorQuery locks the fill's cursor row for the batch's transaction, so two fills write
 	// one after the other: the second reads the cursor the first moved. It reads the rules
 	// version stored too, which a batch of a later rules version reads again from (rereadBatch),
@@ -322,6 +352,11 @@ const (
 	raiseRulesQuery = `update public.search_text_versions_fill set rules = $1::smallint, updated_at = now() where id = 1`
 )
 
+// LockCursorStatement is the statement each batch of the fill locks the cursor row with
+// (lockCursorQuery), exported so a test can find a session waiting on it in pg_stat_activity
+// (cmd/dispatch/multiprocess_test.go).
+const LockCursorStatement = lockCursorQuery
+
 // AskBodySQL is the body of the ask event e, as the ask's own search column makes it of the
 // ask's row (asks_search, migrations 0019 and 0087): the question, a space and ask_search_suffix
 // of the options and the answer, over the event's payload; null where the payload holds no
@@ -335,11 +370,12 @@ const ItemVectorSQL = `search_vector('', search_text(r.body))`
 // readEventsQuery reads one batch's events: those above the cursor ($1) and at or below the safe
 // horizon ($2), in id order, at most $3 of them, and of those the first whose bytes come to at
 // most $4, the first one whatever its size. Of an event of a type a rule reads ($5) it counts the
-// bytes of its payload and, of a post whose event cut its body, that body as the post's present
-// row holds it: the read's part of the batch's bound, which batchBytes states. Of an ask's event
-// ($6, askTypes) it reads the ask's body (AskBodySQL), and null of every other event. Each read
-// of a payload's value as a uuid is guarded by Postgres's own uuid input (pg_input_is_valid), so
-// a payload no rule can read reaches the rules, which name it, rather than failing the statement.
+// bytes of its payload and, of a post whose event cut its body, that body as its comment's present
+// row holds it, a message's included: the read's part of the batch's bound, which batchBytes
+// states. Of an ask's event ($6, askTypes) it reads the ask's body (AskBodySQL), and null of every
+// other event. Each read of a payload's value as a uuid is guarded by Postgres's own uuid input
+// (pg_input_is_valid), so a payload no rule can read reaches the rules, which name it, rather than
+// failing the statement.
 // The rules' guard (isUUID) passes only the canonical form, a subset of the forms Postgres reads
 // that holds each form a Dispatch writer writes: an id of any other form, even one Postgres
 // reads, stops the fill at its event, named. Its project is the one the log names for it: its
@@ -373,13 +409,9 @@ with candidates as (
               case when e.type = any($5::text[])
                         and e.payload->>'body_truncated' = 'true'
                         and pg_input_is_valid(e.payload->>'id', 'uuid')
-                   then coalesce(case when e.type like 'comment.%'
-                                        then (select octet_length(c.body) from public.comments c
-                                               where c.id = (e.payload->>'id')::uuid)
-                                      when e.type like 'message.%'
-                                        then (select octet_length(m.body) from public.messages m
-                                               where m.id = (e.payload->>'id')::uuid)
-                                 end, 0)
+                        and (e.type like 'comment.%' or e.type like 'message.%')
+                   then coalesce((select octet_length(c.body) from public.comments c
+                                   where c.id = (e.payload->>'id')::uuid), 0)
                    else 0 end as row_body_size
          from public.events e
         where e.id > $1 and e.id <= $2`
@@ -459,8 +491,8 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 	}
 	unreadable := err
 	read = read[:n]
-	if got.Bytes > 0 {
-		if _, err := tx.Exec(ctx, batchStatementQuery, statementTimeout(got.Bytes)); err != nil {
+	if len(got.Versions) > 0 {
+		if _, err := tx.Exec(ctx, batchWriteQuery, statementTimeout(got.Bytes)); err != nil {
 			return batchResult{}, fmt.Errorf("keyword fill: bound the batch's statements: %w", err)
 		}
 	}
@@ -480,7 +512,7 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 		result.first, result.cursor, eventAt = read[0].ID, last.ID, &last.CreatedAt
 	}
 	if err := insertVersions(ctx, tx, f.reads, got.Versions, false); err != nil {
-		return batchResult{}, fmt.Errorf("keyword fill: %w", err)
+		return batchResult{gaveWay: lockNotAvailable(err), cursor: row.event}, fmt.Errorf("keyword fill: %w", err)
 	}
 	reach, computed, err := store.ComputeTextVersionsReach(ctx, tx, result.cursor, f.reachMargin)
 	if err != nil {
@@ -517,8 +549,8 @@ func (f *filler) batch(ctx context.Context, safe int64, log string) (batchResult
 // made with the functions the items' own search triggers call, so the vector of a version of an
 // unchanged item equals the item's search column: an issue's from its key, its title and the text
 // of the version of its primary document the row names (issue_search_vector, 20261105145242;
-// versions.Form.TextOf), and a comment's, a message's or an ask's from its body (search_vector
-// over search_text, 0087), an ask's body being the question, a space and ask_search_suffix of the
+// versions.Form.TextOf), and a comment's or an ask's from its body (search_vector over
+// search_text, 0087), an ask's body being the question, a space and ask_search_suffix of the
 // options and the answer that the ask's trigger reads too, as readEventsQuery made it
 // (AskBodySQL).
 func insertVersionsQuery(form versions.Form) string {
@@ -589,10 +621,11 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 	eventIDs, seqs, specVersions := make([]int64, n), make([]int32, n), make([]*int32, n)
 	startedAts := make([]time.Time, n)
 	for index, v := range versions {
-		kinds[index], ids[index], issueKeys[index], projects[index] = v.Kind, v.ID, v.IssueKey, v.ProjectKey
-		eventIDs[index], seqs[index], startedAts[index] = v.EventID, v.EventSeq, v.StartedAt
-		bodies[index], bodyFroms[index] = v.Body, v.BodyFrom
-		specArtifacts[index], specVersions[index] = v.SpecArtifactID, v.SpecVersion
+		row := n - 1 - index
+		kinds[row], ids[row], issueKeys[row], projects[row] = v.Kind, v.ID, v.IssueKey, v.ProjectKey
+		eventIDs[row], seqs[row], startedAts[row] = v.EventID, v.EventSeq, v.StartedAt
+		bodies[row], bodyFroms[row] = v.Body, v.BodyFrom
+		specArtifacts[row], specVersions[row] = v.SpecArtifactID, v.SpecVersion
 	}
 	query := reads.insert
 	if again {
@@ -609,14 +642,18 @@ func insertVersions(ctx context.Context, tx pgx.Tx, reads *versionReads, version
 	return nil
 }
 
+func lockNotAvailable(err error) bool {
+	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable)
+}
+
 // lockedCursor is what lockCursor reads of the fill's cursor row: the cursor (event), the
 // created_at of the event at it (eventAt), the reach and the rules version stored, and the row's
 // token. Each new cursor row takes a new token from its column's default (migration
 // 20261202072449), the row a reset of the log writes again included, a reset of an earlier
 // build's fill too, which knows no mark and leaves the marks of the table it emptied. Each mark of
 // the pass carries the token of the row it was written under, so a mark that carries another one
-// names a row of a table since emptied, and the relation (store.TextVersions), the pass and the
-// restore read it as no mark.
+// names a row of a table since emptied, and the relation (store.TextVersions) and the pass read it
+// as no mark.
 type lockedCursor struct {
 	event          int64
 	eventAt, reach *time.Time

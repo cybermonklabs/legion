@@ -16,16 +16,18 @@ var (
 )
 
 var (
-	IssueMissing = Condition{"issue missing"}
+	IssueMissing = shared("issue missing", IssueNotFound)
 )
 
 var (
-	NearCopyCheckMissing = Condition{"near-copy check missing"}
+	NearCopyCheckMissing = shared("near-copy check missing", NearCopyCheckNotFound)
 )
 
 // The conditions of an issue's tree.
 var (
-	TreeQueryInvalid        = Condition{"invalid issue tree query or continuation"}
+	TreeQueryInvalid = Condition{"invalid issue tree query or continuation"}
+	// TreeBranchMissing is a branch named by its node's address, which an issue, an ask, a comment or
+	// a document's block can be.
 	TreeBranchMissing       = Condition{"no visible issue tree branch of that identity"}
 	TreeNodeTooLargeForPage = Condition{"first issue tree node exceeds the page bounds"}
 )
@@ -47,6 +49,14 @@ var (
 )
 
 var (
+	// IssuePartNotAlone is a write of a part of an issue, such as its check-in, with a member beside
+	// it other than actor.
+	IssuePartNotAlone = Condition{"a part of an issue written beside another member"}
+	// CheckInBesideChangedAfter is an issue list's check_in filter beside changed_after.
+	CheckInBesideChangedAfter = Condition{"a check_in filter beside changed_after"}
+)
+
+var (
 	// IssueCreateWithoutScope is issue creation under enforcement by a credential holding
 	// neither person nor issue-create, or holding issue-create but not person and naming a project
 	// other than the create's, independent of the actor the request body names.
@@ -55,7 +65,7 @@ var (
 
 var (
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
-	// priority 0 from a credential that does not hold the p0 scope (refuseP0WithoutScope).
+	// priority 0 from a credential that does not hold the p0 scope (RefuseP0WithoutScope).
 	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
 )
 
@@ -74,17 +84,12 @@ var (
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
 	PriorityInvalid          = Condition{"priority invalid"}
-	LabelsInvalid            = Condition{"labels invalid"}
+	LabelsInvalid            = shared("labels invalid", LabelsInput)
 	ParentInvalid            = Condition{"parent invalid"}
 	ParentChainTooDeep       = Condition{"parent chain too deep"}
 	IssueRefInvalid          = Condition{"issue reference invalid"}
 	ExternalOfAnotherProject = Condition{"external reference linked to another project"}
 	TitleNearCopy            = Condition{"title a near copy of another issue's"}
-	// IssueProjectOutOfReach is the project a create names (POST /api/v2/issues) when the
-	// request's credential names one project and the named project is another: one that does not
-	// exist, or a private one the credential does not name, which is refused as a project that does
-	// not exist, 404 NOT_FOUND, as POST /api/v1/issues answers it (readIssueCreate, projectVisibility).
-	IssueProjectOutOfReach = Condition{"project of a new issue that the credential does not reach"}
 )
 
 var (
@@ -118,8 +123,9 @@ var (
 	// AdmissionCheckUnfenced is an issue patch that sends check_admission without expected_sequence.
 	AdmissionCheckUnfenced = Condition{"issue admission check without an expected sequence"}
 	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
-	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
-	// refuses it, so the transaction writes no event.
+	// issue or another: the unique key of event_write_ids, or the unique index events_write_id where
+	// the database has it, which the write's own transaction meets, refuses it, so the transaction
+	// writes no event.
 	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
@@ -146,6 +152,6 @@ var (
 	// DependencyLoop is a dependency that would make an issue wait on itself.
 	DependencyLoop = Condition{"dependency loop"}
 	// OpenForeignChild is an acceptance write that asked for the open-child check while a child of
-	// another project is open (refuseOpenForeignChildren, #4884).
+	// another project is open (RefuseOpenForeignChildren, #4884).
 	OpenForeignChild = Condition{"open foreign child"}
 )

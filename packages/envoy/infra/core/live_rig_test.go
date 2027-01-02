@@ -207,7 +207,7 @@ func startRigServer(t *testing.T, name, clusterBlock, text string) *rigServer {
 func (s *rigServer) reload(t *testing.T, text string) {
 	t.Helper()
 	require.NoError(t, os.WriteFile(s.path, []byte(s.head+text), 0o600))
-	require.NoError(t, s.srv.Reload())
+	require.NoError(t, testnats.ReloadFile(t, s.srv, s.path))
 }
 
 func (s *rigServer) account(t *testing.T, conn *natsgo.Conn) string {
@@ -229,6 +229,7 @@ type rigServiceEntry struct {
 
 var rigServices = []rigServiceEntry{
 	{natsgrant.KindDispatch, "dispatch/" + rigDispatch + "/*", natscred.ServiceUser, ""},
+	{natsgrant.KindDispatchListener, "dispatch-listener/" + rigDispatch + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindListener, "listener/" + rigListener + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindWebhookListener, "webhook-listener/" + rigWebhook + "/*", natscred.ServiceUser, ""},
 	{natsgrant.KindIntakeReceiver, "intake-receiver/-/*", natscred.ServiceUser, bus.IntakeReceiverInbox},
@@ -250,13 +251,22 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindProbe, "probe/-/*", natscred.ServiceUser, ""},
 	{natsgrant.KindConsumerAge, "consumer-age/-/*", natscred.ServiceUser, natsgrant.ConsumerAgeInbox},
 	{natsgrant.KindConsumerDrill, "consumer-drill/-/*", natscred.ServiceUser, natsgrant.ConsumerDrillInbox},
+	{natsgrant.KindWakeAdvisories, "wake-advisories/-/*", natscred.ServiceUser, natslayout.WakeAdvisoriesInbox()},
 	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
-	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
+	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, natsgrant.CatchupAnswerInbox},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+	{natsgrant.KindSessionWatch, "session-watch/-/*", natscred.ServiceUser, natsgrant.SessionWatchInbox},
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
 	{natsgrant.KindSessionMove, "session-move/-/*", natscred.ServiceUser, natsgrant.SessionMoveInbox},
+	{natsgrant.KindFanout, "fanout/-/*", natscred.FanoutUser, natsgrant.FanoutInbox},
+	{natsgrant.KindFanoutAnswer, "fanout-answer/-/*", natscred.FanoutAnswerUser, ""},
 }
+
+// rigWakeReaders are the wake readers that the rig's wake-advisories entry enrolls
+// (BROKER_NATS_WAKE_READERS): the shared and the project wake reader of P1, the project of the rig's
+// edge listener entry, and the session watch's reader.
+var rigWakeReaders = []string{"legion-go-P1-wake", "legion-go-P1-wake-project", natsgrant.SessionWatchDurable}
 
 // Every kind the auth service admits (config.NATSServiceKinds) has an entry in rigServices.
 func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
@@ -270,8 +280,15 @@ func TestTheRigAdmitsEveryServiceKind(t *testing.T) {
 	require.Empty(t, missing, "rigServices holds no entry of these kinds the auth service admits")
 }
 
-func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + kind }
-func rigTokenOf(kind string) string   { return "token-of-" + kind }
+func rigHolderOf(kind string) string {
+	if kind == natsgrant.KindFanoutAnswer {
+		return natsgrant.KindFanout
+	}
+	return kind
+}
+
+func rigAccountOf(kind string) string { return "system:serviceaccount:envoy:" + rigHolderOf(kind) }
+func rigTokenOf(kind string) string   { return "token-of-" + rigHolderOf(kind) }
 
 func rigService(t *testing.T, kind string) rigServiceEntry {
 	t.Helper()
@@ -317,6 +334,9 @@ func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, service
 		"-account", "$G", "-clickhouse-issuer", issuer, "-introspect", sessions.url}
 	if phase != "" {
 		args = append(args, "-hold-phase", phase)
+	}
+	if slices.ContainsFunc(services, func(s rigServiceEntry) bool { return s.kind == natsgrant.KindWakeAdvisories && s.entry != "" }) {
+		args = append(args, "-wake-readers", strings.Join(rigWakeReaders, " "))
 	}
 	process := cmdtest.Start(t, "calloutd", exec.CommandContext(testwait.Context(t), calloutdBinary(t), args...))
 	process.WaitForOutput(t, "calloutd: ready")

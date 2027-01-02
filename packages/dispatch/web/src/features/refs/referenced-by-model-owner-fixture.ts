@@ -31,14 +31,16 @@ import {
   type ReferencedByPage,
   type ReferencedByRead,
   type ReferencedBySurface,
+  type ReferencedByWindow,
   referencedByCountQuery,
   referencedByPagesQuery,
   referencedByRead,
   referencedByView,
+  referencedByWindow,
 } from "./referenced-by-pages";
 
 const CHECKED: Readonly<Record<string, readonly string[]>> = {
-  drawing: ["empty", "footer", "loading", "rows", "unavailable"],
+  drawing: ["empty", "filling", "footer", "loading", "rows", "unavailable"],
   more: ["disabled", "kind", "left"],
   retry: ["busy", "kind"],
   unavailable: ["retrying"],
@@ -63,8 +65,7 @@ function checked(drawing: ReferencedByDrawing): ReferencedByDrawing {
 }
 
 interface Margin {
-  drawn: number;
-  readonly keep: (window: number) => void;
+  readonly window: ReferencedByWindow;
   readonly unmount: () => void;
 }
 
@@ -105,7 +106,7 @@ class OwnerDriver implements Driver {
 
   #window(): number {
     if (this.#open !== undefined) return this.#open.list.state().window;
-    if (this.#form.page) return this.#margin?.drawn ?? REFERENCED_BY_PAGE_ROWS;
+    if (this.#form.page) return this.#margin?.window.rows ?? REFERENCED_BY_PAGE_ROWS;
     return REFERENCED_BY_PAGE_ROWS;
   }
 
@@ -144,6 +145,7 @@ class OwnerDriver implements Driver {
       empty: drawn.empty,
       failedAt:
         unavailable !== undefined ? "line" : footer?.kind === "retry" ? "footer" : undefined,
+      filling: drawn.filling,
       listed,
       loading: drawn.loading,
       more: footer?.kind === "more" ? { disabled: footer.disabled, left: footer.left } : undefined,
@@ -173,9 +175,7 @@ class OwnerDriver implements Driver {
       referencedByPagesQuery(REFERENCE, this.#form.surface)
     );
     const stopPages = pages.subscribe(() => undefined);
-    const list = this.#form.page
-      ? this.#read.list(margin.drawn, margin.keep)
-      : this.#read.list(REFERENCED_BY_PAGE_ROWS);
+    const list = this.#read.list(this.#form.page ? margin.window : referencedByWindow());
     const close = list.open();
     const stopCount = new QueryObserver(
       this.client,
@@ -206,14 +206,10 @@ class OwnerDriver implements Driver {
   mount(): void {
     if (this.#margin !== undefined) return;
     this.#read = referencedByRead(this.client, REFERENCE, this.#form.surface);
-    const margin: Margin = {
-      drawn: REFERENCED_BY_PAGE_ROWS,
-      keep: (window) => {
-        margin.drawn = Math.max(REFERENCED_BY_PAGE_ROWS, window);
-      },
+    this.#margin = {
       unmount: mountReferencedByMargin(this.client, REFERENCE, this.#form.surface),
+      window: referencedByWindow(),
     };
-    this.#margin = margin;
   }
 
   signOut(): void {

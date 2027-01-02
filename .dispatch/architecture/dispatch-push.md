@@ -6,6 +6,7 @@ depends_on:
   dispatch-duty: build
   dispatch-lib: build
   dispatch-store: build
+  dispatch-text: build
   envoy: build
   weborigin: build
 paths:
@@ -13,4 +14,5 @@ paths:
   - packages/envoy/internal/dispatch/push/pushstore
   - packages/envoy/internal/dispatch/push/webpush
   - packages/envoy/internal/dispatch/push/webpush/webpushtest
+  - packages/envoy/cmd/dispatch/boot_config_push.go
 ---

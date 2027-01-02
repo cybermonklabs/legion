@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -18,7 +17,7 @@ func accountLayoutArgs() *gcp.ClusteredNatsHubArgs {
 	args.Users = append(args.Users, authServiceUser())
 	args.AuthCallout = authCallout()
 	operator := args.Users[1].Permissions
-	operator.Publish.Deny = append(operator.Publish.Deny, bus.CatchupSessionSubjects)
+	operator.Publish.Deny = append(append(operator.Publish.Deny, "envoy.catchup.v1.>"), fanoutDenies()...)
 	return args
 }
 
@@ -77,26 +76,23 @@ func TestTheClusteredHubRendersTheLayoutStep(t *testing.T) {
 	}
 }
 
-func TestTheWaitingItemsCollectorCountsTheAccountThatTheLayoutDeclares(t *testing.T) {
+func TestTheClusteredHubRendersTheLayoutOfNewServers(t *testing.T) {
 	t.Parallel()
-	for step, account := range map[natslayout.Step]string{
-		natslayout.StepNone:        "$G",
-		natslayout.StepFirstHold:   "JETSTREAM",
-		natslayout.StepContainment: "STORE",
-	} {
-		t.Run("step="+string(step), func(t *testing.T) {
-			t.Parallel()
-			args := accountLayoutArgs()
-			args.AccountLayout = string(step)
-			args.WaitingItemsMetricsImage = "example.invalid/envoy@sha256:" + strings.Repeat("3", 64)
-			if step == natslayout.StepContainment {
-				args.Users = slices.DeleteFunc(args.Users, func(u gcp.NATSUserArgs) bool { return u.Name == "example-operator" })
-			}
-			values := chartValues(t, runClusteredHub(t, args))
-			require.Equal(t, []any{"waiting-items-metrics", "--monitor", "http://127.0.0.1:8222", "--account", account, "--listen", ":7778"},
-				dig(t, values, "podTemplate", "patch", 0, "value", "args"))
-		})
-	}
+	args := accountLayoutArgs()
+	args.AccountLayout = string(natslayout.StepNative)
+	_, err := gcp.ResolveClusteredNatsHub(args)
+	requireInputError(t, err, "accountLayout")
+	require.ErrorContains(t, err, "is the only user")
+
+	args.Users, args.SessionUser = []gcp.NATSUserArgs{authServiceUser()}, nil
+	hub, err := gcp.ResolveClusteredNatsHub(args)
+	require.NoError(t, err)
+	require.Contains(t, hub.AuthConf, `server_tags: ["envoy-layout-native"]`+"\n")
+	users, err := core.ConfUsers([]byte(hub.AuthConf))
+	require.NoError(t, err)
+	require.Len(t, users, 1)
+	require.Empty(t, users[0].Account)
+	require.Equal(t, "native", hub.PodAnnotations[natslayout.StepAnnotation])
 }
 
 // staticPublishDeny reaches every static user the held render writes at each layout step, whatever
@@ -127,9 +123,9 @@ func TestStaticPublishDenyReachesEveryStaticUserOfTheHeldRenderAtEachStep(t *tes
 	}
 }
 
-// A static user that publishes `>` passes the protected-subject refusal when its four required
-// denies come only through staticPublishDeny, and is refused, naming the subject left admitted,
-// when one of the four is missing from it. An entry that is no subject pattern is refused naming
+// A static user that publishes `>` passes the protected-subject refusal when its required denies
+// come only through staticPublishDeny, and is refused, naming the subject left admitted, when one
+// of them is missing from it. An entry that is no subject pattern is refused naming
 // staticPublishDeny.
 func TestStaticPublishDenyCountsForTheProtectedSubjectsRefusal(t *testing.T) {
 	t.Parallel()

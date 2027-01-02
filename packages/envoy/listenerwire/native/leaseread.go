@@ -67,7 +67,8 @@ type RoleLeaseHolder struct {
 	// connections that sent no instance id.
 	ClientInstanceID string
 	HolderState      HolderState
-	// LastSeen is when the holder was last seen, in Unix milliseconds, nil where it has no presence.
+	// LastSeen is when the holder was last seen, in Unix milliseconds. It is nil where the holder has no
+	// presence, and where the private-project rule withholds the registration that the time is of.
 	LastSeen *int64
 	// HandedBack reports whether the holder gave the role back, which frees it after one live window.
 	HandedBack bool
@@ -83,8 +84,10 @@ func (h RoleLeaseHolder) equal(o RoleLeaseHolder) bool {
 
 // RoleLeaseRead is a lease read's answer. A LeaseResultLease read sets HolderEpoch, and Holder for
 // a held lease: a release leaves the lease with no holder and with its epoch as it is, and the next
-// holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs, and a
-// LeaseResultNoLease or LeaseResultNotAllowed read sets none of them.
+// holder gets a higher epoch. A LeaseResultUnavailable read sets RetryAfterMs. It sets HolderEpoch too
+// where the calling session sees the role's project, somebody holds the role, and it is unknown whether that
+// holder runs or whether the session sees it. A LeaseResultNoLease or LeaseResultNotAllowed read sets none
+// of them.
 type RoleLeaseRead struct {
 	Result       LeaseResult
 	Holder       *RoleLeaseHolder
@@ -136,6 +139,10 @@ func appendRoleLeaseRead(dst []byte, r RoleLeaseRead) []byte {
 	case LeaseResultUnavailable:
 		dst = append(dst, `,"retry_after_ms":`...)
 		dst = strconv.AppendUint(dst, r.RetryAfterMs, 10)
+		if r.HolderEpoch != 0 {
+			dst = append(dst, `,"holder_epoch":`...)
+			dst = strconv.AppendUint(dst, r.HolderEpoch, 10)
+		}
 	}
 	return append(dst, '}')
 }
@@ -179,8 +186,11 @@ func DecodeRoleLeaseRead(data []byte) (RoleLeaseRead, error) {
 	case LeaseResultNoLease, LeaseResultNotAllowed:
 		r.keys([]string{"protocol", "result"})
 	case LeaseResultUnavailable:
-		r.keys([]string{"protocol", "result", "retry_after_ms"})
+		r.keys([]string{"protocol", "result", "retry_after_ms"}, "holder_epoch")
 		read.RetryAfterMs = r.integerWithin("retry_after_ms", 1, JSONSequenceMax)
+		if r.has("holder_epoch") {
+			read.HolderEpoch = r.integerWithin("holder_epoch", 1, JSONSequenceMax)
+		}
 	}
 	if r.failed() == nil && !bytes.Equal(appendRoleLeaseRead(make([]byte, 0, len(data)), read), data) {
 		r.fail(notWrittenText)

@@ -26,8 +26,11 @@ pane_user_box_provision() {
   note "the run's evidence is $evidence"
 
   pane_user_box_source=$root
-  git config --system --add safe.directory "$pane_user_box_source" ||
+  # git also checks the .git directory itself when the fetch below runs upload-pack in it, so both are named.
+  if ! git config --system --add safe.directory "$pane_user_box_source" ||
+    ! git config --system --add safe.directory "$pane_user_box_source/.git"; then
     fail "the source checkout could not be named a safe directory for git"
+  fi
   source_head=$(GIT_OPTIONAL_LOCKS=0 git -C "$pane_user_box_source" rev-parse HEAD) ||
     fail "the source checkout has no git HEAD to stamp the build with"
   root=$(mktemp -d "/tmp/$slug-checkout.XXXXXXXX")
@@ -136,7 +139,7 @@ EOF
   chmod 0755 "$legion_binary" "$(dirname "$legion_binary")/legiond"
   note "legion is $legion_binary, with legiond beside it, built from the disposable checkout $root"
 
-  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *\n' "$daemon_user" "$pane_account" "$legion_binary" \
+  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *, %s pane-host *\n' "$daemon_user" "$pane_account" "$legion_binary" "$legion_binary" \
     >"$sudoers_file"
   chmod 0440 "$sudoers_file"
   visudo -c >>"$evidence/logs/sudoers.log" 2>&1 ||

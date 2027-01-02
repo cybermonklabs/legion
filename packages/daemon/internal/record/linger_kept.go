@@ -29,7 +29,9 @@ func LingerRetroAgents(open []RunRetro) map[string][]claim.Token {
 // LingerCheckWorkers answers the worker of each open production check of issue that can run in it
 // (ProductionCheck.CanRunIn). A linger of issue's tree keeps these claims: workflow's beginLinger
 // spares them, and the grant route mints for them when the work of issue has ended. An open check
-// that cannot run in issue, as one of an earlier run, keeps no worker.
+// that cannot run in issue, as one of an earlier run, keeps no worker, and neither does one whose
+// worker cannot be named, as a check a release before SAMI-1 stored with no role's: only such a
+// release opened a check, so its worker is no reason to stop the linger or the grant route.
 func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue, held bool) ([]claim.Token, error) {
 	if held && issue.Phase != phase.Done {
 		return nil, nil
@@ -45,13 +47,35 @@ func LingerCheckWorkers(ctx context.Context, store Store, tx pgx.Tx, issue Issue
 		}
 		worker, err := CheckWorker(ctx, store, tx, issue.Key, issue.Project, check)
 		if err != nil {
-			return nil, err
+			continue
 		}
 		if worker != "" && !slices.Contains(workers, worker) {
 			workers = append(workers, worker)
 		}
 	}
 	return workers, nil
+}
+
+// ServesTask answers whether worker's process runs an open launch of one of issue's own tasks.
+func (s *Postgres) ServesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error) {
+	return servesTask(ctx, tx, issue, worker, "")
+}
+
+// ServesRetroTask answers whether worker's process runs an open launch of issue's own retro task.
+func (s *Postgres) ServesRetroTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token) (bool, error) {
+	return servesTask(ctx, tx, issue, worker, claim.RetroTaskPrefix)
+}
+
+func servesTask(ctx context.Context, tx pgx.Tx, issue string, worker claim.Token, keysFrom string) (bool, error) {
+	var serves bool
+	if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches l
+		join task_issue_custody team on team.issue = l.issue and team.team_run = l.team_run
+		join claims c on c.token = l.claim_token and c.generation = l.process_generation
+		where l.claim_token = $1 and l.issue = $2 and starts_with(l.task_key, $3) and l.ended_at is null)`,
+		worker, issue, keysFrom).Scan(&serves); err != nil {
+		return false, fmt.Errorf("read whether %s serves a task of %s whose key starts with %q: %w", worker, issue, keysFrom, err)
+	}
+	return serves, nil
 }
 
 func LingerHolds(root Issue) bool {

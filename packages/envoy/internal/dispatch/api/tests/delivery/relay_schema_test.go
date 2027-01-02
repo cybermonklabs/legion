@@ -3,7 +3,6 @@
 package delivery_test
 
 import (
-	"errors"
 	"strings"
 	"testing"
 
@@ -29,35 +28,25 @@ func TestARelaySettleAnInstallOvertakesTellsOfItsUndeliveredSendOnceWithoutSendi
 				pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
 				rig := newRoleSendRig(t)
 				post := rig.seed(t, kind)
-				receiptsBefore := relayReceiptCount(t, rig, kind)
+				receiptsBefore := relayReceiptCount(t, rig)
 				rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: "key_taken"})
 				schema := pmdoc.ServedSchema()
 				installs := []pmdoc.BlockSchema{pmdoctest.CalloutKindCreatableSince(t, 1), pmdoctest.CalloutKindCreatableSince(t, 2)}
 				checks := apitest.InstallAtDirectCommit(t, installs[:moves]...)
 				relayed := testserver.RelayOnce(t, rig.server, rig.database, post.ID)
 				docs.OnTransactionSchemaCheckForTest(nil)
-				if *checks != 2 || pmdoc.ServedSchema() == schema {
-					t.Fatalf("the settle reached %d commit checks, schema moved=%t; want both attempts checked after an install",
-						*checks, pmdoc.ServedSchema() != schema)
+				if got := int(checks.Load()); got != moves+1 || pmdoc.ServedSchema() == schema {
+					t.Fatalf("the settle reached %d commit checks, schema moved=%t; want one attempt and one more after each of %d installs",
+						got, pmdoc.ServedSchema() != schema, moves)
 				}
 				requests := rig.sender.requests()
 				if len(requests) != 1 || requests[0].PublicationID == "" || requests[0].PublicationID != requests[0].Envelope.DedupeKey {
 					t.Fatalf("the role service took %+v, want the one send under its listener dedupe key", requests)
 				}
 				comments := apitest.UndeliveredComments(t, rig.database)
-				receipts := relayReceiptCount(t, rig, kind) - receiptsBefore
+				receipts := relayReceiptCount(t, rig) - receiptsBefore
 				attempt := attemptOfPost(t, rig.database, post, 1)
 				intent := testserver.IntentOfPost(t, rig.database, post.ID)
-				if moves == 2 {
-					if !errors.Is(relayed, docs.ErrSchemaChangedDuringWrite) {
-						t.Fatalf("relay error=%v, want the retryable schema refusal", relayed)
-					}
-					if len(comments) != 0 || receipts != 0 || attempt.state != model.DeliveryStatePending || intent.State != model.IntentPending {
-						t.Fatalf("two installs stored comments %q, %d receipts, attempt %+v and intent %+v; want none and both still pending",
-							comments, receipts, attempt, intent)
-					}
-					return
-				}
 				if relayed != nil {
 					t.Fatalf("relay the intent of %s: %v", post.ID, relayed)
 				}
@@ -73,12 +62,12 @@ func TestARelaySettleAnInstallOvertakesTellsOfItsUndeliveredSendOnceWithoutSendi
 	}
 }
 
-func relayReceiptCount(t *testing.T, rig *roleSendRig, kind string) int {
+func relayReceiptCount(t *testing.T, rig *roleSendRig) int {
 	t.Helper()
 	var count int
 	if err := rig.database.Pool.QueryRow(t.Context(),
-		`select count(*) from events where issue_key = $1 and type = $2`, rig.issue, kind+".delivery").Scan(&count); err != nil {
-		t.Fatalf("count the %s receipts of %s: %v", kind, rig.issue, err)
+		`select count(*) from events where issue_key = $1 and type = 'comment.delivery'`, rig.issue).Scan(&count); err != nil {
+		t.Fatalf("count the receipts of %s: %v", rig.issue, err)
 	}
 	return count
 }

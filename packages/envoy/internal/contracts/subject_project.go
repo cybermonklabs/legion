@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -48,6 +49,7 @@ func VisibilityEventFamily(subject string) EventFamily {
 }
 
 var projectKey = regexp.MustCompile(ProjectKeyPattern)
+var projectNumber = regexp.MustCompile("^" + keyshape.ProjectNumberShape + "$")
 
 func cutExceptions(topic string) (lead, wrapped string) {
 	wrapped = topic
@@ -69,10 +71,10 @@ func projectOfToken(token string) string {
 }
 
 func IssueProject(key string) (string, bool) {
-	project, number, found := strings.Cut(key, "-")
-	if !found || number == "" || strings.Trim(number, "0123456789") != "" || !projectKey.MatchString(project) {
+	if !projectNumber.MatchString(key) {
 		return "", false
 	}
+	project, _, _ := strings.Cut(key, "-")
 	return project, true
 }
 
@@ -237,6 +239,16 @@ func PublicForm(name string) string {
 	return name
 }
 
+// PublicSpellings is the public subjects that a follow is matched with for the event stored on name.
+// A private event is stored on one subject, so its follows are matched with each form of its public
+// name. A public name is matched alone: the other form of a public event is a message of its own.
+func PublicSpellings(name string) []string {
+	if _, subject, private := SplitPrivate(name); private {
+		return TopicForms(subject)
+	}
+	return []string{name}
+}
+
 func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType string, ok bool) {
 	wrapper, canonical, private := SplitPrivate(subject)
 	if strings.HasPrefix(subject, PrivatePrefix) && !private {
@@ -251,7 +263,7 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	}
 	tokens := strings.Split(rest, ".")
 	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
-		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step" && tokens[2] != "milestone") || tokens[3] != "recorded" {
 		return "", "", "", false
 	}
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
@@ -569,7 +581,12 @@ func ValidRoleClaimKey(key string) bool {
 	return ValidRoleName(role) && RoleClaimKey(project, role) == key
 }
 
+// ParseRoleClaimKey is the role that a key names, with its project. A cutoff names no role, so its role is
+// empty.
 func ParseRoleClaimKey(key string) (project, role string) {
+	if IsCutoffKey(key) {
+		return NoProject, ""
+	}
 	if project, role, found := strings.Cut(key, "."); found {
 		if (projectKey.MatchString(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
 			return project, role

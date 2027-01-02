@@ -4,7 +4,6 @@
 ["TestAnAnswerIsPostedAsTheAgentsSession"]	300
 ["TestAnAskReadsWithItsAuthorAndReplies"]	300
 ["TestAnIssueReadWithADueDateDecodesAsWithoutIt"]	300
-["TestAnUnknownFieldRefusalIsRiddenOutUntilDispatchKnowsTheField"]	300
 ["TestApprovalNamesOnlyAnOpenRequest"]	300
 ["TestApprovalReturnsCurrentDocumentApproval"]	300
 ["TestApprovedVersionBeforeNamesADocumentDispatchNoLongerHolds"]	300
@@ -34,7 +33,6 @@
 ["TestHandOverWritesTheStatusAndTheLabelsInOnePatch"]	300
 ["TestHashGateApprovalReadsTheVerdict"]	300
 ["TestIssueRowKeepsItsLinks"]	300
-["TestIssueRowReadsTheRowAndFallsBackOnADispatchWithoutIt"]	300
 ["TestIssueRowReturnsWorkflowFields"]	300
 ["TestListAndDetailCarryTheIssuesOwnPriority"]	300
 ["TestListAndDetailCarryTheResolvedRepository"]	300
@@ -50,13 +48,6 @@
 ["TestPlanDocumentReadsTheOwnerOfATaskBlock"]	300
 ["TestPlanDocumentReadsTheParentOfATaskBlock"]	300
 ["TestProjectDefaultRepoReadsDispatchsProjectList"]	300
-["TestPutPlanWritesThePlanUnderTheDaemonSession"]	300
-["TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute"]	300
-["TestPutStepExperimentWritesTheVariantOnItsOwnRoute"]	300
-["TestPutStepRatingWritesTheRatingOnTheRatingRoute"]	300
-["TestPutStepSendsAnswersOnlyWhereKnown"]	300
-["TestPutStepWritesAnEndUnderTheNamesTheRouteReads"]	300
-["TestPutStepWritesTheRecordUnderTheDaemonSession"]	300
 ["TestReadsCarryTheClaimHolder"]	300
 ["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300
 ["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300

@@ -65,7 +65,8 @@ type CallRequest struct {
 	Log          *slog.Logger
 	Clock        Clock
 
-	base http.RoundTripper
+	base       http.RoundTripper
+	extraMarks func(messages []provider.Message)
 }
 
 // CallResult is the outcome of one Call. A reply the provider sent whole is in Step, and so it is
@@ -74,20 +75,29 @@ type CallRequest struct {
 // answered, a response or a reply past its limit, a call past its time, Step is zero and
 // FinishRaw empty, so a caller saves nothing of a reply it does not hold whole.
 type CallResult struct {
-	Step       Step
-	Value      json.RawMessage
-	FinishRaw  string
-	Fault      Fault
-	Detail     string
-	Status     int
-	RetryAfter time.Duration
+	Step            Step
+	Value           json.RawMessage
+	FinishRaw       string
+	Fault           Fault
+	Detail          string
+	Status          int
+	RetryAfter      time.Duration
+	unansweredUsage Usage
+}
+
+// AttemptUsage reports priced usage even when no complete reply is safe to return.
+func (r CallResult) AttemptUsage() Usage {
+	if r.unansweredUsage != (Usage{}) {
+		return r.unansweredUsage
+	}
+	return r.Step.Usage
 }
 
 // Call makes one model call and runs no tool: the model is offered Tools, and every tool call it
 // makes comes back in the Step unrun (doc.go, "One call"). Every outcome of the call is a
 // CallResult: the reply, or a Fault saying why the call ended short of one. The error is for a
 // request Call cannot make at all, for the caller's context ending, and for an OnText that
-// returned an error or panicked; the CallResult is then zero.
+// returned an error or panicked. On error, only AttemptUsage may be set.
 func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err := req.validate(); err != nil {
 		return CallResult{}, err
@@ -98,8 +108,9 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	}
 	prefix := req.Prefix
 	var field string
-	if prefix != nil && req.Final == nil && len(req.ToolChanges) == 0 && len(plan.systems) == 0 && plan.openAI == nil {
-		field = prefixField(req.Model.Endpoint.Kind)
+	var shape promptShape
+	if prefix != nil {
+		field, shape = promptFormat(req.Model.Endpoint.Kind)
 	}
 	if field == "" {
 		prefix = nil
@@ -120,6 +131,9 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
+	if req.extraMarks != nil {
+		req.extraMarks(c.messages)
+	}
 	if c.messages, c.transport.tools, err = plan.place(c.messages, c.at); err != nil {
 		return CallResult{}, err
 	}
@@ -127,12 +141,14 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	m := &callStreamModel{LanguageModel: c.model, transport: c.transport}
 	if prefix != nil {
-		if prompt, skip := prefix.prepare(field, c.messages); prompt != nil {
-			c.model = &prefixModel{LanguageModel: c.model, prompt: prompt, transport: c.transport, skip: skip}
-		}
+		m.prompt, m.skip = prefix.prepare(field, shape, c.messages, c.marked)
+		m.pieces = prefix.pieces
 	}
+	c.model = m
 	opts := c.callOptions(tools, providerChoice(req.Model, plan.choice))
+	c.transport.meter = new(attemptMeter)
 
 	callCtx, cancel := c.clock.WithTimeout(ctx, req.Time)
 	defer cancel()
@@ -142,12 +158,19 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	result := c.result()
 	end, err := c.ended(ctx, callCtx, stream, len(result.Steps) > 0, "call", req.Time)
 	if err != nil {
-		return CallResult{}, err
+		return CallResult{unansweredUsage: c.transport.attemptUsage(c.price, c.replied, Usage{})}, err
 	}
 	if end.fault != "" {
-		return CallResult{Fault: end.fault, Detail: end.detail, Status: end.status, RetryAfter: end.retryAfter}, nil
+		return CallResult{Fault: end.fault, Detail: end.detail, Status: end.status, RetryAfter: end.retryAfter,
+			unansweredUsage: c.transport.attemptUsage(c.price, c.replied, Usage{})}, nil
 	}
-	return c.callResult(result, stream, req), nil
+	out := c.callResult(result, stream, req)
+	if out.Fault == FaultProviderError {
+		out.unansweredUsage = c.transport.attemptUsage(c.price, c.replied, Usage{})
+	} else {
+		out.Step.Usage = c.transport.attemptUsage(c.price, c.replied, out.Step.Usage)
+	}
+	return out, nil
 }
 
 func (c *caller) callOptions(tools aisdk.ToolSet, choice *provider.ToolChoice) []aisdk.StreamOption {

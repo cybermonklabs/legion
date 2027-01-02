@@ -13,6 +13,7 @@ type LandingFacts struct {
 	Fanout        LogPosition
 	Row           LogPosition
 	RowID         string
+	RowLogID      string
 	Base          *LogPosition
 	Above         *LogPosition
 	LogLast       uint64
@@ -52,7 +53,7 @@ func BeforeListRewrite(f LandingFacts) LandingDecision {
 			if entry.WriteID != f.Finished.WriteID && f.Finished.LogID == f.LogID {
 				sameWriting = found.Number > f.Finished.Number
 			}
-			passedOver := passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, found)
+			passedOver := passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, f.RowLogID, found, &found)
 			if sameWriting && !passedOver {
 				return LandingDecision{Take: &found, Gap: newLogGap || (found.WriteID == f.Finished.WriteID && f.Finished.LogID == f.LogID && found.Number > f.Finished.Number)}
 			}
@@ -114,6 +115,14 @@ type WholeWanted struct {
 }
 
 // ReconcileFacts contains the finished copy and separately read log and fan-out facts.
+// Row and RowID are the list that fan-out's row names, under the log_id of that list, and RowLogID is the row's own log_id. The two differ once fan-out has moved the row on in
+// a new log and has kept its list.
+// RowExpired says that Row is below the log's first number, and Copied that the records hold a copy, be it one without a list.
+// RestoreNoted says that the session's record names the records' present identity. The write that put it there brought the gap for the restore, if one was owed.
+// RecordsLostAt is when a restore of the records says that their loss began, and 0 where it says nothing of the records that the session was last compared in. It is the start of
+// the gap for a session that has no record.
+// NotedListLost and NotedListAgain are the record's numbers under LogID: the highest one of fan-out's row whose loss a gap has told, be it by both stores or by age, and the
+// highest one at which a list was found standing again. Each speaks for its own finding alone.
 type ReconcileFacts struct {
 	LogID             string
 	RecordLogID       string
@@ -124,8 +133,10 @@ type ReconcileFacts struct {
 	AtFinished        *ListEntry
 	Row               LogPosition
 	RowID             string
+	RowLogID          string
 	AtRow             *ListEntry
 	RowExpired        bool
+	Copied            bool
 	Fanout            LogPosition
 	Base              *LogPosition
 	WholeWanted       *WholeWanted
@@ -137,6 +148,8 @@ type ReconcileFacts struct {
 	LastCount         uint64
 	Now               int64
 	RecordsCurrent    bool
+	RestoreNoted      bool
+	RecordsLostAt     int64
 	BackupReached     bool
 	BothStoresChanged bool
 	RowKnown          bool
@@ -147,6 +160,8 @@ type ReconcileFacts struct {
 	Whole             bool
 	LogLossAt         int64
 	OpenLostGap       bool
+	NotedListLost     uint64
+	NotedListAgain    uint64
 }
 
 // ReconcileDecision retains an older entry for fan-out when the host owes its whole list.
@@ -157,20 +172,23 @@ type ReconcileFacts struct {
 // ProgramList may clear WholeWanted only with the returned finishing Gap recorded first.
 // Preserve call-local gap evidence through read and take_over retries; join it once
 // in the mailbox record, rather than drawing another gap ID for each retry.
+// NotedListLost and NotedListAgain go into the record in the write of Gap. Whoever finds the same loss from an older copy reads them there.
 type ReconcileDecision struct {
-	Status        string
-	Entry         *ListEntry
-	Gap           bool
-	Alarm         bool
-	WholeWanted   *WholeWanted
-	LastCount     uint64
-	Above         LogPosition
-	Base          *LogPosition
-	NumberTooHigh bool
-	BaseWrite     string
-	OpenStart     bool
-	BaseLost      bool
-	GapSince      int64
+	Status         string
+	Entry          *ListEntry
+	Gap            bool
+	Alarm          bool
+	WholeWanted    *WholeWanted
+	LastCount      uint64
+	Above          LogPosition
+	Base           *LogPosition
+	NumberTooHigh  bool
+	BaseWrite      string
+	OpenStart      bool
+	BaseLost       bool
+	GapSince       int64
+	NotedListLost  uint64
+	NotedListAgain uint64
 }
 
 // ReconcileList returns the judged Base for subsequent changes and writes and never mistakes lag for loss.
@@ -255,11 +273,12 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		mark = &WholeWanted{Every: true, Since: mark.Since}
 	}
 	out := ReconcileDecision{Entry: selected, LastCount: lastCount, WholeWanted: mark}
+	restored := !f.RecordsCurrent && !f.RestoreNoted
 	var gap owedListGap
 	if f.RecordLogID != f.LogID && ((f.Finished != nil && f.Finished.LogID != f.LogID) || (f.WholeWanted != nil && f.WholeWanted.Above.LogID != "" && f.WholeWanted.Above.LogID != f.LogID)) {
 		gap = unknownListGap(f.Now)
 		if f.PreviousLogID != "" && f.PreviousLogID == f.RecordLogID {
-			gap = owedListGap{true, f.LogLossAt, false}
+			gap = owedListGap{true, f.LogLossAt, LostNewest(f.Finished, f.PreviousLogID, f.Through)}
 		}
 	}
 	if f.BothStoresChanged {
@@ -273,20 +292,20 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		if f.RecordLogID != f.LogID {
 			gap = gap.join(unknownListGap(f.Now))
 		}
-	} else if !f.RecordsCurrent {
-		gap = gap.join(unknownListGap(f.Now))
+	} else if restored {
+		gap = gap.join(restoredListGap(f))
 	}
 	if f.Finished != nil && f.Finished.LogID == f.LogID {
 		out.Above = LogPosition{f.LogID, f.Finished.Number}
 	}
 	if rowCurrent {
-		out.Above = higherPosition(out.Above, f.Row, f.LogID)
+		out.Above = HigherPosition(out.Above, f.Row, f.LogID)
 	}
 	if f.WholeWanted != nil {
-		out.Above = higherPosition(out.Above, f.WholeWanted.Above, f.LogID)
+		out.Above = HigherPosition(out.Above, f.WholeWanted.Above, f.LogID)
 	}
 	if f.Base != nil {
-		out.Above = higherPosition(out.Above, *f.Base, f.LogID)
+		out.Above = HigherPosition(out.Above, *f.Base, f.LogID)
 	}
 	if selected != nil && (!f.RecordsCurrent || f.Finished == nil || *selected != *f.Finished) && selected.LogID == f.LogID && (!f.RecordsCurrent || f.Finished == nil || f.Finished.LogID != f.LogID || selected.Number > f.Finished.Number) {
 		out.Alarm = f.RecordsCurrent && !f.BothStoresChanged && f.Finished != nil && selected.WriteID != f.Finished.WriteID && selected.Count > f.Finished.Count
@@ -295,8 +314,8 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	}
 	if again := finishedAgain(f, rowPresent, &row, newest); selected != nil && again != nil && selected.WriteID == again.WriteID {
 		out.Status, out.Entry = "take_over", again
-		if f.Finished.LogID == f.LogID {
-			gap = gap.join(unknownListGap(f.Now))
+		if f.Finished.LogID == f.LogID && again.Number > f.NotedListAgain {
+			gap, out.NotedListAgain = gap.join(unknownListGap(f.Now)), again.Number
 		}
 		return out, gap
 	}
@@ -328,7 +347,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	knownRow := namesEntry(f.Row, f.RowID, f.Finished) || namesEntry(f.Row, f.RowID, f.Before)
 	rowLost := !f.BothStoresChanged && rowCurrent && f.Row.LogSeq != 0 && !rowPresent && !knownRow && !f.RowExpired && (f.Finished == nil || f.Finished.LogID != f.LogID || f.Row.LogSeq > f.Finished.Number)
 	if rowLost {
-		lost = higherPosition(lost, f.Row, f.LogID)
+		lost = HigherPosition(lost, f.Row, f.LogID)
 	}
 	if lost.LogSeq != 0 {
 		if !f.NewestRead {
@@ -337,7 +356,10 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		}
 		if newest == nil || f.Finished == nil || newest.Count <= f.Finished.Count || baseLost {
 			out.WholeWanted = keepWholeWanted(mark, lost, f.Now)
-			if f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || lost.LogSeq > f.WholeWanted.Above.LogSeq {
+			if rowLost && f.Row.LogSeq > f.NotedListLost {
+				gap, out.NotedListLost = gap.join(unknownListGap(f.Now)), f.Row.LogSeq
+			}
+			if baseLost && (f.WholeWanted == nil || f.WholeWanted.Above.LogID != f.LogID || f.Base.LogSeq > f.WholeWanted.Above.LogSeq) {
 				gap = gap.join(unknownListGap(f.Now))
 			}
 			switch {
@@ -359,7 +381,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		}
 		return out, gap
 	}
-	passedOver := f.RecordsCurrent && f.Finished != nil && passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, *f.Finished)
+	passedOver := f.RecordsCurrent && f.Finished != nil && passedFinishedEntry(f.LogID, f.Fanout, f.Row, f.RowID, f.RowLogID, *f.Finished, f.AtFinished)
 	askWhole := out.WholeWanted != nil && out.WholeWanted.Every && f.Base == nil
 	if askWhole && (selected == nil || selected.LogID == f.LogID && !passedOver) {
 		out.Status = "no_list"
@@ -367,7 +389,8 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 	}
 	if selected == nil {
 		out.Status = "no_list"
-		if f.Row.LogSeq != 0 || !f.RecordsCurrent {
+		outlived := f.Copied && (f.RowExpired || !rowCurrent && f.RecordLogID == f.LogID)
+		if f.Row.LogSeq != 0 && !outlived {
 			gap = gap.join(unknownListGap(f.Now))
 		}
 		return out, gap
@@ -393,7 +416,7 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		}
 		return out, gap
 	}
-	passed := f.Fanout.LogID == f.LogID && f.Fanout.LogSeq >= finished.Number
+	passed := f.Fanout.LogID == f.LogID && f.Fanout.LogSeq >= finished.Number && !namedBeforeTheLoss(f.LogID, f.Row, f.RowID, f.RowLogID, finished, f.AtFinished)
 	olderAbove := (rowPresent && row.Number > finished.Number && row.WriteID != finished.WriteID) || (newest != nil && newest.Number > finished.Number && newest.WriteID != finished.WriteID)
 	if !olderAbove && rowCurrent && f.Row.LogSeq == finished.Number && f.RowID == finished.WriteID && !f.RowExpired {
 		out.Status = "take"
@@ -404,14 +427,23 @@ func reconcileList(f ReconcileFacts) (ReconcileDecision, owedListGap) {
 		return out, gap
 	}
 	stands := namesEntry(LogPosition{f.LogID, finished.Number}, finished.WriteID, f.AtFinished)
-	if f.RowExpired && knownRow && !stands && newest == nil {
+	if f.RowExpired && namesEntry(f.Row, f.RowID, f.Finished) && !stands && newest == nil {
 		out.Status, out.Entry = "no_list", nil
-		gap = gap.join(unknownListGap(f.Now))
+		if f.Row.LogSeq > f.NotedListLost {
+			gap, out.NotedListLost = gap.join(unknownListGap(f.Now)), f.Row.LogSeq
+		}
 		return out, gap
 	}
 	out.Status, out.Alarm = "repair", olderAbove || (stands && passed)
 	gap = gap.join(unknownListGap(f.Now))
 	return out, gap
+}
+
+func restoredListGap(f ReconcileFacts) owedListGap {
+	if f.RecordsLostAt != 0 {
+		return owedListGap{true, f.RecordsLostAt, false}
+	}
+	return unknownListGap(f.Now)
 }
 
 func finishedAgain(f ReconcileFacts, rowPresent bool, row, newest *ListEntry) *ListEntry {
@@ -428,8 +460,12 @@ func finishedAgain(f ReconcileFacts, rowPresent bool, row, newest *ListEntry) *L
 	return again
 }
 
-func passedFinishedEntry(logID string, fanout, row LogPosition, rowID string, finished ListEntry) bool {
-	return finished.LogID == logID && fanout.LogID == logID && fanout.LogSeq >= finished.Number && !namesEntry(row, rowID, &finished)
+func passedFinishedEntry(logID string, fanout, row LogPosition, rowID, rowLogID string, finished ListEntry, at *ListEntry) bool {
+	return finished.LogID == logID && fanout.LogID == logID && fanout.LogSeq >= finished.Number && !namesEntry(row, rowID, &finished) && !namedBeforeTheLoss(logID, row, rowID, rowLogID, finished, at)
+}
+
+func namedBeforeTheLoss(logID string, row LogPosition, rowID, rowLogID string, finished ListEntry, at *ListEntry) bool {
+	return rowLogID != logID && row.LogSeq == finished.Number && rowID == finished.WriteID && namesEntry(LogPosition{logID, finished.Number}, finished.WriteID, at)
 }
 
 func newerEntry(last, chosen ListEntry, finished *ListEntry) bool {
@@ -440,7 +476,9 @@ func namesEntry(position LogPosition, id string, entry *ListEntry) bool {
 	return entry != nil && entry.LogID == position.LogID && entry.Number == position.LogSeq && entry.WriteID == id
 }
 
-func higherPosition(a, b LogPosition, logID string) LogPosition {
+// HigherPosition is the higher of a and b in the log logID. One of another log does not count, and LogSeq is 0 where
+// neither does.
+func HigherPosition(a, b LogPosition, logID string) LogPosition {
 	if a.LogID != logID {
 		a = LogPosition{LogID: logID}
 	}

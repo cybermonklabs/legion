@@ -34,7 +34,7 @@ type explainedStatement struct {
 }
 
 func tracerControl(bounds *taskProgressBounds) map[string]bool {
-	return map[string]bool{bounds.beginQuery(): true, "commit": true, "rollback": true}
+	return map[string]bool{"begin isolation level read committed; " + bounds.settings(): true, "commit": true, "rollback": true}
 }
 
 type loopTracer struct {

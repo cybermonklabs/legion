@@ -52,6 +52,18 @@ const (
 
 const ClickHouseUser = "clickhouse"
 
+// FanoutUser and FanoutAnswerUser are the two CONNECT users of fan-out, which signs in with one token
+// as both: its storing login holds the natsgrant.Fanout grant and its answering login the
+// natsgrant.FanoutAnswer grant.
+const (
+	FanoutUser       = "fanout"
+	FanoutAnswerUser = "fanout-answer"
+)
+
+// ProgramUser is the CONNECT user of a program that follows topics with its own service account's token as the
+// password (package program). A program is no service of a deployment, so no setting lists its account.
+const ProgramUser = "program"
+
 // HoldCensusUser is the CONNECT user of the writer hold's census reader, which the auth service
 // admits only while the hold row reads held, in the system account.
 const HoldCensusUser = "hold-census"
@@ -63,24 +75,36 @@ const ConnectionCutUser = "connection-cut"
 
 // OperatorUserPrefix begins the CONNECT user of the held operator's user in each store account
 // of the account layout, operator-<account word>, which the auth service admits only while the
-// hold row reads held, in that account.
+// hold row reads held, in that account. On a server with the tag envoy-layout-native, which has no hold, it
+// admits that user at all times.
 const OperatorUserPrefix = "operator-"
+
+// ReaderUserPrefix begins the CONNECT user of the diagnostic reader of one store account on a server with the
+// tag envoy-layout-native, jsread-<account word>. Elsewhere that reader signs in as ServiceUser.
+const ReaderUserPrefix = "jsread-"
+
+// BackupUserPrefix begins the CONNECT user that copies the stores of one store account on a server with the
+// tag envoy-layout-native, backup-<account word>.
+const BackupUserPrefix = "backup-"
 
 // IsServiceUser reports whether user is a CONNECT user that a service presents beside its
 // platform identity token: ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser,
 // RoleStorageUser, AuditDrillUser, AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser,
-// HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix and one account word of lower-case
-// letters, digits and '_'. Every other user is no service's, so the auth service reads no
-// platform token beside it. Which entry a user asks for, and whether a step declares the store
-// account an operator user names, is the auth service's to decide.
+// FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser, or OperatorUserPrefix or
+// ReaderUserPrefix and one account word of lower-case letters, digits and '_'. Every other user is no
+// service's, so the auth service reads no platform token beside it. Which entry a user asks for, and
+// whether a step declares the store account such a user names, is the auth service's to decide.
 func IsServiceUser(user string) bool {
 	switch user {
 	case ServiceUser, StepDownUser, CaptureReadUser, RoleServiceUser, RoleStorageUser, AuditDrillUser,
-		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, HoldCensusUser, ConnectionCutUser:
+		AuditDrillControlUser, CatchupStoreUser, CatchupAnswerUser, FanoutUser, FanoutAnswerUser, HoldCensusUser, ConnectionCutUser:
 		return true
 	}
-	word, operator := strings.CutPrefix(user, OperatorUserPrefix)
-	return operator && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
+	word, named := strings.CutPrefix(user, OperatorUserPrefix)
+	if !named {
+		word, named = strings.CutPrefix(user, ReaderUserPrefix)
+	}
+	return named && word != "" && !strings.ContainsFunc(word, func(r rune) bool {
 		return (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_'
 	})
 }
@@ -246,13 +270,18 @@ func (c *serviceCredential) renewal(loggedIn, expiry time.Time) time.Time {
 // Failed does nothing: each login reads the token again.
 func (c *serviceCredential) Failed(error) {}
 
-// Keep tries to log nc in again before the hub ends its login: at the moment it drew for the login
-// and the token it counts from (of the tokens the credential presented, on any connection, since
-// nc's login before and still alive at nc's last login, refused ones included, the one that expires
-// first, or else the last token the credential read), it probes the token the reader holds, and
-// reconnects nc once the hub admits the probe; the reconnect reads the token again. It counts each
-// login from the moment nc reads itself connected, so a reconnect nats.go makes by itself starts the
-// count again.
+// Keep tries to log nc in again before the hub ends its login. It counts from one token: of the
+// tokens the credential presented, on any connection, since nc's login before and still alive at
+// nc's last login, refused ones included, the one that expires first, or else the last token the
+// credential read. At the moment it drew from that login and that token, it probes the token the
+// reader holds, and it reconnects nc once the hub admits the probe, a reconnect that Renewals counts
+// as a planned renewal; the reconnect reads the token again. It counts each login from the moment nc
+// reads itself connected, so a reconnect nats.go makes by itself starts the count again. From the
+// drawn moment it reads the token again a second after each attempt that finds no token it may take:
+// a read that begins more than ServiceRenewBefore before the token it counts from expires takes a
+// token that expires no sooner than it, and a later read takes only a later token, such as one the
+// kubelet has written. Once the reader holds a token it may take and the hub would admit it, Keep
+// reconnects.
 func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 	ctx, stop := untilClosed(ctx, nc)
 	defer stop()
@@ -285,7 +314,7 @@ func (c *serviceCredential) Keep(ctx context.Context, nc *nats.Conn) {
 		if !live {
 			return
 		}
-		if !relogged && (nc.ForceReconnect() != nil || !awaitLogin(ctx, connected)) {
+		if !relogged && !renewOn(ctx, nc, connected) {
 			return
 		}
 		login()

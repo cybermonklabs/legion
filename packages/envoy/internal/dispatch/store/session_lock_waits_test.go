@@ -174,18 +174,18 @@ func TestASessionLockStatementThatFailsLeavesNoLockOnThePool(t *testing.T) {
 			t.Cleanup(conn.Release)
 			pid := conn.Conn().PgConn().PID()
 			err = row.take(t, ctx, conn, row.key)
-			var pgErr *pgconn.PgError
+			state := ReadSQLState(err)
 			if row.key == 41001 {
-				if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
+				if !state.Is(pgerrcode.QueryCanceled) || errors.Is(err, context.Canceled) {
 					t.Fatalf("the statement answered %v, want PostgreSQL SQLSTATE 57014 with the client context live", err)
 				}
 				if ctx.Err() != nil {
 					t.Fatalf("the client context ended: %v, want it live after PostgreSQL SQLSTATE 57014", ctx.Err())
 				}
-			} else if !errors.As(err, &pgErr) || pgErr.Code != "P0001" || !strings.Contains(pgErr.Message, "failed after taking the lock") {
+			} else if !state.Is(pgerrcode.RaiseException) || !strings.Contains(state.PgError().Message, "failed after taking the lock") {
 				t.Fatalf("the statement answered %v, want the function's own failure", err)
 			}
-			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, ReadSQLState(err).PgError().Code)
+			t.Logf("backend %d's lock statement failed with PostgreSQL SQLSTATE %s", pid, state.PgError().Code)
 			conn.Release()
 			if idle := single.Stat().IdleConns(); idle != 0 {
 				t.Errorf("release retained failed backend %d idle in the pool (idle=%d), want immediate retirement", pid, idle)
@@ -245,7 +245,8 @@ func TestASessionLockWaitRefusesASessionInsideATransaction(t *testing.T) {
 	}
 	var held bool
 	if err := s.Pool.QueryRow(ctx, `
-		select exists (select 1 from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1)
+		select exists (select 1 from pg_locks where locktype = 'advisory' and classid = 0 and objid = $1 and objsubid = 1
+			and database = (select oid from pg_database where datname = current_database()))
 	`, key).Scan(&held); err != nil {
 		t.Fatalf("read whether the lock is held: %v", err)
 	}
@@ -414,10 +415,10 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 		args []any
 		pool *Pool
 	}{
-		{"the decision step", `select pg_advisory_lock($1)`, []any{int64(41009)}, legacyPool},
+		{"an unqualified integer", `select pg_advisory_lock($1)`, []any{int64(41009)}, legacyPool},
 		{"a document room", `select pg_advisory_lock(hashtext($1))`, []any{"dispatch-test-session-room"}, legacyPool},
 		{"a GraphQL slot", `select pg_advisory_lock(` + graphQLSlotSQLKey + `)`, []any{int64(41010), false}, legacyPool},
-		{"a qualified decision step bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
+		{"a qualified integer bypasses public shadows", `select pg_catalog.pg_advisory_lock($1::pg_catalog.int8)`, []any{int64(41009)}, pool},
 		{"a qualified room bypasses public shadows", `select pg_catalog.pg_advisory_lock(pg_catalog.hashtext($1::pg_catalog.text))`, []any{"dispatch-test-session-room"}, pool},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -470,6 +471,75 @@ func TestASessionLockWaitTakesTheCallSitesLocks(t *testing.T) {
 			t.Fatalf("the shadow-name refusal lost backend %d: pid %d, error %v", pid, still, err)
 		}
 	})
+}
+
+// A GraphQL slot take that fails on a live connection closes its session (Pool.TakeGraphQLSlot):
+// here the session's own lock_timeout ends its wait behind another process's slot. The lane keeps
+// no idle connection and hands that backend out to no later take, the backend ends, and no
+// connection the lane keeps holds an advisory lock.
+func TestAGraphQLSlotTakeThatFailsClosesItsSession(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const installation = int64(7288)
+	s := openEmptyTestStore(t)
+	holding := lanePool(t, s)
+	waiting := NewPool(lockTimeoutPool(t, s, 4))
+	t.Cleanup(waiting.Close)
+	lane, err := waiting.githubGraphQLPool(false)
+	if err != nil {
+		t.Fatalf("open the waiter's lane: %v", err)
+	}
+	conn, err := lane.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("take the lane's connection: %v", err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+
+	release, err := holding.TakeGraphQLSlot(ctx, installation, false)
+	if err != nil {
+		t.Fatalf("hold the slot: %v", err)
+	}
+	t.Cleanup(release)
+	_, err = waiting.TakeGraphQLSlot(ctx, installation, false)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.LockNotAvailable {
+		t.Fatalf("the take behind the held slot answered %v, want its session's lock_timeout (%s)", err, pgerrcode.LockNotAvailable)
+	}
+	requireSessionClosed(t, s, lane, pid)
+}
+
+func lockTimeoutPool(t *testing.T, database *Store, maxConns int32) *pgxpool.Pool {
+	t.Helper()
+	config := database.Pool.Config()
+	config.MaxConns, config.MinConns, config.MinIdleConns = maxConns, 0, 0
+	config.ConnConfig.RuntimeParams["lock_timeout"] = "100ms"
+	opened, err := pgxpool.NewWithConfig(t.Context(), config)
+	if err != nil {
+		t.Fatalf("open a pool whose sessions wait for a lock at most 100 ms: %v", err)
+	}
+	t.Cleanup(opened.Close)
+	return opened
+}
+
+func requireSessionClosed(t *testing.T, database *Store, pool *pgxpool.Pool, pid uint32) {
+	t.Helper()
+	if idle := pool.Stat().IdleConns(); idle != 0 {
+		t.Fatalf("the pool keeps %d idle connections after the take on backend %d failed, want that session closed", idle, pid)
+	}
+	next, err := pool.Acquire(context.Background())
+	if err != nil {
+		t.Fatalf("take a connection of the pool again: %v", err)
+	}
+	again := next.Conn().PgConn().PID()
+	next.Release()
+	if again == pid {
+		t.Fatalf("the pool handed out backend %d again, the session whose take failed", pid)
+	}
+	aborttest.RequireBackendGone(t, database.Pool, pid)
+	if kept := aborttest.KeptLockHolders(t, pool, database.Pool); len(kept) != 0 {
+		t.Errorf("the pool keeps backends %v that hold an advisory lock", kept)
+	}
 }
 
 func lanePool(t *testing.T, database *Store) *Pool {

@@ -3,8 +3,6 @@ package asof_test
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -60,12 +60,6 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			statement: `select c.id, c.body, c.resolved from comments c where c.issue_key = $1 order by c.created_at`,
 			arguments: []any{"IDX-7"},
 			index:     "events_comment_state",
-		},
-		{
-			name:      "the messages of an issue",
-			statement: `select m.id, m.body, m.edited_at from messages m where m.issue_key = $1 order by m.created_at`,
-			arguments: []any{"IDX-7"},
-			index:     "events_message_state",
 		},
 		{
 			name:      "the followers of an ask",
@@ -290,31 +284,19 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "the page's read of one comment hit",
 					statement: `select coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid) from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a comment's body",
 					statement: `select c.body from comments c where c.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
-				},
-				{
-					name:      "a message's body",
-					statement: `select m.body from messages m where m.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "a comment's delivery attempts",
 					statement: `select d.target, d.state from comment_deliveries d where d.comment_id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_receipts", "events_comment_state"},
-				},
-				{
-					name:      "a message's delivery attempts",
-					statement: `select d.attempt, d.state from message_deliveries d where d.message_id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_copy"},
+					indexes:   []string{"events_comment_receipts", "events_message_copy", "events_comment_state"},
 				},
 				{
 					name:      "the comment bodies no record holds",
@@ -344,13 +326,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "a comment's history rows",
 					statement: `select ` + asof.CommentHistoryRowsAtCut(cut.Literal()) + ` from comments p where p.id = $1`,
 					arguments: []any{post},
-					indexes:   []string{"events_comment_state"},
-				},
-				{
-					name:      "a message's history rows",
-					statement: `select ` + asof.MessageHistoryRowsAtCut(cut.Literal()) + ` from messages p where p.id = $1`,
-					arguments: []any{post},
-					indexes:   []string{"events_message_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "an ask",
@@ -514,6 +490,7 @@ var postEditStatistics = []string{`
 }
 
 func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
+	database := storetest.Open(t)
 	for _, index := range []struct {
 		name  string
 		types []string
@@ -532,34 +509,30 @@ func TestEachEventIndexNamesTheTypesItsShadowReads(t *testing.T) {
 		{"events_ask_follower", asof.AskFollowerTypes()},
 		{"events_artifact_deleted", asof.ArtifactDeletedTypes()},
 	} {
-		if types := indexedTypes(t, index.name); !slices.Equal(types, index.types) {
+		if types := indexedTypes(t, database, index.name); !slices.Equal(types, index.types) {
 			t.Errorf("%s indexes the types %v, want its shadow's %v", index.name, types, index.types)
 		}
 	}
 }
 
-func indexedTypes(t *testing.T, index string) []string {
+var (
+	indexedTypeList = regexp.MustCompile(`\btype (?:= ANY|<> ALL|=) (\(ARRAY\[[^\]]*\]\)|'[^']*')`)
+	quotedLiteral   = regexp.MustCompile(`'([^']*)'`)
+)
+
+func indexedTypes(t *testing.T, database *store.Store, index string) []string {
 	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "store", "migrations", "*_"+index+".up.sql"))
-	if err != nil || len(files) != 1 {
-		t.Fatalf("the migrations of %s: %v, %v; want one file", index, files, err)
+	var predicate string
+	if err := database.Pool.QueryRow(context.Background(),
+		`select pg_get_expr(indpred, indrelid) from pg_index where indexrelid = to_regclass('public.' || $1)`, index).Scan(&predicate); err != nil {
+		t.Fatalf("read the predicate of %s: %v", index, err)
 	}
-	content, err := os.ReadFile(files[0])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var statement []string
-	for _, line := range strings.Split(string(content), "\n") {
-		if !strings.HasPrefix(strings.TrimSpace(line), "--") {
-			statement = append(statement, line)
-		}
-	}
-	predicate := regexp.MustCompile(`(?s)\bwhere\s+type\s+(?:not\s+)?in\s+\(([^)]*)\)`).FindStringSubmatch(strings.Join(statement, "\n"))
-	if predicate == nil {
-		t.Fatalf("%s holds no `where type in (...)`:\n%s", files[0], content)
+	list := indexedTypeList.FindStringSubmatch(predicate)
+	if list == nil {
+		t.Fatalf("the predicate of %s tests no list of types: %s", index, predicate)
 	}
 	var types []string
-	for _, literal := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(predicate[1], -1) {
+	for _, literal := range quotedLiteral.FindAllStringSubmatch(list[1], -1) {
 		types = append(types, literal[1])
 	}
 	return types

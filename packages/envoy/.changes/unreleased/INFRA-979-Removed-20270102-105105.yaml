@@ -1,0 +1,11 @@
+kind: Removed
+body: |-
+  Dispatch now writes Legion observation history and current state directly. The migration
+  removes the `legion_observations_current` trigger and its function. It keeps both tables
+  and their rows. Writing to `legion_observations` alone no longer updates `legion_current`.
+  Upgrade only after every running build writes both tables. Before rolling back to a build
+  that writes only history, run `20270102105105_legion_observations_current_drop.down.sql`
+  to restore the function and trigger. Otherwise the board silently shows stale state.
+time: 2026-12-31T19:03:06Z
+custom:
+    Issue: INFRA-979

@@ -7,8 +7,9 @@ import {
 import type { Transaction } from "@milkdown/kit/prose/state";
 import { ReplaceAroundStep, ReplaceStep, type Step } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
-import { blockIdOf, withKeptIds } from "./editor/schema/block-ids";
-import { type Arrival, arrivingIn, cuttingIn, type OwnCopy, transferOf } from "./transfers";
+import { blockIdOf } from "./editor/schema/block-ids";
+import { withKeptIds } from "./editor/schema/kept-block-ids";
+import { type Arrival, arrivingIn, cuttingIn, type OwnCut, transferOf } from "./transfers";
 import { undrawnBlockIds } from "./undrawn-blocks";
 
 export type ChangedNodes = (f: (node: ProseMirrorNode, pos: number) => void) => void;
@@ -44,11 +45,11 @@ interface RecordedCut {
   readonly emptied: ReadonlySet<string>;
 }
 
-const recordedCuts = new WeakMap<OwnCopy, RecordedCut>();
+const recordedCuts = new WeakMap<OwnCut, RecordedCut>();
 
 export function recordCut(
   tr: Transaction,
-  cut: OwnCopy,
+  cut: OwnCut,
   before: ChangedNodes,
   undrawn: ReadonlySet<string>
 ): void {
