@@ -3205,3 +3205,21 @@ control_run_inventory_test(
     roots = ["packages/envoy/cmd/listener/faults/"],
     runs = [":control_" + fault for fault, _, _ in _FANOUT_CONTROLS] + [":control_no_durable_comparison_hold"],
 )
+
+# keep
+[
+    go_test_part(
+        name = "measure_socket_%d" % n,
+        size = "medium",
+        of = "listener_test",
+        args = [
+            "-test.run",
+            anchored(["TestNoSocketServesASessionThatMoves"]),
+            "-test.count=8",
+        ],
+        deadline = 120,
+        shared = True,
+        tags = ["cpu:1"],
+    )
+    for n in range(60)
+]
