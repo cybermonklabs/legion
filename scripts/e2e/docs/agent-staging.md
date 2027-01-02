@@ -44,9 +44,11 @@ A `refuse` there also cuts the connections that are open.
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
 `--times N` ends the effect after N requests.
+`--seconds N` ends the effect N seconds after the first request that the fault met.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `first`, `last`, `same` and `most`.
+`first` and `last` are the times of the first and the last of these requests, in seconds since 1970.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 

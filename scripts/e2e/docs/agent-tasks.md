@@ -31,7 +31,7 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`killed-before`|The agent runs a command of 100 seconds, gets a message, and its program is killed before the message is in the conversation|The message is in the conversation once, and the model goes on after it|
 |`killed-after`|The same, and the program is killed once the message is in the conversation|The same|
 |`launcher-killed`|The same, and the launcher is killed right after the message was written|The same|
-|`one-message`|Dispatch answers the implementer's first start of a task with 503 for a minute; the plan has two tasks for one implementer|Each launch is announced with one message and no second one in the ten minutes after the last report, and the start that got the 503 gives the task|
+|`one-message`|Dispatch answers the implementer's first start of a task with 503 for 60 seconds; the plan has two tasks for one implementer|Each launch is announced with one message and no second one in the ten minutes after the last report, and the start that got the 503 gives the task|
 |`ten-pods`|The pod is replaced ten times, each time after its agent got the message about the task and before it read the task|Each launch is announced with one message, and the agent does its task in the eleventh pod|
 |`no-report`|The implementer ends its turn with an open task, no report and no declared wait, and does so again when it is asked|It is asked once, within 5 seconds, and its architect gets one message; after a third such turn nobody gets another one|
 |`task-start`|The agent reads its task, reads it twice more while the daemon is stopped, and asks again after its report|Each reading gives the same text, and the last one says that no task is ready|
@@ -57,6 +57,7 @@ A control that finds nothing wrong exits 2.
 With a Dispatch that does not compare the login with the session, `another-agent` must exit 1 and say that another agent got the task.
 With a Dispatch that takes each report as one of the current launch, `cancelled` must exit 1 and say that Dispatch took the late report.
 The first is also the control of `next-task` and `busy`, and the second that of `told-by-others`, in which no agent sends a late report.
+`task-start` has no control of its own: that an agent gets only its own task is shown by the one of `another-agent`, and only the self-test gives its judge the other wrong runs.
 A passed run of a group that staging cannot show whole ends with `in part`, and lines with `NOT SHOWN` or `UNKNOWN control` follow it.
 
 The planner has a task of its own before the implementer, and it starts and reports it in the same way.
@@ -64,6 +65,8 @@ So a fault that is meant for the implementer waits for the planner's launch and 
 The implementer of the default plan can start for a few seconds before the plan of the issue text is in force, and no judge counts it.
 
 In `one-message`, two sends with one idempotency key are one message.
+The 60 seconds of its fault begin with the first refused request, and the pass-through ends the fault then, so the calls of the script do not make it longer.
+The run prints these seconds, how many requests were refused, and when the last of them came.
 
 In `cancelled`, the run sends the late message itself, so the sender that the agent sees is the account of the run and not the daemon.
 The text is word for word the one that the daemon sent for the cancelled launch, as the door `envoy` kept it.

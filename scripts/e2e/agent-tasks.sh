@@ -66,6 +66,11 @@ judge_notices() {
     else "" end'
 }
 
+# fault_length DIR: how long Dispatch was away in one-message, and when it refused its last request.
+fault_length() {
+  jq -er --slurpfile met "$1/met.json" '"   Dispatch answered with 503 for \(.end - .start | round) seconds from the first refused request on, \($met[0][0].requests) times, the last time after \($met[0][0].last - .start | round) seconds"' "$1/fault.json"
+}
+
 judge_pods() {
   local file files=()
   for file in published work pods met fault starts pod-now; do files+=(--slurpfile "${file//-/_}" "$1/$file.json"); done
@@ -445,11 +450,12 @@ self_test() {
   with_others() { jq -c '.joined = true | .command += "; echo ---; dispatch read --issue X-1" | .text = (.text | rtrimstr("\n")) + "---\nTitle: x\nStatus: in_progress\n"'; }
   local implementer='{"definition":{"role":"implementer"},"report":{"id":"r"}}'
   one=notices
-  files met '[{"requests":3}]' fault '{"start":100,"end":170}' starts "[$(start 110 175 'do T')]" \
+  files met '[{"requests":3,"first":110.4,"last":141.5}]' fault '{"start":110.4,"end":170.4}' starts "[$(start 110 175 'do T')]" \
     published "[$(notice k1 1 a),$(notice k1 1 a),$(notice k2 1 b),{\"key\":\"o\",\"payload\":{\"kind\":\"comment\"}}]" \
     work '{"attempts":['"$implementer,$implementer"',{"definition":{"role":"architect"},"report":null}]}'
   expect judge_notices ""
   in_omp judge_notices
+  same "how long the fault was" "$(fault_length "$work/notices")" "   Dispatch answered with 503 for 60 seconds from the first refused request on, 3 times, the last time after 31 seconds"
   expect judge_notices "launch 1 of T was announced with 2 messages" published "[$(notice k1 1 a),$(notice k2 1 a),$(notice k3 1 b)]"
   expect judge_notices "" published "[$(notice k1 1 a),$(notice k2 2 a),$(notice k3 1 b)]"
   expect judge_notices "UNKNOWN nobody saw a message about a task" published '[]'
@@ -870,19 +876,20 @@ case $case in
 esac
 case $case in one-message | ten-pods | cancelled) leave_others ;; esac
 if [ "$case" = one-message ]; then
-  faulty=yes began_at=$(date +%s)
-  staging on "$issue" dispatch status:503 --from pod --match "$starts_get" || unknown "the fault did not start"
+  faulty=yes away=60
+  staging on "$issue" dispatch status:503 --from pod --match "$starts_get" --seconds "$away" || unknown "the fault did not start"
   within 3600 "Dispatch gave no answer to the first start of the implementer" met_start || unknown "the implementer did not ask for a task"
-  sleep 60
+  sleep "$away"
   met_start || unknown "nobody can read which requests the fault met"
   staging off "$issue" || unknown "the fault did not end"
   faulty=''
-  jq -n --argjson start "$began_at" --argjson end "$(date +%s)" '{$start, $end}' >"$dir/fault.json"
+  jq --argjson away "$away" '.[0] | {start: .first, end: (.first + $away)}' "$dir/met.json" >"$dir/fault.json"
   within 3600 "both tasks have a report" reported 2 || true
   sleep 600
   { works_now && keep published published && keep conversation last; } || unknown "nobody can read what happened"
   task_starts <"$dir/last.json" >"$dir/starts.json"
   wrong=$(judge_notices "$dir") || unknown "the observations cannot be read"
+  fault_length "$dir" || unknown "nobody can read how long the fault was"
   conclude "$program $case" "$wrong"
   exit
 fi

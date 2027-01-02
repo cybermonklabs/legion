@@ -14,7 +14,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts serve
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
-                   [--body REGEX] [--times N] [--instead NOBODY-1]
+                   [--body REGEX] [--times N] [--seconds N] [--instead NOBODY-1]
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
@@ -65,9 +65,12 @@ type Order = {
   match?: string;
   body?: string;
   times: number;
+  seconds: number;
 };
 type Fault = Order & {
   until: number;
+  first?: number;
+  last?: number;
   requests: number;
   most: number;
   keys: Map<string, number>;
@@ -120,15 +123,22 @@ function meets(fault: Order, seen: Seen): boolean {
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
-function note(fault: Fault, seen: Seen, key: string | undefined) {
+function count(fault: Fault) {
   fault.requests++;
+  fault.last = Date.now() / 1000;
+  fault.first ??= fault.last;
+}
+
+function note(fault: Fault, seen: Seen, key: string | undefined) {
+  count(fault);
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
 }
 
-function spent(fault: Fault): boolean {
-  return fault.times > 0 && fault.requests >= fault.times;
+function spent({ times, requests, seconds, first }: Fault): boolean {
+  if (times > 0 && requests >= times) return true;
+  return seconds > 0 && first !== undefined && Date.now() / 1000 >= first + seconds;
 }
 
 function strongest(met: Fault[]): Fault | undefined {
@@ -223,7 +233,7 @@ class PassThrough {
         door === fault.door &&
         this.pods.get(address)?.issue === fault.issue
       ) {
-        fault.requests++;
+        count(fault);
         socket.destroy();
       }
   }
@@ -242,10 +252,12 @@ class PassThrough {
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, most, keys }) => ({
+      .map(({ door, action, requests, first = null, last = null, most, keys }) => ({
         door,
         action,
         requests,
+        first,
+        last,
         most,
         same: Math.max(0, ...keys.values()),
       }));
@@ -1882,10 +1894,11 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
     throw new Error(`no fault is called ${words.join(" ")}`);
-  const { from, match, body, times = "0", instead = issue } = options;
+  const { from, match, body, times = "0", seconds = "0", instead = issue } = options;
   if (from !== undefined && from !== "pod" && from !== "daemon")
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
+  if (!/^\d+$/.test(seconds)) throw new Error("--seconds is a number");
   if (instead !== issue && instead !== nobody) throw new Error(`--instead is ${nobody} alone`);
   if (
     streams.includes(door as Door) &&
@@ -1906,6 +1919,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     match,
     body,
     times: Number(times),
+    seconds: Number(seconds),
   };
 }
 
@@ -1929,6 +1943,7 @@ async function call(argv: string[]): Promise<unknown> {
       match: option,
       body: option,
       times: option,
+      seconds: option,
       instead: option,
       lose: option,
     },
@@ -2110,10 +2125,20 @@ async function selfTest() {
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  same("what was met", through.met("T-1"), [
-    { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
-    { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
-  ]);
+  const met = through.met("T-1");
+  same(
+    "what was met",
+    met.map(({ first: _first, last: _last, ...one }) => one),
+    [
+      { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
+      { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
+    ]
+  );
+  same(
+    "when it was met",
+    met.map(({ first, last }) => first !== null && last !== null && first <= last),
+    [true, true]
+  );
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
   await turn(through, { verb: "off", issue: "T-1", door: "envoy", before: "127.0.0.1" });
@@ -2130,6 +2155,13 @@ async function selfTest() {
   through.off("T-1");
   await fault("dispatch status:529");
   same("a status", (await send(dispatchPort, "/a")).slice(0, 4), "529 ");
+  through.off("T-1");
+  await fault("dispatch status:503", { seconds: "1" });
+  await Bun.sleep(1100);
+  same("a second that has not begun", (await send(dispatchPort, "/a")).slice(0, 4), "503 ");
+  await Bun.sleep(1100);
+  same("after the second", await send(dispatchPort, "/a"), "200 POST /a ");
+  same("what the second met", through.met("T-1")[0].requests, 1);
   through.off("T-1");
   await fault("dispatch delay:1");
   const began = Date.now();
@@ -2951,6 +2983,7 @@ async function selfTest() {
     { type: "plugin_note", plugin: "claude-envoy", content: [], heldContent: ["later"] },
     { type: "plugin_note", plugin: "other", content: ["no"] },
     { type: "other", plugin: "claude-envoy", content: ["no"] },
+    { type: "file", content: { path: "no" } },
   ].map((attachment, index) =>
     JSON.stringify({ type: "attachment", uuid: `n${index}`, attachment })
   );
