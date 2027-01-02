@@ -2,7 +2,7 @@ import type { Version } from "@legion/contracts";
 import { type ReactNode, useState } from "react";
 import { relativeTimeLabel } from "../../components/list/relative-time";
 import { MultiSelect } from "../../components/MultiSelect";
-import type { OlderVersions } from "./useVersionPages";
+import { MoreVersions, type OlderVersions } from "./useVersionPages";
 
 const ALL_VERSIONS = "all";
 
@@ -44,7 +44,7 @@ export function VersionMenu({
 
   return (
     <MultiSelect
-      afterOptions={older?.afterOptions}
+      afterOptions={<MoreVersions older={older} />}
       emptyMessage="No version matches that."
       label={label}
       mode="single"
