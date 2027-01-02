@@ -1004,6 +1004,7 @@ _LISTENER_FIXTURES = glob(
     "//packages/contracts:fixtures/envoy-native/source-session.json",
     "//packages/contracts:fixtures/relay-too-large-notice.json",
     "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
+    "//packages/contracts:fixtures/retired-controller-notice-kinds.json",
     "//packages/contracts:fixtures/takeover-host-frames.json",
     "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
     "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
@@ -1038,23 +1039,6 @@ _LISTENER_TEST_DATA = _LISTENER_FIXTURES + [
     ":listener_test_short_grant",
     ":listener_test_silent_cut",
     ":listener_test_store_wait",
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-=======
-    "//packages/contracts:fixtures/dispatch-frame-property.json",
-    "//packages/contracts:fixtures/dispatch-targeted-delivery.json",
-    "//packages/contracts:fixtures/envoy-session-no-interests.json",
-    "//packages/contracts:fixtures/envoy-native/delivery-mode.json",
-    "//packages/contracts:fixtures/relay-too-large-notice.json",
-    "//packages/contracts:fixtures/relayed-per-session-form-frames.json",
-    "//packages/contracts:fixtures/retired-controller-notice-kinds.json",
-    "//packages/contracts:fixtures/takeover-host-frames.json",
-    "//packages/daemon/internal/intake:testdata/dispatch/server-started.json",
-    "//packages/daemon/internal/notify:testdata/publish/403-reserved-key.json",
-    "//packages/envoy/internal/dispatch/telemetry:testdata",
-    "//packages/envoy/infra/gcp:testdata/clustered-hub-listener-pod.golden",
-    "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    "//packages/envoy:docs/architecture.md",
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     "//bazel/tools:duckdb",
 ]
 
@@ -1225,14 +1209,10 @@ go_test(
         "event_lines_live_run_test.go",
         "event_lines_live_test.go",
         "event_queue_gaps_test.go",
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-        "expiry_clock_test.go",
-=======
-        "event_store_route_test.go",
         "exact_session_task_binding_test.go",
         "exact_session_task_route_test.go",
         "exact_session_task_test.go",
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+        "expiry_clock_test.go",
         "expiry_create_test.go",
         "expiry_facts_test.go",
         "expiry_forms_test.go",

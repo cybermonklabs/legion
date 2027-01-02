@@ -87,7 +87,6 @@
     "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
     "$KV.envoy_consumer_repairs.>",
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     "$JS.API.STREAM.INFO.KV_envoy_presence",
     "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
     "$KV.envoy_presence.*.*",
@@ -95,16 +94,13 @@
     "envoy.private.direct_send.handled.*.*.*.*.*.*",
     "$JS.API.STREAM.INFO.KV_envoy_transfers",
     "$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
-    "envoy.roles.v1.successors.listener.m"
-=======
-    "envoy.private.direct_send.handled.*.*.*.*.*.*",
+    "envoy.roles.v1.successors.listener.m",
     "envoy.task.v1.*",
     "$JS.API.STREAM.INFO.KV_envoy_exact_session_tasks",
     "$JS.API.STREAM.MSG.GET.KV_envoy_exact_session_tasks",
     "envoy.task-offer.v1.PRIV.*",
     "envoy.task-offer-reply.v1.PRIV.*.*",
     "$KV.envoy_exact_session_tasks.PRIV.*"
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",

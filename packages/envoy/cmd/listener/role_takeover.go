@@ -3,20 +3,12 @@ package main
 import (
 	"cmp"
 	"context"
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-	"errors"
-	"fmt"
-	"log/slog"
-	"math"
-=======
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"regexp"
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	"slices"
 	"strings"
 	"sync"
@@ -908,30 +900,23 @@ func takeCheckedFrame(frame copyrules.StoredFrame, role, previous string, handov
 	return copyrules.StoredFrame{}, takenNone
 }
 
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (copyrules.StoredFrame, takenKind) {
 	frame, refusal := copyrules.ReadStoredFrame(message.Subject, message.Data)
 	if refusal != "" {
 		return copyrules.StoredFrame{}, takenForged
-=======
-func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover bool, base time.Time) (roleframe.Frame, takenKind) {
-	frame, kind := takenFrame(message.Subject, message.Data, record.Role, record.Previous, handover)
+	}
+	frame, kind := takeCheckedFrame(frame, record.Role, record.Previous, handover)
 	switch kind {
 	case takenRoleCopy:
-		if message.Keep.Receipts && retiredControllerNotice(frame.Envelope(), frame.Role, message.MsgID) {
-			return roleframe.Frame{}, takenNone
+		if message.Keep.Receipts && retiredControllerNotice(frame.Envelope(), frame.Role(), message) {
+			return copyrules.StoredFrame{}, takenNone
 		}
 	case takenDirectCopy:
 		item := frame.Envelope()
 		if isHandoverPendingNotice(record.Previous, message.Subject, message.MsgID, item) ||
 			((message.SessionOnly || strings.HasPrefix(message.Subject, native.BrokerWakePrefix)) && brokerReceipt(item)) {
-			return roleframe.Frame{}, takenNone
+			return copyrules.StoredFrame{}, takenNone
 		}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
-	}
-	frame, kind := takeCheckedFrame(frame, record.Role, record.Previous, handover)
-	if kind == takenDirectCopy && isHandoverPendingNotice(record.Previous, message.Subject, message.MsgID, frame.Envelope()) {
-		return copyrules.StoredFrame{}, takenNone
 	}
 	if kind == takenRoleCopy && message.Time.Before(base.Add(-bus.KeptCopyWindow(message, listenerRoleKeepWindow))) {
 		if _, controller := bus.ControllerNoticeLane(frame.Role()); controller {
@@ -946,19 +931,6 @@ func takenMessage(message bus.StoredMessage, record bus.TakeoverRecord, handover
 	return frame, kind
 }
 
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-type takenRolePublication struct {
-	subject string
-	item    contracts.Envelope
-	keep    bus.Keep
-}
-
-func takenCopyIdentity(role, key string, seq uint64) *bus.KeptCopyIdentity {
-	return &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
-}
-
-func buildTakenRoleCopy(role string, item contracts.Envelope, seq uint64, keep bus.Keep) takenRolePublication {
-=======
 func brokerReceipt(item contracts.Envelope) bool {
 	if item.Source != "envoy" || item.SourceSession != "" {
 		return false
@@ -978,7 +950,7 @@ func brokerReceipt(item contracts.Envelope) bool {
 
 var oldControllerOutboxKey = regexp.MustCompile(`^legion-outbox:[1-9][0-9]*(:[1-9][0-9]*)?(:r[1-9][0-9]*)?$`)
 
-func retiredControllerNotice(item contracts.Envelope, role, msgID string) bool {
+func retiredControllerNotice(item contracts.Envelope, role string, stored bus.StoredMessage) bool {
 	lane, controller := bus.ControllerNoticeLane(role)
 	topicRole, roleTopic := roleframe.RoleOfTopic(item.Topic)
 	if !controller || item.Source != "agent" || (!roleTopic || topicRole != role) && item.Topic != lane {
@@ -989,7 +961,7 @@ func retiredControllerNotice(item contracts.Envelope, role, msgID string) bool {
 	if !daemon || !strings.EqualFold(project, sourceProject) {
 		return false
 	}
-	original := takenFrameOriginal(item, msgID, role)
+	original := takenFrameOriginal(item, stored, role)
 	key := strings.TrimPrefix(strings.TrimPrefix(original.DedupeKey, contracts.RoleForwardDedupePrefix), bus.PublishDedupePrefix)
 	if !oldControllerOutboxKey.MatchString(key) {
 		return false
@@ -1043,8 +1015,17 @@ var legacyControllerClasses = map[string]string{
 
 func legacyControllerClass(kind string) string { return legacyControllerClasses[kind] }
 
-func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, path, role string, item contracts.Envelope, seq uint64, keep bus.Keep) (bus.StoredAck, error) {
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+type takenRolePublication struct {
+	subject string
+	item    contracts.Envelope
+	keep    bus.Keep
+}
+
+func takenCopyIdentity(role, key string, seq uint64) *bus.KeptCopyIdentity {
+	return &bus.KeptCopyIdentity{Key: key, Role: role, Frame: seq, Attempt: 1}
+}
+
+func buildTakenRoleCopy(role string, item contracts.Envelope, seq uint64, keep bus.Keep) takenRolePublication {
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, item.Source, seq)
@@ -1271,29 +1252,34 @@ func controllerFeedAccepted(ctx context.Context, client *bus.Client, item contra
 	return !recorded.IsZero(), err
 }
 
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
-=======
-func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, frame roleframe.Frame, reserve func() bool) roleFrameResult {
-	if len(frame.Data) == 0 {
+	frame, err := checked.RoleFrame()
+	if err != nil {
 		return roleFrameResult{}
 	}
-	role := frame.Role
+	role := checked.Role()
 	if role == "" {
 		role, _ = bus.ControllerNoticeRole(msg.Subject)
 	}
 	if role == "" {
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		return roleFrameResult{}
 	}
-	frame, err := checked.RoleFrame()
-	if err != nil || checked.Role() == "" {
-		return roleFrameResult{}
-	}
-	role := checked.Role()
 	eventID, _ := roleframe.FieldText("event_id", frame.EventID)
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
+	stored := bus.StoredMessage{Sequence: msg.StreamSeq, Subject: msg.Subject, Time: msg.StoredAt, MsgID: msg.Header.Get(nats.MsgIdHdr), Keep: bus.KeepOf(msg.Subject, msg.Header)}
+	if stored.Keep.Receipts && retiredControllerNotice(frame.Envelope(), role, stored) {
+		if reserve != nil && !reserve() {
+			return roleFrameResult{}
+		}
+		err := msg.Ack()
+		if err != nil {
+			m.logger.Warn("listener could not acknowledge a retired Legion controller notice",
+				slog.String("role", role), slog.String("event_id", eventID), slog.String("error", err.Error()))
+		}
+		return roleFrameResult{handled: true, ended: err == nil}
+	}
+	if m.cfg.edge != nil || checked.Role() == "" {
+		return roleFrameResult{}
+	}
 	leave := func() roleFrameResult {
 		m.logger.Info("listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease",
 			slog.String("session_id", sessionID),
@@ -1314,21 +1300,6 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID, streamID s
 	}
 	if termOver() {
 		return leave()
-=======
-	if bus.KeepOf(msg.Subject, msg.Header).Receipts && retiredControllerNotice(frame.Envelope(), role, msg.Header.Get(nats.MsgIdHdr)) {
-		if reserve != nil && !reserve() {
-			return roleFrameResult{}
-		}
-		err := msg.Ack()
-		if err != nil {
-			m.logger.Warn("listener could not acknowledge a retired Legion controller notice",
-				slog.String("role", role), slog.String("event_id", eventID), slog.String("error", err.Error()))
-		}
-		return roleFrameResult{handled: true, ended: err == nil}
-	}
-	if m.cfg.edge != nil || frame.Role == "" {
-		return roleFrameResult{}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	giveBack := func(why string, err error) roleFrameResult {
 		if termOver() {

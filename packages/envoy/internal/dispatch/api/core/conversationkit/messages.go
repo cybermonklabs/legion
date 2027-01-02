@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -109,6 +111,7 @@ func (s *Server) CreateStoredMessage(
 		}
 		return recovery.Queue(ctx, b, core.MessageRecovery{
 			MessageID: plan.Message.ID, Delivery: plan.delivery, LiveView: input.LiveView,
+			NotifyAssignee: input.NotifyAssignee,
 		})
 	}); err != nil {
 		return model.Message{}, nil, err
@@ -213,7 +216,9 @@ func (s *Server) PrepareStoredMessage(
 		if err != nil {
 			return nil, err
 		}
-		logins = events.ThreadLoginsOf(root)
+		if !input.NotifyAssignee {
+			logins = events.ThreadLoginsOf(root)
+		}
 		advice = documentkit.Of(s.Server).WriteAdvice(ctx, tx, core.RouteName(ctx), *issueKey, actor, documentkit.AdviceAsks{}, status, kind.Type(), false)
 	}
 	message, err := insertedMessage(messageID, issueKey, author, input, createdAt)
@@ -265,7 +270,7 @@ func (s *Server) PrepareStoredMessage(
 	quote, occurrence := ReplyQuote(message.ReplyBlock)
 	mention := threads.Write{ThreadID: root, Kind: "message", ItemKind: "message", IssueKey: issueKey, ID: messageID, At: createdAt, Author: actor}
 	var mentionTargets []string
-	if input.MentionPeople != nil {
+	if !input.NotifyAssignee && input.MentionPeople != nil {
 		*input.MentionPeople = nil
 		mentionTargets, err = core.VisiblePersonMentions(ctx, tx, mention, threads.PeopleIn(input.Body, s.Deps.Origins), nil)
 		if err != nil {
@@ -296,7 +301,9 @@ func (s *Server) PrepareStoredMessage(
 			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
 			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
-		if len(mentionTargets) != 0 {
+		if input.NotifyAssignee {
+			queueIssueAssigneeInbox(b, *issueKey, messageID, createdAt)
+		} else if len(mentionTargets) != 0 {
 			threads.Record(b, mention, mentionTargets, nil, mentionedPeople(input.MentionPeople))
 		}
 		if input.SendRequestKey != nil {
@@ -363,6 +370,25 @@ func MessageBody(body string, blank apicode.Code) (string, error) {
 		return "", err
 	}
 	return body, nil
+}
+
+func queueIssueAssigneeInbox(b *store.WriteBatch, issue, message string, at time.Time) {
+	b.Queue("notify the issue assignee", `
+		insert into user_threads (login, thread_id, kind, project_key, issue_key, read_through, replied_at,
+		                          last_reply_id, assignee_enrollment_private)
+		select person.email, $2::uuid, 'message', p.key, i.key, $3::timestamptz - interval '1 microsecond',
+		       $3::timestamptz, $2::uuid, true
+		from issues i join projects p on p.key = i.project_key
+		cross join lateral (values (i.assignee, 1), (p.default_assignee, 2)) recipient(login, precedence)
+		join people person on person.email = recipient.login
+		where i.key = $1 and `+accessrule.PersonSeesProjectSQL("person.email", "person.member_kind", "p")+`
+		order by recipient.precedence limit 1
+	`, issue, message, at).Exec(func(inserted pgconn.CommandTag) error {
+		if inserted.RowsAffected() == 0 {
+			return core.Errorf(apicode.InvalidMessage, "neither the issue assignee nor the project default is reachable")
+		}
+		return nil
+	})
 }
 
 func ValidateCreateMessage(input *core.CreateMessageInput) (string, error) {

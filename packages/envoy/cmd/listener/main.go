@@ -90,10 +90,8 @@ type listenerDeps struct {
 	registrationBudget           time.Duration
 	afterRegistrationUnlock      func(sessionID string)
 	beforeUnsubscribeAnswer      func(sessionID string)
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	probeRequest                 coreRequest
 	lookupLaneWarnings           *lookupLaneWarnings
-=======
 	taskReplicas                 int
 	taskMachine                  string
 
@@ -103,7 +101,6 @@ type listenerDeps struct {
 	// beforeTaskHold, when a test sets it, runs just before a task sent as a message is held, so that the
 	// test can move the clock to a call that reaches the hold late.
 	beforeTaskHold func()
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 func (d *listenerDeps) registrationBudgetOr() time.Duration {
@@ -1623,12 +1620,9 @@ func main() {
 		repositoryWarnings:      &repositoryWarningCache{},
 		lookupLaneWarnings:      &lookupLaneWarnings{},
 		registrationBudget:      storeRequestWait(),
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 		checkWaitShutdown:       checkWaitShutdown,
-=======
 		taskReplicas:            cfg.NATSReplicas,
 		taskMachine:             cfg.MachineID,
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,

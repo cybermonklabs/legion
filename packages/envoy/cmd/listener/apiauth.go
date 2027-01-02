@@ -218,7 +218,6 @@ func verifiedPrincipal(r *http.Request) string {
 	return principal
 }
 
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 type verifiedCredentialExpiresKey struct{}
 
 func withVerifiedCredentialExpires(ctx context.Context, expires time.Time) context.Context {
@@ -242,13 +241,13 @@ func revalidateCheckWaitCredential(r *http.Request) error {
 		return errors.New("the admitted broker credential has no refresh check")
 	}
 	return nil
-=======
+}
+
 type brokerWakeCallerKey struct{}
 
 func brokerWakeCaller(r *http.Request) bool {
 	marked, _ := r.Context().Value(brokerWakeCallerKey{}).(bool)
 	return marked
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 type admissionWarnings struct {
@@ -510,14 +509,10 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			case auth.verifier != nil:
 				subject, expires, err := auth.admitsServiceAccount(r, raw)
 				if err == nil {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 					ctx := withVerifiedCredentialExpires(withVerifiedPrincipal(r.Context(), subject), expires)
-=======
-					ctx := withVerifiedPrincipal(r.Context(), subject)
 					if auth.wakeAccount != "" && subject == auth.wakeAccount {
 						ctx = context.WithValue(ctx, brokerWakeCallerKey{}, true)
 					}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 					admit(w, r.WithContext(ctx), credentialOIDC)
 					return
 				}

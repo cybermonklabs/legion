@@ -163,16 +163,19 @@ type IssueStateVerification struct {
 	Unchanged bool `json:"-" dispatch:"private"`
 }
 
+// preparedCheckBlocks also returns the approved Verification version whose checks it read, or 0
+// where it read the live text.
 func preparedCheckBlocks(
 	ctx context.Context, q core.Queryer, documents docs.API, artifact model.Artifact,
 	trees *texttrees.Reader, projection *IssueStateVerification,
-) ([]displaymodel.CheckBlock, error) {
-	if projection == nil || projection.Artifact != artifact.ID {
-		return CheckBlocksOf(ctx, q, documents, artifact, trees)
-	}
+) ([]displaymodel.CheckBlock, int, error) {
 	approved, err := approvedVerificationVersion(ctx, q, artifact.ID)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
+	}
+	if projection == nil || projection.Artifact != artifact.ID {
+		checks, err := CheckBlocksAt(ctx, q, documents, artifact, approved, trees)
+		return checks, approved, err
 	}
 	if projection.Approved != 0 {
 		approved = projection.Approved
@@ -182,13 +185,40 @@ func preparedCheckBlocks(
 		if err == nil {
 			AddressChecks(checks, artifact)
 		}
-		return checks, err
+		return checks, approved, err
 	}
 	checks, err := ProjectedCheckBlocks(ctx, q, projection, trees)
 	if err == nil {
 		AddressChecks(checks, artifact)
 	}
-	return checks, err
+	return checks, approved, err
+}
+
+const verificationLatestStoredSQL = `coalesce((select max(number) from artifact_versions where artifact_id = a.id), 0)`
+
+var standingVerificationVersionSQL = docs.StandingDesignVersionSQL("$1")
+
+// readApprovedVerificationChecks reads the checks of the standing approved Verification version,
+// even where the project has no design gates, with that version and the live one. It reads no
+// checks where no approved version stands.
+func readApprovedVerificationChecks(ctx context.Context, q core.Queryer, artifact model.Artifact, trees *texttrees.Reader) ([]displaymodel.CheckBlock, int, int, error) {
+	var approved, live int
+	err := q.QueryRow(ctx, `
+		select coalesce((`+standingVerificationVersionSQL+`), 0), `+verificationLatestStoredSQL+`
+		from artifacts a where a.id = $1
+	`, artifact.ID).Scan(&approved, &live)
+	if err != nil {
+		return nil, 0, 0, fmt.Errorf("read the standing and live Verification versions of %s: %w", artifact.ID, err)
+	}
+	if approved == 0 {
+		return nil, 0, live, nil
+	}
+	checks, err := ApprovedCheckBlocks(ctx, q, artifact.ID, approved, "", trees)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	AddressChecks(checks, artifact)
+	return checks, approved, live, nil
 }
 
 func (projection *IssueStateVerification) isIndexedVersion(ctx context.Context, q core.Queryer) (bool, error) {

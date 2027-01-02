@@ -378,22 +378,12 @@ type MessageBody struct {
 // session's agent subject.
 type SendRequest struct {
 	MessageBody
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-	TargetSession          string      `json:"target_session,omitempty"`
-	ConnectedOnly          bool        `json:"connected_only,omitempty"`
-	DirectSend             *DirectSend `json:"direct_send,omitempty"`
-	Role                   string      `json:"role,omitempty"`
-	KeepFor                string      `json:"keep_for,omitempty"`
-	Project                string      `json:"project,omitempty"`
-	ControllerDelivery     string      `json:"controller_delivery,omitempty"`
-	GuardAutomaticDelivery bool        `json:"guard_automatic_delivery,omitempty"`
-	SearchIntake           bool        `json:"search_intake,omitempty"`
-=======
 	TargetSession          string          `json:"target_session,omitempty"`
 	ConnectedOnly          bool            `json:"connected_only,omitempty"`
 	DirectSend             *DirectSend     `json:"direct_send,omitempty"`
 	Role                   string          `json:"role,omitempty"`
 	KeepFor                string          `json:"keep_for,omitempty"`
+	Project                string          `json:"project,omitempty"`
 	ControllerDelivery     string          `json:"controller_delivery,omitempty"`
 	GuardAutomaticDelivery bool            `json:"guard_automatic_delivery,omitempty"`
 	SearchIntake           bool            `json:"search_intake,omitempty"`
@@ -461,7 +451,6 @@ type TaskReceipt struct {
 	TaskID    string `json:"task_id"`
 	Recipient string `json:"recipient"`
 	Delivery  string `json:"delivery"`
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 }
 
 // DirectSend names the exact Dispatch attempt, independently of its mode's deduplication key.

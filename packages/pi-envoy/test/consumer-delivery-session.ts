@@ -145,14 +145,10 @@ export async function bootConsumer(
     readonly registry?: InterestEntry;
     readonly refuseEntry?: (customType: string, data: unknown) => boolean;
     readonly extensionEntry?: string;
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     readonly dispatchCredential?: "broker" | "written";
-=======
     readonly beforeStart?: () => void;
-    readonly mode?: HostSessionContext["mode"];
     readonly cwd?: string;
     readonly respond?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined;
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   } = {}
 ) {
   const ownRow = rowCheck();
@@ -325,13 +321,9 @@ export async function bootConsumer(
   const notifications: string[] = [];
   const context: SessionContext & HostContextMembers = {
     ...base,
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     ...(options.mode === undefined ? {} : { mode: options.mode }),
     ...(options.setTimeout === undefined ? {} : { setTimeout: options.setTimeout }),
-=======
-    ...(options.mode !== undefined && { mode: options.mode }),
-    ...(options.cwd !== undefined && { cwd: options.cwd }),
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+    ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
     sessionManager: {
       ...base.sessionManager,
       getBranch: () => [...prior, ...fixture.entries, ...written],

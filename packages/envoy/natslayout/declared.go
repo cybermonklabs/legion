@@ -58,18 +58,12 @@ var perStackRowKinds = [...]perStackRowKind{{
 	},
 }}
 
-type clientCalls bool
+type clientCalls int
 
 const (
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-	noCalls     clientCalls = false
-	todaysCalls clientCalls = true
-=======
 	noCalls clientCalls = iota
-	flowReplies
 	todaysCalls
 	taskClaimCalls
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 )
 
 type store struct {
@@ -282,14 +276,7 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(calledStream(read)), ClientsAccount, read, Response{})
 		}
 		for _, st := range table {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-			if st.clients == todaysCalls {
-=======
-			if st.clients == todaysCalls || st.clients == flowReplies {
-				b.service(holder(st.stream), ClientsAccount, jsFlow+st.stream+".>", Response{})
-			}
 			if st.clients == todaysCalls || st.clients == taskClaimCalls {
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 				for _, call := range clientsStreamCalls(st) {
 					b.service(holder(st.stream), ClientsAccount, call.subject, call.response)
 				}
@@ -572,32 +559,7 @@ func writerFamilies() []writerFamily {
 }
 
 func clientsKeyWrites() []string {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket)
-=======
-	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, bus.PrivacyAnswerBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, bus.TaskClaimsBucket)
-}
-
-func flowControlPair(services []ContextService) []DisjointPair {
-	stream := kvStream + native.ContextRecordsBucket
-	firstForm := jsFlow + stream + ".*.*"
-	secondForm := jsFlow + "_.*." + stream + ".*.*"
-	covering := func(form string) int {
-		return slices.IndexFunc(services, func(s ContextService) bool { return bus.SubjectContains(s.Local, form) })
-	}
-	first, second := covering(firstForm), covering(secondForm)
-	if first < 0 || second < 0 || first == second {
-		return nil
-	}
-	return []DisjointPair{{
-		Account:    JetStreamAccount,
-		First:      services[first].Local,
-		Second:     services[second].Local,
-		FirstForm:  firstForm,
-		SecondForm: secondForm,
-		ClientDeny: natsgrant.FlowControlDenyForms(),
-	}}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+	return append(bus.ListenerBuckets(), bus.ListenerStateBucket, bus.LastSeenBucket, bus.RefusalsBucket, bus.WebhookRedeliveryBucket, bus.PrivateProjectsBucket, consumernames.SessionBucket, bus.ConsumerRepairsBucket, native.PresenceBucket, bus.TaskClaimsBucket)
 }
 
 func placements(step Step, storeAccounts []string) []Placement {

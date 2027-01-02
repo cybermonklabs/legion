@@ -951,17 +951,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				original, err = d.client.PublishEnrolledDirectSend(ctx, placed.subject, item, placed.msgID, *send, epoch)
 				return original, err
 			}
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
-=======
 			if item.Role == "" && brokerWakeCaller(r) && brokerReceipt(item) {
-				return d.client.PublishSessionOnlyAck(ctx, item, body.IdempotencyKey != "")
+				return d.client.PublishSessionOnlyAck(ctx, placed.subject, item, placed.msgID)
 			}
-			if body.IdempotencyKey != "" {
-				return d.client.PublishAckByKeyWithinKeptFor(ctx, item, keep)
-			}
-			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+			return d.client.PublishAckAsKeptFor(ctx, placed.subject, item, placed.msgID, keep)
 		}
 		duplicate := false
 		if repeat != nil && repeat.unread != nil {

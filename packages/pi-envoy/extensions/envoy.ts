@@ -47,13 +47,9 @@ import {
   SHELL_INPUT_CAPABILITY,
   slackTopicChannel,
   topicForms,
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-=======
   TASK_CAPABILITY,
   TASK_MODE,
   TASK_SUBJECT_PREFIX,
-  topicNamesGithubKind,
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   zodSchemaApi,
 } from "@legion/contracts";
 import { MOVED_ACCEPTED_SEND_REPLY, shellCommandFrom } from "@legion/contracts/agent-stream";
@@ -479,18 +475,7 @@ import {
   withoutFollowed,
 } from "../src/borrowed-follows";
 import { CARD_DELIVERED_ENTRY, CardAges, readCardTimesAhead } from "../src/card-age";
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-import {
-  CardWake,
-  cardWakeRecord,
-  type EnvoyCardMarker,
-  STARTUP_TURN_CAP_MS,
-  startupTurnCap,
-} from "../src/card-wake";
-=======
 import { CardWake, cardWakeRecord, type EnvoyCardMarker } from "../src/card-wake";
-import { declareNoCarry } from "../src/carry-rules";
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 import {
   assembleControllerFeed,
   CONTROLLER_FEED_WRITTEN_ENTRY,
@@ -777,11 +762,6 @@ const LATE_BTW_NOTE =
   "answered.";
 const CONTROLLER_UNMATCHED_REQUEST =
   "The message was not sent: it does not match the request Dispatch stored for this controller.";
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-=======
-
-const PENDING_SHELL_MAX_AGE_MS = 60_000;
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 
 function commandReply(
   body: string,
@@ -1475,11 +1455,8 @@ interface EnvoyExtensionLater {
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
     context: SessionContext,
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-    signal: AbortSignal | undefined
-=======
+    signal: AbortSignal | undefined,
     callID: string
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   ) => Promise<ToolResult>;
 }
 
@@ -1901,14 +1878,11 @@ function installEnvoyClient(scope: EnvoyExtensionSetup, vars: EnvoyExtensionStat
     serverClock,
     active,
     requireEnvoy,
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     brokerServers,
     lacksRelay,
     sessionRegistry,
-=======
     taskReceiveKey: taskReceiveKey.toString("hex"),
     taskReceiveKeyHash,
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     passDeadlineMs,
     registrationProof,
     recordOwner,
@@ -2591,16 +2565,11 @@ function installCards(
   vars: EnvoyExtensionState,
   later: EnvoyExtensionLater
 ) {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-  const { pi, logger, publishedInterface, serverClock, admission } = scope;
-=======
-  const { pi, logger, serverClock } = scope;
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+  const { pi, logger, serverClock, admission } = scope;
   const hostSessionID: EnvoyExtensionLater["hostSessionID"] = (...args) =>
     later.hostSessionID(...args);
   const cardWake = new CardWake({
     now: () => Date.now(),
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     sendMessage: (message, options) => {
       void admission
         .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
@@ -2610,12 +2579,6 @@ function installCards(
           })
         );
     },
-    startupTurn: () => publishedInterface?.startupTurn,
-    isOwnSession: (session) => sessionOpen(session),
-    startupTurnCapMs: startupTurnCap(process.env, (text) => logger.warn(`envoy: ${text}`)),
-=======
-    sendMessage: (message, options) => pi.sendMessage(message, options),
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     record: cardWakeRecord(process.env),
     cardTypes: [ENVOY_MESSAGE, CHECK_IN_MESSAGE],
   });
@@ -3837,11 +3800,7 @@ function installControllerRequests(
     Pick<PersonTurnsPart, "answerOnce">,
   later: EnvoyExtensionLater
 ) {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-  const { logger, publishedInterface, underWay, sendAnswer, answerOnce } = scope;
-=======
-  const { logger, underWay, postDispatchReply } = scope;
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+  const { logger, underWay, sendAnswer, answerOnce } = scope;
   const relayOpen: EnvoyExtensionLater["relayOpen"] = (...args) => later.relayOpen(...args);
   const closedRelayRefusal: EnvoyExtensionLater["closedRelayRefusal"] = (...args) =>
     later.closedRelayRefusal(...args);
@@ -3906,14 +3865,6 @@ function installControllerRequests(
     const { body, edited_at: editedAt } = stored;
     return { kind: "found", whole: editedAt == null ? { body } : { body, editedAt } };
   };
-  const isStartupTurn = (session: string): boolean => {
-    const startup = publishedInterface?.startupTurn;
-    return (
-      startup?.session === session &&
-      (startup.sentAt === undefined || Date.now() - startup.sentAt < STARTUP_TURN_CAP_MS)
-    );
-  };
-
   const checkControllerRequest = async (
     owner: Relay,
     relayed: HandledFrame,
@@ -3954,37 +3905,10 @@ function installControllerRequests(
       });
       return sendAgain("other");
     }
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-    if (delivery.mode !== "btw" && isStartupTurn(session)) return sendAgain("startup_deferral");
     return request.kind === "found" ? request.whole : null;
-=======
-    const { stored, replacedSession } = found ?? {};
-    if (
-      found !== undefined &&
-      (stored === undefined ||
-        stored.deleted_at != null ||
-        stored.author.kind !== "user" ||
-        stored.author.act != null ||
-        `user:${stored.author.id}` !== person ||
-        !stored.deliveries?.some(
-          (item) =>
-            (item.session_id === session ||
-              (replacedSession !== undefined && item.session_id === replacedSession)) &&
-            item.attempt === delivery.attempt &&
-            item.delivery === delivery.mode &&
-            (delivery.resource === "message" ||
-              ("target" in item && item.target === delivery.replyFields.target))
-        ))
-    ) {
-      return refuse(CONTROLLER_UNMATCHED_REQUEST);
-    }
-    if (stored === undefined) return null;
-    const { body, edited_at: editedAt } = stored;
-    return editedAt == null ? { body } : { body, editedAt };
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   };
 
-  return { readControllerRequest, isStartupTurn, checkControllerRequest };
+  return { readControllerRequest, checkControllerRequest };
 }
 
 type ControllerRequestsPart = ReturnType<typeof installControllerRequests>;
@@ -5508,25 +5432,23 @@ function installDelivery(
     });
     if (claim !== undefined) owner.waitingHandoffs.set(claim, returnBtw);
     try {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-      if (feed?.manifest !== undefined && claim !== undefined) {
-=======
       const noticeReader = publishedInterface?.controllerNotices.get(session);
       if (
-        held !== undefined &&
         claim !== undefined &&
-        !repeat &&
         noticeReader !== undefined &&
         (await matchesRetiredControllerNotice(rendered.envelope, noticeReader))
       ) {
-        owner.waitingHandoffs.delete(held);
+        releaseWaitingHandoff({ owner, claim });
         if (relayOpen(owner) && publishedInterface?.controllerNotices.get(session) === noticeReader)
-          claim.settle();
+          void claim.settle({
+            kind: "passed-over",
+            shown: false,
+            reason: "a retired Legion controller notice kind",
+          });
         else claim.release();
         return;
       }
-      if (feed?.manifest !== undefined && held !== undefined && !repeat) {
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+      if (feed?.manifest !== undefined && claim !== undefined) {
         try {
           raw = await assembleControllerFeed(
             feed.manifest,
@@ -6388,14 +6310,18 @@ function installDelivery(
     },
     instance: () => later.registrationState.clientInstanceID,
     note: (task) => {
-      inbox.unshift({
-        event_id: task.task_id,
-        at: new Date().toISOString(),
-        from: task.source_session,
-        summary: task.message,
-        privateTo: task.target_session,
-      });
-      if (inbox.length > 50) inbox.pop();
+      inbox.note(
+        {
+          event_id: task.task_id,
+          source: "agent",
+          source_session: task.source_session,
+          issued_at: Date.now(),
+          payload_summary: task.message,
+        },
+        task.source_session,
+        undefined,
+        task.target_session
+      );
     },
   });
 
@@ -6498,14 +6424,7 @@ function installDelivery(
       return;
     }
     logger.warn(`envoy: ${notice.message}`);
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-    return sendNotice(
-      gapNoticeText(notice),
-      notice.key === undefined ? undefined : gapEvent(notice.key)
-    );
-=======
-    return sendNotice(text);
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+    return sendNotice(text, notice.key === undefined ? undefined : gapEvent(notice.key));
   };
 
   const ledger: DeliveryLedger | undefined =
@@ -9347,25 +9266,14 @@ function installRegistration(
       const lines = INBOUND_UNAVAILABLE_LINES[outage.kind];
       const retrying = registrations.retryingText(UNREACHED_RETRY_TEXT);
       logger.warn(lines.log(outage.why));
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-      if (outage.kind === "github_withheld") {
+      if (outage.kind === "github_withheld" && !controllerHost(hostSessionID())) {
         if (!sendNotice(inboundUnavailableNoticeText(outage, retrying))) telling.rearm();
       }
-=======
-      notify(vars.activeSessionContext, lines.pane(outage.why, retrying), "warning");
-      if (!controllerHost(hostSessionID()))
-        sendNotice(inboundUnavailableNoticeText(outage, retrying));
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     },
     {
       restored: (ended) => {
         const lines = INBOUND_RESTORED_LINES[ended.kind];
         logger.info(lines.log);
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-=======
-        notify(vars.activeSessionContext, lines.pane, "info");
-        if (!controllerHost(hostSessionID())) sendNotice(inboundRestoredNoticeText(kind));
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
       },
       held: (relayMissing) => {
         logger.warn(
@@ -9479,12 +9387,11 @@ function installRegistration(
       counts: sent.counts,
       send: (topics, delivery) => {
         carried = topics;
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
         sentEpoch = delivery.epoch;
-=======
-        const taskReady = delivery.consumer === true && vars.relay?.sessionID === registeringFor &&
+        const taskReady =
+          delivery.consumer === true &&
+          vars.relay?.sessionID === registeringFor &&
           vars.relay.taskSubscription !== undefined;
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
         return send({
           sessionID: registeringFor,
           directory: vars.sessionDirectory,
@@ -9570,15 +9477,7 @@ function installRegistration(
             }
           );
         });
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
         if (stillFollowed.length === 0) return;
-        notify(
-          vars.activeSessionContext,
-          `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
-          "warning"
-        );
-        sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
-=======
         const text = `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`;
         if (sessionOpen(registeringFor) && controllerHost(registeringFor)) {
           reportLocalDiagnostic(vars.activeSessionContext, text, "warning");
@@ -9586,7 +9485,6 @@ function installRegistration(
           notify(vars.activeSessionContext, text, "warning");
           sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
         }
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
       },
       log: (line) => logger.warn(`envoy: ${line}`),
       stopping: () => vars.shuttingDown || sent.fenced(),
@@ -9754,7 +9652,6 @@ function installMailHarness(
     isHumanDispatchCard,
     warnNotTaken,
     readControllerRequest,
-    isStartupTurn,
     handOnNative,
     noteInbox,
     stillHandling,
@@ -9768,9 +9665,6 @@ function installMailHarness(
     const { delivery } = rendered;
     const person = controllerPerson(publishedInterface, rendered);
     if (delivery === undefined || person === undefined) return undefined;
-    if (delivery.mode !== "btw" && isStartupTurn(session)) {
-      return { kind: "later", reason: "the controller's first turn has not ended" };
-    }
     const read = await readControllerRequest(session, person, delivery);
     if (read.kind === "unreadable") return undefined;
     return read.kind === "later" ? { kind: "later", reason: messageFor(read.error) } : read;
@@ -10384,11 +10278,7 @@ function installReconcile(
   const {
     pi,
     logger,
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-=======
-    notify,
     reportLocalDiagnostic,
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     publishedInterface,
     inbound,
     requireEnvoy,
@@ -10682,9 +10572,9 @@ function installReconcile(
       /^notifications\.legion\.[^.]+\.controller(?:\.>)?$/.test(topic);
     const own = new Set(remembered.filter((topic) => !controllerRetires || !oldControllerTopic(topic)));
     const agentSubject = legacyAgentSubject(vars.sessionID);
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
     const fate = (topic: string): "lane" | "role" | "gone" | "follow" => {
       if (topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)) return "lane";
+      if (controllerRetires && oldControllerTopic(topic)) return "gone";
       if (own.has(topic)) return "follow";
       if (roleTopics.names(topic)) return "role";
       if (state?.rowTaken) return isInboxOrRoleTopic(topic) ? "lane" : "gone";
@@ -10693,21 +10583,6 @@ function installReconcile(
         (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic));
       return isRetired ? "gone" : "follow";
     };
-=======
-    const fate = (topic: string): "lane" | "role" | "retired" | "follow" =>
-      topic === agentSubject || topic.startsWith(ROLE_TOPIC_PREFIX)
-        ? "lane"
-        : controllerRetires && oldControllerTopic(topic)
-          ? "retired"
-          : own.has(topic)
-            ? "follow"
-            : roleTopics.names(topic)
-              ? "role"
-              : controllerRetires &&
-                  (topic.startsWith(GITHUB_TOPIC_PREFIX) || controllerSlackMention(topic))
-                ? "retired"
-                : "follow";
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     const fates = new Map(
       [...new Set([...registered, ...remembered])].map((topic) => [topic, fate(topic)] as const)
     );
@@ -12905,7 +12780,6 @@ function installEnvoyToolsAndCardTimes(
   const execute: EnvoyExtensionLater["execute"] = (...args) => later.execute(...args);
   if (envoy.enabled) {
     for (const spec of envoyToolSpecs) {
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
       pi.registerTool(
         withoutHostIntent({
           name: spec.name,
@@ -12913,21 +12787,10 @@ function installEnvoyToolsAndCardTimes(
           description: spec.description,
           parameters: schemaFor(pi, spec.operation),
           lenientArgValidation: true,
-          execute: async (_id, parameters, signal, _onUpdate, context) =>
-            execute(spec.operation, parameters, context, signal),
+          execute: async (id, parameters, signal, _onUpdate, context) =>
+            execute(spec.operation, parameters, context, signal, id),
         })
       );
-=======
-      pi.registerTool({
-        name: spec.name,
-        label: spec.name,
-        description: spec.description,
-        parameters: schemaFor(pi, spec.operation),
-        lenientArgValidation: true,
-        execute: async (id, parameters, _signal, _onUpdate, context) =>
-          execute(spec.operation, parameters, context, id),
-      });
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
     }
     registerEnvoyWhoamiCommand(pi, replyAddress);
   }
@@ -13613,11 +13476,8 @@ function installEnvoyToolExecute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
     context: SessionContext,
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-    signal: AbortSignal | undefined
-=======
+    signal: AbortSignal | undefined,
     callID: string
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
   ): Promise<ToolResult> {
     const askedAt = Date.now();
     try {
@@ -13769,7 +13629,7 @@ function installEnvoyToolExecute(
             const topics = waiting.end();
             if (topics.length === 0 || registrations.visit() !== visit) return;
             const { sessionID } = vars;
-            void execute(EnvoyToolOperation.unsubscribe, { topics }, context, undefined).then(
+            void execute(EnvoyToolOperation.unsubscribe, { topics }, context, undefined, "").then(
               ({ content: [answer], details, isError }) => {
                 const thrown = answer?.type === "text" ? answer.text : "";
                 const error = isError === true ? thrown : details.registration_error;

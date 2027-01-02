@@ -727,20 +727,10 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-	require.Equal(t, []string{
-		"_INBOX_envoy_edge_" + spelled + ".>",
-		"notifications.envoy.deliver.*",
-		"notifications.envoy.relayreply." + spelled + ".>",
-		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".*",
-		"envoy.controller-feed.intake-answers." + spelled + ".*",
-	}, grant.Subscribe)
-=======
 	subscribed := []string{
 		"_INBOX_envoy_edge_" + spelled + ".nuid",
 		"notifications.envoy.deliver.ses_a",
 		"notifications.envoy.relayreply." + spelled + ".nuid",
-		"_INBOX_envoy._session_access_edge." + spelled + ".nuid",
 		"envoy.dispatch.edge-controller-claim-reply." + spelled + ".r1",
 		"envoy.controller-feed.intake-answers." + spelled + ".r1",
 		"envoy.task.v1.ses_a",
@@ -757,7 +747,6 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	for _, subject := range []string{
 		"_INBOX_envoy_edge_host.example.internal.nuid",
 		"notifications.envoy.relayreply.host.example.internal.nuid",
-		"_INBOX_envoy._session_access_edge.host.example.internal.nuid",
 		"envoy.dispatch.edge-controller-claim-reply.host.example.internal.r1",
 		"envoy.controller-feed.intake-answers.host.example.internal.r1",
 		"envoy.task-offer-reply.v1.PRIV.host.example.internal.nonce1",
@@ -766,7 +755,6 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	} {
 		require.False(t, admitsPlain(grant, subject), "Edge(%q) subscribes %s", id, subject)
 	}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	for _, subject := range []string{
 		"envoy.dispatch.edge-controller-claim.PRIV." + spelled,
 		"envoy.dispatch.edge-controller-claim.state." + spelled,
@@ -1042,36 +1030,10 @@ func TestTheEdgeGrantOpensNoDirection(t *testing.T) {
 func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	require.Equal(t, natsgrant.Permissions{
 		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a"), "envoy.acp.ses_a.up.*"},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a"), "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
+		Subscribe: []string{bus.DeliverSubject("ses_a"), "envoy.task.v1.ses_a", contracts.AgentStreamControlSubject("ses_a"), "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}, grant)
-=======
-	published := []string{"_INBOX.nuid.ses_a.r1", "agentstream.ses_a.frames"}
-	subscribed := []string{"notifications.envoy.deliver.ses_a", "agentstream.ses_a.control", "envoy.task.v1.ses_a"}
-	for _, subject := range published {
-		require.True(t, publishes(grant, subject), "Session(ses_a) does not publish %s", subject)
-	}
-	for _, subject := range subscribed {
-		require.True(t, admitsPlain(grant, subject), "Session(ses_a) does not subscribe %s", subject)
-	}
-	for _, side := range []struct {
-		direction        string
-		entries, needers []string
-	}{{"publishes", grant.Publish, published}, {"subscribes", grant.Subscribe, subscribed}} {
-		for _, entry := range side.entries {
-			require.True(t, slices.ContainsFunc(side.needers, func(subject string) bool { return bus.SubjectContains(entry, subject) }),
-				"Session(ses_a) %s %q, which no subject above needs", side.direction, entry)
-		}
-	}
-	for _, subject := range []string{"_INBOX.nuid.ses_b.r1", "agentstream.ses_b.frames", "agentstream.ses_a.control"} {
-		require.False(t, admits(grant.Publish, subject), "Session(ses_a) publishes %s", subject)
-	}
-	for _, subject := range []string{"notifications.envoy.deliver.ses_b", "agentstream.ses_b.control", "agentstream.ses_a.frames"} {
-		require.False(t, admits(grant.Subscribe, subject), "Session(ses_a) subscribes %s", subject)
-	}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")
 	require.False(t, admits(grant.Subscribe, "envoy.task.v1.ses_b"))
@@ -1118,7 +1080,7 @@ func TestEachGrantReachesOnlyItsExactTaskSubjects(t *testing.T) {
 	}{
 		{
 			name:             "Listener(hub)",
-			grant:            natsgrant.Listener("hub"),
+			grant:            natsgrant.Listener("hub", storeWords),
 			publish:          []string{wakeA, offerPRIV, offerOTHER, replyToM, bucketInfo, bucketGet, bucketCreate, claimPRIV, claimOTHER, claimShared},
 			refusedPublish:   []string{bucketDelete},
 			subscribe:        []string{offerPRIV, offerOTHER, replyToHub},

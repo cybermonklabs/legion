@@ -2013,17 +2013,13 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 		}}
 	}
 	at := now()
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-	if isWithdrawnFrame(item, stored, role) {
-=======
-	if stored.Keep.Receipts && retiredControllerNotice(item, role, stored.MsgID) {
+	if stored.Keep.Receipts && retiredControllerNotice(item, role, stored) {
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.logger.Info("listener ended a retired Legion controller notice in the kept role lane",
 				slog.String("role", role), slog.String("event_id", item.EventID), slog.Uint64("sequence", stored.Sequence))
 		}}
 	}
-	if isWithdrawnFrame(item.DedupeKey, stored.MsgID, role) {
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+	if isWithdrawnFrame(item, stored, role) {
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.logger.Info("listener kept role lane holds a withdrawn forward; nothing is forwarded for it",
 				slog.String("role", role),
@@ -2078,18 +2074,14 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	verdict := beforeForward(item, holder, entry, seen)
 	switch verdict.kind {
 	case forwardAllowed:
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-		return keptCopyVerdict{step: keptCopyForward, item: item, at: at, turnsOnHolder: true}
-=======
 		if _, controller := bus.ControllerNoticeLane(role); controller && item.SourceDedupeKey == "" {
-			original := takenFrameOriginal(item, stored.MsgID, role)
+			original := takenFrameOriginal(item, stored, role)
 			if original.DedupeKey != item.DedupeKey &&
 				oldControllerOutboxKey.MatchString(strings.TrimPrefix(original.DedupeKey, bus.PublishDedupePrefix)) {
 				item.SourceDedupeKey = original.DedupeKey
 			}
 		}
-		return keptCopyVerdict{step: keptCopyForward, item: item, at: at}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+		return keptCopyVerdict{step: keptCopyForward, item: item, at: at, turnsOnHolder: true}
 	case forwardModeUnadvertised, forwardModeUnreadable:
 		report := keptRoleRefusalReport(cfg, role, holder, item, stored, verdict, untold)
 		judged := endDrop(report, rolenotice.Drop{Reason: rolenotice.DeliveryMode, Mode: verdict.mode, Unreadable: verdict.kind == forwardModeUnreadable})

@@ -1208,25 +1208,12 @@ func (message *storedAnswer) stored() StoredMessage {
 		Data:        message.Data,
 		HeaderBlock: message.Header,
 	}
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	header, servers := readStoredHeaders(message.Header)
 	stored.MsgID = header.Get(nats.MsgIdHdr)
 	stored.TTL = header.Get(nats.MsgTTLHdr)
+	stored.SessionOnly = header.Get(sessionOnlyHeader) == "1"
 	if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
 		stored.serverWritten = servers
-=======
-	var header nats.Header
-	if len(message.Header) > 0 {
-		if decoded, err := nats.DecodeHeadersMsg(message.Header); err == nil {
-			header = decoded
-			stored.MsgID = header.Get(nats.MsgIdHdr)
-			stored.TTL = header.Get(nats.MsgTTLHdr)
-			stored.SessionOnly = header.Get(sessionOnlyHeader) == "1"
-			if strings.HasPrefix(message.Subject, DirectSendReceiptPrefix) {
-				stored.serverWritten = serverWroteHeaders(header)
-			}
-		}
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	}
 	stored.Keep = KeepOf(message.Subject, header)
 	recoverOmittedKeepKey(&stored, header)
@@ -1558,56 +1545,34 @@ func (c *Client) RequestCoreMessage(ctx context.Context, message *nats.Msg) (*na
 		if err != nil {
 			return nil, err
 		}
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
-		answer, err := c.requestCoreOn(ctx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header},
-			func(requestCtx context.Context, request *nats.Msg) error {
-				return c.publishConfirmedOn(ctx, requestCtx, watch, request)
-			})
-=======
-		answer, err := c.requestCoreOn(ctx, watch, message)
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
+		answer, err := c.requestCoreOn(ctx, watch, message, func(requestCtx context.Context, request *nats.Msg) error {
+			return c.publishConfirmedOn(ctx, requestCtx, watch, request)
+		})
 		if !sentNothingWhileDown(ctx, err) {
 			return answer, err
 		}
 	}
 }
 
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, request *nats.Msg, publish func(context.Context, *nats.Msg) error) (*nats.Msg, error) {
 	conn, life, subject := watch.conn, watch.life, request.Subject
-=======
-func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, message *nats.Msg) (*nats.Msg, error) {
-	conn, life := watch.conn, watch.life
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	if !lifeCurrent(life) {
-		return nil, c.unsentAtLoss(ctx, conn, message.Subject)
+		return nil, c.unsentAtLoss(ctx, conn, subject)
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	replies := make(chan *nats.Msg, nats.RequestChanLen)
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	subscription, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.ChanSubscribe(request.Reply, replies) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, subject)
 	}
-=======
-	subscription, err := conn.ChanSubscribe(message.Reply, replies)
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	if err != nil {
-		return nil, c.refusedAtSend(message.Subject, err)
+		return nil, c.refusedAtSend(subject, err)
 	}
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 	// The unsubscribe needs nats.go's connection lock, which another write can hold for seconds, and an
 	// answer that has arrived does not wait for it.
 	defer endReplies(subscription, false)
 	err = publish(requestCtx, request)
-=======
-	replied := false
-	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	requestCtx, stopWatching := watch.bound(ctx)
-	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, message)
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			select {
@@ -1632,7 +1597,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, message *na
 		select {
 		case answer = <-replies:
 		default:
-<<<<<<< d7f5da718df4ebf940b9d8186597fc4b43019760
 			if refused := refusalThatEnded(replyCtx); refused != nil {
 				return nil, refused
 			}
@@ -1646,9 +1610,6 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, message *na
 				return nil, err
 			}
 			return nil, requestCtx.Err()
-=======
-			return nil, fmt.Errorf("bus: request to %q: %w", message.Subject, c.lostOrClosed(nil, false))
->>>>>>> 25a2c6a345b4e935f07110a5775d7ee60210e3bb
 		}
 	}
 	if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
