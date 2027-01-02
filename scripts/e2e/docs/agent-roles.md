@@ -28,8 +28,10 @@ In a list with `;` or a pipe the text does not show whether an earlier command f
 [`staging-run.ts`](staging-run.md) makes, starts and cleans up the issue of each case.
 The issue texts are in `scripts/e2e/agent-roles-texts/`: `whole-issue.md` for the case of that name, `talk.md` for every other case with an issue.
 
-The script finds the daemon by its namespace and its Deployment, and the pods by their labels `legion.dev/issue` and `legion.dev/role=controller`.
-It needs exactly one running pod for each, with a container `roles` that has Bun.
+The script finds the daemon by its namespace and its Deployment.
+It finds the pod of the issue by the label `legion.dev/issue`, and the pod of the controller by `legion.dev/role=controller` and `legion.dev/project`.
+It needs exactly one running pod for each.
+The agents of the issue run in the container `roles`, the controller in the container `controller`, and both containers have Bun.
 
 The script finds out what the system can do, and keeps no list of it:
 
@@ -40,6 +42,11 @@ The script finds out what the system can do, and keeps no list of it:
 - It looks in the image for the program, for the Legion and Envoy plugins, and in the help of `dispatch`, `envoy` and `legion` for the command of each operation.
 
 - It looks in `legion config reference` for the setting of a program's configuration file, and in the daemon's database for the table of the ends of turns.
+  It reads that database with `psql` in the daemon's own pod, as the daemon's account and read-only.
+
+- It reads the `type` of the project's own role with `gh` from `.legion/roles/NAME.md` in the repository.
+  The daemon gives such a role the program of Legion's role of that type: the planner's for `planning`, the implementer's for `implementation`, the tester's for `testing` and the reviewer's for `review`.
+  For another type, `whole-issue` ends as `UNKNOWN`.
 
 The names of the commands are in the script's function `needs`, one line for each operation.
 When a command gets another name, change it there.
@@ -66,12 +73,15 @@ The project must then be configured before the case can show more.
 ## What it changes on staging
 
 Before it changes anything, the script compares the configuration of the daemon with the `STAGING_RUN_*` settings.
-It goes on only if the daemon works for that Dispatch and for that project alone, the Dispatch has an address of staging, and the repository is staging's test repository.
+When the daemon reaches that Dispatch at another address, for example inside the cluster, `AGENT_ROLES_DISPATCH_URL` names it.
+The script goes on only if the daemon works for that Dispatch and for that project alone, the Dispatch has an address of staging, and the repository is staging's test repository.
 Else it ends as `UNKNOWN`, so a wrong `AGENT_ROLES_DAEMON` pauses or stops no other daemon.
 
 `whole-issue` pauses the project for a moment, and resumes it at the end if the controller did not.
 When the case breaks off after the order to pause, it first waits up to 15 minutes for the controller to end that turn, because the pause can come later than the break.
-End the script with `Ctrl-C`, which no further case follows: `kill` on its process ID ends only the script, and the running case goes on to its own end.
+End the script with `Ctrl-C`, which no further case follows. `kill` on its process ID lets the running case go on to its own end.
+`Ctrl-C` and the limit of `timeout` reach the running case too. Then the end takes at most about 3 minutes: each wait is at most 1 minute, each call 30 seconds, and the last reading of the issue is left out.
+Give `timeout` a `--kill-after` of 240 seconds or more, or the project can stay paused.
 `model-errors` scales the daemon's Deployment to zero for the time of one try, and deletes the pod of its own issue.
 It puts both the daemon and the model route back, also when it breaks off.
 So these two cases need a time in which nobody else uses the project.
