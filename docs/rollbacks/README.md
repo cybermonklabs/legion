@@ -2,13 +2,16 @@
 
 Each store migration carries its own way back, the last paragraph of its file's header.
 
+`legiond ways-back` runs the ways back a rollback needs in one transaction; `legiond ways-back --help` says what it refuses, and when an operator runs them by hand instead.
+A migration that carries no way back stays recorded at a rollback, or needs the database restored from a backup, as its header and `waysback.NoWayBack` say.
+
 ## What a new migration adds
 
 A change that adds a store migration adds these files; it edits no shared list of migrations or tests, except as the paragraph after this list says:
 
 - its `.up.sql` in `packages/daemon/internal/store/migrations`, named `<version>_<slug>.up.sql`, whose version is the UTC moment its author created it, `date -u +%Y%m%d%H%M%S`;
 
-- in that file's header, as the header's last paragraph, its way back: the SQL an operator runs at a rollback, each line behind `--` and one space, its last line ending with `;`, or, where it needs none, a paragraph that says the migration "carries no way back", and why (`TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` in `internal/store/migrations` refuses a header that does neither);
+- in that file's header, as the header's last paragraph, its way back: the SQL that `legiond ways-back` or an operator runs at a rollback, each line behind `--` and one space, its last line ending with `;`, or, where it needs none, a paragraph that says the migration "carries no way back", and why (`TestEachMigrationCarriesItsWayBackOrSaysItCarriesNone` in `internal/store/migrations` refuses a header that does neither), and then an entry in `waysback.NoWayBack` in `packages/daemon/internal/waysback/nowayback.go`: `Kept` where the release before reads the store it leaves, `Restore` where a rollback past it restores the database (`TestNoWayBackClassifiesEachMigrationThatCarriesNoWayBack` refuses a migration that carries no way back and has no entry);
 
 - its own tests;
 

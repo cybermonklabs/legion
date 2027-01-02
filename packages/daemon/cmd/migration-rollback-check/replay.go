@@ -687,19 +687,35 @@ func injectReplayDatabases(source string) (string, error) {
 }
 
 // injectReplayWaysBack starts the previous release's chain of ways back with the candidate's own, as
-// an operator rolls back a database the candidate migrated.
+// an operator rolls back a database the candidate migrated. It starts testrollback.Newer the same way
+// where the previous release has it: the tests of that release's ways-back runner take their database
+// back through it before the runner reads what the database records. A release before the runner has
+// no Newer.
 func injectReplayWaysBack(source string) (string, error) {
 	const run = "func Run(t testing.TB, below, through int, projects []string, exec func(string) error) {\n\tt.Helper()\n"
+	const newer = "func Newer(t testing.TB, projects []string, exec func(string) error) {\n\tt.Helper()\n"
+	const hook = "\trollbackReplayWaysBack(t, projects, exec)\n"
 	if strings.Count(source, run) != 1 {
 		return "", errors.New("the previous daemon's way-back chain has no recognized testrollback.Run")
 	}
-	return strings.Replace(source, run, run+"\trollbackReplayWaysBack(t, projects, exec)\n", 1), nil
+	source = strings.Replace(source, run, run+hook, 1)
+	switch strings.Count(source, newer) {
+	case 0:
+		if strings.Contains(source, "\nfunc Newer(") {
+			return "", errors.New("the previous daemon's way-back chain has no recognized testrollback.Newer")
+		}
+		return source, nil
+	case 1:
+		return strings.Replace(source, newer, newer+hook, 1), nil
+	}
+	return "", errors.New("the previous daemon's way-back chain has more than one testrollback.Newer")
 }
 
 const replayWaysBackHook = "rollback_replay_ways_back.go"
 
 // replayWaysBackSource runs, on the candidate-migrated run, the way back of each candidate migration
-// the database records, newest first, before the chain of the previous release's ways back. It asks
+// the database records, newest first, before the chain of the previous release's ways back, and, in
+// testrollback.Newer, before a test gives the database to the previous release's runner. It asks
 // the database through exec, so a database that the candidate never migrated runs none of them. A way
 // back that keeps its schema_version row runs once in a test: after it, the database still records its
 // migration. The memory is kept for the test, not for the database, and is never emptied: a test that

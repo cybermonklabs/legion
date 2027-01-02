@@ -164,6 +164,11 @@ func load(fsys fs.FS, check func(map[int]string) error) ([]Migration, error) {
 	return all, nil
 }
 
+// VersionOf reads the version of a migration file's name, <version>_<slug>.up.sql.
+func VersionOf(name string) (int, error) {
+	return versionOf(name)
+}
+
 func versionOf(name string) (int, error) {
 	stem, ok := strings.CutSuffix(name, ".up.sql")
 	if !ok {

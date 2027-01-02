@@ -460,7 +460,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It compares no tree epoch: no decision reads `claims.tree_epoch`, and `claims.tree_left` marks a claim whose tree was opened again since the claim joined it.
   A write of a lower generation that runs no process is the exception in `Store.PutClaim`, `Store.AdmitClaim` and the replay of a pause's stop: they answer it as done and leave the newer launch's state as it is.
 
-- The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
+- The daemon's Postgres tables are its alone, and its schema is embedded, so it migrates with nothing but itself.
+  A daemon's startup only brings the schema forward.
+  A rollback is a separate admin command, `legiond ways-back` (`internal/waysback`), which runs the ways back of the migrations' headers in one transaction with every daemon stopped (`legiond ways-back --help`).
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
   The newest of them, `20261211045931_issues_lingering_roots`, builds `claims_issue_lifecycle`: claim writes wait for it within the migration step's own bound, and an operator may build it beforehand with `create index concurrently`, which the migration then skips.

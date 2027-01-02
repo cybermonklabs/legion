@@ -52,13 +52,16 @@ type CommitFault struct {
 
 type armedFault struct {
 	match string
-	meet  func(l *link, commit []byte, fired chan<- struct{})
-	fired chan struct{}
+	// statement, where it is set, is the text of the message the fault holds; else it holds the
+	// transaction's COMMIT.
+	statement string
+	meet      func(l *link, commit []byte, fired chan<- struct{})
+	fired     chan struct{}
 }
 
 func (f *CommitFault) HoldReply(match string, hold time.Duration) <-chan struct{} {
 	f.t.Helper()
-	return f.arm(match, func(l *link, commit []byte, fired chan<- struct{}) {
+	return f.arm(match, "", func(l *link, commit []byte, fired chan<- struct{}) {
 		l.mu.Lock()
 		l.heldUntil = time.Now().Add(hold)
 		l.mu.Unlock()
@@ -67,16 +70,54 @@ func (f *CommitFault) HoldReply(match string, hold time.Duration) <-chan struct{
 	})
 }
 
+// HoldCommit keeps the COMMIT of the transaction that sent match from the server until release
+// runs, and closes held when that COMMIT arrives: the test acts after the transaction's last
+// statement and before its commit. The test's end releases it too.
+func (f *CommitFault) HoldCommit(match string) (held <-chan struct{}, release func()) {
+	f.t.Helper()
+	released := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(released) }) }
+	f.t.Cleanup(release)
+	return f.arm(match, "", func(l *link, commit []byte, fired chan<- struct{}) {
+		close(fired)
+		select {
+		case <-released:
+			_, _ = l.server.Write(commit)
+		case <-l.ended:
+		}
+	}), release
+}
+
+// HoldStatement keeps the first message whose SQL holds statement, of the transaction that sent
+// match, from the server until release runs, and closes held when that message arrives: the test
+// acts between the statements before it and that one. The test's end releases it too.
+func (f *CommitFault) HoldStatement(match, statement string) (held <-chan struct{}, release func()) {
+	f.t.Helper()
+	released := make(chan struct{})
+	var once sync.Once
+	release = func() { once.Do(func() { close(released) }) }
+	f.t.Cleanup(release)
+	return f.arm(match, statement, func(l *link, message []byte, fired chan<- struct{}) {
+		close(fired)
+		select {
+		case <-released:
+			_, _ = l.server.Write(message)
+		case <-l.ended:
+		}
+	}), release
+}
+
 func (f *CommitFault) Cut(match string, cut Cut) <-chan struct{} {
 	f.t.Helper()
 	switch cut {
 	case CutBeforeCommit:
-		return f.arm(match, func(l *link, _ []byte, fired chan<- struct{}) {
+		return f.arm(match, "", func(l *link, _ []byte, fired chan<- struct{}) {
 			f.untrack(l)
 			close(fired)
 		})
 	case CutAfterCommit:
-		return f.arm(match, func(l *link, commit []byte, fired chan<- struct{}) {
+		return f.arm(match, "", func(l *link, commit []byte, fired chan<- struct{}) {
 			l.dropReply(func() {
 				f.untrack(l)
 				close(fired)
@@ -84,7 +125,7 @@ func (f *CommitFault) Cut(match string, cut Cut) <-chan struct{} {
 			_, _ = l.server.Write(commit)
 		})
 	case CutAfterCommitRefusing:
-		return f.arm(match, func(l *link, commit []byte, fired chan<- struct{}) {
+		return f.arm(match, "", func(l *link, commit []byte, fired chan<- struct{}) {
 			l.dropReply(func() {
 				f.Refuse(true)
 				close(fired)
@@ -136,22 +177,25 @@ func Met(t *testing.T, fired <-chan struct{}) {
 	}
 }
 
-func (f *CommitFault) arm(match string, meet func(l *link, commit []byte, fired chan<- struct{})) <-chan struct{} {
+func (f *CommitFault) arm(match, statement string, meet func(l *link, commit []byte, fired chan<- struct{})) <-chan struct{} {
 	f.t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.armed != nil {
 		f.t.Fatalf("testdb: a fault is armed while another still waits for its COMMIT, the one matching %q", f.armed.match)
 	}
-	f.armed = &armedFault{match: match, meet: meet, fired: make(chan struct{})}
+	f.armed = &armedFault{match: match, statement: statement, meet: meet, fired: make(chan struct{})}
 	return f.armed.fired
 }
 
-func (f *CommitFault) take(l *link) *armedFault {
+func (f *CommitFault) take(l *link, commit bool, message []byte) *armedFault {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	fault := f.armed
 	if fault == nil || !l.sentHolds(fault.match) {
+		return nil
+	}
+	if fault.statement == "" && !commit || fault.statement != "" && !strings.Contains(sqlOf(message), fault.statement) {
 		return nil
 	}
 	f.armed = nil
@@ -229,8 +273,8 @@ func (f *CommitFault) relay(l *link) {
 		}
 		if untyped {
 			untyped = negotiates(message)
-		} else if l.read(message) {
-			if fault := f.take(l); fault != nil {
+		} else if commit := l.read(message); commit || f.holdsStatement() {
+			if fault := f.take(l, commit, message); fault != nil {
 				if out.Flush() != nil {
 					return
 				}
@@ -247,6 +291,28 @@ func (f *CommitFault) relay(l *link) {
 			}
 		}
 	}
+}
+
+// holdsStatement says whether the armed fault holds a statement, not a COMMIT.
+func (f *CommitFault) holdsStatement() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.armed != nil && f.armed.statement != ""
+}
+
+// sqlOf is the SQL of a simple query or of a Parse message, and "" for any other message.
+func sqlOf(message []byte) string {
+	body := message[5:]
+	switch message[0] {
+	case 'Q':
+		sql, _ := cString(body)
+		return sql
+	case 'P':
+		_, rest := cString(body)
+		sql, _ := cString(rest)
+		return sql
+	}
+	return ""
 }
 
 const maxStartupLength = 10000
