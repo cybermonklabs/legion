@@ -116,31 +116,22 @@ export function CheckInHead({
   );
   return (
     <div className="flex min-w-0 flex-col gap-3" data-check-in-head="">
-      {report === undefined ? (
-        <div className={`${TURN_BYLINE_LINE} justify-end empty:hidden`}>
-          {schedule === undefined ? null : <CheckInSchedule {...schedule} />}
-          {chips}
-        </div>
-      ) : (
-        <>
-          <div
-            className={`${TURN_BYLINE_LINE} flex-wrap max-md:gap-y-1`}
-            data-check-in-head-byline=""
-          >
-            {/* The picture and the name wrap as one; the schedule and the chips move to lines of
-                their own where the pane is narrow. */}
-            <span className="flex min-w-0 flex-1 items-center gap-2">
-              <TurnByline author={report.author}>
-                {" · "}
-                <Timestamp at={report.at} />
-              </TurnByline>
-            </span>
-            {schedule === undefined ? null : <CheckInSchedule {...schedule} />}
-            {chips}
-          </div>
-          <Headline text={report.headline} />
-        </>
-      )}
+      <div
+        className={`${TURN_BYLINE_LINE} ${report === undefined ? "justify-end empty:hidden" : "flex-wrap max-md:gap-y-1"}`}
+        data-check-in-head-byline={report === undefined ? undefined : ""}
+      >
+        {report === undefined ? null : (
+          <span className="flex min-w-0 flex-1 items-center gap-2">
+            <TurnByline author={report.author}>
+              {" · "}
+              <Timestamp at={report.at} />
+            </TurnByline>
+          </span>
+        )}
+        {schedule === undefined ? null : <CheckInSchedule {...schedule} />}
+        {chips}
+      </div>
+      {report === undefined ? null : <Headline text={report.headline} />}
       {facts.standing === undefined ? null : <Facts day={day} standing={facts.standing} />}
       {rows === undefined ? null : (
         <div className="flex min-w-0 flex-col items-start gap-1">

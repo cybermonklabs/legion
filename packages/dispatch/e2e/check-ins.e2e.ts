@@ -8,6 +8,7 @@ import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from ".
 import { control, controlRow } from "./filters";
 import { backToList, inboxPane, inboxRow, openCardMore, selectRow } from "./inbox-pane";
 import {
+  asSession,
   holdReadMarks,
   OTHER_SESSION,
   replyRowId,
@@ -114,12 +115,27 @@ test(
         });
       };
 
+      await expect(card.locator("[data-inbox-check-in-plain]")).toHaveCount(1);
       await trigger.press("Enter");
       await menu.getByRole("menuitem", { exact: true, name: "Edit the question…" }).press("Enter");
       const edit = page.getByRole("dialog", { name: "The question for this check-in" });
-      await edit.getByLabel("Question").fill(question);
+      const field = edit.getByLabel("Question");
+      await field.fill(question);
+      await createComment(
+        issue.key,
+        {
+          body: "**Overall:** The release is ready for review.\n**Doing:** Checking the release notes.",
+          reply_to: thread,
+        },
+        asSession()
+      );
+      const head = card.locator("[data-check-in-head]");
+      await expect(head).toContainText("The release is ready for review.");
+      await expect(head.locator("[data-check-in-head-byline]")).toHaveCount(1);
+      await expect(field, "the question draft survived the new report").toHaveValue(question);
       await edit.getByRole("button", { exact: true, name: "Save" }).press("Enter");
       await expect(edit).toHaveCount(0);
+      expect((await issueCheckIn(issue.key)).check_in?.prompt).toBe(question);
       await expectLanding(trigger, "Saving the question");
 
       await expect(trigger).toBeEnabled();
@@ -164,11 +180,21 @@ for (const colorScheme of ["light", "dark"] as const) {
       );
       const phone = info.project.name === "iphone";
       const context = await asUser(browser, "alice", phone ? devices["iPhone 13"] : undefined);
+      const releaseMilestones = Promise.withResolvers<void>();
       try {
         const page = await context.newPage();
         await page.clock.install();
         const width = phone ? 390 : 1440;
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        await page.route(
+          (url) =>
+            url.pathname === `/api/v2/issues/${issue.key}` &&
+            url.searchParams.getAll("include").includes("milestones"),
+          async (route) => {
+            await releaseMilestones.promise;
+            await route.continue();
+          }
+        );
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
         const capture = async (state: string) => {
           const name = `${state}-${width}-${colorScheme}.png`;
@@ -198,7 +224,12 @@ for (const colorScheme of ["light", "dark"] as const) {
         await offer.getByRole("menuitem", { exact: true, name: "Every 2 hours" }).click();
         const dialog = page.getByRole("dialog", { name: "The question for this check-in" });
         await expect(dialog).toBeVisible();
-        await dialog.getByLabel("Question").fill(question);
+        await expect(pane.locator("[data-check-in-head-byline]")).toHaveCount(1);
+        const field = dialog.getByLabel("Question");
+        await field.fill(question);
+        releaseMilestones.resolve();
+        await expect(pane.locator("[data-inbox-check-in-plain]")).toHaveCount(1);
+        await expect(field, "the question draft survived the milestone read").toHaveValue(question);
         await capture("edit-question");
         await dialog.getByRole("button", { exact: true, name: "Save" }).click();
         await expect(dialog).toHaveCount(0);
@@ -302,6 +333,7 @@ for (const colorScheme of ["light", "dark"] as const) {
         expect((await issueCheckIn(issue.key)).check_in).toBeNull();
         await capture("removed");
       } finally {
+        releaseMilestones.resolve();
         await context.close();
         await moveCheckInClock(0);
       }
