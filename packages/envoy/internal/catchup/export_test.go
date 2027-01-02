@@ -27,7 +27,13 @@ type SessionCalls = sessionCalls
 
 // NewFollowing is New for programs that may follow only what the patterns of mayFollow match.
 func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow []string) *Service {
-	return newService(settings, logger, c, mayFollow)
+	s := New(settings, logger, c)
+	s.mayFollow = forEach(mayFollow)
+	return s
+}
+
+func forEach(mayFollow []string) func(string) ([]string, error) {
+	return func(string) ([]string, error) { return mayFollow, nil }
 }
 
 // AnswerBy has c answer what sessions ask about their mail. It is for before Run, as EndsBy and KeepDutiesBy.
@@ -37,7 +43,7 @@ func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
 // the patterns of mayFollow match. It is for before Run.
 func (s *Service) ReadOldBy(old chains.Old, mayFollow []string) {
 	s.calls = calls.New(calls.Settings{
-		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
+		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: forEach(mayFollow), Found: s.found,
 		Walker: &chains.Walker{Clock: s.clock, Old: old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
 		Seen: s.seenOf, Heard: s.heardOf,
 	})

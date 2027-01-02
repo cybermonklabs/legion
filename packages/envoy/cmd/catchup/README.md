@@ -76,6 +76,7 @@ A wrong value ends the start and names the setting.
 | `ENVOY_CATCHUP_NATS_URLS` | Required | Comma-separated NATS server URLs. One that holds a credential is refused, since the NATS client would sign every login in with it. |
 | `ENVOY_CATCHUP_NATIVE_NATS_URLS` | Empty | Comma-separated URLs of the second of [two sets of NATS servers](#two-sets-of-nats-servers), by the same rule. Empty means that one set holds every store. |
 | `ENVOY_CATCHUP_NATS_TOKEN_FILE` | Required | Readable file that holds the service token. It is read again at each sign-in. A token of any life will do that is replaced at least four minutes before it ends. |
+| `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE` | Required | Readable file of [program records](#what-a-program-may-follow), the same as the login's `BROKER_NATS_PROGRAM_RECORDS_FILE`. It is read again every 5 seconds. |
 | `ENVOY_GITHUB_REPOSITORY_RENAMES` | None | Comma-separated `<former owner>/<name>=<current owner>/<name>`, the same as the listeners have. A reference to a CI event can stand under the former name of its repository. |
 | `ENVOY_CATCHUP_SOURCE_CHECK` | `false` | `true` or `false`. With `true`, a page of `read` leaves out each message whose stated source may not stand on the subject under which it was first stored, and counts it as `forged`. |
 | `ENVOY_CATCHUP_HEALTH_PORT` | `8080` | Decimal port, from 1 to 65535, of `/healthz`, `/readyz` and `/metrics`. |
@@ -289,6 +290,28 @@ While the leader answers at once, a session that may not see a project gets none
 A question waits up to ten seconds for its answer, and where the leader answers late, the project is hidden that much later.
 Without an answer, the last list counts for 60 seconds from the sending of the last question that was answered. After that, topics and mail that name a project wait until the list has been read, and the rest goes on.
 After a lost connection to the log's servers they wait too, until the replica has read the whole list on the new one.
+
+## What a program may follow
+
+A program that follows topics (`envoy-follow`) may follow those that the stack's file of program records gives it.
+The service reads the file that `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE` names, the same as the auth service's, and judges each list and each heartbeat of a program by it.
+The records say nothing of an agent's session.
+The service leaves Dispatch's record in the same file to the auth service, so a right of Dispatch that only a later release knows does not stop it.
+[Program records](https://cybermonklabs.github.io/legion/broker/operate/#program-records) describes the file.
+
+- **A program with no `follow` of its own** follows what the file gives everyone.
+  Where its record has a `follow`, that one counts alone.
+
+- **A topic that the file does not give** is refused with the reason `no_right`, and the other topics of the list are stored.
+
+- **A change counts within 5 seconds, without a restart.**
+  A topic that the file gives no more leaves the program's list at its next heartbeat, and the answer names it under `taken_off`.
+
+- **A file that cannot be read, or that holds a wrong record of a program,** stops the service at its start, with each reason.
+  A running service goes on with the records that it read last, and writes the error `program records: the file cannot be used, so the rights that it gave before go on and nobody gets a new one`.
+  Until the file is right again, each request of a program for a further topic is `unavailable`, also for one that those records give, and the program asks again.
+
+Mount the file's ConfigMap as a directory, since Kubernetes does not renew a file that is mounted by `subPath`.
 
 ## The mail of a session
 
@@ -699,3 +722,6 @@ So the order is:
 2. Each auth service of the hub runs a release that has the rights of this call, and the hub stands at [login level](../../infra/docs/nats-hub.md#the-login-level) 4 or higher. With [two sets of NATS servers](#two-sets-of-nats-servers), these are the log's servers. The release gives `catchup-store` the right to make the readers `catchup-topic-1` to `catchup-topic-12`, and from level 4 on no other login may touch them. Where an auth service of an earlier release still answers, a login of `catchup-store` can lack that right. Then no search can begin with it, and each page of `read` is `unavailable`.
 3. A release of this service holds `catch-up` and `fan-out` together to those builds. From then on each call on any other build is `unavailable` and `/readyz` answers 503, so this release must not come before the first step.
 4. Only then is a library released that sends `mail` or `read`.
+
+A release that reads program records does not start without `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE`, and earlier releases ignore it.
+So set it, and mount the file, before that release.

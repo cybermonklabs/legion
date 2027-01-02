@@ -82,7 +82,7 @@ func (c *Calls) ReadPage(ctx context.Context, conns stores.Conns, searcher Searc
 	if err != nil {
 		return StoredPage{}, nothing, err
 	}
-	verdict := topics.Judge(caller.Session, caller.Scope, c.settings.MayFollow, []string{topics.EveryTopic}, viewer.Private, []string{request.Topic})[0]
+	verdict := topics.Judge(caller.Session, caller.Scope, c.mayFollow(caller.Session), []string{topics.EveryTopic}, viewer.Private, []string{request.Topic})[0]
 	reason := reasonFor(verdict)
 	switch {
 	case verdict.Later:
@@ -133,7 +133,7 @@ func (c *Calls) viewer(ctx context.Context, conns stores.Conns, store *stores.St
 			reader.Replaced = append(reader.Replaced, name.Session)
 		}
 	}
-	return copies.Viewer{Reader: reader, Private: c.settings.Private.List(ctx, conns), MayFollow: c.settings.MayFollow}, nil
+	return copies.Viewer{Reader: reader, Private: c.settings.Private.List(ctx, conns), MayFollow: c.mayFollow(caller.Session)}, nil
 }
 
 func reasonFor(verdict mailrules.TopicVerdict) string {
@@ -164,7 +164,7 @@ func (r *readCall) reaches(subject string) bool {
 		return true
 	}
 	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
+	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.mayFollow(r.caller.Session), covers)
 }
 
 func forAnother(session, subject string) bool {

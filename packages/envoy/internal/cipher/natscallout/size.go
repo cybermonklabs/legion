@@ -85,8 +85,12 @@ func checkAnswerSize(settings Settings, deps Deps, level int, issuer, xkey nkeys
 	if largest.bytes == unencodable {
 		size = "is over 1 MiB and cannot be encoded"
 	}
-	return fmt.Errorf("natscallout: the sign-in answer to %s %s, and the limit is %d bytes; it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS",
-		largest.subject, size, answerLimit, len(settings.Protected.Projects()), len(settings.Protected.ListenerMachineIDs()))
+	record := ""
+	if deps.records != nil && (largest.subject.kind == credentialProgram || largest.subject.kind == natsgrant.KindDispatch) {
+		record = ", or its program record"
+	}
+	return fmt.Errorf("natscallout: the sign-in answer to %s %s, and the limit is %d bytes; it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS%s",
+		largest.subject, size, answerLimit, len(settings.Protected.Projects()), len(settings.Protected.ListenerMachineIDs()), record)
 }
 
 // answerSizes makes its labels with a key of its own, since the service starts before the login's
@@ -194,13 +198,21 @@ func admittedClients(settings Settings, deps Deps, userKey string) []admittedCli
 		}})
 	}
 	if settings.Programs != nil {
-		clients = append(clients, admittedClient{answerSubject{kind: credentialProgram}, labels(serviceRecords(measuredID, measuredID)...), func(layout natslayout.Layout) (Decision, bool, error) {
+		longest := labels(serviceRecords(measuredID, measuredID)...)
+		clients = append(clients, admittedClient{answerSubject{kind: credentialProgram}, longest, func(layout natslayout.Layout) (Decision, bool, error) {
 			name, err := program.Name(measuredID, longestProgramAccount)
 			if err != nil {
 				return Decision{}, false, err
 			}
-			return programDecision(name, layout)
+			return programDecision(name, natsgrant.ProgramRights{}, layout)
 		}})
+		if deps.records != nil {
+			for _, name := range deps.records().Programs() {
+				clients = append(clients, admittedClient{answerSubject{kind: credentialProgram, user: name}, longest, func(layout natslayout.Layout) (Decision, bool, error) {
+					return programDecision(name, deps.recorded(name), layout)
+				}})
+			}
+		}
 	}
 	for _, entry := range settings.Services {
 		service := labels(serviceRecords(entry.Account.Address, measuredID)...)

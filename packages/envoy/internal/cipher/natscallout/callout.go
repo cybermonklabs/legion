@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/programrecords"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslevel"
@@ -71,8 +72,9 @@ type Settings struct {
 	// (config.NATSWakeReadersVariable, natsgrant.WakeAdvisories).
 	WakeReaders []string
 	// Programs says who signs in as a program that follows topics, and nil lets no program in.
-	Programs *Programs
-	replica  *replicaSettings
+	Programs                         *Programs
+	ProgramRecordsFile, GoogleIssuer string
+	replica                          *replicaSettings
 }
 
 type Service struct {
@@ -167,6 +169,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if err := settings.Programs.check(deps); err != nil {
 		return nil, err
 	}
+	if settings.Programs != nil && settings.ProgramRecordsFile == "" {
+		return nil, errors.New("natscallout: programs may sign in, and no file of program records says what each of them may do")
+	}
 	deps = hubDeps(settings, deps)
 	rs := deployed()
 	if settings.replica != nil {
@@ -212,8 +217,18 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		return "", false
 	}
 	offered := OfferedLevels(settings)
-	if err := checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account); err != nil {
+	fits := func(deps Deps) error {
+		return checkAnswerSize(settings, deps, slices.Max(offered), issuer, xkey, account)
+	}
+	if err := fits(deps); err != nil {
 		return nil, err
+	}
+	var records *programrecords.Source
+	if settings.ProgramRecordsFile != "" {
+		if records, err = openRecords(settings, deps, fits); err != nil {
+			return nil, err
+		}
+		deps.records = latestOf(records)
 	}
 	hub := newNATSHub(rs.maxWaiting+rs.maxRefusing+1, clk)
 	options := []bus.DialOption{bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithRefusedSubscriptions(), bus.WithConnectionChanges(hub.hear)}
@@ -257,6 +272,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		defer close(s.loginStopped)
 		(&loginLoop{hub: hub, offered: offered, now: clk.Now, report: s.takeLoginAnswer}).run(ctx)
 	}()
+	if records != nil {
+		s.wait.Go(func() { records.Run(ctx) })
+	}
 	go s.beatWhileTurning()
 	go s.countWhileRunning()
 	go s.reportWhileRunning()

@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "coordinator.go",
         "id.go",
+        "program.go",
         "publish.go",
     ],
     importpath = "github.com/sjawhar/envoy/publish",

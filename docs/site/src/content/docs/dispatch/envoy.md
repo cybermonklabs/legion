@@ -30,7 +30,8 @@ Envoy carries events between GitHub, Slack, Dispatch, Legion, and agent sessions
   them when it is back ([Messages a session missed](#messages-a-session-missed)).
 
 A program that is no agent gets messages with the command `envoy-follow`
-([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)).
+([Follow Envoy's topics from a program](/legion/dispatch/follow-from-a-program/)), and with a
+record of its own it also publishes ([Publish from a program](/legion/dispatch/publish-from-a-program/)).
 
 ## How GitHub events arrive
 

@@ -11,7 +11,8 @@ repository, changes of an issue, what a team's topic carries. The command signs 
 program's own account, follows the topics that you name, and sends each message to the program by a
 POST on the same machine. There is no key to ask for and no permission to wait for.
 
-An agent session does not need this command: it follows topics with `envoy topic follow`.
+An agent session does not need this command: it follows topics with `envoy topic follow`. A program that sends messages
+itself needs a right for that ([Publish from a program](/legion/dispatch/publish-from-a-program/)).
 
 ## What you need
 
@@ -173,7 +174,8 @@ and the program is not told. If a topic names that project, start the command ag
 
 ## What it can follow
 
-A program can follow every topic that an agent can follow. It gets no message of a private project, and no mail to one
+A program can follow every topic that an agent can follow, unless your deployment's [program
+records](/legion/broker/operate/#program-records) let it follow fewer. It gets no message of a private project, and no mail to one
 agent or role. The command says at its start what it does not follow and why, and follows the other topics all the same.
 [Envoy](/legion/dispatch/envoy/) describes the topics.
 

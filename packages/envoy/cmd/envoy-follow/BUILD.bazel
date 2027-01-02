@@ -1,6 +1,9 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
 # gazelle:build_tags natslive
+
+_RIGHTS_AS_DATA = "TestAProgramGetsARightByAChangeOfSettings"
 
 go_library(
     name = "envoy-follow_lib",
@@ -36,6 +39,7 @@ go_test(
         "follow_live_test.go",
         "lines_test.go",
         "main_test.go",
+        "rights_as_data_live_test.go",
         "token_test.go",
     ],
     embed = [":envoy-follow_lib"],
@@ -59,14 +63,19 @@ go_test(
         "//packages/envoy/internal/testnats/calloutinventory",
         "//packages/envoy/internal/testnats/ownmail",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/program",
+        "//packages/envoy/programclient",
+        "//packages/envoy/publish",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/topology",
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
     ],
 )
 
@@ -75,7 +84,48 @@ go_tagged_test(
     name = "follow_live_test",
     size = "small",
     of = "envoy-follow_test",
-    args = ["-test.parallel=8"],
+    args = [
+        "-test.parallel=8",
+        "-test.skip",
+        anchored([_RIGHTS_AS_DATA]),
+    ],
     deadline = 60,
     tag = "natslive",
+)
+
+# keep
+go_test_part(
+    name = "rights_as_data_live_test",
+    size = "small",
+    timeout = "short",
+    of = "envoy-follow_test",
+    args = ["-test.run=" + anchored([_RIGHTS_AS_DATA])],
+    deadline = 60,
+    gotags = ["natslive"],
+    target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_login_reads_no_records",
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    filter = _RIGHTS_AS_DATA,
+    library = "//packages/envoy/internal/cipher/natscallout",
+    message = "with its record the program's message is refused: ",
+    patch = "faults/login-reads-no-records.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":rights_as_data_live_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/cmd/envoy-follow/faults/"],
+    runs = [":control_login_reads_no_records"],
 )

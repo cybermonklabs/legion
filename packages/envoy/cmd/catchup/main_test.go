@@ -103,6 +103,8 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	const secret = "a-service-token"
 	token := filepath.Join(t.TempDir(), "token")
 	require.NoError(t, os.WriteFile(token, []byte(secret), 0o600))
+	records := filepath.Join(t.TempDir(), "program-records.json")
+	require.NoError(t, os.WriteFile(records, []byte(`{"everyone":{"follow":["notifications.>"]}}`), 0o600))
 	reservation, port, err := testport.Reserve(&syscall.SockaddrInet4{})
 	require.NoError(t, err, "reserve a port on every address")
 	t.Cleanup(func() { _ = syscall.Close(reservation) })
@@ -110,6 +112,7 @@ func TestTheProgramServesItsHealthAndEverySeriesOfItsListAndStops(t *testing.T) 
 	environ := []string{
 		"ENVOY_CATCHUP_NATS_URLS=" + hub(t, secret), "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + token,
 		fmt.Sprintf("ENVOY_CATCHUP_HEALTH_PORT=%d", port),
+		"ENVOY_CATCHUP_PROGRAM_RECORDS_FILE=" + records,
 	}
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()

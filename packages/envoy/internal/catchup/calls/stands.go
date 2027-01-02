@@ -76,7 +76,7 @@ func (c *Calls) takeOff(ctx context.Context, conns stores.Conns, store *stores.S
 		if err != nil {
 			return at, nil
 		}
-		verdicts := topics.Judge(session, scope, c.settings.MayFollow, at.Log.Info.Config.Subjects, c.settings.Private.List(ctx, conns), list.Topics)
+		verdicts := topics.Judge(session, scope, c.mayFollow(session), at.Log.Info.Config.Subjects, c.settings.Private.List(ctx, conns), list.Topics)
 		next := *lastEntry(at, topics.Rights(session, scope))
 		standing := len(next.Topics)
 		next.TopicList = mailrules.TakeOff(next.TopicList, verdicts)

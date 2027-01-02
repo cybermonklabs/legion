@@ -77,6 +77,7 @@ type Deps struct {
 	// programs are who signs in as a program, and nil lets no program in (Settings.Programs). start and
 	// answerSizes set them from the settings (hubDeps).
 	programs *Programs
+	records  func() *natsgrant.ProgramRecords
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is
 	// compared with the path that the session's token was told, and a refused session leaves nothing stored.
 	LetsIn []sessionpath.Path
@@ -915,6 +916,13 @@ func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.P
 		grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), deps.wakeReaders)
 		if err != nil {
 			return natsgrant.Permissions{}, refuse(labelHeldToProjects, "the hub's wake readers cannot build the wake-advisories grant").because(err)
+		}
+		return scopeGrant(entry, grant)
+	}
+	if entry.Kind == config.NATSDispatch && deps.records != nil {
+		grant, err := deps.records().Dispatch(entry.MachineID)
+		if err != nil {
+			return natsgrant.Permissions{}, err
 		}
 		return scopeGrant(entry, grant)
 	}

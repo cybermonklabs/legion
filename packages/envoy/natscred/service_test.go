@@ -643,6 +643,18 @@ func TestTheStepDownCredentialSendsUserStepDownAndTheReadersToken(t *testing.T) 
 	})
 }
 
+func TestAProgramSignsInAgainBeforeTheShortestLoginThatTheHubGivesIt(t *testing.T) {
+	option, keeper := natscred.Program(readerFunc(func() (string, error) { return "a token", nil }))
+	user, password := userInfo(t, option)
+	require.Equal(t, natscred.ProgramUser, user)
+	require.Equal(t, "a token", password)
+	loggedIn := time.Now()
+	for range 20 {
+		wait := natscred.RenewalOf(keeper, loggedIn, loggedIn.Add(time.Hour)).Sub(loggedIn)
+		require.LessOrEqual(t, wait, natscred.ShortestCalloutLife(natsgrant.MailLoginLife)-natscred.ServiceLoginRenewBefore)
+	}
+}
+
 func TestTheStepDownKeeperProbesAndRenewsAsTheStepDownUser(t *testing.T) {
 	seen := &presented{}
 	rig := startRig(t, "stepdown/-/*="+stepdownAccount, natscallout.Deps{ServiceToken: seen.serviceToken})

@@ -1,6 +1,7 @@
 package natsgrant
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -32,8 +34,11 @@ const (
 	recordPartPublish   = "publish"
 	recordPartConsumers = "consumers"
 
-	dispatchConsumerPrefix = "dispatch-"
-	consumerTopicHashBytes = 16
+	dispatchConsumerPrefix   = "dispatch-"
+	consumerTopicHashBytes   = 16
+	longestConsumerNameBytes = 255
+
+	notDispatchs = "Dispatch's own grant for the machine id " + DispatchRecordMachineID + " has no such entry, and a record may not add it"
 )
 
 var otherTeamsKinds = []string{
@@ -83,6 +88,7 @@ type ProgramRecords struct {
 	everyone   []string
 	programs   map[string]ProgramRights
 	dispatch   *Permissions
+	spelled    []Permissions
 	storeWords []string
 }
 
@@ -95,18 +101,22 @@ func (r *ProgramRecords) Program(name string) ProgramRights {
 	return ProgramRights{Follow: slices.Clone(rights.Follow), Publish: slices.Clone(rights.Publish), Consumers: slices.Clone(rights.Consumers)}
 }
 
+// Programs are the names of the programs that have a record of their own.
+func (r *ProgramRecords) Programs() []string { return slices.Sorted(maps.Keys(r.programs)) }
+
 // Dispatch is the grant that the record gives to the Dispatch of machineID, in place of ListenerEntry's. Like
 // that grant it lacks the calls to the role service where that service takes none of machineID, and the denies
 // that the auth service adds as it issues the grant. It keeps every deny of ListenerEntry, whatever the record
-// says. It returns ErrNoDispatchRecord where the file has no such record.
+// says. It returns ErrNoDispatchRecord where the file has no such record, and no grant for a machine id that
+// DispatchMachineIDRefusal refuses.
 func (r *ProgramRecords) Dispatch(machineID string) (Permissions, error) {
 	if r.dispatch == nil {
 		return Permissions{}, ErrNoDispatchRecord
 	}
-	named, err := dispatchEntry(DispatchRecordMachineID, r.storeWords)
-	if err != nil {
-		return Permissions{}, err
+	if refusal := DispatchMachineIDRefusal(machineID); refusal != "" {
+		return Permissions{}, fmt.Errorf("the machine id of a Dispatch %s", refusal)
 	}
+	named := r.spelled[0]
 	own, err := dispatchEntry(machineID, r.storeWords)
 	if err != nil {
 		return Permissions{}, err
@@ -124,15 +134,20 @@ func (r *ProgramRecords) Dispatch(machineID string) (Permissions, error) {
 }
 
 // DispatchRight is a right that a release gives Dispatch and Dispatch's record does not. Direction is
-// publish or subscribe. Where DeniedBy is empty, the record's allow lacks Subject. Else the record's own deny
-// DeniedBy takes Subject away, and no further allow gives it back, since NATS applies a deny first. TakenOut
-// are the parts of Subject that the earlier release gave too and that somebody took out of the record: an
-// allow of Subject brings them back unless the record denies them.
+// publish or subscribe. Where DeniedBy is empty, the record's allow lacks Subject, which has the form of an
+// allow entry. Else the record's own deny DeniedBy takes Subject away, and no further allow gives it back,
+// since NATS applies a deny first.
+//
+// The change that gives the right is an allow of Subject, or the end of the deny DeniedBy. TakenOut are the
+// denies to write with that change, which would else give back more that the record withholds. Where the file
+// can hold no change that gives the new right alone, ManualReview is the reason, TakenOut is empty, and a
+// person has to decide on the record.
 type DispatchRight struct {
-	Direction string   `json:"direction"`
-	Subject   string   `json:"subject"`
-	DeniedBy  string   `json:"denied_by,omitempty"`
-	TakenOut  []string `json:"taken_out,omitempty"`
+	Direction    string   `json:"direction"`
+	Subject      string   `json:"subject"`
+	DeniedBy     string   `json:"denied_by,omitempty"`
+	TakenOut     []string `json:"taken_out,omitempty"`
+	ManualReview string   `json:"manual_review,omitempty"`
 }
 
 // NewDispatchRights are the rights that this release gives Dispatch and that neither older, the content of an
@@ -146,18 +161,28 @@ func (r *ProgramRecords) NewDispatchRights(older []byte) ([]DispatchRight, error
 	if err != nil {
 		return nil, err
 	}
-	is, err := dispatchEntry(DispatchRecordMachineID, r.storeWords)
-	if err != nil {
-		return nil, err
-	}
-	return r.newDispatchRights(was, is), nil
+	return r.newDispatchRights(was, r.spelled[0]), nil
 }
 
 func (r *ProgramRecords) newDispatchRights(was, is Permissions) []DispatchRight {
-	return slices.Concat(
-		newRights("publish", grantRules{is.Publish, is.PublishDeny}, grantRules{was.Publish, was.PublishDeny}, grantRules{r.dispatch.Publish, r.dispatch.PublishDeny}),
-		newRights("subscribe", grantRules{is.Subscribe, is.SubscribeDeny}, grantRules{was.Subscribe, was.SubscribeDeny}, grantRules{r.dispatch.Subscribe, r.dispatch.SubscribeDeny}),
-	)
+	publishes, subscribes := spelledAllows(r.spelled)
+	publish := grantComparison{
+		direction: "publish",
+		newer:     grantRules{is.Publish, is.PublishDeny},
+		older:     grantRules{was.Publish, was.PublishDeny},
+		recorded:  grantRules{r.dispatch.Publish, r.dispatch.PublishDeny},
+		spelled:   publishes,
+		mayAdd:    func(entry string) bool { return dispatchAdditionRefusal(entry) == "" },
+	}
+	subscribe := grantComparison{
+		direction: "subscribe",
+		newer:     grantRules{is.Subscribe, is.SubscribeDeny},
+		older:     grantRules{was.Subscribe, was.SubscribeDeny},
+		recorded:  grantRules{r.dispatch.Subscribe, r.dispatch.SubscribeDeny},
+		spelled:   subscribes,
+		mayAdd:    func(string) bool { return false },
+	}
+	return slices.Concat(publish.rights(), subscribe.rights())
 }
 
 func olderGrant(raw []byte) (Permissions, error) {
@@ -174,40 +199,152 @@ type grantRules struct {
 	allow, deny []string
 }
 
-func newRights(direction string, newer, older, recorded grantRules) []DispatchRight {
+type openedSubjects struct {
+	pattern string
+	besides []string
+}
+
+type grantComparison struct {
+	direction              string
+	newer, older, recorded grantRules
+	spelled                [][]string
+	mayAdd                 func(entry string) bool
+	opened                 []openedSubjects
+}
+
+func (c *grantComparison) rights() []DispatchRight {
+	openedBy := make([][]openedSubjects, len(c.newer.allow))
+	for i, entry := range c.newer.allow {
+		openedBy[i] = c.openedBy(entry)
+	}
+	c.opened = slices.Concat(openedBy...)
+
 	var rights []DispatchRight
-	add := func(subject, deniedBy string, takenOut []string) {
+	add := func(subject, deniedBy string, takenOut []string, review string) {
 		if !slices.ContainsFunc(rights, func(right DispatchRight) bool { return right.Subject == subject && right.DeniedBy == deniedBy }) {
-			rights = append(rights, DispatchRight{Direction: direction, Subject: subject, DeniedBy: deniedBy, TakenOut: takenOut})
+			rights = append(rights, DispatchRight{Direction: c.direction, Subject: subject, DeniedBy: deniedBy, TakenOut: takenOut, ManualReview: review})
 		}
 	}
-	addMissing := func(subject string, given ...[]string) {
-		if someSubjectOutside(subject, subject, append(given, recorded.allow)...) {
-			var takenOut []string
-			for _, entry := range older.allow {
-				part, meet := SubjectsMeet(subject, entry)
-				if meet && someSubjectOutside(part, part, older.deny, newer.deny, recorded.allow, recorded.deny) && !slices.Contains(takenOut, part) {
-					takenOut = append(takenOut, part)
-				}
+	allowed := slices.Clone(c.recorded.allow)
+	for i, entry := range c.newer.allow {
+		for _, subject := range c.lacking(entry, openedBy[i]) {
+			if slices.Contains(c.newer.allow, subject) || c.mayAdd(subject) {
+				takenOut, review := c.takenOut([]string{subject}, c.recorded)
+				add(subject, "", takenOut, review)
+			} else {
+				add(subject, "", nil, fmt.Sprintf("the record may hold the entry %q only whole, which gives more than this right", entry))
 			}
-			add(subject, "", takenOut)
-		}
-		for _, deny := range recorded.deny {
-			if someSubjectOutside(subject, deny, given...) {
-				denied, _ := SubjectsMeet(subject, deny)
-				add(denied, deny, nil)
-			}
+			allowed = append(allowed, subject)
 		}
 	}
-	for _, entry := range newer.allow {
-		addMissing(entry, newer.deny, older.allow)
-		for _, deny := range older.deny {
-			if opened, meet := SubjectsMeet(entry, deny); meet {
-				addMissing(opened, newer.deny)
+	standing := slices.DeleteFunc(slices.Clone(c.recorded.deny), c.takesNew)
+	for _, deny := range outside(c.recorded.deny, standing) {
+		var freed []string
+		for _, entry := range allowed {
+			subject := withoutQueue(entry)
+			if part, meet := SubjectsMeet(subject, deny); meet {
+				freed = append(freed, part+strings.TrimPrefix(entry, subject))
+			}
+		}
+		takenOut, review := c.takenOut(freed, grantRules{deny: standing})
+		for _, opened := range c.opened {
+			if someSubjectOutside(opened.pattern, deny, opened.besides) {
+				denied, _ := SubjectsMeet(opened.pattern, deny)
+				add(denied, deny, takenOut, review)
 			}
 		}
 	}
 	return rights
+}
+
+func (c *grantComparison) openedBy(entry string) []openedSubjects {
+	subject, queue, _ := strings.Cut(entry, " ")
+	opened := []openedSubjects{{subject, slices.Concat(c.newer.deny, openTo(queue, c.older.allow))}}
+	for _, deny := range c.older.deny {
+		if part, meet := SubjectsMeet(subject, deny); meet {
+			opened = append(opened, openedSubjects{part, c.newer.deny})
+		}
+	}
+	return slices.DeleteFunc(opened, func(o openedSubjects) bool { return !someSubjectOutside(o.pattern, o.pattern, o.besides) })
+}
+
+func (c *grantComparison) lacking(entry string, opened []openedSubjects) []string {
+	subject, queue, _ := strings.Cut(entry, " ")
+	given := openTo(queue, c.recorded.allow)
+	var lacking []string
+	for _, o := range opened {
+		if !someSubjectOutside(o.pattern, o.pattern, o.besides, given) {
+			continue
+		}
+		if o.pattern == subject {
+			return []string{entry}
+		}
+		lacking = append(lacking, o.pattern+strings.TrimPrefix(entry, subject))
+	}
+	return lacking
+}
+
+func (c *grantComparison) takenOut(entries []string, staying grantRules) ([]string, string) {
+	var parts []string
+	addPart := func(part string, given ...[]string) {
+		if someSubjectOutside(part, part, slices.Concat(given...), c.newer.deny, staying.deny) && !slices.Contains(parts, part) {
+			parts = append(parts, part)
+		}
+	}
+	everyNewer := subjectsOf(c.newer.allow)
+	for _, entry := range entries {
+		subject, queue, _ := strings.Cut(entry, " ")
+		given := openTo(queue, staying.allow)
+		addPart(subject, everyNewer, given)
+		for _, old := range c.older.allow {
+			oldSubject, oldQueue, _ := strings.Cut(old, " ")
+			if part, meet := SubjectsMeet(subject, oldSubject); meet {
+				addPart(part, c.older.deny, given, openTo(oldQueue, staying.allow))
+			}
+		}
+	}
+	for _, part := range parts {
+		if refusal := c.partRefusal(part); refusal != "" {
+			return nil, fmt.Sprintf("the change also gives back what the record leaves out of %q, and a deny of that %s", part, refusal)
+		}
+	}
+	return parts, ""
+}
+
+func (c *grantComparison) partRefusal(part string) string {
+	switch {
+	case c.takesNew(part):
+		return "takes a new right away too"
+	case slices.ContainsFunc(subjectsOf(c.recorded.allow), func(subject string) bool {
+		return someSubjectOutside(subject, part, c.recorded.deny, c.newer.deny)
+	}):
+		return "takes away a right that the record gives"
+	case len(dispatchDenyRefusals(part, c.spelled)) > 0:
+		return "may not stand in the record"
+	}
+	return ""
+}
+
+func (c *grantComparison) takesNew(pattern string) bool {
+	return slices.ContainsFunc(c.opened, func(o openedSubjects) bool { return someSubjectOutside(o.pattern, pattern, o.besides) })
+}
+
+func openTo(queue string, entries []string) []string {
+	var subjects []string
+	for _, entry := range entries {
+		if subject, only, _ := strings.Cut(entry, " "); only == "" || only == queue {
+			subjects = append(subjects, subject)
+		}
+	}
+	return subjects
+}
+
+func subjectsOf(entries []string) []string {
+	subjects := make([]string, len(entries))
+	for i, entry := range entries {
+		subjects[i] = withoutQueue(entry)
+	}
+	return subjects
 }
 
 func someSubjectOutside(a, b string, lists ...[]string) bool {
@@ -220,6 +357,24 @@ func someSubjectOutside(a, b string, lists ...[]string) bool {
 
 func dispatchEntry(machineID string, storeWords []string) (Permissions, error) {
 	return ListenerEntry(KindDispatch, machineID, storeWords, true, nil)
+}
+
+func dispatchSpellings(services []Service, storeWords []string) ([]Permissions, error) {
+	machineIDs := []string{DispatchRecordMachineID}
+	for _, service := range services {
+		if service.Kind == KindDispatch && DispatchMachineIDRefusal(service.MachineID) == "" {
+			machineIDs = append(machineIDs, service.MachineID)
+		}
+	}
+	spelled := make([]Permissions, len(machineIDs))
+	for i, machineID := range machineIDs {
+		grant, err := dispatchEntry(machineID, storeWords)
+		if err != nil {
+			return nil, err
+		}
+		spelled[i] = grant
+	}
+	return spelled, nil
 }
 
 func respelled(record, named, own []string) []string {
@@ -248,39 +403,37 @@ func outside(entries, known []string) []string {
 //     follow, publish and consumers. A part that is there replaces everyone's, also where it is empty.
 //   - dispatch: the content of dispatch-grant.json. It can leave entries out, and add topics under
 //     native.ProgramTopicPrefix and calls on consumers of the notification stream whose names begin dispatch-.
-//     A deny that it adds takes the same away on every stack: it meets no entry that holds the machine id, or
-//     takes the whole entry away under each id.
+//     A deny that it adds takes the same away from each Dispatch that the services list as from the one of
+//     DispatchRecordMachineID: it meets no entry that holds the machine id, or takes the whole entry away
+//     under each of these ids.
 //
 // It reads keys as they are written, since encoding/json alone would take Follow for follow.
-func ParseProgramRecords(raw []byte, services []Service, storeWords []string) (*ProgramRecords, error) {
-	if err := strictjson.Unique(raw); err != nil {
-		return nil, fmt.Errorf("the file: %w", err)
+func ParseProgramRecords(raw []byte, services []Service, storeWords []string, options ...RecordsOption) (*ProgramRecords, error) {
+	reader := &recordReader{services: services, googleIssuers: []string{oidc.GoogleIssuer}}
+	for _, option := range options {
+		option(reader)
 	}
-	reader := &recordReader{services: services}
-	records := &ProgramRecords{programs: map[string]ProgramRights{}, storeWords: slices.Clone(storeWords)}
-	file, ok := reader.object("the file", raw, "everyone", "programs", "dispatch")
-	if !ok {
-		return nil, errors.Join(reader.refusals...)
-	}
-	records.everyone = reader.everyone(file["everyone"])
-	if listed, named := file["programs"]; named {
-		reader.programs(records, listed)
+	records, file, err := reader.file(raw)
+	if err != nil {
+		return nil, err
 	}
 	if recorded, named := file["dispatch"]; named {
-		grant, err := reader.dispatch(recorded, storeWords)
-		if err != nil {
+		if records.spelled, err = dispatchSpellings(services, storeWords); err != nil {
 			return nil, err
 		}
-		records.dispatch = grant
+		records.storeWords = slices.Clone(storeWords)
+		records.dispatch = reader.dispatch(recorded, records.spelled)
 	} else if slices.ContainsFunc(services, func(service Service) bool { return service.Kind == KindDispatch }) {
 		reader.refuse("dispatch", "it is missing, and the services list a Dispatch, which would lose every right")
 	}
-	for _, service := range services {
-		if records.dispatch == nil || service.Kind != KindDispatch {
-			continue
-		}
-		if _, err := records.Dispatch(service.MachineID); err != nil {
-			reader.refuse("dispatch", "%w", err)
+	if grant := records.dispatch; grant != nil && len(grant.Publish) > 0 && len(grant.Subscribe) > 0 {
+		for _, service := range services {
+			if service.Kind != KindDispatch {
+				continue
+			}
+			if _, err := records.Dispatch(service.MachineID); err != nil {
+				reader.refuse("dispatch", "%w", err)
+			}
 		}
 	}
 	if len(reader.refusals) > 0 {
@@ -289,9 +442,104 @@ func ParseProgramRecords(raw []byte, services []Service, storeWords []string) (*
 	return records, nil
 }
 
+// RecordsOption changes how ParseProgramRecords judges a file.
+type RecordsOption func(*recordReader)
+
+// WithGoogleIssuer lets a record name issuer, the stack's BROKER_GOOGLE_OIDC_ISSUER, as the issuer of a Google
+// account, beside Google's own. An empty issuer adds none.
+func WithGoogleIssuer(issuer string) RecordsOption {
+	return func(reader *recordReader) {
+		if issuer != "" {
+			reader.googleIssuers = append(reader.googleIssuers, oidc.CanonicalIssuer(issuer))
+		}
+	}
+}
+
+// ParseRecordsOfPrograms reads the same file for a service that gives Dispatch nothing, the read service. It
+// judges the form, everyone and programs by the code of ParseProgramRecords, and not Dispatch's record: each
+// release judges that one by its own grant of Dispatch, so a reader of the release before would refuse the file
+// for a right that a newer Dispatch has.
+//
+// It needs no list of services, and so takes a record for an account of one of Envoy's own. That is safe, because
+// the read service applies only the topics to follow, and the deployment's test and the auth service both refuse
+// a file with such a record. It takes a Google account under any issuer as well: the stack's own is a setting of
+// the auth service, and a program that signs in with another issuer has another name.
+func ParseRecordsOfPrograms(raw []byte) (*ProgramRecords, error) {
+	reader := &recordReader{}
+	records, _, err := reader.file(raw)
+	if err != nil {
+		return nil, err
+	}
+	if len(reader.refusals) > 0 {
+		return nil, errors.Join(reader.refusals...)
+	}
+	return records, nil
+}
+
+// GrantDocument is a grant in the form of dispatch-grant.json, and of Dispatch's record.
+type GrantDocument struct {
+	Publish   GrantLists `json:"publish"`
+	Subscribe GrantLists `json:"subscribe"`
+}
+
+// GrantLists are what a grant allows and denies in one direction, each sorted.
+type GrantLists struct {
+	Allow []string `json:"allow"`
+	Deny  []string `json:"deny"`
+}
+
+// DocumentOf is p as a GrantDocument.
+func DocumentOf(p Permissions) GrantDocument {
+	return GrantDocument{
+		Publish:   GrantLists{Allow: sorted(p.Publish), Deny: sorted(p.PublishDeny)},
+		Subscribe: GrantLists{Allow: sorted(p.Subscribe), Deny: sorted(p.SubscribeDeny)},
+	}
+}
+
+func sorted(list []string) []string {
+	copied := append(make([]string, 0, len(list)), list...)
+	slices.Sort(copied)
+	return copied
+}
+
+// FirstProgramRecords is the file with which a stack starts: Dispatch has the rights that this release gives
+// it, and each program may follow every topic that is open to it. storeWords are what ListenerEntry takes.
+func FirstProgramRecords(storeWords []string) ([]byte, error) {
+	grant, err := dispatchEntry(DispatchRecordMachineID, storeWords)
+	if err != nil {
+		return nil, err
+	}
+	var written bytes.Buffer
+	encoder := json.NewEncoder(&written)
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	err = encoder.Encode(struct {
+		Everyone map[string][]string `json:"everyone"`
+		Dispatch GrantDocument       `json:"dispatch"`
+	}{map[string][]string{recordPartFollow: {bus.NotificationTopicPrefix + ">"}}, DocumentOf(grant)})
+	return written.Bytes(), err
+}
+
 type recordReader struct {
-	services []Service
-	refusals []error
+	services      []Service
+	googleIssuers []string
+	refusals      []error
+}
+
+func (r *recordReader) file(raw []byte) (*ProgramRecords, map[string]json.RawMessage, error) {
+	if err := strictjson.Unique(raw); err != nil {
+		return nil, nil, fmt.Errorf("the file: %w", err)
+	}
+	file, ok := r.object("the file", raw, "everyone", "programs", "dispatch")
+	if !ok {
+		return nil, nil, errors.Join(r.refusals...)
+	}
+	records := &ProgramRecords{programs: map[string]ProgramRights{}}
+	records.everyone = r.everyone(file["everyone"])
+	if listed, named := file["programs"]; named {
+		r.programs(records, listed)
+	}
+	return records, file, nil
 }
 
 func (r *recordReader) refuse(record, format string, args ...any) {
@@ -390,7 +638,7 @@ func (r *recordReader) programs(records *ProgramRecords, raw json.RawMessage) {
 			continue
 		}
 		record = fmt.Sprintf("programs[%d] (%s)", i, account)
-		name, err := recordedName(issuer, account)
+		name, err := r.recordedName(issuer, account)
 		if err != nil {
 			r.refuse(record, "%w", err)
 			continue
@@ -424,7 +672,7 @@ func (r *recordReader) programs(records *ProgramRecords, raw json.RawMessage) {
 	}
 }
 
-func recordedName(issuer, account string) (string, error) {
+func (r *recordReader) recordedName(issuer, account string) (string, error) {
 	if err := oidc.IssuerRefusal("the issuer", issuer); err != nil {
 		return "", err
 	}
@@ -432,8 +680,12 @@ func recordedName(issuer, account string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ofKubernetes := strings.HasPrefix(account, oauthwire.AccountSubjectPrefix)
-	if ofKubernetes == (oidc.CanonicalIssuer(issuer) == oidc.GoogleIssuer) {
+	canonical, ofKubernetes := oidc.CanonicalIssuer(issuer), strings.HasPrefix(account, oauthwire.AccountSubjectPrefix)
+	signs := r.googleIssuers == nil || slices.Contains(r.googleIssuers, canonical)
+	if ofKubernetes {
+		signs = canonical != oidc.GoogleIssuer
+	}
+	if !signs {
 		return "", fmt.Errorf("the issuer %q signs no token of this account", issuer)
 	}
 	if parsed, err := url.Parse(issuer); ofKubernetes && (err != nil || parsed.Scheme == "" || parsed.Host == "") {
@@ -520,58 +772,81 @@ func (r *recordReader) grant(record string, raw json.RawMessage) (Permissions, b
 	return grant, true
 }
 
-func (r *recordReader) dispatch(raw json.RawMessage, storeWords []string) (*Permissions, error) {
-	code, err := dispatchEntry(DispatchRecordMachineID, storeWords)
-	if err != nil {
-		return nil, err
-	}
-	elsewhere, err := dispatchEntry(DispatchRecordMachineID+"-elsewhere", storeWords)
-	if err != nil {
-		return nil, err
-	}
+func (r *recordReader) dispatch(raw json.RawMessage, spelled []Permissions) *Permissions {
 	grant, ok := r.grant("dispatch", raw)
 	if !ok {
-		return nil, nil
+		return nil
 	}
-	const notDispatchs = "allow %q: Dispatch's own grant for the machine id " + DispatchRecordMachineID + " has no such entry, and a record may not add it"
-	protected := LevelExample()
+	code := spelled[0]
 	for _, entry := range outside(grant.Publish, code.Publish) {
-		switch {
-		case publishRightRefusal(entry) == "":
-		case !callsDispatchConsumer(entry):
-			r.refuse("dispatch publish", notDispatchs, entry)
-		case protected.holds(entry):
-			r.refuse("dispatch publish", "allow %q: the consumer is one of Envoy's own, on which a record adds no call", entry)
+		if refusal := dispatchAdditionRefusal(entry); refusal != "" {
+			r.refuse("dispatch publish", "allow %q: %s", entry, refusal)
 		}
 	}
 	for _, entry := range outside(grant.Subscribe, code.Subscribe) {
-		r.refuse("dispatch subscribe", notDispatchs, entry)
+		r.refuse("dispatch subscribe", "allow %q: %s", entry, notDispatchs)
 	}
+	publishes, subscribes := spelledAllows(spelled)
 	for _, denied := range []struct {
-		where                     string
-		entries, allow, elsewhere []string
+		where   string
+		entries []string
+		spelled [][]string
 	}{
-		{"dispatch publish", outside(grant.PublishDeny, code.PublishDeny), code.Publish, elsewhere.Publish},
-		{"dispatch subscribe", outside(grant.SubscribeDeny, code.SubscribeDeny), code.Subscribe, elsewhere.Subscribe},
+		{"dispatch publish", outside(grant.PublishDeny, code.PublishDeny), publishes},
+		{"dispatch subscribe", outside(grant.SubscribeDeny, code.SubscribeDeny), subscribes},
 	} {
 		for _, entry := range denied.entries {
-			if bus.CheckFilterSubject(entry) != nil {
-				r.refuse(denied.where, "deny %q: it is no subject", entry)
-				continue
-			}
-			for i, allowed := range denied.allow {
-				here, there := withoutQueue(allowed), withoutQueue(denied.elsewhere[i])
-				if here != there && SubjectsOverlap(entry, here) && !takesAll(entry, here, there) {
-					r.refuse(denied.where, "deny %q: it does not take all of %q away on a stack whose Dispatch has another machine id; leave that entry out of allow instead", entry, allowed)
-				}
+			for _, refusal := range dispatchDenyRefusals(entry, denied.spelled) {
+				r.refuse(denied.where, "deny %q: %s", entry, refusal)
 			}
 		}
 	}
-	return &grant, nil
+	return &grant
 }
 
-func takesAll(deny string, subjects ...string) bool {
-	return !slices.ContainsFunc(subjects, func(subject string) bool { return someSubjectOutside(subject, subject, []string{deny}) })
+func dispatchAdditionRefusal(entry string) string {
+	if publishRightRefusal(entry) == "" {
+		return ""
+	}
+	consumer, called := calledDispatchConsumer(entry)
+	switch {
+	case !called:
+		return notDispatchs
+	case slices.Contains(DispatchReservedDurables(), consumer):
+		return "the consumer is one of Envoy's own, on which a record adds no call"
+	case len(consumer) > longestConsumerNameBytes:
+		return fmt.Sprintf("the consumer's name is %d bytes long, and NATS takes at most %d", len(consumer), longestConsumerNameBytes)
+	}
+	return ""
+}
+
+func dispatchDenyRefusals(deny string, spelled [][]string) []string {
+	if !isSubject(deny) {
+		return []string{"it is no subject"}
+	}
+	var refusals []string
+	for i, entry := range spelled[0] {
+		var spellings []string
+		for _, allow := range spelled {
+			if i < len(allow) {
+				spellings = append(spellings, withoutQueue(allow[i]))
+			}
+		}
+		differ := slices.ContainsFunc(spellings, func(subject string) bool { return subject != spellings[0] })
+		taken := slices.ContainsFunc(spellings, func(subject string) bool { return SubjectsOverlap(deny, subject) })
+		whole := !slices.ContainsFunc(spellings, func(subject string) bool { return someSubjectOutside(subject, subject, []string{deny}) })
+		if differ && taken && !whole {
+			refusals = append(refusals, fmt.Sprintf("it does not take all of %q away under each machine id of a Dispatch; leave that entry out of allow instead", entry))
+		}
+	}
+	return refusals
+}
+
+func spelledAllows(spelled []Permissions) (publishes, subscribes [][]string) {
+	for _, grant := range spelled {
+		publishes, subscribes = append(publishes, grant.Publish), append(subscribes, grant.Subscribe)
+	}
+	return publishes, subscribes
 }
 
 func withoutQueue(entry string) string {
@@ -579,9 +854,13 @@ func withoutQueue(entry string) string {
 	return subject
 }
 
-func callsDispatchConsumer(entry string) bool {
-	if bus.CheckFilterSubject(entry) != nil {
-		return false
+func isSubject(entry string) bool {
+	return bus.CheckFilterSubject(entry) == nil && !strings.ContainsFunc(entry, unicode.IsControl)
+}
+
+func calledDispatchConsumer(entry string) (string, bool) {
+	if !isSubject(entry) {
+		return "", false
 	}
 	const create = jsAPI + "CONSUMER.CREATE."
 	for _, call := range []string{create, jsAPI + "CONSUMER.INFO.", jsAPI + "CONSUMER.DELETE.", jsAPI + "CONSUMER.MSG.NEXT.", jsAck} {
@@ -591,15 +870,15 @@ func callsDispatchConsumer(entry string) bool {
 		}
 		consumer, tail, more := strings.Cut(rest, ".")
 		if !strings.HasPrefix(consumer, dispatchConsumerPrefix) || consumer == dispatchConsumerPrefix || strings.ContainsAny(consumer, `*>/\`) {
-			return false
+			return "", false
 		}
 		switch call {
 		case create:
-			return true
+			return consumer, true
 		case jsAck:
-			return tail == ">"
+			return consumer, tail == ">"
 		}
-		return !more
+		return consumer, !more
 	}
-	return false
+	return "", false
 }

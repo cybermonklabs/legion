@@ -301,7 +301,8 @@ It refuses:
   `DispatchPermissions(dispatchMachineId)`. Give it that listener's `machineId`, since the set
   names its durable consumer and queue group. A `gcp:Dispatch` given `natsAudience` needs no such
   user: its two pods connect through the auth service instead, for machine id `<hostname>`, the app
-  under a `dispatch` entry of the broker's `BROKER_NATS_SERVICES`, with the same grant, and the
+  under a `dispatch` entry of the broker's `BROKER_NATS_SERVICES`, with the grant that the broker's
+  program records give it (`BROKER_NATS_PROGRAM_RECORDS_FILE`), and the
   listener under a `dispatch-listener` entry, with the rights that it uses (`gcp:Dispatch`'s inputs).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()`. Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the

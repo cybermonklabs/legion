@@ -48,19 +48,33 @@ const (
 	privateProject = "OPS"
 )
 
+const servicesListed = "catchup-store/-/*=" + readAccount + " catchup-answer/-/*=" + readAccount + " fanout/-/*=" + fanoutAccount + " fanout-answer/-/*=" + fanoutAccount
+
 type envoy struct {
 	admin       *nats.Conn
 	js          nats.JetStreamContext
 	urls        []string
+	services    string
+	records     string
+	login       natscallout.Settings
+	signsIn     natscallout.Deps
+	loginLog    *logtest.Buffer
+	readingLog  *logtest.Buffer
 	stopReading func()
 }
 
 func startEnvoy(t *testing.T) *envoy {
 	t.Helper()
+	return startEnvoyWith(t, servicesListed, `{"everyone":{"follow":["notifications.>"]}}`, onNewServers)
+}
+
+func startEnvoyWith(t *testing.T, services, records string, decide natscallout.DecideFunc) *envoy {
+	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	adminSeed, admin := testnats.User(t)
 	cluster := testnats.StartClusterWithCallout(t, 3, keys, testnats.StaticUser{NKey: admin, Publish: []string{">"}, Subscribe: []string{">"}})
-	e := &envoy{urls: cluster.URLs()}
+	e := &envoy{urls: cluster.URLs(), services: services, records: filepath.Join(t.TempDir(), "program-records.json"), loginLog: &logtest.Buffer{}, readingLog: &logtest.Buffer{}}
+	e.writesRecords(t, records)
 	var err error
 	if e.admin, err = testnats.ConnectSeed(t, cluster.URL(), adminSeed); err != nil {
 		t.Fatal(err)
@@ -70,9 +84,10 @@ func startEnvoy(t *testing.T) *envoy {
 		t.Fatal(err)
 	}
 	e.makesTheStores(t)
-	e.letsIn(t, keys)
+	e.letsIn(t, keys, decide)
 	e.startsFanOut(t)
 	e.comparesTheLists(t)
+	logsWhenFailed(t, "the read service", e.readingLog)
 	e.stopReading = e.startsTheReadService(t, clock.Real())
 	return e
 }
@@ -108,10 +123,28 @@ func accountOf(token string) (string, time.Time, time.Time, error) {
 	return claims.Subject, time.Unix(claims.Issued, 0), time.Unix(claims.Expires, 0), err
 }
 
-func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
+func (e *envoy) writesRecords(t *testing.T, text string) {
 	t.Helper()
-	entries := fmt.Sprintf("catchup-store/-/*=%[1]s catchup-answer/-/*=%[1]s fanout/-/*=%[2]s fanout-answer/-/*=%[2]s", readAccount, fanoutAccount)
-	services, err := config.ParseNATSServices(entries, boot.Settings{})
+	written := e.records + ".new"
+	if err := os.WriteFile(written, []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(written, e.records); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func serviceCaller(_ context.Context, token string) (identity.Caller, error) {
+	account, issued, expires, err := accountOf(token)
+	if lead := time.Until(issued); lead > 0 {
+		issued, expires = issued.Add(-lead), expires.Add(-lead)
+	}
+	return identity.Caller{Account: identity.Account{Kind: "kubernetes", Address: account}, IssuedAt: issued, Expiry: expires}, err
+}
+
+func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys, decide natscallout.DecideFunc) {
+	t.Helper()
+	services, err := config.ParseNATSServices(e.services, boot.Settings{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +152,7 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	dir, log := t.TempDir(), &logtest.Buffer{}
+	dir := t.TempDir()
 	seed := func(name, text string) string {
 		file := filepath.Join(dir, name)
 		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
@@ -131,22 +164,18 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	auth, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{
+	e.login = natscallout.Settings{
 		URLs: e.urls, SeedFile: seed("service", keys.ServiceSeed), IssuerSeedFile: seed("issuer", keys.IssuerSeed), XKeySeedFile: seed("xkey", keys.XKeySeed),
 		Services: services, Protected: protected,
-		Programs: &natscallout.Programs{AgentAccounts: []identity.Account{{Kind: "kubernetes", Address: agentAccount}}},
-	}, natscallout.Deps{
-		ServiceToken: func(_ context.Context, token string) (identity.Caller, error) {
-			account, issued, expires, err := accountOf(token)
-			if lead := time.Until(issued); lead > 0 {
-				issued, expires = issued.Add(-lead), expires.Add(-lead)
-			}
-			return identity.Caller{Account: identity.Account{Kind: "kubernetes", Address: account}, IssuedAt: issued, Expiry: expires}, err
-		},
-		Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
+		Programs:           &natscallout.Programs{AgentAccounts: []identity.Account{{Kind: "kubernetes", Address: agentAccount}}},
+		ProgramRecordsFile: e.records,
+	}
+	e.signsIn = natscallout.Deps{
+		ServiceToken: serviceCaller, Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
 		Label: func() (func(kind, id string) string, natscallout.ReadResult) { return label, natscallout.ReadOK },
-		Log:   slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
-	}, onNewServers)
+		Log:   slog.New(slog.NewTextHandler(e.loginLog, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
+	}
+	auth, err := natscallout.StartDeciding(t.Context(), e.login, e.signsIn, decide)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,7 +183,7 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 	if err := auth.Ready(testnats.Context(t)); err != nil {
 		t.Fatal(err)
 	}
-	logsWhenFailed(t, "the login", log)
+	logsWhenFailed(t, "the login", e.loginLog)
 }
 
 func logsWhenFailed(t *testing.T, who string, log fmt.Stringer) {
@@ -212,11 +241,16 @@ func (e *envoy) comparesTheLists(t *testing.T) {
 
 func (e *envoy) startsTheReadService(t *testing.T, c clock.Clock) (stop func()) {
 	t.Helper()
-	_, token := testnatscallout.ServiceToken(t, readAccount, c.Now())
-	log := &logtest.Buffer{}
-	logsWhenFailed(t, "the read service", log)
-	reads := catchup.New(catchup.Values{NATSURLs: e.urls, TokenFile: token, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
+	reads := e.readService(t, c)
 	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+}
+
+func (e *envoy) readService(t *testing.T, c clock.Clock) *catchup.Service {
+	t.Helper()
+	_, token := testnatscallout.ServiceToken(t, readAccount, c.Now())
+	return catchup.New(catchup.Values{
+		NATSURLs: e.urls, TokenFile: token, OldMailBytes: 1 << 30, ProgramRecordsFile: e.records,
+	}, slog.New(slog.NewJSONHandler(e.readingLog, nil)), c)
 }
 
 func (e *envoy) passes(t *testing.T, d time.Duration, program string, removed int) {

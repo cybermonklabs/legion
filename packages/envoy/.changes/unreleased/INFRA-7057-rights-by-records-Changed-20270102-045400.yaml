@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  **Before you deploy this release, write the file of program records and name it to both services.** The NATS auth service now gives Dispatch its rights by this file, and the read service decides by it what each program may follow. `envoy-broker program-records first` writes a file that gives Dispatch and the programs what they had before.
+  The broker needs `BROKER_NATS_PROGRAM_RECORDS_FILE`, the file's path, where `BROKER_NATS_SERVICES` has a `dispatch` entry. `envoy-catchup` always needs `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE`, the path of the same file. Neither starts without its setting, or with a file that holds a wrong record. The read service leaves Dispatch's record to the auth service.
+  Both read the file again every 5 seconds, so a right is given or taken by a change of the file, with no release and no restart. A changed file that cannot be used takes no right and gives none.
+  The Go package `programclient` connects a program that publishes on its topics or reads one with a consumer of its own. An auth service that lets programs sign in lets such a program in where its record gives it one of these rights. `envoy-broker` itself lets no program in.
+time: 2027-01-02T04:54:00Z
+custom:
+  Issue: INFRA-7057

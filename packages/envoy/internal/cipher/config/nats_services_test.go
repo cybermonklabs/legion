@@ -463,6 +463,54 @@ func TestLoadReadsTheWakeReadersAgainstTheLegionProjects(t *testing.T) {
 	require.ErrorContains(t, err, NATSWakeReadersVariable+" entry 1 is no wake reader", "a reader of a project BROKER_NATS_LEGION_PROJECTS does not list")
 }
 
+func TestLoadNeedsTheProgramRecordsThatGiveDispatchItsRights(t *testing.T) {
+	user, account, curve, _ := natsSeeds(t)
+	const dispatch, daemon = "dispatch/example-dispatch/*=system:serviceaccount:example-ns:dispatch", "daemon/-/*=system:serviceaccount:example-ns:daemon"
+	with := func(urls, services, records string) map[string]string {
+		e := withK8sIssuer()
+		maps.Copy(e, map[string]string{"BROKER_NATS_SERVICES": services, NATSProgramRecordsFileVariable: records})
+		if urls != "" {
+			maps.Copy(e, map[string]string{
+				"BROKER_NATS_URLS": urls, "BROKER_NATS_LEGION_PROJECTS": "ACME", "BROKER_NATS_LISTENER_MACHINE_IDS": "example-dispatch",
+				"BROKER_NATS_SEED_FILE": user, "BROKER_NATS_ISSUER_SEED_FILE": account, "BROKER_NATS_XKEY_SEED_FILE": curve,
+				"BROKER_NATS_K8S_AUDIENCE": "example-envoy-nats",
+			})
+		}
+		return e
+	}
+	for services, file := range map[string]string{dispatch: "/etc/envoy/program-records.json", daemon: ""} {
+		cfg, err := Load(env(with("nats://hub-a:4222", services, file)))
+		require.NoError(t, err)
+		require.Equal(t, file, cfg.NATS.ProgramRecordsFile)
+	}
+	_, err := Load(env(with("nats://hub-a:4222", dispatch, " ")))
+	require.ErrorContains(t, err, NATSProgramRecordsFileVariable+" is not set")
+	_, err = Load(env(with("", "", "/etc/envoy/program-records.json")))
+	require.ErrorContains(t, err, "BROKER_NATS_URLS is not", "a file that no auth service would read")
+}
+
+func TestLoadGivesTheProgramRecordsTheirGoogleIssuer(t *testing.T) {
+	user, account, curve, _ := natsSeeds(t)
+	base := withK8sIssuer()
+	maps.Copy(base, map[string]string{
+		"BROKER_NATS_URLS": "nats://hub-a:4222", "BROKER_NATS_SEED_FILE": user, "BROKER_NATS_ISSUER_SEED_FILE": account, "BROKER_NATS_XKEY_SEED_FILE": curve,
+		"BROKER_NATS_SERVICES": "daemon/-/*=system:serviceaccount:example-ns:daemon", "BROKER_NATS_LEGION_PROJECTS": "ACME",
+		"BROKER_NATS_LISTENER_MACHINE_IDS": "example-hub", "BROKER_NATS_K8S_AUDIENCE": "example-envoy-nats",
+	})
+	for name, row := range map[string]struct{ value, issuer string }{
+		"unset": {"", "https://accounts.google.com"},
+		"set":   {" http://127.0.0.1:8080\n", "http://127.0.0.1:8080"},
+	} {
+		values := maps.Clone(base)
+		if row.value != "" {
+			values["BROKER_GOOGLE_OIDC_ISSUER"] = row.value
+		}
+		cfg, err := Load(env(values))
+		require.NoError(t, err, name)
+		require.Equal(t, row.issuer, cfg.NATS.GoogleIssuer, name)
+	}
+}
+
 func TestParseNATSServicesReadsTheConsumerDrillKind(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:consumer-drill"
 	const raw = "consumer-drill/-/*=" + account

@@ -4,10 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -20,7 +20,7 @@ const RoleServiceInbox = ReplyRoot + ".role-service"
 // waits until the last connection that such a service opened before has ended. The wait holds only while
 // no auth service gives such a kind a longer login, so a kind gets this cap in the release that first
 // admits it.
-const MailLoginLife = 600 * time.Second
+const MailLoginLife = natscred.MailLoginLife
 
 var roleHolderVerbs = []string{
 	native.RoleCallVerbClaim, native.RoleCallVerbRead, native.RoleCallVerbCatchup,

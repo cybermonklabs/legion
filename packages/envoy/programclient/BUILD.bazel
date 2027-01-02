@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "programclient",
+    srcs = ["programclient.go"],
+    importpath = "github.com/sjawhar/envoy/programclient",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsconn",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/natsurl",
+        "//packages/envoy/program",
+        "//packages/envoy/publish",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "programclient_test",
+    size = "small",
+    srcs = ["programclient_live_test.go"],
+    deadline = 60,
+    tagged = "natslive",
+    deps = [
+        ":programclient",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/program",
+        "//packages/envoy/publish",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)

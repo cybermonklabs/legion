@@ -77,7 +77,7 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	if deps.programs == nil {
 		return Decision{}, refuse(labelNoCredential, "no credential this hub admits")
 	}
-	if layout.Step != natslayout.StepNative {
+	if layout.Step != natslayout.StepNative && layout.Step != natslayout.StepNone {
 		return Decision{}, noAccount(natslayout.Occupant{Kind: natslayout.KindProgram, User: req.User})
 	}
 	caller, err := platformCaller(ctx, deps, req)
@@ -87,6 +87,13 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	name, err := deps.programs.name(req.Password, caller.Account)
 	if err != nil {
 		return Decision{}, err
+	}
+	decision, placed, err := programDecision(name, deps.recorded(name), layout)
+	if err != nil {
+		return Decision{}, err
+	}
+	if !placed {
+		return Decision{}, noAccount(natslayout.Occupant{Kind: natslayout.KindProgram, User: req.User})
 	}
 	ended, unread := serviceEnded(ctx, deps, caller)
 	if ended {
@@ -98,13 +105,6 @@ func decideProgram(ctx context.Context, deps Deps, req Request, layout natslayou
 	labels, err := deps.labels(serviceRecords(caller.Account.Address, caller.Pod)...)
 	if err != nil {
 		return Decision{}, err
-	}
-	decision, placed, err := programDecision(name, layout)
-	if err != nil {
-		return Decision{}, err
-	}
-	if !placed {
-		return Decision{}, noAccount(natslayout.Occupant{Kind: natslayout.KindProgram, User: req.User})
 	}
 	decision.Expires, decision.Labels = caller.Expiry, labels
 	if longest := req.Received.Add(natsgrant.MailLoginLife); decision.Expires.After(longest) {
@@ -143,8 +143,19 @@ func (p Programs) takesProjectOf(address string) bool {
 	})
 }
 
-func programDecision(name string, layout natslayout.Layout) (decision Decision, placed bool, err error) {
-	if layout.Step != natslayout.StepNative {
+func (d Deps) recorded(name string) natsgrant.ProgramRights {
+	if d.records == nil {
+		return natsgrant.ProgramRights{}
+	}
+	return d.records().Program(name)
+}
+
+func programDecision(name string, recorded natsgrant.ProgramRights, layout natslayout.Layout) (decision Decision, placed bool, err error) {
+	var onTheLog []string
+	if layout.Step == natslayout.StepNone {
+		onTheLog = recorded.PublishEntries(name)
+	}
+	if layout.Step != natslayout.StepNative && len(onTheLog) == 0 {
 		return Decision{}, false, nil
 	}
 	rights := program.Rights(name)
@@ -156,6 +167,7 @@ func programDecision(name string, layout natslayout.Layout) (decision Decision, 
 	if err != nil {
 		return Decision{}, false, err
 	}
+	grant.Publish = append(grant.Publish, onTheLog...)
 	account, placed := placeOf(layout, natslayout.Occupant{Kind: natslayout.KindProgram})
 	return Decision{Name: programNamePrefix + name, Grant: grant, Drawn: true, Account: account}, placed, nil
 }

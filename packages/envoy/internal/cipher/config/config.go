@@ -1160,7 +1160,7 @@ type Config struct {
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
 	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
 	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
-	// BROKER_NATS_PATHS_LET_IN: the NATS
+	// BROKER_NATS_PATHS_LET_IN, BROKER_NATS_PROGRAM_RECORDS_FILE: the NATS
 	// auth service the broker runs (internal/cipher/natscallout), which the Envoy hub sends the authorization of every
 	// connection its configuration lists no static user for, and which answers each with a NATS
 	// user of that connection's own, and the NATS writer hold it decides by. BROKER_NATS_URLS is
@@ -1196,6 +1196,11 @@ type Config struct {
 	// Each must be a wake reader of a project of BROKER_NATS_LEGION_PROJECTS or the session watch's
 	// reader (natsgrant.WakeReaders), and none may be listed twice. A wake-advisories entry of
 	// BROKER_NATS_SERVICES is refused while it is unset or empty.
+	// BROKER_NATS_PROGRAM_RECORDS_FILE is the file of the stack's program records
+	// (natsgrant.ParseProgramRecords), from which a dispatch entry of BROKER_NATS_SERVICES takes its rights.
+	// Such an entry is refused while it is unset. Google accounts in the file use Google's own issuer or
+	// BROKER_GOOGLE_OIDC_ISSUER. The auth service does not start while it cannot use the file, and reads it
+	// again while it runs.
 	// BROKER_NATS_SERVICES lists the services admitted by platform identity, as
 	// whitespace-separated <kind>/<machine id or ->/<scope>=<account> entries (dispatch,
 	// dispatch-listener, listener, webhook-listener, intake-receiver, broker-wake, edge-listener, daemon, measure, jsread,
@@ -1664,7 +1669,9 @@ type NATSCallout struct {
 	Protected                              *natsgrant.ProtectedConsumers
 	Services                               []NATSService
 	WakeReaders                            []string
+	ProgramRecordsFile                     string
 	K8sAudience, GoogleAudience            string
+	GoogleIssuer                           string
 	HoldRead                               bool
 	StreamsOperatorMade                    bool
 	HoldSigningKeys                        []ed25519.PublicKey

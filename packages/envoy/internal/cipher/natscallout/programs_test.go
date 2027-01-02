@@ -71,6 +71,14 @@ func programDeps(caller identity.Caller) Deps {
 	}
 }
 
+func programSignInDeps(t *testing.T, tokens map[string]platformToken) Deps {
+	t.Helper()
+	return Deps{
+		ServiceToken: serviceTokens(tokens), Label: readLabel(newLabel(t, labelKey(1))),
+		Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
+	}
+}
+
 func TestAProgramSignsInUnderTheNameThatItsOwnTokenGives(t *testing.T) {
 	t.Parallel()
 	label := newLabel(t, labelKey(1))
@@ -239,7 +247,7 @@ func TestAProgramThatSignsInAtTheNewServersIsAnsweredByTheReadService(t *testing
 	var err error
 	settings.Services, err = config.ParseNATSServices("catchup-answer/-/*="+readService, boot.Settings{})
 	require.NoError(t, err)
-	settings.Programs = examplePrograms()
+	settings.Programs, settings.ProgramRecordsFile = examplePrograms(), recordsFile(t, `{"everyone":{"follow":["notifications.>"]}}`)
 	token, now := signedFor(t, programCluster, programAccount), time.Now()
 	startServiceWith(t, settings, withReaders(t, Deps{NeedsLayout: true, ServiceToken: serviceTokens(map[string]platformToken{
 		"read-service-token": {account: readService, issued: now, expiry: now.Add(time.Hour)},

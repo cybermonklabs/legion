@@ -59,7 +59,7 @@ func TestLoginLevelRecordIssued(t *testing.T) {
 	}
 	layouts, err := stepLayouts()
 	require.NoError(t, err)
-	signsIn, placed, err := programDecision("program_example", layouts[natslayout.StepNative])
+	signsIn, placed, err := programDecision("program_example", natsgrant.ProgramRights{}, layouts[natslayout.StepNative])
 	require.NoError(t, err)
 	require.True(t, placed)
 	grants = append(grants, grant{"Program", issued(inventory, signsIn)})

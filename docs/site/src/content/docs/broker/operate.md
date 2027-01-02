@@ -412,6 +412,12 @@ of `BROKER_NATS_LEGION_PROJECTS` (`legion-go-<KEY>-wake`, `legion-go-<KEY>-priva
 the variable is unset or empty. The grant hears the acknowledgements and the `MSG_TERMINATED` and
 `MAX_DELIVERIES` advisories of those readers alone, and makes only the consumers of its own pool.
 
+A `dispatch` entry of `BROKER_NATS_SERVICES` needs `BROKER_NATS_PROGRAM_RECORDS_FILE`, the path of a file
+that says what Dispatch may do on the message server ([Program records](#program-records)). The broker
+refuses to start with the entry and without the file, and with a file that it cannot read or that holds a
+wrong record. Write the file and set the variable before you deploy the broker release that requires them;
+an older release ignores the variable.
+
 **The cut of a connection whose right has ended** needs `BROKER_NATS_SERVER_NAMES` and a
 `connection-cut` entry in `BROKER_NATS_SERVICES`. The broker refuses to start with one of them alone.
 `BROKER_NATS_SERVER_NAMES` names every server of the hub and no other, parted by commas, each as the
@@ -3041,6 +3047,92 @@ So a current admission keeps its newest ticket, the newest closure that was resu
 A resume from a deleted closure, and an import receipt sent through a deleted ticket, are refused as for an unknown observation. The writer sends neither: it resumes from its journal's newest closure and acknowledges through its current ticket.
 A ticket that has not expired always stays.
 
+## Program records
+
+One JSON file says what Dispatch and your other programs may do with Envoy's topics.
+The broker's NATS auth service and the read service (`envoy-catchup`) read the same file.
+So you give a program a right, or take it back, by a change of this file, with no new release.
+
+Write the first file with the broker's own program:
+
+```sh
+envoy-broker program-records first > program-records.json
+```
+
+It gives Dispatch the rights that this release has for it, and lets each program follow every topic that is open to programs.
+Give the broker the file's path in `BROKER_NATS_PROGRAM_RECORDS_FILE`, and the read service in `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE`.
+
+A program that publishes, or that reads a topic with a consumer of its own, needs a record.
+Add it to the list `programs`, beside `everyone` and `dispatch`:
+
+```json
+"programs": [
+  {
+    "issuer": "https://kubernetes.example.com",
+    "account": "system:serviceaccount:billing:reports",
+    "publish": ["notifications.team.program.billing.reports"],
+    "consumers": ["notifications.team.deploys"]
+  }
+]
+```
+
+| Field | What it says |
+| --- | --- |
+| `issuer` | The `iss` of the program's token: your cluster's issuer, or for a Google service account `https://accounts.google.com` or the value of `BROKER_GOOGLE_OIDC_ISSUER` |
+| `account` | The program's own account, `system:serviceaccount:<namespace>:<name>` or the email of a Google service account |
+| `follow` | The topics that the program may follow, also with `*` and `>`. Without this field they are those of `everyone`, and `[]` lets it follow none |
+| `publish` | The topics on which it may publish. Each lies below `notifications.team.program.`, and nobody else publishes there |
+| `consumers` | The topics that it may read with a consumer of its own, one consumer for each. Each lies below `notifications.team.`, `notifications.ghostwispr.` or `notifications.whatsapp.` and has no `*` |
+
+No record opens an agent's mail, a role, a private project or a topic of another sender.
+
+An account that `BROKER_NATS_SERVICES` gives to one of Envoy's own services or to a daemon of Legion may have no record.
+
+Check the file before you deploy it.
+The command names each wrong record with its reason, and exits 1:
+
+```sh
+envoy-broker program-records check program-records.json --nats-services "$BROKER_NATS_SERVICES"
+```
+
+If the broker has `BROKER_GOOGLE_OIDC_ISSUER`, give the command the same value with `--google-oidc-issuer`.
+
+**A change counts without a restart.**
+Both services read the file again every 5 seconds.
+In Kubernetes, mount its ConfigMap as a directory: a file that is mounted by `subPath` keeps its old text until the pod ends.
+A right to publish or to have a consumer begins and ends with the program's next sign-in, at most 10 minutes after the auth service has read the change, and a right of Dispatch's after at most 15.
+A right to follow ends at the program's next heartbeat, which comes every 90 seconds.
+To end a right sooner, end the program's pod.
+
+**A file that cannot be used stops a start and no running service.**
+A running service goes on with the records that it had, gives nobody a new right, and writes one line at `ERROR` that begins `program records: the file cannot be used` and names the reason.
+A program that asks for a further topic meanwhile, or that follows topics for the first time, waits until the file is right again.
+The read service judges only the records of programs, and leaves Dispatch's record to the broker.
+
+**A new release can have a new right for Dispatch,** and Dispatch gets it once its record names it.
+Run the new release's command with the `dispatch-grant.json` of the release that you run now, and it names each right that is new and that the record lacks:
+
+```sh
+envoy-broker program-records check program-records.json --nats-services "$BROKER_NATS_SERVICES" \
+  --old-grant old/dispatch-grant.json
+```
+
+Each right is one JSON object on a line of its own on standard output, and the same right with its reason stands on standard error:
+
+| Field | What it says |
+| --- | --- |
+| `direction`, `subject` | The new right: add `subject` to the `allow` of `publish` or `subscribe` |
+| `denied_by` | The record's own deny that takes the right away: take this deny out instead |
+| `taken_out` | What that change would also give back, though the record withholds it: add each of these to `deny` in the same change |
+| `manual_review` | Why no change of the file gives the new right alone: read the record and decide on it by hand |
+
+Deploy a file with such a right together with the broker release that has it.
+An earlier broker refuses the file, goes on with the records that it had, and does not start anew with it.
+The read service can be of either release.
+
+The auth service of `envoy-broker` itself gives Dispatch its rights by this file, and lets no other program in.
+[Publish from a program](/legion/dispatch/publish-from-a-program/) says what a program with a record does.
+
 ## Approval sign-in
 
 A person approves or denies a secret request on the broker's own page,
@@ -3174,8 +3266,9 @@ knew before it kept what each session's tokens were issued for, by kind of princ
 account, and names none, `after-restore` ([After a restore of the broker's
 database](#after-a-restore-of-the-brokers-database)), `issuer-keys` ([Rotating the token-signing
 key](#rotating-the-token-signing-key)), `profiles check`, which reads the
-file `BROKER_PROFILES_FILE` names and needs no setting, `program-records check`, which judges a
-file of program records and needs no setting, `approvals count`, which reads a file of
+file `BROKER_PROFILES_FILE` names and needs no setting, `program-records first` and
+`program-records check`, which write the first file of [program records](#program-records) and judge
+one, and need no setting, `approvals count`, which reads a file of
 log entries, `policy-config`, which reads a settings file and no setting
 ([Ordering a profiles change](#ordering-a-profiles-change)), `policy-head`, which prints the
 committed policy head's identity ([The committed policy head](#the-committed-policy-head)), and

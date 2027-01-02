@@ -18,10 +18,12 @@ func tokenFile(t *testing.T, contents string) string {
 	return path
 }
 
+const recordsSetting = "ENVOY_CATCHUP_PROGRAM_RECORDS_FILE=/etc/envoy/program-records.json"
+
 func TestTheRenamedRepositoriesAreRead(t *testing.T) {
 	t.Parallel()
 	read := func(renames ...string) (catchup.Values, error) {
-		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token")}, renames...))
+		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token"), recordsSetting}, renames...))
 	}
 	values, err := read("ENVOY_GITHUB_REPOSITORY_RENAMES=acme/old=acme/new")
 	require.NoError(t, err)
@@ -35,7 +37,7 @@ func TestTheRenamedRepositoriesAreRead(t *testing.T) {
 func TestTheSourceCheckIsRead(t *testing.T) {
 	t.Parallel()
 	read := func(set ...string) (catchup.Values, error) {
-		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token")}, set...))
+		return catchup.ReadSettings(append([]string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + tokenFile(t, "a-token"), recordsSetting}, set...))
 	}
 	values, err := read("ENVOY_CATCHUP_SOURCE_CHECK=true")
 	require.NoError(t, err)
@@ -54,10 +56,12 @@ func TestTheSourceCheckIsRead(t *testing.T) {
 func TestReadSettings(t *testing.T) {
 	t.Parallel()
 	token := tokenFile(t, "a-token\n")
-	own := []string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222, nats://b:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + token, "HOME=/home/envoy"}
+	own := []string{"ENVOY_CATCHUP_NATS_URLS=nats://a:4222, nats://b:4222", "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + token, recordsSetting, "HOME=/home/envoy"}
 	values, err := catchup.ReadSettings(own)
 	require.NoError(t, err)
-	require.Equal(t, catchup.Values{NATSURLs: []string{"nats://a:4222", "nats://b:4222"}, TokenFile: token, HealthPort: 8080}, values, "without its setting a replica reads no old mail")
+	require.Equal(t, catchup.Values{
+		NATSURLs: []string{"nats://a:4222", "nats://b:4222"}, TokenFile: token, HealthPort: 8080, ProgramRecordsFile: "/etc/envoy/program-records.json",
+	}, values, "without its setting a replica reads no old mail")
 	values, err = catchup.ReadSettings(append(own, "ENVOY_CATCHUP_HEALTH_PORT=9090"))
 	require.NoError(t, err)
 	require.EqualValues(t, 9090, values.HealthPort)
@@ -97,6 +101,7 @@ func TestReadSettings(t *testing.T) {
 		"half a GiB":                  {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB=2.5"), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
 		"more than a number":          {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB=99999999999999999999"), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
 		"no memory":                   {append(own[:2:2], "ENVOY_CATCHUP_OLD_MAIL_GIB="), "ENVOY_CATCHUP_OLD_MAIL_GIB"},
+		"no program records":          {own[:2:2], "ENVOY_CATCHUP_PROGRAM_RECORDS_FILE is required"},
 	} {
 		_, err := catchup.ReadSettings(row.environ)
 		require.ErrorContains(t, err, row.names, name)

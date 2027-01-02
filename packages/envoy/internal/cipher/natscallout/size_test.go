@@ -90,6 +90,7 @@ func newSizeRig(t *testing.T, url string, keys testnats.CalloutKeys, kinds ...co
 	}
 	r.settings = serviceSettings(t, url, keys)
 	r.settings.Services, r.settings.Account, r.settings.Programs = r.services, config.GlobalNATSAccount, examplePrograms()
+	r.settings.ProgramRecordsFile = recordsFile(t, recordOfDispatch(t, func(*natsgrant.Permissions) {}))
 	r.level = slices.Max(OfferedLevels(r.settings))
 	issuer, err := nkeys.FromSeed([]byte(keys.IssuerSeed))
 	require.NoError(t, err)

@@ -20,6 +20,9 @@
 // By read a session looks through the log for stored messages. A stop ends a search at once, and its session asks
 // again.
 //
+// An agent may follow every topic, and a program what its record gives it. The records are a file, which the service
+// reads again while it runs. While it cannot use the file, a program can take no new topic, and keeps what it has.
+//
 // Each call and each heartbeat with mail first asks whether the service may serve on the build of the NATS
 // servers. All who ask at a time wait for one question, since the gate takes one after the other and the wait
 // for a turn heeds no context. A call whose time is over asks nothing: the answer would look like a build
@@ -53,6 +56,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/programrecords"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
@@ -107,6 +111,8 @@ type Service struct {
 	handedOn   chan struct{}
 	keeper     *lists.Keeper
 	private    *topics.Private
+	records    *programrecords.Source
+	mayFollow  func(session string) (patterns []string, unread error)
 	listClock  clock.Clock
 	wanted     *duties.Wanted
 	old        *oldmail.Reader
@@ -140,10 +146,6 @@ type failure struct {
 
 // New is a replica that Run has not started.
 func New(settings Values, logger *slog.Logger, c clock.Clock) *Service {
-	return newService(settings, logger, c, []string{topics.EveryTopic})
-}
-
-func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow []string) *Service {
 	s := &Service{
 		settings:      settings,
 		logger:        logger,
@@ -167,6 +169,7 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 		status:        listenerwire.HealthStarting,
 		why:           "the store has not answered yet",
 	}
+	s.mayFollow = s.recorded
 	s.running, s.halt = context.WithCancel(context.Background())
 	s.searcher = search.New(logger, c)
 	s.series = newSeries(s)
@@ -181,8 +184,8 @@ func newService(settings Values, logger *slog.Logger, c clock.Clock, mayFollow [
 	s.private = topics.NewPrivate(logger)
 	s.old = oldmail.New(oldmail.Settings{Clock: c, Logger: logger, Places: s.requestPlaces, Bytes: settings.OldMailBytes, Silent: s.oldMailSilent})
 	s.calls = calls.New(calls.Settings{
-		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, MayFollow: mayFollow, Found: s.found,
-		Renames: settings.RepositoryRenames, SourceCheck: settings.SourceCheck,
+		Clock: c, Places: s.requestPlaces, Keeper: s.keeper, Private: s.private, Found: s.found,
+		Renames: settings.RepositoryRenames, SourceCheck: settings.SourceCheck, MayFollow: func(session string) ([]string, error) { return s.mayFollow(session) },
 		Walker: &chains.Walker{Clock: c, Old: s.old, Timed: func(d time.Duration) { s.series.texts.Observe(d.Seconds(), native.SessionCallVerbMail) }},
 		Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
 		Seen:   s.seenOf, Heard: s.heardOf, OldSilent: s.old.ConsumerSilent,
@@ -217,6 +220,9 @@ func (s *Service) Run(ctx context.Context) error {
 }
 
 func (s *Service) work(ctx context.Context) error {
+	if err := s.openRecords(); err != nil {
+		return err
+	}
 	p, err := unlessEnded(ctx, func() (*logins, error) { return s.newLogins(ctx) }, (*logins).close)
 	if err == nil {
 		err = s.goOnWith(ctx, p)
@@ -232,6 +238,9 @@ func (s *Service) work(ctx context.Context) error {
 	kept.Go(func() { s.keepNoting(ctx) })
 	kept.Go(func() { s.renewLogins(ctx) })
 	kept.Go(func() { s.keepDuties(ctx) })
+	if s.records != nil {
+		kept.Go(func() { s.records.Run(ctx) })
+	}
 	kept.Wait()
 	err = s.leave(ctx, s.standing(), StopLimit)
 	s.beside.Wait()

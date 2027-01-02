@@ -207,13 +207,17 @@ func TestTheNewestSignInGoesFirst(t *testing.T) {
 //nolint:paralleltest // it reads every goroutine of the process (signInsThatWaitForAPlace), and one of another test would count as its own.
 func TestSignInsAboveTheirPaceGetInAllTheTime(t *testing.T) {
 	const atOnce, eachSecond, seconds, stretches = 2, 3, 4, 5
-	var begun atomic.Int64
+	var begun, due atomic.Int64
 	with := &fakeCalls{}
 	b := startBench(t, benchWith{calls: with, prepare: func(s *catchup.Service) {
 		s.LimitSignIns(catchup.ListRoom{AtOnce: atOnce, Calls: 64, Bytes: 1 << 20})
 	}})
 	with.list = func(calls.Caller, native.SessionListRequest, func() error) (native.SessionListResult, error) {
-		stored := b.clock.After(seconds * time.Second)
+		stored := make(chan struct{})
+		b.clock.AfterFunc(seconds*time.Second, func() {
+			due.Add(1)
+			close(stored)
+		})
 		begun.Add(1)
 		<-stored
 		return listNone, nil
@@ -225,8 +229,8 @@ func TestSignInsAboveTheirPaceGetInAllTheTime(t *testing.T) {
 			held, _ := b.service.ListsHeld()
 			places, _ := b.service.ListPlaces()
 			waiting := signInsThatWaitForAPlace()
-			return fmt.Sprintf("%d sent, %d held, %d waiting, %d places, %d begun, %d through, %d cut, %d refused", sent, held, waiting, places, begun.Load(), through, cut, refused),
-				sent == held+through+cut+refused && held == waiting+places && int(begun.Load()) == through+cut+places
+			return fmt.Sprintf("%d sent, %d held, %d waiting, %d places, %d begun, %d due, %d through, %d cut, %d refused", sent, held, waiting, places, begun.Load(), due.Load(), through, cut, refused),
+				sent == held+through+cut+refused && held == waiting+places && int(begun.Load()) == through+cut+places && int(due.Load()) <= through+cut
 		})
 	}
 	for stretch := range stretches {

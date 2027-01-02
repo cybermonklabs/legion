@@ -168,6 +168,7 @@ type runsAs struct {
 	url         string
 	logURL      string
 	mayFollow   []string
+	records     string
 	sourceCheck bool
 	duties      bool
 	noOldMail   bool
@@ -200,6 +201,10 @@ func (h *mailHub) run(with runsAs) *replica {
 		settings.OldMailBytes = 0
 	}
 	r.service = catchup.NewFollowing(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits, with.mayFollow)
+	if with.records != "" {
+		settings.ProgramRecordsFile = with.records
+		r.service = catchup.New(settings, slog.New(slog.NewJSONHandler(r.logs, nil)), r.waits)
+	}
 	if !with.oneClock {
 		r.service.ListPrivateBy(r.list)
 	}

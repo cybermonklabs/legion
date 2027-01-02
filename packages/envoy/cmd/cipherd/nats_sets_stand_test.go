@@ -305,8 +305,14 @@ func newSetsStand(t *testing.T) *setsStand {
 	maker := testnats.StaticUser{NKey: makerKey, Publish: []string{">"}, Subscribe: []string{">"}}
 	s := &setsStand{pathStand: newPathStandOn(t, storetest.URL(t), deployedTimesBuild(), maker), makerSeed: makerSeed}
 	s.native = newNativeHub(t, s.keys)
-	// everyProgram lists a wake-advisories entry, which the broker refuses without the wake readers its grant enrolls.
-	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable)
+	const googleIssuer = "http://127.0.0.1:8080"
+	records := jsonFile(t, map[string]any{
+		"everyone": map[string]any{"follow": []string{"notifications.>"}},
+		"programs": []any{map[string]any{"issuer": googleIssuer, "account": "reports@example-project.iam.gserviceaccount.com"}},
+		"dispatch": dispatchDocument(t),
+	})
+	s.env = append(s.env, "BROKER_NATS_SERVICES="+everyProgram(), config.NATSWakeReadersVariable+"="+natsgrant.SessionWatchDurable,
+		config.NATSProgramRecordsFileVariable+"="+records, "BROKER_GOOGLE_OIDC_ISSUER="+googleIssuer)
 	return s
 }
 

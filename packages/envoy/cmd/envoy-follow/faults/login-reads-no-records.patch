@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/cipher/natscallout/programs.go b/packages/envoy/internal/cipher/natscallout/programs.go
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -115,7 +115,7 @@
+ 	if d.records == nil {
+ 		return natsgrant.ProgramRights{}
+ 	}
+-	return d.records().Program(name)
++	return natsgrant.ProgramRights{}
+ }
+ 
+ func programDecision(name string, recorded natsgrant.ProgramRights, layout natslayout.Layout) (decision Decision, placed bool, err error) {

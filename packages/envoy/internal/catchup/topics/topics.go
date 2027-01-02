@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// EveryTopic is what a program may follow.
+// EveryTopic is what an agent may follow.
 const EveryTopic = "notifications.>"
 
 // Rights is what the rights let a session get, in the form of the list rules. Only a full member's session gets the

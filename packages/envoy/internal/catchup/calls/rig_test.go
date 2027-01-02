@@ -167,7 +167,7 @@ func (r *rig) startReplica(url string) *replica {
 	r.t.Cleanup(private.Follow(p.conn, r.listClock))
 	private.List(testnats.Context(r.t), p.conn)
 	r.replicas = append(r.replicas, p)
-	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: private, MayFollow: []string{topics.EveryTopic}, Found: note, Seen: r.seen})
+	p.calls = New(Settings{Clock: r.clock, Places: places, Keeper: keeper, Private: private, MayFollow: func(string) ([]string, error) { return []string{topics.EveryTopic}, nil }, Found: note, Seen: r.seen})
 	return p
 }
 

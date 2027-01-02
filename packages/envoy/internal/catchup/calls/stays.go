@@ -64,7 +64,7 @@ func (m *moveEndCall) finds(ctx context.Context, at lists.State, handedOver bool
 	if err != nil {
 		return false
 	}
-	viewer := copies.Viewer{Reader: readerOf(own, scope, names, here), MayFollow: m.settings.MayFollow}
+	viewer := copies.Viewer{Reader: readerOf(own, scope, names, here), MayFollow: m.mayFollow(own.Session)}
 	noted, page := found.lost, m.store.OpenMailboxPage(own.Mailboxes)
 	for _, each := range append(boxes, box) {
 		known = m.goesThrough(ctx, page, viewer, each, found) && known

@@ -351,6 +351,7 @@ begin broker
 listener_machine_id=dispatch-delivery-intents
 dispatch_machine_id=dispatch-delivery-intents-server
 printf '{"secrets": []}\n' >"$work/broker-secrets.json"
+"$work/bin/broker" program-records first >"$work/program-records.json" || fail "the broker wrote no program records"
 start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_DATABASE_URL="$broker_database_url" \
   BROKER_DRAIN_SECONDS=0 \
@@ -363,6 +364,7 @@ start_with_settings broker PATH="$PATH" HOME=/nonexistent TMPDIR="$work" \
   BROKER_NATS_K8S_AUDIENCE="$nats_audience" \
   BROKER_NATS_LEGION_PROJECTS=DIN \
   BROKER_NATS_LISTENER_MACHINE_IDS="$listener_machine_id $dispatch_machine_id" \
+  BROKER_NATS_PROGRAM_RECORDS_FILE="$work/program-records.json" \
   BROKER_NATS_SEED_FILE="$callout/service.seed" \
   BROKER_NATS_SERVICES="listener/$listener_machine_id/*=$listener_account dispatch/$dispatch_machine_id/*=$dispatch_identity_principal role-service/-/*=$role_service_account role-storage/-/*=$role_service_account" \
   BROKER_NATS_URLS="$nats_url" \

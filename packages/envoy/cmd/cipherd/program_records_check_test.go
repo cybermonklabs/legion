@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -81,6 +82,23 @@ func TestProgramRecordsCheckJudgesAStacksFile(t *testing.T) {
 	}
 }
 
+func TestTheFirstProgramRecordsAreAFileThatMayStand(t *testing.T) {
+	t.Parallel()
+	code, first, stderr := runRecordsCheck(t, "first")
+	if code != 0 || stderr != "" {
+		t.Fatalf("exit %d with %q, want the file alone", code, stderr)
+	}
+	path := filepath.Join(t.TempDir(), "program-records.json")
+	if err := os.WriteFile(path, []byte(first), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := runRecordsCheck(t, programRecordsCheckCommand, path, "--nats-services", recordsServices, "--old-grant", jsonFile(t, map[string]any{
+		"publish": map[string][]string{"allow": {"example"}, "deny": {}}, "subscribe": map[string][]string{"allow": {"example"}, "deny": {}},
+	})); code != 0 || stdout != "" {
+		t.Errorf("the first file lacks a right of its release: exit %d with %q and %q", code, stdout, stderr)
+	}
+}
+
 func TestProgramRecordsCheckNamesEachNewRightOfDispatchForAProgram(t *testing.T) {
 	t.Parallel()
 	const billing, topic = "system:serviceaccount:billing:watch", "notifications.team.program.billing"
@@ -113,6 +131,80 @@ func TestProgramRecordsCheckNamesEachNewRightOfDispatchForAProgram(t *testing.T)
 	}
 }
 
+func TestProgramRecordsCheckSaysWhatGoesWithANewRight(t *testing.T) {
+	t.Parallel()
+	const acks = "$JS.ACK.ENVOY_NOTIFICATIONS.dispatch-ci"
+	const right, part, each = acks + ".>", acks + ".example", acks + ".*"
+	document := func(allow, deny []string) map[string]any {
+		whole := dispatchDocument(t)
+		publish := whole["publish"].(map[string][]string)
+		others := slices.DeleteFunc(slices.Clone(publish["allow"]), func(entry string) bool { return entry == right })
+		if len(others) != len(publish["allow"])-1 {
+			t.Fatalf("Dispatch's grant does not hold %q once", right)
+		}
+		publish["allow"], publish["deny"] = append(others, allow...), append(publish["deny"], deny...)
+		return whole
+	}
+	for _, row := range []struct {
+		name          string
+		record, older map[string]any
+		want          natsgrant.DispatchRight
+		byHand        bool
+	}{
+		{"the record lacks the right and a part of it", document(nil, nil), document([]string{part}, nil),
+			natsgrant.DispatchRight{Direction: "publish", Subject: right, TakenOut: []string{part}}, false},
+		{"a deny of the record takes both", document([]string{right}, []string{each}), document([]string{part}, nil),
+			natsgrant.DispatchRight{Direction: "publish", Subject: each, DeniedBy: each, TakenOut: []string{part}}, false},
+		{"the new right is a part of an entry that the record lacks", document(nil, nil), document([]string{right}, []string{part}),
+			natsgrant.DispatchRight{Direction: "publish", Subject: part}, true},
+	} {
+		code, stdout, stderr := runRecordsCheck(t, programRecordsCheckCommand, recordsFile(t, "system:serviceaccount:billing:watch", "notifications.team.program.billing", row.record),
+			"--nats-services", recordsServices, "--old-grant", jsonFile(t, row.older))
+		var got natsgrant.DispatchRight
+		if err := json.Unmarshal([]byte(stdout), &got); err != nil || code != 1 {
+			t.Errorf("%s: exit %d with %q (%v), want exit 1 and one right", row.name, code, stdout, err)
+			continue
+		}
+		for _, detail := range append([]string{got.Subject, got.DeniedBy, got.ManualReview}, got.TakenOut...) {
+			if !strings.Contains(stderr, detail) {
+				t.Errorf("%s: standard error lacks %q: %q", row.name, detail, stderr)
+			}
+		}
+		if byHand := got.ManualReview != ""; byHand != row.byHand {
+			t.Errorf("%s: a person decides on the right is %t, want %t", row.name, byHand, row.byHand)
+		}
+		got.ManualReview = ""
+		if !reflect.DeepEqual(got, row.want) {
+			t.Errorf("%s: it names %+v, want %+v", row.name, got, row.want)
+		}
+	}
+}
+
+func TestProgramRecordsCheckTakesTheGoogleIssuerOfTheStack(t *testing.T) {
+	t.Parallel()
+	const issuer = "http://127.0.0.1:8080"
+	file := jsonFile(t, map[string]any{
+		"everyone": map[string]any{"follow": []string{}},
+		"programs": []any{map[string]any{"issuer": issuer, "account": "reports@example-project.iam.gserviceaccount.com"}},
+		"dispatch": dispatchDocument(t),
+	})
+	for _, row := range []struct {
+		name string
+		args []string
+		exit int
+	}{
+		{"the issuer of the stack", []string{"--google-oidc-issuer", issuer}, 0},
+		{"with the spaces that the broker takes too", []string{"--google-oidc-issuer", " " + issuer + "\n"}, 0},
+		{"a stack that sets none", nil, 1},
+		{"an empty one, as an unset variable gives it", []string{"--google-oidc-issuer", ""}, 1},
+	} {
+		code, stdout, stderr := runRecordsCheck(t, append([]string{programRecordsCheckCommand, file, "--nats-services", recordsServices}, row.args...)...)
+		if code != row.exit || stdout != "" {
+			t.Errorf("%s: exit %d with %q and %q, want exit %d", row.name, code, stdout, stderr, row.exit)
+		}
+	}
+}
+
 func TestProgramRecordsCheckRefusesAWrongCall(t *testing.T) {
 	t.Parallel()
 	file := recordsFile(t, "system:serviceaccount:billing:watch", "notifications.team.program.billing", dispatchDocument(t))
@@ -121,12 +213,15 @@ func TestProgramRecordsCheckRefusesAWrongCall(t *testing.T) {
 	for name, args := range map[string][]string{
 		"no command":               {},
 		"another command":          {"list"},
+		"the first file and more":  {"first", file},
 		"no file":                  append([]string{"check"}, services...),
 		"two files":                append([]string{"check", file, file}, services...),
 		"no services":              {"check", file},
 		"an empty list":            {"check", file, "--nats-services", " "},
 		"a second grant":           append([]string{"check", file, "--new-grant", grant, "--old-grant", grant}, services...),
 		"services of another form": {"check", file, "--nats-services", "dispatch"},
+		"no issuer value":          {"check", file, "--nats-services", recordsServices, "--google-oidc-issuer"},
+		"an issuer with a query":   append([]string{"check", file, "--google-oidc-issuer", "https://issuer.example?key=hidden"}, services...),
 	} {
 		code, stdout, stderr := runRecordsCheck(t, args...)
 		if code != 2 || stdout != "" || stderr == "" {

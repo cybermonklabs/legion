@@ -36,12 +36,14 @@ callout_after_natsd() {
   await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its WebSocket address' nats_wss_in
   callout_wss_url=$awaited
   echo "dev-stack: natsd WebSocket $callout_wss_url" >&2
+  "$BIN_DIR/broker" program-records first >"$callout_dir/program-records.json"
   callout_broker_env=(
     BROKER_NATS_URLS="$NATS_URL"
     BROKER_NATS_SEED_FILE="$callout_dir/service.seed"
     BROKER_NATS_ISSUER_SEED_FILE="$callout_dir/issuer.seed"
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
     BROKER_NATS_SERVICES="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/$DISPATCH_MACHINE_ID/*=$API_ACCOUNT"
+    BROKER_NATS_PROGRAM_RECORDS_FILE="$callout_dir/program-records.json"
     BROKER_NATS_LEGION_PROJECTS="$EXCHANGE_PROJECT $PRIV_PROJECT"
     BROKER_NATS_LISTENER_MACHINE_IDS="$LISTENER_MACHINE_ID $DISPATCH_MACHINE_ID"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
