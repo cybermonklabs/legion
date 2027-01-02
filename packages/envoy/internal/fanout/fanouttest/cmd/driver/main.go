@@ -48,10 +48,16 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	cfg := driver.Config{Word: os.Getenv(wordVariable)}
 	var listen, servers, logServers, clocks, replay, arrangement, share string
 	var short time.Duration
+	var login driver.Login
 	flags.StringVar(&listen, "listen", "", "the address and port at which it takes commands, whose word is in "+wordVariable+" (required)")
 	flags.StringVar(&cfg.Out, "out", "", "the directory of the record, which holds none yet (required)")
 	flags.StringVar(&servers, "servers", "", "the URLs of the servers that the sessions sign in to, with a comma between them (required)")
+	flags.StringVar(&login.Auth, "auth", "", "the address of the auth service at which each session signs in, such as https://auth.example. Without it none signs in, and the servers let each in as it is")
+	flags.StringVar(&login.Pod, "pod-token", "", "the file with the pod's token that each session shows to the auth service (required with -auth)")
+	flags.StringVar(&login.ProxyHeader, "auth-proxy-header", "", "the header in which the auth service reads a caller's address, its BROKER_TRUSTED_PROXY_HEADER: each session then names an address of its own. Without it all share the limit of one address, 60 tokens at once and then 2 a second")
+	flags.StringVar(&login.Registrar, "registrar-token", "", "the file with the token of an account that may register sessions for that pod: the driver then registers each one before it takes commands")
 	flags.StringVar(&logServers, "log-servers", "", "the URLs of the log's servers, where these are others: \"send\" writes there")
+	flags.StringVar(&cfg.LogToken, "log-token", "", "the file with the token of a service that may write the agents' topics at the log's servers: \"send\" signs in with it, and reads it anew each time")
 	flags.StringVar(&clocks, "clocks", "", "the addresses of each \"pace server\" of the run, with a comma between them, whose clocks it reads every ten seconds")
 	flags.StringVar(&replay, "replay", "", "the staged day whose sessions and topics it takes")
 	flags.StringVar(&arrangement, "arrangement", "", "the load of \"pace run\" whose window and sets it takes from the day (required with -replay)")
@@ -70,6 +76,8 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return refuse("-listen, -out, -servers and a word in %s are required, and nothing else beside the flags", wordVariable)
 	case (replay == "") != (arrangement == ""):
 		return refuse("-replay and -arrangement go together")
+	case (login.Auth == "") != (login.Pod == "") || login.Registrar+login.ProxyHeader != "" && login.Auth == "":
+		return refuse("-auth and -pod-token go together, and -registrar-token and -auth-proxy-header only with them")
 	case cfg.Sessions < 0:
 		return refuse("-sessions is %d, want 0 or more", cfg.Sessions)
 	}
@@ -77,6 +85,9 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 		return refuse("-share is %q, want a share and how many there are, such as 0/1", share)
 	}
 	cfg.Servers = strings.Split(servers, ",")
+	if login.Auth != "" {
+		cfg.Login = &login
+	}
 	for _, list := range []struct {
 		text string
 		into *[]string
@@ -105,9 +116,13 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 	if err != nil {
 		return fail(err)
 	}
+	fmt.Fprintf(stderr, "driver run: %s\n", driver.Build())
 	d, err := driver.New(cfg)
 	if err != nil {
 		return fail(errors.Join(err, listener.Close()))
+	}
+	if err := d.Register(ctx); err != nil {
+		return fail(errors.Join(err, d.End(), listener.Close()))
 	}
 	ended := make(chan struct{})
 	server := &http.Server{Handler: d.Handler(sync.OnceFunc(func() { close(ended) }))}
@@ -126,7 +141,7 @@ func run(ctx context.Context, args []string, stderr io.Writer) int {
 }
 
 func tell(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	commands := []string{driver.AskCome, driver.AskLeave, driver.AskPlay, driver.AskSend, driver.AskState, driver.AskEnd}
+	commands := []string{driver.AskCome, driver.AskLeave, driver.AskForget, driver.AskPlay, driver.AskSend, driver.AskState, driver.AskEnd}
 	usage := "usage: driver tell -at=<address>[,<address>] [flags] " + strings.Join(commands, "|")
 	flags := flag.NewFlagSet("driver tell", flag.ContinueOnError)
 	flags.SetOutput(stderr)

@@ -1,5 +1,5 @@
+import type { GraphEdge } from "@legion/contracts";
 import { everyRow, type ListPage } from "@legion/contracts/whole-list";
-import type { GraphEdge } from "../../web/src/api/types";
 import { issueProject } from "../../web/src/lib/issue-key";
 import {
   devSignInCookie,

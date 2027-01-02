@@ -55,14 +55,6 @@ export function hostText(message: unknown, role: string): string | undefined {
     : undefined;
 }
 
-export function messageKey(message: unknown): string {
-  if (typeof message !== "object" || message === null) return "";
-  const role = "role" in message ? String(message.role) : "";
-  const timestamp = "timestamp" in message ? String(message.timestamp) : "";
-  const call = "toolCallId" in message ? `#${String(message.toolCallId)}` : "";
-  return `${role}@${timestamp}${call}`;
-}
-
 export function sideTurnStart(messages: readonly unknown[]): number | undefined {
   let prompt = messages.length - 1;
   while (prompt >= 0 && isPerRequestMessage(messages[prompt])) prompt -= 1;

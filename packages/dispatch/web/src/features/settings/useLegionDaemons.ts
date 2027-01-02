@@ -1,8 +1,8 @@
+import type { LegionSetting } from "@legion/contracts";
+import type { ProjectV2 } from "@legion/contracts/dispatch-api-v2";
 import { useQueries, useQuery } from "@tanstack/react-query";
-
 import { errorWorthRetry } from "../../api/client";
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
-import type { LegionSetting, ProjectV2 } from "../../api/types";
 
 export interface LegionDaemons {
   readonly daemons: readonly LegionSetting[] | undefined;
