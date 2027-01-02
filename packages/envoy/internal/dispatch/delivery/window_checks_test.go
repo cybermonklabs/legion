@@ -1035,4 +1035,59 @@ func TestWindowSnapshotBoundsSettlementWork(t *testing.T) {
 		t.Fatalf("snapshot read %d open heads and handled %.0f rows, want at most %d:\n%s", count, work, count*100, explaintest.Outline(t, plan))
 	}
 	t.Logf("snapshot read %d open heads and handled %.0f plan rows", count, work)
+	contextPlans := 0
+	for _, node := range nodes {
+		if node.SubplanName != "CTE repository_evidence" {
+			continue
+		}
+		contextPlans++
+		if node.Loops != 1 || node.Rows != 1 {
+			t.Fatalf("repository evidence produced %.0f rows in %.0f loops, want one row once", node.Rows, node.Loops)
+		}
+	}
+	if contextPlans != 1 {
+		t.Fatalf("snapshot used %d repository evidence materializations for %d open heads; want one", contextPlans, count)
+	}
+	t.Logf("snapshot materialized repository evidence once for %d open heads", count)
+
+	if _, err := pool.Exec(ctx, `insert into ci_check_suites (check_suite_id, repository_id, repo, head_sha,
+		app_id, app_slug, status, conclusion, latest_check_runs_count, lists_pull_request, updated_at,
+		first_stored_at, last_delivery_at, last_message_at, stream_seq, stream_epoch, delivery)
+		values (517, 517, $1, 'head-1', 15368, 'github-actions', 'completed', 'success', 1, true,
+			now(), now(), now(), now(), 1, 1, 'snapshot-alias')`, repo); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_head_evidence (repo, head_sha, generation)
+		values ('id:517', 'head-1', 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if tag, err := pool.Exec(ctx, `update pull_request_event_window_checks c
+		set settlement = jsonb_set(c.settlement, '{evidence}',
+			(select to_jsonb(stamp) from ci_window_evidence_stamp(c.repo, c.head_sha) stamp))
+		where c.repo = $1 and c.number = 1 and c.head_sha = 'head-1'`, repo); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("seed one projection with aliased evidence: %v, %v", tag, err)
+	}
+	requireAlias := func(current bool) {
+		t.Helper()
+		var scalar bool
+		if err := pool.QueryRow(ctx, `select ci_window_evidence_current(repo, head_sha, settlement)
+			from pull_request_event_window_checks where repo = $1 and number = 1 and head_sha = 'head-1'`, repo).Scan(&scalar); err != nil || scalar != current {
+			t.Fatalf("scalar alias current = %t (%v), want %t", scalar, err, current)
+		}
+		pulls, err := readWindowPullRequests(ctx, pool, query, repo)
+		if err != nil || len(pulls) != count || pulls[0].Head.Number != 1 || pulls[0].Facts == nil {
+			t.Fatalf("snapshot with alias returned %d heads (%v), want %d starting at #1 with facts", len(pulls), err, count)
+		}
+		facts := pulls[0].Facts
+		if (facts.ChecksHead == "head-1") != current || slices.Contains(facts.Unread, mergewindow.UnreadChecks) == current {
+			t.Fatalf("snapshot alias current = %t, got %+v", current, facts)
+		}
+	}
+	requireAlias(true)
+	if tag, err := pool.Exec(ctx, `update ci_head_evidence set generation = 2
+		where repo = 'id:517' and head_sha = 'head-1'`); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("advance one aliased generation: %v, %v", tag, err)
+	}
+	requireAlias(false)
+	t.Log("scalar and snapshot accepted current and rejected advanced aliased evidence")
 }

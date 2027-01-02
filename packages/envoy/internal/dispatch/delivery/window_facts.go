@@ -960,6 +960,8 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 	return `
 		with mode as materialized (
 			select serving from ci_lane_serving
+		), repository_evidence as materialized (
+			select e.* from mode cross join lateral ci_window_evidence_context($1) e where mode.serving
 		)
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
@@ -1007,7 +1009,11 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
 				limit 1
 			) selected
-			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
+			where case when mode.serving then (
+				select checked.is_current from repository_evidence e
+				cross join lateral ci_window_evidence_current_in_context($1, selected.head_sha, selected.settlement,
+					e.repository_id, e.lane_generation, e.gap_to, e.stream_epoch) checked
+			) else true end
 		) c on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`
