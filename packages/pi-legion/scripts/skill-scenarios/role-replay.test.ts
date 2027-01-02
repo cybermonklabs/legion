@@ -358,6 +358,46 @@ test("collection preserves GitHub run status separately from --jq display output
   );
 });
 
+test("collection keeps the final message's text when the model also thinks", () => {
+  const dir = scratch();
+  const app = path.join(import.meta.dir, "role-replay.ts");
+  mkdirSync(path.join(dir, "sessions"));
+  writeFileSync(path.join(dir, "sha-map.json"), "{}\n");
+  writeFileSync(path.join(dir, "out.txt"), "exit=0\n");
+  const turn = (content: unknown) =>
+    JSON.stringify({
+      type: "message",
+      message: { role: "assistant", model: "fixture", provider: "standin", content },
+    });
+  writeFileSync(
+    path.join(dir, "sessions/turn.jsonl"),
+    [
+      turn([
+        { type: "thinking", thinking: "Which record first?" },
+        { type: "text", text: "I read one issue record." },
+        { type: "toolCall", id: "t1", name: "read", arguments: {} },
+      ]),
+      turn([
+        { type: "thinking", thinking: "That is all." },
+        { type: "text", text: "Done." },
+        { type: "text", text: "Nothing else changed." },
+      ]),
+      "",
+    ].join("\n")
+  );
+  const result = Bun.spawnSync(
+    [process.execPath, app, "collect", dir, "role-replay-X02-old-old-1", "shared"],
+    { cwd: dir, timeout: 10_000 }
+  );
+  expect({ exit: result.exitCode, stderr: result.stderr.toString() }).toEqual({
+    exit: 0,
+    stderr: "",
+  });
+  expect(readFileSync(path.join(dir, "last-text.txt"), "utf8")).toBe(
+    "Done.\nNothing else changed."
+  );
+});
+
 test.each([
   ["an unrelated run", "53", null],
   ["a refused operation", "52", "forbidden"],

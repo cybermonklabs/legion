@@ -294,7 +294,11 @@ function collect(run: string, name: string, group: string) {
         cost += amount;
         priced = true;
       }
-      final = contentText(message.content ?? []) ?? "";
+      // The final message is the text the agent wrote. Thinking and tool calls are no part of it,
+      // and contentText gives nothing for content that is not all text.
+      final = (message.content ?? [])
+        .flatMap((part) => (part.type === "text" && part.text !== undefined ? [part.text] : []))
+        .join("\n");
       for (const part of message.content ?? []) {
         if (part.type !== "toolCall") continue;
         const p = object(part);
