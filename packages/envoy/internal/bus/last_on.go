@@ -17,6 +17,9 @@ type LastOn struct {
 }
 
 func (on LastOn) set(header nats.Header) {
+	if on.Sequence < 1<<62 {
+		return
+	}
 	header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(on.Sequence, 10))
 	header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, on.Subject)
 }
