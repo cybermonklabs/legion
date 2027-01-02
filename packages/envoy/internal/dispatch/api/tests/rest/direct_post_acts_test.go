@@ -596,19 +596,21 @@ func TestTheFirstRetryOfAnAnswerOnAnIssueWaitsForAnUnknownSession(t *testing.T) 
 			statement string
 			values    []any
 		}{
-			{&root, `insert into messages (issue_key, author, body, target)
-				values ($1, '{"kind":"user","id":"alice"}', 'Which build?', $2) returning id::text`, []any{rig.Issue, "session:" + session}},
-			{&answer, `insert into messages (issue_key, author, body, target, in_reply_to)
-				select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), 'Build one.', target, id
-				from messages where id = $1 returning id::text`, []any{&root, session}},
+			{&root, `insert into comments (issue_key, author, body, moved)
+				values ($1, '{"kind":"user","id":"alice"}', 'Which build?', true) returning id::text`, []any{rig.Issue}},
+			{&answer, `insert into comments (issue_key, author, body, reply_to, answers, answer_target, moved)
+				select issue_key, jsonb_build_object('kind', 'session', 'id', $2::text), 'Build one.', id, id, 'session:' || $2::text, true
+				from comments where id = $1 returning id::text`, []any{&root, session}},
 		} {
 			if err := rig.Database.Pool.QueryRow(t.Context(), write.statement, write.values...).Scan(write.id); err != nil {
 				t.Fatalf("write the older build's post: %v", err)
 			}
 		}
+		apitest.SeedExec(t, rig.Database, "write the mention of the session", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, 'session:' || $2::text, 'steer', $2)`, root, session)
 		apitest.SeedExec(t, rig.Database, "write the answered attempt", `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, reply_id, requested_by)
-			values ($1, 1, 'steer', $2, 'sent', $3, '{"kind":"user","id":"alice"}')`, root, session, answer)
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, reply_id, requested_by, queues_unknown_session)
+			values ($1, 'session:' || $2::text, 1, 'steer', $2, 'sent', $3, '{"kind":"user","id":"alice"}', true)`, root, session, answer)
 		return answer
 	}
 	for _, row := range []struct {
