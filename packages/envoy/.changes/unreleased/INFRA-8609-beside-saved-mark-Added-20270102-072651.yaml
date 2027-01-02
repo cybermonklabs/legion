@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  `envoy-agent` tells Dispatch when the conversation has a person's message or post ("saved"), and
+  when the launcher ran a person's `!` command, before the command's answer. A person's message
+  that never goes into the conversation gets its reason as the attempt's error.
+time: 2027-01-02T07:26:51Z
+custom:
+  Issue: INFRA-8609

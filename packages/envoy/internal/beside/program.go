@@ -166,12 +166,14 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l.http = &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var run func(Errand) bool
+	var reported func(Errand, string) bool
 	if s.DispatchURL != "" {
 		run = func(errand Errand) bool { return l.run(ctx, errand) }
+		reported = func(errand Errand, refused string) bool { return l.reported(ctx, errand, refused) }
 	}
 	mail := MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
-		Run: run, Shell: shell,
+		Run: run, Shell: shell, Reported: reported,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
@@ -475,7 +477,7 @@ func refusedText(reason string) string {
 
 func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason string) bool {
 	text := "Your message " + e.EventID + " did not go into this session's conversation: " + refusedText(reason) + "."
-	told, _ := l.tell(ctx, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
+	told, _ := l.tell(ctx, http.MethodPost, l.ListenerURL+"/v1/messages/send", listenerwire.SendRequest{
 		TargetSession: e.SourceSession,
 		MessageBody: listenerwire.MessageBody{
 			Source: "agent", SourceSession: l.session, Message: text, InReplyTo: new(e.EventID), IdempotencyKey: "refused-" + l.session + "-" + e.EventID,
@@ -484,11 +486,28 @@ func (l *link) refused(ctx context.Context, e listenerwire.Envelope, reason stri
 	return told
 }
 
+// reported tells Dispatch that the conversation has a person's post, or, with refused, why it never goes in. It answers
+// false when ctx ends before Dispatch took it.
+func (l *link) reported(ctx context.Context, errand Errand, refused string) bool {
+	actor := map[string]string{"kind": "session", "id": l.session}
+	if refused == "" || refused == "taken_back" {
+		address := fmt.Sprintf("%s/api/v2/%s/deliveries/%d/state", l.DispatchURL, errand.Post, errand.Attempt)
+		told, _ := l.tell(ctx, http.MethodPut, address, map[string]any{"actor": actor, "state": "saved"})
+		return told
+	}
+	reply := map[string]any{"actor": actor, "attempt": errand.Attempt, "error": refusedText(refused)}
+	if errand.Target != "" {
+		reply["target"] = errand.Target
+	}
+	told, _ := l.tell(ctx, http.MethodPost, l.DispatchURL+"/api/v2/"+errand.Reply, reply)
+	return told
+}
+
 // tell sends what a sender has to hear until the server took it or refused it for good. told is false when ctx ends
 // before that.
-func (l *link) tell(ctx context.Context, address string, body any) (told bool, refused *refusal) {
+func (l *link) tell(ctx context.Context, method, address string, body any) (told bool, refused *refusal) {
 	for wait := time.Second; ; wait = min(2*wait, longestAsk) {
-		_, err := l.fetch(ctx, http.MethodPost, address, body)
+		_, err := l.fetch(ctx, method, address, body)
 		switch {
 		case err == nil:
 			return true, nil

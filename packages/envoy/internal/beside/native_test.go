@@ -145,6 +145,19 @@ func TestAnErrandOfTheNativePathIsDoneOnceBesideTheConversation(t *testing.T) {
 	}
 }
 
+func TestDispatchHearsThatTheConversationHasAPersonsMessageOfTheNativePath(t *testing.T) {
+	t.Parallel()
+	dispatch := &dispatched{}
+	p, h := startNativePod(t, "", func(p *pod) { p.dispatch.Config.Handler = dispatch })
+	h.brings(t, forHub(changed(t, fromPerson(t, "d1", "ana@example.com", "Please start."), asDelivery("steer"))))
+	p.awaitWaiting(t, 1)
+	require.Empty(t, dispatch.all(), "Dispatch hears of a message that the conversation does not have")
+	p.save()
+	h.awaitHandled(t, 1)
+	require.Len(t, dispatch.all(), 1)
+	require.Regexp(t, `^PUT /api/v2/messages/d1/deliveries/\d+/state .*"state":"saved"`, dispatch.all()[0])
+}
+
 func TestTheAgentHearsThatAMessageCanBeARepeat(t *testing.T) {
 	t.Parallel()
 	for word, line := range map[string]string{
