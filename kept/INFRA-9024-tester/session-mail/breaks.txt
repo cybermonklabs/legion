@@ -1,0 +1,7 @@
+Breaks of the library at 47963a6005ec, each played with the tests RI14 and MV6 (look3/breaks.py), clone clean afterwards:
+R1 the refused sign-in is not told -> RI14 red: the host hears [] of refused sign-ins, want the reasons ["projects"]
+R2 it is told at every try -> RI14 red: it hears it again 5 seconds later
+R3 it is never told again after a connection stood -> RI14 red
+R4 the reason is lost (first try did not compile, played again) -> see the line added below
+R5 the unknown path is not told -> MV6 red: the host hears [] of its path
+Unbroken: both tests pass.

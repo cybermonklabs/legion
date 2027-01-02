@@ -1,0 +1,9 @@
+first live wave: n 43380 within 10 s of the log: 7100 within 20: 15405
+return 4: shown as having all too early 2497 first shown at s 10.3 last such message got at s 117.8
+  at second 30 shown as having all and lacking: 747
+  at second 60 shown as having all and lacking: 992
+  at second 90 shown as having all and lacking: 1147
+  at second 120 shown as having all and lacking: 0
+  at second 150 shown as having all and lacking: 0
+messages lacking at the end of the control 21690 ; sessions named with an empty third column in return 2 21690
+return 3: latest session whose mail was not there when it asked, s from the start of return 3 31.262592876

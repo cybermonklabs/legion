@@ -1,0 +1,42 @@
+sessions in returns 21690 returns per session Counter({4: 21690})
+sent 151900 messages 151910 per session sent Counter({7: 21700})
+return 1: first asks 02:04:11, last 200.0 s later
+return 2: first asks 02:07:34, last 1.5 s later
+return 3: first asks 02:07:44, last 200.0 s later
+return 4: first asks 02:11:08, last 1.0 s later
+mail sent before return 1: 86760; in the record 86760, lacking 0, with a receipt 86760, other number 0
+    got before that return: from the log to the host: 43380, half 25.14 s, 99 of 100 57.59 s, last 57.61 s ; got after it began: 43380
+mail sent before return 2: 21690; in the record 21690, lacking 0, with a receipt 21690, other number 0
+    got before that return: from the log to the host: none ; got after it began: 21690
+mail sent before return 4: 43380; in the record 43380, lacking 0, with a receipt 43380, other number 0
+    got before that return: from the log to the host: none ; got after it began: 43380
+return 1: 21690 sessions; all mail: 21690, half 0.08 s, 99 of 100 0.34 s, last 1.41 s ; last receipt: 21690, half 0.13 s, 99 of 100 0.50 s, last 1.44 s ; without all their mail 0 ; with mail and no receipt 0
+    lines of the record got in it 43390
+return 2: 21690 sessions; all mail: none ; last receipt: none ; without all their mail 21690 ; with mail and no receipt 0
+    lines of the record got in it 0
+return 3: 21690 sessions; all mail: 21690, half 0.08 s, 99 of 100 1.65 s, last 4.04 s ; last receipt: 19348, half 0.09 s, 99 of 100 1.86 s, last 4.17 s ; without all their mail 0 ; with mail and no receipt 2342
+    lines of the record got in it 21690
+return 4: 21690 sessions; all mail: 21690, half 196.24 s, 99 of 100 264.02 s, last 291.16 s ; last receipt: 19386, half 210.72 s, 99 of 100 264.89 s, last 291.18 s ; without all their mail 0 ; with mail and no receipt 2304
+    lines of the record got in it 43390
+messages that stand there twice 0 ; of these against the rule 0 []
+sessions that lack mail at the end 0 ; named by the last return 0 ; the same True ; only lacking [] ; only named []
+lines of mail that send did not write, by kind of session {'ends': 10, 'stays': 20, 'changes': 40, 'comes': 10}
+receipt before got 0 ; got before sent by more than 1 s 0
+words {'last_handled': 65070, 'mail_still': 17838, 'mail_moves': 17838}
+late, before the first return: most 49 ms, seconds over 100 ms: 0 of 503
+late, from return 1: most 41 ms, seconds over 100 ms: 0 of 201
+late, from return 2: most 152 ms, seconds over 100 ms: 1 of 11
+late, from return 3: most 110 ms, seconds over 100 ms: 1 of 202
+late, from return 4: most 186 ms, seconds over 100 ms: 1 of 291
+machine {'cpu_max': '3000000 100000', 'usable': 30, 'cores': 18.365689293611695, 'peak_cores': 29.45387122754187, 'node_cores': 60, 'node_busy': 21.517587908660623, 'peak_node_busy': 42.10475135683557}
+cores of the container, before the first return: mean 14.4, most 27.2
+cores of the whole machine, before the first return: mean 16.3, most 32.7
+cores of the container, from return 1: mean 21.8, most 25.8
+cores of the whole machine, from return 1: mean 28.4, most 40.4
+cores of the container, from return 2: mean 12.8, most 21.8
+cores of the whole machine, from return 2: mean 19.0, most 31.7
+cores of the container, from return 3: mean 21.5, most 26.1
+cores of the whole machine, from return 3: mean 22.8, most 40.2
+cores of the container, from return 4: mean 20.8, most 29.5
+cores of the whole machine, from return 4: mean 24.9, most 42.1
+clock readings 122 {'at': '2027-01-02T01:55:45.850905657Z', 'ahead': [3.897e-05], 'unknown': [9.239e-05]}
