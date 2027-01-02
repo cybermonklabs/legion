@@ -1028,3 +1028,23 @@ test("an error outside of every test fails its file, and no other", () => {
     project.remove();
   }
 }, 60_000);
+
+test("a test file that `bun test` never came to fails, also where it ends well", () => {
+  const files = {
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/test/first.test.ts": `${imports}test("leaves", () => process.exit(0));\n`,
+    "app/test/second.test.ts": `${imports}test("fails", () => expect(1).toBe(2));\n`,
+  };
+  const project = new Project(files, 1);
+  try {
+    expect(project.run()).toMatchObject({ failed: ["first", "second"], exitCode: 1 });
+    project.write("app/test/first.test.ts", `${imports}test("named", () => {});\n`);
+    project.write("app/test/second.test.ts", `${imports}test("other", () => {});\n`);
+    // A file in which the pattern names no test came to its end all the same.
+    project.flags = ["-t", "named"];
+    expect(project.run()).toMatchObject({ ran: ["first", "second"], failed: [], exitCode: 0 });
+  } finally {
+    project.remove();
+  }
+}, 60_000);

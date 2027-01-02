@@ -400,7 +400,8 @@ async function run(id: number, set: TestSet, paths: string[]) {
         ({ path, said, cases = [] }) =>
           cases.some(({ ended }) => ended === "fail") ||
           erred.has(named.get(path)!) ||
-          (!said && code !== 0)
+          // Code that ends the process with 0 also takes the files that `bun test` had not come to, and it then ends well.
+          (!said && (code !== 0 || !cases.length))
       )
       .map(({ unit }) => unit)
   );
