@@ -105,24 +105,55 @@ func TestTheBootGoesOnByTheRanksWhileDispatchCanReadNoOrder(t *testing.T) {
 	requireCaptureLine(t, w, "after the next order", captureNext)
 }
 
-func TestALineWithAnIssueWhoseRankIsUnreadKeepsItsOrder(t *testing.T) {
+func TestALineWithAnIssueWhoseRankIsUnreadKeepsItsPlaces(t *testing.T) {
 	t.Parallel()
 	const unread, reason = "CAPTURE-3", "the dependency closure exceeds the delivery rank issue limit"
-	answer := captureRanksWithoutOrder()
-	answer.Ranks.Order = slices.DeleteFunc(answer.Ranks.Order, func(placed issues.PlacedIssue) bool { return placed.Issue == unread })
-	answer.Ranks.Unread = []issues.UnreadIssue{{Issue: unread, RankUnread: issues.RankUnread{Code: "RANK_BOUND", Reason: reason}}}
-	w := captureRuntime(t, func(rw http.ResponseWriter, r *http.Request) { writeFixtureWork(t, rw, r, answer) })
-	storeCaptureOrder(t, w, 7, captureStored)
-	if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
-		t.Fatalf("the boot's reconcile: %v", err)
+	without := captureRanksWithoutOrder()
+	without.Ranks.Order = slices.DeleteFunc(without.Ranks.Order, func(placed issues.PlacedIssue) bool { return placed.Issue == unread })
+	without.Ranks.Unread = []issues.UnreadIssue{{Issue: unread, RankUnread: issues.RankUnread{Code: "RANK_BOUND", Reason: reason}}}
+	requireKept := func(t *testing.T, w *workflowRuntime, when string, want []string) {
+		t.Helper()
+		testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the daemon to say why it has no newer rank", func() bool {
+			state := captureState(t, w)
+			return state.Unread != nil && strings.Contains(state.Unread.Reason, reason)
+		})
+		requireCaptureLine(t, w, when, want)
+		if line := startingLine(t, w); !slices.Contains(line, unread) {
+			t.Fatalf("the starting part of the line %s = %v, want %s in it", when, line, unread)
+		}
 	}
 
-	startFixtureRankReader(t, w)
-	testwait.WithinPolling(t, 30*time.Second, 20*time.Millisecond, "the daemon to say why the line has no newer order", func() bool {
-		state := captureState(t, w)
-		return state.Unread != nil && strings.Contains(state.Unread.Reason, reason)
+	t.Run("after an order, the line has the places of a daemon without one", func(t *testing.T) {
+		t.Parallel()
+		w := captureRuntime(t, func(rw http.ResponseWriter, r *http.Request) { writeFixtureWork(t, rw, r, without) })
+		storeCaptureOrder(t, w, 7, captureStored)
+		if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
+			t.Fatalf("the boot's reconcile: %v", err)
+		}
+		places := startingLine(t, w)
+		startFixtureRankReader(t, w)
+		requireKept(t, w, "after an order", places)
 	})
-	requireCaptureLine(t, w, "with an issue whose rank is unread", captureStored)
+
+	t.Run("after ranks, the line keeps them", func(t *testing.T) {
+		t.Parallel()
+		var work atomic.Pointer[issues.ProjectWork]
+		whole := captureRanksWithoutOrder()
+		work.Store(&whole)
+		w := captureRuntime(t, func(rw http.ResponseWriter, r *http.Request) { writeFixtureWork(t, rw, r, *work.Load()) })
+		if err := w.reconcileTaskAdmissionAtBoot(context.Background()); err != nil {
+			t.Fatalf("the boot's reconcile: %v", err)
+		}
+		startFixtureRankReader(t, w)
+		awaitCaptureRanks(t, w)
+
+		work.Store(&without)
+		if _, err := w.applyAdmissionFact(t.Context(), "delivery-rank", "a change of the project's ranks",
+			intake.ProjectUpdated{Project: "CAPTURE", Seq: 2, AsksReread: true}); err != nil {
+			t.Fatalf("apply the change of the project's ranks: %v", err)
+		}
+		requireKept(t, w, "after ranks", captureRanks)
+	})
 }
 
 func TestARunningDaemonFollowsTheRanksWhileDispatchCanReadNoOrder(t *testing.T) {
