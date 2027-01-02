@@ -1,5 +1,5 @@
 Fault: After the launcher has asked once about a waiting task and the agent leaves it unanswered, the launcher ends the agent program and starts a new one for the same conversation
-Expect: open_task_test.go:558: the program got 2 prompts, want 3
+Expect: the program got 2 prompts, want 3
 diff --git a/packages/daemon/internal/agentrun/open_task.go b/packages/daemon/internal/agentrun/open_task.go
 index 9e6746352397..6e82a0bafb57 100644
 --- a/packages/daemon/internal/agentrun/open_task.go
