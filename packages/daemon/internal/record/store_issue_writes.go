@@ -320,15 +320,19 @@ func (s *Postgres) ResumeStopped(ctx context.Context, tx pgx.Tx, key string) ([]
 	return []string{key}, nil
 }
 
-// HoldStopSeq records seq, the sequence in key's own Dispatch event log of the stop event of by that
-// holds key, while by holds it: by's own stop event where key is by, else key's own issue.stopped
-// notice of by's stop. It never lowers the sequence it holds. A todo of key clears the hold only
-// when it is later than that event (record.Issue.TodoClearsHold).
+// HoldStopSeq records seq, the sequence in key's own Dispatch event log of a stop event of by that
+// reached key: by's own stop event where key is by, else key's own issue.stopped notice of by's stop.
+// Where another issue's stop holds a root at a known event, the later stop raises that event to its own
+// sequence, so a todo older than either stop leaves the hold. A hold of another issue whose event is
+// not known (stop_seq 0) stays unknown: its own notice may still come after that todo. On a child, by
+// has to be the issue whose stop holds it. The sequence never goes down. A todo of key clears the hold
+// only when it is later (record.Issue.TodoClearsHold).
 func (s *Postgres) HoldStopSeq(ctx context.Context, tx pgx.Tx, key, by string, seq int64) (bool, error) {
 	if seq <= 0 {
 		return false, fmt.Errorf("record the stop of %s by %s: the event carries no sequence of %s's own log", key, by, key)
 	}
-	tag, err := tx.Exec(ctx, `update issues set stop_seq = $3 where key = $1 and stopped_by = $2 and stop_seq < $3`, key, by, seq)
+	tag, err := tx.Exec(ctx, `update issues set stop_seq = $3 where key = $1 and stop_seq < $3
+		and (stopped_by = $2 or stopped_by <> '' and stop_seq > 0 and key = tree)`, key, by, seq)
 	if err != nil {
 		return false, fmt.Errorf("record the stop of %s by %s at its own %d: %w", key, by, seq, err)
 	}

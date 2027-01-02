@@ -34,35 +34,40 @@ import (
 
 func TestABoardReopenGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
 	t.Parallel()
-	t.Run("all-ended", func(t *testing.T) { exerciseBoardReopen(t, true, false, "") })
+	t.Run("all-ended", func(t *testing.T) { exerciseBoardReopen(t, true, false, false, "") })
+}
+
+func TestABoardReopenOfALinkedRootGivesItsArchitectItsTurnBeforeAnotherClose(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, false, true, "")
 }
 
 func TestABoardReopenWithARunningRetroGivesTheRootArchitectItsTurn(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, false, false, "")
+	exerciseBoardReopen(t, false, false, false, "")
 }
 
 func TestABoardReopenViaBacklogGivesTheRootArchitectItsTurnBeforeAnotherClose(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, true, "")
+	exerciseBoardReopen(t, true, true, false, "")
 }
 
 func TestAPersonCanCloseAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, false, record.DoneStatus)
+	exerciseBoardReopen(t, true, false, false, record.DoneStatus)
 }
 
 func TestAPersonCanIceboxAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, false, "icebox")
+	exerciseBoardReopen(t, true, false, false, "icebox")
 }
 
 func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, false, "architect-died")
+	exerciseBoardReopen(t, true, false, false, "architect-died")
 }
 
-func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
+func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog, linked bool, exit string) {
 	t.Helper()
 	var listener *idleRigListener
 	var workflowReads, closeReads, closeRechecks atomic.Uint64
@@ -135,6 +140,14 @@ Review the change.
 		t.Fatalf("register plan = %d %s", status, body)
 	}
 	approveTypedPlan(r)
+	if linked {
+		var parent, child scratchIssue
+		r.person(http.MethodPost, "/api/v1/issues", map[string]string{"project": r.cfg.Project, "title": "The larger widget"}, http.StatusCreated, &parent)
+		r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"parent": parent.Key}, http.StatusOK, &child)
+		if child.Parent == nil || *child.Parent != parent.Key {
+			t.Fatalf("%s is not linked under %s: %+v", issue, parent.Key, child)
+		}
+	}
 	work := takeAttestationTask(r, client, "work", claim.RoleImplementer, base, 0)
 	workReceipt := work.submit(t, client, report.Facts{Summary: "Implemented the change.", Commit: head, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: pull}})

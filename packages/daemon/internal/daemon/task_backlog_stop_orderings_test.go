@@ -32,7 +32,7 @@ func TestBacklogStopNoOrderingLeavesAStoppedIssueAtWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := rig.w.applyUnseenListedStatus(t.Context(), intake.ListedIssue(summaryOf(row))); err != nil {
+		if err := rig.w.applyUnseenListedStatus(t.Context(), rig.w.taskSnapshotOnce(key), intake.ListedIssue(summaryOf(row))); err != nil {
 			t.Fatal(err)
 		}
 		rig.settle(t)

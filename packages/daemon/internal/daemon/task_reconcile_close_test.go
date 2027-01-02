@@ -681,8 +681,10 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 		role      claim.Role
 		cancelled bool
 		keeps     bool
+		parent    string
 	}{
 		{name: "the bound session", keeps: true},
+		{name: "the bound session of a root that a task binds", keeps: true, parent: "LEGION-70"},
 		{name: "a bound legacy production tester", role: claim.RoleTester, keeps: true},
 		{name: "an ended legacy production launch", role: claim.RoleTester, change: func(l *dispatch.WorkflowLaunch, now time.Time) { l.EndedAt = &now }},
 		{name: "another session", change: func(l *dispatch.WorkflowLaunch, _ time.Time) { l.Session = "ses-other" }},
@@ -702,7 +704,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			now := time.Now().UTC().Truncate(time.Microsecond)
 			pool := isolatedOutboxPool(t)
 			records := record.NewStore()
-			root := record.Issue{Key: issue, Project: project, Tree: issue, Title: "Build",
+			root := record.Issue{Key: issue, Project: project, Tree: issue, Parent: record.ParentOf(tc.parent), Title: "Build",
 				Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main", Generation: 1,
 				Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Implementing, Rank: "U", LastDispatchSeq: 1}
 			putOutboxIssue(t, pool, records, root)
@@ -784,6 +786,9 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 					TeamProject: project, TeamRun: take.TeamRun, Launches: []dispatch.WorkflowLaunch{shown},
 					Definition: dispatch.WorkflowTask{ID: task, BlockID: task, Role: string(role)}}},
 			}
+			if tc.parent != "" {
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: tc.parent, TaskKey: "default/child"}
+			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
@@ -793,7 +798,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",
 						"issue_key": issue, "project": project, "created_at": now,
 						"actor": map[string]any{"kind": "session", "id": dispatch.DaemonSession(project)},
-						"payload": map[string]any{"key": issue, "status": "done", "title": root.Title, "rank": root.Rank,
+						"payload": map[string]any{"key": issue, "parent": root.Parent, "status": "done", "title": root.Title, "rank": root.Rank,
 							"labels": []string{"legion"}, "resolved_repo": root.Repo, "closed_at": now,
 							"close": map[string]string{"disposition": "verified", "request_id": "ebdda92b-6eba-4bfc-b08e-890681975db9"}}}}))
 				default:

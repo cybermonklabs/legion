@@ -3,6 +3,7 @@ package blockers
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -79,6 +80,25 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		}
 	}
 	return intake.Result{}, nil
+}
+
+// PutParent puts the status and the parent that a reading of an issue shows in the daemon's copy of
+// Dispatch's issues, and answers the parent the copy then holds: that of a newer reading stays.
+func PutParent(ctx context.Context, tx pgx.Tx, store record.Store, project string, shown intake.DispatchIssue) (string, error) {
+	reading := record.DispatchReading{Key: shown.Key, Project: project, Seq: shown.Seq, Status: record.Carry(shown.Status),
+		CancelledCloseSeq: shown.CancelledCloseSeq, Parent: record.Carry(shown.Parent)}
+	if err := store.PutDispatchIssue(ctx, tx, reading); err != nil {
+		return "", err
+	}
+	held, err := store.DispatchIssuesOf(ctx, tx, []string{shown.Key})
+	if err != nil {
+		return "", err
+	}
+	at := slices.IndexFunc(held, func(issue record.DispatchIssueRow) bool { return issue.Key == shown.Key })
+	if at < 0 {
+		return "", fmt.Errorf("the Dispatch copy of %s holds no row after its reading at %d", shown.Key, shown.Seq)
+	}
+	return held[at].Parent, nil
 }
 
 func (m *Mirror) put(ctx context.Context, tx pgx.Tx, reading record.DispatchReading) error {

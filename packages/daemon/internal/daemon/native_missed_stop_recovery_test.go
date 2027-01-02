@@ -258,8 +258,9 @@ func TestANativeStopTheWorkerMissedIsTakenAtTheSourcesOwnEvent(t *testing.T) {
 // issue worker (R45: the first successful read of the issue). The worker must apply the notice found
 // in the log after the record's cursor as a delivered one applies: it stops a run that began before
 // the notice, once, with the receipt of the source's sequence, and a second read applies nothing
-// more. A person's todo after the notice that the worker also missed proves no new run, so the notice
-// still ends the old one, and no new run starts on a todo the root cannot reopen on. The inverse: a
+// more. A person's todo after the notice that the worker also missed keeps no part of the old run: the
+// notice ends it, and the todo then brings the root back for a new one, also where a session's move
+// to in_progress follows. The inverse: a
 // notice written before the root's own move back to todo that opened its current run, read again or
 // delivered late, leaves that run alone.
 func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T) {
@@ -281,6 +282,7 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 		log       []json.RawMessage
 		reload    bool
 		wantStop  bool
+		wantBack  bool
 		readAgain bool
 		deliver   int64
 	}{
@@ -289,9 +291,9 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 		{name: "inverse: a notice before the move that opened the run, read again or delivered late, leaves it running", recorded: 3, readmit: 3,
 			log:     []json.RawMessage{edit(1, "in_progress", "title"), notice(2), edit(3, "todo", "status"), edit(4, "in_progress", "status"), edit(5, "in_progress", "title")},
 			deliver: 2},
-		{name: "a notice before a person's todo the worker also missed still ends the old run", recorded: 1, reload: true,
+		{name: "a notice before a person's todo the worker also missed ends the old run, and the todo starts a new one", recorded: 1, reload: true,
 			log:      []json.RawMessage{edit(1, "in_progress", "title"), notice(2), edit(3, "todo", "status"), edit(4, "in_progress", "status"), edit(5, "in_progress", "title")},
-			wantStop: true},
+			wantBack: true},
 		{name: "control: a notice after the move that opened the run stops it", recorded: 3, readmit: 3,
 			log:      []json.RawMessage{edit(1, "in_progress", "title"), edit(2, "backlog", "status"), edit(3, "todo", "status"), notice(4), edit(5, "in_progress", "title")},
 			wantStop: true},
@@ -336,7 +338,7 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			}
 			board := &nativeRecoveryBoard{nativeStopBoard: &nativeStopBoard{events: stored}, log: map[string][]json.RawMessage{root: tc.log}, snapshot: &snapshot}
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-			queue := nativeStopQueue(t, pool, records, board, engine)
+			queue := nativeStopQueue(t, pool, records, board, admit.Handlers(records, "LEGION", engine, admit.New(records, engine, 1, "LEGION", quietLogger()))...)
 			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 			read := func() {
 				t.Helper()
@@ -351,6 +353,13 @@ func TestANativeStopNoticeTheWorkerMissedIsAppliedAtItsOwnSequence(t *testing.T)
 			before := ends()
 			read()
 			got := readIssue(t, pool, root)
+			if tc.wantBack {
+				if got.StoppedBy != "" || !record.InWorkflow(*got) || got.Generation != 2 || got.ReadmittedSeq != 3 || receipt() != 14 || ends() == before {
+					t.Fatalf("%s after the read at %d stands at %s/%s, generation %d, readmitted at %d, stopped by %q, receipt %d, end rows %d (were %d); want its old run ended by %s at 14 and generation 2 brought back by the todo at 3",
+						root, last, got.Phase, got.Status, got.Generation, got.ReadmittedSeq, got.StoppedBy, receipt(), ends(), before, source)
+				}
+				return
+			}
 			if !tc.wantStop {
 				if got.StoppedBy != "" || !record.InWorkflow(*got) || ends() != before || receipt() != 0 {
 					t.Fatalf("%s after the edit at %d stands at %s/%s, stopped by %q, end rows %d (were %d), receipt %d; want its run kept, no end row, no receipt",
@@ -582,75 +591,100 @@ func TestANativeStopTakenFromAReadResumesTheReadOfMissedStops(t *testing.T) {
 	}
 }
 
-// TestANativeStopTakenFromAReadReadsAgainAStopThatLeftTheRecordAsItWas closes a running root at 2,
+// TestANativeStopTakenFromAReadReadsAgainAStopThatLeftTheRecordAsItWas closes a running issue at 2,
 // removes its legion label at 3 while it is closed, reopens it to todo at 4 without the label, and
 // lets only the title edit at 5 reach the native issue worker. The worker's read of the log before 5
-// takes the label removal at 3 as a stop, but at a closed status that stop writes nothing, so the
-// record is still as that read found it. The read at 5 shows an open issue without the label that the
-// record holds labelled, a stop no delivered event applied. Its read of the log starts again at the
+// takes the label removal at 3 as a stop. At a closed status that stop writes nothing on a child, so
+// the record is still as that read found it. The read at 5 shows an open issue without the label that
+// the record holds labelled, a stop no delivered event applied. Its read of the log starts again at the
 // record's cursor, as a new read of the missed stops does, not where the first read ended: it takes
 // the label removal at 3 again, so the read's fact applies after that stop with no second stop
-// (applyReadAfterMissedStops), and the root stays unheld at work. A read that went on from 4 would
-// miss the stop at 3 and take a new stop from the current facts.
+// (applyReadAfterMissedStops), and the child stays unheld at work. A read that went on from 4 would
+// miss the stop at 3 and take a new stop from the current facts. A root is stopped by the removal at
+// 3, as its delivery stops it, so no later read starts at the cursor again: the read from 4 that
+// follows the first is ownStopAfterTodo's, for the todo at 4, and the last one goes on to 5.
 func TestANativeStopTakenFromAReadReadsAgainAStopThatLeftTheRecordAsItWas(t *testing.T) {
 	t.Parallel()
-	const root = "LEGION-376"
+	const above, key = "LEGION-376", "LEGION-377"
 	person := dispatch.Actor{Kind: "user", ID: "smoke"}
 	closedAt := time.Date(2026, 10, 23, 17, 0, 2, 0, time.UTC)
-	move := func(seq int64, kind, status string, labels, changed []string, fields map[string]any) json.RawMessage {
-		payload := map[string]any{"key": root, "title": root, "status": status, "rank": "U", "labels": labels,
-			"resolved_repo": "acme/widgets", "changed": changed}
-		for name, value := range fields {
-			payload[name] = value
-		}
-		return issueEvent(root, seq, kind, person, payload)
-	}
-	labelled := []string{dispatch.LegionLabel}
-	log := []json.RawMessage{
-		move(1, "issue.updated", "in_progress", labelled, []string{"title"}, nil),
-		move(2, "issue.closed", record.DoneStatus, labelled, []string{"status", "closed_at"}, map[string]any{"closed_at": closedAt,
-			"close": map[string]any{"disposition": "ordinary", "request_id": nil}}),
-		move(3, "issue.updated", record.DoneStatus, []string{}, []string{"labels"}, map[string]any{"closed_at": closedAt, "legion_label_change": "removed"}),
-		move(4, "issue.updated", "todo", []string{}, []string{"status", "closed_at"}, map[string]any{"closed_at": nil}),
-		move(5, "issue.updated", "todo", []string{}, []string{"title"}, nil),
-	}
-	stored := make(map[int64]json.RawMessage, len(log))
-	for i, raw := range log {
-		stored[int64(1001+i)] = raw
-	}
-	pool, records := isolatedOutboxPool(t), record.NewStore()
-	putOutboxIssue(t, pool, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-		Project: "LEGION", Tree: root, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-		DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true})
-	snapshot := dispatch.WorkflowSnapshot{Issue: root, Project: "LEGION", Open: true, Labeled: false, Status: "todo", Revision: 5}
-	board := &logReadsBoard{nativeRecoveryBoard: &nativeRecoveryBoard{
-		nativeStopBoard: &nativeStopBoard{events: stored},
-		log:             map[string][]json.RawMessage{root: log},
-		snapshot:        &snapshot,
-	}}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
-	queue := nativeStopQueue(t, pool, records, board, engine)
-	queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
+	for _, tc := range []struct {
+		name, tree, stoppedBy string
+		inWorkflow            bool
+		starts                []int64
+	}{
+		{name: "a child", tree: above, inWorkflow: true, starts: []int64{1, 1}},
+		{name: "a root", tree: key, stoppedBy: key, starts: []int64{1, 4, 4}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			move := func(seq int64, kind, status string, labels, changed []string, fields map[string]any) json.RawMessage {
+				payload := map[string]any{"key": key, "title": key, "status": status, "rank": "U", "labels": labels,
+					"resolved_repo": "acme/widgets", "changed": changed}
+				if tc.tree != key {
+					payload["parent"] = tc.tree
+				}
+				for name, value := range fields {
+					payload[name] = value
+				}
+				return issueEvent(key, seq, kind, person, payload)
+			}
+			labelled := []string{dispatch.LegionLabel}
+			log := []json.RawMessage{
+				move(1, "issue.updated", "in_progress", labelled, []string{"title"}, nil),
+				move(2, "issue.closed", record.DoneStatus, labelled, []string{"status", "closed_at"}, map[string]any{"closed_at": closedAt,
+					"close": map[string]any{"disposition": "ordinary", "request_id": nil}}),
+				move(3, "issue.updated", record.DoneStatus, []string{}, []string{"labels"}, map[string]any{"closed_at": closedAt, "legion_label_change": "removed"}),
+				move(4, "issue.updated", "todo", []string{}, []string{"status", "closed_at"}, map[string]any{"closed_at": nil}),
+				move(5, "issue.updated", "todo", []string{}, []string{"title"}, nil),
+			}
+			stored := make(map[int64]json.RawMessage, len(log))
+			for i, raw := range log {
+				stored[int64(1001+i)] = raw
+			}
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			at := func(issue string) record.Issue {
+				return record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+					Project: "LEGION", Tree: tc.tree, Title: issue, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+					DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1, HandedOver: true}
+			}
+			recorded := at(key)
+			snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "LEGION", Open: true, Labeled: false, Status: "todo", Revision: 5}
+			if tc.tree != key {
+				putOutboxIssue(t, pool, records, at(tc.tree))
+				recorded.Parent = &tc.tree
+				snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: tc.tree, TaskKey: "default/child"}
+			}
+			putOutboxIssue(t, pool, records, recorded)
+			board := &logReadsBoard{nativeRecoveryBoard: &nativeRecoveryBoard{
+				nativeStopBoard: &nativeStopBoard{events: stored},
+				log:             map[string][]json.RawMessage{key: log},
+				snapshot:        &snapshot,
+			}}
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+			queue := nativeStopQueue(t, pool, records, board, engine)
+			queue.client = nativeRecoverySnapshots{snapshot: &snapshot}
 
-	if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: root, Kind: "issue.updated", Event: 1005, Revision: 5}); err != nil {
-		t.Fatalf("the worker's read of the title edit at 5: %v", err)
-	}
-	if got := readIssue(t, pool, root); got.StoppedBy != "" || !record.InWorkflow(*got) {
-		t.Errorf("%s after the read at 5 stands at %s/%s at %d, stopped by %q; want it unheld at work: the label removal at 3, at a closed status, is the stop the read takes, so the read's fact applies with no second stop",
-			root, got.Phase, got.Status, got.LastDispatchSeq, got.StoppedBy)
-	}
-	board.mu.Lock()
-	reads := slices.Clone(board.reads)
-	board.mu.Unlock()
-	var starts []int64
-	for _, read := range reads {
-		if read.reader == "intake.ReadTaskMissedStops" {
-			starts = append(starts, read.after)
-		}
-	}
-	if want := []int64{1, 1}; !slices.Equal(starts, want) {
-		t.Errorf("the worker read the log of %s for missed stops after %v (all reads %+v); want after %v: the read for the stop the read at 5 shows starts again at the cursor, since the read before it took a stop",
-			root, starts, reads, want)
+			if err := queue.reconcile(t.Context(), intake.IssueHint{Issue: key, Kind: "issue.updated", Event: 1005, Revision: 5}); err != nil {
+				t.Fatalf("the worker's read of the title edit at 5: %v", err)
+			}
+			if got := readIssue(t, pool, key); got.StoppedBy != tc.stoppedBy || record.InWorkflow(*got) != tc.inWorkflow {
+				t.Errorf("%s after the read at 5 stands at %s/%s at %d, stopped by %q; want it stopped by %q, in the workflow %v",
+					key, got.Phase, got.Status, got.LastDispatchSeq, got.StoppedBy, tc.stoppedBy, tc.inWorkflow)
+			}
+			board.mu.Lock()
+			reads := slices.Clone(board.reads)
+			board.mu.Unlock()
+			var starts []int64
+			for _, read := range reads {
+				if read.reader == "intake.ReadTaskMissedStops" {
+					starts = append(starts, read.after)
+				}
+			}
+			if !slices.Equal(starts, tc.starts) {
+				t.Errorf("the worker read the log of %s for missed stops after %v (all reads %+v); want after %v", key, starts, reads, tc.starts)
+			}
+		})
 	}
 }
 

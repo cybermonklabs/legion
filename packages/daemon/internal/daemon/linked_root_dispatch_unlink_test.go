@@ -95,8 +95,7 @@ func TestScratchDispatchLinkedRootAfterReopenAndUnlink(t *testing.T) {
 			var detached scratchIssue
 			dispatchCallAs(t, board.base, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"parent": nil}, &detached, asPerson)
 			deliver(scratchLinkedRootEvent(t, board.base, issue, detached.LastSeq, "issue.updated", "in_progress", "parent"))
-			if local := recordOf(t, w.pool, w.records, issue); local.Parent != nil || local.LastDispatchSeq != detached.LastSeq ||
-				local.Generation != closed.Generation || local.DispatchStatus != "in_progress" {
+			if local := recordOf(t, w.pool, w.records, issue); local.Parent != nil || local.Generation != closed.Generation || record.InWorkflow(local) {
 				t.Fatalf("the unlink was not recorded before Todo: %+v", local)
 			}
 			todo := movedByPerson(t, board.base, issue, "todo")
@@ -273,13 +272,13 @@ func testScratchRootTodoAroundInProgress(t *testing.T, order, actor, delivery st
 	t.Logf("root outcome %s generation=%d readmission=%d cursor=%d phase=%s status=%s dispatch_status=%s stopped_by=%q verified_close=%t slot=%t launch=%s refused=%d",
 		t.Name(), got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Phase,
 		got.Status, got.DispatchStatus, got.StoppedBy, got.ClosedOnChecksAt != nil, slot, launch, refused)
-	if delivery == "each-listing" {
-		todo := hints[1]
-		if order == "progress-before-todo" {
-			todo = hints[2]
-		}
+	todo := hints[1]
+	if order == "progress-before-todo" {
+		todo = hints[2]
+	}
+	if delivery == "each-listing" || delivery == "late" || order == "progress-before-todo" {
 		if got.Generation != 2 || got.ReadmittedSeq != todo.Revision || got.LastDispatchSeq != todo.Revision ||
-			got.Phase != phase.Admitted || got.Status != "todo" || got.DispatchStatus != "todo" || got.StoppedBy != "" || launch != "allowed" {
+			got.Phase != phase.Admitted || !record.InWorkflow(got) || got.DispatchStatus != "todo" || got.StoppedBy != "" || launch != "allowed" {
 			t.Errorf("want the root admitted and allowed to start at the person's Todo revision %d", todo.Revision)
 		}
 	} else if got.Generation != 1 || got.ReadmittedSeq != 0 || got.LastDispatchSeq != before.Revision ||

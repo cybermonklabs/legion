@@ -54,6 +54,7 @@ type xpRig struct {
 // Dispatch todo at its cursor, and the daemon's own in_progress write after that cursor is on the
 // board but never reached the record.
 type xpShape struct {
+	unrecorded    bool
 	taskParent    bool
 	closedGrant   bool
 	launchUnended bool
@@ -85,13 +86,15 @@ func newXPRig(t *testing.T, shape xpShape) *xpRig {
 	if shape.recordTodo {
 		dispatchStatus = "todo"
 	}
-	putOutboxIssue(t, pool, records, record.Issue{Key: xpRoot, Tree: xpRoot, Parent: &parent, Project: "LEGION", Title: xpRoot,
-		Repo: gcRepo, DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
-		DispatchStatus: dispatchStatus, Rank: "Y", LastDispatchSeq: 1, HandedOver: true})
-	if _, err := pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, xpRoot); err != nil {
-		t.Fatalf("seed the admission slot of %s: %v", xpRoot, err)
+	if !shape.unrecorded {
+		putOutboxIssue(t, pool, records, record.Issue{Key: xpRoot, Tree: xpRoot, Parent: &parent, Project: "LEGION", Title: xpRoot,
+			Repo: gcRepo, DefaultBranch: "main", GitHubRepo: gcRepo, Phase: phase.Implementing, Generation: 1, Status: "in_progress",
+			DispatchStatus: dispatchStatus, Rank: "Y", LastDispatchSeq: 1, HandedOver: true})
+		if _, err := pool.Exec(t.Context(), `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, xpRoot); err != nil {
+			t.Fatalf("seed the admission slot of %s: %v", xpRoot, err)
+		}
+		gcClaim(t, pool, xpRoot, xpRoot)
 	}
-	gcClaim(t, pool, xpRoot, xpRoot)
 	board.put(xpStopped, "in_progress", "", true)
 	board.put(xpParent, "in_progress", xpStopped, true)
 	board.put(xpRoot, "in_progress", xpParent, true)
@@ -173,9 +176,15 @@ func (r *xpRig) notice() intake.IssueHint {
 
 // todo stores the person's own move of xpRoot back to todo, without delivering it.
 func (r *xpRig) todo() intake.IssueHint {
+	changed := []string{"status"}
+	r.board.mu.Lock()
+	if r.board.issues[xpRoot].status == record.DoneStatus {
+		changed = append(changed, "closed_at")
+	}
+	r.board.mu.Unlock()
 	r.board.setStatus(xpRoot, "todo")
 	return r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y",
-		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": xpParent})
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": changed, "parent": xpParent})
 }
 
 // closeLinger delivers the linger's end, as the outbox's linger wake does once its time is past.
@@ -289,7 +298,7 @@ func TestASessionTodoCannotClearItsParkOfARootLinkedToAnotherProject(t *testing.
 				}
 			}
 			hint := intake.IssueHint{Issue: xpRoot, Revision: todo.Revision, Reload: true}
-			if err := r.queue.reconcileSnapshot(ctx, hint, snapshot, r.queue.reconcileEventReader()); err != nil {
+			if err := r.queue.reconcileSnapshot(ctx, hint, snapshot, r.queue.reconcileEventReader(), 0); err != nil {
 				t.Fatal(err)
 			}
 			got := r.issue()

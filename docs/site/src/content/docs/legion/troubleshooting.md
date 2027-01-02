@@ -556,7 +556,7 @@ start it by hand. Without `answeredAt`, check, in order:
 2. **The hand-over label.** A root whose `legion` label was taken off is not resumed: the daemon
    takes it out of the workflow (`phase: done`) and tells nobody; `legion state` shows the root at
    `phase: done` beside the status it ran with. Put the label back and set the root to `todo` to
-   queue it again.
+   queue it again. If the root still shows `todo`, move it to `backlog` first.
 3. **The Dispatch claim.** `dispatch read <KEY>` shows `Claimed by:`. A claim held by a person or a
    session outside the tree stops the resume and takes the root out of the workflow the same way:
    Legion never resumes work another owner took. Release the claim, then `todo` with the label

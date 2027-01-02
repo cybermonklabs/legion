@@ -419,7 +419,9 @@ not admitted, even under an admitted root, because the parent's label does not c
 under a parent of another project is the top of a tree of its own, and runs in its own project.
 Taking the label off a waiting root takes it out of line; a person or the controller taking it off a
 running tree stops the tree as a move to `backlog` does. The retro of a child that had already closed
-goes on.
+goes on. An issue that already ran as a tree of its own stays its own tree when a parent of its
+project is set on it later; if that parent's tree is live, Legion tells the issue and that tree's
+architect.
 
 A root whose architect asked you a question and now waits only on your answer keeps its slot while
 it waits: once nothing else of its tree runs and the architect has taken the task it was last
@@ -837,6 +839,9 @@ The controller gets no copy and no alert.
 **New work on a closed issue.**
 A `todo` on a closed root runs its tree again as a new generation, from its architect, whether or not its work merged, unless Dispatch closed the root as verified.
 There a person's `todo`, also one after `backlog` or `icebox`, starts one [next change](#the-next-change) of the root.
+The project controller's `todo` does so only straight from `done`, and another session's `todo` starts nothing.
+Where Legion learned of the close of a root with no parent only from a listing of the project, it does not know that Dispatch closed the root as verified, and any `todo` starts it.
+A verified root that a task of its parent's plan binds takes its slot at that `todo`, and its architect starts only once the task no longer binds it.
 For a verified root, Legion applies the verified close and any retained failures or retractions before it acts on Dispatch's authorized reopen.
 The architect plans new work from the defects and requests Dispatch records.
 

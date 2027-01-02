@@ -35,11 +35,11 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 	}{
 		{name: "admitted root with its native close notifications withheld"},
 		{name: "fresh queued todo has no prior admission", fresh: true},
-		{name: "delayed todo lost its actual parentless membership", knownClosed: true, parent: true},
+		{name: "delayed todo of a root linked since", knownClosed: true, parent: true},
 		{name: "delayed todo lost its current label", knownClosed: true, unlabeled: true},
 		{name: "issue row advanced beyond the workflow snapshot", knownClosed: true, stale: true},
 		{name: "an ordinary resume still applies after a title edit", ordinaryEdit: "title"},
-		{name: "an ordinary root resume does not survive a masked parent edit", ordinaryEdit: "parent"},
+		{name: "an ordinary resume still applies after a parent edit", ordinaryEdit: "parent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newBusRig(t)
@@ -182,15 +182,12 @@ func TestNativeCloseRecoveryUsesPriorAdmissionAndCurrentMembership(t *testing.T)
 				if err := r.st.Pool().QueryRow(t.Context(), `select stopped_by from issues where key = $1`, key).Scan(&stoppedBy); err != nil {
 					t.Fatal(err)
 				}
-				if tc.ordinaryEdit == "title" && (stoppedBy != "" || local.LastDispatchSeq != todo.Seq) {
-					t.Fatalf("the ordinary todo at revision %d did not release the stop after the title edit: stop=%q local=%+v", todo.Seq, stoppedBy, local)
-				}
-				if tc.ordinaryEdit == "parent" && (stoppedBy != key || local.LastDispatchSeq != root.LastDispatchSeq) {
-					t.Fatalf("the masked parent change let the ordinary stale todo release the stop: stop=%q local=%+v", stoppedBy, local)
+				if stoppedBy != "" || local.LastDispatchSeq != todo.Seq {
+					t.Fatalf("the ordinary todo at revision %d did not release the stop after the %s edit: stop=%q local=%+v", todo.Seq, tc.ordinaryEdit, stoppedBy, local)
 				}
 				return
 			}
-			if tc.parent || tc.unlabeled || tc.stale || tc.fresh {
+			if tc.unlabeled || tc.stale || tc.fresh {
 				if local.LastDispatchSeq != root.LastDispatchSeq || local.Generation != root.Generation || local.Status != root.Status {
 					t.Fatalf("the stale or never-admitted root advanced from %+v to %+v", root, local)
 				}

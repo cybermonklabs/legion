@@ -153,8 +153,14 @@ func (w *workflowRuntime) workerOfClosedIssueStands(ctx context.Context, issue s
 		return false, err
 	}
 	snapshot, err := w.taskIssues.client.WorkflowSnapshot(ctx, issue)
-	if err != nil || snapshot.Open || snapshot.Status != record.DoneStatus {
+	if err != nil {
 		return false, err
+	}
+	if snapshot.Open || snapshot.Status != record.DoneStatus {
+		recorded, err := w.taskIssues.readTaskIssue(ctx, "read whether an issue that Dispatch shows open stays closed here", issue)
+		if err != nil || recorded == nil || !recorded.Closed() {
+			return false, err
+		}
 	}
 	local, err := w.readLocalTaskIssueFacts(ctx, issue)
 	if err != nil {
