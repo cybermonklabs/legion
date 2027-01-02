@@ -1,9 +1,11 @@
 package graphcensus
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -17,7 +19,8 @@ import (
 // batches (zero and below is no bound), and one batch of the direct posts their parties. rows is
 // how many rows it wrote, and more is true where the next pass can write a comment that this one
 // left: past its batches, or behind a lock held past store.MovedPostsLockBound. A comment that it
-// cannot write holds back no other: it logs each, and err has the first.
+// cannot write holds back no other: it logs each, and err has the first. A store that fails every
+// write ends the pass at once.
 func WriteOwedCommentNodes(ctx context.Context, database *store.Store, batches int) (rows int64, more bool, err error) {
 	written, more, commentsErr := writeCommentRows(ctx, database, batches, store.MovedPostsLockBound)
 	filled, fillErr := fillDirectPostParties(ctx, database)
@@ -46,6 +49,7 @@ func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, e
 		return 0, fmt.Errorf("read a batch of the direct posts: %w", err)
 	}
 	var scopes []graphstore.Scope
+	var failed error
 	read := 0
 	for rows.Next() {
 		var unscoped bool
@@ -55,12 +59,16 @@ func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, e
 			return 0, fmt.Errorf("read a direct post: %w", err)
 		}
 		read++
+		if !unscoped {
+			continue
+		}
 		project, parties, err := scope.Scope()
 		if err != nil {
-			rows.Close()
-			return 0, fmt.Errorf("read the scope of comment %s: %w", id, err)
+			slog.Error("dispatch: the comment pass could not give a direct post its parties", "id", id, "error", err)
+			failed = cmp.Or(failed, fmt.Errorf("give direct post %s its parties: %w", id, err))
+			continue
 		}
-		if unscoped && !partiesRefused(parties) {
+		if !partiesRefused(parties) {
 			scopes = append(scopes, graphstore.Scope{Kind: graphstore.KindComment, ID: id, Project: project, Parties: parties})
 		}
 	}
@@ -77,12 +85,12 @@ func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, e
 	}
 	if len(scopes) == 0 {
 		if !moves {
-			return 0, nil
+			return 0, failed
 		}
 		if _, err := database.Pool.Exec(ctx, cursor, args...); err != nil {
 			return 0, fmt.Errorf("move the walk of the direct posts on: %w", err)
 		}
-		return 0, nil
+		return 0, failed
 	}
 	var filled int64
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
@@ -100,5 +108,5 @@ func fillDirectPostParties(ctx context.Context, database *store.Store) (int64, e
 	}); err != nil {
 		return 0, err
 	}
-	return filled, nil
+	return filled, failed
 }

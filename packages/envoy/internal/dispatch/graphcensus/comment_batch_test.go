@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -203,5 +204,35 @@ func TestTheCommentPassLeavesABatchWhoseIssueIsHeldToTheNext(t *testing.T) {
 	}
 	if rows, more, err := WriteOwedCommentNodes(ctx, database, 2); err != nil || rows != commentBatch || more {
 		t.Fatalf("with the issue free the pass answered %d row(s), more %t (%v), want %d and no more", rows, more, err, commentBatch)
+	}
+}
+
+func TestTheCommentPassEndsAtOnceWhenTheStoreFailsEveryWrite(t *testing.T) {
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := context.Background()
+	seedIdentityIssue(t, database, time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC), model.Actor{Kind: "user", ID: "alice"})
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (id, issue_key, author, body) values
+			('11111111-1111-4111-8111-111111111111', 'IDEN-1', '{"kind":"user","id":"alice"}', 'One.'),
+			('22222222-2222-4222-8222-222222222222', 'IDEN-1', '{"kind":"user","id":"alice"}', 'Two.')
+	`); err != nil {
+		t.Fatalf("write the comments: %v", err)
+	}
+	ids, causes, _, err := readCommentRows(ctx, database, zeroUUID)
+	if err != nil || len(ids) != 2 {
+		t.Fatalf("read the unmarked comments: %d row(s), %v; want 2", len(ids), err)
+	}
+	readOnly := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["default_transaction_read_only"] = "on"
+	})
+	closed := storetest.Reopened(t, database, func(*pgxpool.Config) {})
+	closed.Pool.Close()
+	for name, failing := range map[string]*store.Store{"read-only": readOnly, "closed": closed} {
+		written, held, unwritable, err := writeComments(ctx, failing, ids, causes, time.Minute)
+		if written != 0 || held || unwritable != nil || err == nil {
+			t.Errorf("a %s store answered %d row(s), held %t, unwritable %v, error %v; want its error alone, and no comment blamed",
+				name, written, held, unwritable, err)
+		}
 	}
 }

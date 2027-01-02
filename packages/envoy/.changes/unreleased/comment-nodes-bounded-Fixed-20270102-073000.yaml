@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The tick that gives a stored comment its node (the lease `moved-posts` of a `worker` process) waits half a second at most for the locks of a batch. It leaves a batch whose issue stays locked to its next run. Before, a write on one issue could wait up to 5 seconds while the tick, which held that issue's lock, waited for the lock of another.
+  One comment that the tick cannot write no longer holds back the comments after it, and one direct post whose parties it cannot read no longer holds back the posts after it. The log names each with its `id`: `dispatch: the comment pass could not give a comment its node` and `dispatch: the comment pass could not give a direct post its parties`.
+  `envoy-dispatch census --store` now says that this tick cures a comment with no node, and a direct post whose node has no parties. The refusal of an edge on a comment that waits for its node no longer says that no command writes one.
+time: 2027-01-02T07:30:00Z
+custom:
+  Issue: comment-nodes-bounded

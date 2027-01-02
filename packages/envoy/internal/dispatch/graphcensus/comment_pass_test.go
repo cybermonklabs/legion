@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,4 +222,29 @@ func TestTheCommentPassStopsAtItsBatchBound(t *testing.T) {
 	if rows, more, err := WriteOwedCommentNodes(ctx, database, 1); err != nil || rows != 1 || more {
 		t.Fatalf("the next pass answered %d row(s), more %t (%v), want the one comment left and no more", rows, more, err)
 	}
+}
+
+func TestTheCommentPassGoesOnPastADirectPostWhoseScopeItCannotRead(t *testing.T) {
+	database := storetest.Open(t)
+	facts.LetRowsDiffer(t, database.Pool)
+	ctx := context.Background()
+	const unreadable, standing, session = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222", "ses_direct"
+	if _, err := database.Pool.Exec(ctx, `
+		select set_config('dispatch.mirroring', 'on', true);
+		insert into comments (id, author, body, direct_session_id, created_at, moved) values
+			('`+unreadable+`', '{"kind":"user","id":7}', 'An author no build can read.', '`+session+`', '2026-12-01 09:00:00+00', true),
+			('`+standing+`', '{"kind":"user","id":"alice"}', 'One.', '`+session+`', '2026-12-01 09:01:00+00', true);
+	`); err != nil {
+		t.Fatalf("write the direct posts: %v", err)
+	}
+	for _, id := range []string{unreadable, standing} {
+		writePartylessCommentNode(t, database, id, model.Actor{Kind: "user", ID: "alice"}, time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC), graphstore.NoEvent)
+	}
+	for run, want := range []int64{1, 0} {
+		rows, more, err := WriteOwedCommentNodes(ctx, database, 1)
+		if rows != want || more || err == nil || !strings.Contains(err.Error(), unreadable) {
+			t.Fatalf("pass %d answered %d row(s), more %t (%v), want %d, no more, and an error that names %s", run+1, rows, more, err, want, unreadable)
+		}
+	}
+	requireCommentScope(t, database, standing, "the direct post after it", "", "person:alice", "session:"+session)
 }

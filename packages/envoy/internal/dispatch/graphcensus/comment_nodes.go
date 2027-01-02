@@ -9,6 +9,8 @@ import (
 	"slices"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,12 +40,12 @@ func writeCommentRows(ctx context.Context, database *store.Store, batches int, b
 			}
 		}
 		if len(writable) > 0 {
-			rows, held, err := writeComments(ctx, database, writable, writableCauses, bound)
-			written, more, failed = written+rows, more || held, cmp.Or(failed, err)
-			if ctx.Err() != nil {
-				return written, more, failed
+			rows, held, unwritable, err := writeComments(ctx, database, writable, writableCauses, bound)
+			written, more, failed = written+rows, more || held, cmp.Or(failed, unwritable)
+			if err != nil {
+				return written, more, errors.Join(failed, err)
 			}
-			if rows > 0 || held || err != nil {
+			if rows > 0 || held || unwritable != nil {
 				tried++
 			}
 		}
@@ -58,27 +60,47 @@ func writeCommentRows(ctx context.Context, database *store.Store, batches int, b
 	return written, more, errors.Join(failed, err)
 }
 
-// writeComments halves a batch that fails until the comment that fails it stands alone, so that one
-// comment holds back no other. held is true where a lock stayed held past bound: the comments that
-// wait for it are left to the next pass.
-func writeComments(ctx context.Context, database *store.Store, ids []string, causes []int64, bound time.Duration) (written int64, held bool, err error) {
+// writeComments halves a batch that one comment can have failed (commentFault) until that comment
+// stands alone, so that it holds back no other. unwritable is the first such comment's error, and err
+// any other failure, which ends the pass. held is true where a lock stayed held past bound: the
+// comments that wait for it are left to the next pass.
+func writeComments(ctx context.Context, database *store.Store, ids []string, causes []int64, bound time.Duration) (written int64, held bool, unwritable, err error) {
 	written, err = writeCommentBatch(ctx, database, ids, causes, bound)
-	switch {
-	case err == nil || ctx.Err() != nil:
-		return written, false, err
-	case errors.Is(err, store.ErrLockBound):
-		return 0, true, nil
-	case len(ids) == 1:
+	if err == nil {
+		return written, false, nil, nil
+	}
+	if errors.Is(err, store.ErrLockBound) {
+		return 0, true, nil, nil
+	}
+	if _, one := errors.AsType[commentFault](err); !one || ctx.Err() != nil {
+		return 0, false, nil, err
+	}
+	if len(ids) == 1 {
 		slog.Error("dispatch: the comment pass could not give a comment its node", "id", ids[0], "error", err)
-		return 0, false, fmt.Errorf("give comment %s its node: %w", ids[0], err)
+		return 0, false, fmt.Errorf("give comment %s its node: %w", ids[0], err), nil
 	}
 	half := len(ids) / 2
-	written, held, err = writeComments(ctx, database, ids[:half], causes[:half], bound)
-	if held || ctx.Err() != nil {
-		return written, held, err
+	written, held, unwritable, err = writeComments(ctx, database, ids[:half], causes[:half], bound)
+	if held || err != nil {
+		return written, held, unwritable, err
 	}
-	rest, held, restErr := writeComments(ctx, database, ids[half:], causes[half:], bound)
-	return written + rest, held, cmp.Or(err, restErr)
+	rest, held, restUnwritable, err := writeComments(ctx, database, ids[half:], causes[half:], bound)
+	return written + rest, held, cmp.Or(unwritable, restUnwritable), err
+}
+
+// commentFault is a batch's failure that one of its comments can have caused: a fact that the program
+// could not read, or a value that the store refused. A store that is lost, read-only or slow fails
+// every batch alike.
+type commentFault struct{ error }
+
+func (f commentFault) Unwrap() error { return f.error }
+
+func isCommentFault(tx pgx.Tx, err error) bool {
+	state := store.ReadSQLState(err)
+	if state.PgError() == nil {
+		return !store.ConnClosed(tx)
+	}
+	return state.DataException() || state.IntegrityConstraintViolation() || state.ProgramLimitExceeded() || state.PLpgSQLError()
 }
 
 func writableCommentLeft(ctx context.Context, database *store.Store, after string) (bool, error) {
@@ -139,12 +161,17 @@ var CommentRowsStatement = `
 		limit $2
 	`
 
-func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64, bound time.Duration) (int64, error) {
+func writeCommentBatch(ctx context.Context, database *store.Store, ids []string, causes []int64, bound time.Duration) (written int64, err error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return 0, fmt.Errorf("begin the comment batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		if err != nil && isCommentFault(tx, err) {
+			err = commentFault{err}
+		}
+		_ = tx.Rollback(ctx)
+	}()
 	if err := refs.LockCommentOwnersWithin(ctx, tx, ids, bound); err != nil {
 		return 0, err
 	}
