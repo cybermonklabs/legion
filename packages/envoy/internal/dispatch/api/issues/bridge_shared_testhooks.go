@@ -2,6 +2,10 @@
 
 package issues
 
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -44,3 +48,5 @@ const NoAdvancesFilterForTest = NoAdvancesFilter
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+var TestHookV2PatternForTest = routing.TestHookV2Pattern
