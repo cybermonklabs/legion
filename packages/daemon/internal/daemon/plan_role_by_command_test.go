@@ -211,7 +211,8 @@ func TestATaskOfAPlansRoleByCommandSavesItsTextAndTypesNothing(t *testing.T) {
 			}
 			c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim)
 			if err != nil || !found {
-				t.Fatalf("the started claim = %+v, found %t, %v, want it without a typed delivery", c, found, err)
+				t.Fatalf("the started claim = %+v, found %t, %v, want it without a typed delivery",
+					c, found, err)
 			}
 			if c.ServedRole() != tc.servesAs {
 				t.Errorf("the saved claim serves as %q after the start, want %q for the daemon that reads it after a restart", c.ServedRole(), tc.servesAs)

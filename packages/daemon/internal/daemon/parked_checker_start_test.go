@@ -50,8 +50,8 @@ func TestALookStartQueuedBeforeAParkOfAVerifyingIssueStartsNoChecker(t *testing.
 				t.Fatalf("%s of %s, queued before the controller parked it in backlog = %v, want finished without acting", tc.name, issue.Key, err)
 			}
 			if got := machine.Claim(); got.LastStartRow == start.ID || len(rt.CallsOf("Resume")) != 0 {
-				t.Fatalf("the checker of %s after %s, parked in backlog while verifying = %s with last start %d, pending and %d resumes, want no start and no task: after a park nothing new starts for the issue (R45)",
-					issue.Key, tc.name, got.State, got.LastStartRow, len(rt.CallsOf("Resume")))
+				t.Fatalf("%s of %s, queued before the controller parked it in backlog = %v, want finished without acting",
+					tc.name, issue.Key, err)
 			}
 		})
 	}

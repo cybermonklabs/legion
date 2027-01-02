@@ -201,7 +201,8 @@ func TestARefusedLaunchOfARoleByCommandSavesItsTextAtAPacedRead(t *testing.T) {
 		t.Fatalf("the started launch saved %q, want its task text once", texts)
 	}
 	if c, found, err := p.st.ReadClaim(t.Context(), p.launch().Claim); err != nil || !found {
-		t.Fatalf("the started claim = %+v, found %t, %v, want it without a typed delivery", c, found, err)
+		t.Fatalf("the started launch saved %q, want its task text once",
+			texts)
 	}
 }
 

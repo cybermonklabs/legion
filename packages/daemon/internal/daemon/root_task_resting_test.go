@@ -55,6 +55,8 @@ func TestARootTaskNarrowedOfEveryDecisionNamesNoRootRestingOnIt(t *testing.T) {
 				t.Fatalf("encode what the task names: %v", err)
 			}
 			if tc.kept {
+				t.Fatalf("encode what the task names: %v",
+					err)
 			}
 		})
 	}

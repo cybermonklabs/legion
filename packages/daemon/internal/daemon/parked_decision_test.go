@@ -425,7 +425,8 @@ func TestACatchUpLeavesOutWhatAQueuedStartClaims(t *testing.T) {
 	}
 	left := keptDecisions(t, pool, records, root.Key)
 	if len(left) != 1 || left[0].HeldBy.Delivery != fmt.Sprintf("%d", start.ID) {
-		t.Fatalf("kept after the start's delivery = %#v, want the one row held by that delivery", left)
+		t.Fatalf("kept after the start's delivery = %#v, want the one row held by that delivery",
+			left)
 	}
 }
 

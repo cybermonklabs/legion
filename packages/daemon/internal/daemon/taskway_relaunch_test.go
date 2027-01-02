@@ -156,10 +156,12 @@ func TestAnAgentRunBindsItsNextLaunchAfterDyingInsideATurn(t *testing.T) {
 			}
 			second, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "build", custodyTestAttempt)
 			if err != nil || !found || second.Launch != 2 || second.Session != c.Session || second.ProcessGeneration != c.Generation {
-				t.Fatalf("launch 2 never bound: %+v, found %t, %v; pending", second, found, err)
+				t.Fatalf("launch 2 never bound: %+v, found %t, %v;",
+					second, found, err)
 			}
 			if got := machine.Claim(); got.EndedWork.Tells() {
-				t.Fatalf("old recovery remains: pending= ended=%+v", got.EndedWork)
+				t.Fatalf("launch 2 never bound: %+v, found %t, %v;",
+					second, found, err)
 			}
 			var sent []notify.Message
 			notices := newTaskwayNotices(registry, st, board, givesWork, nobodyWaits, func(_ context.Context, message notify.Message) error { sent = append(sent, message); return nil }, "LEGION", time.Now, quietLogger())

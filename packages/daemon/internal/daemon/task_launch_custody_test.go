@@ -1123,6 +1123,14 @@ type taskConfirmationTestClient struct {
 	reviewBase       string
 }
 
+// boundTaskText is the text that Dispatch saved from a binding, as its confirmation answers it.
+func boundTaskText(binding report.Binding) *report.SavedTaskText {
+	if binding.TaskText == nil {
+		return nil
+	}
+	return &report.SavedTaskText{Text: binding.TaskText.Text, BoundAt: new(time.Now())}
+}
+
 func (*taskConfirmationTestClient) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
 	return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound}
 }
@@ -1135,5 +1143,5 @@ func (c *taskConfirmationTestClient) ConfirmTaskLaunch(_ context.Context, issue,
 	c.confirmations++
 	return report.Confirmation{ReportWriteRoute: "reports", ReviewBase: c.reviewBase,
 		Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
-			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+			Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}, TaskText: boundTaskText(binding)}, nil
 }

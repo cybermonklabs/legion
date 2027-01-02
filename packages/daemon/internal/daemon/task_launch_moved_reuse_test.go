@@ -103,8 +103,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			conn := fake.NewConn()
-			r.conns.Register(worker, conn)
+			r.conns.Register(worker, fake.NewConn())
 			place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 			next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, Current: true,
 				Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
@@ -212,13 +211,15 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
 			}
-			held, prompts, earlier := m.Claim(), len(conn.Prompts()), movedTaskMark(r.rt)
+			held, earlier := m.Claim(), movedTaskMark(r.rt)
+			bound := len(sessionLaunches(t, st, held.Session))
+			taken := func() int { return len(sessionLaunches(t, st, held.Session)) - bound }
 
 			err = w.launchSelectedTask(ctx, snapshot, slot)
 			testwait.Returns(t, "the first launch to settle", m.Wait)
 			first := movedTaskStarts(r.rt, earlier)
-			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and gave the worker %d prompts",
-				err, client.count(), movedTaskTrees(first), len(conn.Prompts())-prompts)
+			t.Logf("the first launch answered %v after %d confirmations, started workers in trees %v and bound %d launches to the worker's session",
+				err, client.count(), movedTaskTrees(first), taken())
 			if row.atSave {
 				if err != nil || !slices.Equal(movedTaskTrees(first), []string{moved}) || m.Claim().Tree != moved || m.Claim().Budgets.LaunchFailures != 0 {
 					t.Errorf("with the child moved while the daemon saved the launch, the launch answered %v, started workers in trees %v, left the claim in tree %s and charged %d launch failures, want <nil>, one start in %s, the claim there and no charge",
@@ -228,18 +229,18 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			}
 			if !row.before && row.moveAt == 0 {
 				testwait.Returns(t, "the kept worker to take the task", m.Wait)
-				if got := len(conn.Prompts()) - prompts; err != nil || got != 1 || len(first) != 0 || m.Claim().Tree != custodyTestIssue {
-					t.Errorf("with the child in its own tree the launch answered %v, gave the kept worker %d prompts, started workers in trees %v and left it in tree %s, want <nil>, 1, none and %s",
+				if got := taken(); err != nil || got != 1 || len(first) != 0 || m.Claim().Tree != custodyTestIssue {
+					t.Errorf("with the child in its own tree the launch answered %v, was bound to the kept worker's session %d times, started workers in trees %v and left it in tree %s, want <nil>, 1, none and %s",
 						err, got, movedTaskTrees(first), m.Claim().Tree, custodyTestIssue)
 				}
 				return
 			}
-			if row.before && (len(first) != 0 || len(conn.Prompts()) != prompts || len(r.rt.CallsOf("Stop")) != 1) {
-				t.Errorf("with the child moved before the launch the first launch started workers in trees %v, gave the kept worker %d prompts and stopped %d processes, want no start, no prompt and the kept worker stopped",
-					movedTaskTrees(first), len(conn.Prompts())-prompts, len(r.rt.CallsOf("Stop")))
+			if row.before && (len(first) != 0 || taken() != 0 || len(r.rt.CallsOf("Stop")) != 1) {
+				t.Errorf("with the child moved before the launch the first launch started workers in trees %v, bound %d launches to the kept worker's session and stopped %d processes, want no start, no launch on that session and the kept worker stopped",
+					movedTaskTrees(first), taken(), len(r.rt.CallsOf("Stop")))
 			}
-			if row.kept && row.moveAt == 1 && len(conn.Prompts()) != prompts {
-				t.Errorf("with the child moved during the confirmation the kept worker got %d prompts in the tree the child left, want none", len(conn.Prompts())-prompts)
+			if row.kept && row.moveAt == 1 && taken() != 0 {
+				t.Errorf("with the child moved during the confirmation the kept worker's session took %d launches in the tree the child left, want none", taken())
 			}
 			if row.byCommand {
 				saved, _, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
@@ -269,9 +270,10 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.late {
 				saved, found, readErr := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
 				c := m.Claim()
-				t.Logf("after the hand-over the worker is %s with locator %v and session %q, holding; launch %d is at process generation %d with session %q (found %t, %v)",
+				t.Logf("after the hand-over the worker is %s with locator %v and session %q; launch %d is at process generation %d with session %q (found %t, %v)",
 					c.State, c.Locator, c.Session, saved.Launch, saved.ProcessGeneration, saved.Session, found, readErr)
-				if err != nil || readErr != nil || !found || len(first) != 0 || saved.Launch != 1 || saved.ProcessGeneration != held.Generation || saved.Session != held.Session || c.State != supervise.StateQueued || c.Locator != nil {
+				if err != nil || readErr != nil || !found || len(first) != 0 || saved.Launch != 1 || saved.ProcessGeneration != held.Generation ||
+					saved.Session != held.Session || c.State != supervise.StateQueued || c.Locator != nil {
 					t.Fatalf("the launch whose worker a move ended after it read the tree answered %v and started workers in trees %v; want <nil>, no start, the task held by the ended worker and launch 1 bound to generation %d and session %q",
 						err, movedTaskTrees(first), held.Generation, held.Session)
 				}

@@ -30,7 +30,7 @@ func (c *olderPluginConfirmations) ConfirmTaskLaunch(_ context.Context, _, _ str
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.made = append(c.made, olderPluginConfirmation{number: number, binding: binding, startsBefore: c.starts()})
-	return report.Confirmation{Placement: &c.placement}, nil
+	return report.Confirmation{Placement: &c.placement, TaskText: boundTaskText(binding)}, nil
 }
 
 func (c *olderPluginConfirmations) RetireReportLaunch(_ context.Context, _, _ string, number uint64) (report.Retirement, error) {

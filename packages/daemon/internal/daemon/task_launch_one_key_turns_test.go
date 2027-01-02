@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"github.com/jackc/pgx/v5"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,8 +35,8 @@ const (
 // TestTwoChecksOfOneKeyTakeTurnsAndAChangeOfRoleStartsASessionOfItsOwn gives a test and a review
 // of one reported implementation the same agent key. The review waits while the test's turn runs,
 // before and after the test reports, and reserves nothing then. Once that turn ends, a review of
-// the tester's own role is delivered on the test's session, in the one process. A review of role
-// reviewer runs with the reviewer's prompt, so it starts on the same claim in a session of its
+// the tester's own role is launched on the test's session, in the one process. A review of role
+// reviewer runs with the reviewer's role text, so it starts on the same claim in a session of its
 // own, in a second process started as role reviewer, and the architect is told once why the test's
 // session was replaced. Both checks are confirmed at the implementation's reported commit.
 func TestTwoChecksOfOneKeyTakeTurnsAndAChangeOfRoleStartsASessionOfItsOwn(t *testing.T) {
@@ -63,16 +64,15 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 			c.r.sup.deps.SessionLost = c.w.sessionLost
 			c.launch("test")
 			worker := c.saved("test").Claim
-			conn := fake.NewConn()
-			c.r.conns.Register(worker, conn)
+			c.r.conns.Register(worker, fake.NewConn())
 			m := c.machine(worker)
 			c.r.sayReady(worker, m)
 			c.confirmed("test")
 			c.launch("test")
-			testwait.Returns(t, "the test's delivery to settle", m.Wait)
+			testwait.Returns(t, "the test's launch to settle", m.Wait)
 			test := c.saved("test")
-			if prompts := conn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != test.BindingID || test.Session == "" {
-				t.Fatalf("the keyed worker holds %d prompts and the test launch %+v, want the test delivered to its session", len(prompts), test)
+			if test.Session == "" || test.Session != m.Claim().Session {
+				t.Fatalf("the test launched %+v, want it bound to its ready worker's session %q", test, m.Claim().Session)
 			}
 			if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 				t.Fatal(err)
@@ -91,33 +91,29 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 				if bound := c.client.bindings(checksReviewAttempt); len(bound) != 0 {
 					t.Fatalf("%s Dispatch was asked to confirm the review on %+v", when, bound)
 				}
-				if spawns, prompts := len(c.r.rt.CallsOf("Spawn")), len(conn.Prompts()); spawns != 1 || prompts != 1 {
-					t.Fatalf("%s the key ran %d processes and holds %d prompts, want the one process with the test's prompt alone", when, spawns, prompts)
+				if spawns, held := len(c.r.rt.CallsOf("Spawn")), sessionLaunches(t, c.st, test.Session); spawns != 1 || !slices.Equal(held, bindingsOf(test)) {
+					t.Fatalf("%s the key ran %d processes and its session holds the launches %q, want the one process with the test's launch %s alone",
+						when, spawns, held, test.BindingID)
 				}
 			}
 			held("while the test's turn runs before its report,")
 			c.passed("test", test.Session)
 			held("while the test's turn runs after its report,")
 
-			for _, ev := range []supervise.Event{
-				supervise.StreamTurnEnd{Claim: worker},
-			} {
-				if err := m.Handle(ctx, ev); err != nil {
-					t.Fatalf("end the test's turn with %T: %v", ev, err)
-				}
+			if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: worker}); err != nil {
+				t.Fatalf("end the test's turn: %v", err)
 			}
 			testwait.Returns(t, "the test's turn to end", m.Wait)
 			c.launch("review")
 			testwait.Returns(t, "the review's pass to settle", m.Wait)
 			if tc.fresh {
-				reviewInItsOwnSession(t, c, m, conn, test)
+				reviewInItsOwnSession(t, c, m, test)
 			} else {
 				review, found := c.find("review")
-				prompts := conn.Prompts()
 				if !found || review.Claim != worker || review.Session != test.Session || review.ProcessGeneration != test.ProcessGeneration ||
-					len(prompts) != 2 || prompts[1].DeliveryID != review.BindingID || len(c.r.rt.CallsOf("Spawn")) != 1 {
-					t.Fatalf("after the test's turn the review of role %s launched %+v (found %t) with %d prompts and %d processes; want it delivered on %s's session %s",
-						tc.role, review, found, len(prompts), len(c.r.rt.CallsOf("Spawn")), worker, test.Session)
+					len(c.r.rt.CallsOf("Spawn")) != 1 {
+					t.Fatalf("after the test's turn the review of role %s launched %+v (found %t) with %d processes; want it bound to %s's session %s",
+						tc.role, review, found, len(c.r.rt.CallsOf("Spawn")), worker, test.Session)
 				}
 				if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || bound[0].Session != test.Session {
 					t.Fatalf("Dispatch confirmed the review on %+v, want the test's session %s", bound, test.Session)
@@ -129,7 +125,7 @@ func checkTasksTakeTurnsOnAgent(t *testing.T, agent string) {
 	}
 }
 
-func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, conn *fake.Conn, test store.SavedTaskLaunch) {
+func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, test store.SavedTaskLaunch) {
 	t.Helper()
 	const reviewSession = "ses-reviewer"
 	worker := test.Claim
@@ -137,18 +133,16 @@ func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, con
 	spawns := c.r.rt.CallsOf("Spawn")
 	if !found || review.Claim != worker || review.Session != "" || review.ProcessGeneration == test.ProcessGeneration ||
 		len(spawns) != 2 || spawns[1].Spec.Role != claim.RoleReviewer || spawns[1].Spec.Generation != review.ProcessGeneration ||
-		spawns[1].Spec.ResumeSessionID != "" || spawns[1].Spec.ResumeSession != "" || spawns[1].Spec.ResumeSessionFile != "" ||
-		len(conn.Prompts()) != 1 {
-		t.Fatalf("after the test's turn the review launched %+v (found %t), the key started %s and the test's session holds %d prompts; "+
-			"want the review bound to a second process of %s, started as role reviewer with no session to resume, and the test's prompt alone on session %s",
-			review, found, roleSessionStarts(spawns), len(conn.Prompts()), worker, test.Session)
+		spawns[1].Spec.ResumeSessionID != "" || spawns[1].Spec.ResumeSession != "" || spawns[1].Spec.ResumeSessionFile != "" {
+		t.Fatalf("after the test's turn the review launched %+v (found %t) and the key started %s; "+
+			"want the review bound to a second process of %s, started as role reviewer with no session to resume",
+			review, found, roleSessionStarts(spawns), worker)
 	}
 	if now := m.Claim(); now.Role != claim.RoleReviewer || now.Abandoned.Session != test.Session {
 		t.Fatalf("after the review's start the claim runs as role %s and abandoned session %q, want role %s and the test's session %s abandoned",
 			now.Role, now.Abandoned.Session, claim.RoleReviewer, test.Session)
 	}
-	fresh := fake.NewConn()
-	c.r.conns.Register(worker, fresh)
+	c.r.conns.Register(worker, fake.NewConn())
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: worker, Generation: review.ProcessGeneration, Session: reviewSession,
 			SessionFile: "/sessions/reviewer.jsonl"},
@@ -160,12 +154,12 @@ func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, con
 	}
 	c.confirmed("review")
 	c.launch("review")
-	testwait.Returns(t, "the review's delivery to settle", m.Wait)
+	testwait.Returns(t, "the review's launch to settle", m.Wait)
 	review = c.saved("review")
-	if prompts := fresh.Prompts(); review.Session != reviewSession || review.ProcessGeneration != spawns[1].Spec.Generation ||
-		len(prompts) != 1 || prompts[0].DeliveryID != review.BindingID || len(conn.Prompts()) != 1 || len(c.r.rt.CallsOf("Spawn")) != 2 {
-		t.Fatalf("the ready reviewer's process took the review launch %+v with %d prompts, the test's session holds %d and the key started %d processes; want the review on session %s alone",
-			review, len(prompts), len(conn.Prompts()), len(c.r.rt.CallsOf("Spawn")), reviewSession)
+	if held := sessionLaunches(t, c.st, test.Session); review.Session != reviewSession || review.ProcessGeneration != spawns[1].Spec.Generation ||
+		!slices.Equal(held, bindingsOf(test)) || len(c.r.rt.CallsOf("Spawn")) != 2 {
+		t.Fatalf("the ready reviewer's process took the review launch %+v, the test's session holds the launches %q and the key started %d processes; want the review on session %s alone",
+			review, held, len(c.r.rt.CallsOf("Spawn")), reviewSession)
 	}
 	if bound := c.client.bindings(checksReviewAttempt); len(bound) == 0 || slices.ContainsFunc(bound, func(b report.Binding) bool { return b.Session == test.Session }) {
 		t.Fatalf("Dispatch confirmed the review on %+v, want none on the test's session %s", bound, test.Session)
@@ -182,7 +176,7 @@ func reviewInItsOwnSession(t *testing.T, c *checksRig, m *supervise.Machine, con
 
 // TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision gives the test and the review of the
 // default plan no agent key, as the default steps do. Each starts on its own agent, the review is
-// delivered while the test's turn runs, both turns run at once, and both checks are confirmed at
+// launched while the test's turn runs, both turns run at once, and both checks are confirmed at
 // the implementation's reported commit.
 func TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision(t *testing.T) {
 	t.Parallel()
@@ -194,9 +188,8 @@ func TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision(t *testing.T) {
 	if tester == reviewer || len(c.r.rt.CallsOf("Spawn")) != 2 {
 		t.Fatalf("the default checks launched on %s and %s with %d processes, want two agents", tester, reviewer, len(c.r.rt.CallsOf("Spawn")))
 	}
-	testConn, reviewConn := fake.NewConn(), fake.NewConn()
-	c.r.conns.Register(tester, testConn)
-	c.r.conns.Register(reviewer, reviewConn)
+	c.r.conns.Register(tester, fake.NewConn())
+	c.r.conns.Register(reviewer, fake.NewConn())
 	testWorker, reviewWorker := c.machine(tester), c.machine(reviewer)
 	c.r.sayReady(tester, testWorker)
 	c.r.sayReady(reviewer, reviewWorker)
@@ -204,21 +197,20 @@ func TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision(t *testing.T) {
 	c.confirmed("review")
 
 	c.launch("test")
-	testwait.Returns(t, "the test's delivery to settle", testWorker.Wait)
+	testwait.Returns(t, "the test's launch to settle", testWorker.Wait)
 	if err := testWorker.Handle(ctx, supervise.StreamTurnStart{Claim: tester}); err != nil {
 		t.Fatal(err)
 	}
 	c.launch("review")
-	testwait.Returns(t, "the review's delivery to settle", reviewWorker.Wait)
+	testwait.Returns(t, "the review's launch to settle", reviewWorker.Wait)
 	if err := reviewWorker.Handle(ctx, supervise.StreamTurnStart{Claim: reviewer}); err != nil {
 		t.Fatal(err)
 	}
 	test, review := c.saved("test"), c.saved("review")
-	if prompts := testConn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != test.BindingID {
-		t.Fatalf("the tester holds %d prompts, want the test's delivery %s", len(prompts), test.BindingID)
-	}
-	if prompts := reviewConn.Prompts(); len(prompts) != 1 || prompts[0].DeliveryID != review.BindingID {
-		t.Fatalf("the reviewer holds %d prompts while the test's turn runs, want the review's delivery %s", len(prompts), review.BindingID)
+	tests, reviews := sessionLaunches(t, c.st, testWorker.Claim().Session), sessionLaunches(t, c.st, reviewWorker.Claim().Session)
+	if !slices.Equal(tests, bindingsOf(test)) || !slices.Equal(reviews, bindingsOf(review)) {
+		t.Fatalf("the tester's session holds the launches %q and the reviewer's %q, want the test's %s and the review's %s, one each",
+			tests, reviews, test.BindingID, review.BindingID)
 	}
 	if testState, reviewState := testWorker.View().State, reviewWorker.View().State; testState != supervise.StateWorking || reviewState != supervise.StateWorking {
 		t.Fatalf("the tester is %s and the reviewer %s, want both in their turns at once", testState, reviewState)
@@ -228,6 +220,28 @@ func TestDefaultTestAndReviewRunTogetherOnTwoAgentsAtOneRevision(t *testing.T) {
 	}
 	c.wantRevision("test")
 	c.wantRevision("review")
+}
+
+func sessionLaunches(t *testing.T, st *store.Store, session string) []string {
+	t.Helper()
+	rows, err := st.Pool().Query(t.Context(), `select binding_id::text from task_agent_launches where session = $1 order by binding_id`, session)
+	if err != nil {
+		t.Fatalf("read the launches of session %q: %v", session, err)
+	}
+	held, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the launches of session %q: %v", session, err)
+	}
+	return held
+}
+
+func bindingsOf(launches ...store.SavedTaskLaunch) []string {
+	var bindings []string
+	for _, l := range launches {
+		bindings = append(bindings, l.BindingID)
+	}
+	slices.Sort(bindings)
+	return bindings
 }
 
 type checksRig struct {
@@ -397,7 +411,7 @@ func (c *checkLaunchConfirmations) ConfirmTaskLaunch(_ context.Context, issue, a
 	}
 	c.bound[attempt] = append(c.bound[attempt], binding)
 	return report.Confirmation{ReportWriteRoute: "reports", Placement: &report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue,
-		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}}, nil
+		Repository: binding.Repository, PullRequest: binding.PullRequest, Revision: binding.Revision}, TaskText: boundTaskText(binding)}, nil
 }
 
 func (c *checkLaunchConfirmations) bindings(attempt string) []report.Binding {

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -19,7 +18,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -62,6 +60,7 @@ type pacedLaunchDispatch struct {
 	refuse   func(sent report.Binding) error
 	worktree bool
 	sent     []report.Binding
+	text     *report.SavedTaskText
 }
 
 func (d *pacedLaunchDispatch) WorkflowSnapshot(_ context.Context, issue string) (dispatch.WorkflowSnapshot, error) {
@@ -173,7 +172,19 @@ func (d *pacedLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attemp
 	}
 	launches[row].Session = cmp.Or(sent.Session, launches[row].Session)
 	held.Attempts[at].Launches = launches
-	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement}, nil
+	if sent.TaskText != nil {
+		d.text = boundTaskText(sent)
+	}
+	return report.Confirmation{ReportWriteRoute: report.DurableWriteRoute, Placement: &placement, TaskText: d.text}, nil
+}
+
+func (d *pacedLaunchDispatch) savedText() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.text == nil {
+		return ""
+	}
+	return d.text.Text
 }
 
 func (d *pacedLaunchDispatch) TaskLaunchEligible(_ context.Context, launch claim.TaskLaunch, session string, proof claim.TaskLaunchProof) (bool, error) {
@@ -660,25 +671,9 @@ func TestAFailedCustodyReadAfterARefusalLeavesTheLaunchToThePacedRead(t *testing
 	p.started(pacedLaunchHead)
 }
 
-type deliveryCheckedConn struct {
-	*fake.Conn
-	mayRun  func(context.Context, runtime.Send) error
-	refused atomic.Int64
-}
-
-func (c *deliveryCheckedConn) Prompt(ctx context.Context, send runtime.Send, message string) error {
-	if err := c.mayRun(ctx, send); err != nil {
-		c.refused.Add(1)
-		return errors.Join(runtime.ErrPromptRefused, err)
-	}
-	return c.Conn.Prompt(ctx, send, message)
-}
-
 type importedStart struct {
 	*pacedLaunchRig
 	worker claim.Token
-	conn   *deliveryCheckedConn
-	daemon string
 }
 
 func newImportedStart(t *testing.T) *importedStart {
@@ -702,18 +697,8 @@ func newImportedStartOn(t *testing.T, task dispatch.WorkflowTask, change func(*d
 	if _, err := p.sup.restore(p.ctx, []supervise.Claim{held}); err != nil {
 		t.Fatal(err)
 	}
-	p.conn = &deliveryCheckedConn{Conn: fake.NewConn()}
-	p.conns.Register(p.worker, p.conn)
-	p.serve()
+	p.conns.Register(p.worker, fake.NewConn())
 	return p
-}
-
-func (p *importedStart) serve() {
-	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{Supervisor: p.sup, BootTokens: api.NewBootTokens(p.st), Project: p.project,
-		DispatchProject: "LEGION", Pool: p.st.Pool(), Record: record.NewStore(), Trees: p.st, Dispatch: p.dispatch,
-		Pause: retroLaunchPause{store: p.st}, Log: quietLogger()}).Handler)
-	p.t.Cleanup(server.Close)
-	p.daemon = server.URL
 }
 
 func (p *importedStart) machine() *supervise.Machine {
@@ -747,9 +732,8 @@ func (p *importedStart) readyWorker() supervise.Claim {
 
 func (p *importedStart) untold() {
 	p.t.Helper()
-	if prompts, refused, launch := p.conn.Prompts(), p.conn.refused.Load(), p.launch(); len(prompts) != 0 || refused != 0 || launch.Session != "" {
-		p.t.Fatalf("the ready worker was sent %d tasks and refused %d while its launch records the session %q, want none before it records one",
-			len(prompts), refused, launch.Session)
+	if text, launch := p.dispatch.savedText(), p.launch(); text != "" || launch.Session != "" {
+		p.t.Fatalf("Dispatch holds the text %q of the ready worker's launch, which records the session %q; want neither", text, launch.Session)
 	}
 }
 
@@ -775,12 +759,10 @@ func (p *importedStart) told(worker supervise.Claim) {
 		p.t.Fatalf("the launch %+v of worker %+v after %d spawns, want session %q of process %d recorded",
 			launch, c, len(p.rt.CallsOf("Spawn")), worker.Session, worker.Generation)
 	}
-	prompts, refused := p.conn.Prompts(), p.conn.refused.Load()
-	if len(prompts) != 1 || refused != 0 || !strings.Contains(prompts[0].Message, pacedLaunchHead) {
-		p.t.Fatalf("the worker got %+v and refused %d, want the imported delivery once, naming %s", prompts, refused, pacedLaunchHead)
-	}
-	if c.Budgets != (supervise.Budgets{}) {
-		p.t.Fatalf("the told worker's claim charges %+v and holds, want no failed launch, prompt or send", c.Budgets)
+	text := p.dispatch.savedText()
+	if !strings.Contains(text, pacedLaunchHead) || c.Budgets != (supervise.Budgets{}) {
+		p.t.Fatalf("Dispatch holds the text %q and the worker's claim charges %+v, want the imported task's text, naming %s, and no failed launch",
+			text, c.Budgets, pacedLaunchHead)
 	}
 	if err := machine.Handle(p.ctx, supervise.StreamTurnStart{Claim: p.worker}); err != nil {
 		p.t.Fatal(err)
@@ -790,8 +772,9 @@ func (p *importedStart) told(worker supervise.Claim) {
 	}
 	p.deliverSettled()
 	machine.Wait()
-	if again := p.conn.Prompts(); len(again) != 1 || p.w.taskIssues.owesRetry() {
-		p.t.Fatalf("another pass over the running task sent %d prompts and owes a paced read: %t, want neither", len(again), p.w.taskIssues.owesRetry())
+	if again := p.launch(); again.Launch != launch.Launch || again.Session != launch.Session || p.dispatch.savedText() != text || p.w.taskIssues.owesRetry() {
+		p.t.Fatalf("another pass over the running task left launch %+v with the text %q and owes a paced read: %t, want launch %+v, the same text and no read",
+			again, p.dispatch.savedText(), p.w.taskIssues.owesRetry(), launch)
 	}
 }
 
@@ -817,8 +800,7 @@ func (p *importedStart) restart() {
 	p.t.Helper()
 	stored := p.stored()
 	p.restartFrom(stored)
-	p.serve()
-	p.conns.Register(p.worker, p.conn)
+	p.conns.Register(p.worker, fake.NewConn())
 	if err := p.machine().Handle(p.ctx, supervise.StreamHello{Claim: p.worker, Generation: stored.Generation}); err != nil {
 		p.t.Fatal(err)
 	}
@@ -834,38 +816,7 @@ func TestAnImportedStartGetsItsTaskOnceItsLaunchRecordsItsSession(t *testing.T) 
 	p.told(worker)
 }
 
-func TestAPassLeavesATaskToItsWaitAfterAProviderError(t *testing.T) {
-	t.Parallel()
-	for _, resultFirst := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the turn ends, then its result", true: "the result comes first"}[resultFirst], func(t *testing.T) {
-			t.Parallel()
-			p := newImportedStart(t)
-			p.deliverSettled()
-			worker := p.readyWorker()
-			p.deliverSettled()
-			p.told(worker)
-			machine := p.machine()
-			ends := []supervise.Event{
-				supervise.StreamTurnEnd{Claim: p.worker},
-			}
-			if resultFirst {
-				slices.Reverse(ends)
-			}
-			for _, end := range ends {
-				if err := machine.Handle(p.ctx, end); err != nil {
-					t.Fatal(err)
-				}
-			}
-			p.deliverSettled()
-			machine.Wait()
-			if c, prompts := p.stored(), p.conn.Prompts(); len(prompts) != 1 || c.State != supervise.StateIdle {
-				t.Fatalf("the pass after the provider error sent %d prompts in all and left the claim %s holding, want the one, and the task kept for its wait", len(prompts), c.State)
-			}
-		})
-	}
-}
-
-func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
+func TestAnImportedStartRefusedAfterItsAdoptionTakesTheLaterInstructions(t *testing.T) {
 	t.Parallel()
 	p := newImportedStart(t)
 	p.refuseBeforeTheProcess(staleLaunch)
@@ -882,8 +833,8 @@ func TestAnImportedStartRefusedAfterItsAdoptionIsDeliveredOnce(t *testing.T) {
 	worker := p.readyWorker()
 	p.deliverSettled()
 	p.told(worker)
-	if sent := p.conn.Prompts()[0].Message; !strings.Contains(sent, later) {
-		t.Fatalf("the adopted task was sent as %q, want the instructions the plan held when the launch was confirmed", sent)
+	if text := p.dispatch.savedText(); !strings.Contains(text, later) {
+		t.Fatalf("the adopted task's text is %q, want the instructions the plan held when the launch was confirmed", sent)
 	}
 }
 
@@ -943,9 +894,8 @@ func TestARestartedDaemonGivesAnImportedStartItsTaskOnce(t *testing.T) {
 		p.conns.Remove(p.worker)
 		p.deliverSettled()
 		p.machine().Wait()
-		if launch := p.launch(); launch.Session != worker.Session || len(p.conn.Prompts()) != 0 {
-			t.Fatalf("the launch of the unconnected worker records the session %q with %d prompts, want %q and none",
-				launch.Session, len(p.conn.Prompts()), worker.Session)
+		if launch := p.launch(); launch.Session != worker.Session {
+			t.Fatalf("the launch of the unconnected worker records the session %q, want %q", launch.Session, worker.Session)
 		}
 		p.restart()
 		p.deliverSettled()

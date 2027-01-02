@@ -384,7 +384,7 @@ func (d *taskBranchDispatch) ConfirmTaskLaunch(_ context.Context, issue, _ strin
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation for %s: %+v", issue, binding)
 	}
 	placement := d.placement
-	return report.Confirmation{Placement: &placement}, nil
+	return report.Confirmation{Placement: &placement, TaskText: boundTaskText(binding)}, nil
 }
 
 func (*taskBranchDispatch) RetireReportLaunch(context.Context, string, string, uint64) (report.Retirement, error) {

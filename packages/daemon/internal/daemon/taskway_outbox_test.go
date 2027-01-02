@@ -127,7 +127,7 @@ func TestAStartWithWordsStillStartsItsProcessWithoutACommandDelivery(t *testing.
 		t.Fatal(err)
 	}
 	if c := machine.Claim(); c.LastStartRow != row.ID {
-		t.Fatalf("start: pending= lastStartRow=%d", c.LastStartRow)
+		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the start launches its process", func() bool {
 		return len(r.rt.CallsOf("Spawn"))+len(r.rt.CallsOf("Resume")) == 1

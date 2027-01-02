@@ -288,7 +288,8 @@ func TestTheWordOfARetainedWaitStartsNoWorkerOfAnImportedTask(t *testing.T) {
 			nothingStarted := func(when string) {
 				t.Helper()
 				if calls := r.rt.CallsOf("Spawn"); len(calls) != 0 {
-					t.Fatalf("%s: %d processes started and the claim holds, want neither", when, len(calls))
+					t.Fatalf("%s: %d processes started and the claim, want neither",
+						when, len(calls))
 				}
 			}
 

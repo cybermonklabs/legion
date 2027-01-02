@@ -819,7 +819,7 @@ func (d *roleLaunchDispatch) ConfirmTaskLaunch(_ context.Context, issue, attempt
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.roleTypes[attempt] = append(d.roleTypes[attempt], binding.RoleType)
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}, TaskText: boundTaskText(binding)}, nil
 }
 
 func (d *roleLaunchDispatch) sent(attempt string) []string {

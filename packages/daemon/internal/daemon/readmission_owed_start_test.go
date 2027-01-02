@@ -111,7 +111,8 @@ func TestAReviewerRunningThroughItsTreesReadmissionIsToldTheVersionApprovedAfter
 		t.Fatalf("the reviewer's task carries %+v, want spec 5", news)
 	}
 	if prompted := promptsAfter(conn, prompts); len(prompted) != 1 {
-		t.Fatalf("the reviewer's prompts after its news-only start = %+v, want one under", prompted)
+		t.Fatalf("the reviewer's task carries %+v, want spec 5",
+			news)
 	}
 	r.startTurn(reviewer)
 	endTurn(r.ctx, t, reviewer, token)

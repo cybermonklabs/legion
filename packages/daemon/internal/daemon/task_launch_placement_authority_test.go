@@ -477,7 +477,7 @@ func (c *nativeTaskPlacementClient) ConfirmTaskLaunch(_ context.Context, _ strin
 	if !ok || binding.Repository != p.Repository || binding.Revision != "" && binding.Revision != p.Revision {
 		return report.Confirmation{}, fmt.Errorf("unexpected placement confirmation for %s at %q", attempt, binding.Revision)
 	}
-	return report.Confirmation{Placement: &p, ReportWriteRoute: report.DurableWriteRoute}, nil
+	return report.Confirmation{Placement: &p, ReportWriteRoute: report.DurableWriteRoute, TaskText: boundTaskText(binding)}, nil
 }
 
 func (c *nativeTaskPlacementClient) EndTaskCheckoutMismatch(_ context.Context, launch claim.TaskLaunch, _ claim.TaskLaunchProof) (report.Retirement, error) {

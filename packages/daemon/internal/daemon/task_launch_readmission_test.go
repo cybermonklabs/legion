@@ -508,7 +508,7 @@ func (b *readmitTaskBoard) ConfirmTaskLaunch(_ context.Context, issue, attempt s
 		return report.Confirmation{}, fmt.Errorf("unexpected confirmation of %s attempt %s launch %d: %+v", issue, attempt, number, binding)
 	}
 	placement := b.placement
-	return report.Confirmation{Placement: &placement}, nil
+	return report.Confirmation{Placement: &placement, TaskText: boundTaskText(binding)}, nil
 }
 
 func (b *readmitTaskBoard) CloseTaskRelease(_ context.Context, _, task string, closed dispatch.TaskReleaseClose) (dispatch.TaskRelease, error) {

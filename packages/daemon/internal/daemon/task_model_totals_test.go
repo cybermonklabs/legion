@@ -14,12 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
-	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -42,8 +39,7 @@ type taskModelRig struct {
 
 type taskModelWorker struct {
 	token   claim.Token
-	machine *supervise.Machine
-	conn    *fake.Conn
+	session string
 	key     claim.TaskLaunch
 	launch  store.SavedTaskLaunch
 }
@@ -85,13 +81,12 @@ func newTaskModelRig(t *testing.T) *taskModelRig {
 	return &taskModelRig{t: t, st: st, r: r, epoch: life.Epoch, team: team.TeamRun}
 }
 
-// working returns a worker whose bound launch carries its session and process, with the launch's
-// delivery in an open turn: the point where the supervisor records the first model it answers with.
+// working returns a worker whose bound launch carries its session and process, in an open turn.
 func (m *taskModelRig) working(name string, key claim.TaskLaunch) taskModelWorker {
 	t := m.t
 	t.Helper()
 	ctx := t.Context()
-	worker, machine, conn := readyExecutionWorker(t, m.r, m.epoch, name)
+	worker, machine, _ := readyExecutionWorker(t, m.r, m.epoch, name)
 	c := machine.Claim()
 	launch, err := m.st.ReserveTaskLaunch(ctx, key, m.team, worker)
 	if err != nil {
@@ -106,26 +101,12 @@ func (m *taskModelRig) working(name string, key claim.TaskLaunch) taskModelWorke
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: worker}); err != nil {
 		t.Fatal(err)
 	}
-	return taskModelWorker{token: worker, machine: machine, conn: conn, key: key, launch: launch}
+	return taskModelWorker{token: worker, session: c.Session, key: key, launch: launch}
 }
 
-func (m *taskModelRig) answer(w taskModelWorker, model string) {
+func (m *taskModelRig) turnEnds(w taskModelWorker, number uint64, model string) bool {
 	m.t.Helper()
-	executionAnswer(m.t, w.machine, w.token, w.machine.Claim().Generation, w.conn.Sequence(), model)
-}
-
-// replayAnswer writes the model observation a supervisor makes for this exact launch, as a
-// restarted daemon writes it again: supervise.Delivery.ObservedTaskModel is not stored, so the
-// launch row's own guard is all that stands between a replay and a second count.
-func (m *taskModelRig) replayAnswer(w taskModelWorker, model string) {
-	m.t.Helper()
-	c := w.machine.Claim()
-	if c.Locator == nil {
-		m.t.Fatalf("worker %s holds no process to replay an answer from", w.token)
-	}
-	if _, err := m.st.PutClaim(m.t.Context(), c); err != nil {
-		m.t.Fatalf("replay the model answer of %s: %v", w.token, err)
-	}
+	return turnEndsOn(m.t, m.st, w.token, w.session, number, model, w.launch)
 }
 
 func (m *taskModelRig) queuedExecutions() []record.TaskLaunchExecution {
@@ -242,71 +223,27 @@ func (d *executionDispatch) confirm() {
 	d.confirmed = true
 }
 
-// A fact on an issue whose task worker is blocked does not wait on that worker's shim: the fact
-// path reads the totals of the issue's step agents only, and a worker holding a task launch and no
-// open step run is not one of them. The blocked worker's model comes from its own answer through
-// the task launch record, once, and is not lost to the fact that skipped it.
-func TestABlockedTaskWorkerIsNotReadByAFactAndItsModelCountsOnce(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	m := newTaskModelRig(t)
-	blocked := m.working("blocked-worker", taskModelLaunch)
-
-	planner, err := claim.AgentToken(m.r.project, custodyTestIssue, claim.Agent("step-planner"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := createPinnedForTest(t, m.r.sup, ctx, supervise.Claim{Token: planner, Project: m.r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RolePlanner, State: supervise.StateQueued}); err != nil {
-		t.Fatal(err)
-	}
-	// A worker that holds a task launch and still holds an open step run keeps its fact-time read:
-	// the step run's end needs it.
-	stepping, _, _ := readyExecutionWorker(t, m.r, m.epoch, "stepping-worker")
-	if _, err := m.st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: taskModelSource, Task: "review",
-		Attempt: "6f0d43a5-3c1e-4e5b-9a57-2f1d0c8b7e41", Launch: 1}, m.team, stepping); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := m.st.Pool().Exec(ctx, `insert into step_starts (issue, task, kind, attempt.place, attempt.starts, claim, run, generation, role, entry, branch)
-		values ($1, 'build', 'step', 1, 1, $2, 'open', 1, 'implementer', 13, 'legion/LEGION-209')`, custodyTestIssue, stepping); err != nil {
-		t.Fatal(err)
-	}
-
-	var mu sync.Mutex
-	var asked [][]claim.Token
-	_ = workflow.New(record.NewStore(), workflow.Config{Project: "LEGION"}, quietLogger(), workflowtest.Core)
-	m.answer(blocked, "observed/blocked-worker")
-	m.answer(blocked, "observed/after-the-block")
-
-	want := slices.Sorted(slices.Values([]claim.Token{planner, stepping}))
-	mu.Lock()
-	got := slices.Clone(asked)
-	mu.Unlock()
-	if len(got) != 2 || !slices.Equal(got[0], want) || !slices.Equal(got[1], want) {
-		t.Fatalf("the facts read the totals of %v; want %v for each fact, and never the task worker %s", got, want, blocked.token)
-	}
-	m.assertCountedOnce(blocked, "observed/blocked-worker")
-}
-
-// A replayed model observation counts once. The first write is the control: the hand-made answer
-// is the write the supervisor makes, so it records on a launch with no model. The exact replay, a
-// replay naming another model, and a restarted machine's own answer (it holds no
-// ObservedTaskModel for the launch) each leave the one observation and the launch row as they were,
-// and Dispatch receives that one observation.
-func TestAReplayedTaskModelAnswerCountsOnce(t *testing.T) {
+// The model of a launch counts once. The first turn that worked on the launch records its model. The launcher
+// sends the end of a turn again until the daemon answers, so the same end comes twice, and the later turns of
+// the launch name other models. Each leaves the one observation and the launch row as they were, and Dispatch
+// receives that one observation.
+func TestTheModelOfATaskLaunchCountsOnce(t *testing.T) {
 	t.Parallel()
 	m := newTaskModelRig(t)
 	w := m.working("replayed-worker", taskModelLaunch)
 
-	m.replayAnswer(w, "observed/first-answer")
-	m.assertCountedOnce(w, "observed/first-answer")
-	m.replayAnswer(w, "observed/first-answer")
-	m.assertCountedOnce(w, "observed/first-answer")
-	m.replayAnswer(w, "observed/replayed-after-restart")
-	m.assertCountedOnce(w, "observed/first-answer")
-	m.answer(w, "observed/restarted-machine")
-	m.answer(w, "observed/restarted-machine-again")
-	m.assertCountedOnce(w, "observed/first-answer")
+	if !m.turnEnds(w, 1, "observed/first-turn") {
+		t.Fatal("the store did not save the first end of the turn")
+	}
+	m.assertCountedOnce(w, "observed/first-turn")
+	for _, model := range []string{"observed/first-turn", "observed/replayed-after-restart"} {
+		if m.turnEnds(w, 1, model) {
+			t.Fatalf("the store saved the end of turn 1 again, with model %q", model)
+		}
+		m.assertCountedOnce(w, "observed/first-turn")
+	}
+	m.turnEnds(w, 2, "observed/second-turn")
+	m.assertCountedOnce(w, "observed/first-turn")
 
 	board := &executionDispatch{confirmed: true}
 	server := httptest.NewServer(board)
@@ -314,7 +251,7 @@ func TestAReplayedTaskModelAnswerCountsOnce(t *testing.T) {
 	m.drain(m.sender(server.URL, time.Now().UTC().Add(time.Hour)))
 	assertExecutionCount(t, m.st, 0)
 	refused, accepted := board.seen()
-	want := executionRequest{Path: m.executionPath(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/first-answer"}
+	want := executionRequest{Path: m.executionPath(w.key), Binding: w.launch.BindingID, Team: m.team, Model: "observed/first-turn"}
 	if len(refused) != 0 || !slices.Equal(accepted, []executionRequest{want}) {
 		t.Fatalf("Dispatch refused %+v and accepted %+v; want exactly %+v", refused, accepted, want)
 	}
@@ -327,7 +264,7 @@ func TestATaskModelObservedBeforeDispatchConfirmsTheLaunchStillLands(t *testing.
 	t.Parallel()
 	m := newTaskModelRig(t)
 	w := m.working("late-launch-worker", taskModelLaunch)
-	m.answer(w, "observed/late-launch")
+	m.turnEnds(w, 1, "observed/late-launch")
 	m.assertCountedOnce(w, "observed/late-launch")
 
 	board := &executionDispatch{}

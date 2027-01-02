@@ -455,7 +455,8 @@ func TestTaskWorkflowImportKeepsOnlyTheExactLiveEarlierLaunch(t *testing.T) {
 			}
 			launches := imported.Attempts[0].Launches
 			process := processes[0]
-			if len(launches) != 1 || launches[0].Placement == nil || launches[0].Placement.PlaceKey != branch || launches[0].Placement.Revision != revision || process.BindingID != binding || process.Session != session || process.Attempt != runID || process.Launch != 3 {
+			if len(launches) != 1 || launches[0].Placement == nil || launches[0].Placement.PlaceKey != branch || launches[0].Placement.Revision != revision ||
+				process.BindingID != binding || process.Session != session || process.Attempt != runID || process.Launch != 3 {
 				t.Fatalf("the retained launch lost its workspace, checkout or delivery: launches %+v, process %+v", launches, process)
 			}
 		})

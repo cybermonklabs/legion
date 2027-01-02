@@ -663,7 +663,7 @@ func (d *registrationRecoveryDispatch) ConfirmTaskLaunch(_ context.Context, issu
 		d.denied = append(d.denied, n)
 		return report.Confirmation{}, &dispatch.Error{Status: http.StatusConflict}
 	}
-	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}}, nil
+	return report.Confirmation{Placement: &report.Placement{Workspace: "issue", PlaceKey: issue}, TaskText: boundTaskText(binding)}, nil
 }
 
 func (d *registrationRecoveryDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, n uint64) (report.Retirement, error) {

@@ -45,10 +45,10 @@ func (d *outsideWaitDispatch) TaskLaunchEligible(context.Context, claim.TaskLaun
 	return true, nil
 }
 
-func (d *outsideWaitDispatch) ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error) {
+func (d *outsideWaitDispatch) ConfirmTaskLaunch(_ context.Context, _, _ string, _ uint64, binding report.Binding) (report.Confirmation, error) {
 	d.confirmed++
 	return report.Confirmation{Placement: &report.Placement{Repository: *d.source.Repository, Workspace: "issue", PlaceKey: d.source.Issue},
-		ReportWriteRoute: report.DurableWriteRoute}, nil
+		ReportWriteRoute: report.DurableWriteRoute, TaskText: boundTaskText(binding)}, nil
 }
 
 func (d *outsideWaitDispatch) RetireReportLaunch(_ context.Context, _, _ string, number uint64) (report.Retirement, error) {

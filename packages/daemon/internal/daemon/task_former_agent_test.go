@@ -32,8 +32,8 @@ func (c *formerAgentClient) ConfirmTaskLaunch(ctx context.Context, issue, _ stri
 }
 
 // formerAgentRig is a task whose agent sent its report and is still in its turn, and whose next
-// attempt the plan gives to another agent. With runs, the launcher runs the agent, which reads its
-// task from Dispatch: the claim holds no delivery that names the task of the turn.
+// attempt the plan gives to another agent. With runs, the daemon has a record of the run that the
+// launcher in the pod started.
 type formerAgentRig struct {
 	*issueRig
 	st       *store.Store
@@ -115,7 +115,6 @@ func (r *formerAgentRig) startTurn(t *testing.T, task int) (store.SavedTaskLaunc
 	if err != nil || !exists {
 		t.Fatalf("the launch %+v has no worker: %v", launch, err)
 	}
-	turn := supervise.StreamTurnStart{Claim: launch.Claim}
 	if r.runs != nil {
 		r.runs.Ordered(launch.Claim, taskway.Run{Generation: m.View().Claim.Generation, PodUID: "pod-1"})
 	}
@@ -127,8 +126,8 @@ func (r *formerAgentRig) startTurn(t *testing.T, task int) (store.SavedTaskLaunc
 			t.Fatal(err)
 		}
 	}
-	testwait.Returns(t, "the delivery of "+slot.Key, m.Wait)
-	if err := m.Handle(ctx, turn); err != nil {
+	testwait.Returns(t, "the launch of "+slot.Key, m.Wait)
+	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: launch.Claim}); err != nil {
 		t.Fatal(err)
 	}
 	launch, _, err = r.st.LatestTaskLaunch(ctx, custodyTestIssue, slot.Key, slot.Attempt)
@@ -140,13 +139,8 @@ func (r *formerAgentRig) startTurn(t *testing.T, task int) (store.SavedTaskLaunc
 
 func (r *formerAgentRig) endTurn(t *testing.T, launch store.SavedTaskLaunch) {
 	t.Helper()
-	events := []supervise.Event{supervise.StreamTurnEnd{Claim: launch.Claim}}
-	if r.runs == nil {
-	}
-	for _, ev := range events {
-		if err := r.machine.Handle(t.Context(), ev); err != nil {
-			t.Fatal(err)
-		}
+	if err := r.machine.Handle(t.Context(), supervise.StreamTurnEnd{Claim: launch.Claim}); err != nil {
+		t.Fatal(err)
 	}
 	testwait.Returns(t, "the turn to end", r.machine.Wait)
 }
@@ -276,8 +270,8 @@ func TestAnotherAgentGetsATaskOnlyAfterItsFormerAgentHasEnded(t *testing.T) {
 		r.wantStoppedFirst(t)
 	})
 	for name, runs := range map[string]*taskway.Registry{
-		"the former agent works on another task":                     nil,
-		"the former agent works on another task and has no delivery": taskway.NewRegistry(),
+		"the former agent works on another task":                   nil,
+		"the former agent works on another task in a recorded run": taskway.NewRegistry(),
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -307,6 +301,7 @@ func TestAnotherAgentGetsATaskOnlyAfterItsFormerAgentHasEnded(t *testing.T) {
 			r := newFormerAgentRig(t, "alpha", "beta")
 			docs := r.giveOther(t)
 			dead := r.machine.Claim()
+			dead.State, dead.Locator = state, nil
 			r.restart(r.st, r.w, dead)
 			r.rt.ScriptProbeOf(dead.Token, fake.ProbeResult{Kind: runtime.Gone})
 			if err := r.run(t, 0); err != nil {
@@ -321,7 +316,7 @@ func TestAnotherAgentGetsATaskOnlyAfterItsFormerAgentHasEnded(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the former agent has no delivery, and an earlier task whose work stands", func(t *testing.T) {
+	t.Run("the former agent runs a recorded run, and has an earlier task whose work stands", func(t *testing.T) {
 		t.Parallel()
 		r := formerAgentRigWith(t, "alpha", "beta", taskway.NewRegistry())
 		r.snapshot.Attempts = r.snapshot.Attempts[:1]
@@ -423,10 +418,12 @@ func TestATaskThatStaysWithItsAgentStopsNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	testwait.Returns(t, "the next delivery", r.machine.Wait)
-	if stop, start := r.calls(); stop >= 0 || start >= 0 || len(r.conn.Prompts()) != 2 {
-		t.Fatalf("the agent got %d prompts, its stop is call %d and another agent's start is call %d, want 2 prompts and neither",
-			len(r.conn.Prompts()), stop, start)
+	testwait.Returns(t, "the next launch", r.machine.Wait)
+	if stop, start := r.calls(); stop >= 0 || start >= 0 {
+		t.Fatalf("the agent's stop is call %d and another agent's start is call %d, want neither", stop, start)
+	}
+	if session := r.machine.Claim().Session; len(sessionLaunches(t, r.st, session)) != 2 {
+		t.Fatalf("the agent's session %q holds the launches %q, want the reported one and the next", session, sessionLaunches(t, r.st, session))
 	}
 }
 

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -75,6 +76,9 @@ func TestTaskReviewReplacesTheArchitectWhoAuthoredItsInputUnderTheOwnerKey(t *te
 	if err != nil || !found || review.Claim == owner || review.ProcessGeneration == 0 {
 		t.Fatalf("review of the owner's work = %+v, found %t, err %v, want an independent process instead of the author’s architect claim %s",
 			review, found, err, owner)
+	}
+	if own, err := st.TaskClaimLaunches(ctx, owner); err != nil || slices.ContainsFunc(own, func(l store.SavedTaskLaunch) bool { return l.Task == "review" }) {
+		t.Fatalf("the architect holds the launches %+v (%v), want no attestation of the work it authored", own, err)
 	}
 	calls := r.rt.CallsOf("Spawn")
 	if len(calls) != 2 || calls[1].Spec.Claim != review.Claim || calls[1].Spec.Role != claim.RoleReviewer {
@@ -218,9 +222,10 @@ func exactOwnerReviewResumesArchitect(t *testing.T, definition dispatch.Workflow
 		t.Fatal(err)
 	}
 	resumes := r.rt.CallsOf("Resume")
-	if len(resumes) != 1 || len(conn.Prompts()) != 0 {
-		t.Fatalf("exact owner review made %d resumed processes and sent %d prompts to the old process, want a prepared resume and no old prompts",
-			len(resumes), len(conn.Prompts()))
+	launched, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, "review", custodyTestAttempt)
+	if err != nil || len(resumes) != 1 || !found || launched.ProcessGeneration <= prior.Generation {
+		t.Fatalf("exact owner review made %d resumed processes and launched %+v (found %t, %v), want a prepared resume in a process after generation %d",
+			len(resumes), launched, found, err, prior.Generation)
 	}
 	spec := resumes[0].Spec
 	if spec.Generation <= prior.Generation || spec.ResumeSession != prior.Session && spec.ResumeSessionID != prior.Session {

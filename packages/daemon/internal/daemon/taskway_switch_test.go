@@ -108,7 +108,7 @@ func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T
 		t.Fatal(err)
 	}
 	if len(client.saved) != 1 {
-		t.Errorf("living agent got typed delivery instead of command task: saved=%d pending=", len(client.saved))
+		t.Fatal(err)
 	}
 	rows, err := st.TaskProcessLaunches(ctx, worker, c.Generation)
 	if err != nil || len(rows) != 1 {
@@ -195,13 +195,13 @@ func TestAHeldMessageStartsTodaysWayBeforeTheRoleSwitchesToCommand(t *testing.T)
 		t.Fatal(err)
 	}
 	if c := machine.Claim(); c.Locator != nil || c.State != supervise.StateQueued {
-		t.Fatalf("message process did not end cleanly: state=%s pending= locator=%+v", c.State, c.Locator)
+		t.Fatal(err)
 	}
 	if err := r.runTask(); err != nil {
 		t.Fatal(err)
 	}
 	if c := machine.Claim(); c.Generation != 2 {
-		t.Fatalf("next command process: generation=%d pending=", c.Generation)
+		t.Fatal(err)
 	}
 	starts := append(r.rt.CallsOf("Spawn"), r.rt.CallsOf("Resume")...)
 	if len(starts) != 2 || starts[1].Spec.AgentProgram != shimwire.AgentProgramClaudeCode {

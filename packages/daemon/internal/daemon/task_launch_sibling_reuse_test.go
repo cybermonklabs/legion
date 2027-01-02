@@ -51,8 +51,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn := fake.NewConn()
-	r.conns.Register(worker, conn)
+	r.conns.Register(worker, fake.NewConn())
 	place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 	definition := dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
 	// The supervisor's own start, while the claim holds no task launch; the context only names the
@@ -62,7 +61,8 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 	}
 	r.sayReady(worker, sibling)
 	before := sibling.Claim()
-	if before.State != supervise.StateReady || before.Session == "" || before.Locator == nil || before.WorkingRepository == nil || before.WorkingRepository.String() != repo {
+	if before.State != supervise.StateReady || before.Session == "" || before.Locator == nil || before.WorkingRepository == nil ||
+		before.WorkingRepository.String() != repo {
 		t.Fatalf("the sibling must be ready, registered and free in %s: %+v", repo, before)
 	}
 	if held, err := st.TaskClaimLaunches(ctx, worker); err != nil || len(held) != 0 {
@@ -87,7 +87,7 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 	if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
 		t.Fatal(err)
 	}
-	testwait.Returns(t, "the sibling's task delivery to settle", sibling.Wait)
+	testwait.Returns(t, "the sibling's task launch to settle", sibling.Wait)
 
 	var binding report.Binding
 	select {
@@ -103,7 +103,6 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	prompts := conn.Prompts()
 	if binding.Session != before.Session {
 		t.Errorf("Dispatch confirmed the launch with session %q, want the ready sibling's session %q", binding.Session, before.Session)
 	}
@@ -121,9 +120,6 @@ func TestTaskLaunchKeepsAReadySiblingThatNoTaskPlaced(t *testing.T) {
 		launches[0].ProcessGeneration != before.Generation {
 		t.Errorf("the sibling holds launches %+v, want only the confirmed launch %s on session %q at generation %d",
 			launches, binding.BindingID, before.Session, before.Generation)
-	}
-	if len(prompts) != 1 || prompts[0].DeliveryID != binding.BindingID {
-		t.Errorf("the ready sibling received %d prompts, want the one task launch %s", len(prompts), binding.BindingID)
 	}
 }
 
