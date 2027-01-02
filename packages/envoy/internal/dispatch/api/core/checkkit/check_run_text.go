@@ -48,20 +48,17 @@ func (s *Server) withholdCheckRunTexts(ctx context.Context, checks []displaymode
 }
 
 func checkRunTextsWithheld(ctx context.Context, q store.Queryer, results []*displaymodel.CheckResult) ([]bool, error) {
-	tested, landed, err := readCheckRunCommits(ctx, q, results)
+	tested, err := readCheckRunCommits(ctx, q, results)
 	if err != nil {
 		return nil, err
 	}
-	known, named, keys := make([][]delivery.PullRequestKey, len(results)), make([][]delivery.PullRequestKey, len(results)), make([][]string, len(results))
+	own, named, keys := make([]delivery.PullRequestKey, len(results)), make([][]delivery.PullRequestKey, len(results)), make([][]string, len(results))
 	var pulls []delivery.PullRequestKey
 	var issues []string
 	for i, result := range results {
-		known[i] = []delivery.PullRequestKey{{Repo: *result.CommitRepo, Number: result.CheckRuns.PullRequest}}
-		for _, number := range landed[i] {
-			known[i] = append(known[i], delivery.PullRequestKey{Repo: *result.CommitRepo, Number: number})
-		}
+		own[i] = delivery.PullRequestKey{Repo: *result.CommitRepo, Number: result.CheckRuns.PullRequest}
 		named[i], keys[i] = itemsNamed(*result.CommitRepo, result.CheckRuns.Said)
-		pulls, issues = append(append(pulls, known[i]...), named[i]...), append(issues, keys[i]...)
+		pulls, issues = append(append(pulls, own[i]), named[i]...), append(issues, keys[i]...)
 	}
 	viewer, _ := core.ViewerFrom(ctx)
 	sights, err := core.PullRequestSights(ctx, q, viewer, pulls)
@@ -74,18 +71,15 @@ func checkRunTextsWithheld(ctx context.Context, q store.Queryer, results []*disp
 	}
 	withheld := make([]bool, len(results))
 	for i := range results {
-		withheld[i] = tested[i] ||
-			slices.ContainsFunc(known[i], func(pull delivery.PullRequestKey) bool {
-				sight, stored := sights[pull]
-				return !stored || sight.Hidden
-			}) ||
+		sight, stored := sights[own[i]]
+		withheld[i] = tested[i] || !stored || sight.Hidden ||
 			slices.ContainsFunc(named[i], func(pull delivery.PullRequestKey) bool { return sights[pull].Hidden }) ||
 			slices.ContainsFunc(keys[i], func(key string) bool { return !seen[key] })
 	}
 	return withheld, nil
 }
 
-func readCheckRunCommits(ctx context.Context, q store.Queryer, results []*displaymodel.CheckResult) (tested []bool, landed [][]int, err error) {
+func readCheckRunCommits(ctx context.Context, q store.Queryer, results []*displaymodel.CheckResult) ([]bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	repos, commits := make([]string, len(results)), make([]string, len(results))
 	for i, result := range results {
@@ -94,25 +88,23 @@ func readCheckRunCommits(ctx context.Context, q store.Queryer, results []*displa
 	rows, err := q.Query(ctx, `
 		select exists (select 1 from merge_window_merge_groups held where held.repo in (asked.repo, lower(asked.repo)) and held.head_sha = asked.commit)
 				or exists (select 1 from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit and run.event = 'merge_group'),
-			array(select distinct run.head_branch from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit),
-			array(select number from pull_request_heads where lower(repo) = lower(asked.repo) and merge_commit_sha = asked.commit
-				union select number from delivery_pull_requests where lower(repo) = lower(asked.repo) and merge_commit_sha = asked.commit)
+			array(select distinct run.head_branch from ci_workflow_runs run where lower(run.repo) = lower(asked.repo) and run.head_sha = asked.commit)
 		from unnest($1::text[], $2::text[]) with ordinality asked(repo, commit, place) order by asked.place`, repos, commits)
 	if err != nil {
-		return nil, nil, fmt.Errorf("read what the commits of check runs are: %w", err)
+		return nil, fmt.Errorf("read what the commits of check runs are: %w", err)
 	}
 	var (
+		tested   []bool
 		group    bool
 		branches []string
-		numbers  []int
 	)
-	if _, err := pgx.ForEachRow(rows, []any{&group, &branches, &numbers}, func() error {
-		tested, landed = append(tested, group || slices.ContainsFunc(branches, conflicts.IsStagingRef)), append(landed, slices.Clone(numbers))
+	if _, err := pgx.ForEachRow(rows, []any{&group, &branches}, func() error {
+		tested = append(tested, group || slices.ContainsFunc(branches, conflicts.IsStagingRef))
 		return nil
 	}); err != nil {
-		return nil, nil, fmt.Errorf("read what the commits of check runs are: %w", err)
+		return nil, fmt.Errorf("read what the commits of check runs are: %w", err)
 	}
-	return tested, landed, nil
+	return tested, nil
 }
 
 var (

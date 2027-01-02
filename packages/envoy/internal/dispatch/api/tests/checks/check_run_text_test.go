@@ -61,7 +61,7 @@ func TestThePullRequestsThatTheTextOfACheckRunNames(t *testing.T) {
 
 func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 	t.Parallel()
-	const repo, hiddenPull, landedHidden, landedSeen = "acme/widgets", 900, 901, 902
+	const repo, hiddenPull, seenPull = "acme/widgets", 900, 901
 	options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{repo: true}, nil, "main",
 		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	record := apitest.NewCIRecordRig(t)
@@ -71,15 +71,9 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, repo)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "The hidden work", nil)
-	seen := rig.Issue(t, apitest.BrokerTestProject, "The work that landed", nil)
+	seen := rig.Issue(t, apitest.BrokerTestProject, "The open work", nil)
 	apitest.WriteHead(t, rig.Database, repo, hiddenPull, fmt.Sprintf("%040x", hiddenPull), "open", hidden)
-	apitest.WriteHead(t, rig.Database, repo, landedHidden, fmt.Sprintf("%040x", landedHidden), "merged", hidden)
-	apitest.WriteHead(t, rig.Database, repo, landedSeen, fmt.Sprintf("%040x", landedSeen), "merged", seen)
-	landAt := func(number int) func(*testing.T, int, string) {
-		return func(t *testing.T, _ int, head string) {
-			apitest.SeedExec(t, rig.Database, "the commit that landed", `update pull_request_heads set merge_commit_sha = $2 where number = $1`, number, head)
-		}
-	}
+	apitest.WriteHead(t, rig.Database, repo, seenPull, fmt.Sprintf("%040x", seenPull), "open", seen)
 
 	rows := []struct {
 		name, title, summary string
@@ -87,9 +81,8 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 		mapped, withheld     bool
 	}{
 		{name: "a text that names nothing", title: "2 tests failed", summary: "TestTheHiddenWork is red in UTF-8"},
-		{name: "a text that names a pull request of the reader's", title: "Conflict", summary: fmt.Sprintf("conflicts with #%d", landedSeen)},
+		{name: "a text that names a pull request of the reader's", title: "Conflict", summary: fmt.Sprintf("conflicts with #%d", seenPull)},
 		{name: "a text that names a pull request that Dispatch does not know", title: "Conflict", summary: "conflicts with #99999"},
-		{name: "a commit that landed a pull request of the reader's", title: "2 tests failed", seed: landAt(landedSeen)},
 		{name: "a title with a hidden number", title: fmt.Sprintf("Conflict with #%d", hiddenPull), withheld: true},
 		{name: "a summary with a hidden number", title: "Conflict", summary: fmt.Sprintf("PR %d touches the same file", hiddenPull), withheld: true},
 		{name: "a hidden address", title: "Conflict", summary: fmt.Sprintf("See https://github.com/%s/pull/%d/files", repo, hiddenPull), withheld: true},
@@ -116,7 +109,6 @@ func TestTheTextOfACheckRunNamesNoHiddenItem(t *testing.T) {
 				apitest.SeedExec(t, rig.Database, "the run of the staging", `update ci_workflow_runs set event = 'push', head_branch = $2 where head_sha = $1`,
 					head, "automation/merge-bot/0198c0de-0000-7000-8000-000000000001/1")
 			}},
-		{name: "a commit that landed a hidden pull request", title: "2 tests failed", seed: landAt(landedHidden), withheld: true},
 		{name: "the second of two jobs, which names nothing", title: "2 tests failed", mapped: true},
 		{name: "the second of two jobs, which names a hidden number", title: fmt.Sprintf("Conflict with #%d", hiddenPull), mapped: true, withheld: true},
 	}
