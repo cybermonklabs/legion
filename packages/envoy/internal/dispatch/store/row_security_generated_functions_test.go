@@ -280,7 +280,7 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 	}
 }
 
-// generatedStatements are those on tables that still stand.
+// generatedStatements are those on tables and columns that still stand.
 func generatedStatements(t *testing.T) []string {
 	t.Helper()
 	var texts []string
@@ -332,6 +332,9 @@ func generatedStatements(t *testing.T) []string {
 		statements = append(statements, "alter function public."+function+onePlanSettings)
 	}
 	return slices.DeleteFunc(statements, func(statement string) bool {
+		if strings.Contains(statement, " on public.going_requests ") && strings.Contains(statement, `"words"`) {
+			return true
+		}
 		return slices.ContainsFunc(slices.Collect(maps.Keys(droppedCopies())), func(table string) bool {
 			return strings.Contains(statement, "function public."+table+"_row_security_") || strings.Contains(statement, " on public."+table+" ")
 		})

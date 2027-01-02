@@ -129,11 +129,11 @@ func seedSearchItems(t *testing.T, store *Store) searchItemsFixture {
 		insert into comments (artifact_id, author, body) values ($1, $2, 'A comment on a session''s document.') returning id::text`,
 		f.sessionDocument, searchItemsSession)
 	f.issueAsk = seedSearchItemsRow(t, store, "the issue's ask", `
-		insert into asks (issue_key, author, question, options, state, answer)
+		insert into asks (issue_key, author, question, options)
 		values ('SRCH-1', $1, 'Which index first?',
-		        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]',
-		        'answered', '{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}')
+		        '[{"label":"bm25","description":"one index for every kind"},{"label":"gin"}]')
 		returning id::text`, searchItemsSession)
+	facts.Settle(t, store.Pool, f.issueAsk, "answered", `{"user":"alice","selected":["bm25"],"text":"bm25 it is","at":"2026-12-01T00:00:00Z"}`, nil)
 	f.blockAsk = seedSearchItemsRow(t, store, "the project document's block ask", `
 		insert into asks (artifact_id, block_artifact_id, block_id, author, question)
 		values ($1, $1, 'b-decide', $2, 'Ship the table before its indexes?') returning id::text`,
