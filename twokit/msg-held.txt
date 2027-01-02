@@ -1,0 +1,31 @@
+fix(envoy): no message of envoy-follow waits for its list without an end (INFRA-9590)
+
+A copy that ran alone could stand still for as long as Envoy's read
+service did not answer about the list of topics. The command took off a
+topic of its last version, and the read service went away before its
+answer. Or the read service stored a change of the command and went away
+before it said so, and messages came under a list that the command did
+not know. Or the read service answered heartbeats alone. The time after
+which the command goes on counted only from a word on newer copies that
+did not come, and in the first two cases nobody asked for one.
+
+Now the time counts from when the first message is held for the list,
+whatever Envoy answers meanwhile. After 30 seconds messages go on until
+the list is right, and the command says so. A gap that goes ahead and a
+try that the program refuses do not begin the time anew. The time in
+which a newer copy runs does not count, so an older copy still takes the
+newer one's topics off the list first. A gap that is due comes 30 seconds
+after the command's first change of the list at the latest, however often
+the list changes.
+
+The guide names what that costs: a newer version that comes back before
+Envoy has taken the older one's change can miss messages of its new topic
+without a gap.
+
+Three tests that were missing: an older copy that lacks a topic gets one
+gap with it, without a fresh word, and the library tells of another
+copy's sign-in once, also where that copy's list comes after one of this
+copy that is not saved yet.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92

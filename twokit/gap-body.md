@@ -9,7 +9,7 @@
 - **A copy that goes on after another one gets a `gap` too,** also where its own topics stand on the list as before. A list that stood only for a moment can have lacked one of them. The library now says when another copy has signed in since the last list that it took in.
 - **The list comes before the messages.** The command hands on no message while the list holds a topic of another copy, or while the message came under a newer list than the one it knows. So no message reaches a program before the `gap` of its list, and an older copy takes nothing from the newer one. After 15 seconds of such a wait the command says `no message is handed on:` with the reason, and it goes on by itself as soon as the list is right.
 - **A topic that Envoy puts off stops nothing.** Envoy's read service can wait with a new topic while it does not know which projects are private. The command goes on with its other topics, still takes the old version's topics off the list, and names the topic in its output after two minutes.
-- **Without a word on a newer copy the command goes on.** A read service before release 104.0.0 never says whether a newer copy runs. After 30 seconds the command says so and hands on all that comes, also beside a topic of another copy, so a program that runs alone never stands still for good. Until a word comes it changes no topic, as before this change.
+- **A program that runs alone never stands still for want of an answer.** Each wait of a message for Envoy's read service ends after 30 seconds, which can become about 45 until the command looks again: the wait for the list, for a word on a newer copy, and for a `gap` that is due. The command then says that messages can be missing without a `gap`, and hands on all that comes. Until it has a word on newer copies it changes no topic, as before this change. A read service before release 104.0.0 never gives that word.
 - **If Envoy keeps a topic that the command took off,** the command names that topic in its output and hands on its messages. Otherwise one such topic would stop the program for good.
 - **A newer copy is no warning in the log any more,** only a line of information. `envoy-follow` already says it to the operator in its own words.
 - **The guide** says when a `gap` comes, and tells the operator to let the old copy stop first.
@@ -19,6 +19,8 @@ Three points from the review of #22449 are in here too:
 - The command decides with one exact rule whether a topic is its own, where a topic above it in the tree counted before.
 - `mailservices.Read` takes only what it uses.
 - The tests name `nativeclient.ChangedElsewhere` instead of repeating its text.
+
+**Limit:** where Envoy does not take an older copy's change of the list, that copy goes on without it. A newer version that comes back before Envoy takes the change can then miss messages of its new topic without a `gap`. The guide says so.
 
 **Cost:** a program gets one `gap` more, also where nothing is missing, at a start before which it handled no new message, and when an older copy goes on after a rollout that went back. After a change of its topics, its messages wait while the list still holds a topic of the other version, and then behind the `gap`. While nothing changes on the list, no message waits for it.
 

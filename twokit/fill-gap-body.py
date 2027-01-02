@@ -30,7 +30,7 @@ busy, was, text = speed("busy")
 assert "MINE exit 0" in text and "BAD " not in text
 control, slow, text = speed("busycontrol")
 assert "MINE exit 1" in text and "BAD " in text
-merged = open(f"{kit}/cases5-head").read().strip()[:12]
+merged = open(f"{kit}/cases8-head").read().strip()[:12]
 stress = log("stress")
 rounds = re.findall(r"^RESULT \d at once, round \d: (.*)", stress, re.M)
 took = [float(x) for line in rounds for x in re.findall(r"PASS: TestFollow_\w+ \(([\d.]+)s\)", line)]
@@ -41,9 +41,7 @@ proof = f"""on the build cluster, at `{ran[:12]}`.
 - **The live test under load:** it passes in each of six rounds, three of them with three copies of it at once. Its longest case takes {max(took):.0f} s of the 41 s that it has, run `{run(stress)}`.
 - **Planted faults:** each of {len(words)} faults in the new rules makes a test fail, run `{run(faults)}`.
 - **No loss without a `gap`:** eight live tests, written by the tester of INFRA-9590, count each message that no copy handed on. Wherever one is missing, a `gap` comes after the last of them. They cover a newer copy that comes back after 0.7 to 40 seconds, two copies that start together, a `gap` that the program refuses until a goodbye or a hard kill, a rollback, a list that stood only for a moment, a start beside a read service before release 104.0.0, and a plain rollout, which loses nothing. Runs {", ".join(runs)}, at `{merged}`, which is `{cases_ran[:12]}` merged with #22411, as the tests need it.
-- **No speed lost:** a copy alone that gets 40 messages a second, compared with #22449, at `{merged}` too. Median {was[2]} against {was[0]}, 95% within {was[3]} against {was[1]}, run `{busy}`. The control, slowed by 30 ms for each message, fails: median {slow[2]}, run `{control}`.
-
-After `{cases_ran[:12]}` the command changed in one way: without a word on a newer copy it now hands on messages beside another copy's topic too. The faults on those lines are among the ones above."""
+- **No speed lost:** a copy alone that gets 40 messages a second, compared with #22449, at `{merged}` too. Median {was[2]} against {was[0]}, 95% within {was[3]} against {was[1]}, run `{busy}`. The control, slowed by 30 ms for each message, fails: median {slow[2]}, run `{control}`."""
 body = open(f"{kit}/gap-body.md").read()
 assert body.count("@@PROOF@@") == 1 and body.count("@@HEAD@@") == 1
 open(out, "w").write(body.replace("@@PROOF@@", proof).replace("@@HEAD@@", head))
