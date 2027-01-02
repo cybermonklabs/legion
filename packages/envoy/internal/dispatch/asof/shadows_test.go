@@ -1043,7 +1043,10 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 			values ($1, 'ASOF', $2, $3, 'doc', $4, $5) returning id::text`, key, slug, name, w.encode(alice), created).Scan(&id); err != nil {
 			t.Fatalf("insert the document %s: %v", slug, err)
 		}
-		return model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: id, Slug: slug, Name: name}, IssueKey: &key, Project: "ASOF", Kind: "doc", CreatedBy: alice, CreatedAt: created}
+		return model.Artifact{
+			ArtifactLookup: documentwire.ArtifactLookup{ID: id, IssueKey: &key, Project: "ASOF", Slug: slug, Name: name, Kind: "doc"},
+			CreatedBy:      alice, CreatedAt: created,
+		}
 	}
 	notes := document("notes", "Draft notes", made)
 	for _, rename := range []struct{ name, at string }{

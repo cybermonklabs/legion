@@ -113,7 +113,7 @@ func TestApprovalWireProjections(t *testing.T) {
 		}
 	})
 
-	file := Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: "a5", Slug: "diagram-png", Name: "diagram.png"}, Kind: "image", CreatedBy: alice, CreatedAt: at, Versions: []Version{}}
+	file := Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: "a5", Slug: "diagram-png", Name: "diagram.png", Kind: "image"}, CreatedBy: alice, CreatedAt: at, Versions: []Version{}}
 	if members := wireMembers(t, file); slices.Contains(members, "approval") {
 		t.Fatalf("an image writes %v, want no approval member", members)
 	}

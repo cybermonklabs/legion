@@ -22,9 +22,9 @@ func versionsBlockersIssues(t *testing.T) *timelineFixture {
 			"version": model.Version{Number: number, Authors: authors, CreatedAt: f.at(when)}})
 	}
 	created := func(issue, when string, actor model.Actor, artifact, name, slug, role string) {
-		f.dispatch(issue, "artifact.created", when, actor, map[string]any{"artifact": model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: artifact, Slug: slug, Name: name}, IssueKey: &issue,
-			Project: timelineProject, RefKey: issue + "/artifact/" + slug, Kind: "doc", Role: role,
-			CreatedBy: actor, CreatedAt: f.at(when), Versions: []model.Version{{Number: 1, Authors: []model.Actor{actor}, CreatedAt: f.at(when)}}}})
+		f.dispatch(issue, "artifact.created", when, actor, map[string]any{"artifact": model.Artifact{
+			ArtifactLookup: documentwire.ArtifactLookup{ID: artifact, IssueKey: &issue, Project: timelineProject, RefKey: issue + "/artifact/" + slug, Slug: slug, Name: name, Kind: "doc", Role: role},
+			CreatedBy:      actor, CreatedAt: f.at(when), Versions: []model.Version{{Number: 1, Authors: []model.Actor{actor}, CreatedAt: f.at(when)}}}})
 	}
 	proof := []string{"type:proof"}
 

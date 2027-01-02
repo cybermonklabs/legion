@@ -661,7 +661,7 @@ func TestDecisionBlockViewerTimeoutIsSharedAndRecorded(t *testing.T) {
 		{ID: "one", Question: "Who owns the ledger?"},
 		{ID: "two", Question: "When does the ledger close?"},
 	}
-	artifact := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: issue.PrimaryArtifactID}, IssueKey: &issue.Key, Project: "VTO"}
+	artifact := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "VTO"}}
 	entered := make(chan struct{})
 	answered := make(chan []displaymodel.DecisionBlockCheck, 1)
 	go func() {
@@ -727,7 +727,7 @@ func TestRelatedCheckBoundsDecisionBlocksPastTheAllowanceAreRecordedTimeout(t *t
 		{ID: "rounding", Question: "Should zymurgy ledger totals round down?"},
 		{ID: "window", Question: "Which zymurgy ledger drift closes the quarter?"},
 	}
-	artifact := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: issue.PrimaryArtifactID}, IssueKey: &issue.Key, Project: "DBTO"}
+	artifact := model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: issue.PrimaryArtifactID, IssueKey: &issue.Key, Project: "DBTO"}}
 	answered := make(chan []displaymodel.DecisionBlockCheck, 1)
 	go func() {
 		answered <- api.ServerDecisionBlockChecksForTest(srv, core.WithRequestViewerForTest(t.Context(), model.BrowserActor("alice")), artifact, blocks,

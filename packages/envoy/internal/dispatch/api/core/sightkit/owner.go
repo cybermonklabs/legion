@@ -161,7 +161,12 @@ func OwnerStatus(ctx context.Context, owner Owner, read OwnerRead, deleted Delet
 		if err != nil {
 			return nil, false, fmt.Errorf("decode deleted mark of artifact %s: %w", *owner.ArtifactID, err)
 		}
-		if refusal := ArtifactDeletedError(model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Slug: slug, Name: name, DeletedAt: at}, DeletedBy: by}); refusal != nil {
+		artifact := model.Artifact{
+			ArtifactLookup:   documentwire.ArtifactLookup{Slug: slug, Name: name},
+			ArtifactDeletion: documentwire.ArtifactDeletion{DeletedAt: at},
+			DeletedBy:        by,
+		}
+		if refusal := ArtifactDeletedError(artifact); refusal != nil {
 			return nil, false, refusal
 		}
 	}
