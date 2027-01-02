@@ -38,6 +38,9 @@ test_smoke() {
         if (node !== "24.22.1" || sqlite !== "3.53.4") process.exit(1);'
     env -u NODE_OPTIONS "$node" --disable-warning=ExperimentalWarning \
         "$src/smoke.cjs" "$work/node-smoke" "$work/prod/cgcow.so"
+}
+
+test_controls() {
     run_python -c 'import sqlite3; print("Crash driver SQLite", sqlite3.sqlite_version); assert sqlite3.sqlite_version == "3.53.4"'
 
     check_fault 11 run_python "$src/crash.py" control "$work/write-base/cgcow.so" "$work/base-control"
@@ -72,28 +75,24 @@ test_fuzz() {
     "$fuzzer" "$work/prod/cgcow.so" "$work/fuzz" 16 300
 }
 
-shards=${TEST_TOTAL_SHARDS:-1}
-shard=${TEST_SHARD_INDEX:-0}
-if [ -n "${TEST_SHARD_STATUS_FILE:-}" ]; then
-    touch "$TEST_SHARD_STATUS_FILE"
-fi
-index=0
-ran=false
-for phase in smoke fuzz wal delete; do
-    if [ "$((index % shards))" -eq "$shard" ]; then
-        ran=true
-        printf 'cgcow test phase: %s\n' "$phase"
-        case "$phase" in
-            smoke) test_smoke ;;
-            fuzz) test_fuzz ;;
-            wal|delete)
-                run_python "$src/crash.py" campaign "$work/prod/cgcow.so" "$work/hooks/cgcow.so" \
-                    "$work/campaign-$phase" --journal "$phase" ;;
-        esac
-    fi
-    index=$((index + 1))
-done
-if [ "$ran" = false ]; then
-    printf '%s\n' "cgcow test shard $shard of $shards selected no phase" >&2
-    exit 1
+run_phase() {
+    printf 'cgcow test phase: %s\n' "$1"
+    case "$1" in
+        smoke) test_smoke ;;
+        controls) test_controls ;;
+        fuzz) test_fuzz ;;
+        wal|delete)
+            run_python "$src/crash.py" campaign "$work/prod/cgcow.so" "$work/hooks/cgcow.so" \
+                "$work/campaign-$1" --journal "$1" --part-index "$2" --part-count "$3" ;;
+        *) printf 'unknown cgcow test phase: %s\n' "$1" >&2; exit 2 ;;
+    esac
+}
+
+phase=${10:-all}
+if [ "$phase" = all ]; then
+    for phase in smoke controls fuzz wal delete; do
+        run_phase "$phase" 0 1
+    done
+else
+    run_phase "$phase" "${11:-0}" "${12:-1}"
 fi

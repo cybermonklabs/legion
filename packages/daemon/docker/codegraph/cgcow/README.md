@@ -19,7 +19,7 @@ On the disk-backed gVisor `build-scratch` 9p mount, a checkout of a 64 MiB SQLit
 
 `cgcow_info(checkout_path)` reports `plain` or `cow` mode. For cow files it includes the logical size, container bytes reported by `st_blocks * 512`, count of changed blocks and the real WAL size. CodeGraph's stock file-size display sees the 4 KiB pointer, and its default WAL valve uses the 256 MiB soft limit for that size.
 
-A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. Old handles can still read their generation. Writes to a retired generation's WAL return SQLite's read-only error. The last handle to a retired generation removes it and its base link.
+A full stock rebuild can replace the pointer with a plain SQLite file. The next writable open reaps obsolete generations while preserving generations with live handles. Old handles can still read their generation. SQLite returns a read-only error when a write transaction first attempts to write to a retired generation's WAL. A transaction whose first WAL write preceded retirement can finish in its old generation. Exclusive locking mode checks ownership on every WAL write. The last handle to a retired generation removes it and its base link.
 
 ## Refusals and limits
 

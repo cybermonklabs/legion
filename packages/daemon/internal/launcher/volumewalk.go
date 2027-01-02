@@ -599,7 +599,12 @@ func countFile(out *measured, info os.FileInfo, hour, day time.Time) {
 	if !info.Mode().IsRegular() {
 		return
 	}
-	size := info.Size()
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return
+	}
+	const statBlockBytes = 512
+	size := stat.Blocks * statBlockBytes
 	out.size.Bytes += size
 	if info.ModTime().Before(hour) {
 		out.size.BytesOverHour += size

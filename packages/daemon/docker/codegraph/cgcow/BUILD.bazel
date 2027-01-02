@@ -1,6 +1,12 @@
+load("//bazel/go:defs.bzl", "all_files")
 load("//bazel/sh:defs.bzl", "harness_test")
 
-exports_files(["preload.cjs"], visibility = ["//packages/daemon:__pkg__"])
+all_files()
+
+exports_files(
+    ["preload.cjs"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
 
 LINUX = ["@platforms//os:linux"]
 
@@ -26,8 +32,8 @@ cc_binary(
     copts = EXTENSION_COPTS,
     linkopts = ["-Wl,-z,defs"],
     linkshared = True,
-    visibility = ["//packages/daemon:__pkg__"],
     target_compatible_with = LINUX,
+    visibility = ["//packages/daemon:__pkg__"],
 )
 
 cc_binary(
@@ -65,7 +71,10 @@ cc_binary(
     testonly = True,
     srcs = EXTENSION_SOURCES,
     copts = EXTENSION_COPTS,
-    defines = ["CGCOW_FAULT_SKIP_MAP_SYNC", "CGCOW_TEST_HOOKS"],
+    defines = [
+        "CGCOW_FAULT_SKIP_MAP_SYNC",
+        "CGCOW_TEST_HOOKS",
+    ],
     linkshared = True,
     target_compatible_with = LINUX,
 )
@@ -97,39 +106,73 @@ cc_binary(
     deps = ["@codegraph_sqlite_amalgamation//:sqlite"],
 )
 
+_CRASH_PARTS = {
+    "wal": 4,
+    "delete": 6,
+}
+
+_PHASES = {
+    "smoke": ["smoke"],
+    "controls": ["controls"],
+    "fuzz": ["fuzz"],
+} | {
+    "%s_%d" % (
+        journal,
+        part + 1,
+    ): [
+        journal,
+        str(part),
+        str(parts),
+    ]
+    for journal, parts in _CRASH_PARTS.items()
+    for part in range(parts)
+}
+
+_TEST_ARGS = [
+    "$(rootpath :cgcow.so)",
+    "$(rootpath :cgcow_hooks.so)",
+    "$(rootpath :cgcow_write_base.so)",
+    "$(rootpath :cgcow_drop_block.so)",
+    "$(rootpath :fuzz)",
+    "$(rootpath :cgcow_skip_map_sync.so)",
+    "$(rootpath :cgcow_copy_base.so)",
+    "$(rootpath :libsqlite3.so.0)",
+    "$(rlocationpath @codegraph_cli_checkout//:install.tar)",
+]
+
+_TEST_DATA = [
+    "test/crash.py",
+    "test/faults.py",
+    "test/publication.py",
+    "test/shadow_replay.py",
+    "test/smoke.cjs",
+    ":cgcow.so",
+    ":cgcow_copy_base.so",
+    ":cgcow_drop_block.so",
+    ":cgcow_hooks.so",
+    ":cgcow_skip_map_sync.so",
+    ":cgcow_write_base.so",
+    ":fuzz",
+    ":libsqlite3.so.0",
+    "@codegraph_cli_checkout//:install.tar",
+]
+
 # keep
-harness_test(
+[
+    harness_test(
+        name = "cgcow_%s_test" % phase,
+        size = "small",
+        src = "test/cgcow.test.sh",
+        args = _TEST_ARGS + args,
+        data = _TEST_DATA,
+        tags = ["block-network"],
+        target_compatible_with = LINUX,
+    )
+    for phase, args in _PHASES.items()
+]
+
+# keep
+test_suite(
     name = "cgcow_test",
-    size = "medium",
-    shard_count = 4,
-    src = "test/cgcow.test.sh",
-    args = [
-        "$(rootpath :cgcow.so)",
-        "$(rootpath :cgcow_hooks.so)",
-        "$(rootpath :cgcow_write_base.so)",
-        "$(rootpath :cgcow_drop_block.so)",
-        "$(rootpath :fuzz)",
-        "$(rootpath :cgcow_skip_map_sync.so)",
-        "$(rootpath :cgcow_copy_base.so)",
-        "$(rootpath :libsqlite3.so.0)",
-        "$(rlocationpath @codegraph_cli_checkout//:install.tar)",
-    ],
-    data = [
-        "test/crash.py",
-        "test/faults.py",
-        "test/publication.py",
-        "test/shadow_replay.py",
-        "test/smoke.cjs",
-        ":cgcow.so",
-        ":cgcow_copy_base.so",
-        ":cgcow_drop_block.so",
-        ":cgcow_hooks.so",
-        ":cgcow_skip_map_sync.so",
-        ":cgcow_write_base.so",
-        ":fuzz",
-        ":libsqlite3.so.0",
-        "@codegraph_cli_checkout//:install.tar",
-    ],
-    tags = ["block-network"],
-    target_compatible_with = LINUX,
+    tests = [":cgcow_%s_test" % phase for phase in _PHASES],
 )
