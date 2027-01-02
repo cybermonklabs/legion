@@ -112,7 +112,7 @@ go_test(
     deadline = 300,  # keep
     embed = [":api"],
     services = ["postgres"],
-    shards = 8,  # keep
+    shards = 7,  # keep
     tags = [
         "cpu:8",
         "resources:memory:1280",

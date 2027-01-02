@@ -40,7 +40,6 @@
 //packages/daemon/internal/api:api_test_shard_5	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_6	medium	moderate	300
 //packages/daemon/internal/api:api_test_shard_7	medium	moderate	300
-//packages/daemon/internal/api:api_test_shard_8	medium	moderate	300
 //packages/daemon/internal/appauth:appauth_test	medium	moderate	-
 //packages/daemon/internal/blockers:blockers_test	medium	moderate	-
 //packages/daemon/internal/capabilities:capabilities_test	medium	moderate	-
@@ -51,7 +50,7 @@
 //packages/daemon/internal/corerun:corerun_test	medium	moderate	-
 //packages/daemon/internal/daemon:daemon_blocked_scratch_dispatch_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_110
 //packages/daemon/internal/daemon:daemon_delivered_end_timeout_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_112
-//packages/daemon/internal/daemon:daemon_kept_directed_runs_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_110
+//packages/daemon/internal/daemon:daemon_kept_directed_runs_test	medium	moderate	120	//packages/daemon/internal/api:api_test_shard_8
 //packages/daemon/internal/daemon:daemon_kept_property_test	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_mark_launch_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_111
 //packages/daemon/internal/daemon:daemon_nats_grant_servers_test	medium	moderate	60
