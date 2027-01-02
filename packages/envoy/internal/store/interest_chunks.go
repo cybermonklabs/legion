@@ -83,6 +83,9 @@ func (r *Registry) putInterestAt(ctx context.Context, sessionID string, row Inte
 	written, err := kvchunk.Write(ctx, kv, sessionID, record, view, replaced, func(ctx context.Context, kv bus.KeyValue, head []byte) (uint64, error) {
 		return kv.UpdateWithin(ctx, sessionID, head, revision)
 	}, r.now, r.logger(), interestRecord, sent)
+	if err != nil && !kvchunk.Refused(err) {
+		r.noteUnansweredWrite(sessionID, epoch, revision)
+	}
 	return written, epoch, err
 }
 

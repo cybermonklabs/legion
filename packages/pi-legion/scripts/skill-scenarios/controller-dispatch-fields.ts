@@ -165,6 +165,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["agent_key role_type", "agent and role selectors"],
       ["repository revision", "references to code, deployments or attachments"],
+      ["worker_key_thumbprint", "the broker-confirmed process key fingerprint"],
       ["task_text.plan_id", "the ID of the plan the task text was written from"],
       [
         "task_text.review_base task_text.review_comparison.base task_text.review_comparison.head task_text.review_comparison.merge_base task_text.review_comparison.previous task_text.review_comparison.repository",
@@ -188,6 +189,7 @@ const SCOPED_BODY = [
     fields: exclusions(
       ["after_receipt", "the returned report receipt's nonzero UUID that a correction names"],
       ["failed_tasks.[]", "identifiers of failed implementation input tasks"],
+      ["saved_at", "timestamps and cursors"],
       [
         "pull_request.merge_commit pull_request.repository",
         "references to code, deployments or attachments",
@@ -330,7 +332,10 @@ const SCOPED_BODY = [
       ["POST", "/api/v2/issues/{key}/tasks/{task}/release/close"],
     ]),
     fields: exclusions(
-      ["attempt ended.[].attempt ended.[].binding_id release_id", "references to other records"],
+      [
+        "attempt ended.[].attempt ended.[].binding_id hand_back.attempt hand_back.binding_id release_id",
+        "references to other records",
+      ],
       ["ended.[].result", "state or routing tags (checkout_mismatch)"]
     ),
   },

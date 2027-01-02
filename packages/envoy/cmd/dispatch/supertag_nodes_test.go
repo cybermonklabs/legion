@@ -44,6 +44,7 @@ var closedSupertags = []string{
 	"plan_task", "plan_role", "check", "result", "decision", "reading", "criterion",
 	"constraint", "lens", "lens_kind", "risk", "comment", "message", "person", "session", "role",
 	"page", "interaction", "delivery_attempt", "component", "conclusion", "supersession", "supertag", "attribute",
+	"priority", "step", "plan", "milestone", "attestation", "attestation_run", "pull_request_attestation",
 }
 
 func requireClosedSupertagList(t *testing.T, ctx context.Context, pool *store.Pool) {

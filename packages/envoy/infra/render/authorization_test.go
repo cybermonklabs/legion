@@ -250,6 +250,7 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 				"accountLayout":"first-hold",
 				"accountLayoutEdgeMachines":["fixture-edge"],
 				"loginLevel":1,
+				"loginJudge":true,
 				` + callout + `
 			}`,
 			authorization: envoyaws.AuthorizationArgs{
@@ -259,11 +260,13 @@ func TestPulumiAuthorizationRendersTheSameScriptAsTheAuthorizationFile(t *testin
 				AccountLayout:             "first-hold",
 				AccountLayoutEdgeMachines: []string{"fixture-edge"},
 				LoginLevel:                pulumi.IntRef(1),
+				LoginJudge:                true,
 			},
 			contains: []renderedField{
 				{"accountLayout", `"envoy-layout-first-hold"`},
 				{"accountLayoutEdgeMachines", `"_INBOX_envoy_edge_fixture-edge.>"`},
 				{"loginLevel", `"envoy-login-level": "1"`},
+				{"loginJudge", `"$SYS.REQ.USER.AUTH envoy-auth-judge"`},
 			},
 		},
 	} {
