@@ -63,6 +63,8 @@ type rigHub struct {
 	keyDir string
 	auth   core.Authorization
 	seeds  map[string]string
+	// grants is calloutd's -service-grants directory, where it is not empty.
+	grants string
 }
 
 func newRigHub(t *testing.T, step natslayout.Step) *rigHub {
@@ -335,6 +337,12 @@ func (h *rigHub) startCallout(t *testing.T, urls []string, phase string, service
 		"-account", "$G", "-clickhouse-issuer", issuer, "-introspect", sessions.url}
 	if phase != "" {
 		args = append(args, "-hold-phase", phase)
+	}
+	if h.grants != "" {
+		args = append(args, "-service-grants", h.grants)
+	}
+	if h.auth.Layout == natslayout.StepNative {
+		args = append(args, "-new-servers")
 	}
 	if slices.ContainsFunc(services, func(s rigServiceEntry) bool { return s.kind == natsgrant.KindWakeAdvisories && s.entry != "" }) {
 		args = append(args, "-wake-readers", strings.Join(rigWakeReaders, " "))

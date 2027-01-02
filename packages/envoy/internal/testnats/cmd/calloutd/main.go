@@ -56,6 +56,7 @@ func run(args []string) error {
 	serviceGrants := flags.String("service-grants", "", "a directory whose file <kind>.json holds the grant a user named <kind>/… is answered with in place of its own, read at each decision")
 	holdPhase := flags.String("hold-phase", "", "the phase of the writer hold row the service reads, released, prepare or held; without it the service reads no row")
 	wakeReaders := flags.String("wake-readers", "", "the wake readers the wake-advisories subscriber's grant enrolls, as BROKER_NATS_WAKE_READERS lists them")
+	newServers := flags.Bool("new-servers", false, "answer the new servers as cipherd does (onNewServers): every server names the step native, no client but the operator and the topology service makes a store, and no writer hold counts")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -118,6 +119,9 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *newServers && hold != nil {
+		return errors.New("-hold-phase: the new servers count no writer hold")
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	service, err := natscallout.StartDeciding(ctx, natscallout.Settings{
@@ -133,10 +137,11 @@ func run(args []string) error {
 		Introspect:          sessions,
 		ServiceToken:        tokens.caller,
 		Log:                 slog.New(slog.NewTextHandler(os.Stdout, nil)),
-		StreamsOperatorMade: *operatorMade,
+		StreamsOperatorMade: *operatorMade || *newServers,
 		ClickHouseIssuer:    clickHouseIssuer,
 		DaemonProjects:      projectLookup,
 		Hold:                hold,
+		NeedsLayout:         *newServers,
 	}, decide)
 	if err != nil {
 		return err
