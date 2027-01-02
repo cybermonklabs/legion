@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A limited member lists the projects that they see (`GET /api/v2/projects`), each with the count of its open questions. `total` counts the same projects, and `include=default_assignee` names the default assignees to a caller with the person scope. The list is read on the server's request pool, where the row policies hold the read while row security is on or a member is limited. No answer changes for a full member.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10018

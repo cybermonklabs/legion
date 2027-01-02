@@ -2039,7 +2039,7 @@ func (twins excerptTwins) everyState(t *testing.T) {
 	mentions := []struct {
 		name, kind string
 		cited      bool
-	}{{"a cited mention", "issue", true}, {"a mention no longer cited", "issue", false}, {"a mention of a kind of a newer build", "future-node", false}}
+	}{{"a cited mention", "issue", true}, {"a mention no longer cited", "issue", false}, {"a mention of a kind of a newer build", "invented_future-node", false}}
 	for _, stored := range []bool{false, true} {
 		cut := twinCut{excerpts: map[Target]model.GraphExcerpt{}}
 		names := map[string]string{}
@@ -2121,7 +2121,7 @@ func (twins excerptTwins) histories(t *testing.T) {
 		writeInTx(t, ctx, twins.database.Pool, func(tx pgx.Tx) {
 			ours, whole = twins.create(t, tx, fmt.Sprintf("history-%d", seed))
 			if _, err := tx.Exec(ctx, `
-				insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'future-node', 'held'), ('artifact', $2, 'future-node', 'held')
+				insert into refs (from_kind, from_id, to_kind, to_id) values ('artifact', $1, 'invented_future-node', 'held'), ('artifact', $2, 'invented_future-node', 'held')
 			`, ours, whole); err != nil {
 				t.Fatalf("write a mention of a kind of a newer build: %v", err)
 			}
