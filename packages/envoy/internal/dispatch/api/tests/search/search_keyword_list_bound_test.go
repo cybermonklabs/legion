@@ -29,7 +29,7 @@ type keywordListReadsAhead struct {
 }
 
 func readsKeywordList(statement string) bool {
-	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrderForTest)
+	return strings.HasSuffix(statement, searchkit.SearchKeywordListReadOrder)
 }
 
 func (d *keywordListReadsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
@@ -52,7 +52,7 @@ func TestEachFurtherScanOfTheKeywordListRunsInWhatIsLeftOfItsTime(t *testing.T) 
 	options.Clock = ahead.clock()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
 	apitest.CreateInteractionIssue(t, handler, "HOME", "Host thread", "")
-	withoutListsAndThreads(t, database)
+	disableListAndThreadTriggers(t, database)
 	apitest.SeedExec(t, database, "comments of one score", `
 		insert into comments (issue_key, author, body, created_at)
 		select 'HOME-1', '{"kind":"user","id":"alice"}', 'aurora sentinel', $1::timestamptz + n * interval '1 minute' from generate_series(1, $2::int) n`,

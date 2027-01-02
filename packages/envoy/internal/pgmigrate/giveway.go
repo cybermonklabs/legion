@@ -7,7 +7,7 @@ import (
 	"log/slog"
 )
 
-const giveWayMessage = "pgmigrate: cancelled a background index build that blocked the migration, which gives way to it"
+const giveWayMessage = "pgmigrate: cancelled a background index build or vacuum that blocked the migration, which gives way to it"
 
 const giveWayIndexName = `coalesce(
 					(select p.index_relid::regclass::text from pg_stat_progress_create_index p
@@ -22,7 +22,13 @@ const giveWayIndexName = `coalesce(
 // neither the key's mode nor its lifetime. Postgres stores the key as two unsigned 32-bit oids,
 // so both halves are masked: a negative key's arithmetic shift is no oid.
 func AdvisoryKeyHeld(alias, key string) string {
-	return alias + `.locktype = 'advisory' and ` + alias + `.granted and ` + alias + `.objsubid = 1
+	return advisoryKeyHeld(alias, key, "= 1")
+}
+
+// advisoryKeyHeld is AdvisoryKeyHeld for the forms of key that objsubid names: 1 is its bigint form,
+// and 2 the form of two ints, its upper and its lower half.
+func advisoryKeyHeld(alias, key, objsubid string) string {
+	return alias + `.locktype = 'advisory' and ` + alias + `.granted and ` + alias + `.objsubid ` + objsubid + `
 		and ` + alias + `.classid = ((` + key + `::bigint >> 32) & 4294967295)::oid and ` + alias + `.objid = (` + key + `::bigint & 4294967295)::oid`
 }
 
@@ -31,7 +37,7 @@ func giveWayJobSession(runner, application, keys string) string {
 				and a.application_name = ` + application + `::text
 				and a.pid <> ` + runner + `
 				and exists (select 1 from pg_locks k, unnest(` + keys + `::bigint[]) gk (key)
-					where k.pid = a.pid and k.database = a.datid and ` + AdvisoryKeyHeld("k", "gk.key") + `)`
+					where k.pid = a.pid and k.database = a.datid and ` + advisoryKeyHeld("k", "gk.key", "in (1, 2)") + `)`
 }
 
 func giveWayCancel(runner, application, keys, blockers string) string {

@@ -65,3 +65,23 @@ func TestAnAskedRetryInANewSessionOfARunningClaimIsRefused(t *testing.T) {
 		t.Fatalf("the refused preparation left the claim recording %q, want %q", c.Session, session)
 	}
 }
+
+func TestAnAskedRetryWhoseForgetIsRefusedKeepsTheSessionAndItsCodexHome(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	before := h.claim()
+	h.store.failures["PutClaim"] = &RowRefusedError{Rule: RuleSuperseded, Err: &SupersededError{Role: string(h.token), Epoch: 5, Highest: 6}}
+
+	forgot, err := h.m.PrepareAskedRetry(h.ctx, AskedByOperator, true)
+	var refused *RefusedError
+	if !errors.As(err, &refused) || forgot != "" {
+		t.Fatalf("the preparation left %q behind (%v), want a refusal", forgot, err)
+	}
+	after := h.claim()
+	if after.Session != session || after.SessionRun.CodexFreshGeneration != before.SessionRun.CodexFreshGeneration ||
+		after.SessionRun.CodexHomeGeneration != before.SessionRun.CodexHomeGeneration {
+		t.Fatalf("the refused preparation left session %q with %+v, want %q with %+v", after.Session, after.SessionRun, session, before.SessionRun)
+	}
+}

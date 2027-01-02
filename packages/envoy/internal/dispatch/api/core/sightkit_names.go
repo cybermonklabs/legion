@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/sightkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -35,7 +36,6 @@ type (
 	BrokerSocketKept            = sightkit.BrokerSocketKept
 	BrokerSocketKeptKey         = sightkit.BrokerSocketKeptKey
 	ClosedWrite                 = sightkit.ClosedWrite
-	CommentBodyCheckKey         = sightkit.CommentBodyCheckKey
 	DeletedDocument             = sightkit.DeletedDocument
 	FencedWrite                 = sightkit.FencedWrite
 	FencedWriteKey              = sightkit.FencedWriteKey
@@ -135,10 +135,11 @@ const (
 
 var (
 	ErrIssueClosed                = sightkit.ErrIssueClosed
-	ErrLaterPost                  = sightkit.ErrLaterPost
 	ErrNoAdmittedCaller           = sightkit.ErrNoAdmittedCaller
 	ErrServiceTokenOffItsRoute    = sightkit.ErrServiceTokenOffItsRoute
 	ErrStaleResolution            = sightkit.ErrStaleResolution
+	OwnMessageMarkAtStart         = sightkit.OwnMessageMarkAtStart
+	OwnMessageMarkPrior           = sightkit.OwnMessageMarkPrior
 	PersonCredential              = sightkit.PersonCredential
 	PersonNodeKindsBesideComments = sightkit.PersonNodeKindsBesideComments
 	PersonNodeProof               = sightkit.PersonNodeProof
@@ -191,8 +192,8 @@ func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, c
 	return sightkit.AdvanceTaskApprovalBasis(ctx, tx, artifact, change)
 }
 
-func AgentConversationRootClause(seesEveryRow bool, alias string, sessionExpr string, viewerParam string) string {
-	return sightkit.AgentConversationRootClause(seesEveryRow, alias, sessionExpr, viewerParam)
+func AgentConversationRootClause(alias string, sessionExpr string, viewerParam string) string {
+	return sightkit.AgentConversationRootClause(alias, sessionExpr, viewerParam)
 }
 
 func AgentsHiddenFrom(viewer model.Viewer, seen map[string]bool) func(contracts.DispatchWorkflowActor) bool {
@@ -269,6 +270,10 @@ func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
 
 func CurrentSessionMove(ctx context.Context, q store.Queryer, session string) (sightkit.SessionMoveCurrent, error) {
 	return sightkit.CurrentSessionMove(ctx, q, session)
+}
+
+func CredentialEnded(refusal error) bool {
+	return sightkit.CredentialEnded(refusal)
 }
 
 func CurrentTaskArchitect(ctx context.Context, q store.Queryer, issue string) (string, error) {
@@ -391,10 +396,6 @@ func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (b
 	return sightkit.MissesProject(ctx, q, reader)
 }
 
-func MissingMessageRefusal(ctx context.Context, q wirekit.Queryer, id string, missing error) (error, error) {
-	return sightkit.MissingMessageRefusal(ctx, q, id, missing)
-}
-
 func NamesDaemonTo(viewer model.Viewer) func(string) bool {
 	return sightkit.NamesDaemonTo(viewer)
 }
@@ -439,10 +440,6 @@ func OwnerStatus(ctx context.Context, owner sightkit.Owner, read sightkit.OwnerR
 	return sightkit.OwnerStatus(ctx, owner, read, deleted)
 }
 
-func OwnerlessCommentRefusal(id string) error {
-	return sightkit.OwnerlessCommentRefusal(id)
-}
-
 func PersonMentionRefusal(unknown *string) error {
 	return sightkit.PersonMentionRefusal(unknown)
 }
@@ -483,8 +480,8 @@ func ProvesResultsToken(credential *model.Credential) bool {
 	return sightkit.ProvesResultsToken(credential)
 }
 
-func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer, repository string, numbers []int) (map[int]sightkit.PullRequestSight, error) {
-	return sightkit.PullRequestSights(ctx, q, viewer, repository, numbers)
+func PullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer, pulls []delivery.PullRequestKey) (map[delivery.PullRequestKey]sightkit.PullRequestSight, error) {
+	return sightkit.PullRequestSights(ctx, q, viewer, pulls)
 }
 
 func QueueSightNow(ctx context.Context, b *pgx.Batch, of sightkit.ProjectPathForAPI, path wirekit.PathValues, answer func(model.Viewer, bool, bool) error) error {
@@ -551,8 +548,12 @@ func RefusesAnotherPerson(err error) bool {
 	return sightkit.RefusesAnotherPerson(err)
 }
 
-func RequestSessionID(r *http.Request) (string, error) {
-	return sightkit.RequestSessionID(r)
+func RepositoryPullRequestSights(ctx context.Context, q store.Queryer, viewer model.Viewer, repository string, numbers []int) (map[int]sightkit.PullRequestSight, error) {
+	return sightkit.RepositoryPullRequestSights(ctx, q, viewer, repository, numbers)
+}
+
+func RequestSessionID(path wirekit.PathValues) (string, error) {
+	return sightkit.RequestSessionID(path)
 }
 
 func RequireActiveTaskIssue(ctx context.Context, q store.Queryer, issue string) error {

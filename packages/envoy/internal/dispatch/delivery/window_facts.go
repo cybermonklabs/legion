@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"slices"
 	"strconv"
@@ -111,6 +112,7 @@ type WindowRepository struct {
 	ReviewsRead                  bool
 	Private                      bool
 	ReadAt                       time.Time
+	CompleteReadAt               *time.Time
 	GitHubReadinessCompleteAt    *time.Time
 }
 
@@ -410,6 +412,11 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 				return false, err
 			}
 		}
+		var first *time.Time
+		if !dismissal {
+			first = &submitted
+		}
+		markWindowReviewSeen(ctx, tx, e.repo, number, first)
 		switch {
 		case action == "dismissed" && !keyed:
 			if _, err := tx.Exec(ctx, `
@@ -431,6 +438,38 @@ func recordWindowReview(ctx context.Context, db windowDB, e windowEnvelope) (boo
 		}
 		return true, nil
 	})
+}
+
+// markWindowReviewSeen marks, on a savepoint of its own, that Dispatch has seen a review of the pull
+// request, with submitted as its first review where no earlier review is known; a nil submitted, that
+// of a dismissal, leaves the first review as it is. Only the timeline reads the mark, so a failure to
+// write it is logged and the review it came with stays.
+func markWindowReviewSeen(ctx context.Context, tx pgx.Tx, repo string, number int, submitted *time.Time) {
+	err := func() error {
+		mark, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := mark.Exec(ctx, `
+			update pull_request_window_facts f
+			set review_seen = true,
+				first_review_at = case
+					when f.first_review_at is not null then least(f.first_review_at, $3)
+					when not f.review_seen and not exists (
+						select 1 from pull_request_reviews r where r.repo = any(array[$1, lower($1)]) and r.number = $2
+					) and not exists (
+						select 1 from pull_request_window_facts o where o.repo = any(array[$1, lower($1)]) and o.number = $2
+							and o.repo <> f.repo and (o.review_seen or o.first_review_at is not null)
+					) then $3
+				end
+			where f.repo = $1 and f.number = $2`, repo, number, submitted); err != nil {
+			return errors.Join(err, mark.Rollback(ctx))
+		}
+		return mark.Commit(ctx)
+	}()
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: merge window: mark a reported review", "repo", repo, "number", number, "error", err)
+	}
 }
 
 func recordWindowMergeGroup(ctx context.Context, db windowDB, e windowEnvelope) (bool, error) {
@@ -584,12 +623,13 @@ func ReadWindowRepository(ctx context.Context, q store.Queryer, repo string) (*W
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read, coalesce(private, false), github_readiness_complete_at
+			required_reviewers, reviews_read, coalesce(private, false), complete_read_at, github_readiness_complete_at
 		from merge_window_repositories where repo = $1`, strings.ToLower(repo)).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
-			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private, &repository.GitHubReadinessCompleteAt)
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private,
+			&repository.CompleteReadAt, &repository.GitHubReadinessCompleteAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}

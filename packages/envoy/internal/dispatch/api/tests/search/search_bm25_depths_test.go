@@ -36,7 +36,7 @@ func TestAConditionThatNegatesReadsItsRequiredWordsFirst(t *testing.T) {
 	ctx := context.Background()
 	parameters := conditionSearch("lantern keeper -harbour")
 	apitest.DrainSearchItems(t, ctx, w.database)
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, w.database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, w.database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A page of role mail says `more: false` only if the service judged each message up to the end. Before, a page also said so in front of a message of which nobody could say whether the reader may see it, such as while the list of private projects could not be read. The holder took that for the end of its mail and did not get the message. Now the page ends before such a message with `more: true`, and a `catchup` that would begin with it gets `unavailable` and a time to ask again. No field is new.
+time: 2027-01-01T01:30:00Z
+custom:
+  Issue: INFRA-8535

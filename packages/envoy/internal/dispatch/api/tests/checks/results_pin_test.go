@@ -19,7 +19,7 @@ import (
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -220,7 +220,7 @@ func TestAResultRequestRefusesAProjectAfterAccessLoss(t *testing.T) {
 					block   string
 					version int
 				}{{"k1", 1}, {"k3", 2}} {
-					indexed, err := issues.IndexedCheckBlockForTest(t.Context(), rig.Database.Pool, issues.CheckBlockRefForTest{ArtifactID: document, BlockID: stamp.block})
+					indexed, err := results.IndexedCheckBlockForTest(t.Context(), rig.Database.Pool, results.CheckBlockRefForTest{ArtifactID: document, BlockID: stamp.block})
 					if err != nil || indexed.Version != stamp.version {
 						t.Fatalf("indexed %s at v%d, want v%d: %v", stamp.block, indexed.Version, stamp.version, err)
 					}

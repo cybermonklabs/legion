@@ -453,7 +453,7 @@ func theReadsAnswerEachNodeStateAndCountNoProposedNodeAsSettledOn(t *testing.T, 
 		t.Errorf("with r2's check settled the approval request's answer %q still names %q", answer.Coverage, documents.NoCheckGapForTest("r2"))
 	}
 
-	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "The cache is shared by every pod.", "with": "Each pod keeps a cache of its own."}},
 		"summary": "Rewrite the overtaken requirement",
 	}, "alice")
@@ -501,12 +501,12 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 		}
 	}
 	history := apitest.StateHistoryOfNode(t, rig.Database, refs.BlockNodeKind, rig.RequirementNode)
-	if len(history) != 1+len(moves) {
-		t.Fatalf("the requirement holds %d state tuples %+v, want the one its first write stated and one for each of %v", len(history), history, moves)
+	if len(history) != len(moves) {
+		t.Fatalf("the requirement holds %d state tuples %+v, want one for each of %v and none for its first write", len(history), history, moves)
 	}
 	for index, state := range moves {
-		if tuple := history[1+index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
-			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", 1+index, tuple, state)
+		if tuple := history[index]; tuple.ToID != state || tuple.SourceEvent != graphstore.NoEvent || tuple.Who.ID != "alice" {
+			t.Errorf("state tuple %d of the requirement is %+v, want %s written by alice at no event", index, tuple, state)
 		}
 	}
 
@@ -514,7 +514,7 @@ func aStateWriteKeepsTheCauseOfTheBlockItMovesOn(t *testing.T, routes apitest.No
 	if err := rig.Database.Pool.QueryRow(ctx, `select id::text from artifacts where issue_key = $1 and is_primary`, rig.Issue).Scan(&specID); err != nil {
 		t.Fatalf("read the spec's id: %v", err)
 	}
-	edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/artifacts/"+specID+"/edits", map[string]any{
+	edited := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+specID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "replace", "find": "An opening paragraph.", "with": "A rewritten opening paragraph."}},
 		"summary": "Rewrite the opening paragraph",
 	}, "alice")

@@ -1,6 +1,7 @@
 package envoybus
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -21,10 +22,17 @@ type PublisherClocks struct {
 	KeepPeriod      time.Duration
 }
 
-// ConnectPublisher connects in the background, with the credentials in environment. An empty
-// inboxPrefix keeps nats.go's own reply inboxes.
-func ConnectPublisher(name string, urls []string, environment func(string) (string, bool), inboxPrefix string, clocks PublisherClocks) (*Publisher, error) {
+// ConnectPublisher connects in the background. The stream's acknowledgements arrive under inboxPrefix
+// (natsgrant.DispatchPublisherReplyPrefix). It refuses an empty one: under nats.go's own _INBOX. each
+// grant that publishes there can acknowledge a message that no stream holds.
+func ConnectPublisher(name string, urls []string, environment func(string) (string, bool), inboxPrefix string, clocks PublisherClocks, dial ...bus.DialOption) (*Publisher, error) {
+	if !bus.ConcreteSubject(inboxPrefix) {
+		return nil, fmt.Errorf("reply prefix %q refused: the stream's acknowledgements need Dispatch's own", inboxPrefix)
+	}
 	options := append(connectOptions(name, environment), bus.WithInboxPrefix(inboxPrefix))
+	for _, option := range dial {
+		options = append(options, option)
+	}
 	if clocks.Window != nil {
 		options = append(options, bus.WithWindowClock(clocks.Window))
 	}

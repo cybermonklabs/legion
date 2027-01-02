@@ -148,7 +148,7 @@ func TestAReplayedSilentTurnTellsOnlyTheExecutingTeamsArchitect(t *testing.T) {
 		runs.serve(taskway.NewAgents(), registry, func(claim.Token, supervise.Event) bool { return true }, st, now, quietLogger())
 		runs.decide(startTaskLaunches{rows: []store.SavedTaskLaunch{launch}})
 		runs.refusals.tell = func(ctx context.Context, issue, key, reason string) error {
-			return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, now())
+			return api.KeepReportNotice(ctx, st.Pool(), records, issue, key, reason, "", now())
 		}
 		if err := runs.TurnEnded(ctx, token, "pod-8", ended); err != nil {
 			t.Fatal(err)

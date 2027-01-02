@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -414,7 +415,7 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 				}
 			}
 			asks++
-			return kv.subjectsPageAt(ctx, ">", offset)
+			return kv.subjectsPageAt(ctx, ">", offset, anyPage)
 		})
 		if err != nil {
 			t.Fatalf("StoredKeys of %d keys with one replaced after the first page = %v", count, err)
@@ -434,7 +435,7 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 				}
 			}
 			asks++
-			return kv.subjectsPageAt(ctx, ">", offset)
+			return kv.subjectsPageAt(ctx, ">", offset, anyPage)
 		})
 		if err != nil {
 			t.Fatalf("StoredKeys of %d keys with the first one removed after the first page = %v", count, err)
@@ -444,6 +445,56 @@ func TestStoredKeysListsABucketPastOnePageWhileItChanges(t *testing.T) {
 			t.Fatalf("the list asked %d times, want a step back past the removed subject", asks)
 		}
 	})
+}
+
+func TestStoredKeysGivesEachPageTheLimitOfABucketRead(t *testing.T) {
+	t.Parallel()
+	const bucket, limit = "scripted", time.Second
+	want := []string{"a", "b", "c", "d", "e"}
+	_, url := testnats.StartConfig(t, "", nil, true)
+	hub, err := nats.Connect(url)
+	if err != nil {
+		t.Fatalf("connect the server by hand: %v", err)
+	}
+	t.Cleanup(hub.Close)
+	fake, store := clocktest.New(time.Now()), newPagedStore(t, subjectsPrefix(bucket), 2, want...)
+	if _, err := hub.Subscribe(jsAPI("STREAM.INFO", "KV_"+bucket), func(request *nats.Msg) {
+		var asked struct {
+			Offset int `json:"offset"`
+		}
+		if err := json.Unmarshal(request.Data, &asked); err != nil {
+			t.Errorf("read the request %s: %v", request.Data, err)
+			return
+		}
+		fake.Advance(limit - time.Millisecond)
+		page, err := store.read(asked.Offset)
+		if err != nil {
+			t.Errorf("read the page at %d: %v", asked.Offset, err)
+			return
+		}
+		body, err := json.Marshal(page)
+		if err != nil {
+			t.Errorf("render the page at %d: %v", asked.Offset, err)
+			return
+		}
+		_ = request.Respond(body)
+	}); err != nil {
+		t.Fatalf("answer the list by hand: %v", err)
+	}
+	if err := hub.Flush(); err != nil {
+		t.Fatalf("flush the subscription: %v", err)
+	}
+	streams, err := jetstream.New(serverClient(t, url, WithClock(fake), WithBucketReadTimeout(limit)).Connection())
+	if err != nil {
+		t.Fatalf("open the jetstream context: %v", err)
+	}
+	keys, err := NewKeyValue(namedBucket{name: bucket}, nil, streams).StoredKeys(context.Background(), ">", 3)
+	if err != nil || !slices.Equal(keys, want) {
+		t.Fatalf("StoredKeys whose pages each take just under the limit = %v, %v after %d pages; want %v", keys, err, store.asks, want)
+	}
+	if store.asks < 2 {
+		t.Fatalf("the list took %d pages, want several", store.asks)
+	}
 }
 
 func TestStoredKeysListsEveryKeyTheStoreHoldsWhateverChangesBetweenItsPages(t *testing.T) {

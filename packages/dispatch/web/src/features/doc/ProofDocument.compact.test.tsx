@@ -11,10 +11,10 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { api } from "../../api/client";
+import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { MarginProvider } from "../margin/margin-context";
 import { stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
 import { ProofDocument } from "./ProofDocument";
 import { DocumentRuntime } from "./runtime";
 

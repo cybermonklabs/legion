@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -358,6 +363,70 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	}
 	if row, held := readParentRow(t, ctx, pool, forkRepo, 90); !held || row.readVia != nil {
 		t.Fatalf("(%s, 90) = %+v (held %v), want it as stored", forkRepo, row, held)
+	}
+}
+
+// A move takes the link-read keys of its two repositories in one statement, in the order of the
+// keys, as the walk of stored pull requests takes its pairs (lockStoredPullRequestHeads), so the
+// two never wait on each other in a cycle: while another transaction holds the lower key, the move
+// waits for it holding neither, and while another holds the higher key, the move waits for it
+// holding the lower one, which it took first.
+func TestAMoveTakesTheLinkReadKeysOfBothRepositoriesInTheirOrder(t *testing.T) {
+	t.Parallel()
+	const number = 91
+	for _, holdsLower := range []bool{true, false} {
+		name := "the higher key held"
+		if holdsLower {
+			name = "the lower key held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			var forkFirst bool
+			if err := pool.QueryRow(ctx, `select hashtextextended('pull-request-link-read:' || lower($1) || '#' || $3::bigint::text, 0)
+				< hashtextextended('pull-request-link-read:' || lower($2) || '#' || $3::bigint::text, 0)`, forkRepo, parentRepo, number).Scan(&forkFirst); err != nil {
+				t.Fatal(err)
+			}
+			lower, higher := parentRepo, forkRepo
+			if forkFirst {
+				lower, higher = forkRepo, parentRepo
+			}
+			held, other := higher, lower
+			if holdsLower {
+				held, other = lower, higher
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := advisorystore.LockPullRequestLinkReads(held, []int64{int64(number)}).Exec(ctx, holder); err != nil {
+				t.Fatalf("hold the link-read key of %s#%d: %v", held, number, err)
+			}
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			done := make(chan error, 1)
+			go func() {
+				_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: higher, number: number, urlRepo: lower})
+				done <- err
+			}()
+			testwait.Eventually(t, "the move to wait for the held key", func() bool { return advisoryWaiter(t, ctx, pool) })
+			free, err := advisorystore.TryPullRequestLinkReadShared(other, number).Try(ctx, holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdsLower && !free {
+				t.Errorf("the move holds the link-read key of %s#%d while it waits for %s#%d's", higher, number, lower, number)
+			}
+			if !holdsLower && free {
+				t.Errorf("the move waits for the link-read key of %s#%d without the lower key of %s#%d, want it taken first", higher, number, lower, number)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("move (%s, %d): %v", higher, number, err)
+			}
+		})
 	}
 }
 
@@ -1136,6 +1205,104 @@ func storeForksOwnPull(t *testing.T, ctx context.Context, pool *store.Pool, numb
 		PullRepositoryID: testRepositoryID(forkRepo), PullRequestID: testPullRequestID(forkRepo, number),
 	}); err != nil {
 		t.Fatalf("store (%s, %d): %v", forkRepo, number, err)
+	}
+}
+
+func linkReadDueIn(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) (bool, time.Duration) {
+	t.Helper()
+	var owed bool
+	var seconds float64
+	if err := pool.QueryRow(ctx, `select count(*) > 0, coalesce(max(extract(epoch from due_at - clock_timestamp())), 0)::float8
+		from pull_request_link_reads where repo = lower($1) and number = $2`, repo, number).Scan(&owed, &seconds); err != nil {
+		t.Fatalf("read when %s#%d's link read is due: %v", repo, number, err)
+	}
+	return owed, time.Duration(seconds * float64(time.Second))
+}
+
+func wantLinkReadDueInAMinute(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) {
+	t.Helper()
+	owed, in := linkReadDueIn(t, ctx, pool, repo, number)
+	switch {
+	case !owed:
+		t.Fatalf("after GitHub answered 404 for %s#%d, it owes no link read, want its read still owed", repo, number)
+	case in <= 0 || in > 2*time.Minute:
+		t.Fatalf("after GitHub answered 404 for %s#%d, its read is due in %s, want in about a minute", repo, number, in)
+	}
+}
+
+func loggedFor(logs *logtest.Buffer, level slog.Level, message string, number int) int {
+	n := 0
+	for line := range strings.Lines(logs.Lines(message)) {
+		if !strings.Contains(line, fmt.Sprintf(`"level":%q`, level.String())) {
+			continue
+		}
+		if strings.Contains(line, fmt.Sprintf(`"number":%d,`, number)) || strings.Contains(line, fmt.Sprintf(`"number":%d}`, number)) {
+			n++
+		}
+	}
+	return n
+}
+
+// TestTheWindowLogsTheExpected404OfAParentsPullRequestAtInfo shows the merge window's read that a
+// link to the fork's pull request owes (readLinkedHeads) where the row under that key is the
+// parent's pull request #76, keyed under the fork, acme/widgets, by a read-through where the App is
+// installed on the parent. The window asks GitHub for the fork's own #76, which the fork does not
+// have and of which the window holds no facts: GitHub answers 404. That answer is what the window
+// expects of such a row, so it logs one info line, not the warning it logs for a pull request with
+// nothing to attribute. The read stays owed, so the window holds the pull request unread, and comes due again
+// in a minute, as before. The controls log the warning, as before: the fork's own row of #77, which
+// GitHub also answers 404 for, and the parent's pull request #78 under the fork's key where the window
+// holds facts of #78, whose 404 can hide lost access to the fork's own #78.
+func TestTheWindowLogsTheExpected404OfAParentsPullRequestAtInfo(t *testing.T) {
+	t.Parallel()
+	const (
+		info    = "GitHub answered not found for a pull request whose row holds the parent's pull request"
+		warning = "GitHub answered a pull request an issue link changed with nothing to attribute"
+	)
+	for _, tc := range []struct {
+		name     string
+		number   int
+		seed     func(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue string)
+		expected bool
+		listed   bool
+	}{
+		{name: "the parent's pull request under the fork's key", number: 76, seed: storeParentPullUnderTheFork, expected: true},
+		{name: "control: the fork's own pull request", number: 77, seed: storeForksOwnPull},
+		{name: "control: the parent's pull request under the fork's key, where the window lists the number", number: 78, seed: storeParentPullUnderTheFork, listed: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			var logs logtest.Buffer
+			r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+			ctx, pool := t.Context(), r.pool
+			issue := seedHeadIssue(t, ctx, pool, 3)
+			tc.seed(t, ctx, pool, tc.number, issue)
+			if tc.listed {
+				recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(tc.number),
+					"head_sha": fmt.Sprintf("head-%d", tc.number), "base_ref": "main", "draft": "false"})
+			}
+			url := fmt.Sprintf("https://github.com/%s/pull/%d", forkRepo, tc.number)
+			markLinks(t, ctx, pool, windowAttributor(), url)
+			if !linkReadOwed(t, ctx, pool, forkRepo, tc.number) {
+				t.Fatalf("setup: a link to %s owes the window no read", url)
+			}
+			if err := r.Refresh(ctx); err != nil {
+				t.Fatalf("the refresh after the link: %v", err)
+			}
+			if reads := windowRESTReads(fake)[fmt.Sprintf("%s#%d", forkRepo, tc.number)]; reads != 1 {
+				t.Fatalf("the refresh read %s#%d %d times, want once", forkRepo, tc.number, reads)
+			}
+			wantLinkReadDueInAMinute(t, ctx, pool, forkRepo, tc.number)
+			wantInfo, wantWarning := 0, 1
+			if tc.expected {
+				wantInfo, wantWarning = 1, 0
+			}
+			if got, gotWarning := loggedFor(&logs, slog.LevelInfo, info, tc.number), loggedFor(&logs, slog.LevelWarn, warning, tc.number); got != wantInfo || gotWarning != wantWarning {
+				t.Fatalf("after GitHub answered 404 for %s#%d, the window logged %d info lines and %d warnings for it, want %d and %d; logs:\n%s",
+					forkRepo, tc.number, got, gotWarning, wantInfo, wantWarning, logs.String())
+			}
+		})
 	}
 }
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -123,7 +124,7 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 			here[one.field] = append(here[one.field], one)
 		}
 	}
-	if len(here) == 0 && len(j.forms) == 0 {
+	if len(here) == 0 {
 		return body
 	}
 	var answer any
@@ -152,13 +153,7 @@ func (j *sightJudge) pastDecided(route core.ApiRouteForTest, reader string, call
 				return value
 			}
 			rest, field := value, j.place+sightStableField(path)
-			entries := slices.Clip(here[field])
-			for _, form := range j.forms {
-				if sightForms[form].in.MatchString(field) {
-					entries = append(entries, sightDecided{form, sightRouteName(route), field})
-				}
-			}
-			for _, one := range entries {
+			for _, one := range here[field] {
 				if values[one.kind] == nil {
 					values[one.kind] = j.f.OfKind(one.kind)
 				}
@@ -201,12 +196,9 @@ func (j *sightJudge) open() (open int) {
 func (j *sightJudge) passed(routes map[string]core.ApiRouteForTest, mine map[string]bool) {
 	j.t.Helper()
 	for _, one := range slices.SortedFunc(maps.Keys(j.let), func(a, b sightDecided) int { return strings.Compare(a.String(), b.String()) }) {
-		_, form := sightForms[one.kind]
 		switch readers := len(j.let[one]); {
 		case one.kind == sightOpenKind:
 			fmt.Printf("OPEN\t%s\t%s\t%d\n", one.route, one.field, readers)
-		case form:
-			fmt.Printf("KNOWN\t%s\t%d\n", one, readers)
 		default:
 			fmt.Printf("DECIDED\t%s\t%d\n", one, readers)
 		}
@@ -466,7 +458,7 @@ const (
 
 func sightJudgeWithoutServer(t *testing.T) *sightJudge {
 	t.Helper()
-	f := &testserver.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession, sightUUIDSession}, "unmet": {sightUUIDSession}, "comment": {sightTestItem}}}
+	f := &routedrives.SightFixture{HiddenSession: apitest.SightHiddenSession, PlantedIDs: map[string][]string{"session": {testserver.SightHiddenAgentSession, sightUUIDSession}, "unmet": {sightUUIDSession}, "comment": {sightTestItem}}}
 	for _, word := range []string{"planted58program", "planted58url", "planted59head", "planted59holder", "planted59source", "planted59queued", "planted59group"} {
 		f.PlantOf("repository", word, "", "")
 	}
@@ -710,103 +702,6 @@ func TestTheWalkSkipsAnAnswerItReadOnceOnlyWhereItHoldsNothingHidden(t *testing.
 	}
 }
 
-// TestWhatALimitedMemberMayGetPassesByItsValueAlone holds the passes of the world where no project is
-// private to what stands beside them: another hidden word in the field of an agent's title or id, the
-// 403 at something hidden that is no agent, and the same answers in the private world.
-func TestWhatALimitedMemberMayGetPassesByItsValueAlone(t *testing.T) {
-	t.Parallel()
-	const events, claim, comments, comment = "/api/v2/issues/{key}/events", "/api/v2/issues/{key}/claim", "/api/v2/issues/{key}/comments", "/api/v2/comments/{id}"
-	const agent, title = apitest.SightHiddenSession, "An agent at work planted70commented"
-	judge := func(t *testing.T, world sightWorld) *sightJudge {
-		t.Helper()
-		j := sightJudgeWithoutServer(t)
-		j.f.IsOf(sightAgentWordKind, "planted70commented")
-		j.f.IsOf(sightAgentReasonKind, agent)
-		j.markers = append(j.markers, "planted70commented")
-		j.world, j.decided = world, world.decided(t)
-		if world == sightWhilePublic {
-			j.forms = slices.Sorted(maps.Keys(sightForms))
-		}
-		return j
-	}
-	event := func(payloads ...string) string {
-		return `{"items":[{"payload":` + strings.Join(payloads, `},{"payload":`) + `}]}`
-	}
-	reported := func(j *sightJudge) []string {
-		var fields []string
-		for _, leak := range j.leaks() {
-			fields = append(fields, strings.Split(leak, "\t")[2])
-		}
-		return fields
-	}
-	for _, row := range []struct {
-		name, method, pattern, answer string
-		limited, private              []string
-	}{
-		{"an agent's title", http.MethodGet, events, event(`{"title":"` + title + `"}`), nil, []string{"items[].payload.title"}},
-		{"a hidden issue's title", http.MethodGet, events, event(`{"title":"planted06original"}`), []string{"items[].payload.title"}, []string{"items[].payload.title"}},
-		{"an agent's title and a hidden issue's", http.MethodGet, events, event(`{"title":"`+title+`"}`, `{"title":"planted06original"}`), []string{"items[].payload.title"}, []string{"items[].payload.title"}},
-		{"a hidden issue's key and an agent's title", http.MethodGet, events, event(`{"title":"HIDDEN-2"}`, `{"title":"`+title+`"}`), []string{"items[].payload.title"}, []string{"items[].payload.title"}},
-		{"a refused claim that names the agent", http.MethodPut, claim, `{"error":"session ` + agent + ` (` + title + `) claimed it"}`, nil, []string{"error"}},
-		{"a refused claim that names a hidden issue too", http.MethodPut, claim, `{"error":"session ` + agent + ` (` + title + `) claimed it with HIDDEN-2"}`, []string{"error"}, []string{"error"}},
-		{"an agent's title in an origin", http.MethodGet, comments, `{"items":[{"author":{"origin":{"session_title":"` + title + `"}}}]}`, nil, []string{"items[].author.origin.session_title"}},
-		{"a hidden title in an origin", http.MethodGet, comments, `{"items":[{"author":{"origin":{"session_title":"planted06original"}}}]}`, []string{"items[].author.origin.session_title"}, []string{"items[].author.origin.session_title"}},
-		{"an agent whom a question waits for", http.MethodGet, events, event(`{"ask_sessions":["` + agent + `"]}`), []string{"items[].payload.ask_sessions[]"}, []string{"items[].payload.ask_sessions[]"}},
-		{"a hidden issue in place of that agent", http.MethodGet, events, event(`{"ask_sessions":["HIDDEN-2"]}`), []string{"items[].payload.ask_sessions[]"}, []string{"items[].payload.ask_sessions[]"}},
-		{"why a delivery to the agent failed", http.MethodGet, comment, `{"deliveries":[{"error":"session ` + agent + ` (` + title + `) does not advertise btw"}]}`, nil, []string{"deliveries[].error"}},
-		{"the agent in another field of a delivery", http.MethodGet, comment, `{"deliveries":[{"attempt":"session ` + agent + `"}]}`, []string{"deliveries[].attempt"}, []string{"deliveries[].attempt"}},
-		{"a hidden issue in why a delivery failed", http.MethodGet, comment, `{"deliveries":[{"error":"session ` + agent + ` (` + title + `) works on HIDDEN-2"}]}`, []string{"deliveries[].error"}, []string{"deliveries[].error"}},
-	} {
-		for world, want := range map[sightWorld][]string{sightWhilePublic: row.limited, sightWhilePrivate: row.private} {
-			j := judge(t, world)
-			j.fieldsOf(row.method, row.pattern, sightLimitedReader, apitest.SightCall{Target: row.pattern}, sightAnswerOf(http.StatusOK, row.answer))
-			if got := reported(j); !slices.Equal(got, want) {
-				t.Errorf("%s, in world %d: %s answers %s, and the walk names %q, want %q", row.name, world, row.pattern, row.answer, got, want)
-			}
-		}
-	}
-
-	const told, source = "(tells) status 403, not 404", "(status 404 SOURCE_NOT_FOUND)"
-	for _, row := range []struct {
-		name, target     string
-		limited, private []string
-	}{
-		{"a hidden agent", "/api/v2/agents/" + agent + "/messages", nil, []string{told}},
-		{"a hidden agent with a UUID", "/api/v2/agents/" + sightUUIDSession + "/messages", nil, []string{told}},
-		{"a hidden comment", "/api/v2/comments/" + sightTestItem, []string{told}, []string{told}},
-		{"a hidden document", "/api/v2/artifacts/" + sightTestMarker, []string{told}, []string{told}},
-		{"a hidden agent on a hidden issue", "/api/v2/issues/HIDDEN-2/agents/" + agent, []string{told}, []string{told}},
-		{"an agent that HIDDEN does not hold", "/api/v2/agents/session-of-control-in-SEEN", []string{told}, []string{told}},
-	} {
-		for world, want := range map[sightWorld][]string{sightWhilePublic: row.limited, sightWhilePrivate: row.private} {
-			j := judge(t, world)
-			j.tells(core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodGet, Pattern: "/api/v2/a-row"}}, sightLimitedReader,
-				apitest.SightCall{Target: row.target + " (a step)"}, sightAnswerOf(http.StatusForbidden, `{}`), sightAnswerOf(http.StatusNotFound, `{}`))
-			passed := j.let[sightDecided{sightTypedAgentKind, "GET /api/v2/a-row", told}][sightLimitedReader]
-			if got := reported(j); !slices.Equal(got, want) || passed == (len(want) > 0) {
-				t.Errorf("a 403 at %s, in world %d: the walk names %q and counts it as passed: %t; want %q", row.name, world, got, passed, want)
-			}
-		}
-	}
-
-	for _, row := range []struct {
-		name, pattern, code string
-		limited, private    []string
-	}{
-		{"an architecture source", "/api/v2/projects/{key}/architecture-syncs", "SOURCE_NOT_FOUND", nil, []string{source}},
-		{"a source on another row", "/api/v2/projects/{key}/documents", "SOURCE_NOT_FOUND", []string{source}, []string{source}},
-		{"another refusal there", "/api/v2/projects/{key}/architecture-syncs", "PROJECT_NOT_FOUND", []string{"(status 404 PROJECT_NOT_FOUND)"}, []string{"(status 404 PROJECT_NOT_FOUND)"}},
-	} {
-		for world, want := range map[sightWorld][]string{sightWhilePublic: row.limited, sightWhilePrivate: row.private} {
-			j := judge(t, world)
-			j.leak(core.ApiRouteForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: row.pattern}}, "(status 404 "+row.code+")", sightLimitedReader, "the member gets 200\t"+row.pattern)
-			if got := reported(j); !slices.Equal(got, want) {
-				t.Errorf("%s, in world %d: the walk names %q, want %q", row.name, world, got, want)
-			}
-		}
-	}
-}
-
 // TestTheStrictFormOfTheWalkFailsOnWhatTheOrdinaryOnePrints holds the two forms of a run: a known leak
 // fails the strict form alone, and an entry or an echo that lets nothing through is named only by the
 // part that asked for it.
@@ -883,6 +778,7 @@ func TestATypedAddressPassesInASnippetAndAsAName(t *testing.T) {
 	}{
 		{"the typed address in a snippet", results, "snippet", "As [said](dispatch://<mark>HIDDEN</mark>-1" + rest, false},
 		{"a hidden title beside it", results, "snippet", "As [said](dispatch://<mark>HIDDEN</mark>-1" + rest + " planted06original", true},
+		{"a hidden title with a mark inside alone", results, "snippet", "As planted06<mark>original</mark> said", true},
 		{"a hidden title with a mark inside beside it", results, "snippet", "As [said](dispatch://HIDDEN-1" + rest + " planted06<mark>original</mark>", true},
 		{"an address that nobody typed in a snippet", results, "snippet", "As [said](dispatch://<mark>HIDDEN</mark>-2" + rest, true},
 		{"a longer key than the typed one in a snippet", results, "snippet", "As [said](dispatch://<mark>HIDDEN</mark>-12" + rest, true},

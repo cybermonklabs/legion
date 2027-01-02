@@ -26,8 +26,8 @@ func TestAMessageThatWaitedLongIsReportedSavedOnce(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 			if _, err := database.Pool.Exec(t.Context(), `
-				update message_deliveries set created_at = now() - interval '10 minutes', connected_only = $2
-				where message_id = $1 and attempt = 1
+				update comment_deliveries set created_at = now() - interval '10 minutes', connected_only = $2
+				where comment_id = $1 and attempt = 1
 			`, root.ID, model.ConnectedOnlyColumn(connectedOnly)); err != nil {
 				t.Fatalf("age the attempt: %v", err)
 			}
@@ -45,7 +45,7 @@ func TestAMessageThatWaitedLongIsReportedSavedOnce(t *testing.T) {
 				t.Errorf("saved again: status=%d body=%s, want 200 with the first answer", again.Code, again.Body.String())
 			}
 			if events := apitest.AcceptedEvents(t, database, root.ID); len(events) != 1 {
-				t.Errorf("message.accepted events = %v, want one", events)
+				t.Errorf("comment.accepted events = %v, want one", events)
 			}
 			listed := apitest.DecodeBody[[]struct {
 				Message struct {
@@ -57,6 +57,35 @@ func TestAMessageThatWaitedLongIsReportedSavedOnce(t *testing.T) {
 				t.Errorf("the conversation's list reads %+v, want the message taken as the session's turn", listed)
 			}
 		})
+	}
+}
+
+func TestASessionReportsADirectPostSavedAtTheCommentsRoute(t *testing.T) {
+	t.Parallel()
+	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
+	if _, err := database.Pool.Exec(t.Context(), `
+		update comment_deliveries set created_at = now() - interval '10 minutes' where comment_id = $1 and attempt = 1
+	`, root.ID); err != nil {
+		t.Fatalf("age the attempt: %v", err)
+	}
+	report := func(state string) *httptest.ResponseRecorder {
+		return apitest.BearerRequest(t, handler, http.MethodPut, "/api/v2/comments/"+root.ID+"/deliveries/1/state", map[string]any{
+			"state": state, "actor": map[string]any{"kind": "session", "id": "s1"},
+		})
+	}
+	if late := report("accepted"); late.Code != http.StatusConflict || apitest.ResponseCode(t, late) != "ACCEPT_STALE" {
+		t.Fatalf("accepted after ten minutes: status=%d body=%s, want ACCEPT_STALE", late.Code, late.Body.String())
+	}
+	first := report("saved")
+	saved := apitest.DecodeBody[apitest.AcceptedAttempt](t, first)
+	if first.Code != http.StatusOK || saved.AcceptedAt == nil || saved.AcceptedAs == nil || *saved.AcceptedAs != "user_turn" || saved.State != "sent" {
+		t.Fatalf("saved: status=%d body=%s, want the sent attempt taken as the session's turn", first.Code, first.Body.String())
+	}
+	if again := report("saved"); again.Code != http.StatusConflict || apitest.ResponseCode(t, again) != "ACCEPT_ALREADY_ACCEPTED" {
+		t.Errorf("saved again: status=%d body=%s, want ACCEPT_ALREADY_ACCEPTED", again.Code, again.Body.String())
+	}
+	if events := apitest.AcceptedEvents(t, database, root.ID); len(events) != 1 {
+		t.Errorf("comment.accepted events = %v, want one", events)
 	}
 }
 

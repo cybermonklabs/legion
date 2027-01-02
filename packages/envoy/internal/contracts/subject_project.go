@@ -263,7 +263,7 @@ func DispatchRecordSubjectParts(subject string) (project, issueKey, eventType st
 	}
 	tokens := strings.Split(rest, ".")
 	if len(tokens) != 4 || !projectKey.MatchString(tokens[0]) || !issueEventKeyPattern.MatchString(tokens[1]) ||
-		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step") || tokens[3] != "recorded" {
+		(private && wrapper != tokens[0]) || (tokens[2] != "plan" && tokens[2] != "step" && tokens[2] != "milestone") || tokens[3] != "recorded" {
 		return "", "", "", false
 	}
 	return tokens[0], tokens[1], tokens[2] + "." + tokens[3], true
@@ -581,7 +581,12 @@ func ValidRoleClaimKey(key string) bool {
 	return ValidRoleName(role) && RoleClaimKey(project, role) == key
 }
 
+// ParseRoleClaimKey is the role that a key names, with its project. A cutoff names no role, so its role is
+// empty.
 func ParseRoleClaimKey(key string) (project, role string) {
+	if IsCutoffKey(key) {
+		return NoProject, ""
+	}
 	if project, role, found := strings.Cut(key, "."); found {
 		if (projectKey.MatchString(project) || project == NoProject) && role != "" && !strings.Contains(role, ".") {
 			return project, role

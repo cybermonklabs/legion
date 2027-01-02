@@ -949,7 +949,7 @@ describe("reading pictures", () => {
       if (pathname === "/api/v1/artifacts/chart-1/versions/2") {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
-      if (pathname === "/api/v1/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
+      if (pathname === "/api/v2/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -1001,7 +1001,7 @@ describe("reading pictures", () => {
       if (/^\/api\/v1\/artifacts\/pic-\d\/versions\/1$/.test(pathname)) {
         return new Response(png(16), { headers: { "Content-Type": "image/png" } });
       }
-      if (pathname === "/api/v1/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
+      if (pathname === "/api/v2/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -1049,7 +1049,7 @@ describe("reading pictures", () => {
     const bytes = png(16);
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1133,7 +1133,7 @@ describe("reading pictures", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       requests.push(pathname);
-      if (pathname === "/api/v1/issues/DSP-41") {
+      if (pathname === "/api/v2/issues/DSP-41") {
         return json({
           key: "DSP-41",
           title: "Pictures",
@@ -1239,7 +1239,7 @@ describe("reading pictures", () => {
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
-        if (pathname === "/api/v1/issues/DSP-41") {
+        if (pathname === "/api/v2/issues/DSP-41") {
           return json({
             key: "DSP-41",
             title: "Pictures",
@@ -1267,7 +1267,7 @@ describe("reading pictures", () => {
           });
         }
         if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
-        if (pathname === "/api/v1/issues/DSP-41/references" || pathname === "/api/v1/references") {
+        if (pathname === "/api/v2/references") {
           return json({ code: "NOT_FOUND", error: "missing" }, 404);
         }
         const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];

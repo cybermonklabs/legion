@@ -7,7 +7,7 @@
 # $-words of its own. The repository is public, so the image and the bucket are named at render:
 #   ${OMP_SESSION_ID}     the submitting session's id, so that a failed pod reports to it
 #   ${OMP_SESSION_TITLE}  that session's title, with every ' doubled
-#   ${ASK_STEP}           1, 2, 3, "database today" or "database tenfold"
+#   ${ASK_STEP}           1, 2, 3, "3 tenfold", "3 today", "database today" or "database tenfold"
 #   ${ASK_DISK}           the size of the claim that holds the database and the builds
 #   ${ASK_IMAGE}          the worker image by digest: Go, git, curl, jq, gcloud and PostgreSQL 18
 #                         with pgvector, btree_gin and pg_textsearch

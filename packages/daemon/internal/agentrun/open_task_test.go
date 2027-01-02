@@ -266,7 +266,7 @@ func TestAWorkerHearsOfItsRefusedWaitBeforeItIsAsked(t *testing.T) {
 	}
 }
 
-func TestAWaitThatDispatchRefusesAfterTheQuestionBringsNoSecondOne(t *testing.T) {
+func TestAWaitThatTheNextTurnEndedBringsNoPromptAfterTheQuestion(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var r *rig
@@ -279,7 +279,7 @@ func TestAWaitThatDispatchRefusesAfterTheQuestionBringsNoSecondOne(t *testing.T)
 		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 		r.daemon.dispatchAway(false)
 		pass(time.Hour)
-		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport, "Dispatch refused a wait that you declared")
+		wantPrompts(t, r, "Do m1.", "Do m2.", asksReport)
 	})
 }
 
@@ -587,10 +587,11 @@ func TestATaskThatAWorkerHearsOfInAProgramThatDiesIsNotForgotten(t *testing.T) {
 func TestATaskThatAWorkerHearsOfDuringAnotherOneIsNotForgotten(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
+		const notice = "A task waits for you."
 		next := journal.Launch{Issue: "LEG-7", Attempt: "a2", Number: 1}
 		var r *rig
-		heard := make(chan struct{})
-		r = worker(t, does(func() { r.startTask(firstLaunch); <-heard; r.save(report()) }),
+		finish := make(chan struct{})
+		r = worker(t, does(func() { r.startTask(firstLaunch); <-finish; r.save(report()) }),
 			does(func() {
 				r.startTask(journal.Launch{Issue: "LEG-7", Task: "check", Attempt: "a2", Number: 1, BindingID: "b2"})
 			}))
@@ -599,23 +600,31 @@ func TestATaskThatAWorkerHearsOfDuringAnotherOneIsNotForgotten(t *testing.T) {
 		r.launch()
 		many := r.view("write")
 		r.turn("m1", "Do m1.").next()
-		pass(time.Second)
-		var got legionacp.SteeringResult
-		many.call(&got, legionacp.MethodSteering, written(many, "d-1", "A task waits for you.", waiting(next)))
-		if got.Outcome != legionacp.OutcomeInjected {
-			t.Fatalf("the message got %+v, want it in the turn", got)
+		synctest.Wait()
+		many.asked++
+		many.send(map[string]any{"id": many.asked, "method": legionacp.MethodSteering, "params": written(many, "d-1", notice, waiting(next))})
+		synctest.Wait()
+
+		var steered []string
+		for _, request := range r.agent.Requests() {
+			if request.Method == legionacp.MethodSteering {
+				steered = append(steered, request.Text())
+			}
 		}
-		close(heard)
+		wantPrompts(t, r, "Do m1.")
+		if !slices.Equal(steered, []string{notice}) {
+			t.Errorf("the adapter got %q while its turn was running, want the task notice once", steered)
+		}
+		many.ended(fmt.Sprint(many.asked), `{"outcome":"injected"}`)
+		close(finish)
+
 		pass(time.Minute)
 		wantPrompts(t, r, "Do m1.", asksStart)
 		next.Task, next.BindingID = "check", "b2"
 		wantSilent(t, r, next)
-		var worked []string
-		for _, launch := range r.daemon.ends()[1].Launches {
-			worked = append(worked, launch.BindingID)
-		}
-		if !slices.Equal(worked, []string{"b2"}) {
-			t.Errorf("the turn that started the second task worked on %q", worked)
+		ends := r.daemon.ends()
+		if len(ends) != 2 || len(ends[1].Launches) != 1 || ends[1].Launches[0].BindingID != "b2" {
+			t.Fatalf("the daemon recorded %+v, want the second turn to start only the launch with binding b2", ends)
 		}
 	})
 }

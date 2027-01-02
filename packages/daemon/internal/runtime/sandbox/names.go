@@ -64,8 +64,8 @@ const (
 	AgentSecretsKeyDir       = launcher.FixedRoot + "/" + launcher.RoleAgentSecretsDir
 	AgentSecretsTokenDir     = launcher.AgentSecretsTokenDir
 	AgentSecretsTokenFile    = launcher.AgentSecretsTokenFile
-	AgentSecretsExchangeDir  = launcher.FixedRoot + "/agent-secrets-exchange"
-	AgentSecretsExchangeFile = "token"
+	AgentSecretsExchangeDir  = launcher.AgentSecretsExchangeDir
+	AgentSecretsExchangeFile = launcher.AgentSecretsExchangeFile
 )
 
 const (
