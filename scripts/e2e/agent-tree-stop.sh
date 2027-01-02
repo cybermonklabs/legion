@@ -326,12 +326,7 @@ for each in "${followers[@]}"; do
   [ "$status" = 137 ] || unknown "the script no longer follows a file of ${issue[${followed[$each]}]}; see $evidence/errors"
 done
 record=$evidence/record.json
-outside_turn=$(lines outside.turn) outside_job=$(lines outside.job)
-sleep 3
-jq -n --argjson limit "$limit" \
-  --argjson turn "$([ "$(lines outside.turn)" -gt "$outside_turn" ] && echo true || echo false)" \
-  --argjson job "$([ "$(lines outside.job)" -gt "$outside_job" ] && echo true || echo false)" \
-  '{limit: $limit, tree: {}, outside: {turn: $turn, job: $job}, startedInBacklog: []}' >"$record"
+jq -n --argjson limit "$limit" '{limit: $limit, tree: {}, startedInBacklog: []}' >"$record"
 amend() { jq "$@" "$record" >"$record.new" && mv "$record.new" "$record"; }
 for name in "${tree[@]}"; do
   amend --arg name "$name" --argjson ended "${ended[$name]:-null}" \
@@ -346,6 +341,12 @@ while [ "$SECONDS" -lt "$until" ]; do
     [ -z "$running" ] || amend --arg name "$name" '.startedInBacklog |= (. + [$name] | unique)'
   done
   sleep 5
+done
+for writer in turn job; do before["outside.$writer"]=$(lines "outside.$writer"); done
+sleep 3
+for writer in turn job; do
+  amend --arg writer "$writer" --argjson on "$([ "$(lines "outside.$writer")" -gt "${before["outside.$writer"]}" ] && echo true || echo false)" \
+    '.outside[$writer] = $on'
 done
 
 if [ "$case" = backlog ]; then

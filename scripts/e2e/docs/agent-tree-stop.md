@@ -11,8 +11,8 @@
   The project's admission cap must let the four run at once, as the default of 4 does.
 
   In the case `backlog`, the script moves the root to Backlog.
-  No file of the tree may get a line later than the limit, 10 seconds, and no process of its three issues may be left, while both files of the outside issue grow on.
-  No agent may start on the tree in the minute after that.
+  No file of the tree may get a line later than the limit, 10 seconds, and no process of its three issues may be left.
+  No agent may start on the tree in the minute after that, and at the end of that minute the same two writers of the outside issue must still write.
   The script then moves the root back: an agent of the root must run again, and for 10 minutes (`--quiet`) none may start on the child or the grandchild.
   Last, it moves the child to Backlog and back: an agent of the child must run again, and none may start on the grandchild for a minute.
 
