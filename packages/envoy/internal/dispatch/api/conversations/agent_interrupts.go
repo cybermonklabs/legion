@@ -261,7 +261,6 @@ func agentSessionUUID(w http.ResponseWriter, r *http.Request) (string, bool) {
 	return agentSessionUUIDAs(w, r, apicode.SessionIDInput)
 }
 
-// agentSessionUUIDAs reads the path's session_id, and refuses one that is no session's UUID with code.
 func agentSessionUUIDAs(w http.ResponseWriter, r *http.Request, code apicode.Code) (string, bool) {
 	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
 	if problem == "" && len(sessionID) != 36 {

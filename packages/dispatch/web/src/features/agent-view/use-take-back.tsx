@@ -14,7 +14,6 @@ import type { AgentConversation } from "./conversation";
 
 const NO_ANSWER = "The session did not answer. The message may still be taken back.";
 
-/** What the take back dialog shows: the answer after a take back, or the question before it. */
 export type TakeBackDialogState =
   | { readonly kind: "taken"; readonly note: string; readonly close: () => void }
   | {
@@ -117,7 +116,6 @@ export function useTakeBack(
   };
 }
 
-/** The take back dialog that the page draws from the state of useTakeBack. */
 export function TakeBackDialog({ dialog }: { dialog: TakeBackDialogState }): ReactNode {
   const firstRef = useRef<HTMLButtonElement>(null);
   if (dialog.kind === "taken") {
