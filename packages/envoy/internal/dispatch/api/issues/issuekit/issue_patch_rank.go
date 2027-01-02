@@ -34,7 +34,7 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		case waited && noConnection.IsZero():
 			noConnection = s.Clock().Now()
 		case waited:
-		case errors.Is(err, core.ErrCloseBranchesOld):
+		case errors.Is(err, errCloseBranchesOld):
 		case errors.Is(err, core.ErrStaleCloseChecks):
 			changed++
 		default:
@@ -42,10 +42,10 @@ func (s *Server) WriteIssue(ctx context.Context, call core.IssueWriteCall) (Issu
 		}
 		if !waited {
 			noConnection = time.Time{}
-		} else if s.Clock().Now().Sub(noConnection) >= core.CloseSampleAge {
+		} else if s.Clock().Now().Sub(noConnection) >= CloseSampleAge {
 			break
 		} else {
-			_ = s.Clock().Sleep(ctx, core.CloseConnectionRetryDelay)
+			_ = s.Clock().Sleep(ctx, CloseConnectionRetryDelay)
 		}
 		call.CloseRead = nil
 	}
