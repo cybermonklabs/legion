@@ -84,6 +84,7 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 		return "The listener deferred the message for " + words + ", and no live session was the holder of role:" + role + " in that time."
 	}
 	hourEnded := keptFor("one hour")
+	serviceEnded := "The role service deferred the message for 72 hours, and no live session was the holder of role:" + role + " in that time."
 	unknownKeep := "The listener deferred the message. No live session was the holder of role:" + role + " before the message expired."
 	deliveryMode := func(mode string) string {
 		return "The listener deferred the message, and the session that is now the holder of role:" + role + " does not advertise the delivery mode " + mode + "."
@@ -124,6 +125,8 @@ func TestAKeptDeliverysAttemptSettledAfterTheNoticeOfItsCopyWasReadEndsFailed(t 
 					attempts.CopyEnd{Cause: "expired", KeepFor: "13m0s"}, false, keptFor("thirteen minutes")},
 				{"the outbox read the notice that the 90 minutes its copy was kept for ended", role, envelope, kind,
 					attempts.CopyEnd{Cause: "expired", KeepFor: "1h30m0s"}, false, keptFor("90 minutes")},
+				{"the outbox read the role service's notice, which names no keep time and which it records as the service's 72 hours", role, envelope, kind,
+					attempts.CopyEnd{Cause: "expired", KeepFor: model.RoleServiceKeepFor.String()}, false, serviceEnded},
 				{"the outbox read a notice that names a keep time no read takes", role, envelope, kind,
 					attempts.CopyEnd{Cause: "expired", KeepFor: attempts.KeptCopyUnknown}, false, unknownKeep},
 				{"the outbox read a notice that names a cause this release does not know", role, envelope, kind,

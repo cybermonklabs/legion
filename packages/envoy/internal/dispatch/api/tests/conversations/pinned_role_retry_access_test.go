@@ -58,6 +58,27 @@ func (rig pinnedRoleRetryRig) listCarolOnPriv(t *testing.T, listed bool) {
 	})
 }
 
+func (rig pinnedRoleRetryRig) restorePinnedAttempt(t *testing.T, id string) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
+		where comment_id = $1 and target = $2 and attempt = 1
+	`, id, "role:"+pinnedRetryRole); err != nil {
+		t.Fatalf("restore the pending role attempt of %s: %v", id, err)
+	}
+	apitest.StrandIntentsForARetry(t, rig.database, id)
+}
+
+func (rig pinnedRoleRetryRig) resumePinnedAttempt(t *testing.T, id string) model.CommentDelivery {
+	t.Helper()
+	apitest.StrandIntentsOf(t, rig.database, id)
+	settled := testserver.SettledCommentDeliveries(t, rig.database, id)
+	if len(settled) != 1 || settled[0].Attempt != 1 {
+		t.Fatalf("retry %s settled attempts %#v, want the pinned attempt 1 resumed", id, settled)
+	}
+	return settled[0]
+}
+
 func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 	t.Parallel()
 	rig := newPinnedRoleRetryRig(t)
@@ -67,6 +88,11 @@ func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 		if attempt.State != model.DeliveryStateSent || attempt.SessionID != pinnedRetryHolder || attempt.EnvelopeID == nil {
 			t.Fatalf("initial role attempt = %#v, want a send pinned to %s", attempt, pinnedRetryHolder)
 		}
+		return id
+	}
+	stranded := func() string {
+		t.Helper()
+		id := post()
 		strandMessageAttempt(t, rig.database, id)
 		return id
 	}
@@ -80,13 +106,24 @@ func TestAPinnedRoleMessageRetryRechecksTheWritersAccess(t *testing.T) {
 	}
 
 	rig.listCarolOnPriv(t, true)
-	allowed, revoked := post(), post()
+	resumed := post()
+	rig.restorePinnedAttempt(t, resumed)
 	before, roleReads := rig.sends(), rig.front.Reads.Load()
+	if attempt := rig.resumePinnedAttempt(t, resumed); attempt.State != model.DeliveryStateSent ||
+		core.DerefForTest(attempt.SessionID) != pinnedRetryHolder || rig.sends() != before+1 {
+		t.Fatalf("resumed pinned attempt = %#v, new sends = %d, want one send to %s", attempt, rig.sends()-before, pinnedRetryHolder)
+	}
+	if rig.front.Reads.Load() != roleReads {
+		t.Errorf("resumed pinned attempt made %d role reads, want none: the attempt names its session", rig.front.Reads.Load()-roleReads)
+	}
+
+	allowed, revoked := stranded(), stranded()
+	before, roleReads = rig.sends(), rig.front.Reads.Load()
 	if attempt := retry(allowed); attempt.State != model.DeliveryStateSent || attempt.SessionID != pinnedRetryHolder || rig.sends() != before+1 {
 		t.Fatalf("authorized retry = %#v, new sends = %d, want one send to %s", attempt, rig.sends()-before, pinnedRetryHolder)
 	}
-	if rig.front.Reads.Load() != roleReads {
-		t.Errorf("authorized retry made %d role reads, want none: the attempt names its session", rig.front.Reads.Load()-roleReads)
+	if reads := rig.front.Reads.Load() - roleReads; reads != 1 {
+		t.Errorf("authorized retry made %d role reads, want one: the Retry opens a new attempt that names no session, which looks the holder up", reads)
 	}
 
 	rig.listCarolOnPriv(t, false)
@@ -115,29 +152,14 @@ func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 		if attempt.State != model.DeliveryStateSent || core.DerefForTest(attempt.SessionID) != pinnedRetryHolder || attempt.EnvelopeID == nil {
 			t.Fatalf("initial role mention attempt = %#v, want a send pinned to %s", attempt, pinnedRetryHolder)
 		}
-		if _, err := rig.database.Pool.Exec(t.Context(), `
-			update comment_deliveries set state = 'pending', envelope_id = null, error = null, claimed_at = null
-			where comment_id = $1 and target = $2 and attempt = 1
-		`, id, "role:"+pinnedRetryRole); err != nil {
-			t.Fatalf("restore the pending role mention: %v", err)
-		}
-		apitest.StrandIntentsForARetry(t, rig.database, id)
+		rig.restorePinnedAttempt(t, id)
 		return id
-	}
-	retry := func(id string) model.CommentDelivery {
-		t.Helper()
-		apitest.StrandIntentsOf(t, rig.database, id)
-		settled := testserver.SettledCommentDeliveries(t, rig.database, id)
-		if len(settled) != 1 || settled[0].Attempt != 1 {
-			t.Fatalf("retry %s settled attempts %#v, want the pinned attempt 1 resumed", id, settled)
-		}
-		return settled[0]
 	}
 
 	rig.listCarolOnPriv(t, true)
 	allowed, revoked := post(), post()
 	before, roleReads := rig.sends(), rig.front.Reads.Load()
-	if attempt := retry(allowed); attempt.State != model.DeliveryStateSent || core.DerefForTest(attempt.SessionID) != pinnedRetryHolder || rig.sends() != before+1 {
+	if attempt := rig.resumePinnedAttempt(t, allowed); attempt.State != model.DeliveryStateSent || core.DerefForTest(attempt.SessionID) != pinnedRetryHolder || rig.sends() != before+1 {
 		t.Fatalf("authorized retry = %#v, new sends = %d, want one send to %s", attempt, rig.sends()-before, pinnedRetryHolder)
 	}
 	if rig.front.Reads.Load() != roleReads {
@@ -146,7 +168,7 @@ func TestAPinnedRoleMentionRetryRechecksTheWritersAccess(t *testing.T) {
 
 	rig.listCarolOnPriv(t, false)
 	before, roleReads = rig.sends(), rig.front.Reads.Load()
-	attempt := retry(revoked)
+	attempt := rig.resumePinnedAttempt(t, revoked)
 	if attempt.State != model.DeliveryStateFailed || attempt.EnvelopeID != nil ||
 		core.DerefForTest(attempt.ResolveError) != listenerwire.NoRoleHolderError(pinnedRetryRole) ||
 		core.DerefForTest(attempt.Error) != rolesend.UnconfirmedCause {

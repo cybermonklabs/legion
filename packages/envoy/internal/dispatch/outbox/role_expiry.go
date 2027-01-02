@@ -114,7 +114,7 @@ func settleRecordedKeptEnd(ctx context.Context, deps Deps, instance uuid.UUID, e
 			return holderWrite{}, err
 		}
 		ended = *record.End
-		settled, written, err = delivery.fail(ctx, deps, tx, record, false)
+		settled, written, err = delivery.fail(ctx, deps, tx, record, ended.KeepFor == model.RoleServiceKeepFor.String())
 		return written, err
 	}); err != nil {
 		return err

@@ -1235,3 +1235,38 @@ func lastAttemptEnd(t *testing.T, database *store.Store, post sentPost) (state, 
 	}
 	return state, failure
 }
+
+func TestTheEndOfACopyTheRoleServiceKeptRecordsItsKeepTime(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		service bool
+		want    time.Duration
+	}{
+		{"the listener kept the copy", false, time.Hour},
+		{"the role service kept the copy", true, model.RoleServiceKeepFor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newServedRig(t, true)
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Stored})
+			post := rig.comment(t)
+			rig.pass(t)
+			copies := keptLane(t, rig.client, rig.mention)
+			if len(copies) != 1 {
+				t.Fatalf("kept %d copies, want one", len(copies))
+			}
+			if tc.service {
+				endAtTheRoleService(t, rig, copies[0], native.RoleEndedExpired)
+			} else {
+				expire(t, rig.client, rig.mention, copies[0])
+			}
+			rig.outbox.passKeptExpiries(t.Context(), unfenced{})
+			var cause, keepFor string
+			if err := rig.database.Pool.QueryRow(t.Context(), `select cause, keep_for from kept_delivery_expiries where post_id = $1`, post.id).Scan(&cause, &keepFor); err != nil {
+				t.Fatalf("read the recorded end of the copy: %v", err)
+			}
+			if cause != listenerwire.KeptExpiryCauseExpired || keepFor != tc.want.String() {
+				t.Fatalf("the recorded end of the copy holds cause %q and keep time %q, want %q and %q", cause, keepFor, listenerwire.KeptExpiryCauseExpired, tc.want.String())
+			}
+		})
+	}
+}
