@@ -20,22 +20,12 @@ import { QueryError } from "../../components/QueryError";
 import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { useFootInset } from "../../hooks/useFootInset";
 import type { HeldPress } from "../../hooks/useHeldThroughPress";
-import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
-import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import { useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
 import { useComposerRegistry } from "../margin/margin-context";
-import { type AgentRow, addressNames, readAgentStates } from "../refs/agent-registry";
-import type { DraftParties } from "../refs/draft-party-markdown";
-import {
-  type DraftPartyReader,
-  loadDraftParties,
-  loadedDraftPartyReader,
-  readDraftParties,
-} from "../refs/draft-party-reader";
-import { mentionOptions } from "../refs/party-options";
+import { type AgentRow } from "../refs/agent-registry";
 import { useInHeldFoot } from "../threads/held-foot-context";
 import { useQuoteIntake } from "../threads/quote-reply";
 import type { AgentNames } from "./CachedAuthor";
@@ -49,7 +39,6 @@ import { ComposerDeliveryNotices } from "./ComposerDeliveryNotices";
 import { ComposerForm } from "./ComposerForm";
 import { ComposerKindSwitch, type KindRefusal } from "./ComposerKindSwitch";
 import { ComposerSendStateSection } from "./ComposerSendState";
-import { effectiveTargetsOf, resolveOutbound, resolvePlainDelivery } from "./composer-delivery";
 import { prefillMentions, replyPrefill } from "./composer-draft";
 import { createHeldSend, heldThroughAnswer } from "./composer-held-send";
 import {
@@ -77,12 +66,17 @@ import {
   type ReplyParent,
   type ReplyTarget,
 } from "./composer-model";
-import { composeRequest, pickedDeliveryOf, sentRequestOf } from "./composer-request";
-import { resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
+import { createSend, issueCommentAction } from "./composer-plan-send";
+import { composeRequest } from "./composer-request";
+import {
+  canSubmitComposer,
+  resolveDeletedReply,
+  resolveSubmitReason,
+} from "./composer-send-reason";
 import { ComposerDiscardQuestion } from "./DiscardDraftPrompt";
 import { draftSource, useDraftPills } from "./draft-pills";
-import { type HeldSend, heldText } from "./held-sends";
-import { type HostDraft, type PreparedComment, prepareHostedComment } from "./hosted-draft";
+import { heldText } from "./held-sends";
+import { type HostDraft } from "./hosted-draft";
 import { KeptDraftOffers } from "./KeptDraftOffers";
 import { useUnsentReply } from "./reply-delivery";
 import {
@@ -90,53 +84,18 @@ import {
   offeredBesideComment,
   type SaveCommentEdit,
   type SentDraft,
-  type SentRequest,
 } from "./send-request";
 import { useUnsentDrafts } from "./unsent-drafts";
 import { useComposerDraft } from "./useComposerDraft";
 import { useComposerEscape } from "./useComposerEscape";
 import { useComposerFocus } from "./useComposerFocus";
 import { createDiscard, useComposerMoves } from "./useComposerMoves";
-import { type PreparedSend, useComposerSend } from "./useComposerSend";
+import { useComposerSend } from "./useComposerSend";
 import { useDraftDelivery } from "./useDraftDelivery";
 import { useDraftHomes } from "./useDraftHomes";
 import { useEditedComment, useOpenedEdit } from "./useEditedComment";
 import { type OfferedDraft, useKeptDrafts } from "./useKeptDrafts";
 import { useReplyPrefill } from "./useReplyPrefill";
-
-export function canSubmitComposer(
-  refusal: string | undefined,
-  isSaving: boolean,
-  pendingUploads: number
-): boolean {
-  return refusal === undefined && !isSaving && pendingUploads === 0;
-}
-
-function isIssueComment(
-  owner: ComposerOwner,
-  kind: ComposerKind,
-  edit: unknown,
-  replyTo: SentRequest["replyTo"]
-): owner is Extract<ComposerOwner, { kind: "issue" }> {
-  return (
-    owner.kind === "issue" &&
-    kind === "comment" &&
-    edit === undefined &&
-    replyTo?.parentKind !== "message"
-  );
-}
-
-const ISSUE_COMMENT_ACTION = {
-  "data-dd-action-name": TIMING_ACTION.issueComment,
-  "data-timing-submit": "",
-};
-
-interface AddressedSend {
-  readonly addressed: DraftParties;
-  readonly prepared: PreparedComment | undefined;
-  readonly visibleBody: string;
-  readonly sentBody: string;
-}
 
 interface MentionComposerProps {
   readonly agents?: readonly AgentRow[];
@@ -512,20 +471,20 @@ export function MentionComposer({
   });
   const deletedReply = resolveDeletedReply(replyTo, replyParent, standing);
   const submitInput = {
-    refusedKind,
+    changed,
     deletedReply,
     elsewhere,
-    changed,
-    offered,
     kind,
-    body,
-    replacement,
-    preparedRefusal: prepared?.refusal,
+    offered,
     readPending,
+    refusedKind,
   };
   const submitReason = resolveSubmitReason(outbound, {
     ...submitInput,
     awaitingSeed: reader === undefined && seedPending(),
+    body,
+    preparedRefusal: prepared?.refusal,
+    replacement,
   });
   const footId = useId();
   const canSubmit = canSubmitComposer(submitReason, sending || reading, upload.pending);
@@ -548,120 +507,34 @@ export function MentionComposer({
     outgoing,
     sending,
   });
-  const commentAction = isIssueComment(owner, kind, edit, replyTo)
-    ? ISSUE_COMMENT_ACTION
-    : undefined;
+  const commentAction = issueCommentAction(owner, kind, edit, replyTo);
   const submitPress = usePressCapture(commentAction !== undefined);
-  const send = (press: Event | undefined) => {
-    if (unread) {
-      rereadComment();
-      return;
-    }
-    const visible = { body: readBody(), replacement: readReplacement() };
-    const pending = seedPending();
-    const timingPress =
-      owner.kind === "issue" && commentAction !== undefined
-        ? beginNamedPress(TIMING_MARK.issueComment, press, owner.issueKey)
-        : undefined;
-    const opening = hostSeeds.current;
-    const seeds = replySeeds.current;
-    const blocks = followedBlocks.current;
-
-    const readSend = (withReader: DraftPartyReader | undefined): AddressedSend | undefined => {
-      const seeded = pending
-        ? reseed(visible.body, withReader, opening)
-        : { body: visible.body, seeds: opening };
-      if (
-        seeded === undefined ||
-        (hostDraft?.prepareComment !== undefined && withReader === undefined)
-      ) {
-        return undefined;
-      }
-      const prepared = prepareHostedComment(hostDraft, seeded.body, withReader, seeded.seeds);
-      const sentBody = prepared?.body ?? seeded.body;
-      const addressed = prepared?.parties ?? readDraftParties(sentBody, withReader);
-      return addressed === undefined
-        ? undefined
-        : { addressed, prepared, sentBody, visibleBody: seeded.body };
-    };
-    const planSend = (
-      { addressed, prepared, sentBody, visibleBody }: AddressedSend,
-      refused: HeldSend | undefined
-    ): PreparedSend | (() => Promise<PreparedSend>) | undefined => {
-      const { plainMode } = resolvePlainDelivery(owner, replyTo, addressed, reach.options);
-      const composed = compose(
-        { body: sentBody, replacement: visible.replacement },
-        plainMode,
-        blocks,
-        seeds
-      );
-      const prior = refused?.request;
-      const heldPicked = pickedDeliveryOf(prior, () => composed);
-      const plan = resolveOutbound(sentBody, {
-        heldPicked,
-        owner,
-        parties: addressed,
-        plainMode,
-        replyTo,
-      });
-      const reason = resolveSubmitReason(plan, {
-        ...submitInput,
-        body: visibleBody,
-        preparedRefusal: prepared?.refusal,
-        replacement: visible.replacement,
-      });
-      if (reason !== undefined) return undefined;
-      dismissDiscardPrompt();
-      closePicker();
-      const request = sentRequestOf(hosted, refused, composed);
-      if (
-        isIssueComment(request.owner, request.kind, request.edit, request.replyTo) &&
-        request.sendKey !== prior?.sendKey
-      ) {
-        registerNamedWrite(request.sendKey, timingPress);
-      }
-      const next = {
-        request,
-        visibleDraft: prepared === undefined ? undefined : { ...visible, body: visibleBody },
-      };
-      const sentTargets = effectiveTargetsOf(owner, replyTo, addressed);
-      const waitsForStates =
-        request !== prior &&
-        reach.read &&
-        edit === undefined &&
-        kind !== "ask" &&
-        replyTo?.parentKind !== "message" &&
-        heldPicked === undefined &&
-        sentTargets.length > 0 &&
-        plan.body === sentBody &&
-        sentTargets.join("\n") !== reach.statesKnownFor;
-      if (waitsForStates) {
-        return async () => {
-          const rows = await readAgentStates(queryClient, addressNames(sentTargets));
-          const { plainMode } = resolvePlainDelivery(
-            owner,
-            replyTo,
-            addressed,
-            mentionOptions(rows, reach.labels)
-          );
-          forgetUnsent();
-          return { ...next, request: { ...request, plainDelivery: plainMode } };
-        };
-      }
-      forgetUnsent();
-      return next;
-    };
-    outgoing.send((refused) => {
-      const ready = readSend(loadedDraftPartyReader());
-      if (ready !== undefined) return planSend(ready, refused);
-      return async () => {
-        const resolved = readSend(await loadDraftParties());
-        if (resolved === undefined) return undefined;
-        const planned = planSend(resolved, refused);
-        return typeof planned === "function" ? planned() : planned;
-      };
-    });
-  };
+  const send = createSend({
+    client: queryClient,
+    compose,
+    draft: {
+      closePicker,
+      dismissDiscardPrompt,
+      followedBlocks,
+      hostSeeds,
+      readBody,
+      readReplacement,
+      replySeeds,
+      reseed,
+      seedPending,
+    },
+    edit,
+    forgetUnsent,
+    hostDraft,
+    kind,
+    outgoing,
+    owner,
+    reach,
+    replyTo,
+    rereadComment,
+    submitInput,
+    unread,
+  });
   const submit = (event: SubmitEvent<HTMLFormElement>) => {
     const press = submitPress.take(event);
     event.preventDefault();
