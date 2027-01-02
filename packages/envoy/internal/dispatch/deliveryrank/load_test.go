@@ -416,7 +416,7 @@ func TestReadOpenRanks(t *testing.T) {
 			issues.RankReadSet{Issues: map[string]int64{"PP-2": 12, "PP-3": 13, "PP-4": 14}, Projects: map[string]int64{"PP": 50}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			open, err := readOpenRanks(t.Context(), snapshot(t, db), "PP", tc.readable, tc.limit)
+			open, err := readOpenRanks(t.Context(), snapshot(t, db), "PP", tc.readable, tc.limit, MaxOpenRankReads)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -443,6 +443,87 @@ func TestReadOpenRanks(t *testing.T) {
 			t.Fatalf("the open ranks are %+v, error %v, want two empty lists", open, err)
 		}
 	})
+}
+
+type closureReads struct {
+	pgx.Tx
+	made int
+}
+
+func (tx *closureReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	if strings.Contains(sql, "closure(key)") {
+		tx.made++
+	}
+	return tx.Tx.QueryRow(ctx, sql, args...)
+}
+
+func TestReadOpenRanksStopsAtItsReadsAndNamesEveryOpenIssue(t *testing.T) {
+	db := storetest.Open(t)
+	const (
+		first   = 1000
+		refused = 1100
+		past    = 1200
+	)
+	seed(t, db, `
+		insert into projects (key, name, default_assignee) values ('WIDE', 'Wide', 'alice'), ('TREE', 'Tree', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'TREE-' || n, 'TREE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', n::text from generate_series(1, 2) n;
+		insert into issue_links (issue_key, kind, target_key) values ('TREE-2', 'blocked_by', 'TREE-1');
+	`)
+	seed(t, db, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		select 'WIDE-' || n, 'WIDE', n, 'Issue ' || n, '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0')
+		from generate_series($1::int, $2::int - 1) n
+	`, first, past)
+	seed(t, db, `
+		insert into issue_links (issue_key, kind, target_key)
+		select 'TREE-1', 'blocked_by', 'WIDE-' || n from generate_series($1::int, $2::int - 1, 2) n
+	`, refused, past)
+	readable := ReadableBy([]string{"WIDE", "TREE"})
+	for _, tc := range []struct {
+		name               string
+		reads, made        int
+		ordered, notRanked int
+	}{
+		{"every refused issue is found", 1000, 200, 150, 50},
+		{"the reads end first", MaxOpenRankReads, MaxOpenRankReads, 100, 100},
+		{"no read but the first", 1, 1, 0, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tx := &closureReads{Tx: snapshot(t, db)}
+			open, err := readOpenRanks(t.Context(), tx, "WIDE", readable, 1, tc.reads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tx.made > tc.reads || tx.made < tc.made {
+				t.Errorf("%d reads were made, want at least %d and at most %d", tx.made, tc.made, tc.reads)
+			}
+			if len(open.Order) < tc.ordered || len(open.Unread) < tc.notRanked {
+				t.Errorf("%d issues have a rank and %d have none, want at least %d and %d", len(open.Order), len(open.Unread), tc.ordered, tc.notRanked)
+			}
+			named := map[string]int{}
+			for at, placed := range open.Order {
+				named[placed.Issue]++
+				if placed.Rank != at+1 || at > 0 && placed.Issue <= open.Order[at-1].Issue {
+					t.Errorf("%+v stands at place %d after %+v", placed, at+1, open.Order[max(at-1, 0)])
+				}
+			}
+			for _, unread := range open.Unread {
+				named[unread.Issue]++
+				if want := (issues.RankUnread{Code: RankBound, Reason: closureBoundReason}); unread.RankUnread != want {
+					t.Errorf("%s is unread for %+v, want %+v", unread.Issue, unread.RankUnread, want)
+				}
+			}
+			for n := first; n < past; n++ {
+				if key := fmt.Sprintf("WIDE-%d", n); named[key] != 1 {
+					t.Errorf("%s is named %d times, want once", key, named[key])
+				}
+			}
+			if len(named) != past-first {
+				t.Errorf("%d issues are named, want the %d of the project", len(named), past-first)
+			}
+		})
+	}
 }
 
 func TestLoadLongDependencyPathsAndCycles(t *testing.T) {

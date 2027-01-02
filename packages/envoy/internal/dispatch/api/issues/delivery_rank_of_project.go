@@ -147,8 +147,6 @@ func validateDeliveryRankRequest(request issues.DeliveryRankRequest) error {
 	return nil
 }
 
-const DeliveryRankRule = issues.DeliveryRankRule
-
 func DeliveryRankReadable(ctx context.Context, tx pgx.Tx, actor model.Actor) (deliveryrank.Readable, error) {
 	viewer, err := access.Resolve(ctx, tx, actor)
 	if err != nil {
