@@ -88,6 +88,47 @@ func TestOnlyATaskKeepsAnEmptyFirstParagraphOverAnother(t *testing.T) {
 	}
 }
 
+func TestAnEmptyParagraphSpacesNoList(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, markdown, stored string }{
+		{"an item that opens with one", "- [](/a)\n\n  b\n", "- b\n"},
+		{"an item that opens with two", "1. [](/a)\n\n   [](/a)\n\n   b\n", "1. b\n"},
+		{"an item that opens with one over a quote", "- [](/a)\n\n  > b\n", "- > b\n"},
+		{"an item that opens with two over a list", "- [](/a)\n\n  [](/a)\n\n  - b\n", "- \n  - b\n"},
+		{"an item that opens with one over two paragraphs", "- [](/a)\n\n  b\n\n  c\n", "- b\n\n  c\n"},
+		{"an item that holds nothing else", "- [](/a)\n\n  [](/a)\n", "- \n"},
+		{"a task that opens with one", "- [ ] [](/a)\n\n  b\n", "- [ ] []()\n\n  b\n"},
+		{"the end of an item before another", "- x\n\n  a\n\n  [](/a)\n- z\n", "- x\n\n  a\n- z\n"},
+		{"the end of an item that a list ends", "- x\n\n  - a\n\n  [](/a)\n- z\n", "- x\n\n  - a\n- z\n"},
+		{"between two lists of a quote", "> - a\n>\n> [](/a)\n>\n> - b\n", "> - a\n> * b\n"},
+		{"two between two numbered lists of a quote", "> 1. a\n>\n> [](/a)\n>\n> [](/a)\n>\n> 1. b\n", "> 1. a\n> 1) b\n"},
+		{"between two lists of a quoted item", "> - x\n>\n>   - a\n>\n>   [](/a)\n>\n>   - b\n", "> - x\n>\n>   - a\n>   * b\n"},
+		{"between a list and a paragraph of a quote", "> - a\n>\n> [](/a)\n>\n> b\n", "> - a\n>\n> b\n"},
+		{"the end of a quote after a list", "> - a\n>\n> [](/a)\n", "> - a\n"},
+		{"between a list and a quote of a footnote", "x[^f]\n\n[^f]: y\n\n    - a\n\n    [](/a)\n\n    > b\n", "x[^f]\n\n[^f]: y\n\n    - a\n    > b\n"},
+		{"between two lists", "- a\n\n[](/a)\n\n- b\n", "- a\n\n\n\n* b\n"},
+		{"after a spaced list of a quote", "> - a\n>\n> - a\n>\n> [](/a)\n>\n> b\n", "> - a\n>\n> - a\n>\n> \n>\n> b\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			doc, err := ParseForWrite(row.markdown, nil)
+			if err != nil {
+				t.Fatalf("a write of %q is refused: %v", row.markdown, err)
+			}
+			if stored := mustRender(t, doc); stored != row.stored {
+				t.Errorf("%q is stored as %q, want %q", row.markdown, stored, row.stored)
+			}
+			again, err := ParseForWrite(row.stored, nil)
+			if err != nil {
+				t.Fatalf("a write of the stored text %q is refused: %v", row.stored, err)
+			}
+			if difference := readDifference(doc, again, skip{}); difference != "" {
+				t.Errorf("%q is stored as %q, which reads otherwise: %s", row.markdown, row.stored, difference)
+			}
+		})
+	}
+}
+
 func TestCodeWhoseFenceOpensNoBlockKeepsIt(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{

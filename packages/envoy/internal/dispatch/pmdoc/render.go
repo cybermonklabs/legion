@@ -38,6 +38,7 @@ type renderer struct {
 	otherListMarker                    bool
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
+	keepsUnwrittenLines                bool
 	spanBudget                         int
 	spansCutShort                      bool
 	err                                error
@@ -233,7 +234,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
-		r.block(r.withoutIdleLines(n), prefix)
+		r.block(r.spacedAsItsLists(n), prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
