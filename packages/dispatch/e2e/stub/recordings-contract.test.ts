@@ -101,7 +101,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "ReferenceTarget.name",
   "ReferenceTargetPin.text",
   "ReplyBlockWithTrees.text",
-  "RequirementCoverage.text",
   "RiskRead.early_warning",
   "RiskRead.heading",
   "RiskRead.prevention",
@@ -184,6 +183,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
+  "RequirementCoverage.text",
   "WorkflowAskRead.question",
   "WorkflowIssueAskRead.question",
 ];
