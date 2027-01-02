@@ -3,6 +3,7 @@ package graph
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -12,6 +13,7 @@ import (
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	servedV1Reads := slices.DeleteFunc(slices.Clone(ReferenceReadRoutes), s.Registries().HasEnded)
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/reference-reads", Caller: routing.Caller{Kind: routing.CallerSignedIn},
 		Sight: routing.SightFiltered,
@@ -35,7 +37,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read runs. A request that names no read at all is 400 INVALID_QUERY, and one that names more than %d is "+
 			"400 CAP_EXCEEDED. limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page "+
 			"the members; total the count of reads named.",
-			graphkit.ReferenceTargetsMax, strings.Join(servedV1Reads(s), ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
+			graphkit.ReferenceTargetsMax, strings.Join(servedV1Reads, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
 			graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  (&Server{Server: s}).ListReferenceReads,
 		Resource: "reference-reads", Kind: routing.KindCollection,

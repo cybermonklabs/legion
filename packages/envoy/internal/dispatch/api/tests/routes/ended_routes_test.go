@@ -10,7 +10,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"regexp"
 	"slices"
 	"strings"
@@ -20,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
@@ -71,12 +71,14 @@ func withInternalAddress(build func(*core.Server) core.RouteRow) func(*core.Serv
 // TestOnlyARequestThatATestWroteReachesAnEndedRoute serves made-up rows, each with another side ended,
 // and sends each address what a test sends and what a program does. An end of version 2 leaves the
 // address of the row under /api/internal, and the link of its /api/v1 answers names no ended route.
+// The served probes-ended-both/{probe} matches the address of the ended probes-ended-both/known.
 func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	t.Parallel()
 	register, _ := apptest.WithRows(
 		probeRow("/_test/probes-served", 0), probeRow("/_test/probes-ended-v1", routing.EndedV1),
 		probeRow("/_test/probes-ended-v2", routing.EndedV2), probeRow("/_test/probes-ended-both", routing.EndedBoth),
 		withInternalAddress(probeRow("/_test/probes-internal", routing.EndedV2)),
+		probeRow("/_test/probes-ended-both/{probe}", 0), probeRow("/_test/probes-ended-both/known", routing.EndedBoth),
 	)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Register: register, TestHooks: true})
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "full", "")
@@ -95,7 +97,7 @@ func TestOnlyARequestThatATestWroteReachesAnEndedRoute(t *testing.T) {
 	}
 	for path, ended := range map[string][]string{
 		"/_test/probes-served": nil, "/_test/probes-ended-v1": {"/api/v1"}, "/_test/probes-ended-v2": {"/api/v2"}, "/_test/probes-ended-both": {"/api/v1", "/api/v2"},
-		"/_test/probes-internal": {"/api/v2"},
+		"/_test/probes-internal": {"/api/v2"}, "/_test/probes-ended-both/one": nil, "/_test/probes-ended-both/known": {"/api/v1", "/api/v2"},
 	} {
 		for root, code := range map[string]string{"/api/v1": "API_V1_ENDED", "/api/v2": "API_ROUTE_ENDED", "/api/internal": ""} {
 			address := root + path
@@ -322,44 +324,64 @@ func documentedRoutes(t *testing.T, document []byte) []string {
 	return names
 }
 
-// TestAnEndedRouteStillAnswersInsideTheServer ends reads that GET /api/v2/reference-reads names and the
-// routes of an issue that the command bar calls. A program gets the 410 at their own addresses.
+// TestAReadOfSeveralRecordsThatNamesAnEndedReadEndsWhole sends what a program sends and what a test does.
+// An open page of an older build offers a reload when the whole answer is a 410, and takes a refused
+// member for a record that is gone.
+func TestAReadOfSeveralRecordsThatNamesAnEndedReadEndsWhole(t *testing.T) {
+	t.Parallel()
+	const (
+		summary, issue  = "GET /api/v1/issues/{key}/summary", "GET /api/v2/issues/{key}"
+		served, unknown = "/api/v1/projects/SEEN/architecture", "/api/v1/no-such-route"
+	)
+	rig := testserver.NewOperationRig(t)
+	mux := http.NewServeMux()
+	background := api.ServerBackgroundForTest(app.MountTableForTest(ending(summary, issue))(mux, t.Context(), rig.Deps()))
+	testcleanup.Add(t, background.Wait)
+	get := func(byAProgram bool, version string, reads ...string) (*httptest.ResponseRecorder, []graph.ReferenceReadForTest) {
+		request := apitest.WithPerson(httptest.NewRequest(http.MethodGet, apitest.ReferenceReadsOf(version, reads...)+"&limit=1", nil), "alice")
+		if byAProgram {
+			request = request.WithContext(context.WithValue(request.Context(), http.ServerContextKey, &http.Server{}))
+		}
+		answer := httptest.NewRecorder()
+		mux.ServeHTTP(answer, request)
+		var page core.PageForTest[graph.ReferenceReadForTest]
+		if err := json.Unmarshal(answer.Body.Bytes(), &page); err != nil || len(page.Items) == 0 {
+			page.Items = make([]graph.ReferenceReadForTest, 1)
+		}
+		return answer, page.Items
+	}
+	for _, tc := range []struct{ version, code, route, read string }{
+		{"v1", "API_V1_ENDED", summary, "/api/v1/issues/SEEN-1/summary"},
+		{"v2", "API_ROUTE_ENDED", summary, "/api/v1/issues/SEEN-1/summary"},
+		{"v2", "API_ROUTE_ENDED", issue, "/api/v2/issues/SEEN-1?exclude=artifacts"},
+	} {
+		for _, reads := range [][]string{{tc.read}, {served, tc.read}} {
+			if answer, _ := get(true, tc.version, reads...); answer.Code != http.StatusGone || apitest.RefusalCode(answer.Body.Bytes()) != tc.code ||
+				!strings.Contains(answer.Body.String(), tc.route) || answer.Header().Get("Cache-Control") != "no-store" {
+				t.Errorf("%s: a program's read of %q answered %d %s with the header Cache-Control %q, want 410 %s that names %s, and no-store",
+					tc.version, reads, answer.Code, answer.Body, answer.Header().Get("Cache-Control"), tc.code, tc.route)
+			}
+		}
+		if answer, members := get(false, tc.version, tc.read); members[0].Status != http.StatusOK || !strings.Contains(string(members[0].Body), `"SEEN-1"`) {
+			t.Errorf("%s: a test's read of %s answered %d %s, want the issue SEEN-1", tc.version, tc.read, answer.Code, answer.Body)
+		}
+		answer, members := get(true, tc.version, unknown, served)
+		if members[0].Status != http.StatusBadRequest || strings.Contains(string(members[0].Body), tc.route+",") || !strings.Contains(string(members[0].Body), "GET /api/v1/comments/{id},") {
+			t.Errorf("%s: a program's read of %s answered %d %s, want a 400 of that member that names the served reads and not %s", tc.version, unknown, answer.Code, answer.Body, tc.route)
+		}
+	}
+}
+
+// TestAnEndedRouteStillAnswersInsideTheServer ends the routes of an issue that the command bar calls.
 func TestAnEndedRouteStillAnswersInsideTheServer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
-	serve := func(registries core.RouteRegistriesForTest) (*http.ServeMux, testserver.GoingRun) {
-		mux := http.NewServeMux()
-		background := api.ServerBackgroundForTest(app.MountTableForTest(registries)(mux, t.Context(), rig.Deps()))
+	serve := func(registries core.RouteRegistriesForTest) testserver.GoingRun {
+		background := api.ServerBackgroundForTest(app.MountTableForTest(registries)(http.NewServeMux(), t.Context(), rig.Deps()))
 		testcleanup.Add(t, background.Wait)
-		return mux, testserver.NewGoingRun(t, background)
+		return testserver.NewGoingRun(t, background)
 	}
-	_, before := serve(core.PackageRegistriesForTest())
-	mux, after := serve(ending("GET /api/v1/issues/{key}/summary", "GET /api/v2/issues/{key}", "PATCH /api/v2/issues/{key}"))
-	server := httptest.NewServer(mux)
-	t.Cleanup(server.Close)
-	get := func(address string) (int, []byte) {
-		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+address, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return sent(t, server, apitest.WithPerson(request, "alice"))
-	}
-	for _, address := range []string{"/api/v1/issues/SEEN-1/summary", "/api/v2/issues/SEEN-1"} {
-		if status, body := get(address); status != http.StatusGone {
-			t.Errorf("GET %s answered a program %d %s, want 410", address, status, body)
-		}
-		status, body := get("/api/v2/reference-reads?read=" + url.QueryEscape(address))
-		var answer struct {
-			Items []struct {
-				Status int
-				Body   struct{ Key string }
-			}
-		}
-		if err := json.Unmarshal(body, &answer); err != nil || status != http.StatusOK || len(answer.Items) != 1 ||
-			answer.Items[0].Status != http.StatusOK || answer.Items[0].Body.Key != "SEEN-1" {
-			t.Errorf("the read of %s through GET /api/v2/reference-reads answered %d %s (%v), want the issue SEEN-1", address, status, body, err)
-		}
-	}
+	before, after := serve(core.PackageRegistriesForTest()), serve(ending("GET /api/v2/issues/{key}", "PATCH /api/v2/issues/{key}"))
 	for method, body := range map[string]string{http.MethodGet: "", http.MethodPatch: `{"title":"Renamed"}`} {
 		answer, want := after.Call(t.Context(), method, "/api/v2/issues/SEEN-1", body), before.Call(t.Context(), method, "/api/v2/issues/SEEN-1", body)
 		if answer.Status == http.StatusNotFound || answer.Status != want.Status || string(answer.Body) != string(want.Body) {

@@ -274,52 +274,6 @@ func TestAReadOfSeveralRecordsRefusesWhatIsNoSingleRead(t *testing.T) {
 	}
 }
 
-// TestAReadOfSeveralRecordsThatNamesAnEndedReadEndsWhole sends a program's request and a test's. An open
-// page of an older build looks for a 410 of the whole answer and offers a reload, and would take a
-// refused member for a record that is gone.
-func TestAReadOfSeveralRecordsThatNamesAnEndedReadEndsWhole(t *testing.T) {
-	t.Parallel()
-	const ended = "GET /api/v1/issues/{key}/summary"
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
-	comment := "/api/v1/comments/" + apitest.CreateReferenceAPIComment(t, handler, issue.Key, "A comment beside the issue.").ID
-	summary := "/api/v1/issues/" + issue.Key + "/summary"
-	send := func(target string, byAProgram bool) *httptest.ResponseRecorder {
-		request := httptest.NewRequest(http.MethodGet, target, nil)
-		request.Header.Set("X-Dispatch-User", "alice")
-		if byAProgram {
-			request = request.WithContext(context.WithValue(request.Context(), http.ServerContextKey, &http.Server{}))
-		}
-		answer := httptest.NewRecorder()
-		handler.ServeHTTP(answer, request)
-		return answer
-	}
-	for version, code := range map[string]string{"v1": "API_V1_ENDED", "v2": "API_ROUTE_ENDED"} {
-		for _, reads := range [][]string{{summary}, {comment, summary}, {summary + "?marker=of-the-query", comment}} {
-			for _, page := range []string{"", "&limit=1"} {
-				target := apitest.ReferenceReadsOf(version, reads...) + page
-				if answer := send(target, true); answer.Code != http.StatusGone || apitest.RefusalCode(answer.Body.Bytes()) != code ||
-					!strings.Contains(answer.Body.String(), ended) || answer.Header().Get("Cache-Control") != "no-store" {
-					t.Errorf("GET %s answered a program %d %s with the header Cache-Control %q, want 410 %s that names %s, and no-store", target, answer.Code, answer.Body, answer.Header().Get("Cache-Control"), code, ended)
-				}
-				if answer := send(target, false); answer.Code != http.StatusOK {
-					t.Errorf("GET %s answered a test %d %s, want 200", target, answer.Code, answer.Body)
-				}
-			}
-		}
-		const unknown = "/api/v1/no-such-route"
-		answer := send(apitest.ReferenceReadsOf(version, comment, unknown), true)
-		page := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, answer)
-		if answer.Code != http.StatusOK || len(page.Items) != 2 || page.Items[0].Status != http.StatusOK || page.Items[1].Status != http.StatusBadRequest {
-			t.Fatalf("%s: a program's read of a comment beside %s answered %d %s, want the comment and a 400", version, unknown, answer.Code, answer.Body)
-		}
-		if refusal := string(page.Items[1].Body); strings.Contains(refusal, ended) || !strings.Contains(refusal, "GET /api/v1/comments/{id}") {
-			t.Errorf("%s: the refusal of %s names the reads %s, want each read that is served and not %s", version, unknown, refusal, ended)
-		}
-	}
-}
-
 func TestAReadOfSeveralRecordsNamesTheRoutesOfItsReadsOnItsLine(t *testing.T) {
 	t.Parallel()
 	logged, logger := apitest.ServerLog()

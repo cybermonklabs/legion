@@ -238,16 +238,18 @@ func servesReadVersion(r *http.Request, readPath string) bool {
 }
 
 func (s *Server) referenceReadRefusal(r *http.Request, read string) error {
+	served := slices.DeleteFunc(slices.Clone(ReferenceReadRoutes), func(route string) bool { return s.EndedRoutes[route] })
 	if core.RequestAPIVersion(r) == core.ApiV2 {
+		for _, single := range ReferenceReadRoutesV2 {
+			if !s.EndedRoutes[single.Route] {
+				served = append(served, single.String())
+			}
+		}
 		return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path and its query",
-			read, strings.Join(slices.Concat(servedV1Reads(s.Server), ReferenceReadNames()), ", "))
+			read, strings.Join(served, ", "))
 	}
 	return core.Errorf(apicode.InvalidQuery, "read %q is no single read this route answers: name one of %s, by its path under /api/v1 and its query",
-		read, strings.Join(servedV1Reads(s.Server), ", "))
-}
-
-func servedV1Reads(s *core.Server) []string {
-	return slices.DeleteFunc(slices.Clone(ReferenceReadRoutes), s.Registries().HasEnded)
+		read, strings.Join(served, ", "))
 }
 
 type readAnswer struct {
