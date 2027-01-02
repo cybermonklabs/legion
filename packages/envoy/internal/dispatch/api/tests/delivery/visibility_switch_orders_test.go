@@ -245,10 +245,15 @@ func TestOrdinaryWorkOfAProjectTellsNoProjectThatOnlyAParentLinksToIt(t *testing
 	t.Parallel()
 	rig := newVisibilitySwitchRig(t)
 	apitest.EnablePlannedBlockerDelivery(t, rig.database)
+	waiting, worked := rig.switched[0], rig.switched[2:]
+	for _, issue := range worked {
+		apitest.SeedExec(t, rig.database, waiting+" waits on "+issue,
+			`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, waiting, issue)
+	}
 	rig.linkAll(t)
 	others := rig.counted(t, "CHD", "PRT", unlinkedProject)
 	own := rig.revision(t, switchedProject)
-	for _, issue := range rig.switched[2:] {
+	for _, issue := range worked {
 		apitest.SeedExec(t, rig.database, "a delivery input of "+issue,
 			`insert into workflow_task_slots (issue_key, task_key, task_id) values ($1, 'default/work', 'work')`, issue)
 		apitest.PatchRankOrderIssue(t, rig.handler, issue, map[string]any{"status": "in_progress"})

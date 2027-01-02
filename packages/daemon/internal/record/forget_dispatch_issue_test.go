@@ -14,7 +14,7 @@ import (
 
 func TestForgetDispatchIssueTakesAnIssueOutOfEachWait(t *testing.T) {
 	t.Parallel()
-	const parent, dependent, hidden, open = "LEGION-220", "LEGION-221", "OTHR-5", "LEGION-230"
+	const parent, dependent, hidden, hiddenToo, open = "LEGION-220", "LEGION-221", "OTHR-5", "OTHR-6", "LEGION-230"
 	const clause = "a child of it is open, while these Dispatch children of LEGION-220 were open: "
 	for _, tc := range []struct {
 		name             string
@@ -49,13 +49,16 @@ func TestForgetDispatchIssueTakesAnIssueOutOfEachWait(t *testing.T) {
 				}
 				must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: hidden, Project: "OTHR", Seq: 1,
 					Status: Carry("todo"), Parent: Carry(parent), Blockers: Carry([]string{})}))
-				must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: dependent, Project: "LEGION", Seq: 4,
-					Status: Carry("todo"), Parent: Carry(""), Blockers: Carry([]string{hidden, open})}))
+				shown := DispatchReading{Key: dependent, Project: "LEGION", Seq: 4,
+					Status: Carry("todo"), Parent: Carry(""), Blockers: Carry([]string{hidden, hiddenToo, open})}
+				must(t, records.PutDispatchIssue(ctx, tx, shown))
 
 				must(t, records.ForgetDispatchIssue(ctx, tx, "LEGION", hidden))
+				must(t, records.ForgetDispatchIssue(ctx, tx, "LEGION", hiddenToo))
 
-				must(t, records.PutDispatchIssue(ctx, tx, DispatchReading{Key: dependent, Project: "LEGION", Seq: 3,
-					Status: Carry("todo"), Parent: Carry(""), Blockers: Carry([]string{hidden})}))
+				older := shown
+				older.Seq = 3
+				must(t, records.PutDispatchIssue(ctx, tx, older))
 				rows, err := records.DispatchIssuesOf(ctx, tx, []string{hidden, dependent})
 				must(t, err)
 				held := slices.ContainsFunc(rows, func(row DispatchIssueRow) bool { return row.Key == hidden })
@@ -71,6 +74,14 @@ func TestForgetDispatchIssueTakesAnIssueOutOfEachWait(t *testing.T) {
 				must(t, err)
 				if wait := got.ChildrenWait; wait == nil || !slices.Equal(wait.Children, tc.left) || wait.Reason != tc.leftText {
 					t.Errorf("the wait of %s is %+v, want children %v and reason %q", parent, wait, tc.left, tc.leftText)
+				}
+
+				must(t, records.PutDispatchIssue(ctx, tx, shown))
+				rows, err = records.DispatchIssuesOf(ctx, tx, []string{dependent})
+				must(t, err)
+				at := slices.IndexFunc(rows, func(row DispatchIssueRow) bool { return row.Key == dependent })
+				if at < 0 || !slices.Equal(rows[at].Blockers, shown.Blockers.Value) {
+					t.Errorf("after Dispatch shows the blockers of %s again at its sequence, the copy holds %+v, want %v", dependent, rows, shown.Blockers.Value)
 				}
 			})
 		})

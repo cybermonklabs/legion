@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -119,6 +120,15 @@ func rereadSince(ctx context.Context, asked uint64) bool {
 	return true
 }
 
+func (a *Admission) oweFailedReads(ctx context.Context) {
+	readings, _ := ctx.Value(taskAdmissionReadKey{}).(map[string]taskAdmissionRead)
+	for key, read := range readings {
+		if read.err != nil && !dispatch.Missing(read.err) {
+			pg.OnCommit(ctx, func() { a.taskAdmissionOwed(key) })
+		}
+	}
+}
+
 func (a *operation) beginPass(ctx context.Context, settled bool) *passRun {
 	if a.fact.name == "" || a.fact.pass != nil {
 		return a.fact.pass
@@ -126,13 +136,17 @@ func (a *operation) beginPass(ctx context.Context, settled bool) *passRun {
 	a.mu.Lock()
 	seen, paysWrite, paysRepair := a.owed, a.owedByWrite > a.paid, a.owedByRepair > a.paid
 	rereadsMade := a.rereadsMade
-	if a.fact.owedPass && rereadSince(ctx, a.rereadsAsked) {
+	rereads := a.fact.owedPass && rereadsMade < a.rereadsAsked && rereadSince(ctx, a.rereadsAsked)
+	if rereads {
 		rereadsMade = a.rereadsAsked
 	}
 	if len(a.retainedListings) != 0 || !settled && len(a.leftQueued) != 0 || rereadsMade < a.rereadsAsked {
 		seen = a.paid
 	}
 	a.mu.Unlock()
+	if rereads {
+		a.oweFailedReads(ctx)
+	}
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
 		paysWrite: paysWrite, repairs: a.fact.repairs || paysRepair, rereadsMade: rereadsMade}
 	return a.fact.pass

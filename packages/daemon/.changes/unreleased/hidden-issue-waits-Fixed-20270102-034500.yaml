@@ -7,8 +7,8 @@ body: |-
   reasons it keeps and publishes. It also reads again each issue of another project that it waits
   on, and it takes one that Dispatch answers with `ISSUE_NOT_FOUND` out of its copy and out of the
   recorded wait of a parent. The controller tick does the same. Before, such a child held its
-  parent in `awaiting_children` without end. An event that gives the order costs no more reads
-  than before.
+  parent in `awaiting_children` without end. It still does where the daemons of both projects use
+  one database. An event that gives the order costs no more reads than before.
 time: 2027-01-02T03:45:00Z
 custom:
   Issue: hidden-issue-waits

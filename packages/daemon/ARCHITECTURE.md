@@ -541,6 +541,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Under the main admission rule, P0 issues hold slots outside `admission_cap`, under a bound of their own where `admission_p0_bound` sets one.
   Dispatch's typed answer alone decides whether a native issue takes a slot.
   Its visible unfinished blockers and their source revision are kept separately for display; no admission decision reads that copy.
+  A project that may turn private needs a database of its own: in a database that the daemons of two projects share, the row of a hidden child stays for its own project's daemon, so a parent in the other project still waits for that child.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.
   A closed gate holds a merger's start; closing it over a merger already running sends a notice and moves no phase.
