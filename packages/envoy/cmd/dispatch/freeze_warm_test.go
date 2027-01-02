@@ -88,12 +88,9 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `select
 			exists(select from document_block_versions where artifact_id = $1::uuid
 				and version > 0 and store_version = version and store_owed_at is null and windows_owed_at is null)
-			and exists(select from comment_block_state where comment_id = $2::uuid
-				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and exists(select from comment_block_state where comment_id = $3::uuid
-				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
-			and exists(select from ask_block_state where ask_id = $4::uuid
-				and body_sha256 is not null and owed_at is null and windows_owed_at is null)
+			and (select count(*) = 3 from text_editions where words_in = 'item' and text_sha256 is not null
+				and coalesce(comment_id, ask_id) = any(array[$2, $3, $4]::uuid[]))
+			and not exists(select from refs_forms_owed where id = any(array[$2, $3, $4]::uuid[]))
 			and not exists(select from block_grammar_owed where kind <> 'message')
 			and not exists(select from refs_grammar_owed where kind <> 'message')
 			and not exists(select from doc_settlements_pending)`, document,
@@ -243,15 +240,15 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			name:  "comment_block_index",
 			id:    items[refs.ItemComment],
 			probe: "item_block_index_owed_empty",
-			owe:   `update comment_block_state set owed_at = now() where comment_id = $1::uuid`,
-			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
+			owe:   `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
+			clear: `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
 		},
 		{
 			name:  "message_comment_block_index",
 			id:    items[refs.ItemMessage],
 			probe: "item_block_index_owed_empty",
-			owe:   `update comment_block_state set owed_at = now() where comment_id = $1::uuid`,
-			clear: `update comment_block_state set owed_at = null where comment_id = $1::uuid`,
+			owe:   `insert into refs_forms_owed (kind, id) values ('comment', $1::uuid)`,
+			clear: `delete from refs_forms_owed where kind = 'comment' and id = $1::uuid`,
 		},
 		{
 			name:      "message_block_index",
@@ -265,8 +262,8 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			name:  "ask_block_index",
 			id:    items[refs.ItemAsk],
 			probe: "item_block_index_owed_empty",
-			owe:   `update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
-			clear: `update ask_block_state set owed_at = null where ask_id = $1::uuid`,
+			owe:   `insert into refs_forms_owed (kind, id) values ('ask', $1::uuid)`,
+			clear: `delete from refs_forms_owed where kind = 'ask' and id = $1::uuid`,
 		},
 		{
 			name:  "document_settlement",
@@ -286,15 +283,15 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 			name:  "comment_windows",
 			id:    items[refs.ItemComment],
 			probe: "comment_windows_empty",
-			owe:   `update comment_block_state set windows_owed_at = now() where comment_id = $1::uuid`,
-			clear: `update comment_block_state set windows_owed_at = null where comment_id = $1::uuid`,
+			owe:   `insert into refs_forms_owed (kind, id) values ('comment_windows', $1::uuid)`,
+			clear: `delete from refs_forms_owed where kind = 'comment_windows' and id = $1::uuid`,
 		},
 		{
 			name:  "ask_windows",
 			id:    items[refs.ItemAsk],
 			probe: "ask_windows_empty",
-			owe:   `update ask_block_state set windows_owed_at = now() where ask_id = $1::uuid`,
-			clear: `update ask_block_state set windows_owed_at = null where ask_id = $1::uuid`,
+			owe:   `insert into refs_forms_owed (kind, id) values ('ask_windows', $1::uuid)`,
+			clear: `delete from refs_forms_owed where kind = 'ask_windows' and id = $1::uuid`,
 		},
 	} {
 		if !t.Run(row.name, func(t *testing.T) { requireFreezeWarmDebt(t, ctx, h, p, row) }) {

@@ -443,6 +443,27 @@ func followTriggersThatPassOver(t *testing.T, s *Store) []string {
 	return idle
 }
 
+// textEditionsTriggersThatPassOver answers the triggers that do nothing when text_editions_follow writes, which it
+// does with dispatch.copy_mirrors on.
+func textEditionsTriggersThatPassOver(t *testing.T, s *Store) []string {
+	t.Helper()
+	tx, _ := beginTitlesWrite(t, s, "a save whose words text_editions takes over")
+	for _, statement := range []string{
+		`select set_config('dispatch.copy_mirrors', 'on', true)`,
+		`insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-00000000ed17', 'PNODE-1', '{"kind":"user","id":"alice"}', 'Words')`,
+		`insert into text_editions (comment_id, place, words_in, words, text_sha256) values ('00000000-0000-4000-8000-00000000ed17', 1, 'here', 'Words', 'x')`,
+	} {
+		if _, err := tx.Exec(t.Context(), statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	idle := insertTriggersThatPassOver(t, tx, "text_editions", `select * from text_editions where comment_id = '00000000-0000-4000-8000-00000000ed17'`)
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	return idle
+}
+
 func insertTriggersThatPassOver(t *testing.T, tx pgx.Tx, relation, inserted string) []string {
 	t.Helper()
 	rows, err := tx.Query(t.Context(), `select tgname, pg_get_triggerdef(oid) from pg_trigger where not tgisinternal and tgrelid = $1::text::regclass and tgtype & 4 <> 0`, relation)
@@ -584,6 +605,10 @@ func TestNoOtherCommitTimeTriggerRunsBesideOrBehindPersonNodes(t *testing.T) {
 		followLink:                      followTriggersThatPassOver(t, s),
 	}
 	maps.Copy(idle, triggersThatPassOverAnAgreement(t))
+	editionsIdle := textEditionsTriggersThatPassOver(t, s)
+	for _, relation := range []string{"comment_block_state", "comment_block_texts", "ask_block_state", "post_body_history"} {
+		idle[relation+".text_editions_follow"] = editionsIdle
+	}
 	if starts := commitTimeTriggersThatStartAnother(t, s, idle); !maps.EqualFunc(starts, want, slices.Equal) {
 		t.Errorf("the commit-time triggers that start another one are %v, want %v", starts, want)
 	}

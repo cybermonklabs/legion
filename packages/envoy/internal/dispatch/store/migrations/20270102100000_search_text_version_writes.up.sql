@@ -1,4 +1,4 @@
--- 20270102064100_search_text_version_writes.up.sql — the two functions that write a row of search_text_versions.
+-- 20270102100000_search_text_version_writes.up.sql — the two functions that write a row of search_text_versions.
 --
 -- The words of a row stand in its event, its comment or message, or the row that kept them, and each read takes them
 -- from there. The column body still has them too, because the server of the release before reads it. Only these two

@@ -108,6 +108,8 @@ var writtenAgain = map[string]string{
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
 	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",
 	"function session_content_visible":                               "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
+	"function item_blocks_owe":                                       "the first one owes an item its index alone, and the index that it owes marks the vectors too",
+	"function text_editions_follow":                                  "both write the same editions, and the later one only keeps its writes from being brought back to the old tables",
 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",

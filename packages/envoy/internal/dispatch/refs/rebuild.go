@@ -73,11 +73,19 @@ func RebuildAll(ctx context.Context, pool Pool, origins text.Origins) (Rebuild, 
 	report.BlocksOwed = int(owed.RowsAffected())
 	for _, mark := range []struct{ kind, query string }{
 		{"comment", `
-			insert into comment_block_state (comment_id, owed_at, windows_owed_at) select id, now(), now() from comments
-			on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
+			with windows as (
+				insert into refs_forms_owed (kind, id) select 'comment_windows', id from comments
+				on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+			)
+			insert into refs_forms_owed (kind, id) select 'comment', id from comments
+			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at`},
 		{"ask", `
-			insert into ask_block_state (ask_id, owed_at, windows_owed_at) select id, now(), now() from asks
-			on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at`},
+			with windows as (
+				insert into refs_forms_owed (kind, id) select 'ask_windows', id from asks
+				on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at
+			)
+			insert into refs_forms_owed (kind, id) select 'ask', id from asks
+			on conflict (kind, id) do update set enqueued_at = excluded.enqueued_at`},
 	} {
 		owed, err := pool.Exec(ctx, mark.query)
 		if err != nil {
@@ -114,9 +122,9 @@ const goneSourceOwed = `
 		where not exists (
 			select 1 from artifacts a where o.kind = 'artifact' and a.id = o.id
 			union all
-			select 1 from asks k where o.kind = 'ask' and k.id = o.id
+			select 1 from asks k where o.kind in ('ask', 'ask_windows') and k.id = o.id
 			union all
-			select 1 from comments c where o.kind = 'comment' and c.id = o.id
+			select 1 from comments c where o.kind in ('comment', 'comment_windows') and c.id = o.id
 			union all
 			select 1 from comments c where o.kind = 'message' and c.issue_key is not null and c.id = o.id
 		)
@@ -395,10 +403,14 @@ func (owed Owed) reindexable() bool {
 	return false
 }
 
+// owedAnIndex leaves out the marks of refs_forms_owed for the windows of comments and questions, and the rows of a
+// message, which only the release before drains.
+const owedAnIndex = `o.kind not in ('comment_windows', 'ask_windows', 'message')`
+
 func (queue OwedQueue) listQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where o.kind <> 'message'
+		where ` + owedAnIndex + `
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -406,7 +418,7 @@ func (queue OwedQueue) listQuery() string {
 func (queue OwedQueue) listAfterQuery() string {
 	return `
 		select o.kind, o.id::text, o.enqueued_at from ` + queue.table + ` o
-		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and o.kind <> 'message'
+		where (o.enqueued_at, o.kind, o.id) > ($2, $3, $4::uuid) and ` + owedAnIndex + `
 		order by o.enqueued_at, o.kind, o.id limit $1
 	`
 }
@@ -419,7 +431,7 @@ func (queue OwedQueue) Table() string {
 // that counted it would never find its queue empty.
 func (queue OwedQueue) Count(ctx context.Context, q store.Queryer) (int, error) {
 	var owed int
-	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` where kind <> 'message'`).Scan(&owed); err != nil {
+	if err := q.QueryRow(ctx, `select count(*) from `+queue.table+` o where `+owedAnIndex).Scan(&owed); err != nil {
 		return 0, fmt.Errorf("count what %s owes an index: %w", queue.table, err)
 	}
 	return owed, nil

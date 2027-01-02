@@ -273,6 +273,9 @@ func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 // excerpt the sum of the text its document's index cut it from, which only a document's block
 // carries (resolvedNode.textSum).
 func excerptSourceOf(node resolvedNode) ExcerptSource {
+	if node.unsourced {
+		return ExcerptSource{}
+	}
 	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" || node.uncutBlock {
 		return ExcerptSource{Head: node.text}
 	}

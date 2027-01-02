@@ -56,6 +56,7 @@ func (w *editionsWorld) beside(begin func(s *editionsSave), then func()) {
 func TestWhoMayChangeAMarkOfTextEditions(t *testing.T) {
 	t.Parallel()
 	w := newEditionsWorld(t)
+	w.newTableAlone()
 	type text struct {
 		kind, id string
 		edit     func(spent string)
@@ -420,7 +421,10 @@ func TestACommentWhoseIndexIsBehindKeepsTheGateClosed(t *testing.T) {
 
 	w.exec(`delete from table_copy_open`)
 	w.exec(`update table_copies set place = '{}', copied_at = null, compared_at = null where copy = $1`, TextEditionsCopy)
-	run("a fill that meets such a comment", "closed")
+	run("a fill that meets such a comment, whose indexed editions are all here", "open")
+	if editions := len(w.editions("comment", id)); editions != 3 {
+		t.Errorf("the comment has %d editions before its next index, want the 3 that an index has read", editions)
+	}
 
 	w.save(func(s *editionsSave) { s.index(id) })
 	w.exec(`update table_copies set place = place - 'compare_ended_at' where copy = $1`, TextEditionsCopy)

@@ -230,7 +230,7 @@ func TestAClientsCloseMidStatementReadsAsClosedByItsClient(t *testing.T) {
 		if healthy := apitest.SearchResponseOn(t, rig.handler, path, query); len(healthy.Results) != 1 || healthy.Results[0].ID != issue.Key {
 			t.Fatalf("search before the hold = %+v, want the issue %s found by its keywords", healthy, issue.Key)
 		}
-		const lock = "lock table comment_block_texts in access exclusive mode"
+		const lock = "lock table text_editions in access exclusive mode"
 		search := func(ctx context.Context) *http.Request { return apitest.AliceSearch(ctx, path, query) }
 		requireInternalError(t, rig.requireClosedByItsClient(t, lock, http.MethodGet, path, search))
 

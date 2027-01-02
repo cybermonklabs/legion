@@ -145,12 +145,6 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyDirectPostFormsDrain,
 	},
 	{
-		name:     "the item-blocks drain of a direct post",
-		file:     "internal/dispatch/refs/item_blocks.go",
-		function: "IndexOwedItemBlocks",
-		ready:    readyDirectPostItemBlocksDrain,
-	},
-	{
 		name:     "the anchor artifact spelling fill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
 		function: "respellAnchorArtifact",
@@ -828,19 +822,6 @@ func readyDirectPostFormsDrain(t *testing.T) apitest.LockedItemWrite {
 	return directPostDrain(t, rig, post, "the post's index, whose forms row it settles",
 		func(ctx context.Context, pool *store.Pool) (bool, error) {
 			return refs.ReindexOwed(ctx, pool.Begin, owed, api.ServerDepsForTest(rig.Served).Origins)
-		})
-}
-
-func readyDirectPostItemBlocksDrain(t *testing.T) apitest.LockedItemWrite {
-	t.Helper()
-	rig, post := readyDirectPost(t)
-	if owed, err := rig.Database.Pool.Exec(context.Background(),
-		`update comment_block_state set owed_at = now() where comment_id = $1::uuid`, post); err != nil || owed.RowsAffected() != 1 {
-		t.Fatalf("owe the direct post a block index: %d rows, %v", owed.RowsAffected(), err)
-	}
-	return directPostDrain(t, rig, post, "the post's blocks and block state",
-		func(ctx context.Context, pool *store.Pool) (bool, error) {
-			return refs.IndexOwedItemBlocks(ctx, pool.Begin, refs.OwedItemBlock{Kind: refs.ItemComment, ID: post}, api.ServerDepsForTest(rig.Served).Origins)
 		})
 }
 

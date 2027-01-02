@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -435,6 +436,9 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	const privateText = "A private block of the parent."
 	parent := createReferenceComment(t, tx, "CORE-1")
 	node := "comment/" + parent + "#b1"
+	if _, err := tx.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, parent, privateText); err != nil {
+		t.Fatalf("give the parent its words: %v", err)
+	}
 	if _, err := tx.Exec(ctx, `
 		insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt,
 		                            made_at, changed_revision, changed_at)
@@ -442,6 +446,7 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 	`, parent, node, privateText); err != nil {
 		t.Fatalf("index the parent's block: %v", err)
 	}
+	refstest.SeedEditions(t, tx)
 	var reply string
 	if err := tx.QueryRow(ctx, `
 		insert into comments (issue_key, author, body, reply_to, replies_to_block)
@@ -456,14 +461,14 @@ func TestReplyBlocksAnswerANodeReservedForItsAuthorToThatAuthorAlone(t *testing.
 		who  model.Actor
 		held bool
 	}{{privateReader, false}, {privateAuthor, true}} {
-		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply}, nil)
+		blocks, err := ReplyBlocks(ctx, tx, read.who, ItemComment, []string{reply}, nil, testOrigins)
 		if err != nil {
 			t.Fatalf("read the reply's block as %s: %v", read.who.ID, err)
 		}
 		if block, answered := blocks[reply]; answered != read.held || answered && block.Text != privateText {
 			t.Errorf("the reply's block read as %s = %#v; want answered %t", read.who.ID, block, read.held)
 		}
-		named, excerpt, found, err := CurrentItemBlock(ctx, tx, read.who, ItemComment, parent, "b1")
+		named, excerpt, found, err := CurrentItemBlock(ctx, tx, read.who, ItemComment, parent, "b1", testOrigins)
 		if err != nil {
 			t.Fatalf("read the parent's block as %s: %v", read.who.ID, err)
 		}

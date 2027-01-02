@@ -38,8 +38,7 @@ func TestTheShadowsReadAMovedPostAtACut(t *testing.T) {
 	}, at("09:10"))
 	edited := message
 	edited.Body, edited.EditedAt = "The second words.", new(at("10:00"))
-	w.keepReplacedBody("message_id", id, message.Body, at("10:00"))
-	w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, id, edited.Body, *edited.EditedAt)
+	w.replaceBody("messages", id, message.Body, at("10:00").Add(time.Millisecond), `body = $2, edited_at = $3`, edited.Body, *edited.EditedAt)
 	w.event(issueOwned(key), "message.edited", alice, messagePayload(edited), at("10:00"))
 
 	const answer = "9d4a5f6e-7b8c-4d9e-8f10-2b3c4d5e6f70"

@@ -23,15 +23,15 @@ const movedWindowsNext = `
 	from moved_posts_copy r
 	where r.done and r.windows_cursor is not null
 	  and not exists (select from embedding_queue where not dead)
-	  and (select count(*) from (select from comment_block_state where windows_owed_at is not null limit $1) waiting) < $1`
+	  and (select count(*) from (select from refs_forms_owed where kind = 'comment_windows' limit $1) waiting) < $1`
 
 const movedWindowsOwed = `
 	with owed as (
-	  update comment_block_state s set windows_owed_at = now()
+	  insert into refs_forms_owed (kind, id) select 'comment_windows', c.id
 	  from comments c
-	  where s.comment_id = any($1::uuid[]) and s.windows_owed_at is null
-	    and c.id = s.comment_id and c.deleted_at is null
+	  where c.id = any($1::uuid[]) and c.deleted_at is null
 	    and not exists (select from embedding_window_states w where w.kind = 'comment_block' and w.owner_key = 'comment/' || c.id::text)
+	  on conflict (kind, id) do nothing
 	)
 	update moved_posts_copy set windows_cursor = $2::uuid where windows_cursor = $3::uuid`
 

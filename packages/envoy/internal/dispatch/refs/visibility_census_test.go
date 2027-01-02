@@ -590,7 +590,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family("ReplyBlocks", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk, ItemMessage} {
 			record("ReplyBlocks", "ReplyBlocks of kind "+string(kind), func() error {
-				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil)
+				_, err := ReplyBlocks(ctx, recorder, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, testOrigins)
 				return err
 			})
 		}
@@ -600,7 +600,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 			record("QueueReplyBlocks", "QueueReplyBlocks of kind "+string(kind), func() error {
 				var batch pgx.Batch
 				var blocks map[string]*model.ReplyBlock
-				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, &blocks); err != nil {
+				if err := QueueReplyBlocks(&batch, who, kind, []string{"00000000-0000-4000-8000-000000000002"}, nil, testOrigins, &blocks); err != nil {
 					return err
 				}
 				return sendQueued(recorder, &batch)
@@ -610,7 +610,7 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	family("CurrentItemBlock", func(recorder *recordingQueryer, record recordCall) {
 		for _, kind := range []ItemKind{ItemComment, ItemAsk} {
 			record("CurrentItemBlock", "CurrentItemBlock of kind "+string(kind), func() error {
-				_, _, _, err := CurrentItemBlock(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002", "b1")
+				_, _, _, err := CurrentItemBlock(ctx, recorder, who, kind, "00000000-0000-4000-8000-000000000002", "b1", testOrigins)
 				return err
 			})
 		}

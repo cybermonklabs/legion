@@ -184,6 +184,12 @@ const (
 	graphTuplesLeftOutRowsMigration = 20270101153000
 )
 
+// textEditionsMigrations give a schema that is older than text_editions that table and the queue of the marks.
+var textEditionsMigrations = []int{
+	20270101054000, 20270102062100, 20270102062102, 20270102062103, 20270102062104, 20270102062105, 20270102075000,
+	20270102083001, 20270102083002, 20270102083003, 20270102083004, 20270102083005, 20270102083006, 20270102083007, 20270102083008,
+}
+
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
@@ -194,8 +200,8 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.OpenThrough(t, 20261230225300)
-	if _, err := storetest.MigrateVersions(ctx, database, []int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}); err != nil {
-		t.Fatalf("add what this build's append of an event and its writers of graph_tuples ask for: %v", err)
+	if _, err := storetest.MigrateVersions(ctx, database, append([]int{eventsCausedByMigration, graphTuplesLeftOutRowsMigration}, textEditionsMigrations...)); err != nil {
+		t.Fatalf("add what this build's append of an event and its writers of graph_tuples and of text_editions ask for: %v", err)
 	}
 	for _, later := range []int{20261231131700, 20270101132051} {
 		migration, err := store.MigrationText(later)
@@ -374,13 +380,15 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 			break
 		}
 	}
-	membershipExec(t, database, `delete from ask_block_state where ask_id = $1`, ask)
+	membershipExec(t, database, `
+		with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+		delete from text_editions e using no_copy where no_copy.set = 'on' and e.ask_id = $1`, ask)
 	if settled, err := service.repairWindowOwner(ctx, "ask", ask); err != nil || settled {
 		t.Fatalf("missing item index: %t, %v", settled, err)
 	}
 	var retained bool
 	if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_window_membership_owed where kind = 'ask' and id = $1)
-		and exists (select from ask_block_state where ask_id = $1 and owed_at is not null)`, ask).Scan(&retained); err != nil || !retained {
+		and exists (select from refs_forms_owed where kind = 'ask' and id = $1)`, ask).Scan(&retained); err != nil || !retained {
 		t.Fatalf("unready item lost debt or indexing request: %t, %v", retained, err)
 	}
 	membershipExec(t, database, `delete from asks where id = $1`, ask)
@@ -394,8 +402,7 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 			t.Fatalf("absent %s: %t, %v", kind, settled, err)
 		}
 	}
-	tick := reconcileBlockIndex(t, service, "")
-	if tick.ItemBlocks == 0 {
+	if _, items := indexOwed(t, service); items == 0 {
 		t.Fatal("ordinary indexing made no progress while repair remained owed")
 	}
 	finishMembership(t, database, service)

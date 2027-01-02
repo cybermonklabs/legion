@@ -1,4 +1,4 @@
--- 20270102063000_text_edition_words.up.sql — the words of an edition and of its parts.
+-- 20270102075000_text_edition_words.up.sql — the words of an edition and of its parts.
 --
 -- text_edition_words gives the words of a comment that an edition had, and text_edition_part_words those of
 -- one part of a comment or a question, by its place in part_ids. Both give null where nobody knows the words,

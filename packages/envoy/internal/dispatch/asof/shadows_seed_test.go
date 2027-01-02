@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var alice = model.Actor{Kind: "user", ID: "alice"}
@@ -178,10 +179,35 @@ func messagePayload(message model.Message) model.MessageEventPayload {
 	return model.MessageEventPayload{Message: message, BodyTruncated: truncated}
 }
 
-func (w world) keepReplacedBody(column, postID, body string, began time.Time) {
+// replaceBody is the transaction of an edit or a delete of a post: it keeps the body that set replaces. text_editions
+// follows a comment from the first time an index reads it, so the replaced body is indexed first where none did.
+func (w world) replaceBody(table, postID, replaced string, kept time.Time, set string, args ...any) {
 	w.t.Helper()
-	w.exec(`insert into post_body_history (`+column+`, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
-		postID, body, w.encode(alice), began.Add(time.Millisecond))
+	ctx := context.Background()
+	column := strings.TrimSuffix(table, "s") + "_id"
+	index := func(tx pgx.Tx) error {
+		var body string
+		if err := tx.QueryRow(ctx, `select body from comments where id = $1`, postID).Scan(&body); err != nil {
+			return err
+		}
+		_, err := refs.IndexItem(ctx, tx, refs.ItemComment, postID, body, text.Origins{}, kept, nil, nil)
+		return err
+	}
+	if err := pgx.BeginFunc(ctx, w.database.Pool, index); err != nil {
+		w.t.Fatalf("index the replaced body of %s %s: %v", table, postID, err)
+	}
+	if err := pgx.BeginFunc(ctx, w.database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into post_body_history (`+column+`, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
+			postID, replaced, w.encode(alice), kept); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update `+table+` set `+set+` where id = $1`, append([]any{postID}, args...)...); err != nil {
+			return err
+		}
+		return index(tx)
+	}); err != nil {
+		w.t.Fatalf("replace the body of %s %s: %v", table, postID, err)
+	}
 }
 
 func scanAll(t *testing.T, rows pgx.Rows, err error) []map[string]any {

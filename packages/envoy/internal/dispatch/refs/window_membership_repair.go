@@ -227,8 +227,8 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 	}
 	var exists, ready bool
 	if err := tx.QueryRow(ctx, `select exists (select from `+tables.items+` where id = $1::uuid),
-		exists (select from `+tables.state+` where `+tables.item+` = $1::uuid
-		and body_sha256 is not null and owed_at is null)`, id).Scan(&exists, &ready); err != nil {
+		exists (select from text_editions where `+tables.item+` = $1::uuid and words_in = 'item')
+		and not exists (select from refs_forms_owed where kind = '`+string(kind)+`' and id = $1::uuid)`, id).Scan(&exists, &ready); err != nil {
 		return false, err
 	}
 	if !exists {

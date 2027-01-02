@@ -43,7 +43,8 @@ func askPartLayout(t *testing.T, database *store.Store, askID string) (string, i
 	var owed bool
 	var sum *string
 	if err := database.Pool.QueryRow(context.Background(), `
-		select revision, owed_at is not null, body_sha256 from ask_block_state where ask_id = $1::uuid
+		select revision, exists (select from refs_forms_owed where kind = 'ask' and id = ask_id), body_sha256
+		from ask_block_state where ask_id = $1::uuid
 	`, askID).Scan(&revision, &owed, &sum); err != nil {
 		t.Fatalf("read the block state of ask %s: %v", askID, err)
 	}

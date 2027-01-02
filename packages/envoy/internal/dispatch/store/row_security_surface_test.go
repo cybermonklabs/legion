@@ -368,6 +368,15 @@ func statesItsOwnKey(table string) bool {
 	})
 }
 
+// The keys and the mirror of text_editions are written in a replica's session too. A test that takes the keys from
+// its rows there, or stores rows without them, turns these triggers off and on again.
+const (
+	textEditionsTriggersOff = `alter table public.text_editions disable trigger zz_row_security_stamp,
+		disable trigger zz_row_security_stamp_unfilled, disable trigger text_editions_to_old`
+	textEditionsTriggersOn = `alter table public.text_editions enable always trigger zz_row_security_stamp,
+		enable always trigger zz_row_security_stamp_unfilled, enable always trigger text_editions_to_old`
+)
+
 func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -408,8 +417,10 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 		wantIncomplete[table] = incomplete
 	}
 	err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "set local session_replication_role = replica"); err != nil {
-			return err
+		for _, statement := range []string{"set local session_replication_role = replica", textEditionsTriggersOff} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
 		}
 		for _, table := range slices.Sorted(maps.Keys(stripped)) {
 			assignments := make([]string, len(stripped[table]))
@@ -420,8 +431,12 @@ func stripRowSecurityProtection(t *testing.T, database *Store, tables []string) 
 				return fmt.Errorf("take the keys from %s: %w", table, err)
 			}
 		}
-		_, err := tx.Exec(ctx, "delete from public.key_fills")
-		return err
+		for _, statement := range []string{textEditionsTriggersOn, "delete from public.key_fills"} {
+			if _, err := tx.Exec(ctx, statement); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,8 +463,8 @@ func fillRowSecurityKeys(t *testing.T, database *Store) {
 	if err := database.fillKeys(ctx, discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
-	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
-		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
+	if left, err := keyFillsLeft(ctx, database.Pool); err != nil || len(left) != 0 {
+		t.Fatalf("the key fill left %q (%v), want nothing", left, err)
 	}
 }
 

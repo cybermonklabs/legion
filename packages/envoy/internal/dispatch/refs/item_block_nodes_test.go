@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -236,10 +237,15 @@ func TestAPostsBlockNodesCarryThePostsMarks(t *testing.T) {
 		t.Fatalf("the message's block = %#v, want alice's delete at %s", got, deletedAt)
 	}
 
+	if _, err := tx.Exec(ctx, `insert into post_body_history (comment_id, body, edited_by, edited_at)
+		select id, body, '{"kind":"user","id":"alice"}', $2 from comments where id = $1`, comment, deletedAt); err != nil {
+		t.Fatalf("keep the words that the delete takes away: %v", err)
+	}
 	mark("comments", comment, `body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}'`, deletedAt)
 	if _, err := IndexItem(ctx, tx, ItemComment, comment, "", text.Origins{}, deletedAt, nil, nil); err != nil {
 		t.Fatalf("index the comment's cleared body: %v", err)
 	}
+	refstest.FollowNow(t, tx)
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		return TombstoneItem(b, ItemComment, comment)
 	}); err != nil {
@@ -324,9 +330,22 @@ func TestAnAskOptionsLinkJoinsItsIssuesClosure(t *testing.T) {
 
 func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	w := newEditionsWorld(t)
+	var comment string
+	var ask *model.Ask
+	w.save(func(s *editionsSave) {
+		comment = s.post("First, the plan.\n\nShip it on Monday.\n\nThen tell support.")
+		s.index(comment)
+		ask = s.open("Which day do we ship?", "Monday", "Tuesday"+askOptionJoin+"before the freeze")
+	})
+	w.save(func(s *editionsSave) {
+		s.reword(comment, "First, the plan.\n\nShip it on Tuesday, after the freeze.\n\nThen tell support.")
+		s.index(comment)
+		s.rewordAsk(ask, ask.Question, "Monday", "Tuesday"+askOptionJoin+"after the freeze")
+	})
+
 	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	tx, err := w.database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin fixture transaction: %v", err)
 	}
@@ -346,27 +365,13 @@ func TestBlockTextsReadsEachBlockAsTheOneItemReadsDo(t *testing.T) {
 		t.Fatalf("index version 2 of the document: %v", err)
 	}
 
-	written := "First, the plan.\n\nShip it on Monday.\n\nThen tell support."
-	comment := insertIndexedItem(t, tx, ItemComment, "CORE-1", written)
-	edited := "First, the plan.\n\nShip it on Tuesday, after the freeze.\n\nThen tell support."
-	var editedAt time.Time
-	if err := tx.QueryRow(ctx, `update comments set body = $2, edited_at = now() where id = $1::uuid returning edited_at`, comment, edited).Scan(&editedAt); err != nil {
-		t.Fatalf("edit the comment: %v", err)
-	}
-	indexItemAsAWriteDoes(t, tx, ItemComment, comment, edited, testOrigins, editedAt)
-
-	ask := insertAsk(t, tx, "CORE-1", "Which day do we ship?",
-		model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "before the freeze"})
-	indexAskPartsAt(t, tx, ask, 1)
-	writeAskOptions(t, tx, &ask, model.AskOption{Label: "Monday"}, model.AskOption{Label: "Tuesday", Description: "after the freeze"})
-	indexAskPartsAt(t, tx, ask, 2)
-
 	long := strings.TrimSpace(strings.Repeat("The rollout waits on the freeze. ", 20))
 	if runes := len([]rune(long)); runes <= BlockExcerptRunes {
 		t.Fatalf("the long message block has %d runes; want more than the %d its stored excerpt holds", runes, BlockExcerptRunes)
 	}
 	message := insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Heads up.\n\n"+long)
 
+	refstest.EmptyOldPartTables(t, tx)
 	if at, err := BlockTextAt(ctx, tx, artifact, "plan", 1); err != nil || at.Text == nil || *at.Text != "Ship it on Monday." {
 		t.Fatalf("block plan of the document at version 1 = %+v, %v; want its first text on record", at, err)
 	}
@@ -454,7 +459,7 @@ type itemBlockReads struct {
 }
 
 func (r *itemBlockReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	if strings.Contains(sql, "from comment_blocks b") {
+	if strings.Contains(sql, "with present_words") {
 		r.sent = append(r.sent, sql)
 		r.args = append(r.args, args)
 	}

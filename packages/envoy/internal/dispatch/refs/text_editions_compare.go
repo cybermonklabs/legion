@@ -215,13 +215,16 @@ func comparedTextsStatement(tables itemTables) string {
 	item := `i.question, i.options, i.answer, i.created_at, i.edited_at`
 	event := `v.payload -> 'question' as question, v.payload -> 'options' as options, v.payload -> 'answer' as answer`
 	edits := `'ask.opened', 'ask.edited'`
-	history := `null`
+	history, firstEdit := `null`, `null`
 	if tables.kind == ItemComment {
 		item = `i.body, i.created_at, i.edited_at, i.deleted_at, i.moved`
 		event = `v.payload -> 'body' as body, v.payload -> 'body_truncated' as body_truncated`
 		edits = `'comment.created', 'comment.edited'`
 		history = `(select json_agg(json_build_object('id', h.id, 'edited_by', h.edited_by, 'edited_at', h.edited_at,
 			'sum', encode(sha256(convert_to(h.body, 'UTF8')), 'hex')) order by h.edited_at, h.id) from post_body_history h where h.comment_id = t.id)`
+		firstEdit = `(select min((v.payload ->> 'edited_at')::timestamptz) filter (where v.type = 'comment.edited')
+			from comments i join events v on v.type in (` + edits + `) and v.payload ->> 'id' = t.id::text
+			where i.id = t.id and i.moved)`
 	}
 	return `
 	select piece.facts, piece.edition, piece.words
@@ -235,6 +238,7 @@ func comparedTextsStatement(tables itemTables) string {
 			'blocks', (select json_agg(b order by b.position) from ` + tables.blocks + ` b where b.` + tables.item + ` = t.id),
 			'texts', (select json_agg(x order by x.revision) from ` + tables.texts + ` x where x.` + tables.item + ` = t.id),
 			'history', ` + history + `,
+			'first_edit', ` + firstEdit + `,
 			'editions', (select count(*) from text_editions r where r.` + tables.item + ` = t.id)) as facts,
 			null::json as edition, null::text as words
 		union all
@@ -265,6 +269,8 @@ type comparedText struct {
 	Texts    []comparedBlockText
 	History  []comparedCorrection
 	Editions int
+	// FirstEdit is the time of the first edit that a comment that was a message had as a comment.
+	FirstEdit *time.Time `json:"first_edit"`
 
 	kind     ItemKind
 	present  *comparedWords
@@ -274,6 +280,9 @@ type comparedText struct {
 	numbered int
 	differs  []string
 	counts   map[string]int64
+	// numbersToBuild says that words of a message have a number, as an earlier release gave it. The job of this one
+	// builds such a comment right.
+	numbersToBuild bool
 }
 
 type comparedItem struct {
@@ -357,7 +366,11 @@ func (t *comparedText) prepare() {
 }
 
 func (t *comparedText) item(detail string) store.OpenTableCopyItem {
-	return store.OpenTableCopyItem{Kind: string(t.kind), ID: t.ID, Why: store.TableCopyDiffers, Detail: detail}
+	why := store.TableCopyDiffers
+	if t.numbersToBuild && len(t.differs) == 1 {
+		why = store.TableCopyToBuild
+	}
+	return store.OpenTableCopyItem{Kind: string(t.kind), ID: t.ID, Why: why, Detail: detail}
 }
 
 func (t *comparedText) open() bool {
@@ -487,7 +500,9 @@ func (t *comparedText) checkOrder() {
 		t.check(row.Place == index+1, "place")
 		if row.Number != nil {
 			editions++
-			t.check(*row.Number == editions, "number")
+			ofTheMessage := t.numbersWordsOfTheMessage(&row)
+			t.numbersToBuild = t.numbersToBuild || ofTheMessage
+			t.check(*row.Number == editions && !ofTheMessage, "number")
 		}
 	}
 	t.check(editions == t.State.Revision, "number")
@@ -497,6 +512,18 @@ func (t *comparedText) checkOrder() {
 	last := t.rows[len(t.rows)-1]
 	t.check(last.WordsIn == wordsInItem, "words_in")
 	t.check(last.NextPart == nil || *last.NextPart == t.State.NextBlock, "next_part")
+}
+
+// numbersWordsOfTheMessage says that row gives a number to words that were replaced while the comment still was a
+// message, though nothing says that the edition had them: its parts have no text, or the comment is deleted.
+func (t *comparedText) numbersWordsOfTheMessage(row *comparedRow) bool {
+	if !t.Item.Moved || row.ReplacedAt == nil || t.FirstEdit != nil && !row.ReplacedAt.Before(*t.FirstEdit) {
+		return false
+	}
+	if t.Item.DeletedAt != nil {
+		return row.ReplacedAt.Before(*t.Item.DeletedAt)
+	}
+	return slices.Contains(row.PartFrom, nil)
 }
 
 func (t *comparedText) wordsOfRow(row, later *comparedRow) *comparedWords {
@@ -648,7 +675,7 @@ func (t *comparedText) checkParts(row *comparedRow, present bool) {
 		switch {
 		case newest != nil && newest.Text != nil:
 			made, changed, texts[index] = t.texts[id][0].Revision, newest.Revision, newest.Text
-			if block.MadeAt == nil && !t.Item.Moved {
+			if block.MadeAt == nil {
 				made = 0
 			}
 		case newest != nil || !known || !t.Item.Moved:

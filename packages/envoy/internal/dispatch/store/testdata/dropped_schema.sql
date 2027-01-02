@@ -259,9 +259,19 @@ create or replace function item_blocks_owe()
 as $function$
 begin
   if tg_argv[0] = 'comment' then
+    if tg_op = 'UPDATE' then
+      if new.body is not distinct from old.body then
+        return null;
+      end if;
+    end if;
     insert into public.comment_block_state (comment_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
     on conflict (comment_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
   elsif tg_argv[0] = 'ask' then
+    if tg_op = 'UPDATE' then
+      if (new.question, new.options, new.answer) is not distinct from (old.question, old.options, old.answer) then
+        return null;
+      end if;
+    end if;
     insert into public.ask_block_state (ask_id, owed_at, windows_owed_at) values (new.id, pg_catalog.now(), pg_catalog.now())
     on conflict (ask_id) do update set owed_at = excluded.owed_at, windows_owed_at = excluded.windows_owed_at;
   else

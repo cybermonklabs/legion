@@ -26,9 +26,10 @@ func formsOwedRows(t *testing.T, database *store.Store) map[string]time.Time {
 	return owedRowsOf(t, database, "refs_forms_owed")
 }
 
+// owedRowsOf answers what queue owes an index. The marks for the windows alone are another pass's.
 func owedRowsOf(t *testing.T, database *store.Store, queue string) map[string]time.Time {
 	t.Helper()
-	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from `+queue)
+	rows, err := database.Pool.Query(context.Background(), `select kind || ' ' || id::text, enqueued_at from `+queue+` where kind not like '%_windows'`)
 	if err != nil {
 		t.Fatalf("read %s: %v", queue, err)
 	}

@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -22,12 +24,35 @@ func indexItemAsAWriteDoes(t *testing.T, tx pgx.Tx, kind ItemKind, itemID, body 
 	t.Helper()
 	ctx := context.Background()
 	located := NewReader(ctx, tx, prefixAuthor, string(kind), itemID, origins).Mentions(body)
-	if _, err := IndexItem(ctx, tx, kind, itemID, body, origins, at, located, nil); err != nil {
+	if err := indexWritten(ctx, tx, kind, itemID, body, origins, at, located); err != nil {
 		t.Fatalf("index the blocks of %s %s: %v", kind, itemID, err)
 	}
 	if _, err := replaceRefs(ctx, tx, string(kind), itemID, text.Refs(located), nil, true); err != nil {
 		t.Fatalf("index the references of %s %s: %v", kind, itemID, err)
 	}
+	refstest.SeedEditions(t, tx)
+}
+
+// indexWritten stores body as the words of the item, and indexes them against the index that it reads before, as a
+// save does.
+func indexWritten(ctx context.Context, tx pgx.Tx, kind ItemKind, itemID, body string, origins text.Origins, at time.Time, located []text.Located) error {
+	tables, err := kind.tables()
+	if err != nil {
+		return err
+	}
+	index, err := ReadItemIndex(ctx, tx, kind, itemID)
+	if err != nil {
+		return err
+	}
+	indexing, err := PlanItemIndex(index, kind, itemID, body, origins, at, located, nil)
+	if err != nil {
+		return err
+	}
+	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+		b.Queue("write the words", `update `+tables.items+` set body = $2 where id = $1::uuid and body <> $2`, itemID, body)
+		indexing.Queue(b)
+		return nil
+	})
 }
 
 var baseMessageTables = itemTables{items: "messages", blocks: "message_blocks", item: "message_id", state: "message_block_state", refs: "message_block_refs"}

@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // If this test fails because it is brittle, delete it.
@@ -109,26 +110,25 @@ func TestAReplyQuoteOnAnItemThatOwesItsIndexIsCheckedOnItsWholeText(t *testing.T
 	mentioned := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
 		"body": farParagraph, "mentions": []map[string]any{{"target": "session:" + quoteSession}},
 	})).ID
-	oweCommentIndex(t, database, mentioned)
+	apitest.OweItemIndex(t, database, refs.ItemComment, mentioned)
 	targeted := apitest.CreateIssueMessage(t, handler, issue, map[string]any{
 		"body": farParagraph, "target": "session:" + quoteSession, "delivery": "btw",
 	}, "alice").ID
-	oweCommentIndex(t, database, targeted)
+	apitest.OweItemIndex(t, database, refs.ItemComment, targeted)
 
-	const commentState = `select body_sha256, owed_at is null from comment_block_state where comment_id = $1`
 	for _, row := range []struct {
 		name, path, state, item string
 		input                   map[string]any
 		bearer                  bool
 	}{
 		{"a comment an older build wrote, on POST /api/v2/issues/{key}/comments", "/api/v2/issues/" + issue + "/comments",
-			commentState, olderComment, map[string]any{"reply_to": olderComment, "reply_to_block": "b1"}, false},
+			commentIndexed, olderComment, map[string]any{"reply_to": olderComment, "reply_to_block": "b1"}, false},
 		{"a message an older build wrote, on POST /api/v2/issues/{key}/messages", "/api/v2/issues/" + issue + "/messages",
-			commentState, olderMessage, map[string]any{"in_reply_to": olderMessage, "in_reply_to_block": "b1"}, false},
+			commentIndexed, olderMessage, map[string]any{"in_reply_to": olderMessage, "in_reply_to_block": "b1"}, false},
 		{"a comment owed its index, on POST /api/v2/comments/{id}/replies", "/api/v2/comments/" + mentioned + "/replies",
-			commentState, mentioned, map[string]any{"reply_to_block": "b1"}, true},
+			commentIndexed, mentioned, map[string]any{"reply_to_block": "b1"}, true},
 		{"a message owed its index, on POST /api/v2/messages/{id}/replies", "/api/v2/messages/" + targeted + "/replies",
-			commentState, targeted, map[string]any{"in_reply_to_block": "b1"}, true},
+			commentIndexed, targeted, map[string]any{"in_reply_to_block": "b1"}, true},
 	} {
 		input := row.input
 		input["body"], input["quote"] = "On the far word.", "zarquonfar"

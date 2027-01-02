@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
@@ -367,7 +368,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]In
 		if rankID != nil {
 			ranks[index] = &meInboxPriorityRank{ID: *rankID, Name: core.DerefString(rankTitle), Rank: core.DerefString(rankRank)}
 		}
-		thread, err := decodeAskThreadParts(ctx, row)
+		thread, err := decodeAskThreadParts(ctx, row, s.Deps.Origins)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -416,7 +417,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]In
 	return reads, ranks, nil
 }
 
-func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread, error) {
+func decodeAskThreadParts(ctx context.Context, row inbox.AskRow, origins text.Origins) (asking.Thread, error) {
 	parts := asking.Thread{
 		History: asks.History{Edits: []model.AskEdit{}, Followers: []model.AskFollower{}},
 		Replies: []model.Comment{},
@@ -445,7 +446,7 @@ func decodeAskThreadParts(ctx context.Context, row inbox.AskRow) (asking.Thread,
 	seesStatusProject := core.StatusProjectSeen(ctx)
 	for kind, records := range map[refs.ItemKind][]inbox.Record{refs.ItemAsk: row.AskBlocks, refs.ItemComment: row.CommentBlocks} {
 		for _, record := range records {
-			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject)
+			replyID, block, err := refs.ScanReplyBlock(record, kind, seesStatusProject, origins)
 			if err != nil {
 				return asking.Thread{}, err
 			}

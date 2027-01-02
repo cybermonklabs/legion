@@ -28,19 +28,16 @@ func loadItemBlockNodes(read *nodeRead, item ItemKind, kind string, ids []string
 
 type itemBlockNode struct {
 	node         model.GraphNode
-	excerpt      string
-	visible      *string
-	removedAt    *time.Time
+	words        string
+	known, hides bool
+	goneAt       *time.Time
 	askPart      string
 	documentName string
 }
 
 func (block itemBlockNode) resolved() resolvedNode {
-	node := resolvedNode{GraphNode: block.node, text: block.excerpt, askPart: block.askPart, documentName: block.documentName}
-	if block.visible != nil {
-		node.text, node.uncutBlock = *block.visible, true
-	}
-	return node
+	return resolvedNode{GraphNode: block.node, text: block.words, uncutBlock: !block.known || block.words != "",
+		unsourced: !block.hides, askPart: block.askPart, documentName: block.documentName}
 }
 
 func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved bool, hold func(itemBlockNode)) (*nodeLoad, error) {
@@ -49,53 +46,72 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		return nil, err
 	}
 	kind = tables.kind
-	maker := "t.author"
-	if tables.makers {
-		maker = "coalesce(b.made_by, t.author)"
+	const partType = `(b.edition).part_types[b.place]`
+	at := func(list string) string {
+		return `(select ` + EditionTimeSQL("dated") + ` from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).` + list + `[b.place])`
 	}
-	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "b.node_id", "$3")
-	args := []any{ids, includeRemoved, VisibilityArg(read.who)}
+	maker, part, with, join := "t.author", "''", "", ""
+	words, body := partSaidSQL(kind, "t"), "null::text"
+	if kind == ItemAsk {
+		answeredBy := `(case when ` + partType + ` = '` + AskAnswerPart + `' then text_edition_answered_by(b.edition) end)`
+		maker = `case when ` + answeredBy + ` is null then t.author else jsonb_build_object('kind', 'user', 'id', ` + answeredBy + `) end`
+		part = partType
+	}
+	source := lastPartSQL(tables, "asked.node_id")
+	if !includeRemoved {
+		source = standingPartSQL(tables, "asked.node_id")
+		if kind == ItemComment {
+			with, join, words, body = presentWordsSQL(), presentWordsJoin, presentPart, `t.body`
+		}
+	}
+	storedJoin, storedColumns, seen := visibleStoredKind(kind.BlockKind(), "asked.node_id", "$2")
+	args := []any{ids, VisibilityArg(read.who)}
 	viewer, err := readerArgument(binder(&args), read.who)
 	if err != nil {
 		return nil, err
 	}
 	readable := itemAccess(kind, "t", viewer)
-	part := "''"
-	if kind == ItemAsk {
-		part = "b.type"
-	}
 	scope := read.scopes.column(func() string { return itemBlockNodeScopes()[kind] })
-	visible := "null::text"
-	if kind == ItemComment && viewer != nil {
-		visible = visibleBlockTextSQL(tables, viewer())
-	}
-	load := read.queue(string(kind)+" block", `
-		select b.node_id, b.block_id, b.excerpt, b.made_at, b.changed_revision, b.changed_at, b.removed_at,
-		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), `+maker+`,
-		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`, `+visible+`
-		from `+tables.blocks+` b
-		join `+tables.items+` t on t.id = b.`+tables.item+`
+	load := read.queue(string(kind)+" block", with+`
+		select asked.node_id, b.part, b.place, said.words, case when said.words is null and `+notDeletedSQL(kind, "t")+` then `+body+` end,
+		       `+at("part_made")+`, (b.edition).part_changed[b.place], coalesce(`+at("part_changed")+`, `+EditionTimeSQL("(b.edition)")+`, t.created_at), b.gone_at,
+		       t.id::text, t.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), t.author, `+maker+`,
+		       `+part+`, `+storedColumns+`, `+kind.postMarkColumns("t")+`, `+scope+`
+		from `+askedParts+`
+		cross join lateral `+source+` b
+		join `+tables.items+` t on t.id = b.item
+		`+join+`
+		cross join lateral (select case when `+notDeletedSQL(kind, "t")+` then `+words+` end as words offset 0) said
 		left join issues i on i.key = t.issue_key
 		left join artifacts a on a.id = t.artifact_id
 		`+storedJoin+`
-		where b.node_id = any($1) and ($2 or b.position is not null)`+kind.andOwned("t")+`
+		where true`+kind.andOwned("t")+`
 		and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var block itemBlockNode
 		var nodeID, blockID, itemID, project, slug, name string
+		var stated, changedSince *string
 		var issueKey *string
 		var madeAt *time.Time
 		var changedAt time.Time
-		var changedRevision int
-		var author []byte
+		var place, changedRevision int
+		var author, maker []byte
 		var stored StoredNode
 		var marks postMarks
 		var scope *string
-		if err := row.Scan(append(append([]any{&nodeID, &blockID, &block.excerpt, &madeAt, &changedRevision, &changedAt, &block.removedAt,
-			&itemID, &issueKey, &project, &slug, &name, &author, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope, &block.visible)...); err != nil {
+		if err := row.Scan(append(append([]any{&nodeID, &blockID, &place, &stated, &changedSince, &madeAt, &changedRevision, &changedAt, &block.goneAt,
+			&itemID, &issueKey, &project, &slug, &name, &author, &maker, &block.askPart, &stored.State, &stored.Visibility}, marks.targets()...), &scope)...); err != nil {
 			return fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
-		authors, err := storedActor(author)
+		whole, known := partWords(stated, changedSince, place)
+		block.words, block.known = whole, known
+		if kind == ItemComment {
+			if block.words, err = shownPart(read.who, author, whole); err != nil {
+				return fmt.Errorf("decode the author of comment block %s: %w", nodeID, err)
+			}
+		}
+		block.hides = block.words != whole
+		authors, err := storedActor(maker)
 		if err != nil {
 			return fmt.Errorf("decode the author of block %s: %w", nodeID, err)
 		}
@@ -123,7 +139,7 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		return nil
 	})
 	load.ownPlan = true
-	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, node_project`)
+	load.identity = rowIs("block", `node_id, _, _, _, _, _, _, _, _, _, _, node_project`)
 	return load, nil
 }
 
@@ -156,8 +172,8 @@ func movedPostBlockNode(nodeID string) string {
 
 var itemBlockNodeScopes = sync.OnceValue(func() map[ItemKind]string {
 	return map[ItemKind]string{
-		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$3"),
-		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$3"),
+		ItemAsk:     ScopeColumn(string(ItemAsk), "t.id", "$2"),
+		ItemComment: ScopeColumn(string(ItemComment), "t.id", "$2"),
 	}
 })
 
@@ -165,18 +181,9 @@ func CurrentItemBlockText(ctx context.Context, q store.Queryer, kind ItemKind, n
 	if kind == ItemMessage {
 		kind, nodeID = ItemComment, movedPostBlockNode(nodeID)
 	}
-	tables, err := kind.tables()
-	if err != nil {
-		return "", err
-	}
 	var current string
-	if err := q.QueryRow(ctx, `
-		select coalesce((select t.text from `+tables.blocks+` b
-		                 join `+tables.texts+` t on t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
-		                 where b.node_id = $1 order by t.revision desc limit 1), '')`, nodeID).Scan(&current); err != nil {
-		return "", fmt.Errorf("read the text of %s block %s: %w", string(kind), nodeID, err)
-	}
-	return current, nil
+	err := readPartTexts(ctx, q, kind, []string{nodeID}, "", func(_ string, _ []byte, words string) error { current = words; return nil })
+	return current, err
 }
 
 func itemBlockParent(issueKey *string, project, slug, nodeID string, named model.NamedDocument) *model.NodeParent {
@@ -198,39 +205,36 @@ func ItemBlockAt(ctx context.Context, q store.Queryer, kind ItemKind, itemID, bl
 	if err != nil {
 		return ItemBlockRevision{}, err
 	}
+	body := "null::text"
+	if kind == ItemComment {
+		body = "case when e.words_in = 'item' then t.body end"
+	}
 	var read ItemBlockRevision
-	var removed *int
+	var said, whole *string
+	var place, gone *int
 	if err := q.QueryRow(ctx, `
-		select `+itemRevisionSQL(tables, "$1::uuid")+`,
-		       `+itemBlockTextAtSQL(tables, "$1::uuid", "$2", "$3::bigint")+`,
-		       `+itemRemovedAtSQL(tables, "$1::uuid", "$2")+`
-	`, itemID, blockID, revision).Scan(&read.Current, &read.Text, &removed); err != nil {
+		select `+presentEditionSQL(tables, "$1::uuid")+`, pinned.place, pinned.words, case when pinned.words is null then pinned.body end, last.gone
+		from (select) one
+		left join lateral (
+			select held.place, text_edition_part_words(e, held.place) as words, `+body+` as body
+			from text_editions e
+			join `+tables.items+` t on t.id = e.`+tables.item+`
+			cross join lateral (select array_position(e.part_ids, $2::text) as place) held
+			where e.`+tables.item+` = $1::uuid and e.number = $3 and held.place is not null and `+notDeletedSQL(kind, "t")+`
+		) pinned on true
+		left join lateral `+lastPartSQL(tables, "$4::text")+` last on true
+	`, itemID, blockID, revision, kind.WindowOwnerKey(itemID)+"#"+blockID).Scan(&read.Current, &place, &said, &whole, &gone); err != nil {
 		return ItemBlockRevision{}, fmt.Errorf("read block %q of %s %s at revision %d: %w", blockID, string(kind), itemID, revision, err)
 	}
-	if removed != nil {
-		read.RemovedRevision = *removed
+	if place != nil {
+		if words, known := partWords(said, whole, *place); known {
+			read.Text = &words
+		}
+	}
+	if gone != nil {
+		read.RemovedRevision = *gone
 	}
 	return read, nil
-}
-
-func itemBlockTextAtSQL(tables itemTables, item, block, revision string) string {
-	return `(select t.text from ` + tables.texts + ` t
-		where t.` + tables.item + ` = ` + item + ` and t.block_id = ` + block + ` and t.revision <= ` + revision + `
-		order by t.revision desc limit 1)`
-}
-
-// visibleBlockTextSQL is the text of block b of a status comment t as viewer reads it, where that is
-// not the text itself: null for a block whose stored excerpt viewer may read, and empty for one with
-// no recorded text to read the rule on.
-func visibleBlockTextSQL(tables itemTables, viewer string) string {
-	return `(select case when whole.text is null then '' else nullif(` + StatusCommentProjectedSQL("whole.text", viewer) + `, whole.text) end
-		from (select ` + itemBlockTextAtSQL(tables, "b."+tables.item, "b.block_id", "b.changed_revision") + ` as text offset 0) whole
-		where ` + ViewerHidesProjectsSQL(viewer) + ` and ` + StatusCommentAuthorSQL("t.author") + `)`
-}
-
-func itemRemovedAtSQL(tables itemTables, item, block string) string {
-	return `(select max(removal.revision) from ` + tables.texts + ` removal
-		where removal.` + tables.item + ` = ` + item + ` and removal.block_id = ` + block + ` and removal.text is null)`
 }
 
 func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor, kind ItemKind, nodeID string, removedRevision int) (model.GraphNode, bool, error) {
@@ -246,7 +250,7 @@ func RemovedItemBlockNode(ctx context.Context, q store.Queryer, who model.Actor,
 		return model.GraphNode{}, false, err
 	}
 	node := removed.node
-	node.ChangedVersion, node.ChangedAt, node.ParentVersion = 0, removed.removedAt, nil
+	node.ChangedVersion, node.ChangedAt, node.ParentVersion = 0, removed.goneAt, nil
 	if held := removedRevision - 1; held > 0 {
 		node.ParentVersion = &held
 	}

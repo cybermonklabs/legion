@@ -69,7 +69,7 @@ var ErrQueuedPublishWaitAtExitForTest = errQueuedPublishWaitAtExit
 
 var IntentStateForOutcomeForTest = intentStateForOutcome
 
-const ItemBlockRowsQueryForTest = itemBlockRowsQuery
+var ItemBlockRowsQueryForTest = itemBlockRowsQuery
 
 const ListenerTakeoverWindowForTest = listenerTakeoverWindow
 

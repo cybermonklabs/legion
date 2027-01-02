@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestTheSideTablesOfOneCommentAndOfThousandsAnswerWhatEachCommentHolds(t *testing.T) {
@@ -64,7 +65,7 @@ func TestTheSideTablesOfOneCommentAndOfThousandsAnswerWhatEachCommentHolds(t *te
 				comments = append(comments, comment)
 			}
 			batch := &pgx.Batch{}
-			apply, err := conversationkit.QueueCommentSideTables(ctx, batch, model.ServerReader, &model.ServerReader, comments)
+			apply, err := conversationkit.QueueCommentSideTables(ctx, batch, model.ServerReader, text.Origins{}, &model.ServerReader, comments)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -28,7 +28,7 @@ func itemsOwedWindowsAntiJoins(kind ItemKind, tables itemTables) string {
 			left join embedding_window_states w
 			       on w.kind = '` + kind.WindowKind() + `'
 			      and w.owner_key = ` + ownerKey + `
-			      and w.block_state = ` + itemBlockState + `
+			      and w.block_state = coalesce(s.body_sha256, '')
 			left join (
 				select split_part(e.id, '#', 1) as owner_key from embeddings e
 				where e.kind = '` + kind.WindowKind() + `' and e.kind in ` + WindowKinds + `
@@ -129,7 +129,7 @@ var windowStates = []windowState{{
 	window:  false,
 	marker:  true,
 	owed:    false,
-	comment: "an older build's write marks both arms at once; the block arm owns this item",
+	comment: "a write marks both arms at once; a message waits here for the block arm, and a comment or a question is listed",
 }, {
 	name:    "marked, and its only block was removed",
 	block:   removedBlock,
@@ -174,7 +174,7 @@ var windowStates = []windowState{{
 	window:  true,
 	marker:  false,
 	owed:    false,
-	comment: "a state row with no sum stamps and compares as '' (itemBlockState's coalesce)",
+	comment: "a state row with no sum stamps and compares as ''",
 }, {
 	name:    "no sum, and the stamp reads a sum",
 	block:   currentBlock,
@@ -377,12 +377,17 @@ func writeWindowItems(t *testing.T, tx pgx.Tx, kind ItemKind, writer itemWriter,
 }
 
 // owedIDs is every item of kind the fixture wrote whose windows do not stand for its blocks, in
-// the order ItemsOwedWindows answers them. A message's comment is none of them: its windows come
-// from its own index, which the fixture leaves to run.
+// the order ItemsOwedWindows answers them. The comment that the bridge makes of a message is one of
+// them: it waits for its first index, which the fixture leaves to run.
 func (f owedWindowFixture) owedIDs(kind ItemKind) []string {
 	var owed []string
 	for _, item := range f.items[kind] {
-		if item.state.owed {
+		if item.state.owed || item.state.marker && kind != ItemMessage {
+			owed = append(owed, item.id)
+		}
+	}
+	if kind == ItemComment {
+		for _, item := range f.items[ItemMessage] {
 			owed = append(owed, item.id)
 		}
 	}
@@ -458,7 +463,7 @@ func TestItemsOwedWindowsPagesTheOwedItemsByID(t *testing.T) {
 // index it is read through rather than by a scan of the whole table.
 var windowPlanSettings = []string{"set local enable_seqscan = off"}
 
-// Each kind's listing of the items owed their windows, held to that kind's own partial index.
+// The listing of the items owed their windows is held to the key of refs_forms_owed, which has the kind of each mark first.
 //
 // Each kind is read in a parallel subtest of its own, on a database of its own holding that
 // kind's states and windowFixtureFillers more items whose windows stand. A subtest reads its
@@ -480,7 +485,7 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 			// knows, and a table just written has none: the relations the listing and its
 			// control read are analyzed, the kind's state rows and blocks, the stamps and the
 			// window rows.
-			analyzeRelations(t, fixture.database, append([]string{tables.state, tables.blocks}, windowStateRelations...)...)
+			analyzeRelations(t, fixture.database, append([]string{tables.state, tables.blocks, RefsFormsOwed.Table()}, windowStateRelations...)...)
 
 			ctx := context.Background()
 			connection, err := fixture.database.Pool.Acquire(ctx)
@@ -489,15 +494,15 @@ func TestItemsOwedWindowsReadsThePartialIndex(t *testing.T) {
 			}
 			defer connection.Release()
 			keys := explaintest.NewIndexKeys(fixture.database.Pool)
-			requireOwedWindowsReadsThePartialIndex(t, connection, keys, owedWindowsRead{
+			read := owedWindowsRead{
 				subject:      fmt.Sprintf("the %ss owed windows", kind),
 				statement:    itemsOwedWindowsQuery(tables),
 				control:      itemsOwedWindowsAntiJoins(kind, tables),
-				driving:      tables.state,
-				probed:       []string{tables.blocks},
-				owedIndex:    tables.state + "_windows_owed",
-				otherIndexes: []string{tables.state + "_pkey", tables.state + "_owed"},
-			})
+				driving:      RefsFormsOwed.Table(),
+				owedIndex:    "refs_forms_owed_pkey",
+				otherIndexes: []string{"refs_forms_owed_enqueued"},
+			}
+			requireOwedWindowsReadsThePartialIndex(t, connection, keys, read)
 		})
 	}
 }

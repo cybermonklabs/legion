@@ -5,7 +5,6 @@ package conversations_test
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,13 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func messageBlockState(t *testing.T, database *store.Store, messageID string) (owed bool, sum string) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
-		select owed_at is not null, coalesce(body_sha256, '') from comment_block_state where comment_id = $1
+		select exists (select from refs_forms_owed where kind = 'comment' and id = comment_id), coalesce(body_sha256, '') from comment_block_state where comment_id = $1
 	`, messageID).Scan(&owed, &sum); err != nil {
 		t.Fatalf("read the block state of %s: %v", messageID, err)
 	}
@@ -223,35 +223,58 @@ func TestOwedBlocksOfAnEditedMessageAreStampedAtTheEdit(t *testing.T) {
 	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the first body")
 	apitest.EditIssueMessage(t, handler, message.ID, "the corrected body", "")
 
-	var next int
-	if err := database.Pool.QueryRow(context.Background(), `
-		update comment_block_state set owed_at = now(), body_sha256 = null where comment_id = $1
-		returning next_block
-	`, message.ID).Scan(&next); err != nil {
-		t.Fatalf("owe the message a block index: %v", err)
-	}
-	if _, err := database.Pool.Exec(context.Background(), `
-		delete from comment_blocks where comment_id = $1
-	`, message.ID); err != nil {
-		t.Fatalf("drop the blocks of the message: %v", err)
-	}
+	apitest.ForgetCommentParts(t, database, message.ID)
+	apitest.OweItemIndex(t, database, refs.ItemComment, message.ID)
 
 	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
-		"actor": apitest.SessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": fmt.Sprintf("b%d", next),
+		"actor": apitest.SessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": "b1",
 	})
 	if reply.Code != http.StatusCreated {
 		t.Fatalf("reply naming a block of the message: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
-	var madeAt, createdAt, editedAt time.Time
+	var changedAt, createdAt, editedAt time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		select b.made_at, c.created_at, c.edited_at
-		from comment_blocks b join comments c on c.id = b.comment_id
-		where b.comment_id = $1 and b.position is not null
-	`, message.ID).Scan(&madeAt, &createdAt, &editedAt); err != nil {
+		select e.at, c.created_at, c.edited_at
+		from text_editions e join comments c on c.id = e.comment_id
+		where e.comment_id = $1 and e.words_in = 'item' and e.part_changed = array[e.number]
+	`, message.ID).Scan(&changedAt, &createdAt, &editedAt); err != nil {
 		t.Fatalf("read the re-indexed block: %v", err)
 	}
-	if !madeAt.Equal(editedAt) {
-		t.Fatalf("the block was made at %s, want the time of the edit %s (created_at is %s)", madeAt, editedAt, createdAt)
+	if !changedAt.Equal(editedAt) {
+		t.Fatalf("the block changed at %s, want the time of the edit %s (created_at is %s)", changedAt, editedAt, createdAt)
+	}
+}
+
+// TestAReplyToABlockOfAnOpenCommentBuildsItsEditionsFirst: a save of the release before left the comment in table_copy_open
+// and without its index. The reply's plan builds the editions from the old tables, in the turn that the reply has.
+func TestAReplyToABlockOfAnOpenCommentBuildsItsEditionsFirst(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reply to an open comment", "before")
+	message := apitest.CreateSessionIssueMessage(t, handler, issue.Key, "the words of the block")
+	for _, statement := range []string{
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.comment_id = $1`,
+		`insert into table_copy_open (copy, kind, id, why, detail) values ('text_editions', 'comment', $1, 'to_build', 'revision')`,
+	} {
+		apitest.SeedExec(t, database, "open the comment "+message.ID, statement, message.ID)
+	}
+	apitest.OweItemIndex(t, database, refs.ItemComment, message.ID)
+
+	reply := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/messages", map[string]any{
+		"actor": apitest.SessionActor(), "body": "answering that block", "in_reply_to": message.ID, "in_reply_to_block": "b1",
+	})
+	if reply.Code != http.StatusCreated {
+		t.Fatalf("reply naming a block of the message: status=%d body=%s", reply.Code, reply.Body.String())
+	}
+	var editions, open int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from text_editions where comment_id::text = $1 and words_in = 'item' and number = 1 and part_ids = '{b1}'),
+		       (select count(*) from table_copy_open where id = $1)`, message.ID).Scan(&editions, &open); err != nil {
+		t.Fatalf("read the editions of the answered message: %v", err)
+	}
+	if editions != 1 || open != 0 {
+		t.Fatalf("the answered message has %d first editions with its one part and %d open texts, want 1 and 0", editions, open)
 	}
 }

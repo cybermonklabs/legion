@@ -40,6 +40,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
 		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
+		table.KeysEnded = false
 		earlier[name] = table
 	}
 	return beforeEventTypes(earlier, milestoneRecordType)

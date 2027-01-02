@@ -3,6 +3,7 @@ package rows
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // AskersSQL is access.WordsSQL of the question of the ask that a select of ID, Author and EditedAt, aliased ask, writes.
@@ -15,13 +16,25 @@ func AskersOfSQL(askID, before string) string {
 	return `(select ` + AskersSQL(`k`, before) + ` from ` + Unchecked(ID, Author, EditedAt) + ` k where k.id::text = ` + askID + `)`
 }
 
-// QuotedSQL is access.WordsSQL of the block of a comment or of an ask whose node id the expression node gives. It hides the
-// aliases part, quoted_comment and quoted_ask from node and before.
+// QuotedSQL is access.WordsSQL of the part of a comment or of an ask whose address the expression node gives. The words of an
+// answer are those of the person who gave it, also where the ask has another answer now. It hides the aliases quoted_comment,
+// quoted_ask, edition and held from node and before.
 func QuotedSQL(node, before string) string {
+	item := func(kind string) string {
+		return store.CanonicalUUID(`case when starts_with(` + node + `, '` + kind + `/') then split_part(substr(` + node + `, length('` + kind + `/') + 1), '#', 1) end`)
+	}
 	return `coalesce((select ` + access.WordsSQL(`quoted_comment.id::text`, `quoted_comment.author`, `quoted_comment.edited_at`, `comment.edited`, before) + `
-				from comment_blocks part join comments quoted_comment on quoted_comment.id = part.comment_id where part.node_id = ` + node + `),
-			(select case when part.made_by is null then ` + AskersSQL(`quoted_ask`, before) + ` else array[part.made_by] end
-				from ask_blocks part join ` + Unchecked(ID, Author, EditedAt) + ` quoted_ask on quoted_ask.id = part.ask_id where part.node_id = ` + node + `))`
+				from comments quoted_comment where quoted_comment.id = ` + item(`comment`) + `),
+			(select case when quoted.answered_by is null then ` + AskersSQL(`quoted_ask`, before) + ` else array[jsonb_build_object('kind', 'user', 'id', quoted.answered_by)] end
+				from ` + Unchecked(ID, Author, EditedAt) + ` quoted_ask
+				left join lateral (
+					select case when edition.part_types[held.place] = 'answer' then text_edition_answered_by(edition) end as answered_by
+					from text_editions edition
+					cross join lateral (select array_position(edition.part_ids, split_part(` + node + `, '#', 2)) as place) held
+					where edition.ask_id = quoted_ask.id and edition.number is not null and held.place is not null
+					order by edition.number desc limit 1
+				) quoted on true
+				where quoted_ask.id = ` + item(`ask`) + `))`
 }
 
 const ofComment = `(e.type like 'comment.%' or e.type like 'suggestion.%')`

@@ -384,11 +384,7 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 			return
 		}
 	}
-	if err := queuePostBodyHistory(ledger, refs.ItemComment, comment.ID, previousBody, actor); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
+	referenceChanges, err := s.queueEditedItemReferences(r.Context(), tx, ledger, comment.Author, actor, refs.ItemComment, comment.ID, previousBody, comment.Body, editedAt, carried)
 	if err != nil {
 		s.WriteHandlerError(w, r, CarriedBlocksRefusal(err))
 		return

@@ -118,6 +118,9 @@ func (p *basePost) writeBlocks(ctx context.Context, tx pgx.Tx, body string, ids 
 func (p *basePost) edit(body string) {
 	p.t.Helper()
 	p.commit("edit the base's message", func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `insert into post_body_history (message_id, body, edited_by) select id, body, author from messages where id = $1::uuid`, p.id); err != nil {
+			return err
+		}
 		_, err := tx.Exec(ctx, `update messages set body = $2, edited_at = now() where id = $1::uuid`, p.id, body)
 		return err
 	})

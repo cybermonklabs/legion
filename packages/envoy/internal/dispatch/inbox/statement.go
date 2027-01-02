@@ -680,7 +680,7 @@ func pageTexts(askIDs, latest, body string) string {
 			union all
 			select a.row_resolution->>'reason', ` + latest + ` from ` + texts + ` a where a.id = any(` + askIDs + `)
 			union all
-			select b.excerpt, ` + latest + ` from ask_named b
+			select b.words, ` + latest + ` from ask_named b
 			union all
 			select e.previous->>'question', ` + latest + ` from ask_edits e
 			union all
@@ -688,7 +688,7 @@ func pageTexts(askIDs, latest, body string) string {
 			union all
 			select r.body, ` + body + ` from ask_replies r
 			union all
-			select b.excerpt, ` + body + ` from comment_named b`
+			select b.words, ` + body + ` from comment_named b`
 }
 
 // intervalOf is d as an interval PostgreSQL reads.

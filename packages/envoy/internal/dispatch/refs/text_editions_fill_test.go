@@ -116,10 +116,10 @@ func TestTextEditionsFill(t *testing.T) {
 		expect("a comment that no index has read", "comment", id)
 		created("A")
 		w.save(func(s *editionsSave) { s.reword(id, "B") })
-		expect("a comment whose index is behind", "comment", id, "to_build revision")
+		expect("a comment whose index is behind", "comment", id, at(`1 e1 item b1:1/1="B"`, w.saves-1), "to_build revision")
 		w.save(func(s *editionsSave) { id = s.direct("A") })
 		w.save(func(s *editionsSave) { s.reword(id, "B") })
-		expect("a direct comment whose index is behind", "comment", id, "to_build revision")
+		expect("a direct comment whose index is behind", "comment", id, at(`1 e1 item b1:1/1="B"`, w.saves-1), "to_build revision")
 
 		var ask *model.Ask
 		w.save(func(s *editionsSave) { ask = s.open("Q", "a", "b") })
@@ -351,7 +351,8 @@ func TestTextEditionsOfACommentThatChangesDuringItsBuild(t *testing.T) {
 			if change.make != nil {
 				w.save(func(s *editionsSave) { change.make(s, id) })
 			}
-			return copied.againHeld(t.Context(), tx, item, built)
+			_, err = copied.againHeld(t.Context(), tx, item, built)
+			return err
 		}); err != nil {
 			t.Errorf("%s during the build: %v", change.what, err)
 		}

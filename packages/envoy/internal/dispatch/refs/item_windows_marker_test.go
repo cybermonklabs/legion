@@ -57,7 +57,7 @@ func TestTheTriggerOwesAnItemItsWindowsAndWritingThemClearsIt(t *testing.T) {
 			}
 
 			requireWindowsOwed(t, database, item.kind, id, true, "the insert of the "+string(item.kind))
-			requireListed(t, database, item.kind, id, false, "the "+string(item.kind)+" before its blocks are indexed")
+			requireListed(t, database, item.kind, id, item.kind != ItemMessage, "the "+string(item.kind)+" before its blocks are indexed")
 
 			indexOwedItem(t, database, item.kind, id, "the insert")
 			requireWindowsOwed(t, database, item.kind, id, true, "the index of the "+string(item.kind)+"'s blocks")
@@ -193,7 +193,7 @@ func TestACommentIndexedAtNoBlockIsListedAndWindowed(t *testing.T) {
 		t.Fatalf("insert the comment whose body is empty: %v", err)
 	}
 	requireWindowsOwed(t, database, ItemComment, empty, true, "the insert of the empty comment")
-	requireListed(t, database, ItemComment, empty, false, "the empty comment before any index reaches it")
+	requireListed(t, database, ItemComment, empty, true, "the empty comment before any index reaches it")
 
 	indexOwedItem(t, database, ItemComment, empty, "the insert of the empty comment")
 	requireWindowsOwed(t, database, ItemComment, empty, true, "the index of the empty comment")
@@ -276,7 +276,7 @@ func markWindowsOwed(t *testing.T, database *store.Store, kind ItemKind, id stri
 
 func indexOwedItem(t *testing.T, database *store.Store, kind ItemKind, id, what string) {
 	t.Helper()
-	indexed, err := IndexOwedItemBlocks(context.Background(), database.Pool.Begin, OwedItemBlock{Kind: kind, ID: id}, testOrigins)
+	indexed, err := reindexFormsOwed(context.Background(), database.Pool, kind, id)
 	if err != nil || !indexed {
 		t.Fatalf("index the %s owed a block index after %s = %v, %v; want it indexed", kind, what, indexed, err)
 	}

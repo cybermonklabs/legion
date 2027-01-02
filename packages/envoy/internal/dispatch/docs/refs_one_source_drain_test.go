@@ -329,8 +329,8 @@ func TestRebuildRefsConvergesStoredEdgesToOneSource(t *testing.T) {
 				}
 			}
 			for ticks := 1; ; ticks++ {
-				tick := reconcileBlockIndex(t, service, "")
-				if tick.Documents+tick.Items+tick.ItemBlocks+tick.OwedDocuments+tick.OwedItems+tick.OwedItemBlocks == 0 {
+				tick, items := indexOwed(t, service)
+				if items+tick.Documents+tick.Items+tick.OwedDocuments+tick.OwedItems == 0 {
 					break
 				}
 				if ticks == 16 {

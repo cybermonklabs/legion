@@ -65,7 +65,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 		var cursors, queues, tree bool
 		if err := h.DB.Pool.QueryRow(ctx, `select
 			not exists(select from refs_one_source_seed_cursor where done_at is null),
-			not exists(select from refs_forms_owed where kind <> 'message')
+			not exists(select from refs_forms_owed where kind = 'artifact')
 			and not exists(select from refs_decisions_forms_owed where kind <> 'message')
 			and not exists(select from refs_decisions_forms_seed_owed where kind <> 'message')
 			and not exists(select from refs_store_forms_owed where kind <> 'message')
@@ -102,8 +102,7 @@ func (h Harness) Warm(ctx context.Context, p Process, label string) error {
 			not exists(`+refs.OwedBlockIndexDebts+`),
 			not exists(select from block_grammar_owed where kind <> 'message'),
 			not exists(select from refs_grammar_owed where kind <> 'message'),
-			not exists(select from comment_block_state where owed_at is not null)
-			and not exists(select from ask_block_state where owed_at is not null),
+			not exists(select from refs_forms_owed where kind in ('comment', 'ask')),
 			not exists(select from doc_settlements_pending)`, refs.BlockIndexMarkingRule).Scan(
 			&documentsEmpty, &blockGrammarEmpty, &refsGrammarEmpty, &itemBlocksEmpty, &settlementsEmpty); err != nil {
 			return err

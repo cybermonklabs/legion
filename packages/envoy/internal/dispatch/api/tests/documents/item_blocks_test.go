@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -75,16 +74,8 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Older comment", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Old one.\n\nOld two."}, "alice")
-	for _, statement := range []string{
-		`delete from comment_blocks where comment_id = $1`,
-		`delete from comment_block_texts where comment_id = $1`,
-		`update comment_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where comment_id = $1`,
-		`update comments set edited_at = now() where id = $1`,
-	} {
-		if _, err := database.Pool.Exec(context.Background(), statement, comment.ID); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+	apitest.ForgetCommentParts(t, database, comment.ID)
+	apitest.SeedExec(t, database, "edit the comment as a build that kept no earlier words", `update comments set edited_at = now() where id = $1`, comment.ID)
 	owed := apitest.OweBlockGrammar(t, database, "comment", comment.ID)
 	if indexed, err := refs.ReindexOwed(context.Background(), database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
 		t.Fatalf("reindex the comment = %v (%v), want it indexed", indexed, err)
@@ -113,7 +104,7 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 // and refs.ReindexOwed reads at coalesce(edited_at, created_at), as it reads every comment's and
 // ask's text (refs/rebuild.go, sourceText). What the queue holds a row for is a build whose
 // grammar reads the stored body otherwise, so the post is left as such a build left it: one
-// block's stored sum is not the sum this build reads, and one block this build reads is stored by
+// block ends before the one that this build reads, and one block that this build reads is stored by
 // nothing.
 func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	t.Parallel()
@@ -125,14 +116,10 @@ func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	if edited.EditedAt == nil || !edited.EditedAt.After(message.CreatedAt) {
 		t.Fatalf("the message's edit at %v is not after it was sent at %s", edited.EditedAt, message.CreatedAt)
 	}
-	for _, statement := range []string{
-		`update comment_blocks set text_sha256 = 'the older grammar''s sum' where comment_id = $1 and block_id = 'b2'`,
-		`delete from comment_blocks where comment_id = $1 and block_id = 'b3'`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement, message.ID); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
+	apitest.SeedExec(t, database, "leave the message as an older grammar read it", `
+		update text_editions set part_ids = part_ids[1:2], part_types = part_types[1:2], part_made = part_made[1:2], part_changed = part_changed[1:2],
+			part_from = part_from[1:2], part_to = array[part_to[1], part_to[2] - 1]
+		where comment_id = $1 and words_in = 'item'`, message.ID)
 
 	owed := apitest.OweBlockGrammar(t, database, "comment", message.ID)
 	if indexed, err := refs.ReindexOwed(ctx, database.Pool.Begin, owed, apitest.TestOrigins); err != nil || !indexed {
@@ -813,24 +800,20 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("a missing comment: status=%d body=%s, want 404", missing.Code, missing.Body.String())
 	}
 
-	stillOwed := func(step, table, column, id string) {
+	stillOwed := func(step, id string) {
 		t.Helper()
 		var owed bool
-		if err := database.Pool.QueryRow(context.Background(),
-			`select owed_at is not null from `+table+` where `+column+` = $1`, id).Scan(&owed); err != nil || !owed {
+		if err := database.Pool.QueryRow(context.Background(), `select exists (select from refs_forms_owed where kind = 'comment' and id = $1::uuid)`, id).Scan(&owed); err != nil || !owed {
 			t.Fatalf("%s: owed after the read = %v (%v), want still owed", step, owed, err)
 		}
 	}
-	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, comment.ID); err != nil {
-		t.Fatalf("owe the comment an index: %v", err)
-	}
+	apitest.OweItemIndex(t, database, refs.ItemComment, comment.ID)
 	owed, _ := read("an owed comment", "/api/v1/comments/"+comment.ID+"/blocks", true)
-	requireRead("an owed comment", owed, "comment", comment.ID, new(2), false, "")
-	stillOwed("an owed comment", "comment_block_state", "comment_id", comment.ID)
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comment_block_state set owed_at = null, body_sha256 = $2 where comment_id = $1`, comment.ID, itemblocks.BodySHA256("another body")); err != nil {
-		t.Fatalf("index the comment from another body: %v", err)
-	}
+	requireRead("an owed comment", owed, "comment", comment.ID, new(2), true, apitest.DescribeItemBlocks(edited.Blocks))
+	stillOwed("an owed comment", comment.ID)
+	apitest.SeedExec(t, database, "save the comment as a build that indexes none", `
+		with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+		update comments set body = 'Another body.' where id = $1::uuid`, comment.ID)
 	stale, _ := read("a comment indexed from another body", "/api/v1/comments/"+comment.ID+"/blocks", true)
 	requireRead("a comment indexed from another body", stale, "comment", comment.ID, new(2), false, "")
 
@@ -868,12 +851,10 @@ func TestTheBlocksRoutesListAnItemsBlocks(t *testing.T) {
 		t.Fatalf("a non-uuid message id: status=%d body=%s, want 400 MESSAGE_ID_INPUT", malformed.Code, malformed.Body.String())
 	}
 
-	if _, err := database.Pool.Exec(context.Background(), `update comment_block_state set owed_at = now() where comment_id = $1`, message.ID); err != nil {
-		t.Fatalf("owe the message an index: %v", err)
-	}
+	apitest.OweItemIndex(t, database, refs.ItemComment, message.ID)
 	owedMessage, _ := read("an owed message", "/api/v1/messages/"+message.ID+"/blocks", true)
-	requireRead("an owed message", owedMessage, "comment", message.ID, new(1), false, "")
-	stillOwed("an owed message", "comment_block_state", "comment_id", message.ID)
+	requireRead("an owed message", owedMessage, "comment", message.ID, new(1), true, apitest.DescribeItemBlocks(onIssue.Blocks))
+	stillOwed("an owed message", message.ID)
 }
 
 // A direct message has no address, so none of its blocks can be named: the references route

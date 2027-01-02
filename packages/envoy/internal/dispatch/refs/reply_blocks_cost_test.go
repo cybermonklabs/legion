@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -63,18 +64,20 @@ func TestReplyBlocksAtACutReadTheRepliesNamedAndNotTheTable(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	kinds := []string{string(ItemComment), string(ItemAsk)}
-	for _, table := range []string{"comments", "asks", "comment_blocks", "ask_blocks", "graph_nodes", "events"} {
+	for _, table := range []string{"comments", "asks", "comment_blocks", "ask_blocks", "text_editions", "graph_nodes", "events"} {
 		storetest.PastTheTriggersWithoutTimeout(t, database, `alter table `+table+` set (autovacuum_enabled = false)`)
 	}
 	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into projects (key, name, default_assignee) values ('RBLOCK', 'RBLOCK', 'alice')`)
 	storetest.PastTheTriggersWithoutTimeout(t, database, `insert into issues (key, project_key, number, title, created_by, rank)
 		values ('RBLOCK-1', 'RBLOCK', 1, 'Threads', '{"kind":"user","id":"alice"}', 'U')`)
 	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockPosts+replyBlockWrites, kinds, 1, early, posts)
+	refstest.SeedEditions(t, database.Pool)
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze`); err != nil {
 		t.Fatal(err)
 	}
 	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockPosts+replyBlockWrites, kinds, early+1, posts, posts)
 	storetest.PastTheTriggersWithoutTimeout(t, database, replyBlockReplies+replyBlockWrites, kinds, replies)
+	refstest.SeedEditions(t, database.Pool)
 
 	cut := asof.CutAt(time.Now().Add(-30 * 24 * time.Hour))
 	reader := VisibilityArg(model.Actor{Kind: "user", ID: "alice"})

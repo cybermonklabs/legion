@@ -3,6 +3,7 @@ package refs
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -12,12 +13,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The index's lock of an item's block state row waits for its holder past the role's default
+// The index's lock of an item's present edition waits for its holder past the role's default
 // statement_timeout and gives its transaction back the bound in force before
 // (store.WriteBatch.QueueLockWait): another index of the item ahead holds the row through its
-// whole transaction (storetest.RequireLockWaitsPastTheRolesDefault). The item is a direct post
-// whose state row the index's own insert wrote and committed first, so the insert ahead of the
-// lock finds the row and waits on nothing.
+// whole transaction (storetest.RequireLockWaitsPastTheRolesDefault).
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheIndexsStateLockWaitsPastTheRolesDefault(t *testing.T) {
@@ -35,18 +34,25 @@ func TestTheIndexsStateLockWaitsPastTheRolesDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	indexing := ItemIndexing{kind: ItemComment, tables: tables, itemID: post}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		_, err := IndexItem(ctx, tx, ItemComment, post, "Held.", testOrigins, time.Now(), nil, nil)
+		return err
+	}); err != nil {
+		t.Fatalf("index the post: %v", err)
+	}
+	index, err := ReadItemIndex(ctx, database.Pool, ItemComment, post)
+	if err != nil {
+		t.Fatalf("read the post's index: %v", err)
+	}
+	indexing := ItemIndexing{kind: ItemComment, tables: tables, itemID: post, index: index}
 	state := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			indexing.queueStateLock(b)
+			indexing.queueEdition(b)
 			return nil
 		})
 	}
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return state(ctx, tx) }); err != nil {
-		t.Fatalf("write the post's block state: %v", err)
-	}
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
-		{Name: "an item's block state (ItemIndexing.queueStateLock)", Hold: state, Wait: state},
+		{Name: "an item's present edition (ItemIndexing.queueEdition)", Hold: state, Wait: state},
 	})
 }
 

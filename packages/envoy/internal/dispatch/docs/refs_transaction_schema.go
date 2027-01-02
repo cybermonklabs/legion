@@ -46,16 +46,6 @@ func (s *Service) reindexOwed(ctx context.Context, source refs.Owed) (bool, erro
 	return indexed, err
 }
 
-func (s *Service) indexOwedItemBlocks(ctx context.Context, item refs.OwedItemBlock) (bool, error) {
-	indexed, err := underIndexSchema(ctx, func(ctx context.Context) (bool, error) {
-		return refs.IndexOwedItemBlocks(ctx, s.beginIndexTransaction, item, s.origins)
-	})
-	if errors.Is(err, errIndexSchemaOvertaken) {
-		return false, nil
-	}
-	return indexed, err
-}
-
 func (s *Service) seedOneSourceBatch(ctx context.Context, limit int) (refs.OneSourceSeedBatch, error) {
 	return underIndexSchema(ctx, func(ctx context.Context) (refs.OneSourceSeedBatch, error) {
 		return refs.SeedOneSourceBatch(ctx, s.beginIndexTransaction, limit, s.origins, clock.Real())

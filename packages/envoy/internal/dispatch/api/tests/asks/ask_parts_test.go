@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
@@ -99,7 +101,9 @@ func seedAskPartIndex(t *testing.T, database *store.Store, askID string) {
 		`delete from ask_block_refs where ask_id = $1::uuid`,
 		`delete from ask_block_texts where ask_id = $1::uuid`,
 		`delete from ask_blocks where ask_id = $1::uuid`,
-		`update ask_block_state set revision = 0, next_block = 1, body_sha256 = null, owed_at = now() where ask_id = $1::uuid`,
+		`update ask_block_state set revision = 0, next_block = 1, body_sha256 = null where ask_id = $1::uuid`,
+		`with no_copy as (select set_config('dispatch.copy_mirrors', 'on', true) as set)
+			delete from text_editions e using no_copy where no_copy.set = 'on' and e.ask_id = $1::uuid`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement, askID); err != nil {
 			t.Fatalf("seed the part index of ask %s: %v", askID, err)
@@ -139,9 +143,9 @@ func rewordAsAnEarlierRelease(t *testing.T, database *store.Store, issueKey stri
 		t.Fatalf("encode the rewording's payload: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
+		with next as (update issues set last_seq = last_seq + 1 where key = $1 returning key, last_seq)
 		insert into events (issue_key, seq, type, actor, payload, notify)
-		select $1, coalesce(max(seq), 0) + 1, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false
-		from events where issue_key = $1
+		select key, last_seq, 'ask.edited', '{"kind":"session","id":"session-0123456789abcdef"}', $2::jsonb, false from next
 	`, issueKey, payload); err != nil {
 		t.Fatalf("append the rewording's ask.edited: %v", err)
 	}
@@ -499,24 +503,47 @@ func TestAWriteCannotMintOrMoveAnAskPartID(t *testing.T) {
 
 func TestAnAskWhoseIndexIsBehindItsRowCarriesNoWrongPartIDs(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Parts behind the row", "A spec")
-	ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
-		map[string]string{"label": "Yes", "description": "Monday."},
-		map[string]string{"label": "No", "description": "Later."})
-	if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
-		t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
-	}
+	for _, read := range []struct {
+		name string
+		by   func(t *testing.T, handler http.Handler, database *store.Store, ask model.Ask)
+	}{
+		{"the drain reads its words", func(t *testing.T, _ http.Handler, database *store.Store, ask model.Ask) {
+			apitest.IndexAsOwed(t, database, refs.ItemAsk, ask.ID)
+		}},
+		{"a person answers it", func(t *testing.T, handler http.Handler, _ *store.Store, ask model.Ask) {
+			answered := apitest.AnswerPartAsk(t, handler, ask, "alice", []string{"No"}, "")
+			if answered.Answer == nil || !slices.Equal(answered.Answer.Selected, []string{"No"}) {
+				t.Fatalf("the answer of an ask whose index is behind its row = %+v, want No", answered.Answer)
+			}
+		}},
+	} {
+		t.Run(read.name, func(t *testing.T) {
+			t.Parallel()
+			handler, database := testserver.NewTestHandlerWithStore(t)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Parts behind the row", "A spec")
+			ask := apitest.CreatePartAsk(t, handler, issue.Key, "Ship on Monday?",
+				map[string]string{"label": "Yes", "description": "Monday."},
+				map[string]string{"label": "No", "description": "Later."})
+			if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); !reflect.DeepEqual(got, []string{"b2", "b3"}) {
+				t.Fatalf("the opened ask's option ids = %v, want b2 and b3", got)
+			}
 
-	rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
-		[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
+			rewordAsAnEarlierRelease(t, database, issue.Key, ask, "Ship on Tuesday?",
+				[]model.AskOption{{Label: "Tuesday", Description: "Ship it."}, {Label: "No", Description: "Later."}})
 
-	behind := testserver.ReadPartAsk(t, handler, ask.ID)
-	if got := askOptionIDs(behind); !reflect.DeepEqual(got, []string{"", "b3"}) {
-		t.Fatalf("the option ids of an ask whose index is behind its row = %v, want none for the option no part stands for and b3 for the one the rewording left", got)
-	}
-	if behind.Revision != 1 {
-		t.Fatalf("the ask's revision = %d, want 1, the revision its parts have reached", behind.Revision)
+			behind := testserver.ReadPartAsk(t, handler, ask.ID)
+			if got := askOptionIDs(behind); !reflect.DeepEqual(got, []string{"", ""}) {
+				t.Fatalf("the option ids of an ask whose index is behind its row = %v, want none", got)
+			}
+			if behind.Revision != 1 {
+				t.Fatalf("the ask's revision = %d, want 1, the revision its parts have reached", behind.Revision)
+			}
+
+			read.by(t, handler, database, behind)
+			if got := askOptionIDs(testserver.ReadPartAsk(t, handler, ask.ID)); len(got) != 2 || got[1] != "b3" {
+				t.Fatalf("the option ids after %s = %v, want b3 for the option the rewording left", read.name, got)
+			}
+		})
 	}
 }
 

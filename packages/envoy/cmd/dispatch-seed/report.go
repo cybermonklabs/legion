@@ -37,7 +37,7 @@ var reportTables = []string{
 	"architecture_snapshots", "components", "component_depends",
 	"artifacts", "artifact_versions", "document_blocks", "document_block_texts",
 	"document_block_versions", "document_indexed_versions", "asks", "ask_followers", "ask_blocks",
-	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments",
+	"ask_block_texts", "ask_block_state", "ask_block_refs", "comments", "text_editions",
 	"comment_blocks", "comment_block_texts", "comment_block_state", "refs", "block_refs", "comment_block_refs",
 	"events", "embeddings", "embedding_queue", "search_term_stats", "search_term_totals",
 	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",

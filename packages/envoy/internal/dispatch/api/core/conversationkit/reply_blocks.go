@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // DeleteEventReplyBlock returns a copy of block without its text and quote, as a deleted comment's or message's event carries it.
@@ -74,7 +75,7 @@ func (s *Server) PlanReplyBlock(
 	node, excerpt, found := "", "", false
 	if repair.Owed() {
 		node, excerpt, found = repair.Block(blockID)
-	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, itemID, blockID); err != nil {
+	} else if node, excerpt, found, err = refs.CurrentItemBlock(ctx, q, who, kind, itemID, blockID, s.Deps.Origins); err != nil {
 		return refs.ItemRepair{}, nil, err
 	}
 	if !found {
@@ -119,7 +120,7 @@ func ReplyQuoteRefusal(code apicode.Code, field string, block, quote *string, oc
 	return nil
 }
 
-func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, comments ...*model.Comment) error {
+func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Actor, origins text.Origins, comments ...*model.Comment) error {
 	ids := map[refs.ItemKind][]string{}
 	var direct []string
 	viewer, held := core.ViewerFrom(ctx)
@@ -136,7 +137,7 @@ func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Ac
 	}
 	blocks := make(map[string]*model.ReplyBlock, len(ids))
 	if len(direct) != 0 {
-		found, err := refs.DirectReplyBlocks(ctx, q, who, access.VisibilityArgument(viewer), direct)
+		found, err := refs.DirectReplyBlocks(ctx, q, who, access.VisibilityArgument(viewer), direct, origins)
 		if err != nil {
 			return err
 		}
@@ -144,7 +145,7 @@ func HydrateCommentReplyBlocks(ctx context.Context, q core.Queryer, who model.Ac
 	}
 	seesStatusProject := statusProjectSight(ctx)
 	for owner, owned := range ids {
-		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject)
+		found, err := refs.ReplyBlocks(ctx, q, who, owner, owned, seesStatusProject, origins)
 		if err != nil {
 			return err
 		}
@@ -165,7 +166,7 @@ func statusProjectSight(ctx context.Context) func(string) bool {
 	return nil
 }
 
-func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, comments []model.Comment) (func(), error) {
+func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor, origins text.Origins, comments []model.Comment) (func(), error) {
 	kinds := [...]refs.ItemKind{refs.ItemAsk, refs.ItemComment}
 	var ids [len(kinds)][]string
 	var direct []string
@@ -189,13 +190,13 @@ func queueCommentReplyBlocks(ctx context.Context, b *pgx.Batch, who model.Actor,
 	}
 	var blocks [len(kinds) + 1]map[string]*model.ReplyBlock
 	if len(direct) != 0 {
-		if err := refs.QueueDirectReplyBlocks(b, who, access.VisibilityArgument(viewer), direct, &blocks[len(kinds)]); err != nil {
+		if err := refs.QueueDirectReplyBlocks(b, who, access.VisibilityArgument(viewer), direct, origins, &blocks[len(kinds)]); err != nil {
 			return nil, err
 		}
 	}
 	seesStatusProject := statusProjectSight(ctx)
 	for index, kind := range kinds {
-		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, &blocks[index]); err != nil {
+		if err := refs.QueueReplyBlocks(b, who, kind, ids[index], seesStatusProject, origins, &blocks[index]); err != nil {
 			return nil, err
 		}
 	}

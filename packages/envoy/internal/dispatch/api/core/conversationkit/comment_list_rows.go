@@ -156,7 +156,7 @@ func (s *Server) updateCommentList(ctx context.Context, who model.Actor, kept *c
 		asked[index] = model.Comment{ID: row.Id, RepliesToBlock: &row.RepliesToBlock}
 		replies = append(replies, &asked[index])
 	}
-	if err := HydrateCommentReplyBlocks(ctx, tx, core.EveryReader, replies...); err != nil {
+	if err := HydrateCommentReplyBlocks(ctx, tx, core.EveryReader, s.Deps.Origins, replies...); err != nil {
 		return nil, err
 	}
 	var scopes map[string]commentScopes

@@ -455,19 +455,20 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 			id, key, w.encode(alice), body, postedAt)
 		w.event(issueOwned(key), "comment.created", alice, commentPayload(current), made)
 		for _, change := range edits {
-			if !change.at.Before(began) {
-				w.keepReplacedBody("comment_id", id, current.Body, change.at)
+			const set = `body = $2, edited_at = $3`
+			if change.at.Before(began) {
+				w.exec(`update comments set `+set+` where id = $1`, id, change.body, change.at)
+			} else {
+				w.replaceBody("comments", id, current.Body, change.at.Add(time.Millisecond), set, change.body, change.at)
 			}
 			stamp := change.at.Format(time.RFC3339Nano)
 			current.Body, current.EditedAt = change.body, &stamp
-			w.exec(`update comments set body = $2, edited_at = $3 where id = $1`, id, change.body, change.at)
 			w.event(issueOwned(key), "comment.edited", alice, commentPayload(current), change.at)
 		}
 		if deletedAt != nil {
-			w.keepReplacedBody("comment_id", id, current.Body, *deletedAt)
+			w.replaceBody("comments", id, current.Body, deletedAt.Add(time.Millisecond),
+				`body = '', suggestion = null, deleted_at = $2, deleted_by = $3`, *deletedAt, w.encode(alice))
 			current.Body, current.DeletedAt, current.DeletedBy = "", deletedAt, &alice
-			w.exec(`update comments set body = '', suggestion = null, deleted_at = $2, deleted_by = $3 where id = $1`,
-				id, *deletedAt, w.encode(alice))
 			w.event(issueOwned(key), "comment.deleted", alice, commentPayload(current), *deletedAt)
 		}
 	}
@@ -477,15 +478,13 @@ func TestTheShadowsGiveAPostsPresentDeletedAtAndItsBodyAtTheCut(t *testing.T) {
 			id, key, w.encode(alice), body, made)
 		w.event(issueOwned(key), "message.created", alice, messagePayload(current), made)
 		for _, change := range edits {
-			w.keepReplacedBody("message_id", id, current.Body, change.at)
+			w.replaceBody("messages", id, current.Body, change.at.Add(time.Millisecond), `body = $2, edited_at = $3`, change.body, change.at)
 			current.Body, current.EditedAt = change.body, &change.at
-			w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, id, change.body, change.at)
 			w.event(issueOwned(key), "message.edited", alice, messagePayload(current), change.at)
 		}
 		if deletedAt != nil {
-			w.keepReplacedBody("message_id", id, current.Body, *deletedAt)
+			w.replaceBody("messages", id, current.Body, deletedAt.Add(time.Millisecond), `body = '', deleted_at = $2, deleted_by = $3`, *deletedAt, w.encode(alice))
 			current.Body, current.DeletedAt, current.DeletedBy = "", deletedAt, &alice
-			w.exec(`update messages set body = '', deleted_at = $2, deleted_by = $3 where id = $1`, id, *deletedAt, w.encode(alice))
 			w.event(issueOwned(key), "message.deleted", alice, messagePayload(current), *deletedAt)
 		}
 	}
@@ -613,8 +612,8 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		messageID = "00000000-0000-4000-8000-0000000000e2"
 	)
 	comment := newComment(commentID, key, alice, "draft", made)
-	w.exec(`insert into comments (id, issue_key, author, body, created_at, edited_at) values ($1, $2, $3, 'final', $4, $5)`,
-		commentID, key, w.encode(alice), made.Add(time.Millisecond), second)
+	w.exec(`insert into comments (id, issue_key, author, body, created_at) values ($1, $2, $3, 'draft', $4)`,
+		commentID, key, w.encode(alice), made.Add(time.Millisecond))
 	w.event(issueOwned(key), "comment.created", alice, commentPayload(comment), made)
 	message := model.Message{ID: messageID, IssueKey: &key, Author: alice, Body: "draft", CreatedAt: made, Deliveries: []model.MessageDelivery{}}
 	w.exec(`insert into messages (id, issue_key, author, body, created_at) values ($1, $2, $3, 'draft', $4)`,
@@ -632,13 +631,10 @@ func TestABodyAtACutBetweenTwoOverlappingEditsIsTheFirstEditsBody(t *testing.T) 
 		stamp := edit.at.Format(time.RFC3339Nano)
 		comment.Body, comment.EditedAt = edit.body, &stamp
 		w.event(issueOwned(key), "comment.edited", alice, commentPayload(comment), edit.at)
-		w.exec(`insert into post_body_history (comment_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
-			commentID, edit.replaced, w.encode(alice), edit.kept)
+		w.replaceBody("comments", commentID, edit.replaced, edit.kept, `body = $2, edited_at = $3`, edit.body, edit.at)
 		message.Body, message.EditedAt = edit.body, &edit.at
 		w.event(issueOwned(key), "message.edited", alice, messagePayload(message), edit.at)
-		w.exec(`insert into post_body_history (message_id, body, edited_by, edited_at) values ($1, $2, $3, $4)`,
-			messageID, edit.replaced, w.encode(alice), edit.kept)
-		w.exec(`update messages set body = $2, edited_at = $3 where id = $1`, messageID, edit.body, edit.at)
+		w.replaceBody("messages", messageID, edit.replaced, edit.kept, `body = $2, edited_at = $3`, edit.body, edit.at)
 	}
 
 	for _, row := range []struct {

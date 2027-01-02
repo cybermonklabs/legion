@@ -252,11 +252,8 @@ func TestCrossProjectRelatedSkipsAsksThatDoNotQualify(t *testing.T) {
 	retracted := asks.Change{State: asks.StateResolved, Resolution: &retraction}
 	retracted.Who, retracted.At, retracted.Event = retraction.Actor, retraction.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, resolved, retracted)
-	if tag, err := database.Pool.Exec(context.Background(),
-		`update ask_block_state set owed_at = null, windows_owed_at = null where ask_id = $1`,
-		resolved); err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("clear the index marks of the settled ask %s: %v (%d rows)", resolved, err, tag.RowsAffected())
-	}
+	apitest.SeedExec(t, database, "clear the index marks of the settled ask",
+		`delete from refs_forms_owed where kind in ('ask', 'ask_windows') and id = $1::uuid`, resolved)
 
 	requested := apitest.SessionRequest(t, handler, http.MethodPost,
 		"/api/v1/artifacts/"+owner.PrimaryArtifactID+"/approval-requests", map[string]any{"actor": apitest.SessionActor()})

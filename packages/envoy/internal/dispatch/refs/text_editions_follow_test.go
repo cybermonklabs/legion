@@ -312,7 +312,7 @@ func TestTheFollowOfTextEditionsReadsItsOwnRows(t *testing.T) {
 		made := []text{{"a new comment", "comment", posted}, {"a new question", "ask", asked.ID}}
 		each("no other text", made...)
 		w.followReader().rolledBack(func(tx pgx.Tx, readBy func(statement string, args ...any) (any, map[string]int)) {
-			if _, err := tx.Exec(t.Context(), `alter function text_editions_follow(text, uuid, boolean) reset enable_seqscan`); err != nil {
+			if _, err := tx.Exec(t.Context(), `alter function text_editions_follow_rows(text, uuid, boolean) reset enable_seqscan`); err != nil {
 				t.Fatal(err)
 			}
 			if outcome, read := readBy(follow, "comment", posted); outcome != "right" || read["comment_block_texts"] == 0 {

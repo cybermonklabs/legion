@@ -49,6 +49,7 @@ const presentBodyQuery = `
 	          where (l.issue_key = $2 and l.seq > $4 or l.artifact_id = $3::uuid and l.seq > $4)
 	            and case when l.type = any($5::text[]) then l.payload->>'id' = $1 end)`
 
+// historyBodyQuery takes the kept bodies of the post, a table with the columns id and body, oldest first by id.
 const historyBodyQuery = `
 	with post as (
 	       select coalesce(min(t.event_seq), $6::integer) as created

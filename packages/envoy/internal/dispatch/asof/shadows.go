@@ -252,7 +252,7 @@ func rewriteAfterCut(events, rewrites, cut string) string {
 }
 
 // postBodyAtCut is the body a comment or a message had at the cut, by decision 2's one clock,
-// the events'. post is the row's alias and column post_body_history's column that names it;
+// the events'. post is the row's alias and history the select of its kept bodies, oldest first;
 // newest is the alias of its newest state event at the cut and later the alias of its first
 // edit or delete event after the cut (rewriteAfterCut; each with no row when there is none);
 // events is the read of the post's state events and rewrites its edit and delete types (a SQL
@@ -267,14 +267,12 @@ func rewriteAfterCut(events, rewrites, cut string) string {
 //   - An edit made before that history began (no row holds what it replaced): the body of the
 //     newest event at the cut, unless that event cut it at 32,000 UTF-16 units
 //     (body_truncated), which the answer names absent (reason T).
-func postBodyAtCut(post, column, newest, later, events, rewrites, cut string) string {
+func postBodyAtCut(post, history, newest, later, events, rewrites, cut string) string {
 	return `case
 			when ` + post + `.deleted_at is not null then ''
 			when ` + later + `.id is null then ` + post + `.body
 			when ` + later + `.created_at >= ` + postHistoryBegan + ` then coalesce((
-				select h.body from public.post_body_history h
-				where h.` + column + ` = ` + post + `.id
-				order by h.edited_at, h.id
+				` + history + `
 				offset ` + historyEventsCount(events, rewrites, cut) + ` limit 1), '')
 			when coalesce((` + newest + `.payload->>'body_truncated')::boolean, false) then ''
 			else coalesce(` + newest + `.payload->>'body', '')

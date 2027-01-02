@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -118,6 +119,19 @@ func reconcileBlockIndex(t *testing.T, service *Service, cursor string) BlockInd
 		t.Fatalf("block index tick: %v", err)
 	}
 	return tick
+}
+
+// indexOwed runs the pass over the forms queue, which owes the comments and the questions their index, and then a
+// tick of the block index. It says how many items the two indexed.
+func indexOwed(t *testing.T, service *Service) (tick BlockIndexTick, items int) {
+	t.Helper()
+	forms, _, err := service.reconcileRefsForms(context.Background(), refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead(), 0, clock.Real())
+	if err != nil {
+		t.Fatalf("forms pass: %v", err)
+	}
+	tick = reconcileBlockIndex(t, service, "")
+	tick.Documents += forms.Documents
+	return tick, forms.Texts + tick.Texts
 }
 
 func holderOf(t *testing.T, service *Service, artifactID, reference string) string {
@@ -1005,7 +1019,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		values ('CORE-1', '{"kind":"user","id":"alice"}', E'Alpha.\n\nBeta.\n\nGamma.', $1)
 		returning id::text`, editedFirstAt)
 
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 4 || tick.OwedItemBlocks != 0 || tick.Items != 0 {
+	if tick, items := indexOwed(t, service); items != 4 || tick.Items != 0 {
 		t.Fatalf("first tick = %#v, want the four items' blocks indexed and none owed", tick)
 	}
 	blocks := itemBlocksOf(t, database, "comment", comment)
@@ -1057,12 +1071,15 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 	}
 
 	if _, err := database.Pool.Exec(ctx, `
+		with kept as (
+			insert into post_body_history (comment_id, body, edited_by, edited_at) select id, body, author, $2 from comments where id = $1::uuid
+		)
 		update comments set body = E'Gamma.\n\nAlpha.\n\nBeta, reworded, cites dispatch://CORE-2.\n\nDelta.', edited_at = $2
 		where id = $1::uuid
 	`, edited, editedAt); err != nil {
 		t.Fatalf("edit the comment: %v", err)
 	}
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 || tick.OwedItemBlocks != 0 {
+	if tick, items := indexOwed(t, service); items != 1 {
 		t.Fatalf("tick after the edit = %#v, want the edited comment's blocks indexed and none owed", tick)
 	}
 	blocks = itemBlocksOf(t, database, "comment", edited)
@@ -1090,7 +1107,7 @@ func TestTheBlockIndexIndexesItemsAnOlderBuildWrote(t *testing.T) {
 		t.Fatalf("refs from the edited comment = %#v, want one edge to CORE-2 at %s", got, editedAt)
 	}
 
-	if again := reconcileBlockIndex(t, service, ""); again.ItemBlocks != 0 || again.OwedItemBlocks != 0 {
+	if again, items := indexOwed(t, service); items != 0 {
 		t.Fatalf("third tick = %#v, want nothing owed", again)
 	}
 }
@@ -1107,7 +1124,7 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	`).Scan(&comment); err != nil {
 		t.Fatalf("write the comment: %v", err)
 	}
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 {
+	if tick, items := indexOwed(t, service); items != 1 {
 		t.Fatalf("first tick = %#v, want the comment indexed", tick)
 	}
 	before := itemBlocksOf(t, database, "comment", comment)
@@ -1118,7 +1135,7 @@ func TestTheBlockIndexReindexesItemsRebuildRefsOwed(t *testing.T) {
 	if report.ItemsOwed != 1 {
 		t.Fatalf("rebuild report = %#v, want the one comment owed", report)
 	}
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 || tick.OwedItemBlocks != 0 {
+	if tick, items := indexOwed(t, service); items != 1 {
 		t.Fatalf("tick after rebuild-refs = %#v, want the comment indexed and none owed", tick)
 	}
 	if after := itemBlocksOf(t, database, "comment", comment); !reflect.DeepEqual(after, before) {
@@ -1209,8 +1226,8 @@ func TestAnItemWrittenBeforeThisChangeGetsWindowsFromOnePass(t *testing.T) {
 	document := createOwedDocument(t, database, service, "CORE-1", "", "notes", "# Notes\n\nA paragraph of the document.\n", "")
 	settle(t, database, document)
 	comment, message, ask := seedItemsWithBlocks(t, database)
-	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 || tick.ItemBlocks != 3 {
-		t.Fatalf("first tick = %#v, want the document and the three items indexed", tick)
+	if tick, items := indexOwed(t, service); tick.Documents != 1 || items < 3 {
+		t.Fatalf("first tick = %#v, and %d items are indexed, want the document and the three items", tick, items)
 	}
 	owners := map[string]string{
 		document:             refs.DocumentWindowKind,
@@ -1552,7 +1569,7 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment, _, _ := seedItemsWithBlocks(t, database)
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 3 {
+	if tick, items := indexOwed(t, service); items != 3 {
 		t.Fatalf("first tick = %#v, want the three items indexed", tick)
 	}
 	owner := "comment/" + comment
@@ -1572,7 +1589,7 @@ func TestABuildThatWritesNoWindowLeavesWindowsTheTickRewrites(t *testing.T) {
 	`, comment); err != nil {
 		t.Fatalf("edit the comment: %v", err)
 	}
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 1 {
+	if tick, items := indexOwed(t, service); items != 1 {
 		t.Fatalf("the tick that indexed the edit = %#v, want the comment's blocks indexed", tick)
 	}
 	if _, err := database.Pool.Exec(ctx, `
@@ -1616,7 +1633,7 @@ func TestRetirementWaitsForACurrentWindow(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	comment, _, _ := seedItemsWithBlocks(t, database)
-	if tick := reconcileBlockIndex(t, service, ""); tick.ItemBlocks != 3 {
+	if tick, items := indexOwed(t, service); items != 3 {
 		t.Fatalf("first tick = %#v, want the three items indexed", tick)
 	}
 	if _, err := database.Pool.Exec(ctx, `select embeddings_enqueue('comment', $1, 'The first paragraph.')`, comment); err != nil {

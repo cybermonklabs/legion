@@ -73,8 +73,12 @@ func askPart(partType, partText string) itemblocks.Block {
 // another person gives is a part of its own and no part records a maker who did not make it. The
 // maker the part row keeps is askPartMakers'.
 func askAnswerPart(answer model.AskAnswer) itemblocks.Block {
-	part := askPart(AskAnswerPart, answer.Line())
-	part.Hash = itemblocks.Hash(AskAnswerPart + "\n" + answer.User + "\n" + part.Text)
+	return answerPartBy(answer.User, answer.Line())
+}
+
+func answerPartBy(user, line string) itemblocks.Block {
+	part := askPart(AskAnswerPart, line)
+	part.Hash = itemblocks.Hash(AskAnswerPart + "\n" + user + "\n" + line)
 	return part
 }
 
@@ -85,31 +89,13 @@ func askOptionText(option model.AskOption) string {
 	return option.Label + askOptionJoin + option.Description
 }
 
-// askPartMakers is the maker each part records in ask_blocks.made_by, in AskParts' order: null
-// for the question and every option, which the ask's author made, and the answerer for the answer
-// part, who is not the ask's author (askAnswerer). A part keeps the maker it was written with
-// while its text stands, as it keeps its text.
-func askPartMakers(ask model.Ask, parts []itemblocks.Block) ([]*string, error) {
-	if ask.Answer == nil || len(parts) == 0 {
-		return nil, nil
-	}
-	encoded, err := json.Marshal(askAnswerer(*ask.Answer))
-	if err != nil {
-		return nil, fmt.Errorf("encode the answerer of ask %s: %w", ask.ID, err)
-	}
-	maker := string(encoded)
-	makers := make([]*string, len(parts))
-	makers[len(parts)-1] = &maker
-	return makers, nil
-}
-
 // askAnswerer is who wrote answer, the person its row names: the maker its answer part records
 // (askPartMakers), and the writer that part's short ids resolve for (askPartPairs).
 func askAnswerer(answer model.AskAnswer) model.Actor {
 	return model.Actor{Kind: "user", ID: answer.User}
 }
 
-// askPartsSum is the ask's ask_block_state.body_sha256: an ask has no body to hash, so the state
+// askPartsSum is the text_sha256 of an edition of an ask: an ask has no body to hash, so the edition
 // records the hash of its parts' identity hashes, in order. Each is a fixed-length hex of the
 // part's type and text, so no two readings of different parts give one sum.
 func askPartsSum(parts []itemblocks.Block) string {
@@ -330,19 +316,16 @@ func planAskParts(
 // every plan of them takes it, the owed repair's (planAskIfOwed) and a write's own
 // (PlanAskParts) alike.
 func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Reader, indexed AskText) (itemBlockSource, error) {
-	makers, err := askPartMakers(ask, parts)
-	if err != nil {
-		return itemBlockSource{}, err
-	}
 	answered := r
+	var answeredBy *string
 	if ask.Answer != nil {
-		answered = r.writtenBy(askAnswerer(*ask.Answer))
+		answered, answeredBy = r.writtenBy(askAnswerer(*ask.Answer)), &ask.Answer.User
 	}
 	return itemBlockSource{
-		blocks:  parts,
-		bodySum: sum,
-		origins: r.origins,
-		madeBy:  makers,
+		blocks:     parts,
+		bodySum:    sum,
+		origins:    r.origins,
+		answeredBy: answeredBy,
 		ids: func(stored []itemblocks.Stored, next []itemblocks.Block, _, counter int) ([]string, int, error) {
 			ids, counter := itemblocks.Align(stored, next, counter, []string{AskAnswerPart})
 			return ids, counter, nil
@@ -418,8 +401,8 @@ func askLinkTexts(ctx context.Context, q store.Queryer, askID string) ([]string,
 }
 
 // planAskIfOwed is PlanItemIfOwed for an ask: it plans the index of the ask's parts when they
-// are owed, which is when its state row is missing (a build older than the part index wrote the
-// ask), owed (owed_at set by such a build's write, or by rebuild-refs), or indexed from other
+// are owed, which is when its state row is missing (no index has read the
+// ask), owed (its row in refs_forms_owed, which a write without an index sets, or rebuild-refs), or indexed from other
 // parts than the ask holds now, and the reconciliation of the question's own references with
 // them, dated the time the ask was last written, which the repair queues after the parts
 // (ItemRepair.Queue): so it settles the ask's row of the forms queue after the ask's whole text
@@ -431,8 +414,8 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var sum *string
 	var author []byte
 	scanned, err := scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns()+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
-		from asks a left join ask_block_state s on s.ask_id = a.id
+		select `+askPartColumns()+`, e.ask_id is not null, exists (select from refs_forms_owed o where o.kind = 'ask' and o.id = a.id), e.text_sha256, a.author
+		from asks a left join text_editions e on e.ask_id = a.id and e.words_in = 'item'
 		where a.id = $1::uuid
 	`, askID), askID, &stated, &owed, &sum, &author)
 	if err != nil {
@@ -525,9 +508,10 @@ type AskIDs struct {
 // and the identity hash of its own text (AskParts, which salts an answer's with its answerer),
 // never by its place among the parts. Each stored part stands for one of them, so an ask
 // holding one option twice gives its two parts' ids in order, as the index gave them
-// (itemblocks.Align). An option or an answer no stored part stands for - the index is behind the
-// ask's row, or the options are an event payload's and the ask has moved past them - carries no
-// id rather than another part's; the revision the ask's parts have reached is still its own. An
+// (itemblocks.Align). An option or an answer no stored part stands for - the options are an event
+// payload's, say, and the ask has moved past them - carries no id rather than another part's. While
+// the index is behind the ask's row, no part stands for any of them (AskPartRowsStatement); the
+// revision the ask's parts have reached is still its own. An
 // ask with no state row, which no build with the part index has written, carries no id and
 // revision 0, so a read of an ask never depends on the index being current.
 func QueueAskPartRows(b *pgx.Batch, askIDs []string) func(model.Ask) AskIDs {
@@ -589,19 +573,17 @@ func (stored storedAskParts) idsOf(parts []itemblocks.Block) []string {
 	return ids
 }
 
-// AskPartRowsStatement reads the indexed parts of each ask, one row per ask with a state row,
-// with the parts of each as arrays in position order, as a comment's blocks are read; an ask
-// whose state row holds no part yet reads as an empty list. One statement for the whole list
+// AskPartRowsStatement reads the present edition of each ask, one row per ask that has one, with its parts as
+// arrays in AskParts' order. An edition has no sums of its own, so they come from the ask's own words, and an
+// ask that has changed since its edition was made has none. One statement for the whole list
 // (QueueAskPartRows, and the Inbox's one read, which splices it in over the asks of its page).
 const AskPartRowsStatement = `
-		select s.ask_id::text, s.revision,
-		       coalesce(array_agg(b.block_id order by b.position) filter (where b.block_id is not null), '{}') as ids,
-		       coalesce(array_agg(b.type order by b.position) filter (where b.block_id is not null), '{}') as types,
-		       coalesce(array_agg(b.text_sha256 order by b.position) filter (where b.block_id is not null), '{}') as sums
-		from ask_block_state s
-		left join ask_blocks b on b.ask_id = s.ask_id and b.position is not null
-		where s.ask_id = any($1::uuid[])
-		group by s.ask_id, s.revision
+		select e.ask_id::text, e.number, e.part_ids as ids, e.part_types as types,
+		       case when text_edition_sum(array_to_string(said.sums, E'\n')) = e.text_sha256 then said.sums else array_fill(''::text, array[cardinality(e.part_ids)]) end as sums
+		from text_editions e
+		join asks a on a.id = e.ask_id
+		cross join lateral (select text_edition_ask_sums(text_edition_ask_words(a.question, a.options, a.answer), e.part_types, a.answer ->> 'user') as sums) said
+		where e.ask_id = any($1::uuid[]) and e.words_in = 'item'
 	`
 
 // AskPartRows is AskPartRowsStatement's rows keyed by ask id, read one row at a time (Scan).

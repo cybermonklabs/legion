@@ -54,9 +54,10 @@ func oneSourceSeedOwed(t *testing.T, q store.Queryer) []string {
 	return queuedRows(t, q, RefsOneSourceSeedOwed)
 }
 
+// queuedRows answers what queue owes an index. The marks for the windows alone are another pass's.
 func queuedRows(t *testing.T, q store.Queryer, queue OwedQueue) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` order by kind, id`)
+	rows, err := q.Query(context.Background(), `select kind || ' ' || id::text from `+queue.table+` where kind not in ('comment_windows', 'ask_windows') order by kind, id`)
 	if err != nil {
 		t.Fatalf("read %s: %v", queue.table, err)
 	}
@@ -531,13 +532,13 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 	for _, statement := range []string{
 		`delete from refs where from_kind = 'ask' and from_id = $1`,
 		`delete from ask_block_refs where ask_id = $1::uuid`,
-		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
+		`insert into refs_forms_owed (kind, id) values ('ask', $1::uuid) on conflict do nothing`,
 	} {
 		if _, err := tx.Exec(ctx, statement, ask.ID); err != nil {
 			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
 		}
 	}
-	if indexed, err := IndexOwedItemBlocks(ctx, tx.Begin, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
+	if indexed, err := reindexFormsOwed(ctx, tx, ItemAsk, ask.ID); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := edgesFrom(t, tx, "ask", ask.ID); !slices.Equal(edges, []string{"issue CORE-2"}) {
@@ -753,7 +754,7 @@ func TestRebuildRefsLeavesEachSourceOwedUntilThisBuildsBlockIndex(t *testing.T) 
 		t.Fatalf("the bootstrap decisions queue holds %v after rebuild-refs, want the comment alone, as the live one does", owed)
 	}
 
-	if indexed, err := IndexOwedItemBlocks(ctx, database.Pool.Begin, OwedItemBlock{Kind: ItemComment, ID: comment}, testOrigins); err != nil || !indexed {
+	if indexed, err := reindexFormsOwed(ctx, database.Pool, ItemComment, comment); err != nil || !indexed {
 		t.Fatalf("block-index the comment = %v (%v), want it indexed", indexed, err)
 	}
 	if edges := blockEdgesOf(t, database.Pool, "comment_block_refs", "comment_id", comment); len(edges) != 1 {
@@ -777,8 +778,8 @@ func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
 		begin
 			raise exception 'the mark loses a deadlock' using errcode = 'deadlock_detected';
 		end $$;
-		create trigger refuse_the_mark before insert or update of owed_at on ask_block_state
-			for each statement execute function refuse_the_mark();
+		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"user","id":"alice"}', 'Which?');
+		create trigger refuse_the_mark before insert on refs_forms_owed for each row when (new.kind = 'ask') execute function refuse_the_mark();
 	`); err != nil {
 		t.Fatalf("owe a scope and refuse the last mark: %v", err)
 	}
@@ -798,7 +799,7 @@ func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
 		t.Fatalf("%d scopes are owed after a rebuild whose last mark failed, want the 1 that no mark replaces", got)
 	}
 
-	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_the_mark on ask_block_state`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_the_mark on refs_forms_owed`); err != nil {
 		t.Fatalf("let the mark pass: %v", err)
 	}
 	if _, err := RebuildAll(ctx, database.Pool, testOrigins); err != nil {
@@ -807,4 +808,15 @@ func TestRebuildRefsKeepsTheScopesItOwesUntilEveryItemIsMarked(t *testing.T) {
 	if got := scopes(); got != 0 {
 		t.Fatalf("%d scopes are owed after a whole rebuild, want none", got)
 	}
+}
+
+func reindexFormsOwed(ctx context.Context, q interface {
+	store.Queryer
+	Begin(ctx context.Context) (pgx.Tx, error)
+}, kind ItemKind, id string) (bool, error) {
+	source := Owed{Queue: RefsFormsOwed, Kind: string(kind), ID: id}
+	if err := q.QueryRow(ctx, `select enqueued_at from refs_forms_owed where kind = $1 and id = $2::uuid`, source.Kind, id).Scan(&source.EnqueuedAt); err != nil {
+		return false, err
+	}
+	return ReindexOwed(ctx, q.Begin, source, testOrigins)
 }

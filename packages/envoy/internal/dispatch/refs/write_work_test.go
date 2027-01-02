@@ -72,7 +72,7 @@ func TestTheWorkOfAWriteGrowsWithItsListsAlone(t *testing.T) {
 			}{
 				{"the index of a document", write.documentIndex(t, ctx), 7},
 				{"the references of a document", write.references(t, ctx), 5},
-				{"the index of a comment", write.commentIndex(t, ctx), 5},
+				{"the index of a comment", write.commentIndex(t, ctx), 3},
 			} {
 				for _, mode := range explaintest.PlanCacheModes {
 					lists := 0
@@ -153,20 +153,23 @@ func seedListedWrite(t *testing.T, ctx context.Context, links int, others otherD
 			t.Fatalf("keep %s from being analyzed on its own: %v", table, err)
 		}
 	}
+	for _, table := range []string{"block_refs", "refs", "comment_block_refs"} {
+		if _, err := write.database.Pool.Exec(ctx, fmt.Sprintf(`alter table %s disable trigger text_links_follow_insert,
+			disable trigger text_links_follow_update, disable trigger text_links_follow_delete`, table)); err != nil {
+			t.Fatalf("keep the links of %s out of text_links: %v", table, err)
+		}
+	}
 	if err := pgx.BeginFunc(ctx, write.database.Pool, func(tx pgx.Tx) error {
 		createReferenceProject(t, tx, "CORE")
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
 		write.document, write.refKey = createReferenceArtifact(t, tx, "CORE-1", "CORE", "listed")
 		write.comment = createReferenceComment(t, tx, "CORE-1")
 		body := listedBody("Said", 1, links)
-		if _, err := IndexItem(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{}), nil); err != nil {
+		if err := indexWritten(ctx, tx, ItemComment, write.comment, body, text.Origins{}, write.at, text.ExtractAt(body, text.Origins{})); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, fmt.Sprintf(`
 			set local session_replication_role = replica;
-			alter table block_refs disable trigger text_links_follow_insert, disable trigger text_links_follow_update, disable trigger text_links_follow_delete;
-			alter table refs disable trigger text_links_follow_insert, disable trigger text_links_follow_update, disable trigger text_links_follow_delete;
-			alter table comment_block_refs disable trigger text_links_follow_insert, disable trigger text_links_follow_update, disable trigger text_links_follow_delete;
 			create temporary table source on commit drop as
 				select md5('other document ' || d)::uuid::text as id, n from generate_series(1, %[5]d) d, unnest(array[%[6]s]) n
 				union all
@@ -321,6 +324,9 @@ func (w listedWrite) commentIndex(t *testing.T, ctx context.Context) []explainte
 	if len(indexing.kept) != half || len(indexing.dropped) != half || len(indexing.pairs) != w.links {
 		t.Fatalf("the edit keeps %d blocks, drops %d links and holds %d, want %d, %d and %d",
 			len(indexing.kept), len(indexing.dropped), len(indexing.pairs), half, half, w.links)
+	}
+	if _, err := w.database.Pool.Exec(ctx, `update comments set body = $2 where id = $1::uuid`, w.comment, body); err != nil {
+		t.Fatalf("write the comment's words: %v", err)
 	}
 	return sentBy(t, ctx, indexing.Queue)
 }

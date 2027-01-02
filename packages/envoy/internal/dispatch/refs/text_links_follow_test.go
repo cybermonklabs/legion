@@ -360,8 +360,7 @@ func TestTextLinksFollowTheWritersOfTheIndex(t *testing.T) {
 	commit("the question's parts and its answer", func(tx pgx.Tx) error {
 		ask := insertAsk(t, tx, seed.spec.issue, "Cites dispatch://BLKREC-1?", model.AskOption{Label: "Yes, as dispatch://BLKREC-1/artifact/spec-md says"})
 		indexAskPartsAt(t, tx, ask, 0)
-		writeAskAnswer(t, tx, &ask, "bob", nil, "No, see dispatch://BLKPRIV-1.")
-		indexAskPartsAt(t, tx, ask, 1)
+		indexAskPartsAfter(t, tx, &ask, 1, func() { writeAskAnswer(t, tx, &ask, "bob", nil, "No, see dispatch://BLKPRIV-1.") })
 		return nil
 	})
 	commit("the deletion of the document's blocks and references", func(tx pgx.Tx) error {

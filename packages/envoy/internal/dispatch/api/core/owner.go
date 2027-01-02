@@ -28,6 +28,9 @@ type LockedDirectPosts struct {
 	pgx.Tx `dispatch:"private"`
 }
 
+// Unwrapped is the transaction whose turn and role the write has (store.WrappedTx).
+func (t LockedDirectPosts) Unwrapped() pgx.Tx { return t.Tx }
+
 func LockDirectPost(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := store.ExecLockWait(ctx, tx, `select 1 from comments where id = $1 for no key update`, id); err != nil {
 		return fmt.Errorf("lock the direct post %s: %w", id, err)

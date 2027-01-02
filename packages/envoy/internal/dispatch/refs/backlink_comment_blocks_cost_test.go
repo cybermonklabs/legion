@@ -49,8 +49,8 @@ func TestIssueCountReadsNoCommentBlock(t *testing.T) {
 		[]string{`'IBLOCK-1'::text`, textArrayLiteral(nodeKinds), `'` + string(seen) + `'::jsonb`}, args...)
 	t.Logf("the count of 3000 comment block links: %.0f shared buffers", buffers)
 	for _, scan := range explaintest.ScanReads(t, plan) {
-		if scan.Relation == "comment_blocks" {
-			t.Errorf("the count reads comment_blocks (%s), and a link stands only while its block does: %s", scan.Node.Type, plan)
+		if scan.Relation == "comment_blocks" || scan.Relation == "text_editions" {
+			t.Errorf("the count reads %s (%s), and a link stands only while its block does: %s", scan.Relation, scan.Node.Type, plan)
 		}
 	}
 }

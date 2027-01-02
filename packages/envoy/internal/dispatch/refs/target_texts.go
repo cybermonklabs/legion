@@ -107,10 +107,6 @@ func scanBlockTexts(rows pgx.Rows, kind string, texts map[Target]string) error {
 
 func itemBlockTexts(ctx context.Context, q store.Queryer, who model.Actor, ids map[string][]string, texts map[Target]string) error {
 	for _, item := range []ItemKind{ItemComment, ItemAsk} {
-		tables, err := item.tables()
-		if err != nil {
-			return err
-		}
 		asked := map[string][]Target{}
 		for _, id := range ids[item.BlockKind()] {
 			asked[id] = append(asked[id], Target{Kind: item.BlockKind(), ID: id})
@@ -124,41 +120,19 @@ func itemBlockTexts(ctx context.Context, q store.Queryer, who model.Actor, ids m
 		if len(asked) == 0 {
 			continue
 		}
-		owned := ""
-		if clause := item.andOwned("item"); clause != "" {
-			owned = ` and exists (select from ` + tables.items + ` item where item.id = b.` + tables.item + clause + `)`
+		if _, err := readerAccess(who); err != nil {
+			return err
 		}
-		shown, args := "held.text", []any{slices.Collect(maps.Keys(asked))}
-		if item == ItemComment {
-			viewer, err := readerArgument(binder(&args), who)
-			if err != nil {
-				return err
+		if err := readPartTexts(ctx, q, item, slices.Collect(maps.Keys(asked)), item.andOwned("t"), func(node string, author []byte, words string) (err error) {
+			if item == ItemComment {
+				words, err = shownPart(who, author, words)
 			}
-			if viewer != nil {
-				author := `(select item.author from ` + tables.items + ` item where item.id = b.` + tables.item + `)`
-				shown = StatusCommentBodySQL("held.text", author, viewer())
-			}
-		}
-		rows, err := q.Query(ctx, `
-			select b.node_id, `+shown+`
-			from `+tables.blocks+` b
-			join lateral (
-				select t.text from `+tables.texts+` t
-				where t.`+tables.item+` = b.`+tables.item+` and t.block_id = b.block_id
-				order by t.revision desc limit 1
-			) held on true
-			where b.node_id = any($1) and b.position is not null and held.text is not null`+owned, args...)
-		if err != nil {
-			return fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
-		}
-		var node, text string
-		if _, err := pgx.ForEachRow(rows, []any{&node, &text}, func() error {
 			for _, target := range asked[node] {
-				texts[target] = text
+				texts[target] = words
 			}
-			return nil
+			return err
 		}); err != nil {
-			return fmt.Errorf("read the texts of %s blocks: %w", string(item), err)
+			return err
 		}
 	}
 	return nil
