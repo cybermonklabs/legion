@@ -190,60 +190,56 @@ func historyEventsCount(events, rewrites, cut string) string {
 		where r.type in ` + rewrites + ` and r.created_at >= ` + postHistoryBegan + ` and r.created_at <= ` + cut + `)`
 }
 
-// ownEvents is the select of the id, the type, the created_at, the payload and the actor of each
-// event of the types that the SQL list types holds whose payload names, under key, the item whose
-// id the expression id gives (id for a comment's, a message's or an ask's own events, ask_id for
-// the follows of an ask, comment_id for the delivery receipts of a comment), read from
-// public.events in a subquery that OFFSET 0 keeps its own. A read of one item's events by that id
-// whose where clause tests their time, or that orders or limits them, reads them through it and
-// does that outside it, so the subquery names nothing but what the item's own index serves, keyed
-// by the id, whose predicate the types imply: events_comment_state, events_message_state,
-// events_ask_state, events_ask_follower or events_comment_receipts. Where the index's predicate
-// also holds created_at is not null (events_ask_state), dated is true and the subquery tests
-// created_at > '-infinity', which every event passes: only a comparison of created_at in the where
-// clause proves that predicate to the planner (migration 20261120004316). Written as created_at is
-// not null, the test of a column that is not null, PostgreSQL 18.7 dropped it and read all of
-// events for each ask. The range > '-infinity' is the whole log, which is no cheaper read through
-// events_created_at than the item's own index. Two other indexes can serve a read that names more:
-//   - The edit and delete types alone imply the predicate of events_post_text_changes, the index
-//     of every post's text changes in event id order. A read that named them beside the order by
-//     id and the limit could be planned on that index in id order, testing each event for the
-//     post's id and expecting the limit to stop the scan early; for a post with no edit after the
-//     cut, that read walks the whole index. So a read of a post's edits names its state types
-//     here and tests the edit and delete types outside (rewriteAfterCut).
-//   - events_created_at holds every event by its time. PostgreSQL keeps no statistics of an
-//     expression of the payload (commentsShadow), so it takes an item to have hundreds of events,
-//     and a comparison of created_at with the cut beside the item's id can read as the cheaper
-//     scan through that index, every event on one side of the cut for each item: near the start
-//     of the log, where few events are before the cut, a test of the events at the cut, and near
-//     its end, where few are after it, a test of the events after it.
-//
-// A scan of the item's own index reads each event's row for its type or its payload anyway, so the
-// tests outside the subquery read the rows a test inside it would. An order and a limit outside it
-// do not stop that scan early: PostgreSQL pushes neither into a subquery it cannot flatten. So a
-// read of the newest event at the cut or the first after it (commentsShadow,
-// asksShadow, anchorsAroundTheCut, AsksWordingUnknownStatement, CommentBodiesNotGivenStatement)
-// fetches each of the item's state events, a few for each item, and sorts them, where with the
-// tests inside, a scan of the index in id order could stop at the first event that passes the test
-// of the cut.
-func ownEvents(key, id, types string, dated bool) string {
-	proof := ""
-	if dated {
-		proof = " and e.created_at > '-infinity'"
-	}
-	return `select e.id, e.type, e.created_at, e.payload, e.actor from public.events e
-			where e.payload->>'` + key + `' = ` + id + `::text and e.type in ` + types + proof + `
+// keyedEvents is the select of the id, the type, the created_at, the payload and the actor of each event of the types
+// (a SQL list) that one of the store's key functions (row_security_event_keys.go) finds by what its payload names. A row
+// policy keeps a condition on a payload out of the indexes, so the function searches the index as the tables' owner and
+// gives the ids of the events that the caller may see. Each event is then looked up by its id alone (foundEvent), and a
+// caller tests the time, orders and limits outside the select, which OFFSET 0 keeps its own.
+func keyedEvents(function, arguments, types string) string {
+	return `select e.id, e.type, e.created_at, e.payload, e.actor
+			from public.` + function + `(` + arguments + `) found
+			` + foundEvent("public.events", "id", "type", "created_at", "payload", "actor") + `
+			where e.type in ` + types + `
 			offset 0`
 }
 
-// postEvents is ownEvents of the comment or the message whose id the expression id gives, by the
-// id in their payload, of the types that the SQL list types holds (its state types, or some of
-// them), through events_comment_state or events_message_state.
-func postEvents(id, types string) string { return ownEvents("id", id, types, false) }
+// foundEvent is the join of the columns of the one event whose id a key function gave as found.id, from the table events.
+// PostgreSQL takes a key function to give 1,000 events, so another index can look cheaper to it, such as one of a type or
+// of events_created_at, and a read would go through that index to its end. OFFSET 0 keeps the lookup by the id.
+func foundEvent(events string, columns ...string) string {
+	return `cross join lateral (select one.` + strings.Join(columns, `, one.`) + `
+				from ` + events + ` one where one.id = found.id offset 0) e`
+}
+
+// ownKeys is an array of the ids of the events that one of the store's key functions finds for the one item whose id the
+// expression id gives.
+func ownKeys(function, id string) string {
+	return `array(select found.id from public.` + function + `(array[` + id + `::text]) found)`
+}
+
+// keysOnce is the lateral join own, whose ids are keys, an array of events' ids. A call of a key function takes longer than
+// the lookups of the events that it finds, so a read that looks at an item's events more than once finds their ids once:
+// PostgreSQL runs the subquery, which OFFSET 0 keeps, one time for each item.
+func keysOnce(keys string) string {
+	return `cross join lateral (select ` + keys + ` as ids offset 0) own`
+}
+
+// ownEvents is keyedEvents of one item, the ids of whose events keys gives (ownKeys, or own.ids beside keysOnce).
+// PostgreSQL takes an array that it does not know to hold ten ids, which is near the number of an item's events.
+func ownEvents(keys, types string) string {
+	return `select e.id, e.type, e.created_at, e.payload, e.actor
+			from public.events e
+			where e.id = any(` + keys + `) and e.type in ` + types + `
+			offset 0`
+}
+
+func commentEvents(id, types string) string {
+	return ownEvents(ownKeys(commentStateKeys, id), types)
+}
 
 // rewriteAfterCut is the select of the id and the created_at of the first edit or delete event
 // (rewrites, a SQL list) after the cut (cut, a timestamptz literal or parameter) that events, the
-// read of a post's state events (postEvents, or commentStates for a comment), gives; it answers no
+// read of a post's state events (commentEvents, or commentStates for a comment), gives; it answers no
 // row where the post has none. It tests the type and the time, orders and limits outside that read.
 func rewriteAfterCut(events, rewrites, cut string) string {
 	return `select r.id, r.created_at from (` + events + `) r
