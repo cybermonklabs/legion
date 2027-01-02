@@ -1,0 +1,17 @@
+# nats-compare-missing-counts-as-the-same: planted once by hand.
+# package: ./internal/cipher/signinlog/
+# must fail: TestTheComparisonFindsEachDifference/only_Cipher_has_a_line
+# must fail: TestEachExitCode/two_of_a_hundred_are_missing
+# must fail: TestEachExitCode/the_judge_missed_nine_of_ten
+--- a/packages/envoy/internal/cipher/signinlog/compare.go
++++ b/packages/envoy/internal/cipher/signinlog/compare.go
+@@ -302,7 +302,8 @@
+ 	case len(s[0]) == 0:
+ 		row.NoCipher++
+ 	case len(s[1]) == 0:
+-		row.NoJudge++
++		row.Same++
++		compared = true
+ 	case !bothDecided(said[0], said[1]):
+ 		row.Undecided++
+ 		c.countUndecided(said)

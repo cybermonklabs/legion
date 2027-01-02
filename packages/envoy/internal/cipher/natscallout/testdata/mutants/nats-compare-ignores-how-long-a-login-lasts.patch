@@ -1,0 +1,14 @@
+# nats-compare-ignores-how-long-a-login-lasts: planted once by hand.
+# package: ./internal/cipher/signinlog/
+# must fail: TestTheComparisonFindsEachDifference/lasts_41_seconds_less
+# must fail: TestTheComparisonFindsEachDifference/lasts_41_seconds_more
+--- a/packages/envoy/internal/cipher/signinlog/compare.go
++++ b/packages/envoy/internal/cipher/signinlog/compare.go
+@@ -413,7 +413,6 @@
+ 		{"path", a.Path == b.Path},
+ 		{"link", c.sameLabel(a, b, a.Link, b.Link)},
+ 		{"list", c.sameLabel(a, b, a.List, b.List)},
+-		{"lasts_s", max(a.Lasts-b.Lasts, b.Lasts-a.Lasts) <= mostLastsApart},
+ 	} {
+ 		if !field.same {
+ 			apart = append(apart, field.name)

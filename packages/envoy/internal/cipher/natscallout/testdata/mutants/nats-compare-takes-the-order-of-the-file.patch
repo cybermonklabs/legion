@@ -1,0 +1,23 @@
+# nats-compare-takes-the-order-of-the-file: planted once by hand.
+# package: ./internal/cipher/signinlog/
+# must fail: TestAJudgeThatNeverSeesALinkIsFound/newest_first
+# must fail: TestBothFormsOfALogRead
+--- a/packages/envoy/internal/cipher/signinlog/compare.go
++++ b/packages/envoy/internal/cipher/signinlog/compare.go
+@@ -191,12 +191,13 @@
+ // Compare compares the sign-ins of the time that both logs cover, less the margin at each end. It expects
+ // each name that Cipher let in during that time, and those of expected.
+ func Compare(cipher, judge Log, expected []Who, margin time.Duration) (Comparison, error) {
+-	lines := [2][]Line{byTime(cipher.Lines), byTime(judge.Lines)}
++	lines := [2][]Line{slices.Clone(cipher.Lines), slices.Clone(judge.Lines)}
+ 	if len(lines[0]) == 0 || len(lines[1]) == 0 {
+ 		return Comparison{}, fmt.Errorf("no time that both logs cover: %d lines of %s and %d of %s", len(lines[0]), Cipher, len(lines[1]), Judge)
+ 	}
+-	from := max(lines[0][0].At, lines[1][0].At) + margin.Milliseconds()
+-	to := min(lines[0][len(lines[0])-1].At, lines[1][len(lines[1])-1].At) - margin.Milliseconds()
++	sorted := [2][]Line{byTime(cipher.Lines), byTime(judge.Lines)}
++	from := max(sorted[0][0].At, sorted[1][0].At) + margin.Milliseconds()
++	to := min(sorted[0][len(sorted[0])-1].At, sorted[1][len(sorted[1])-1].At) - margin.Milliseconds()
+ 	if from > to {
+ 		return Comparison{}, fmt.Errorf("no time that both logs cover, less %s at each end", margin)
+ 	}

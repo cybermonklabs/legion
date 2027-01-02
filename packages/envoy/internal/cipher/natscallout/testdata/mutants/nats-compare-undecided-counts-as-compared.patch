@@ -1,0 +1,13 @@
+# nats-compare-undecided-counts-as-compared: planted once by hand.
+# package: ./internal/cipher/signinlog/
+# must fail: TestEachExitCode/two_are_undecided
+--- a/packages/envoy/internal/cipher/signinlog/compare.go
++++ b/packages/envoy/internal/cipher/signinlog/compare.go
+@@ -306,6 +306,7 @@
+ 	case !bothDecided(said[0], said[1]):
+ 		row.Undecided++
+ 		c.countUndecided(said)
++		compared = true
+ 	case c.differ(said[0], said[1]) || differs:
+ 		row.Different++
+ 		compared = true
