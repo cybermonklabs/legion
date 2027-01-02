@@ -43,17 +43,20 @@ func TestADocumentOutsideTheCallersProjectsAnswersAsNone(t *testing.T) {
 		send := func(id, login string) *httptest.ResponseRecorder {
 			return f.Send(t, request.method, "/api/v2/artifacts/"+id+request.rest, request.body, login)
 		}
-		for _, login := range []string{apitest.AccessRestricted, apitest.AccessFull} {
-			held, missing := send(document, login), send(none, login)
-			if held.Code != http.StatusNotFound || missing.Code != http.StatusNotFound ||
-				strings.ReplaceAll(held.Body.String(), document, none) != missing.Body.String() || !maps.EqualFunc(held.Header(), missing.Header(), slices.Equal) {
-				t.Errorf("%s %s with the body %v as %s: %d %v %s, want the 404 of no document: %d %v %s", request.method, request.rest, request.body, login,
-					held.Code, held.Header(), held.Body.String(), missing.Code, missing.Header(), missing.Body.String())
+		for _, length := range []int{len(none), 8} {
+			hidden, absent := document[:length], none[:length]
+			for _, login := range []string{apitest.AccessRestricted, apitest.AccessFull} {
+				held, missing := send(hidden, login), send(absent, login)
+				if held.Code != http.StatusNotFound || missing.Code != http.StatusNotFound ||
+					strings.ReplaceAll(held.Body.String(), hidden, absent) != missing.Body.String() || !maps.EqualFunc(held.Header(), missing.Header(), slices.Equal) {
+					t.Errorf("%s %s%s with the body %v as %s: %d %v %s, want the 404 of no document: %d %v %s", request.method, hidden, request.rest, request.body, login,
+						held.Code, held.Header(), held.Body.String(), missing.Code, missing.Header(), missing.Body.String())
+				}
 			}
-		}
-		if owned := send(document, apitest.AccessOwner); owned.Code == http.StatusNotFound {
-			t.Errorf("%s %s with the body %v as the project's owner: %d %s, want an answer of the document", request.method, request.rest, request.body,
-				owned.Code, owned.Body.String())
+			if owned := send(hidden, apitest.AccessOwner); owned.Code == http.StatusNotFound {
+				t.Errorf("%s %s%s with the body %v as the project's owner: %d %s, want an answer of the document", request.method, hidden, request.rest, request.body,
+					owned.Code, owned.Body.String())
+			}
 		}
 	}
 }
