@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -213,6 +214,77 @@ func TestScratchDispatchEndsALaunchThatItConfirmedWithNoSessionAndNoRevision(t *
 	}
 	if spawns := len(r.rt.CallsOf("Spawn")); spawns != 2 {
 		t.Fatalf("the task's process started %d times, want once more for launch 3", spawns)
+	}
+}
+
+func TestTheEndOfAKeyedProcessReachesDispatchOnlyForALaunchThatDispatchMayStore(t *testing.T) {
+	t.Parallel()
+	for name, refused := range map[string]bool{"confirmation refused": true, "confirmation after the first send": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, _, last := newRetiredScratchLaunch(t)
+			st := r.w.bootStore
+			next := last.TaskLaunch
+			next.Launch++
+			reserved, err := st.ReserveTaskLaunch(r.ctx, next, last.TeamRun, last.Claim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before, slot := r.read()
+			attempt, _ := taskAttemptOf(before, reserved.Attempt)
+			binding, err := taskLaunchBinding(before, attempt, slot, reserved, taskAgentKey(before, attempt))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Pool().Exec(r.ctx, `update task_agent_launches l
+				set process_generation = first.process_generation, process_locator = first.process_locator
+				from task_agent_launches first
+				where l.issue = $1 and l.launch = 2 and first.issue = l.issue and first.attempt = l.attempt and first.launch = 1`, r.issue); err != nil {
+				t.Fatal(err)
+			}
+			held, err := st.ReadTaskLaunch(r.ctx, reserved.TaskLaunch, reserved.TeamRun)
+			if err != nil || held.ProcessLocator == nil {
+				t.Fatalf("read the launch that holds its keyed process: %+v, %v", held, err)
+			}
+			if refused {
+				moved := binding
+				moved.ReadinessRevision = slot.ReadinessRevision + 1
+				if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, moved); err == nil {
+					t.Fatal("Dispatch confirmed the launch at a readiness the slot does not hold")
+				}
+			}
+			gone := runtime.Observation{Locator: *held.ProcessLocator, Kind: runtime.Gone, At: time.Now()}
+			if err := st.RecordObservedTaskExit(r.ctx, held, gone); err != nil {
+				t.Fatal(err)
+			}
+			row := record.OutboxRow{Kind: record.OutboxKindTaskLaunchExecution}
+			if err := st.Pool().QueryRow(r.ctx, `select id, payload from outbox where kind = $1 and payload->'execution'->>'binding_id' = $2`,
+				string(record.OutboxKindTaskLaunchExecution), held.BindingID).Scan(&row.ID, &row.Payload); err != nil {
+				t.Fatalf("read the queued end of the keyed process: %v", err)
+			}
+			sent := r.w.outbox.run(r.ctx, row)
+			if refused {
+				if sent != nil {
+					t.Fatalf("the end of a launch whose confirmation Dispatch refused = %v, want it settled unsent", sent)
+				}
+				return
+			}
+			if !dispatch.ReportMissing(sent) {
+				t.Fatalf("the end before Dispatch confirmed the launch = %v, want RUN_REPORT_NOT_FOUND and the row kept", sent)
+			}
+			if _, err := r.w.confirmHeldTaskLaunch(r.ctx, r.client, held, binding); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.w.outbox.run(r.ctx, row); err != nil {
+				t.Fatalf("the end after Dispatch confirmed the launch = %v, want it delivered", err)
+			}
+			snapshot, _ := r.read()
+			attempt, _ = taskAttemptOf(snapshot, held.Attempt)
+			at := slices.IndexFunc(attempt.Launches, func(l dispatch.WorkflowLaunch) bool { return l.Number == held.Launch })
+			if at < 0 || attempt.Launches[at].EndedAt == nil {
+				t.Fatalf("Dispatch holds launches %+v, want launch %d ended", attempt.Launches, held.Launch)
+			}
+		})
 	}
 }
 

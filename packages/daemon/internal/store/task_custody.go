@@ -1334,6 +1334,34 @@ func recordTaskExecutionModel(ctx context.Context, tx pgx.Tx, worker claim.Token
 		Execution: report.LaunchExecution{BindingID: a.BindingID, TeamRun: a.TeamRun, ExecutionModel: &a.Model}})
 }
 
+// SendTaskLaunchConfirmation clears the launch's record of a refused confirmation before the daemon asks
+// Dispatch to confirm the launch again.
+func (s *Store) SendTaskLaunchConfirmation(ctx context.Context, saved SavedTaskLaunch) error {
+	_, err := s.pool.Exec(ctx, `update task_agent_launches set confirm_refused = false
+		where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and confirm_refused`,
+		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID)
+	return err
+}
+
+// RecordTaskLaunchConfirmRefused records Dispatch's refusal of the launch's confirmation. Dispatch stored no
+// launch for it.
+func (s *Store) RecordTaskLaunchConfirmRefused(ctx context.Context, saved SavedTaskLaunch) error {
+	_, err := s.pool.Exec(ctx, `update task_agent_launches set confirm_refused = true
+		where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid`,
+		saved.Issue, saved.Attempt, saved.Launch, saved.BindingID)
+	return err
+}
+
+// TaskLaunchEndedUnconfirmed reports whether the launch ended here after Dispatch refused its last
+// confirmation. The daemon confirms no launch that ended here, so Dispatch never stores it.
+func (s *Store) TaskLaunchEndedUnconfirmed(ctx context.Context, issue, attempt string, launch uint64, binding string) (bool, error) {
+	var refused bool
+	err := s.pool.QueryRow(ctx, `select exists (select 1 from task_agent_launches
+		where issue = $1 and attempt = $2::uuid and launch = $3 and binding_id = $4::uuid and ended_at is not null and confirm_refused)`,
+		issue, attempt, launch, binding).Scan(&refused)
+	return refused, err
+}
+
 func recordTaskExecutionEnd(ctx context.Context, tx pgx.Tx, worker claim.Token, session string, generation uint64, incarnation string, ended time.Time) error {
 	ended = ended.UTC().Truncate(time.Microsecond)
 	rows, err := tx.Query(ctx, `update task_agent_launches l set execution_ended_at = $4

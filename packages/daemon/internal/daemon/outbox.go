@@ -1381,7 +1381,17 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		if !ok {
 			return errors.New("Dispatch client cannot write task launch execution")
 		}
-		return client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
+		err := client.PutTaskLaunchExecution(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution)
+		if !dispatch.ReportMissing(err) {
+			return err
+		}
+		unconfirmed, readErr := r.supervisor.store.TaskLaunchEndedUnconfirmed(ctx, value.SourceIssue, value.Attempt, value.Launch, value.Execution.BindingID)
+		if readErr != nil || !unconfirmed {
+			return errors.Join(err, readErr)
+		}
+		r.log.Info("outbox: Dispatch refused the confirmation of the ended task launch and stored no launch; its end is settled unsent",
+			"row", row.ID, "issue", value.SourceIssue, "attempt", value.Attempt, "launch", value.Launch)
+		return nil
 	case record.RoleFailure:
 		return r.publishRoleFailure(ctx, row, value)
 	case record.CheckWakeDue:

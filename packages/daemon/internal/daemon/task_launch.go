@@ -303,6 +303,18 @@ func confirmTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, 
 	return confirmed, err
 }
 
+func (w *workflowRuntime) confirmHeldTaskLaunch(ctx context.Context, client dispatch.TaskWorkflowClient, launch store.SavedTaskLaunch, binding report.Binding) (report.Confirmation, error) {
+	if err := w.bootStore.SendTaskLaunchConfirmation(ctx, launch); err != nil {
+		return report.Confirmation{}, err
+	}
+	confirmed, err := confirmTaskLaunch(ctx, client, launch.TaskLaunch, binding)
+	var answer *dispatch.Error
+	if errors.As(err, &answer) && answer.Status >= http.StatusBadRequest && answer.Status < http.StatusInternalServerError {
+		return confirmed, errors.Join(err, w.bootStore.RecordTaskLaunchConfirmRefused(ctx, launch))
+	}
+	return confirmed, err
+}
+
 func taskLaunchStands(snapshot dispatch.WorkflowSnapshot, sent dispatch.WorkflowTaskSlot, launch store.SavedTaskLaunch) (attempt dispatch.WorkflowAttempt, stands, moved bool) {
 	slots := taskSlots(snapshot)
 	at := slices.IndexFunc(slots, func(slot dispatch.WorkflowTaskSlot) bool { return slot.Key == sent.Key })

@@ -595,7 +595,7 @@ func (s *taskStart) confirm(ctx context.Context, step taskgraph.StartStep) (over
 		}
 	}
 	if err == nil {
-		s.confirmed, err = confirmTaskLaunch(ctx, s.client, s.launch.TaskLaunch, s.binding)
+		s.confirmed, err = s.w.confirmHeldTaskLaunch(ctx, s.client, s.launch, s.binding)
 	}
 	if err != nil {
 		return true, s.w.launchRefused(ctx, s.client, s.issue, s.snapshot.Revision, s.slot, s.launch, err)
