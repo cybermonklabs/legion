@@ -187,7 +187,7 @@ func TestAReleaseThatMeetsARenewalRecordsTheRoleOnce(t *testing.T) {
 	before := storedRoleClaim(t, reg, role)
 	calls := &freeingCalls{before: func(string, string) error {
 		reg.timers.(*clocktest.Fake).Advance(time.Minute)
-		renewed, err := reg.renewRoleClaim(t.Context(), role, holder, roleClaimInstance, 0, roleEpochStatement{})
+		renewed, err := reg.renewRoleClaim(t.Context(), role, holder, roleClaimInstance, 0, roleEpochStatement{}, nil)
 		if stood := storedRoleClaim(t, reg, role); err != nil || stood.Revision == before.Revision {
 			t.Errorf("the renewal under the release answered %v (%v) and left revision %d, want a newer one", renewed, err, stood.Revision)
 		}

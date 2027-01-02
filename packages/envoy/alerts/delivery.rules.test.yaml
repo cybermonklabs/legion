@@ -2526,9 +2526,13 @@ tests:
             value: 120
     alert_rule_test:
       - {eval_time: 0s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - {eval_time: 1m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 1m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - {eval_time: 2m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 2m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - {eval_time: 3m, alertname: envoy_role_cutoff_unread, exp_alerts: []}
+      - {eval_time: 3m30s, alertname: envoy_role_cutoff_unread, exp_alerts: []}
       - eval_time: 4m
         alertname: envoy_role_cutoff_unread
         exp_alerts:
