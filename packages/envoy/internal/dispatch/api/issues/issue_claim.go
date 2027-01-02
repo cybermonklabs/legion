@@ -138,7 +138,7 @@ func (s *Server) claimWrite(
 		if err := mutation.PrepareIssueWrite(ctx, tx); err != nil {
 			return err
 		}
-		return store.LockOwner(ctx, tx, store.IssueOwner(key))
+		return nil
 	})
 	if err != nil {
 		return claimApplied{}, err
