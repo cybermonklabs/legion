@@ -34,6 +34,8 @@ type messageAccounting struct {
 	waiting      []*waitingMessage
 	judged       *messageSize
 	shown        int
+	bound        textBound
+	shownMarkIn  map[*crdt.YXmlText]bool
 	origin       any
 	pageApplies  *sync.Map
 	checked      bool
@@ -328,7 +330,7 @@ func (r *roomRendering) judgeMessages(view *crdt.ApplyView) error {
 				most.hidden, most.repeated = max(most.hidden, message.size.hidden), max(most.repeated, message.size.repeated)
 			}
 		}
-		if r.textBytes()+measured.visible > pmdoc.MaxDocumentBytes || most.with(measured).overflows() {
+		if r.messages.bound.unread || int64(r.textBytes())+r.mostText(view) > pmdoc.MaxDocumentBytes || most.with(measured).overflows() {
 			return holdMessages(waiting)
 		}
 		r.acceptLanding(messages, landing)

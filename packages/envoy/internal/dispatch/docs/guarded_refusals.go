@@ -22,8 +22,17 @@ type refusalDecision struct {
 	rest     []guardedRange
 	waits    map[crdt.ID][]guardedRange
 	applied  crdt.StateVector
-	repeats  []guardedRange
+	repeats  *repeatedEdit
 	sender   *schemaAdmission
+	follows  uint64
+}
+
+type repeatedEdit struct{ ranges, deletes []guardedRange }
+
+func (e repeatedEdit) holds(other repeatedEdit) bool {
+	_, ranges := rangesIn(e.ranges, other.ranges)
+	_, deletes := rangesIn(e.deletes, other.deletes)
+	return ranges && deletes
 }
 
 type editClock struct {
@@ -39,23 +48,23 @@ func clockFrom(held []guardedRange, client crdt.ClientID, clock uint64) (uint64,
 	return max(held[at].clock, clock), true
 }
 
-func itemsBesideWaiting(repeats []guardedRange, holds crdt.StateVector, waiting [][]guardedRange) []crdt.ID {
+func itemsBesideWaiting(repeats repeatedEdit, holds crdt.StateVector, waiting []repeatedEdit) []crdt.ID {
 	kept := make(crdt.StateVector, len(holds))
 	maps.Copy(kept, holds)
 	refusedFrom := func(client crdt.ClientID) uint64 {
-		if clock, found := clockFrom(repeats, client, kept[client]); found {
+		if clock, found := clockFrom(repeats.ranges, client, kept[client]); found {
 			return clock
 		}
 		return math.MaxUint64
 	}
 	starts := make(map[crdt.ClientID][]editClock)
 	var undecided []int
-	for edit, ranges := range waiting {
-		if _, whole := rangesIn(repeats, ranges); !whole {
+	for edit, other := range waiting {
+		if !repeats.holds(other) {
 			undecided = append(undecided, edit)
 			continue
 		}
-		for _, span := range ranges {
+		for _, span := range other.ranges {
 			starts[span.client] = append(starts[span.client], editClock{clock: span.clock, edit: edit})
 		}
 	}
@@ -79,22 +88,21 @@ func itemsBesideWaiting(repeats []guardedRange, holds crdt.StateVector, waiting 
 			continue
 		}
 		decided[edit] = true
-		if !slices.ContainsFunc(waiting[edit], func(span guardedRange) bool { return span.clock+span.length > refusedFrom(span.client) }) {
+		if !slices.ContainsFunc(waiting[edit].ranges, func(span guardedRange) bool { return span.clock+span.length > refusedFrom(span.client) }) {
 			continue
 		}
-		for _, span := range waiting[edit] {
+		for _, span := range waiting[edit].ranges {
 			if end := span.clock + span.length; end > kept[span.client] {
 				kept[span.client] = end
 				rise(span.client)
 			}
 		}
 	}
-	return firstClocks(rangesFrom(repeats, kept))
+	return firstClocks(rangesFrom(repeats.ranges, kept))
 }
 
-func takesAPart(from map[crdt.ClientID]uint64, repeats, waiting []guardedRange) bool {
-	_, whole := rangesIn(repeats, waiting)
-	return anyRefused(from, waiting) && (!whole || slices.ContainsFunc(waiting, func(span guardedRange) bool {
+func takesAPart(from map[crdt.ClientID]uint64, repeats, waiting repeatedEdit) bool {
+	return anyRefused(from, waiting.ranges) && (!repeats.holds(waiting) || slices.ContainsFunc(waiting.ranges, func(span guardedRange) bool {
 		clock, refused := from[span.client]
 		return !refused || span.clock < clock
 	}))
@@ -328,9 +336,13 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	if err := decision.sender.checkProject(ctx, tx, room, roomCursorFrom(ctx)); err != nil {
 		return storedRefusal{}, err
 	}
-	_, known, err := readRefusedSuffixes(ctx, tx, room)
+	refused, known, err := readRefusedSuffixes(ctx, tx, room)
 	if err != nil {
 		return storedRefusal{}, err
+	}
+	var earlier *refusedSuffixError
+	if errors.As(decision.cause, &earlier) && !earlier.storedIn(refused) {
+		return storedRefusal{}, fmt.Errorf("%w: room %s refuses an edit for the refusal of %v, which the document does not hold", ErrRoomBehindHead, room, earlier.pairs)
 	}
 	stored, err := readMarkersThrough(ctx, tx, room, math.MaxInt64)
 	if err != nil {
@@ -350,7 +362,7 @@ func (p *PgVersioned) refuseDecided(ctx context.Context, room string, decision r
 	from, left := decision.refused(waiting, landedClocks(held))
 	if decision.repeats != nil {
 		for _, message := range waiting {
-			if takesAPart(from, decision.repeats, rangesFrom(message.ranges, decision.applied)) {
+			if takesAPart(from, *decision.repeats, repeatedEdit{ranges: rangesFrom(message.ranges, decision.applied), deletes: message.deletes}) {
 				return storedRefusal{}, fmt.Errorf("%w: room %s refuses a message that repeats a part of document update %d, which waits and which the room has not read",
 					ErrRoomBehindHead, room, message.version)
 			}
