@@ -48,8 +48,8 @@ func fakeReaper(t *testing.T, deadline time.Duration) (*Client, *net.UnixConn) {
 // The socket has no request ids, so an answer belongs to whichever request the client reads it
 // for. A reaper that answers after the client gave up would otherwise have that late answer read
 // as the answer to the next request: a launch's child taken for an instance, an old NoFork taken
-// for a new one. So a client that passed its deadline closes the connection and refuses every
-// later call without writing a byte.
+// for a new one. So a client that passed its deadline closes the connection and writes nothing
+// more to it. This fake client has no socket to dial again, so every later call is refused.
 //
 // The first call times out, the fake reaper then answers it, and the second call must neither
 // read that answer nor send anything. Both paths that write to the stream are covered: an ask,
@@ -122,6 +122,66 @@ func TestALateAnswerIsNeverReadAsTheNextAnswer(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A client whose stream broke dials the reaper's socket again before its next call, and that call
+// is answered over the new stream, with the same peer and generation checks as Dial. The broken
+// stream stays closed, so nothing on it is ever read as an answer.
+//
+// Controls, in the same test. A client that was closed after its stream broke does not dial
+// again, and refuses with ErrBroken. A client whose reaper is gone cannot dial again, and
+// refuses with ErrBroken. A call that reached the reaper over the new stream therefore came from
+// the re-dial, not from the broken stream or a lenient refusal.
+func TestABrokenClientDialsTheReaperAgain(t *testing.T) {
+	t.Parallel()
+	breakStream := func(c *Client) *net.UnixConn {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		old := c.conn
+		_ = c.breakOff(errors.New("test: the stream failed part way"))
+		return old
+	}
+
+	t.Run("a_later_call_goes_over_a_new_stream", func(t *testing.T) {
+		t.Parallel()
+		_, c := dial(t)
+		old := breakStream(c)
+		instance, err := c.Instance()
+		if err != nil || instance != 41 {
+			t.Fatalf("the call after the stream broke answered %d, %v; want the bound instance 41", instance, err)
+		}
+		if c.conn == old {
+			t.Fatal("the call was answered over the broken stream")
+		}
+		if _, err := old.Write([]byte("{}\n")); !errors.Is(err, net.ErrClosed) {
+			t.Fatalf("the broken stream took a write (%v); want it closed", err)
+		}
+		if _, err := c.Attempts(); err != nil {
+			t.Fatalf("a second call over the new stream answered %v", err)
+		}
+	})
+	t.Run("control_a_closed_client_does_not_dial_again", func(t *testing.T) {
+		t.Parallel()
+		_, c := dial(t)
+		breakStream(c)
+		if err := c.Close(); err != nil {
+			t.Fatalf("closing a broken client answered %v", err)
+		}
+		if instance, err := c.Instance(); !errors.Is(err, ErrBroken) {
+			t.Fatalf("a closed client answered %d, %v; want ErrBroken", instance, err)
+		}
+	})
+	t.Run("control_a_gone_reaper_cannot_be_dialled_again", func(t *testing.T) {
+		t.Parallel()
+		s, c := dial(t)
+		breakStream(c)
+		if err := s.Close(); err != nil {
+			t.Fatalf("close the reaper: %v", err)
+		}
+		if instance, err := c.Instance(); !errors.Is(err, ErrBroken) {
+			t.Fatalf("a client whose reaper is gone answered %d, %v; want ErrBroken", instance, err)
+		}
+	})
 }
 
 // A launch answered with no error must name the child it made. An answer with no pid, or with no

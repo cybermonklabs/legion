@@ -982,9 +982,12 @@ func (e *Executor) startToolwrap(ctx context.Context, spec *toolwrap.Spec, gen *
 		return nil, fmt.Errorf("launch toolwrap through the reaper: %w", err)
 	}
 	// Past this line a process exists. No failure below may claim nothing was cloned. The right
-	// is handed off against that process when the helper is released or aborted, whichever
-	// comes first: every path past here reaches one of them. Until then the right stays
-	// consumed, which keeps the incarnation's evidence owed, as it must be while the child lives.
+	// is handed off against that process only when the helper is released and answers that its
+	// tool runs. An abort, or a release the helper refuses, hands nothing off. A call that then
+	// ends not_started closes its right as an abort, with the proof that its gate stayed shut.
+	// Any other end leaves the right consumed for the follower's settle, the drain or a fence.
+	// While the right is consumed the incarnation's evidence stays owed, as it must while the
+	// child lives.
 	launch.child = &child
 	sup := &supervisor{in: inW, pid: child.PID, attempt: attempt,
 		answers: make(chan toolwrap.Ready, 2), exited: make(chan struct{}),

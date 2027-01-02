@@ -1096,8 +1096,10 @@ func (s *Supervisor) Live() bool {
 // its place in the stream. So once an exchange fails part way — a write that failed, a read that
 // failed, a deadline that passed — the stream can no longer be trusted: the reaper may still
 // answer the request given up on, and that late answer would be read as the answer to the next
-// request. The client then closes the connection and is broken for good: every later call is
-// refused with ErrBroken without touching the stream, and the caller dials the reaper again.
+// request. The client then closes the connection, and no later call reads from that stream. The
+// next call dials the same socket again, with the same checks as Dial, and goes on over the new
+// stream: the reaper answers each connection on its own, so a late answer on the closed one is
+// never read. A call whose dial fails is refused with ErrBroken, and so is every call after Close.
 type Client struct {
 	// Deadline bounds every ask. A reaper that cannot answer within it, because it was stopped
 	// or is wedged, is refused with ErrNoAnswer rather than waited for: the executor turns that
@@ -1105,22 +1107,31 @@ type Client struct {
 	Deadline time.Duration
 
 	generation int64
-	conn       *net.UnixConn
-	lines      *bufio.Reader
-	enc        *json.Encoder
-	mu         sync.Mutex
+	// socket is the path Dial reached, dialled again after a broken stream.
+	socket string
+	conn   *net.UnixConn
+	lines  *bufio.Reader
+	enc    *json.Encoder
+	mu     sync.Mutex
 	// broken is the failure that ended this client's stream, nil while the stream is sound. It
 	// is guarded by mu.
 	broken error
+	// connMu guards conn and closed between a call that swaps in a new stream and Close. A call
+	// holds mu and then connMu to swap; Close takes only connMu, so it still ends a call's read
+	// at once.
+	connMu sync.Mutex
+	// closed is set by Close, after which the client never dials again.
+	closed bool
 }
 
 // AskDeadline is how long a client waits for an answer before refusing.
 const AskDeadline = 5 * time.Second
 
-// ErrBroken is a call on a client whose connection failed before: a write or read failed, or a
-// deadline passed, and the client closed the connection rather than read a late answer as the
-// answer to another request. Nothing was sent for the call. The caller must dial again.
-var ErrBroken = errors.New("reaper: the client's connection failed earlier and was closed; dial the reaper again")
+// ErrBroken is a call on a client whose connection failed before and could not be dialled again,
+// or that was closed: a write or read failed, or a deadline passed, and the client closed the
+// connection rather than read a late answer as the answer to another request. Nothing was sent
+// for the call.
+var ErrBroken = errors.New("reaper: the client's connection failed earlier and was closed, and the reaper could not be dialled again")
 
 // ErrNoChild is a launch the reaper answered with no error and no child: no pid, or no start
 // time to tell the child from a later process given the same pid. It is not a refusal that
@@ -1132,26 +1143,60 @@ var ErrNoChild = errors.New("reaper: the reaper answered the launch with no chil
 // It also refuses a socket served by a process of another user: the reaper is its executor's own
 // child and never changes its credentials, so a server running as anyone else is not it.
 func Dial(socket string, generation int64) (*Client, error) {
-	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: socket, Net: "unix"})
-	if err != nil {
-		return nil, fmt.Errorf("reaper: dial: %w", err)
-	}
-	if err := samePeer(conn); err != nil {
-		_ = conn.Close()
-		return nil, err
-	}
-	c := &Client{
-		Deadline:   AskDeadline,
-		generation: generation,
-		conn:       conn,
-		lines:      bufio.NewReader(conn),
-		enc:        json.NewEncoder(conn),
-	}
-	if _, err := c.ask(request{Op: "hello"}); err != nil {
-		_ = conn.Close()
+	c := &Client{Deadline: AskDeadline, generation: generation, socket: socket}
+	if err := c.connect(); err != nil {
 		return nil, err
 	}
 	return c, nil
+}
+
+// connect dials the client's socket, checks the server's user, and greets the reaper of the
+// client's generation over the new stream. Only then does the new stream replace the old one.
+// The caller holds mu, or is Dial.
+func (c *Client) connect() error {
+	conn, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: c.socket, Net: "unix"})
+	if err != nil {
+		return fmt.Errorf("reaper: dial: %w", err)
+	}
+	if err := samePeer(conn); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	lines, enc := bufio.NewReader(conn), json.NewEncoder(conn)
+	if err := hello(conn, lines, enc, c.generation, c.Deadline); err != nil {
+		_ = conn.Close()
+		return err
+	}
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.closed {
+		_ = conn.Close()
+		return fmt.Errorf("reaper: dial: the client was closed: %w", net.ErrClosed)
+	}
+	c.conn, c.lines, c.enc, c.broken = conn, lines, enc, nil
+	return nil
+}
+
+// hello asks a fresh stream's reaper to answer for generation, within deadline when it is set.
+func hello(conn *net.UnixConn, lines *bufio.Reader, enc *json.Encoder, generation int64, deadline time.Duration) error {
+	if deadline > 0 {
+		if err := conn.SetDeadline(time.Now().Add(deadline)); err != nil {
+			return fmt.Errorf("reaper: hello: %w", err)
+		}
+		defer func() { _ = conn.SetDeadline(time.Time{}) }()
+	}
+	if err := enc.Encode(request{Op: "hello", Generation: generation}); err != nil {
+		return noAnswer("hello", err)
+	}
+	line, err := lines.ReadBytes('\n')
+	if err != nil {
+		return noAnswer("hello", err)
+	}
+	var res response
+	if err := json.Unmarshal(line, &res); err != nil {
+		return fmt.Errorf("reaper: decode hello: %w", err)
+	}
+	return named(res.Error)
 }
 
 // ErrPeer is a reaper socket whose server runs as another user than this process.
@@ -1183,23 +1228,37 @@ func samePeer(conn *net.UnixConn) error {
 // Close closes the connection. Closing a client that is already closed, by a caller or by the
 // failure that broke it, is not an error.
 func (c *Client) Close() error {
-	if err := c.conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+	c.connMu.Lock()
+	c.closed = true
+	conn := c.conn
+	c.connMu.Unlock()
+	if err := conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
 	}
 	return nil
 }
 
-// usable refuses a call on a broken client before anything is written. The caller holds c.mu.
+// usable makes a call on a broken client go over a new stream, dialled before anything is
+// written, or refuses it. The caller holds c.mu.
 func (c *Client) usable(op string) error {
-	if c.broken != nil {
-		return fmt.Errorf("%w: %s: the earlier failure was: %v", ErrBroken, op, c.broken)
+	if c.broken == nil {
+		return nil
+	}
+	c.connMu.Lock()
+	closed := c.closed
+	c.connMu.Unlock()
+	if closed {
+		return fmt.Errorf("%w: %s: the client was closed after: %v", ErrBroken, op, c.broken)
+	}
+	if err := c.connect(); err != nil {
+		return fmt.Errorf("%w: %s: the earlier failure was: %v; dialling again: %v", ErrBroken, op, c.broken, err)
 	}
 	return nil
 }
 
 // breakOff ends the stream after a failed exchange: it closes the connection, so no late answer
-// can be read from it, and keeps why, so every later call is refused. It answers err. The caller
-// holds c.mu.
+// can be read from it, and keeps why, so the next call dials a new stream first. It answers err.
+// The caller holds c.mu.
 func (c *Client) breakOff(err error) error {
 	c.broken = err
 	_ = c.conn.Close()
