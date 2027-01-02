@@ -67,7 +67,7 @@ func Load(getenv func(string) string) (Settings, error) {
 	}{
 		{cipherURLSetting, &settings.CipherURL, false},
 		{cipherTokenFileSetting, &settings.CipherTokenFile, false},
-		{databaseIDSetting, &settings.DatabaseID, settings.WithoutCipher},
+		{databaseIDSetting, &settings.DatabaseID, false},
 	} {
 		if *needed.value = trimmed(getenv, needed.setting); *needed.value == "" && !needed.mayMiss {
 			return Settings{}, notSet(needed.setting)
