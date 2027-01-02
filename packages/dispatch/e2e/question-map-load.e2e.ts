@@ -819,7 +819,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
       page.waitForResponse(
         async (response) => {
           if (new URL(response.url()).pathname !== logPath) return false;
-          const log: unknown = await response.json();
+          const log = field(await response.json(), "items");
           return (
             Array.isArray(log) &&
             log.some(
