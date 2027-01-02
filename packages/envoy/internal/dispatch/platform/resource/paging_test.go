@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -453,6 +454,32 @@ func TestThePolicyBoundsAPageAsItsTagsDo(t *testing.T) {
 		if got := limit.Tag.Get(tag); got != strconv.Itoa(want) {
 			t.Errorf("the tag %s of limit is %q, and the policy says %d", tag, got, want)
 		}
+	}
+}
+
+// TestAListComposesWithItsPolicy holds that the composition takes the bounds of a TokenPage and a list that
+// opens its page itself, and refuses one whose policy does not say who opens it.
+func TestAListComposesWithItsPolicy(t *testing.T) {
+	type input struct {
+		routing.Chain
+		resource.TokenPage
+	}
+	layer := routing.Layer{
+		Chain: func(routing.OperationFacts) func(http.Handler) http.Handler {
+			return func(next http.Handler) http.Handler { return next }
+		},
+		Needs: func(routing.OperationFacts) routing.HookNeeds { return routing.HookNeeds{} },
+	}
+	compose := func(policy routing.Policy) error {
+		operation := routing.Operation[input, struct{}]{Huma: huma.Operation{Method: http.MethodGet, Path: "/things"}, Policy: policy}
+		binding := routing.Bind(operation, func(context.Context, *input) (*struct{}, error) { return nil, nil }, routing.Hooks{})
+		return routing.Compose(humago.New(http.NewServeMux(), huma.DefaultConfig("things", "1")), layer, []routing.Binding{binding})
+	}
+	if err := compose(routing.Policy{Versions: routing.OnlyV2, List: resource.Bounds, OwnPage: resource.OwnPage}); err != nil {
+		t.Errorf("a list that opens its page itself does not start: %v", err)
+	}
+	if err := compose(routing.Policy{Versions: routing.OnlyV2, List: resource.Bounds}); err == nil || !strings.Contains(err.Error(), "page_token") {
+		t.Errorf("a list whose policy does not say who opens its page starts, or stops for another reason: %v", err)
 	}
 }
 
