@@ -166,6 +166,8 @@ type DispatchArgs struct {
 	LoadBalancerSourceRanges  []string           `pulumi:"loadBalancerSourceRanges,optional"`
 	NetworkEndpointGroupName  string             `pulumi:"networkEndpointGroupName,optional"`
 
+	SignInFrontend *DispatchSignInFrontendArgs `pulumi:"signInFrontend,optional"`
+
 	RequireOutsideTaskArchitectSession bool `pulumi:"requireOutsideTaskArchitectSession,optional"`
 	ForwardMergeManualResults          bool `pulumi:"forwardMergeManualResults,optional"`
 
