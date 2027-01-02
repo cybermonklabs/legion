@@ -242,8 +242,12 @@ func subtractRuns(runs, from []ClockRun) []ClockRun {
 }
 
 func BlocksGainingText(prior map[string]string, after *Node) (ids []string, text map[string]string) {
+	return gainedText(prior, func(visit func(id, text string)) { forEachBlockText(after, visit) })
+}
+
+func gainedText(prior map[string]string, each func(visit func(id, text string))) (ids []string, text map[string]string) {
 	text = map[string]string{}
-	forEachBlockText(after, func(id, own string) {
+	each(func(id, own string) {
 		if id == "" {
 			return
 		}
