@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
@@ -26,10 +27,12 @@ type Route struct {
 	Route delivery.Route
 }
 
+const slackWebhookPath = "/webhook/slack"
+
 func Routes() []Route {
 	return []Route{
 		{Path: "/webhook/github", Route: delivery.GitHub},
-		{Path: "/webhook/slack", Route: delivery.Slack},
+		{Path: slackWebhookPath, Route: delivery.Slack},
 	}
 }
 
@@ -86,11 +89,15 @@ type Config struct {
 	Metrics       *metrics.Registry
 }
 
+// Receiver verifies webhooks and acknowledges deliveries after a confirmed write.
 type Receiver struct {
 	config               Config
 	github, slack        *bodybudget.Partition
 	deliveries, refusals *metrics.Counter
 	answers              *metrics.Histogram
+	publishMu            sync.Mutex
+	publishClosed        bool
+	publishers           sync.WaitGroup
 }
 
 func New(config Config) (*Receiver, error) {
@@ -179,11 +186,14 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if err != nil {
 		defer release()
 		var tooLarge *http.MaxBytesError
+		var admission *bodybudget.AdmissionError
 		var timed net.Error
+		waitedForRoom := errors.As(err, &admission)
 		switch {
 		case errors.As(err, &tooLarge):
 			refuse(TooLarge, err)
-		case errors.Is(err, bodybudget.ErrNoRoom):
+		case waitedForRoom && (errors.Is(err, bodybudget.ErrNoRoom) ||
+			route == delivery.Slack && errors.Is(err, context.DeadlineExceeded)):
 			refuse(NoRoom, err)
 		case ctx.Err() != nil || (errors.As(err, &timed) && timed.Timeout()):
 			refuse(StoreTimeout, err)
@@ -246,11 +256,16 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 		refuse(StoreTimeout, ctx.Err())
 		return
 	}
+	if !r.beginPublish() {
+		refuse(StoreTimeout, http.ErrServerClosed)
+		return
+	}
 	stored := make(chan error, 1)
 	answered := make(chan struct{})
 	defer close(answered)
 	owned = false
 	go func() {
+		defer r.publishers.Done()
 		err, failures := r.put(ctx, out, d.Message())
 		release()
 		stored <- err
@@ -289,6 +304,34 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	_, _ = w.Write([]byte("ok"))
 }
 
+func (r *Receiver) beginPublish() bool {
+	r.publishMu.Lock()
+	defer r.publishMu.Unlock()
+	if r.publishClosed {
+		return false
+	}
+	r.publishers.Add(1)
+	return true
+}
+
+// WaitForPublishDiagnostics stops new publishes and waits for outstanding publishers to offer their diagnostics.
+// Call it after the HTTP server has stopped.
+func (r *Receiver) WaitForPublishDiagnostics(ctx context.Context) {
+	r.publishMu.Lock()
+	r.publishClosed = true
+	r.publishMu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		r.publishers.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-ctx.Done():
+	}
+}
+
 func bodyToken(body []byte) string {
 	sum := sha256.Sum256(body)
 	return "body" + hex.EncodeToString(sum[:14])
@@ -318,9 +361,9 @@ func slackKind(payload map[string]json.RawMessage) string {
 	return eventline.SlackKind(stringField(event, "type"))
 }
 
-func (r *Receiver) put(ctx context.Context, out queue.Queue, msg delivery.Message) (error, []*queue.UnconfirmedPubSubPublish) {
+func (r *Receiver) put(ctx context.Context, out queue.Queue, msg delivery.Message) (error, []string) {
 	var err error
-	var failures []*queue.UnconfirmedPubSubPublish
+	var failures []string
 	mayBeStored := false
 	const replyRoom = 200 * time.Millisecond
 	const maxDefiniteAttempts = 18
@@ -332,7 +375,7 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, msg delivery.Messag
 		}
 		err = out.Put(ctx, msg)
 		if failure, ok := err.(*queue.UnconfirmedPubSubPublish); ok {
-			failures = append(failures, failure)
+			failures = append(failures, failure.GRPCStatus)
 		}
 		if err == nil || errors.Is(err, queue.ErrTooLarge) {
 			return err, failures
@@ -360,16 +403,16 @@ func (r *Receiver) put(ctx context.Context, out queue.Queue, msg delivery.Messag
 	return ctx.Err(), failures
 }
 
-func (r *Receiver) logPublishFailures(lane delivery.Lane, id string, failures []*queue.UnconfirmedPubSubPublish) {
+func (r *Receiver) logPublishFailures(lane delivery.Lane, id string, failures []string) {
 	if r.config.PublishLogger == nil {
 		return
 	}
-	for _, failure := range failures {
-		logger := r.config.PublishLogger
-		if failure.GRPCStatus != "" {
-			logger = logger.With("grpc_status", failure.GRPCStatus)
+	for _, status := range failures {
+		attrs := []slog.Attr{slog.String("delivery_id", id), slog.String("lane", string(lane))}
+		if status != "" {
+			attrs = append(attrs, slog.String("grpc_status", status))
 		}
-		logger.Warn("intake Pub/Sub publish unconfirmed", "delivery_id", id, "lane", lane, "error", failure.Diagnostic)
+		r.config.PublishLogger.LogAttrs(context.Background(), slog.LevelWarn, "intake Pub/Sub publish unconfirmed", attrs...)
 	}
 }
 
@@ -389,7 +432,8 @@ func (r *Receiver) refused(w http.ResponseWriter, route delivery.Route, sender, 
 		status = http.StatusBadRequest
 	case TooLarge:
 		status = http.StatusRequestEntityTooLarge
-	case NoRoom:
+	}
+	if status == http.StatusServiceUnavailable && (route == delivery.Slack || reason == NoRoom) {
 		w.Header().Set("Retry-After", "1")
 	}
 	http.Error(w, "intake refused: "+string(reason), status)
