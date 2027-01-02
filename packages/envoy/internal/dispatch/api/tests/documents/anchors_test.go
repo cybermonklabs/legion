@@ -809,6 +809,31 @@ func TestAQuoteInACodeBlockTakesACommentAndASuggestion(t *testing.T) {
 	}
 }
 
+func TestAQuoteThatHoldsTheStoredBackslashesTakesItsMark(t *testing.T) {
+	t.Parallel()
+	handler := testserver.NewTestHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Stored backslashes", "Set foo\\_bar to 1.\n")
+	for _, test := range []struct {
+		name, route string
+		body        map[string]any
+	}{
+		{"comment", "/comments", map[string]any{"body": "Why 1?"}},
+		{"suggestion", "/comments", map[string]any{"body": "Say what it is.", "suggestion": map[string]string{"replace_with": "the flag"}}},
+		{"question", "/asks", map[string]any{"question": "Which flag?"}},
+	} {
+		created := postOnQuote(t, handler, "/api/v1/issues/"+issue.Key+test.route, `foo\_bar`, test.body)
+		if created.Code != http.StatusCreated {
+			t.Fatalf("%s: status=%d body=%s, want 201", test.name, created.Code, created.Body.String())
+		}
+		anchor := apitest.DecodeBody[struct {
+			Anchor *model.Anchor `json:"anchor"`
+		}](t, created).Anchor
+		if anchor == nil || anchor.Quote != "foo_bar" {
+			t.Fatalf("%s is anchored at %#v, want the words as the document shows them", test.name, anchor)
+		}
+	}
+}
+
 type unknownMarkDocs struct{ docs.API }
 
 func (d unknownMarkDocs) MarkQuote(ctx context.Context, artifactID string, mark docs.MarkSpec, quote string, occurrence *int) (docs.Anchored, error) {

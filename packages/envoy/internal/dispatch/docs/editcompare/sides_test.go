@@ -42,7 +42,7 @@ func (r run) secondSide(t *testing.T) secondSide {
 		if !editorengine.Linked {
 			t.Fatal("this build holds no V8")
 		}
-		v8, err := editorengine.New(editorengine.Config{Instances: runtime.GOMAXPROCS(0)})
+		v8, err := editorengine.New(editorengine.Config{})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -517,6 +517,50 @@ func TestApplyOperationMatchesPlainTextInsideInlineCodeAndLinks(t *testing.T) {
 	}
 }
 
+func TestApplyOperationFindsAQuoteThatHoldsTheStoredBackslashes(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, markdown string
+		op             model.EditOp
+		want           string
+	}{
+		{
+			name: "a replace in a paragraph", markdown: "Set foo\\_bar to 1.\n",
+			op: model.EditOp{Op: "replace", Find: `foo\_bar to 1`, With: "it to 2"}, want: "Set it to 2.\n",
+		},
+		{
+			name: "a replace inside bold text", markdown: "Set **foo\\_bar** to 1.\n",
+			op: model.EditOp{Op: "replace", Find: `foo\_bar`, With: "it"}, want: "Set **it** to 1.\n",
+		},
+		{
+			name: "a delete of a list item by its marker", markdown: "1. \\[x] ships\n2. \\[y] waits\n",
+			op: model.EditOp{Op: "delete", Find: `2. \[y] waits`}, want: "1. \\[x] ships\n",
+		},
+		{
+			name: "an insert after a quote", markdown: "Set foo\\_bar.\n\nThen stop.\n",
+			op: model.EditOp{Op: "insert", After: `Set foo\_bar.`, Markdown: "Wait."}, want: "Wait.\n\nThen stop.\n",
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tree, err := parseInput(test.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next, err := applyAlone(tree, test.op)
+			if err != nil {
+				t.Fatal(err)
+			}
+			markdown, err := renderTree(next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasSuffix(markdown, test.want) {
+				t.Fatalf("the document reads %q, want it to end with %q", markdown, test.want)
+			}
+		})
+	}
+}
+
 func TestApplyOperationExplainsRenderedQuoteMatching(t *testing.T) {
 	t.Parallel()
 	tree, err := parseInput("Use `config` with care.\n\nUse it sparingly.\n\nUnrelated paragraph.\n\nAnother one.\n")

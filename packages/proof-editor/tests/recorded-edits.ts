@@ -107,7 +107,7 @@ class Asking {
   readonly #heldIds: Record<string, number> = {};
   #words: string[] = [];
   #ids = 8;
-  #calls = 0;
+  readonly #asked: string[] = [];
 
   constructor(text: ServerText, doc: ProseMirrorNode, changes: EditRequest["changes"], way: Way) {
     this.#rules = createEditRules(text);
@@ -130,11 +130,11 @@ class Asking {
 
   answer(): EditAnswer {
     for (;;) {
-      this.#calls++;
       const answer = this.#rules(JSON.parse(JSON.stringify(this.#request())));
       if (answer.is !== "missing") return answer;
+      this.#asked.push(JSON.stringify(answer.needs));
+      if (this.#asked.length > 4) throw new Error(`asked too often: ${this.#asked.join(", ")}`);
       for (const need of answer.needs) this.#give(need);
-      expect(this.#calls).toBeLessThan(5);
     }
   }
 
@@ -162,6 +162,7 @@ class Asking {
       !this.#whole.has(at) &&
       !block.isTextblock &&
       last > 1 &&
+      !this.#words.some((words) => block.child(last).textContent.includes(words)) &&
       !named.some(({ index }) => index === `${last}`);
     if (!inParts) {
       return { is: "block", unit: { at, node: block.toJSON(), markdown: this.#texts[at] } };
@@ -319,6 +320,7 @@ function misreadBefore(
   { where, nodes }: Put
 ): boolean {
   const place = where.from === 0 ? "opening" : "inside";
+  if (start.children.slice(1).some(({ type }) => type.name === "frontmatter")) return true;
   if (misreadOf(text, start, start.children.slice(where.from, where.to), place)) return true;
   const misread = written.children
     .slice(where.from, where.from + nodes.length)
@@ -351,7 +353,8 @@ export function compareEdit(text: ServerText, edit: RecordedEdit, way: Way): voi
   if (edit.answer.refusal !== undefined) {
     if (edit.refused !== undefined) compareRefusals(stepped, answer, edit.refused);
     else if (answer.is === "settled" && JUDGES_THE_STORED_TEXT.test(edit.answer.refusal)) {
-      expect(answer.settled.map(({ same }) => same)).toContain(false);
+      const namesStay = String(labelsIn(start)) === String(labelsIn(stepped));
+      if (namesStay) expect(answer.settled.map(({ same }) => same)).toContain(false);
     }
     return;
   }

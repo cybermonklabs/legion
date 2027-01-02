@@ -11,7 +11,6 @@ go_library(
     deps = [
         "//packages/envoy/hosttool",
         "//packages/envoy/internal/dispatch/doctext",
-        "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/testcheckout",
     ],
 )
