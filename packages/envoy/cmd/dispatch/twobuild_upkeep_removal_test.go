@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -303,6 +304,16 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 
 var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
 
+type failedIndexBuild struct{ Message, Index, SQLState string }
+
+func missingObjectLines(output string) []string {
+	buildOfADroppedTablesIndex := failedIndexBuild{indexBuildFailedLine, "public.ci_merged_head_runs_pull_request", "42P01"}
+	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
+		var logged failedIndexBuild
+		return json.Unmarshal([]byte(line), &logged) == nil && logged == buildOfADroppedTablesIndex
+	})
+}
+
 func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*dispatchProcess) {
 	t.Helper()
 	waitForNoOwnerOwedWindows(t, run.database)
@@ -312,7 +323,7 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 	requireUpkeepItemsMatchSource(t, run.database, headShape)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), serving...)
 	for _, p := range run.seen {
-		if lines := missingObjectLine.FindAllString(p.process.Output.String(), -1); len(lines) != 0 {
+		if lines := missingObjectLines(p.process.Output.String()); len(lines) != 0 {
 			t.Errorf("the %s used an object the removal dropped:\n%s", p.build, strings.Join(lines, "\n"))
 		}
 	}
