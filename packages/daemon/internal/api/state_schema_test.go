@@ -82,28 +82,25 @@ func TestStateSchemaHooksRejectImpossibleCustomWireValues(t *testing.T) {
 	}
 }
 
-func TestStateSchemaHooksAcceptClaimWordsAndStoredCompatibility(t *testing.T) {
-	entry := entryNumber(claimWordsContract)
+func TestStateSchemaHooksAcceptTheClaimWords(t *testing.T) {
 	schemas := map[reflect.Type]*validator.Schema{
 		reflect.TypeFor[State]():         committedWireSchema(t, State{}),
 		reflect.TypeFor[ObservedState](): committedWireSchema(t, ObservedState{}),
 	}
 	for _, stored := range supervise.States() {
 		t.Run(string(stored), func(t *testing.T) {
-			for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
-				state := claimWordsState(stored)
-				for _, value := range []any{stateFor(state, contract, contract, nil), observedFor(state, contract, contract)} {
-					body, err := json.Marshal(value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					document, err := validator.UnmarshalJSON(bytes.NewReader(body))
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err := schemas[reflect.TypeOf(value)].Validate(document); err != nil {
-						t.Errorf("contract %d, %T marshals as %s: %v", contract, value, body, err)
-					}
+			state := claimWordsState(stored)
+			for _, value := range []any{state, observedOf(state)} {
+				body, err := json.Marshal(value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				document, err := validator.UnmarshalJSON(bytes.NewReader(body))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := schemas[reflect.TypeOf(value)].Validate(document); err != nil {
+					t.Errorf("%T marshals as %s: %v", value, body, err)
 				}
 			}
 		})

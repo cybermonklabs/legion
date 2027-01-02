@@ -13,7 +13,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -48,17 +47,13 @@ func (h releaseDuringRetryLog) Handle(ctx context.Context, entry slog.Record) er
 
 func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 	t.Parallel()
-	at := entryNumber(projectReleaseContract)
 	for _, tc := range []struct {
-		name     string
-		contract int
-		inTurn   bool
-		want     string
+		name   string
+		inTurn bool
+		want   string
 	}{
-		{"stopped, below the claim words", at, false, string(supervise.StateQueued)},
-		{"in a turn, below the claim words", at, true, string(supervise.StateWorking)},
-		{"stopped", DaemonAPIVersion, false, string(ClaimQueued)},
-		{"in a turn", DaemonAPIVersion, true, string(ClaimRunning)},
+		{"stopped", false, string(ClaimQueued)},
+		{"in a turn", true, string(ClaimRunning)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, released := projectReleaseHarness(t)

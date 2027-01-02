@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func TestAReadyWhoseGenerationEndsAfterItsSecretCheckPublishesNothing(t *testing.T) {
@@ -19,7 +18,7 @@ func TestAReadyWhoseGenerationEndsAfterItsSecretCheckPublishesNothing(t *testing
 	const session = "ses_implementer"
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-209", claim.RoleImplementer)
-	old := h.registerContract(boot, session, DaemonAPIVersion-1, false)
+	old := h.registered(boot, session)
 	advanced := false
 	var published []supervise.Claim
 	h.serveWith(Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject,

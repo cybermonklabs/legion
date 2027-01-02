@@ -623,9 +623,9 @@ func (h *harness) controllerRegistration(launched bool, session string) []byte {
 	h.t.Helper()
 	if launched {
 		_, boot := h.launchController()
-		return h.registration(boot, session, 0)
+		return h.registration(boot, session)
 	}
-	return h.registration(h.mintedSecret(), session, 0)
+	return h.registration(h.mintedSecret(), session)
 }
 
 func TestControllerGitHubCredentialWhenTheDefaultOwnerIsRefused(t *testing.T) {

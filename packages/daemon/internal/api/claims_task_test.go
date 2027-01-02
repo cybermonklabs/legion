@@ -161,7 +161,7 @@ func TestClaimTaskRefusesAStaleClaim(t *testing.T) {
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	session := "ses_tester"
-	current := h.registerContract(boot, session, DaemonAPIVersion, true)
+	current := h.registered(boot, session)
 	if recorder := askTask(h, token, session, current.Secret); recorder.Code != http.StatusOK {
 		t.Fatalf("the claim asking while its plugin is current = %d, want 200; body %s", recorder.Code, recorder.Body)
 	}

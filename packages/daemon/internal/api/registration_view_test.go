@@ -1,7 +1,6 @@
 package api
 
 import (
-	"encoding/json"
 	"testing"
 	"time"
 
@@ -10,31 +9,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func init() {
-	registerEntryTestRows(entryTestRows{
-		entry:  claimRegistrationViewContract,
-		states: func(*testing.T) []State { return []State{registrationViewState()} },
-		carry: func(state State) State {
-			at, failures := registrationViewDeadline, 0
-			for key, issue := range state.Issues {
-				changed, _ := withEachClaimView(issue, func(view ClaimView) ClaimView {
-					view.RegistrationDeadline, view.LaunchFailures, view.LaunchFailureLimit = &at, &failures, 3
-					return view
-				})
-				state.Issues[key] = changed
-			}
-			return state
-		},
-	})
-}
-
 var registrationViewDeadline = time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
 
 var registrationViewKeys = []string{"registrationDeadline", "launchFailures", "launchFailureLimit"}
 
 func registrationViewClaim(role claim.Role, failures int) supervise.Claim {
 	token, _ := claim.NewToken("legion", "LEGION-208", role)
-	c := claimInPod(token, statePodUID, 0)
+	c := claimInPod(token, statePodUID)
 	c.State, c.Budgets = supervise.StateLaunching, supervise.Budgets{LaunchFailures: failures}
 	return c
 }
@@ -119,53 +100,5 @@ func TestTheRegistrationViewUsesTheStoredCountAndFencesTheIncarnation(t *testing
 				t.Fatal("the state overlay wrote into the view the projection holds")
 			}
 		})
-	}
-}
-
-func TestAnOlderContractReceivesNoRegistrationViewKeys(t *testing.T) {
-	t.Parallel()
-	state := registrationViewState()
-	entry := entryNumber(claimRegistrationViewContract)
-	for _, contract := range []int{entry - 1, entry, DaemonAPIVersion} {
-		handler := stateServer(t, state, podClaims(0))
-		for route, body := range map[string][]byte{
-			"state":  stateStating(t, handler, "192.0.2.1:41000", contract),
-			"record": recordOf(t, handler, "192.0.2.1:41000", "LEGION-208", contract),
-		} {
-			var object map[string]any
-			if err := json.Unmarshal(body, &object); err != nil {
-				t.Fatalf("decode the %s at %d: %v", route, contract, err)
-			}
-			if route == "state" {
-				object = object["issues"].(map[string]any)["LEGION-208"].(map[string]any)
-			}
-			views := []map[string]any{
-				object["architect"].(map[string]any),
-				object["workers"].(map[string]any)["implementer"].(map[string]any)["claim"].(map[string]any),
-			}
-			claims, _ := object["claims"].(map[string]any)
-			if len(claims) != 2 {
-				t.Fatalf("the %s at %d serves the claim map %v, want the architect's and the implementer's views", route, contract, object["claims"])
-			}
-			for _, entry := range claims {
-				views = append(views, entry.(map[string]any)["claim"].(map[string]any))
-			}
-			for _, view := range views {
-				for _, key := range registrationViewKeys {
-					if _, carried := view[key]; carried != (contract >= entry) {
-						t.Errorf("the %s at %d carries %s: %t, want %t", route, contract, key, carried, contract >= entry)
-					}
-				}
-			}
-		}
-	}
-	source := state.Issues["LEGION-208"]
-	if source.Architect.RegistrationDeadline == nil {
-		t.Fatal("the shaping wrote into the source state")
-	}
-	for token, entry := range source.Claims {
-		if entry.Claim.RegistrationDeadline == nil {
-			t.Fatalf("the shaping wrote into the source state's claim map view of %s", token)
-		}
 	}
 }

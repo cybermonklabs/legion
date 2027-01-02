@@ -80,8 +80,8 @@ func TestAGrantIsRefusedWhenItsClaimBeginsAnotherGenerationDuringTheRequest(t *t
 	t.Parallel()
 	const session = "ses_implementer"
 	h := newHarnessUnrelaunchable(t)
-	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
-	held := h.registerContract(boot, session, DaemonAPIVersion-1, false)
+	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
+	held := h.registered(boot, session)
 	advanced := false
 	h.serveWith(Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
