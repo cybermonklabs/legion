@@ -46,7 +46,7 @@ func serveDispatchEndpoint(ctx context.Context, d *listenerDeps, logger *logging
 		if err != nil {
 			return call.badRequest(err)
 		}
-		return call.settle(unfollow(ctx, d, request))
+		return call.settle(unfollow(ctx, d, logger, request))
 	case native.DispatchEndpointSendsResolve:
 		form, err := listenerwire.DecodeSendsResolveForm(data)
 		switch {
@@ -98,7 +98,7 @@ func listInterests(ctx context.Context, d *listenerDeps, request listenerwire.In
 	return outcome, listenerwire.InterestsListAnswer{RequestID: request.RequestID, Outcome: outcome, Interests: rows}, err
 }
 
-func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
+func unfollow(ctx context.Context, d *listenerDeps, logger *logging.Logger, request listenerwire.InterestsUnfollowRequest) (string, any, error) {
 	if asker := request.Asker; asker.Kind == listenerwire.UnfollowAskerSession && asker.SessionID != request.SessionID {
 		return "", nil, errBadEndpointRequest("a session asks for the removal of its own follows alone")
 	}
@@ -111,6 +111,7 @@ func unfollow(ctx context.Context, d *listenerDeps, request listenerwire.Interes
 	case errors.Is(err, bus.ErrRefused):
 		removal, err = store.InterestRemoval{Removed: []string{}}, nil
 	case err != nil || len(removal.Removed) == 0:
+		warnTopicsUnrecorded(logger, request.SessionID, unrecorded)
 	case unrecorded == nil && unopened:
 		err = fmt.Errorf("write the known-session record of session %s: %w", request.SessionID, session.ErrKnownSessionsUnavailable)
 	default:
@@ -172,24 +173,19 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	case target.namesProjects() && !target.holdsProject(request.Project):
 		return answered(listenerwire.DispatchOutcomeOutsideProjects, listenerwire.SendsResolveAnswer{})
 	}
+	target.repeat, err = storedRepeat(ctx, d, logger, request.Envelope, msgID, false)
+	if err == nil {
+		err = answeredByRepeat(ctx, d, request.Envelope, target.repeat)
+	}
 	var read legionEntryRead
-	duty := sendDuty{
-		address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, connectedOnly: request.ConnectedOnly, read: &read,
-		lookUp: func(ctx context.Context) error {
-			ack, err := lookUpKeyed(ctx, d, logger, request.Envelope.Topic, msgID, false)
-			if err != nil || !ack.Duplicate {
-				return err
-			}
-			if target.repeat, err = readKeyedCopy(ctx, d.client, request.Envelope, ack.Sequence); err != nil {
-				return err
-			}
-			return sendAnswered(target.repeat.handoff != nil)
-		},
+	var decision sendDecision
+	if err == nil {
+		duty := sendDuty{address: request.SessionID, subject: request.Subject, payload: request.Envelope.Payload, connectedOnly: request.ConnectedOnly, probe: d.probeOf(request.SessionID)}
+		if request.Project == nil && request.Handoff && !request.ConnectedOnly {
+			duty.handOff = legionHandOff(d, request.SessionID, request.Subject, request.Envelope, msgID, &read)
+		}
+		decision, err = decideSend(ctx, d, &target, duty)
 	}
-	if request.Project == nil && request.Handoff && !request.ConnectedOnly {
-		duty.handOff = legionHandOff(d, &target, request.Subject, msgID, request.Envelope, &read)
-	}
-	decision, err := decideSend(ctx, d, &target, duty)
 	switch {
 	case errors.Is(err, errSendAnswered):
 		return answered(listenerwire.DispatchOutcomeHandedOff, listenerwire.SendsResolveAnswer{Stored: true})
@@ -207,26 +203,25 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 			Error: noLiveSession(ctx, d.sessions, nil, request.SessionID, target.entry, target.state).Error,
 		})
 	default:
-		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal, Stored: target.repeat != nil})
+		return answered(decision.outcome, listenerwire.SendsResolveAnswer{Error: decision.refusal})
+	}
+	if target.repeat != nil {
+		return answered(target.connection(ctx, d, logger, false), listenerwire.SendsResolveAnswer{Stored: true})
 	}
 	connection := target.connection(ctx, d, logger, request.ConnectedOnly)
-	answer := listenerwire.SendsResolveAnswer{Stored: target.repeat != nil}
+	var answer listenerwire.SendsResolveAnswer
 	if epoch, streamID := directSendReceiver(ctx, d, logger, target, request.Envelope, request.DirectSend, request.ConnectedOnly, d.clk().Now().Add(directSendProofWriteBudget)); epoch != "" {
 		answer.DirectSend = &listenerwire.DirectSendReceiver{Epoch: epoch, StreamID: streamID}
 	}
 	return answered(connection, answer)
 }
 
-// refusedSend makes err the request's own fault where the send route answers it with a 400, a 403 or a 413.
-// A refusal after an earlier try of the same publish went unanswered is no such fault: that try may be stored.
-// Nor is a refusal by NATS of the look for a stored message.
 func (d *listenerDeps) refusedSend(err error) error {
 	var refused *errSendRefused
 	if errors.As(err, &refused) {
 		return errBadEndpointRequest(refused.text)
 	}
-	if leavesStoreUnsettled(err) || errors.Is(err, errKeyedLookupFailed) || errors.Is(err, errStoredCopyUnread) ||
-		!errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
+	if leavesStoreUnsettled(err) || !errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {
 		return err
 	}
 	var finished *finishedBodyLimitError
@@ -332,11 +327,12 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	if records.BucketMissing() {
 		return "", nil, fmt.Errorf("%s: %w", bus.KnownSessionBucket, bus.ErrBucketMissing)
 	}
-	if records.Unreadable() {
-		return "", nil, records.Err()
+	if err := records.Err(); knownNeverOpened(err) {
+		return "", nil, err
 	}
 	query := listenerwire.SessionsQuery{IncludeUnresponsive: true}
-	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive())...)
+	var gone []session.ListEntry
+	entries, err := listedSessions(d.registry, d.sessions, d.sessions.List, append(slices.Clip(sessionsListing), session.IncludeUnresponsive(), session.WithGone(&gone))...)
 	if err != nil {
 		return "", nil, err
 	}
@@ -346,7 +342,7 @@ func sessionRoles(ctx context.Context, d *listenerDeps, request listenerwire.Ses
 	}
 	readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(roleHolderReadTimeout))
 	defer cancel()
-	running, err := listedWithoutEntry(readCtx, d, records, nil, held, d.sessions.GoneIDs(), query, entries, nil)
+	running, err := listedWithoutEntry(readCtx, d, records, nil, held, query, gone, nil)
 	if err != nil {
 		return "", nil, err
 	}

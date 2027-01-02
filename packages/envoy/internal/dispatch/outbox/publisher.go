@@ -31,8 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -105,13 +105,13 @@ type Deps struct {
 	RunRankOrders      func(context.Context, <-chan struct{})
 	TaskPlanDependents func(context.Context, store.Queryer, []string) (map[string][]string, error)
 	// RoleClaims and Sessions are where a role route's holder is resolved (roles.ResolveHolder,
-	// resolveRoleHolders), which writes to neither. cmd/dispatch passes one roles.Buckets for both,
-	// reading the role and session buckets on the connection the outbox publishes through
+	// resolveRoleHolders), which writes to neither. cmd/dispatch passes one roleresolution.Buckets for
+	// both, reading the role and session buckets on the connection the outbox publishes through
 	// (Publisher), so the publisher hold's test of that connection covers these reads too. Where
 	// Dispatch asks the role service who holds a role, RoleClaims reads on that service's own
 	// connection, which the hold's test does not cover.
-	RoleClaims roles.ClaimStore
-	Sessions   roles.SessionLookup
+	RoleClaims roleresolution.ClaimStore
+	Sessions   roleresolution.SessionLookup
 	// WatchControllerClaims calls wake with a project whose controller role a session claims,
 	// until ctx ends or the watch does, so that project's pending controller feeds are sent at
 	// the claim rather than at their next timed retry (startControllerWakes). It only wakes the
@@ -251,7 +251,7 @@ type Deps struct {
 
 	snapshot        store.Queryer
 	mentionAttempts mentionAttempts
-	roleHolder      func(ctx context.Context, role string) (roles.Resolution, error)
+	roleHolder      func(ctx context.Context, role string) (roleresolution.Resolution, error)
 	counting        bool
 }
 

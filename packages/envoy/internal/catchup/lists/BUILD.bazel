@@ -48,6 +48,7 @@ go_test(
         "handover_live_test.go",
         "missing_test.go",
         "record_live_test.go",
+        "record_test.go",
         "renew_live_test.go",
         "rig_test.go",
         "settle_live_test.go",
