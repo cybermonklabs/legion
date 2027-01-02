@@ -54,6 +54,12 @@ var BuildEventKinds = []string{
 	BuildPodSeen, BuildPodEnd, BuildJobLost, BuildJobRefused, BuildJobDeleted, BuildRefusal, BuildResult, BuildEvidence, BuildMainIntent,
 }
 
+// BuildStartKinds are the kinds that show that a Job of a push started: the manager admitted it, or
+// a worker holds a copy of it or a pod of it. A stalled end refuses a push whose journal holds one
+// (mergebotstore.Store.EndStalledStaging), and the store writes each of them for a staging in flight
+// only while no end holds the staging's row.
+var BuildStartKinds = []string{BuildJobAdmitted, BuildJobWorker, BuildPodSeen, BuildPodEnd}
+
 // BuildObjectRef is one object of a Job's manifest.
 type BuildObjectRef struct {
 	Name       string `json:"name"`
@@ -152,7 +158,7 @@ type buildJobState struct {
 	admitted                         bool
 	admittedAt                       time.Time
 	worker                           string
-	workerJobs                       map[string]map[string]string
+	workerJobs                       map[string]map[string]bool
 	workerPods                       map[string][]buildObservedPod
 	lost                             string
 	deleted                          bool
@@ -215,12 +221,12 @@ func foldBuildEvents(events []BuildEvent) buildRunState {
 			j.admitted, j.admittedAt, j.worker = true, e.At, e.Worker
 		case BuildJobWorker:
 			if j.workerJobs == nil {
-				j.workerJobs = make(map[string]map[string]string)
+				j.workerJobs = make(map[string]map[string]bool)
 			}
 			if j.workerJobs[e.Worker] == nil {
-				j.workerJobs[e.Worker] = make(map[string]string)
+				j.workerJobs[e.Worker] = make(map[string]bool)
 			}
-			j.workerJobs[e.Worker][e.UID] = e.Name
+			j.workerJobs[e.Worker][e.UID] = true
 		case BuildPodSeen, BuildPodEnd:
 			if e.Pod == nil {
 				continue

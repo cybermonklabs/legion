@@ -235,6 +235,33 @@ run "$dir"
 check "it exits 1, for the moved file's finding" "$(is "$status" 1)"
 check "it lints the moved file at its new path alone" "$(is "$calls" "transaction $cipher/0001_held.up.sql")"
 
+moved_store=dispatch/internal/store/migrations
+
+echo "case: a migration that moves with its package between Envoy's module and Dispatch's is not linted, in either direction"
+dir=$(repo package-moved)
+mkdir -p "$dir/${moved_store%/*}"
+git_fixture -C "$dir" mv "$store" "$moved_store"
+git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 0 for a package that moves to Dispatch's module" "$(is "$status" 0)"
+check "it calls Squawk no time for a package that moves to Dispatch's module" "$(is "$calls" '')"
+mkdir -p "$dir/$store"
+git_fixture -C "$dir" mv "$moved_store/0001_held.up.sql" "$store/0001_held.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m back
+run "$dir"
+check "it exits 0 for a package that moves back" "$(is "$status" 0)"
+check "it calls Squawk no time for a package that moves back" "$(is "$calls" '')"
+
+echo "case: an added migration with a finding fails in Dispatch's module too"
+dir=$(repo dispatch-module)
+mkdir -p "$dir/$moved_store"
+printf 'create index i on t (c); -- FINDING\n' >"$dir/$moved_store/20261231000014_plain_index.up.sql"
+git_fixture -C "$dir" add -A && git_fixture -C "$dir" commit -q -m head
+run "$dir"
+check "it exits 1 for a finding in Dispatch's module" "$(is "$status" 1)"
+check "it lints the file that Dispatch's module adds" \
+  "$(is "$calls" "transaction $moved_store/20261231000014_plain_index.up.sql")"
+
 echo "case: added migrations are handed to Squawk in the byte order of their paths, whatever order the tree lists them in"
 dir=$(repo order)
 for n in 3 1 5 2 4; do

@@ -22,7 +22,14 @@ import { setDefaultFont } from "./default-font";
 import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
 import { nextFrames } from "./frames";
 import { holdRequests } from "./held-press";
-import { backToList, inboxList, readingView, readingViewOf, selectedRow } from "./inbox-pane";
+import {
+  backToList,
+  inboxList,
+  openFootConversation,
+  readingView,
+  readingViewOf,
+  selectedRow,
+} from "./inbox-pane";
 import { inboxAt } from "./inbox-pane-scroll";
 import { decisionBlock } from "./inbox-reading-pane";
 import { asSession, replyRowId, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
@@ -806,6 +813,7 @@ for (const under of PAGES) {
         await expect(threadsPane(page), "the first visible thread is open").toContainText(
           seeded.newest.words
         );
+        await openFootConversation(threadsPane(page));
         await expect
           .poll(() => marks.includes(seeded.newest.id), {
             message: "the first thread's read mark went out",
