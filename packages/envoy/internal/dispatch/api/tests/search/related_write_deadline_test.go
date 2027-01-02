@@ -103,7 +103,7 @@ func TestAWritesRelatedCheckAnswersByKeywordsAtItsDeadlineWhileTheEmbedderIsLate
 				path = "/api/v1/issues/" + host.Key + "/asks"
 				body = map[string]any{"question": question}
 			case "the new ask block":
-				path = "/api/v1/artifacts/" + host.PrimaryArtifactID + "/edits"
+				path = "/api/v2/artifacts/" + host.PrimaryArtifactID + "/edits"
 				body = apitest.InsertAtEnd(":::ask{#window}\n" + blockQuestion + "\n:::")
 			}
 			request := apitest.NewDispatchRequest(t, http.MethodPost, path, body, "alice")
