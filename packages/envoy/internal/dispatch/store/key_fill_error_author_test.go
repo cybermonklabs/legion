@@ -3,6 +3,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -153,34 +154,6 @@ func TestTheKeyFillNamesTheAuthorOfAnOlderErrorText(t *testing.T) {
 	}
 }
 
-// TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError: a message's attempt that failed before error_author has its twin on
-// the comment, and both take the author from the receipt that names the message and no target. The comment's attempt at
-// another target has the same number, and that receipt is not its own.
-func TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError(t *testing.T) {
-	t.Parallel()
-	database := openTestStore(t)
-	seedContentProjects(t, database)
-	fillClock(t, database)
-	for _, statement := range []string{
-		`insert into messages (id, issue_key, author, body, target) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?', 'session:the addressee')`,
-		`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'No active model')`,
-		`insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?')`,
-		`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error)
-			select $1, target, 1, 'steer', 'the addressee', 'failed', 'No active model' from unnest(array['session:the addressee', 'role:tester']) target`,
-		`insert into events (type, issue_key, seq, actor, payload, notify) values ('message.delivery', 'KEYCASE-1', 1000, '{"kind":"session","id":"the writer","project":"SEEDB"}',
-			jsonb_build_object('message_id', $1::text, 'attempt', 1, 'state', 'failed', 'error', 'No active model'), false)`,
-	} {
-		changeRow(t, database, statement, "9f000000-0000-4000-8000-000000000001")
-	}
-	changeRow(t, database, `delete from key_fills`)
-	if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
-		t.Fatal(err)
-	}
-	contentWant(t, database, `select concat_ws(' ', error_author ->> 'id', target_project_keys) from message_deliveries`, "the writer {SEEDB}")
-	contentWant(t, database, `select string_agg(concat_ws(' ', target, error_author ->> 'id', target_project_keys), ', ' order by target) from comment_deliveries`,
-		"role:tester {*}, session:the addressee the writer {SEEDB}")
-}
-
 // TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor: a server from before error_author writes the delivery and its
 // receipt while the triggers are there, so both have whole keys that leave out the project of the agent that wrote the text.
 // The last delivery also has the mark of a message whose source is missing. Its receipt waits for that source, so the step
@@ -194,6 +167,7 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 		t.Run(fill.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			messagesAlone(t, database)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			plant(t, database, "agent_sessions", map[string]any{"id": "the writer", "project_key": "SEEDB", "placed_by_broker": true})
@@ -237,8 +211,60 @@ func TestAReceiptThatHasItsKeysGetsTheProjectOfItsErrorsAuthor(t *testing.T) {
 	}
 }
 
+// TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError: a message's attempt that failed before error_author has its twin on
+// the comment, and both take the author from the receipt that names the message. The comment's attempt at another target
+// has the same number, and that receipt is not its own. The controls let the fill's write cross from one of the two tables.
+func TestTheKeyFillNamesTheAuthorOfAMovedAttemptsError(t *testing.T) {
+	t.Parallel()
+	const guard = " or pg_catalog.current_setting('dispatch.key_fill', true) <> ''"
+	for _, crossing := range []struct{ name, function, strays string }{
+		{name: "the fill"},
+		{"control: from the message", "write_comment_attempt_of_message", "comment_deliveries"},
+		{"control: from the comment", "write_message_attempt_of_comment", "message_deliveries"},
+	} {
+		t.Run(crossing.name, func(t *testing.T) {
+			t.Parallel()
+			database := openTestStore(t)
+			seedContentProjects(t, database)
+			fillClock(t, database)
+			for _, statement := range []string{
+				`insert into messages (id, issue_key, author, body, target) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Can this ship?', 'session:the addressee')`,
+				`insert into message_deliveries (message_id, attempt, delivery, session_id, state, error) values ($1, 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+				`insert into comment_mentions (comment_id, target, delivery, added_at) values ($1, 'role:tester', 'steer', now())`,
+				`insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, error) values ($1, 'role:tester', 1, 'steer', 'the addressee', 'failed', 'No active model')`,
+				`insert into events (type, issue_key, seq, actor, payload, notify) values ('message.delivery', 'KEYCASE-1', 1000, '{"kind":"session","id":"the writer","project":"SEEDB"}',
+					jsonb_build_object('message_id', $1::text, 'attempt', 1, 'state', 'failed', 'error', 'No active model'), false)`,
+			} {
+				contentExec(t, database, statement, "9f000000-0000-4000-8000-000000000001")
+			}
+			changeRow(t, database, `delete from key_fills`)
+			if crossing.function != "" {
+				var stored string
+				if err := database.Pool.QueryRow(t.Context(), `select pg_get_functiondef($1::regproc)`, crossing.function).Scan(&stored); err != nil || strings.Count(stored, guard) != 1 {
+					t.Fatalf("%s names the fill's setting %d times (%v), want once", crossing.function, strings.Count(stored, guard), err)
+				}
+				changeRow(t, database, strings.Replace(stored, guard, "", 1))
+			}
+			err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills())
+			if crossing.function != "" {
+				if !errors.Is(err, ErrKeyFillStrayed) || !strings.Contains(err.Error(), "it would also change "+crossing.strays) {
+					t.Errorf("the fill answers %v, want its refusal to change %s", err, crossing.strays)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			contentWant(t, database, `select concat_ws(' ', error_author ->> 'id', target_project_keys) from message_deliveries`, "the writer {SEEDB}")
+			contentWant(t, database, `select string_agg(concat_ws(' ', target, error_author ->> 'id', target_project_keys), ', ' order by target) from comment_deliveries`,
+				"role:tester {*}, session:the addressee the writer {SEEDB}")
+		})
+	}
+}
+
 func plantErrorTexts(t *testing.T, database *Store, count int) {
 	t.Helper()
+	messagesAlone(t, database)
 	seedContentProjects(t, database)
 	const post = `('9f000000-0000-4000-8000-' || lpad(n::text, 12, '0'))::uuid`
 	for _, statement := range []string{

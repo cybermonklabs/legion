@@ -215,7 +215,7 @@ export async function seedReferenceWorld(): Promise<ReferenceWorld> {
   await searchable("notes", "document", document.artifact.id);
   await searchable("warmed", "ask", targetAsk.id);
   await searchable("halves", "comment", targetComment.id);
-  await searchable("noon", "message", targetMessage.id);
+  await searchable("noon", "comment", targetMessage.id);
 
   return {
     acme,
@@ -391,11 +391,7 @@ export function inboxReplyTurn(page: Page, threadId: string, turnId: string): Lo
     .locator(`[data-inbox-thread-turn="${turnId}"]`);
 }
 
-export function conversationTurn(
-  page: Page,
-  kind: "comment" | "message" | "ask",
-  id: string
-): Locator {
+export function conversationTurn(page: Page, kind: "comment" | "ask", id: string): Locator {
   return page.locator(`[data-turn="${kind}:${id}"]`);
 }
 
