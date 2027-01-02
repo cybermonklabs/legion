@@ -7,6 +7,7 @@ import {
   agentCount,
   agentsAtOnce,
   changedAfter,
+  countedRuns,
   DAY,
   endNotKnown,
   expectedMinutes,
@@ -34,6 +35,7 @@ import {
   runSpan,
   sendsBack,
   sentBack,
+  slotHolders,
   taskCounts,
   taskState,
   taskTimes,
@@ -45,11 +47,13 @@ import {
   waitsFor,
 } from "./timeline-arithmetic";
 import {
+  childIssue,
   childTask,
   hoursFromNow,
   TIMELINE_NOW as NOW,
   pullRequest,
   timelineDocument,
+  timelineRead,
   timelineRun,
   timelineTask,
 } from "./timeline-fixture";
@@ -1339,7 +1343,7 @@ test("the issue's finish is a finish, or why it has none: tasks or issues under 
   });
   const one = [timelineTask("a", { estimate_minutes: 120 })];
   const finish = (left: ReturnType<typeof read>, tasks = one) =>
-    issueFinish(left, tasks, forecasts(tasks, NOW), undefined, NOW);
+    issueFinish(left, { leftOut: false, tasks }, forecasts(tasks, NOW), undefined, NOW);
   expect(finish(read(0, 0))).toMatchObject({ at: at(2) });
   expect(finish(read(3, 0))).toEqual({ children: 0, reason: "left_out", tasks: 3 });
   expect(finish(read(0, 1))).toEqual({ children: 1, reason: "left_out", tasks: 0 });
@@ -1349,4 +1353,45 @@ test("the issue's finish is a finish, or why it has none: tasks or issues under 
   ];
   expect(finish(read(0, 0), held)).toEqual({ holders: 1, reason: "held" });
   expect(finish(read(0, 0), [])).toBeUndefined();
+});
+
+test("the one list of counted runs holds the tasks, those under it without runs, a task for each run of a child's list and for each folded span, and says where the read left runs out", () => {
+  const read = timelineRead(
+    [
+      timelineTask("a", { runs: [timelineRun("implement", -3, -2)] }),
+      childTask("A-1", "c", { runs: [timelineRun("test", -5, -4)] }),
+    ],
+    {
+      child_issues: [
+        childIssue("A-1", "in_progress", { runs: [timelineRun("review", -2, null)] }),
+        childIssue("A-2", "done", { closed_at: hoursFromNow(-1) }),
+      ],
+      folded_agent_spans: [{ from: hoursFromNow(-6), role: "test", to: null }],
+    }
+  );
+  const counted = countedRuns(read);
+  expect(
+    counted.tasks.map((task) => [
+      task.key,
+      task.issue_key,
+      task.runs.map((run) => run.role),
+      isDone(task),
+    ])
+  ).toEqual([
+    ["a", undefined, ["implement"], false],
+    ["A-1/c", "A-1", [], false],
+    ["#A-1 0", "A-1", ["review"], false],
+    ["+folded 0", "+folded", ["test"], true],
+  ]);
+  expect(counted.leftOut).toBe(false);
+  expect(mostAtOnce(counted.tasks, NOW)).toBe(2);
+  expect(slotHolders(counted.tasks, NOW).map((task) => task.key)).toEqual(["#A-1 0"]);
+  const child = read.child_issues[0];
+  if (child === undefined) throw new Error("the read has no child");
+  expect([
+    countedRuns({ ...read, omitted_folded_agent_spans: 1 }).leftOut,
+    countedRuns({ ...read, child_issues: [{ ...child, omitted_runs: 1 }] }).leftOut,
+    countedRuns({ ...read, folded_agent_spans: null }).leftOut,
+    countedRuns({ ...read, child_issues: [], folded_agent_spans: null }).leftOut,
+  ]).toEqual([true, true, true, false]);
 });

@@ -61,6 +61,7 @@ import { TaskNameReads, useTaskNames } from "./task-names";
 import {
   agentsAtOnce,
   changedAfter,
+  countedRuns,
   DAY,
   endNotKnown,
   type Fold,
@@ -361,29 +362,6 @@ function childItem(child: TimelineChildIssue): ChildItem {
   return { child, key: childTaskKey(child.key) };
 }
 
-function foldedTasks(read: IssueTimeline): readonly TimelineTask[] {
-  return (read.folded_agent_spans ?? []).map((span, index) => ({
-    done_at: null,
-    estimate_minutes: null,
-    in_plan: false,
-    key: `+folded ${index}`,
-    label: "",
-    needs: [],
-    outputs: [],
-    runs: [
-      {
-        agent: "",
-        attempt: 1,
-        ended_at: span.to,
-        result: span.to === null ? null : "passed",
-        role: span.role,
-        session_id: `+folded ${index}`,
-        started_at: span.from,
-      },
-    ],
-  }));
-}
-
 const NARROW_CONTROLS_QUERY = "(width < 40rem)";
 const NARROWEST_CONTROLS_QUERY = "(width < 24rem)";
 const MOST_TICKS = 12;
@@ -445,9 +423,10 @@ function TimelineChart({
     [timeZone]
   );
   const all = useMemo(() => timelineTasks(read), [read]);
+  const counted = useMemo(() => countedRuns(read, all), [all, read]);
   const planned = useMemo(
-    () => (closed === undefined ? forecasts(all, now, ratio) : new Map<string, Span>()),
-    [all, closed, now, ratio]
+    () => (closed === undefined ? forecasts(counted.tasks, now, ratio) : new Map<string, Span>()),
+    [closed, counted, now, ratio]
   );
   const needsOf = useMemo(() => openNeeds(all), [all]);
   const waitedOn = useMemo(() => waitingOn(all), [all]);
@@ -499,8 +478,8 @@ function TimelineChart({
   );
   const due = read.due_date === null ? undefined : dayEnd(read.due_date, clock);
   const ending = useMemo(
-    () => (closed === undefined ? issueFinish(read, all, planned, due, now, ratio) : undefined),
-    [all, closed, due, now, planned, ratio, read]
+    () => (closed === undefined ? issueFinish(read, counted, planned, due, now, ratio) : undefined),
+    [closed, counted, due, now, planned, ratio, read]
   );
   const finish = ending === undefined || "reason" in ending ? undefined : ending;
   const noFinish = ending !== undefined && "reason" in ending ? ending : undefined;
@@ -522,9 +501,9 @@ function TimelineChart({
     [clock, span.from, span.to]
   );
   const reach = SINCE_SPANS[since];
-  const most = mostAtOnce(all, now);
-  const ran = ranAtOnce(all, now);
-  const holders = closed === undefined ? slotHolders(all, now).length : 0;
+  const most = mostAtOnce(counted.tasks, now);
+  const ran = ranAtOnce(counted.tasks, now);
+  const holders = closed === undefined ? slotHolders(counted.tasks, now).length : 0;
   const overdue = closed === undefined && due !== undefined && now >= due;
   const freed = useMemo(() => freedBy(all, planned, now), [all, now, planned]);
   const historyUnread = ratio === null && read.signs_incomplete === true;
@@ -620,10 +599,7 @@ function TimelineChart({
           columnsEnd,
           (room * (columnsEnd - axis.from)) / (axis.to - axis.from)
         );
-  const stripTasks = useMemo(
-    () => [...own, ...childRows.values(), ...foldedTasks(read)],
-    [childRows, own, read]
-  );
+  const stripTasks = only === undefined ? counted.tasks : own;
   const agents = useMemo(
     () => agentsAtOnce(stripTasks, axis.from, Math.min(now, axis.to), now),
     [axis.from, axis.to, now, stripTasks]
@@ -927,10 +903,9 @@ function TimelineChart({
   const agentsKnown: AgentsKnown =
     children.length > 0 && read.folded_agent_spans === null
       ? "none"
-      : read.omitted_folded_agent_spans > 0 ||
-          read.omitted_child_issues > 0 ||
+      : read.omitted_child_issues > 0 ||
           read.omitted_tasks > 0 ||
-          children.some((child) => (child.omitted_runs ?? 0) > 0) ||
+          counted.leftOut ||
           stripTasks.some((task) => task.runs.some(endNotKnown))
         ? "at_least"
         : "all";
@@ -942,7 +917,19 @@ function TimelineChart({
   const strips = agentsParts === undefined ? [] : ["agents"];
   const draw = (part: GanttPart): ReactNode =>
     ("strip" in part ? agentsParts?.[part.kind] : partsOf(part.row.key)?.[part.kind]) ?? null;
-  if (own.length === 0 && outputs.length === 0 && children.length === 0) return null;
+  const unfinished =
+    noFinish === undefined && verdict === undefined ? null : (
+      <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
+        {noFinish === undefined
+          ? null
+          : noFinish.reason === "held"
+            ? TIMELINE_WORDS.finish_held(noFinish.holders, most)
+            : TIMELINE_WORDS.no_finish(TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children))}
+        {noFinish === undefined || verdict === undefined ? null : " "}
+        {verdict}
+      </p>
+    );
+  if (own.length === 0 && outputs.length === 0 && children.length === 0) return unfinished;
   return (
     <>
       <div className="mb-3 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-2 text-sm text-page-quiet">
@@ -979,19 +966,7 @@ function TimelineChart({
           </p>
         )}
         {finish === undefined ? (
-          noFinish === undefined && verdict === undefined ? null : (
-            <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
-              {noFinish === undefined
-                ? null
-                : noFinish.reason === "held"
-                  ? TIMELINE_WORDS.finish_held(noFinish.holders, most)
-                  : TIMELINE_WORDS.no_finish(
-                      TIMELINE_WORDS.not_shown(noFinish.tasks, noFinish.children)
-                    )}
-              {noFinish === undefined || verdict === undefined ? null : " "}
-              {verdict}
-            </p>
-          )
+          unfinished
         ) : (
           <>
             <p className="m-0 text-sm" data-timeline-finish="" {...pageChrome}>
