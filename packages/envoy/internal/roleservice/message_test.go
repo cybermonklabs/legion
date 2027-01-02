@@ -45,7 +45,7 @@ func TestWhichProjectsATextNames(t *testing.T) {
 		{"an event that asks the login in no known form", session, protectedBy(`[\"login:PRIV,\"]`), nil, false, ""},
 		{"an event whose list of protecting projects nobody can read", session, protectedBy(`\"PRIV\"`), nil, false, ""},
 		{"an event that was not delivered, of another project", session, tells("role.undelivered", `{\"event_projects\":[\"PRIV\"]}`), []string{"ACME", "PRIV"}, true, ""},
-		{"an event that was not delivered, of a project beside one that it does not tell", session, tells("role.undelivered", `{\"event_projects\":[\"PRIV\",\"\"]}`), []string{"ACME", "PRIV"}, false, ""},
+		{"an event that was not delivered, of a project after one that it does not tell", session, tells("role.undelivered", `{\"event_projects\":[\"\",\"PRIV\"]}`), []string{"ACME", "PRIV"}, false, ""},
 		{"an event that was not delivered, of a project beside an entry that is no project", session, tells("role.undelivered", `{\"event_projects\":[\"PRIV\",\"no project\"]}`), []string{"ACME", "PRIV"}, false, ""},
 		{"an event that was not delivered and names no project", session, tells("role.undelivered", `{\"event_id\":7}`), []string{"ACME"}, false, ""},
 		{"what became of a delivery to another project's role", session, tells("comment.delivery", `{\"target\":\"role:PRIV.reviewer\",\"session_id\":\"ses_a\"}`), []string{"ACME", "PRIV"}, true, ""},
