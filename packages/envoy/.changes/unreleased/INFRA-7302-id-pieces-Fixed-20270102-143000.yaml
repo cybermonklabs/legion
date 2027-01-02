@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A search for an id alone, such as `01a23823-7e1a-7699-b15e-2ec94944810c`, no longer scores each match from its whole text where PostgreSQL reads a piece of the id as another word when it stands alone.
+  It reads `7e1a` alone as the number 7e1, for example. About 8 of 100 random ids have such a piece, and a search for one of them could reach the time limit.
+  Dispatch now weighs such a piece as it stands inside the id, so the search uses the stored word counts as it does for every other id. The matches, their scores and their order stay the same.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-7302
