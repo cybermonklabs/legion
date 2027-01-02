@@ -223,6 +223,14 @@ interface WorkState {
   readonly endedAt?: number;
 }
 
+export function workEndedAt(
+  end: Pick<AgentStreamWorkEnd, "at" | "endedAt" | "took">,
+  startedAt?: number
+): number {
+  const ran = startedAt === undefined || end.took === undefined ? undefined : startedAt + end.took;
+  return Math.min(end.endedAt ?? ran ?? end.at, end.at);
+}
+
 function workEnd(work: AgentStreamWork, id: string, time?: number): WorkState {
   const listed = work.listed;
   const listedStart = listed?.jobs.get(id);
@@ -238,8 +246,7 @@ function workEnd(work: AgentStreamWork, id: string, time?: number): WorkState {
       time === undefined || (time <= at && (startedAt ?? time) <= time && at <= (until ?? at))
   );
   if (end === undefined) return { status: until === undefined ? "in_progress" : "incomplete" };
-  const ran = time === undefined || end.took === undefined ? undefined : time + end.took;
-  return { endedAt: Math.min(end.endedAt ?? ran ?? end.at, end.at), status: end.status };
+  return { endedAt: workEndedAt(end, time), status: end.status };
 }
 
 function workStatus(

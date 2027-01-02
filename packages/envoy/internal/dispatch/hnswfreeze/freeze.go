@@ -186,11 +186,7 @@ func (w *Worker) Pass(ctx context.Context) {
 			"lock_timeout", result.lockTimeout, "verbose", report}
 		if err != nil {
 			ordinary = false
-			outcome := "error"
-			if store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
-				outcome = "lock_not_taken"
-			}
-			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", outcome, "error", err)...)
+			w.log().Warn("dispatch: HNSW freeze", append(fields, "outcome", unfinished(err), "error", err)...)
 			continue
 		}
 		heap, err := parseReport(report)
@@ -240,19 +236,23 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table, wait time.Duration) (r
 	return runVacuum(ctx, conn, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `, t, wait)
 }
 
+// runVacuum sends command for t's heap. For that statement the session has the name of a background
+// index build and, for the whole pass, the key of the work guard, so a migration run that waits for a
+// lock of the VACUUM cancels it (store.IndexBuildApplication).
 func runVacuum(ctx context.Context, conn *pgx.Conn, command string, t table, wait time.Duration) (result frozen, err error) {
 	if err = ctx.Err(); err != nil {
 		return
 	}
-	var lock, statement string
+	var application, lock, statement string
 	var transaction *string
-	if err = conn.QueryRow(ctx, `select current_setting('lock_timeout'), current_setting('statement_timeout'),
-		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
+	if err = conn.QueryRow(ctx, `select current_setting('application_name'), current_setting('lock_timeout'), current_setting('statement_timeout'),
+		current_setting('transaction_timeout', true)`).Scan(&application, &lock, &statement, &transaction); err != nil {
 		return
 	}
-	// set_config returns the value it set, so this one statement both changes the session's timeouts
+	// set_config returns the value it set, so this one statement both changes the session's settings
 	// and reports its lock_timeout: no statement runs between that change and the VACUUM.
-	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), "+pgmigrate.ClearTimeoutsSQL, lockTimeoutSetting(wait)).Scan(&result.lockTimeout, nil, nil); err != nil {
+	if err = conn.QueryRow(ctx, "select set_config('lock_timeout', $1, false), set_config('application_name', $2, false), "+pgmigrate.ClearTimeoutsSQL,
+		lockTimeoutSetting(wait), store.IndexBuildApplication).Scan(&result.lockTimeout, nil, nil, nil); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, command+pgx.Identifier{t.Schema, t.Name}.Sanitize())
@@ -266,10 +266,11 @@ func runVacuum(ctx context.Context, conn *pgx.Conn, command string, t table, wai
 	}
 	restore, cancel := context.WithTimeout(ctx, connectionTimeout)
 	_, restored := conn.Exec(restore, `select set_config('lock_timeout', $1, false), set_config('statement_timeout', $2, false),
-		case when $3::text is null then null else set_config('transaction_timeout', $3, false) end`, lock, statement, transaction)
+		case when $3::text is null then null else set_config('transaction_timeout', $3, false) end,
+		set_config('application_name', $4, false)`, lock, statement, transaction, application)
 	cancel()
 	if restored != nil {
-		err = errors.Join(err, fmt.Errorf("restore VACUUM timeouts: %w", restored))
+		err = errors.Join(err, fmt.Errorf("restore the settings before the VACUUM: %w", restored))
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		err = errors.Join(err, conn.Close(cleanup))
 		cancel()
@@ -280,6 +281,20 @@ func runVacuum(ctx context.Context, conn *pgx.Conn, command string, t table, wai
 	}
 	err = conn.QueryRow(ctx, `select relfrozenxid::text, age(relfrozenxid)::bigint from pg_catalog.pg_class where oid = $1`, t.OID).Scan(&result.xid, &result.age)
 	return
+}
+
+// unfinished is the outcome of a VACUUM that ended with err. No timeout bounds the VACUUM itself, so
+// another session cancelled one that gave way: a migration run, or an operator. The next pass takes the
+// heap again, unless the cancel came just after the VACUUM had ended, on the statement behind it.
+func unfinished(err error) string {
+	switch state := store.ReadSQLState(err); {
+	case state.Is(pgerrcode.LockNotAvailable):
+		return "lock_not_taken"
+	case state.Is(pgerrcode.QueryCanceled):
+		return "gave_way"
+	default:
+		return "error"
+	}
 }
 
 // lockTimeoutSetting is wait as a lock_timeout value, in whole milliseconds.

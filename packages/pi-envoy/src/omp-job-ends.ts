@@ -21,7 +21,7 @@ export interface RecordedEnd {
   readonly state: AgentStreamToolEnd;
 }
 
-type TimedEnd = RecordedEnd & { readonly at?: number; readonly took?: number };
+export type TimedEnd = RecordedEnd & { readonly endedAt?: number; readonly took?: number };
 
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 
@@ -35,7 +35,7 @@ function time(value: unknown): { endedAt: number } | undefined {
 
 export function recordedEnd(job: unknown): RecordedEnd | undefined {
   const end = fields(job);
-  const id = text(end?.agentId) ?? text(end?.jobId) ?? text(end?.id);
+  const id = text(end?.agentId) ?? text(end?.agentUrlId) ?? text(end?.jobId) ?? text(end?.id);
   const state = ENDS.get(end?.status);
   return id === undefined || state === undefined ? undefined : { id, state };
 }
@@ -44,14 +44,13 @@ function finite(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) ? value : undefined;
 }
 
-function timedEnds(jobs: readonly unknown[]): TimedEnd[] {
+export function timedEnds(jobs: readonly unknown[]): TimedEnd[] {
   return jobs.flatMap((raw) => {
     const end = recordedEnd(raw);
-    const at = finite(fields(raw)?.settledAtMs);
     const took = finite(fields(raw)?.durationMs);
     return end === undefined
       ? []
-      : [{ ...end, ...(at !== undefined && { at }), ...(took !== undefined && { took }) }];
+      : [{ ...end, ...time(fields(raw)?.settledAtMs), ...(took !== undefined && { took }) }];
   });
 }
 
@@ -60,17 +59,38 @@ function recordOf(raw: unknown): Record<string, unknown> | undefined {
   return entry?.type === "message" ? fields(entry.message) : entry;
 }
 
-export const recordedJobs = readOnce((stored): unknown[] =>
-  list(fields(recordOf(stored)?.details)?.jobs)
-);
+function reportedJobs(tool: unknown, details: unknown): unknown[] {
+  const held = fields(details);
+  const proc = fields(held?.proc);
+  const killed = proc?.op === "cancel" ? proc : undefined;
+  const report = tool === "write" ? killed : held;
+  const jobs = list(report?.jobs);
+  const ids = new Set(jobs.map((job) => fields(job)?.id));
+  return [...jobs, ...list(report?.cancelled).filter((agent) => !ids.has(fields(agent)?.id))];
+}
+
+export const recordedJobs = readOnce((stored): unknown[] => {
+  const record = recordOf(stored);
+  return reportedJobs(record?.toolName, record?.details);
+});
+
+export function childEnds(stored: object): TimedEnd[] {
+  const jobs = recordedJobs(stored) ?? [];
+  return timedEnds(jobs.filter((job) => (fields(job)?.type ?? "task") === "task"));
+}
+
+export function hostEnds(jobs: readonly AsyncJob[]): TimedEnd[] {
+  return timedEnds(
+    jobs.flatMap(({ endTime, startTime, type, ...job }) =>
+      type === "task"
+        ? [{ ...job, settledAtMs: endTime, durationMs: endTime && endTime - startTime }]
+        : []
+    )
+  );
+}
 
 function workEnds(ends: readonly TimedEnd[], at: number): AgentStreamWorkEnd[] {
-  return ends.map(({ state, at: settled, ...end }) => ({
-    ...end,
-    at,
-    status: state,
-    ...(settled !== undefined && { endedAt: settled }),
-  }));
+  return ends.map(({ state, ...end }) => ({ ...end, at, status: state }));
 }
 
 export function jobEndsAt(holder: object, at: number): AgentStreamWorkEnd[] {
@@ -78,10 +98,8 @@ export function jobEndsAt(holder: object, at: number): AgentStreamWorkEnd[] {
 }
 
 export function resultEnds(tool: string, details: unknown, at: unknown): AgentStreamWorkEnd[] {
-  const proc = fields(fields(details)?.proc);
-  const held = tool === "wait" ? fields(details) : proc?.op === "cancel" ? proc : undefined;
-  if (typeof at !== "number" || held === undefined) return [];
-  return workEnds(timedEnds([...list(held.jobs), ...list(held.cancelled)]), at);
+  if (typeof at !== "number" || (tool !== "wait" && tool !== "write")) return [];
+  return workEnds(timedEnds(reportedJobs(tool, details)), at);
 }
 
 export function hostJob(job: AsyncJob): AgentStreamHostJob {
