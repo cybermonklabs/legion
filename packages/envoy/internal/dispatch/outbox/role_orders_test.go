@@ -393,7 +393,7 @@ func orderLimit(o order, wrong string) string {
 }
 
 // Each half of a part has a small target of its own in BUILD.bazel. Its orders run side by side, and their time is
-// their own (playOrders), so no other test runs beside them.
+// their own (playEveryOrder), so no other test runs beside them.
 
 //nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsARolesMessageWhereTheHolderIsRead(t *testing.T) {
@@ -496,16 +496,6 @@ func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswerWhere
 }
 
 //nolint:paralleltest // see above.
-func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswerWhereTheHolderIsRead(t *testing.T) {
-	playOrders(t, beforeRouteLost, readHolder, true)
-}
-
-//nolint:paralleltest // see above.
-func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswerWhereNoHolderIsRead(t *testing.T) {
-	playOrders(t, beforeRouteLost, readNone, true)
-}
-
-//nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollowerWhereTheHolderIsRead(t *testing.T) {
 	playEveryOrder(t, endedFollower, readHolder)
 }
@@ -547,15 +537,10 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 
 var ordersPlayed = halfCounts{ofMessages: {612, 596}, besideFollower: {232, 238}, besideFollowerLost: {379, 358}, besideRoute: {232, 238}, besideRouteLost: {379, 358}, beforeFollower: {283, 285}, beforeFollowerLost: {383, 360}, beforeRoute: {283, 285}, beforeRouteLost: {379, 358}, endedFollower: {284, 285}, endedFollowerLost: {380, 358}, endedRoute: {283, 285}, endedRouteLost: {379, 358}}
 
-// playEveryOrder plays the orders of a half of part side by side in a few worlds, with the comment's recipients
-// recorded by its write. It fails where another number of orders ran, or where a reason leaves out or a limit
-// excuses another number than it says, so that no change of them takes orders away unseen.
+// playEveryOrder plays the orders of a half of part side by side in a few worlds. It fails where another number of
+// orders ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
+// takes orders away unseen.
 func playEveryOrder(t *testing.T, part orderPart, half orderHalf) {
-	t.Helper()
-	playOrders(t, part, half, false)
-}
-
-func playOrders(t *testing.T, part orderPart, half orderHalf, byLookup bool) {
 	t.Helper()
 	const worlds = 4
 	orders, left := everyOrder(part)
@@ -573,9 +558,6 @@ func playOrders(t *testing.T, part orderPart, half orderHalf, byLookup bool) {
 			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
 				t.Parallel()
 				world := newOrderWorld(t)
-				if byLookup {
-					world.broker.LeaveRecipients()
-				}
 				for index := first; index < len(orders); index += worlds {
 					wrong := world.run(t, orders[index])
 					mu.Lock()

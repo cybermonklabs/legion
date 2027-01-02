@@ -1,0 +1,26 @@
+kind: Removed
+body: |-
+  Dispatch no longer looks up who gets an event when it sends the event. Each event goes to the
+  recipients that its write recorded, and to no session or role beside them.
+
+  The setting `DISPATCH_RECIPIENTS_AT_COMMIT` is gone. A server that still has it set starts as
+  before, and logs that the setting does nothing.
+
+  Before this release serves, every Dispatch process must run legion-envoy-v102.7.0 or later
+  (7619cffb7ccf), with that setting not `off`. An event that an older process writes reaches
+  nobody but its own topic. The server that publishes such an event logs `dispatch outbox: published
+  an event whose write recorded no recipients` with its `event_id`.
+
+  The rollback floor is legion-envoy-v102.7.0: an older release writes events without their
+  recipients, and nothing looks those up any more.
+
+  The migration `20270102054500_waiting_controller_feed_recipients` records the recipient of each
+  `controller.feed` that still waits for its delivery. It warns, with their ids, of other events
+  that wait with no recorded recipients. Running Dispatch ("Migrations", step 6) gives the query
+  that finds them, so that legion-envoy-v102.7.0 can deliver them first.
+
+  A repeated start of an issue, more than a day after the first, answers that it is no longer known
+  who was told. It answered before that nobody was.
+time: 2027-01-02T05:45:00Z
+custom:
+  Issue: INFRA-9354
