@@ -79,11 +79,6 @@ export const MOVED_READS: Readonly<Partial<Record<string, Move>>> = {
   "/repositories/{owner}/{repo}/app-installation": {
     v1: "/github/app-installation/{owner}/{repo}",
   },
-  "/search": {
-    v1: "/search/results",
-    under: "results",
-    query: { from: "updated_since" },
-  },
   "/search-coverage": { v1: "/search/coverage" },
   "/search-results": {
     v1: "/search/results",
@@ -675,25 +670,6 @@ function noHandoff(answer: ApiAnswer | undefined): boolean {
   return isJson(body) && body.code === "HANDOFF_NOT_FOUND";
 }
 
-const OWNED_LOGS = {
-  issue: { template: "/issues/{key}/events", param: "key" },
-  artifact: { template: "/artifacts/{id}/events", param: "id" },
-} as const;
-
-/** An issue's or a document's log asked at `/events`, as the recorded read of that log takes it. */
-export function ownedLog(url: URL) {
-  const query = new URLSearchParams(url.searchParams);
-  const owner = query.has("issue") ? "issue" : "artifact";
-  const id = query.get(owner);
-  if (id === null) return undefined;
-  const { template, param } = OWNED_LOGS[owner];
-  const byId = query.has("after") || query.has("before");
-  query.delete(owner);
-  const sort = query.get("sort");
-  if (sort !== null) query.set("sort", sort.replace("id", "seq"));
-  return { template, params: { [param]: id }, query: renamed(query, { after_seq: "after" }), byId };
-}
-
 const WHOLE_LOG_KEYS = ["after", "before", "ids", "session", "sort"];
 const LARGEST_SEQ = 2 ** 31 - 1;
 
@@ -710,11 +686,7 @@ function position(read: Read, name: "after" | "before"): number | undefined {
   );
 }
 
-function eventList(
-  read: Read,
-  template: string,
-  aboveTheLast: "refused" | "empty" = "refused"
-): Json {
+function eventList(read: Read, template: string): Json {
   const after = position(read, "after");
   const before = position(read, "before");
   const ids = queryValues(read.url, "ids", read.declared.query.get("ids")).map(Number);
@@ -730,7 +702,7 @@ function eventList(
     return read.page(listed, { total });
   }
   const last = Math.max(0, ...rows(whole).map(({ seq }) => Number(seq)));
-  if (aboveTheLast === "refused" && after !== undefined && after > last)
+  if (after !== undefined && after > last)
     throw refused(
       "POSITION_INVALID",
       `after is ${after}, above this log's last seq, ${last}: no seq above it has been written`
@@ -838,20 +810,7 @@ function artifactReferences(read: Read): Json {
 }
 
 function eventLog(read: Read, template: string): Json {
-  const log = ownedLog(read.url);
-  if (log === undefined) return { ...movedRead(read, template), total: null };
-  if (log.byId) throw new Ended(undefined);
-  const asked = new URL(read.url);
-  asked.search = String(log.query);
-  if (!log.query.has("limit")) asked.searchParams.set("limit", String(V1_PAGE[log.template]));
-  const own = new Read(asked, log.params, read.declared, read.v1);
-  const page = eventList(own, log.template, "empty");
-  const last = rows(page.items).at(-1);
-  if (page.next === null || last === undefined || log.query.has("sort"))
-    return { ...page, total: null };
-  const following = new URL(read.url);
-  following.searchParams.set("after_seq", String(last.seq));
-  return { ...page, total: null, next: `${following.pathname}${following.search}` };
+  return { ...movedRead(read, template), total: null };
 }
 
 function threads(read: Read, template: string): Json {
@@ -892,10 +851,6 @@ function searchResults(read: Read, template: string): Json {
       ...(from === undefined ? {} : { from }),
     },
   };
-}
-
-function searchHits(read: Read, template: string): Json {
-  return without(searchResults(read, template), ["limit"]);
 }
 
 function personHistory(read: Read, template: string): Json {
@@ -1013,7 +968,6 @@ const CONVERTED: Readonly<Partial<Record<string, (read: Read, template: string) 
   "/projects/{key}/artifacts": artifactList,
   "/related-check-stats": relatedCheckStats,
   "/schema": schemaRead,
-  "/search": searchHits,
   "/search-results": searchResults,
 };
 

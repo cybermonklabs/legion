@@ -696,11 +696,6 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
   return withWriteRecipients(result, after);
 }
 
-function kindsAsked(args: Readonly<Record<string, unknown>>): SearchResultKind[] | undefined {
-  const named = optionalStringArray(args, "kind") as SearchResultKind[] | undefined;
-  return named && [...new Set(named.map((kind) => (kind === "message" ? "comment" : kind)))];
-}
-
 export async function searchCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -709,7 +704,7 @@ export async function searchCommand(
   const project = optionalString(args, "project");
   const limit = optionalNumber(args, "limit");
   const offset = optionalNumber(args, "offset");
-  const kind = kindsAsked(args);
+  const kind = optionalStringArray(args, "kind") as SearchResultKind[] | undefined;
   const search = await client
     .search(
       query,

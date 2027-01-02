@@ -8,7 +8,6 @@ import {
   latestHandoffAtV1,
   MOVED_READS,
   NO_V1_FORM,
-  ownedLog,
   renamed,
   v1At,
 } from "./dispatch-v2-reads";
@@ -71,14 +70,6 @@ function v1Form(route: string): V1Form {
     case "/asks":
       query.delete("state");
       return { routes: [v1At("/asks/open", {}, query)], unnamed: "each ask and its issue" };
-    case "/events": {
-      const log = ownedLog(url);
-      if (log === undefined) return { routes: [v1At(v1, params, query)] };
-      if (log.byId) return { routes: [] };
-      for (const name of ["sort", "limit", "offset"]) log.query.delete(name);
-      const whole = v1At(log.template, log.params);
-      return { routes: [...new Set([whole, v1At(log.template, log.params, log.query)])] };
-    }
     case "/issues/{key}/events":
     case "/artifacts/{id}/events": {
       query.delete("sort");

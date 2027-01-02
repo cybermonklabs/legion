@@ -179,6 +179,7 @@ import {
   type RequestKeyReceived,
   type ResolveAskStateInput,
   type SchemaRead,
+  type SearchResultsV2,
   type SessionCheckInsView,
   type SpecSource,
   type StepTask,
@@ -879,12 +880,6 @@ export interface IssuePageRequest {
   readonly limit: number;
   readonly offset: number;
 }
-
-export type SearchPage =
-  paths["/api/v2/search"]["get"]["responses"][200]["content"]["application/json"];
-
-const SEARCH_PAGE_DEFAULT = 20;
-const SEARCH_PAGE_MAX = 50;
 
 export type SearchRead = Omit<SearchResponse, "filters">;
 
@@ -2166,24 +2161,13 @@ export class DispatchClient {
     options: SearchOptions = {},
     read: AsOfRead = {}
   ): Promise<SearchRead> {
-    const { offset = 0, limit = SEARCH_PAGE_DEFAULT, project = "", ...filters } = options;
-    const request = { q: query, ...(project.trim() === "" ? {} : { project }), ...filters };
-    const end = offset + limit;
-    const hits: SearchRead["results"] = [];
-    let after: { readonly page_token?: string } = {};
-    for (;;) {
-      const { items, next, ...answer } = await this.#read<SearchPage>(
-        ["api", "v2", "search"],
-        { ...request, limit: Math.min(SEARCH_PAGE_MAX, end - hits.length), ...after },
-        read
-      );
-      hits.push(...(items ?? []));
-      const token = new URL(next ?? "", this.#baseUrl).searchParams.get("page_token");
-      if (hits.length >= end || token === null) {
-        return { ...answer, offset, limit, results: hits.slice(offset) };
-      }
-      after = { page_token: token };
-    }
+    const { project = "", ...filters } = options;
+    const { items, ...answer } = await this.#read<SearchResultsV2>(
+      ["api", "v2", "search-results"],
+      { q: query, ...(project.trim() === "" ? {} : { project }), ...filters },
+      read
+    );
+    return { ...answer, results: items };
   }
 
   async related(project: string, input: RelatedCheckInput): Promise<Suggestions> {
@@ -2367,20 +2351,19 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<DispatchEvent[]> {
     return this.#eventPage(
-      { issue: await this.#resolveIssue(issue, read), after_seq: after, limit },
+      ["issues", await this.#resolveIssue(issue, read)],
+      { after, limit },
       read
     );
   }
 
   async #eventPage(
-    query: ({ readonly issue: string } | { readonly artifact: string }) & {
-      readonly after_seq: number;
-      readonly limit: number;
-    },
+    owner: readonly ["issues" | "artifacts", string],
+    query: { readonly after: number; readonly limit: number },
     read: AsOfRead
   ): Promise<DispatchEvent[]> {
     const page = await this.#read<{ readonly items: DispatchEvent[] | null }>(
-      ["api", "v2", "events"],
+      ["api", "v2", ...owner, "events"],
       query,
       read
     );
@@ -3435,7 +3418,7 @@ export class DispatchClient {
     limit = 200,
     read: AsOfRead = {}
   ): Promise<DispatchEvent[]> {
-    return this.#eventPage({ artifact: id, after_seq: after, limit }, read);
+    return this.#eventPage(["artifacts", id], { after, limit }, read);
   }
 
   async getArtifactReviews(id: string): Promise<ArtifactReviewRead[]> {
