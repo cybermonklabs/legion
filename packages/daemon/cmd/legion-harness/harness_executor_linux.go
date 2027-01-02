@@ -141,6 +141,7 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 		Long:  "Run workspace tools for drivers on this host. Each tool starts in its session's recorded directory; an unusable directory is refused. The registration expires unless this process renews it.",
 		Args:  cli.NoArguments,
 	}
+	cmd.AddCommand(newExecutorTerminationEvidenceCommand(stderr))
 	var dsnFile, id, listen, tokenFile, url string
 	var ef executorFlags
 	cmd.Flags().StringVar(&dsnFile, "postgres-dsn-file", "", "the file holding the DSN of the harness's own Postgres database")
@@ -150,7 +151,6 @@ func newHarnessExecutorCommand(_, stderr io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&url, "executor-url", "", "the URL drivers reach this executor at; http://<the address it listens on> when empty")
 	ef.register(cmd)
 	registerHarnessConfig(cmd, nil, nil)
-	cmd.AddCommand(newExecutorTerminationEvidenceCommand(stderr))
 	cmd.RunE = cli.Runs(func(ctx context.Context, _ []string) int {
 		logger := slog.New(slog.NewTextHandler(stderr, nil))
 		if err := runHarnessExecutor(ctx, dsnFile, id, listen, tokenFile, url, ef, logger); err != nil && ctx.Err() == nil {

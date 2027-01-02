@@ -34,9 +34,14 @@ HARNESS_CLI_CONFIG_TESTS = [
     "TestSetupHostRefusesWithoutRoot",
     "TestTheBinaryCompactsWithOhMyPisDefaults",
     "TestTheBinarysDriverSetsItsGCPercentAndSoftLimit",
-    "TestTheExecutorWritesItsTerminationEvidence",
     "TestTheHostServiceRunsOnlyTheInstalledBinaries",
     "TestUnitSettings",
+]
+
+# keep
+HARNESS_CLI_NO_SERVICE_TESTS = [
+    "TestTheExecutorWritesItsTerminationEvidence",
+    "TestTheTerminationEvidenceCommandNeedsOnlyItsFile",
 ]
 
 # keep
@@ -235,4 +240,19 @@ go_test_part(
     deadline = 55,
     shared = True,
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
+)
+
+# keep
+go_test_part(
+    name = "harness_cli_no_services_test",
+    size = "small",
+    timeout = "short",
+    of = "legion-harness_test",
+    args = [
+        "-test.run",
+        anchored(HARNESS_CLI_NO_SERVICE_TESTS),
+    ],
+    deadline = 55,
+    services = [],
+    shared = True,
 )
