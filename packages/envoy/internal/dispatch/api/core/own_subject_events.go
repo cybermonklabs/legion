@@ -24,15 +24,20 @@ func (s *Server) OwnSubjectEvents(ctx context.Context, events []model.Event) (ma
 	if err != nil {
 		return nil, err
 	}
+	const publicProjects = ""
 	pages := map[string][]model.Event{}
 	for _, event := range events {
-		pages[event.Project] = append(pages[event.Project], event)
+		own := event.Project
+		if public.Reads(own) {
+			own = publicProjects
+		}
+		pages[own] = append(pages[own], event)
 	}
 	told := make(map[int64]model.Event, len(events))
-	for project, page := range pages {
+	for own, page := range pages {
 		viewer := public
-		if !viewer.Reads(project) {
-			viewer.Sees = append(slices.Clone(public.Sees), project)
+		if own != publicProjects {
+			viewer.Sees = append(slices.Clone(public.Sees), own)
 		}
 		page, err := s.ownSubjectPage(ctx, page, viewer)
 		if err != nil {

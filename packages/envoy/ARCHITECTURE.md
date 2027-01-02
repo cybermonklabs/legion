@@ -4405,7 +4405,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It gets no `result.recorded` or `result.retracted` of a hidden issue, since the text does not name that issue and the listener gives nobody a result that it cannot place.
   An event that the lists withhold from that reader has no message there, and neither has a `role.undelivered` whose event is of a project hidden from them.
   Where the text cannot be read, the copy fails like a send, because a message without its parent or its blockers would tell the daemon something wrong about the issue: the event is tried again, and the later events of its issue or project wait for it.
-  Where one answer for several events fails, the outbox asks for each alone, so the events of one issue do not hold up those of another.
+  Where one answer for several events fails or takes too long, the outbox asks for each alone with a limit of its own, so the events of one issue do not hold up those of another.
+  It asks for the first event of each issue or project before any second one, for those with the fewest attempts first, and for none behind one that failed.
+  The reads of one pass have one limit together, since a batch that waits holds up every message behind it: an event that they leave no time for waits for a later pass and counts no attempt.
+  The outbox reads the text of an event that is due alone.
+  An event that waits for its next try keeps its place before the later events of its issue or project, unless what it owes (`owed_keys`) does not name its own subject: it has no message there, so it holds nothing back.
+  The message is quiet where the whole event is, though the text may no longer say why.
   An event whose stored text the lists can never read has no message there either, so it holds up nothing.
   A copy for one session or one role keeps what the event holds, since the listener cuts that one for its reader.
   The record subject (`notifications.dispatch.record.>`) keeps it too: no daemon reads it, and the event store hides what it holds in its own views.

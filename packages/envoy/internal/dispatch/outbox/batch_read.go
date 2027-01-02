@@ -42,6 +42,7 @@ type pendingEvent struct {
 	reachesNobody  bool
 	anyPrivate     bool
 	somebodyMisses bool
+	owesNoTopic    bool
 	roleTriedFor   map[string]float64
 	readAt         time.Time
 	earlierTrace   bool
@@ -92,6 +93,7 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 	       ` + roleTriedForSQL + `,
 	       e.attempt_count <> 0 or coalesce(cardinality(e.published_destinations), 0) <> 0
 	           or coalesce(e.refused_destinations, '{}'::jsonb) <> '{}'::jsonb,
+	       e.owed_keys is not null and not ('` + model.OwedTopicFamily + `' = any(e.owed_keys)),
 	       ` + protection + `
 	from ` + from + ` r
 	cross join lateral (select ` + columns + ` from event_delivery where id = r.id limit 1) e
@@ -296,6 +298,7 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.somebodyMisses,
 		&item.roleTriedFor,
 		&item.earlierTrace,
+		&item.owesNoTopic,
 		&item.protected.Keys,
 		&item.protected.Undecided,
 		&item.protected.Login,

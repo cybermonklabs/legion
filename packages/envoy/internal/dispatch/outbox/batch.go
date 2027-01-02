@@ -717,7 +717,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.state = lost
 			send.connection = errors.Is(err, bus.ErrUnavailable)
 			stopped = true
-		case errors.Is(err, errNoRunningController):
+		case errors.Is(err, errNoRunningController), errors.Is(err, errOwnSubjectLater):
 			send.state = waiting
 		default:
 			// Counted under the reason the send came to (countPublishFailure): a send the server

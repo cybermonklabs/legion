@@ -1093,8 +1093,9 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 	}
 	release := event.resolveLost
 	awaitService, awaitWindow := 0, 0
-	// waits is a copy of this event that waits for a mention of its comment still being sent, or for a
-	// running controller (sendState waiting): it blocks the event and costs it no attempt.
+	// waits is a copy of this event that waits for a mention of its comment still being sent, for a
+	// running controller, or for the read of what its own subject is told (sendState waiting): it blocks
+	// the event and costs it no attempt.
 	waits, waitsOn := false, "a mention's delivery"
 	blockers := slices.Clone(event.held)
 	answerLost := false
@@ -1139,8 +1140,11 @@ func (d Deps) settleEvent(event *batchEvent, releaseUnacknowledged bool) (result
 			// is no failure of the bus and no destination reached, so the event is blocked on it
 			// and the subject stays owed (owedKeys).
 			waits = true
-			if errors.Is(send.err, errNoRunningController) {
+			switch {
+			case errors.Is(send.err, errNoRunningController):
 				waitsOn = "a running controller"
+			case errors.Is(send.err, errOwnSubjectLater):
+				waitsOn = "the read of what its own subject is told"
 			}
 		default:
 			release = true
@@ -2653,6 +2657,10 @@ func topicPayload(payload any) (any, error) {
 }
 
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
+	return envelopeSaying(events.Quiet(event), event, slug, record)
+}
+
+func envelopeSaying(quiet bool, event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {
 	carried := event
 	if record != nil {
 		carried.IssueKey, carried.Project = &record.key, record.project
@@ -2666,7 +2674,7 @@ func envelope(event model.Event, slug string, record *recordIssue) (contracts.En
 	payload, err := json.Marshal(struct {
 		model.Event
 		Quiet bool `json:"quiet"`
-	}{Event: carried, Quiet: events.Quiet(event)})
+	}{Event: carried, Quiet: quiet})
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode event: %w", err)
 	}

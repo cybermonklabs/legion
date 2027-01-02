@@ -86,7 +86,7 @@ func encoded(value any) string {
 	return string(text)
 }
 
-const publicProject = "PUB"
+const publicProject, otherPublicProject = "PUB", "PUC"
 
 var authors = []struct {
 	agent          string
@@ -204,6 +204,7 @@ func recordOwnMessages(t *testing.T, private ...string) ownMessages {
 	t.Helper()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	rig.CreateProject(t, publicProject)
+	rig.CreateProject(t, otherPublicProject)
 	names := hiddenNames{
 		owner:   rig.Issue(t, apitest.BrokerTestProject, "The issue of every event", nil),
 		issue:   rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil),
@@ -379,6 +380,15 @@ func withoutAuthors(value any) any {
 	return value
 }
 
+func quietIn(t *testing.T, item contracts.Envelope) bool {
+	t.Helper()
+	var event struct{ Quiet *bool }
+	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil || event.Quiet == nil {
+		t.Fatalf("the message does not say whether it is quiet (%v): %s", err, item.Payload)
+	}
+	return *event.Quiet
+}
+
 func texts(value any, counts map[string]int) map[string]int {
 	switch value := value.(type) {
 	case map[string]any:
@@ -431,6 +441,9 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			var message map[string]any
 			if err := json.Unmarshal([]byte(item.Payload), &message); err != nil {
 				t.Fatal(err)
+			}
+			if told, whole := quietIn(t, item), quietIn(t, messages.whole[id]); told != whole {
+				t.Errorf("%s: the message is quiet: %t; the whole one: %t", event.recording, told, whole)
 			}
 			if sentAs, renamed := sentUnderAnotherType[event.kind]; renamed {
 				answer["type"] = sentAs
@@ -485,7 +498,7 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 		}
 	})
 
-	t.Run("the texts of more events ask the database no more often", func(t *testing.T) {
+	t.Run("the texts of more events, or of more public projects, ask the database no more often", func(t *testing.T) {
 		statements := &storetest.StatementCounter{}
 		deps := messages.rig.Deps
 		deps.Store = storetest.TracedStore(t, messages.rig.Database, statements)
@@ -497,9 +510,28 @@ func requireNothingHiddenIn(t *testing.T, messages ownMessages) {
 			}
 			return statements.Count() - before
 		}
-		once, twice := asked(messages.events), asked(append(slices.Clone(messages.events), messages.events...))
+		ofEachType := slices.CompactFunc(slices.SortedFunc(slices.Values(messages.events), func(a, b model.Event) int { return strings.Compare(a.Type, b.Type) }),
+			func(a, b model.Event) bool { return a.Type == b.Type })
+		once, twice := asked(ofEachType), asked(append(slices.Clone(ofEachType), ofEachType...))
 		if once == 0 || twice > once {
-			t.Errorf("%d events asked %d statements, and twice as many events %d", len(messages.events), once, twice)
+			t.Errorf("%d events asked %d statements, and twice as many events %d", len(ofEachType), once, twice)
+		}
+		of := func(projects ...string) (events []model.Event) {
+			for _, project := range projects {
+				for _, event := range ofEachType {
+					event.Project = project
+					events = append(events, event)
+				}
+			}
+			return events
+		}
+		public, private := asked(of(publicProject)), asked(of(apitest.PrivateTestProject))
+		if both := asked(of(publicProject, otherPublicProject)); both > public {
+			t.Errorf("the events of one public project asked %d statements, and those of two %d", public, both)
+		}
+		if all := asked(of(publicProject, apitest.PrivateTestProject, otherPublicProject)); all > public+private {
+			t.Errorf("the events of two public projects and a private one asked %d statements, want %d for the public ones and %d for the private one at most",
+				all, public, private)
 		}
 	})
 

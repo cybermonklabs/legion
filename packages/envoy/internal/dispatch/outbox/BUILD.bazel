@@ -415,6 +415,7 @@ go_test(
         "owed_projection_test.go",
         "owed_state_test.go",
         "owed_test.go",
+        "own_subject_test.go",
         "owner_group_record_test.go",
         "owner_lane_test.go",
         "payload_decode_hooks_test.go",
