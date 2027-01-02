@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -104,33 +103,6 @@ var checkFields = []checkField{
 }
 
 func (f checkField) flag(prefix string) string { return prefix + strings.ReplaceAll(f.name, "_", "-") }
-
-type nodeOperation struct {
-	Op         string            `json:"op"`
-	Kind       string            `json:"kind,omitempty"`
-	Node       string            `json:"node,omitempty"`
-	Text       string            `json:"text,omitempty"`
-	Under      string            `json:"under,omitempty"`
-	Serves     []string          `json:"serves,omitempty"`
-	InformedBy []string          `json:"informed_by,omitempty"`
-	Fields     map[string]string `json:"fields,omitempty"`
-	Revision   string            `json:"revision,omitempty"`
-}
-
-type nodeOperations struct {
-	Actor *issues.Actor   `json:"actor"`
-	Ops   []nodeOperation `json:"ops"`
-}
-
-type nodeWritten struct {
-	Address  string `json:"address"`
-	State    string `json:"state"`
-	Revision string `json:"revision"`
-}
-
-type nodesWritten struct {
-	Nodes []nodeWritten `json:"nodes"`
-}
 
 type nodeArgs struct {
 	issue      string
@@ -287,10 +259,10 @@ func runNodeLeaf(ctx context.Context, x dispatchcli.Exec, leaf nodeLeaf, operand
 	if err != nil {
 		return err
 	}
-	var written nodesWritten
+	var written issues.NodeOperationsWritten
 	answer, err := x.Step(ctx, "apply-node-operation", dispatchcli.StepInput{
 		Path: map[string]string{"key": key},
-		Body: nodeOperations{Actor: actor, Ops: ops},
+		Body: issues.NodeOperationsInput{Actor: actor, Ops: ops},
 	}, &written)
 	if err != nil {
 		return withNodeNextStep(err, issue, leaf.kind, first != nil)
@@ -461,7 +433,7 @@ func canonicalNodeRepo(owner, repo string) string {
 
 func resolveNodeIssue(ctx context.Context, x dispatchcli.Exec, ref string) (string, error) {
 	var page dispatchwire.Page[issues.IssueAddress]
-	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: url.Values{"ref": {ref}}}, &page); err != nil {
+	if _, err := x.Step(ctx, "resolve-issue", dispatchcli.StepInput{Query: issues.IssueRefQuery{Ref: ref}.Values()}, &page); err != nil {
 		return "", err
 	}
 	var keys []string
@@ -597,7 +569,7 @@ func nodeIssueConflict(issue string, a nodeArgs) []string {
 	return []string{fmt.Sprintf("issue %s and under %s name two issues; give --issue %s, or name a source of %s", issue, *a.under, m[1], issue)}
 }
 
-func nodeOps(a nodeArgs) []nodeOperation {
+func nodeOps(a nodeArgs) []issues.NodeOperation {
 	var under string
 	if a.under != nil {
 		under, _ = sourceNodeAddress(*a.under, a.kind)
@@ -621,21 +593,21 @@ func nodeOps(a nodeArgs) []nodeOperation {
 		text = *a.text
 	}
 	if a.act == createNode {
-		return []nodeOperation{{Op: "create", Kind: string(a.kind), Text: text, Under: under, Serves: serves, InformedBy: informed, Fields: a.fields}}
+		return []issues.NodeOperation{{Op: "create", Kind: string(a.kind), Text: text, Under: under, Serves: serves, InformedBy: informed, Fields: a.fields}}
 	}
 	address, _ := storedNodeAddress(a.node, a.kind)
-	var ops []nodeOperation
+	var ops []issues.NodeOperation
 	if a.act == deleteNode {
-		ops = append(ops, nodeOperation{Op: "delete", Node: address})
+		ops = append(ops, issues.NodeOperation{Op: "delete", Node: address})
 	} else {
 		if serves != nil || informed != nil || len(a.fields) > 0 {
-			ops = append(ops, nodeOperation{Op: "set", Node: address, Serves: serves, InformedBy: informed, Fields: a.fields})
+			ops = append(ops, issues.NodeOperation{Op: "set", Node: address, Serves: serves, InformedBy: informed, Fields: a.fields})
 		}
 		if under != "" {
-			ops = append(ops, nodeOperation{Op: "move", Node: address, Under: under})
+			ops = append(ops, issues.NodeOperation{Op: "move", Node: address, Under: under})
 		}
 		if a.text != nil {
-			ops = append(ops, nodeOperation{Op: "text", Node: address, Text: text})
+			ops = append(ops, issues.NodeOperation{Op: "text", Node: address, Text: text})
 		}
 	}
 	if a.revision != nil && len(ops) > 0 {
@@ -732,9 +704,9 @@ func withNodeNextStep(err error, issue string, kind nodeKind, firstCheck bool) e
 	return err
 }
 
-func printNodesWritten(x dispatchcli.Exec, kind nodeKind, key string, answer dispatchclient.Answer, written nodesWritten) error {
+func printNodesWritten(x dispatchcli.Exec, kind nodeKind, key string, answer dispatchclient.Answer, written issues.NodeOperationsWritten) error {
 	var order []string
-	last := map[string]nodeWritten{}
+	last := map[string]issues.NodeOperationWritten{}
 	for _, node := range written.Nodes {
 		if _, seen := last[node.Address]; !seen {
 			order = append(order, node.Address)
