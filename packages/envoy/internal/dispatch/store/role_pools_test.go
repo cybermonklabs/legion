@@ -592,7 +592,7 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			registry := openTestPool(t, func() (*pgxpool.Pool, error) { return pgxpool.NewWithConfig(t.Context(), config) })
 			t.Cleanup(registry.Close)
 			checkSessionApplicationName(t, prefixed("dispatch-registry"), registry.QueryRow)
-			request, err := openRequestPool(t.Context(), p, keepingRole, 1)
+			request, err := OpenRequestPool(t.Context(), p, 1)
 			if err != nil {
 				t.Fatalf("open the request pool: %v", err)
 			}
