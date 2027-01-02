@@ -54,6 +54,17 @@ func TestAnOldTableWhoseNodeDiffersFromTheGraphStays(t *testing.T) {
 	}
 }
 
+func TestAnAnswerThatOnlyTheOldColumnHoldsKeepsTheOldTable(t *testing.T) {
+	t.Parallel()
+	database := storeWithProvedCopy(t)
+	storetest.PastTheTriggers(t, database, "store an answer as an older build did", `update workflow_nodes set plan_cancellation_answers = '{"3": {"record": {}}}' where id = 'plan1'`)
+	wantMigrateRefused(t, database, "1 plans hold an answer in workflow_nodes.plan_cancellation_answers")
+	copyRun(t, database, `insert into workflow_plan_cancellation_answers (plan_id, plan_version, request_body, answer, event_id) values ('plan1', 3, '{}', '{}', 1)`)
+	if err := database.Migrate(testwait.Context(t)); err != nil {
+		t.Errorf("with the answer in its own table the migrations answer %v", err)
+	}
+}
+
 func TestTheViewsGiveEachOldRowAndTakeTheWritesOfTheReleaseBefore(t *testing.T) {
 	t.Parallel()
 	database := storeWithProvedCopy(t)

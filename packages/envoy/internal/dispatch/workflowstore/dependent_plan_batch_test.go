@@ -202,10 +202,10 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 		plans     float64
 	}{
 		{"the issues whose plans name a source", recorded.Sent[0], sourceCount},
-		{"the needs into the sources, each from a plan read again as the newest of its issue,", explaintest.Statement{SQL: QualifiedNeedsIntoStatement, Args: []any{sources}}, 2 * sourceCount},
+		{"the needs into the sources, from each plan that names one and again from the newest plan of its issue,", explaintest.Statement{SQL: QualifiedNeedsIntoStatement, Args: []any{sources}}, 2 * sourceCount},
 	} {
 		joined := read.statement
-		joined.SQL = strings.Replace(joined.SQL, "offset 0", "", 1)
+		joined.SQL = strings.ReplaceAll(joined.SQL, "offset 0", "")
 		joinedReads := 0.0
 		for _, mode := range explaintest.PlanCacheModes {
 			searches, plans, outline := plansSearchedAndRead(t, pool, read.statement, mode)
@@ -217,7 +217,7 @@ func TestDependentPlanBatchReadsNoPlanThatNamesNoneOfItsSources(t *testing.T) {
 			joinedReads = max(joinedReads, plans)
 		}
 		if joinedReads <= read.plans {
-			t.Errorf("control: without the first offset 0 %s read %.0f plans, so this test does not see what it prevents", read.name, joinedReads)
+			t.Errorf("control: without an offset 0 %s read %.0f plans, so this test does not see what it prevents", read.name, joinedReads)
 		}
 	}
 }

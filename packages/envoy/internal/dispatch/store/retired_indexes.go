@@ -125,6 +125,10 @@ var retiredIndexes = []retiredIndex{{
 	definition:  "CREATE INDEX %I ON public.embeddings USING btree (dead_model) WHERE ((kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text, 'message_block'::text, 'ask_part'::text])) AND dead)",
 	build:       "(dead_model) where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and dead",
 	olderUpkeep: true,
+}, {
+	schema: "public",
+	table:  "workflow_tuples",
+	name:   "workflow_tuples_block_owner",
 }}
 
 type retiredPartitionIndex struct {

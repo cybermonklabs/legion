@@ -9,6 +9,7 @@ import (
 	"maps"
 	"slices"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -68,9 +69,10 @@ type NodeChange struct {
 //
 // It states no fact of its own. The writers of work records decide which facts a record has, and
 // readers count them, so one fact more would change an answer. It refuses a field or a state whose
-// value Tuples does not state too, since the row shows what the facts say, and a fact that names an
-// event, since the old names of these records answer the writer as the fact holds it. An error of judge
-// ends the change and comes back as it is; the caller then rolls tx back, as it does for any other error.
+// value Tuples does not state too, since the row shows what the facts say. A fact holds a text as it is
+// or as its JSON, as a milestone's times do. It also refuses a fact that names an event, since the old
+// names of these records answer the writer as the fact holds it. An error of judge ends the change and
+// comes back as it is; the caller then rolls tx back, as it does for any other error.
 func ChangeNode(ctx context.Context, tx pgx.Tx, target NodeTarget, judge func(HeldNode) (NodeChange, error)) (HeldNode, int64, error) {
 	named := target.Type.Kind() + " " + target.ID
 	if !slices.Contains(store.WorkRecordKinds[:], target.Type.Kind()) {
@@ -157,7 +159,7 @@ func checkNodeChange(target NodeTarget, change NodeChange) error {
 			stated[tuple.Attribute] = tuple.ToID
 		}
 	}
-	values := map[string]string{}
+	values := map[string][]string{}
 	if len(change.Attributes) > 0 {
 		shape, err := pickStoreShape(target.Type.Supertag())
 		if err != nil {
@@ -171,23 +173,25 @@ func checkNodeChange(target NodeTarget, change NodeChange) error {
 			return fmt.Errorf("the fields to set: %w", err)
 		}
 		for name, value := range fields {
-			if values[name], err = fieldText(value); err != nil {
+			text, err := fieldText(value)
+			if err != nil {
 				return fmt.Errorf("the field %s to set: %w", name, err)
 			}
+			values[name] = []string{text, string(value)}
 		}
 	}
 	if change.State != "" {
 		if !slices.Contains(nodeStates[:], change.State) {
 			return fmt.Errorf("the state %q: %w", change.State, ErrInvalidAttributeValue)
 		}
-		values[AttributeState] = change.State
+		values[AttributeState] = []string{change.State}
 	}
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		switch fact, found := stated[name]; {
 		case !found:
 			return fmt.Errorf("the change sets %s and states no fact of it", name)
-		case fact != values[name]:
-			return fmt.Errorf("the change sets %s to %.200q and states the fact %.200q", name, values[name], fact)
+		case utf8.ValidString(fact) && !slices.Contains(values[name], fact):
+			return fmt.Errorf("the change sets %s to %.200q and states the fact %.200q", name, values[name][0], fact)
 		}
 	}
 	return nil

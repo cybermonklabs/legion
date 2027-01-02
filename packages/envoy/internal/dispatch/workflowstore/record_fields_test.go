@@ -1,7 +1,6 @@
 package workflowstore
 
 import (
-	"context"
 	"math"
 	"reflect"
 	"slices"
@@ -11,11 +10,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgerrcode"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func TestEveryNameARecordWriteChangesIsAFieldOfItsRecord(t *testing.T) {
@@ -253,13 +252,13 @@ func TestAStepTextThatPostgreSQLCannotHoldIsRefusedByItsStatement(t *testing.T) 
 	t.Parallel()
 	pool := storetest.Open(t).Pool
 	for _, row := range []struct{ name, reason, statement, code string }{
-		{"U+0000, which the row refuses", "a\x00b", "", pgerrcode.UntranslatableCharacter},
-		{"a byte that is not UTF-8, which the log refuses", "a\xffb", "append step tuples: ", pgerrcode.CharacterNotInRepertoire},
+		{"U+0000, which the row refuses", "a\x00b", "write the node: ", pgerrcode.UntranslatableCharacter},
+		{"a byte that is not UTF-8, which the log refuses", "a\xffb", "state the node's facts: ", pgerrcode.CharacterNotInRepertoire},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id := uuid.NewString()
 			_, err := tryPut(pool, rated(retroOf(id), 4, row.reason), minute(0))
-			if start := "write step " + id + ": " + row.statement + "ERROR: "; !store.ReadSQLState(err).Is(row.code) || !strings.HasPrefix(err.Error(), start) {
+			if start := "change step " + id + ": " + row.statement + "ERROR: "; !store.ReadSQLState(err).Is(row.code) || !strings.HasPrefix(err.Error(), start) {
 				t.Errorf("the write answers %v, want an error of SQLSTATE %s that starts %q", err, row.code, start)
 			}
 			if nodes := countNodes(t, pool, id); nodes != 0 {
@@ -267,18 +266,6 @@ func TestAStepTextThatPostgreSQLCannotHoldIsRefusedByItsStatement(t *testing.T) 
 			}
 		})
 	}
-}
-
-type patchTx struct {
-	pgx.Tx
-	patches []string
-}
-
-func (tx *patchTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if strings.Contains(sql, "update graph_nodes") {
-		tx.patches = append(tx.patches, string(args[2].([]byte)))
-	}
-	return tx.Tx.QueryRow(ctx, sql, args...)
 }
 
 func TestAWriteSendsTheJSONBytesOfTheValuesItSets(t *testing.T) {
@@ -289,7 +276,7 @@ func TestAWriteSendsTheJSONBytesOfTheValuesItSets(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer opened.Rollback(ctx)
-	tx := &patchTx{Tx: opened}
+	tx := &explaintest.RecordedTx{Tx: opened}
 
 	retro := rated(endOf(startOf(retroOf(uuid.NewString()), minute(0)), ResultFailed, minute(5)), 4, `It held <b> & "quoted" é.`)
 	retro.Generation = new(int64(math.MaxInt64))
@@ -332,8 +319,14 @@ func TestAWriteSendsTheJSONBytesOfTheValuesItSets(t *testing.T) {
 			`"text":"Move \u003ca\u003e \u0026 \u003cb\u003e.","guidance":{"skills":"","docs":""},"role_prompt":null}],` +
 			`"text_edit_receipt":{"version":2,"base_version":1},"version":2}`,
 	}
-	if !slices.Equal(tx.patches, want) {
-		t.Errorf("the writes send\n%s\nwant\n%s", strings.Join(tx.patches, "\n"), strings.Join(want, "\n"))
+	var patches []string
+	for _, sent := range tx.Sent {
+		if strings.Contains(sent.SQL, "update graph_nodes") {
+			patches = append(patches, string(sent.Args[2].([]byte)))
+		}
+	}
+	if !slices.Equal(patches, want) {
+		t.Errorf("the writes send\n%s\nwant\n%s", strings.Join(patches, "\n"), strings.Join(want, "\n"))
 	}
 }
 

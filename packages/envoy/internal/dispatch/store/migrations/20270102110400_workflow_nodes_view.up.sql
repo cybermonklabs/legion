@@ -1,8 +1,10 @@
 -- 20270102110400_workflow_nodes_view.up.sql — workflow_nodes becomes a view of graph_nodes.
 --
 -- The same as 20270102110200_priority_nodes_view, for the steps, the plans, the milestones and the three
--- kinds of attestation. Eight columns of the old table are not in graph_nodes. No build writes them, and
--- the view gives each as a constant of its type, because builds read them by name.
+-- kinds of attestation. Eight columns of the old table are not in graph_nodes, and the view gives each as a
+-- constant of its type, because builds read them by name. Seven of them are keys that the database computes
+-- from other columns. The eighth, plan_cancellation_answers, held answers that now have a table of their own,
+-- so the file stops if a row holds an answer that the table does not hold.
 --
 -- The functions of the triggers that wait on graph_nodes
 -- (20270101054800_graph_nodes_work_record_triggers) get their bodies here. They keep the order of the
@@ -20,13 +22,21 @@ end $$;
 
 insert into public.key_fills (table_name, done_at) values ('workflow_nodes', now())
 on conflict (table_name) do update set done_at = coalesce(key_fills.done_at, excluded.done_at);
-do $$ declare differ bigint; begin
-  select count(*) into differ
-  from public.workflow_nodes o full join (select * from public.graph_nodes where kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')) g on g.kind = o.kind and g.id = o.id
-  where (o.supertag, o.visibility, o.state, o.attributes, o.made_at, o.made_by, o.source_event) is distinct from
-    (g.supertag, g.visibility, g.state, g.attributes, g.made_at, g.made_by, g.source_event);
+do $$ declare differ bigint; unsaved bigint; begin
+  select count(*) filter (where (o.supertag, o.visibility, o.state, o.attributes, o.made_at, o.made_by, o.source_event) is distinct from
+    (g.supertag, g.visibility, g.state, g.attributes, g.made_at, g.made_by, g.source_event)),
+    count(*) filter (where o.plan_cancellation_answers <> '{}' and exists (
+      select from jsonb_object_keys(o.plan_cancellation_answers) answered(version)
+      where not exists (select from public.workflow_plan_cancellation_answers a
+        where a.plan_kind = o.kind and a.plan_id = o.id and a.plan_version::text = answered.version)))
+  into differ, unsaved
+  from public.workflow_nodes o full join (select * from public.graph_nodes where kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')) g on g.kind = o.kind and g.id = o.id;
   if differ <> 0 then
     raise exception '% nodes of workflow_nodes differ from the graph', differ;
+  end if;
+  if unsaved <> 0 then
+    raise exception '% plans hold an answer in workflow_nodes.plan_cancellation_answers that workflow_plan_cancellation_answers does not hold', unsaved
+      using hint = 'Insert each answer into workflow_plan_cancellation_answers, with its plan, version, request and events, and run the migrations again.';
   end if;
 end $$;
 
