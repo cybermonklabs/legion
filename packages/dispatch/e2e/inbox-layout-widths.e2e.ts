@@ -430,8 +430,9 @@ async function swipeItem(page: Page, way: "left" | "right"): Promise<void> {
 // a scroll down opens no other item; and a pan inside a code block or a table scrolls that block.
 for (const size of SWIPE_WINDOWS) {
   const named = `${size.width}x${size.height}`;
+  const phone = size.width < 768 ? " @phone" : "";
   // SLOW(>=2s): eight items seeded, then a window swiped, stepped, scrolled and panned.
-  test(`a swipe opens the next or the previous item at ${named}`, async ({ baseURL }) => {
+  test(`a swipe opens the next or the previous item at ${named}${phone}`, async ({ baseURL }) => {
     const names = ["eastern", "northern", "western", "southern", "coastal"];
     const { asks, firstIssue } = await seedQuestions(names.length, (index) =>
       wideQuestion(names[index] ?? "")
