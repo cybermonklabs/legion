@@ -73,10 +73,10 @@ const askOpeningKeys = `public.dispatch_ask_event_keys(array[a.id::text])`
 const AskOpenedEventExistsSQL = `exists (select 1 from ` + askOpeningKeys + `)`
 
 const openedEventIDsStatement = `
-		select e.payload->>'id', min(e.id)
-		from public.dispatch_ask_event_keys($1) opening
-		join events e on e.id = opening.id
-		group by e.payload->>'id'
+		select ask.id, opening.id
+		from unnest($1::text[]) ask(id)
+		cross join lateral (select min(key.id) as id from public.dispatch_ask_event_keys(array[ask.id]) key) opening
+		where opening.id is not null
 	`
 
 func openedEventIDsQuery(ctx context.Context) string {
