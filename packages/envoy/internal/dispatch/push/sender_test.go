@@ -550,7 +550,10 @@ func TestAPushForAWaitThatReturnedAfterTheFirstReadIsSentOnceTheMembershipIsConf
 	f.reconcile()
 	cfg := f.config()
 	confirmed := 0
-	cfg.ConfirmMembership = func(context.Context, string) error { confirmed++; return nil }
+	cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+		confirmed++
+		return f.clock.Now().Add(time.Hour), nil
+	}
 	f.sender = NewSender(cfg)
 	_, err := f.sender.sendDue(f.ctx, []WaitingPair{})
 	checkTest(t, err)
@@ -579,17 +582,17 @@ func TestSlowMembershipCheckDoesNotHoldAnotherRecipientsFirstPush(t *testing.T) 
 		($2, $3, '{"kind":"user","id":"author"}', 'Second?', $5)`, first, second, issueKey, subscriberLogin, other)
 	cfg := f.config()
 	var checked []string
-	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Time, error) {
 		checked = append(checked, login)
 		if login == subscriberLogin {
 			select {
 			case <-ctx.Done():
-				return ctx.Err()
+				return time.Time{}, ctx.Err()
 			case <-f.clock.After(12 * time.Second):
-				return ErrMembershipUnavailable
+				return time.Time{}, ErrMembershipUnavailable
 			}
 		}
-		return nil
+		return f.clock.Now().Add(time.Hour), nil
 	}
 	f.sender = NewSender(cfg)
 	f.reconcile()
@@ -981,9 +984,9 @@ func TestEndedMembershipDeletesSubscriptions(t *testing.T) {
 	f.device(canonical, first)
 	f.pass()
 	cfg := f.config()
-	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Time, error) {
 		checkTest(t, sessions.RevokeSessions(ctx, login))
-		return ErrMembershipEnded
+		return time.Time{}, ErrMembershipEnded
 	}
 	f.sender = NewSender(cfg)
 	f.ask("Membership has lapsed?")
@@ -1007,16 +1010,16 @@ func TestASignInMadeAfterTheEndedOneKeepsItsDevice(t *testing.T) {
 	f.pass()
 	cfg := f.config()
 	confirmations := 0
-	cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+	cfg.ConfirmMembership = func(ctx context.Context, login string) (time.Time, error) {
 		if confirmations++; confirmations > 1 {
-			return nil
+			return f.clock.Now().Add(time.Hour), nil
 		}
 		checkTest(t, sessions.RevokeSessions(ctx, login))
 		current, _, err := sessions.CurrentSessionGeneration(ctx, login)
 		checkTest(t, err)
 		device.SessionGeneration = current
 		checkTest(t, f.storeDevice(ctx, device))
-		return ErrMembershipEnded
+		return time.Time{}, ErrMembershipEnded
 	}
 	f.sender = NewSender(cfg)
 	f.ask("Does the new sign-in keep its device?")
@@ -1146,20 +1149,19 @@ func TestAWaitThatStartsAnewBeforeItsPushGetsOnePush(t *testing.T) {
 
 func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 	t.Parallel()
-	t.Run("failure retries; fresh confirmation applies to both devices", func(t *testing.T) {
+	t.Run("failure retries; one confirmation applies to both devices; each pass confirms again", func(t *testing.T) {
 		f := newSenderTest(t)
 		f.device(canonical, 0)
 		f.device(canonical, 0)
 		f.pass()
 		cfg := f.config()
-		people := peoplestore.NewPgPeopleStore(f.db, auth.SingleSigningKey("push-fixture-signing-key"), nil)
 		calls := 0
-		cfg.ConfirmMembership = func(ctx context.Context, login string) error {
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
 			calls++
 			if calls == 1 {
-				return ErrMembershipUnavailable
+				return time.Time{}, ErrMembershipUnavailable
 			}
-			return people.SignIn(ctx, login, "fixture refresh token", "")
+			return f.clock.Now().Add(time.Hour), nil
 		}
 		f.sender = NewSender(cfg)
 		f.ask("Confirmation due?")
@@ -1177,11 +1179,88 @@ func TestSenderConfirmsAMembershipBeforeItSends(t *testing.T) {
 		if calls != 2 {
 			t.Fatalf("total confirmations = %d, want 2", calls)
 		}
+		// A recent confirmation of the sign-in does not stand for the membership: the membership
+		// also holds the address to its other confirmations, such as its passkey's, and answers a
+		// fresh confirmation itself with no call to the issuer.
+		people := peoplestore.NewPgPeopleStore(f.db, auth.SingleSigningKey("push-fixture-signing-key"), nil)
+		checkTest(t, people.SignIn(f.ctx, subscriberLogin, "fixture refresh token", ""))
 		f.ask("Confirmation still fresh?")
 		f.pass()
 		f.requests(4)
+		if calls != 3 {
+			t.Fatalf("total confirmations = %d, want 3: a pass sent on a fresh sign-in without asking the membership", calls)
+		}
+	})
+	t.Run("a confirmation that ends during a pass is asked again before the next push", func(t *testing.T) {
+		f := newSenderTest(t)
+		f.device(canonical, 0)
+		f.device(canonical, 0)
+		f.pass()
+		cfg := f.config()
+		calls := 0
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+			calls++
+			if calls == 1 {
+				return f.clock.Now().Add(time.Second), nil
+			}
+			return time.Time{}, ErrMembershipUnavailable
+		}
+		// Each push takes two seconds, so the confirmation ends before the pass's second push.
+		base := cfg.Client.Transport
+		cfg.Client = &http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+			response, err := base.RoundTrip(req)
+			f.clock.Advance(2 * time.Second)
+			return response, err
+		})}
+		f.sender = NewSender(cfg)
+		f.ask("Does the first answer stand for the whole pass?")
+		f.pass()
+		f.requests(1)
 		if calls != 2 {
-			t.Fatalf("fresh confirmation caused a new request to the issuer, calls = %d", calls)
+			t.Fatalf("confirmations = %d, want 2: the pass's second push reused a confirmation that had ended", calls)
+		}
+	})
+	t.Run("a confirmation that took a while to answer keeps the time it leaves", func(t *testing.T) {
+		f := newSenderTest(t)
+		f.device(canonical, 0)
+		f.pass()
+		cfg := f.config()
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+			asked := f.clock.Now()
+			f.clock.Advance(250 * time.Millisecond)
+			return asked.Add(500 * time.Millisecond), nil
+		}
+		f.sender = NewSender(cfg)
+		f.ask("Does a slow confirmation that is still in time carry the push?")
+		f.pass()
+		f.requests(1)
+	})
+	// An ended membership stops the push by itself, where the device's sign-in still stands: the
+	// membership can end by its other confirmations (its passkey's, say) while the session generation
+	// the device was stored under is unchanged, so no deletion of ended sessions removes the device
+	// first. The delivery waits for a later confirmation, with no claim to send it.
+	t.Run("a membership that ended while the device's sign-in stands sends nothing and keeps the device", func(t *testing.T) {
+		f := newSenderTest(t)
+		f.device(canonical, 0)
+		f.pass()
+		cfg := f.config()
+		calls := 0
+		cfg.ConfirmMembership = func(context.Context, string) (time.Time, error) {
+			calls++
+			return time.Time{}, ErrMembershipEnded
+		}
+		f.sender = NewSender(cfg)
+		f.ask("Does an ended membership carry the push?")
+		f.pass()
+		f.requests(0)
+		if calls != 1 {
+			t.Fatalf("confirmations = %d, want 1", calls)
+		}
+		if n := f.number(`select count(*) from push_subscriptions`); n != 1 {
+			t.Fatalf("subscriptions left = %d, want the one device of the standing sign-in", n)
+		}
+		if n := f.number(`select count(*) from push_deliveries where sent_at is null and attempts = 1 and next_attempt_at > $1`, f.clock.Now()); n != 1 {
+			t.Fatalf("deliveries waiting on a membership retry = %d, want 1: the pass claimed the delivery to send it", n)
 		}
 	})
 	t.Run("without a confirmer, last request must be within 30 days", func(t *testing.T) {

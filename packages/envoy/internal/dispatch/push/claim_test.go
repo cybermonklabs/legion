@@ -157,10 +157,10 @@ func TestTwoSendersSendAClaimedDeliveryOnce(t *testing.T) {
 	late := f.config()
 	read, resumed := make(chan struct{}, 1), make(chan struct{})
 	resume := sync.OnceFunc(func() { close(resumed) })
-	late.ConfirmMembership = func(context.Context, string) error {
+	late.ConfirmMembership = func(context.Context, string) (time.Time, error) {
 		read <- struct{}{}
 		<-resumed
-		return nil
+		return f.clock.Now().Add(time.Hour), nil
 	}
 	first := f.config()
 	sending, release := blockedSends(&first)

@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "expires_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "link": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "link",
+    "expires_at"
+  ],
+  "type": "object"
+}

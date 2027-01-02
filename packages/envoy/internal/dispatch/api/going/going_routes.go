@@ -112,7 +112,10 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		if err == nil && !unseen && covers.Tied() {
 			var private, found bool
 			private, found, err = core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
-			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private)
+			// A restricted member's token is held to what its person reads on a private project, as
+			// projectScopeRefusal holds it, so the answer is a missing project's.
+			unseen = !found || !access.CredentialCovers(covers.Credential(viewer, caller.Credential), project, private) ||
+				private && viewer.Restricted && !viewer.Reads(project)
 		}
 		if err == nil && unseen {
 			err = core.ErrProjectNotFound()

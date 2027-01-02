@@ -65,6 +65,17 @@ func accessTourSteps() []TourStep {
 			Missing: []TourMissing{{Param: "email", Value: "nobody@example.com", Code: apicode.MemberNotFound}},
 		},
 		{
+			Method: http.MethodPatch, Pattern: "/people/{email}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				key := tour.Project(t)
+				response := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/projects/"+key+"/access/persons/"+listed, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("list the invited email: %d %s", response.Code, response.Body.String())
+				}
+				return TourRequest{As: alice, Path: map[string]string{"email": listed}, Body: map[string]any{"passkey_link": map[string]any{}}}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/access/person", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{Query: url.Values{"person": {listed}}, As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount))}

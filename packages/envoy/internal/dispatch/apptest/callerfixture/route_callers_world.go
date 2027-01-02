@@ -274,6 +274,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		AccessAccounts:           append(slices.Clone(CallerProjectRepositoryReaders), core.ServiceSubject{Subject: apitest.TourAccessAccount}),
 		SessionMoveConsumers:     append(slices.Clone(CallerProjectRepositoryReaders), core.ServiceSubject{Subject: apitest.SessionMoveWatch}),
 		Admins:                   CallerAdmins,
+		PasskeyLinksAvailable:    true,
 		ExclusionRosterReaders:   map[string]string{apitest.DriveProject: callerRosterService, apitest.TourExclusionProject: apitest.TourExclusionService},
 		ListenerRosterUncached:   true,
 		Logger:                   CallerQuiet,

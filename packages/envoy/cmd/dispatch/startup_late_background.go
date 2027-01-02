@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access/lossnotes"
@@ -34,7 +35,14 @@ func (state *startupState) startLateBackgroundLoops() {
 		usecases.RunMaintenanceSweep(maintenanceCtx, database.Pool, maintenanceInterval, leases.jobs[jobMaintenanceSweep])
 	})
 	runner.startJob(jobDeliveryResume, func() {
-		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], background.SettleDeliveries)
+		conversations.RunDeliveryResume(ctx, maintenanceInterval, leases.jobs[jobDeliveryResume], func(ctx context.Context) error {
+			if state.passkeys != nil {
+				if err := state.passkeys.SweepUninvited(ctx, maintenanceInterval); err != nil {
+					slog.Warn("dispatch: passkey access recheck failed", "error", err)
+				}
+			}
+			return background.SettleDeliveries(ctx)
+		})
 	})
 	runner.startJob(jobKeptCounts, func() {
 		(&refs.KeptCounts{Pool: database.Pool}).Run(ctx, wakes.keptCounts)

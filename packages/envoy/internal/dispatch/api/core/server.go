@@ -1049,20 +1049,20 @@ func actorWithOriginLineFeeds(supplied *model.Actor) *model.Actor {
 	return &actor
 }
 
-// writeAuthenticationError answers a caller that did not resolve: 401 NO_IDENTITY, or 503
+// WriteAuthenticationError answers a caller that did not resolve: 401 NO_IDENTITY, or 503
 // SIGNIN_UNAVAILABLE for a person whose lapsed confirmation the sign-in issuer could not renew,
 // with the code and message identity.Refusal gives each, as identity.WriteError renders them;
-// anything else as writeHandlerError does. Only identity's own sentinels reach identity.Refusal,
+// anything else as WriteHandlerError does. Only identity's own sentinels reach identity.Refusal,
 // so a service-account token's issuer outage (ServiceTokenActor's OIDC_ISSUER_UNAVAILABLE) never
 // reads as the sign-in issuer's.
 func (s *Server) WriteAuthenticationError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, identity.ErrNoIdentity) || errors.Is(err, identity.ErrSignInUnavailable) {
-		accesslog.ClosedByClient(w, err)
-		code, message := identity.Refusal(err)
-		WriteError(w, r, code, message)
+	code, message := identity.Refusal(err)
+	if code == apicode.IdentityError {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteHandlerError(w, r, err)
+	accesslog.ClosedByClient(w, err)
+	WriteError(w, r, code, message)
 }
 
 // WriteSignInRefusal answers a request whose signed-in person could not be read, in form. A failure of the server is

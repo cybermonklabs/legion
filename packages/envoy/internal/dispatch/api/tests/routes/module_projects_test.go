@@ -25,6 +25,13 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
 	},
+	"PATCH /api/v2/people/{email}": {
+		{Name: "a link for an unlisted email", Change: refusalPath("email", "unlisted@example.com"), Code: apicode.PasskeyLinkNotInvited},
+		{Name: "an invalid email", Change: refusalPath("email", "no-email"), Code: apicode.InvalidInput},
+		{Name: "no change named", Change: refusalBody("passkey_link", nil), Code: apicode.InvalidInput},
+		{Name: "both changes named", Change: refusalBody("passkeys", nil), Code: apicode.InvalidInput},
+		{Name: "passkeys that is not null", Change: refusalBody("passkeys", []any{}), Code: apicode.InvalidInput},
+	},
 })
 
 var _ = controllerSettingsWritesByModule.Add("controllerSettingsWritesByModule", map[string]func(project string) []controllerSettingsWrite{

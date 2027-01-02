@@ -140,6 +140,21 @@ func ResolveForwardedAddress(r *http.Request, configured []netip.Prefix) (string
 	return peer, nil
 }
 
+// ConnectionAddress answers the caller address that the request's connection vouches for: from a
+// trusted proxy, the client address that proxy appended (ResolveForwardedAddress); from any other
+// peer, the peer's own address, whatever X-Forwarded-For says. A limit that an anonymous caller
+// must not move or spread across addresses counts this address.
+func ConnectionAddress(r *http.Request, trusted []netip.Prefix) string {
+	peer := PeerAddress(r)
+	if !inRanges(peer, trusted) {
+		return peer
+	}
+	if address, err := ResolveForwardedAddress(r, trusted); err == nil && address != "" {
+		return address
+	}
+	return peer
+}
+
 type forwardedAddressKey struct{}
 
 func WithForwardedAddress(ctx context.Context, address string) context.Context {

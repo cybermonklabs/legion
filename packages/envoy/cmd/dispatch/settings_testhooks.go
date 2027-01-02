@@ -36,40 +36,42 @@ import (
 func refusedTestSettings([]string) []string { return nil }
 
 type bootTestSettings struct {
-	BlockIndexTestWake       bool
-	ApplicationName          *string
-	ExtraLeaseCaller         string
-	MigrateTestRetryBudget   time.Duration
-	DeliveryShortHolds       bool
-	IntakeTakeDeadline       clock.Deadline
-	CIRepairPassLimit        time.Duration
-	DeliveryStandbyReports   bool
-	CIOverdueAfter           time.Duration
-	SafeDeleteHooks          *safedeletehooks.Switches
-	CoverageStatementTimeout time.Duration
-	OIDCGiveUp               clock.Deadline
-	BrokerTokenGiveUp        clock.Deadline
-	CreateStaged             bool
-	DeliveryCommit           string
-	GoingFrozenSearch        *core.GoingFrozenSearch
-	RoomFaults               roombus.FaultSettings
-	EmbedderOff              bool
-	PoolBudget               int
-	PoolIdle                 time.Duration
-	MigrateWaitOnce          bool
-	SearchIndexBackground    bool
-	ReconcileAtStart         bool
-	CIReconcileAtStart       bool
-	MergeBotFast             bool
-	SearchFillShortHold      bool
-	ListenerRosterUncached   bool
-	IndexBuildJobOff         bool
-	OpenAPIOnFirstRequest    bool
-	RoomOutageRenewalPeriod  time.Duration
-	LargeTableBytes          int64
-	SmallIndexBuildBudget    time.Duration
-	ExtraMigrations          string
-	RetiredIndexes           []string
+	TestSignInDomainIssuer    bool
+	TestPasskeyLinksAvailable bool
+	BlockIndexTestWake        bool
+	ApplicationName           *string
+	ExtraLeaseCaller          string
+	MigrateTestRetryBudget    time.Duration
+	DeliveryShortHolds        bool
+	IntakeTakeDeadline        clock.Deadline
+	CIRepairPassLimit         time.Duration
+	DeliveryStandbyReports    bool
+	CIOverdueAfter            time.Duration
+	SafeDeleteHooks           *safedeletehooks.Switches
+	CoverageStatementTimeout  time.Duration
+	OIDCGiveUp                clock.Deadline
+	BrokerTokenGiveUp         clock.Deadline
+	CreateStaged              bool
+	DeliveryCommit            string
+	GoingFrozenSearch         *core.GoingFrozenSearch
+	RoomFaults                roombus.FaultSettings
+	EmbedderOff               bool
+	PoolBudget                int
+	PoolIdle                  time.Duration
+	MigrateWaitOnce           bool
+	SearchIndexBackground     bool
+	ReconcileAtStart          bool
+	CIReconcileAtStart        bool
+	MergeBotFast              bool
+	SearchFillShortHold       bool
+	ListenerRosterUncached    bool
+	IndexBuildJobOff          bool
+	OpenAPIOnFirstRequest     bool
+	RoomOutageRenewalPeriod   time.Duration
+	LargeTableBytes           int64
+	SmallIndexBuildBudget     time.Duration
+	ExtraMigrations           string
+	RetiredIndexes            []string
 }
 
 var testSettingRows = []setting{
@@ -124,6 +126,10 @@ var testSettingRows = []setting{
 		Description: "Set to `1` to let a test wake the real block-index pass when it releases a held worker lease."},
 	{Name: migrateTestRetryBudgetSetting, Required: "no",
 		Description: "Set the retry budget for a test of `envoy-dispatch migrate` giving up on a held lock. The production lock timeout is unchanged."},
+	{Name: "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", Required: "no",
+		Description: "Set to `1` to let a loopback test issuer stand in for Google under DISPATCH_SIGNIN_DOMAIN."},
+	{Name: "DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE", Required: "no",
+		Description: "Set to `1` to let an isolated fixture mint passkey links."},
 	{Name: "DISPATCH_TEST_ROSTER_UNCACHED", Required: "no",
 		Description: "Set to `1` so every read of the listener's session list (an issue's `route_status`, `GET /api/v1/agents`) asks the listener rather than Dispatch's five-second copy, for an end-to-end test process whose fake listener changes between reads."},
 	{Name: "DISPATCH_TEST_EMBEDDER_OFF", Required: "no",
@@ -483,6 +489,8 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 		name   string
 		target *bool
 	}{
+		{"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER", &boot.TestSignInDomainIssuer},
+		{"DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE", &boot.TestPasskeyLinksAvailable},
 		{"DISPATCH_TEST_ROSTER_UNCACHED", &boot.ListenerRosterUncached},
 		{"DISPATCH_TEST_EMBEDDER_OFF", &boot.EmbedderOff},
 		{"DISPATCH_TEST_CREATE_STAGED", &boot.CreateStaged},

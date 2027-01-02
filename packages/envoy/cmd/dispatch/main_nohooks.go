@@ -36,6 +36,8 @@ func applyRoomSettings(bootConfig, *docs.Service) error { return nil }
 
 func appTestHooks(bootConfig, *routes.AppContextOptions) {}
 
+func testSignInDomainIssuer(bootConfig) bool { return false }
+
 func processIDTestHook(*startupState, *routes.AppContextOptions) {}
 
 func registrationTestHooks(registration *processes.Registration, err error) (*processes.Registration, error) {

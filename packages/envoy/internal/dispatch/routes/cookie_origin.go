@@ -19,6 +19,10 @@ var personPosts = []string{rumForwardPath, api.RUMForward.Pattern, githubLinkSta
 
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if isPasskeyCeremony(req) {
+			next.ServeHTTP(w, req)
+			return
+		}
 		docSocket := opensDocumentSocket(req)
 		if docSocket && r.noRooms {
 			next.ServeHTTP(w, req)
@@ -38,16 +42,19 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 			next.ServeHTTP(w, req)
 			return
 		}
-		if origin := req.Header.Get("Origin"); origin != "" && origin == r.ctx.hosts.publicOrigin(req) {
-			next.ServeHTTP(w, req)
+		if !r.sameBrowserOrigin(req) {
+			apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
 			return
 		}
-		if req.Header.Get("Origin") == "" && req.Header.Get("Sec-Fetch-Site") == "same-origin" {
-			next.ServeHTTP(w, req)
-			return
-		}
-		apirefusal.Write(w, req, routing.FormOfPath(req), apicode.OriginRefused, "invalid request origin")
+		next.ServeHTTP(w, req)
 	})
+}
+
+func (r *router) sameBrowserOrigin(req *http.Request) bool {
+	if origin := req.Header.Get("Origin"); origin != "" {
+		return origin == r.ctx.hosts.publicOrigin(req)
+	}
+	return req.Header.Get("Sec-Fetch-Site") == "same-origin"
 }
 
 func takesCSPReport(req *http.Request) bool {

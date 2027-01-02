@@ -5,10 +5,10 @@
 # must fail: TestProjectOwnerCommandGivesTheProject
 --- a/packages/envoy/internal/dispatch/access/store.go
 +++ b/packages/envoy/internal/dispatch/access/store.go
-@@ -280,7 +280,7 @@
- 		return model.ProjectAccess{}, model.Event{}, err
- 	}
- 	if previous != "" {
+@@ -295,7 +295,7 @@
+ 		if err := withdrawUnlistedLinks(ctx, tx, previous); err != nil {
+ 			return model.ProjectAccess{}, model.Event{}, err
+ 		}
 -		if err := loseProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 +		if err := loseProjects(ctx, tx, []string{key}, nil); err != nil {
  			return model.ProjectAccess{}, model.Event{}, err

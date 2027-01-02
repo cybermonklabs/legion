@@ -30,6 +30,7 @@ var credentialCreationRows = map[string][]string{
 	"POST /api/v1/credential-requests/{id}/approve":   nil,
 	"POST /api/v1/credential-requests/{id}/deny":      nil,
 	"POST /api/v2/machine-login-lookups":              nil,
+	"PATCH /api/v2/people/{email}":                    nil,
 	"PUT /api/v2/credential-requests/{id}/state":      {"approved", "denied"},
 }
 
@@ -72,6 +73,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 			for _, kind := range kinds {
 				t.Run(strings.TrimSpace(name+" "+state)+" "+kind.name, func(t *testing.T) {
 					target := strings.ReplaceAll(route.Pattern, "{id}", kind.id)
+					target = strings.ReplaceAll(target, "{email}", "listed@example.com")
 					body := map[string]any{"code": kind.code}
 					if state != "" {
 						body["state"] = state
@@ -83,10 +85,14 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 							body["name"] = "a token"
 						}
 					}
+					var payload any = body
+					if route.Pattern == "/api/v2/people/{email}" {
+						payload = map[string]any{"passkey_link": map[string]any{}}
+					}
 					kind.record.RecordID, kind.record.State = kind.id, "pending"
 					broker.BodyByRoute["POST /v1/machine-logins/lookup"] = apitest.AsJSON(t, kind.record)
 					before, beforeTokens := broker.Calls, tokens(t)
-					asked := testserver.AtPublicAddress(t, routes, route, target, body)
+					asked := testserver.AtPublicAddress(t, routes, route, target, payload)
 					request := caller.Presenting(t, asked.Method, asked.Target, token, asked.Body)
 					request.Header.Set(contracts.IdempotencyKeyHeader, "refused-credential-write")
 					response := rig.Serve(request)
@@ -159,8 +165,8 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 				t.Fatalf("%s under the confirmed box token answered %d %s, want 403 ADMIN_REQUIRED", name, response.Code, response.Body.String())
 			}
 			browser := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, asked.Method, asked.Target, asked.Body, "", ""), apitest.BrokerTestPerson))
-			if browser.Code != http.StatusOK {
-				t.Fatalf("%s from %s's browser answered %d %s, want 200", name, apitest.BrokerTestPerson, browser.Code, browser.Body.String())
+			if browser.Code != route.Shape.Status {
+				t.Fatalf("%s from %s's browser answered %d %s, want %d", name, apitest.BrokerTestPerson, browser.Code, browser.Body.String(), route.Shape.Status)
 			}
 		})
 	}

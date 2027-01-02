@@ -12,4 +12,6 @@ type ProjectsDeps struct {
 	SessionMoveConsumers     []ServiceSubject
 	SessionMoveLegacy        SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
+	WorkspaceAddress         func(email string) bool
+	PasskeyLinksAvailable    bool
 }

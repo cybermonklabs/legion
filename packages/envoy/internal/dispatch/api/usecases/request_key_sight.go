@@ -56,6 +56,7 @@ var keptAnswers = map[string]routing.KeptAnswer{
 	"PATCH /me/marks":                          routing.KeptMarks,
 	"PATCH /me/marks/{kind}/{id}":              routing.KeptMarks,
 	"PUT /members/{email}":                     routing.KeptNoProject,
+	"PATCH /people/{email}":                    routing.KeptNoProject,
 	"POST /priorities":                         routing.KeptNoProject,
 	"PATCH /priorities/{id}":                   routing.KeptNoProject,
 	"DELETE /priorities/{id}":                  routing.KeptNoProject,

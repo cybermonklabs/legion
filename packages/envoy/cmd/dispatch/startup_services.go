@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/githubfacts"
@@ -76,6 +77,23 @@ func (startup *startupState) prepareServices() {
 	}
 	identityCache := identity.NewCache(clock.Real())
 	requestIdentity := requestIdentityFor(boot, signingKey, people, sessions, signIn, identityCache)
+	var passkeys *identity.Passkeys
+	if browser, ok := requestIdentity.(identity.CookieIdentity); ok {
+		origins, err := routes.PasskeyOrigins(serverURL, boot.ServedOrigins)
+		if err == nil {
+			passkeys, err = identity.NewPasskeys(origins, database.Pool,
+				app.Invitations{Pool: database.Pool}, signInRule(boot))
+		}
+		if err != nil {
+			slog.Error("dispatch: configure passkey origins", "error", err)
+			startup.exitBoot()
+		}
+		passkeys.Cache = identityCache
+		if browser.Membership != nil {
+			browser.Membership.Passkeys = passkeys
+		}
+		requestIdentity = browser
+	}
 
 	broker := newBroker(boot.RecipientsByLookup)
 	startup.stopCount = broker.Count(startup.met, database.Pool)
@@ -102,6 +120,7 @@ func (startup *startupState) prepareServices() {
 	}
 	publishRoomFigures(documentService)
 	startup.signIn = signIn
+	startup.passkeys = passkeys
 	startup.people = people
 	startup.signingKey = signingKey
 	startup.sessions = sessions
@@ -166,6 +185,7 @@ func (startup *startupState) configureRuntime() {
 		Identity:       requestIdentity,
 		IdentityCache:  identityCache,
 		SignIn:         signIn,
+		Passkeys:       startup.passkeys,
 		Store:          database,
 		Requests:       startup.requests,
 		ServerURL:      serverURL,

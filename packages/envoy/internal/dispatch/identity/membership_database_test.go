@@ -53,8 +53,10 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 		t.Fatalf("sign in: %v", err)
 	}
 	var refreshes atomic.Int32
+	// The membership's own clock stands still, so that its answers are the ages the database gives.
 	membership := &Membership{
 		People: people,
+		Clock:  clocktest.New(time.Now()),
 		Rule:   GroupRule{Group: memberGroup},
 		SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
 			refreshes.Add(1)
@@ -156,7 +158,7 @@ func TestARefusedRefreshEndsOnlyTheSignInItJudged(t *testing.T) {
 			if _, err := membership.Confirm(ctx, memberEmail); !errors.Is(err, row.refused) {
 				t.Fatalf("Confirm of a refresh token refused after a newer sign-in: err = %v, want %v", err, row.refused)
 			}
-			if got, now := stored(); got.RefreshToken != "refresh-2" || !membership.fresh(got) || got.Subject != row.newer || now != generation {
+			if got, now := stored(); got.RefreshToken != "refresh-2" || membership.timeLeft(got) <= 0 || got.Subject != row.newer || now != generation {
 				t.Fatalf("the refusal of refresh-1 left %#v at session generation %d, want the newer sign-in's refresh-2, its confirmation and generation %d", got, now, generation)
 			}
 			keepsNoEntry()

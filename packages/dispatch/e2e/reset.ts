@@ -255,6 +255,9 @@ const tables = [
 const tablesIfPresent = [
   "search_coverage_issues",
   "embedding_issue_sources",
+  "passkey_ceremonies",
+  "passkey_links",
+  "passkeys",
   "agent_activity",
   "agent_roster",
   "agent_roster_state",

@@ -272,6 +272,8 @@ filegroup(
     ]) + [
         "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
+        "fixtures/chromium-passkey-create.json",
+        "fixtures/chromium-passkey-get.json",
         "fixtures/rendered-answers.json",
         "fixtures/session-delivery-modes.json",
         "fixtures/short-thumbprint.json",
@@ -831,6 +833,17 @@ exports_files(
     ],
     visibility = [
         "//packages/envoy/internal/dispatch/api:__subpackages__",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "fixtures/chromium-passkey-create.json",
+        "fixtures/chromium-passkey-get.json",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/identity:__pkg__",
     ],
 )
 

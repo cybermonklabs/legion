@@ -140,7 +140,8 @@ A restricted member's token that lost every project that it listed reaches no pr
 Judge such a token by the lost list and never by its empty one, because an empty list also belongs to an account that never had a project and writes the whole deployment as its service.
 A personal token that lists projects cannot make itself a token without that limit: it makes no writing token without `projects`, and gives a token that lists none no new scope.
 Both answer `400 PROJECTS_REQUIRED`.
-The project check gives a missing target and an out-of-list private target one refusal, so the refusal itself does not disclose that private object.
+The project check gives a missing target, an out-of-list private target and a private target that a restricted member's token names but its person cannot read one refusal, so the refusal itself does not disclose that private object: a restricted member's results token that lists such a project gets `403 PROJECT_SCOPE` there, as for a missing project.
+A full member's token writes by its list there.
 Check the body's project, parent and dependency targets before resolving an imported issue or running a near-copy check, so a rejected private target neither exposes an existing issue nor leaves a check record.
 The check also comes before a `PATCH` settles the documents of an issue that it closes, so a key that the body adds gets one answer, private or missing, whatever else the body holds.
 Do not treat that as a general existence guarantee: an admitted target can still reach later checks that answer differently from a missing target.

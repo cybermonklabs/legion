@@ -19,6 +19,7 @@ import {
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { endedWithoutVerdict, writeFailure } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { PasskeyLinkForm } from "./PasskeyLinkForm";
 
 const pageSize = 100;
 
@@ -178,6 +179,7 @@ export function MembersSection(): ReactNode {
           retrying={save.isPending}
         />
       ) : null}
+      <PasskeyLinkForm />
     </section>
   );
 }

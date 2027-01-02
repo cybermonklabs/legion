@@ -124,6 +124,29 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
 		}
 	},
+	"DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER": func(t *testing.T) {
+		const name = "DISPATCH_TEST_SIGNIN_DOMAIN_ISSUER"
+		issuer := newPasskeyIssuer(t)
+		env := map[string]string{
+			name: "1", "DISPATCH_SIGNIN_DOMAIN": "example.com", "DISPATCH_SIGNIN_GROUP": "",
+			"DISPATCH_SIGNIN_ISSUER": issuer.URL(), "DISPATCH_SIGNIN_CLIENT_ID": cookieClientID,
+			"DISPATCH_SIGNIN_CLIENT_SECRET": cookieClientSecret, "DISPATCH_IDENTITY": "cookie",
+		}
+		if boot := resolveWith(t, env); !boot.TestSignInDomainIssuer {
+			t.Fatal("loopback fixture issuer was not admitted")
+		}
+		env["DISPATCH_SIGNIN_ISSUER"] = "https://remote.example"
+		refusedWith(t, env, "DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER")
+	},
+	"DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE": func(t *testing.T) {
+		const name = "DISPATCH_TEST_PASSKEY_LINKS_AVAILABLE"
+		if options := appContextOptions(resolveWith(t, map[string]string{}), routes.AppContextOptions{}); options.PasskeyLinksAvailable {
+			t.Fatal("the mint dependency is on without the isolated test setting")
+		}
+		if !appContextOptions(resolveWith(t, map[string]string{name: "1"}), routes.AppContextOptions{}).PasskeyLinksAvailable {
+			t.Fatal("isolated test setting did not enable the mint dependency")
+		}
+	},
 	"DISPATCH_TEST_CREDENTIAL_CHECK": func(t *testing.T) {
 		if boot := resolveWith(t, map[string]string{}); boot.CredentialCheck != 0 {
 			t.Errorf("DISPATCH_TEST_CREDENTIAL_CHECK unset: CredentialCheck = %v, want 0 (the server's own one second)", boot.CredentialCheck)

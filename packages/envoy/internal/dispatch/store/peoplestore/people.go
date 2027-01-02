@@ -185,7 +185,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // created has no session to end, however its subject reads. For a row that already existed, when
 // its recorded subject is not subject (Google gave the address to another account, or the row
 // recorded no Google account at all: a Cognito-era, header- or dev-recorded row, which may hold a
-// cookie from before a switch to domain mode) it ends every session of email (revokeSessionsSQL)
+// cookie from before a switch to domain mode) it ends every session of email
 // before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
 // with the address. It stores name, the verified name claim, keeps the stored name where the
@@ -203,12 +203,16 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 // it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
 // to email's browsers (bindPrincipal), and the answer is that binding's run, "" for none. It
 // retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
-// creates email's row when there is none and takes it for no key update (lockPersonRow), reading
-// its subject and its sign-in epoch, so two sign-ins to one address take turns; ends every session
-// of the address under a domain sign-in whose subject another account held (SignInSubject); binds
-// the principal; and writes the sign-in, whose write of signed_in_at moves the epoch (migration
-// 20261208222018), all in that one transaction, the locks in that order: people, user_sessions,
-// browser_principals.
+// takes the address's passkey lock as a lock wait (store.LockPasskeyAddress): a first passkey
+// sign-in of the address (access.PrepareInvitedMember) takes it before it creates the person's
+// row, which it holds uncommitted through its whole transaction, whose link lock waits past the
+// role's default statement_timeout, so this sign-in waits there past that default, and not on that
+// row under it. Then it creates email's row when there is none and takes it for no key update
+// (lockPersonRow), reading its subject and its sign-in epoch, so two sign-ins to one address take
+// turns; ends every session of the address under a domain sign-in whose subject another account
+// held (SignInSubject); binds the principal; and writes the sign-in, whose write of signed_in_at
+// moves the epoch (migration 20261208222018), all in that one transaction, the locks in that order:
+// the address's passkey lock, people, user_sessions, browser_principals.
 func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
 		return "", err
@@ -218,6 +222,9 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	if err := store.LockPasskeyAddress(ctx, tx, email); err != nil {
+		return "", fmt.Errorf("record a sign-in: %w", err)
+	}
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
 		return "", fmt.Errorf("record a sign-in: %w", err)
@@ -232,7 +239,7 @@ func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *strin
 	}
 	revoked := subject != nil && inserted.RowsAffected() == 0 && stored != *subject
 	if revoked {
-		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
+		if err := store.RevokeBrowserSessionsIn(ctx, tx, email); err != nil {
 			return "", fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
 		}
 	}
@@ -292,14 +299,19 @@ func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.Pers
 // MembershipOn reads the same confirmation on the caller's connection.
 func (s *PgPeopleStore) MembershipOn(ctx context.Context, q RowQuerier, email string) (auth.PersonMembership, bool, error) {
 	var sealed *string
-	var age *time.Duration
+	var age, passkeyAge *time.Duration
 	membership := auth.PersonMembership{}
-	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, '') from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject)
+	err := q.QueryRow(ctx, `select refresh_token, clock_timestamp() - confirmed_at, coalesce(sub, ''),
+		clock_timestamp() - passkey_confirmed_at
+		from people where email = $1`, email).Scan(&sealed, &age, &membership.Subject, &passkeyAge)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
 		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
+	}
+	if passkeyAge != nil {
+		membership.PasskeyConfirmed, membership.PasskeyConfirmedAge = true, *passkeyAge
 	}
 	if sealed == nil {
 		return membership, true, nil
@@ -434,8 +446,8 @@ func (s *PgPeopleStore) judgedStands(ctx context.Context, tx pgx.Tx, email strin
 
 // EndJudged ends email's sign-in, under a group or a domain, only while its row still holds the
 // sign-in judged was read from, compared as ConfirmJudged compares it, and answers whether it did.
-// It advances the session generation (revokeSessionsSQL) and forgets the refresh token and
-// confirmation in one transaction.
+// It advances the session generation (store.RevokeBrowserSessionsIn) and forgets the refresh token
+// and confirmation in one transaction.
 func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth.PersonMembership) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
@@ -445,7 +457,7 @@ func (s *PgPeopleStore) EndJudged(ctx context.Context, email string, judged auth
 	if stands, err := s.judgedStands(ctx, tx, email, judged); err != nil || !stands {
 		return false, err
 	}
-	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
+	if err := store.RevokeBrowserSessionsIn(ctx, tx, email); err != nil {
 		return false, fmt.Errorf("end the sessions of a sign-in: %w", err)
 	}
 	if _, err := tx.Exec(ctx, endMembershipSQL, email); err != nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -36,6 +37,34 @@ func tokenSessionOf(session string) model.Actor {
 		Owner:  new("alice@example.com"),
 		Proven: true,
 		Act:    &model.ActorAct{Session: session, SessionProven: true, Scopes: []string{model.ScopePerson}},
+	}
+}
+
+type refusedSocketIdentity struct{ err error }
+
+func (i refusedSocketIdentity) Login(*http.Request) (string, error) { return "", i.err }
+
+func TestDocumentSocketDistinguishesAnUnreadableListingFromAnEndedSignIn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		err    error
+		status int
+		body   string
+	}{
+		{"unreadable listing", identity.ErrInvitationsUnreadable, http.StatusServiceUnavailable, `"code":"MEMBERSHIP_UNREADABLE"`},
+		{"ended sign-in", identity.ErrNoIdentity, http.StatusUnauthorized, "unauthorized\n"},
+		{"issuer unavailable", identity.ErrSignInUnavailable, http.StatusServiceUnavailable, `"code":"SIGNIN_UNAVAILABLE"`},
+		{"unexpected lookup error", errors.New("identity store read failed"), http.StatusUnauthorized, "unauthorized\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service := &Service{identity: refusedSocketIdentity{err: row.err}}
+			response := httptest.NewRecorder()
+			service.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/ws/doc/room", nil))
+			if response.Code != row.status || !strings.Contains(response.Body.String(), row.body) {
+				t.Fatalf("HTTP %d %s, want %d %s", response.Code, response.Body.String(), row.status, row.body)
+			}
+		})
 	}
 }
 

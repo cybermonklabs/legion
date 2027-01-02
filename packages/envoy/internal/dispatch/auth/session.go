@@ -22,10 +22,9 @@ const SessionMaxAgeSeconds = 30 * 24 * 60 * 60
 
 const (
 	sessionCookieName = "dsession"
-	// sessionFormat leads every signed payload. The person's email is base64url-encoded so its
-	// dots cannot be read as the payload's separators; a cookie of the earlier shape, a bare
-	// GitHub login with three fields after it, has a part count of its own and never verifies.
-	sessionFormat = "2"
+	// The signed format distinguishes passkey sessions, which require a fresh generation read.
+	sessionFormat        = "2"
+	passkeySessionFormat = "2p"
 )
 
 // fingerprintLabel is the message a key's fingerprint is the HMAC of (SigningKeys.Fingerprints):
@@ -186,25 +185,24 @@ func purposeMAC(purpose, payload, key string) []byte {
 // by email, signed with keys' current key, Secure when secure is true (cmd/dispatch:
 // DISPATCH_INSECURE_COOKIE unset). keys must not be empty.
 func IssueSessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
-	return sessionCookieHeader(sessionCookieValue(email, generation, keys), secure)
+	return sessionCookieHeader(sessionCookieValue(sessionFormat, email, generation, keys), secure)
 }
 
-// sessionCookieValue is the value of a 30-day session cookie of email at generation, signed with
-// keys' current key: the same v2 shape every build reads, which a principal cookie binds by its
-// exact bytes (IssuePrincipalSession).
-func sessionCookieValue(email string, generation int64, keys SigningKeys) string {
+// IssuePasskeySessionCookie marks the sign-in method inside the signed payload. Removing the
+// marker cannot turn a passkey cookie into a session that accepts a cached generation.
+func IssuePasskeySessionCookie(email string, generation int64, keys SigningKeys, secure bool) string {
+	return sessionCookieHeader(sessionCookieValue(passkeySessionFormat, email, generation, keys), secure)
+}
+
+func sessionCookieValue(format, email string, generation int64, keys SigningKeys) string {
 	expiry := time.Now().Add(time.Duration(SessionMaxAgeSeconds) * time.Second).UnixMilli()
-	payload := sessionPayload(base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10))
+	payload := strings.Join([]string{format, base64.RawURLEncoding.EncodeToString([]byte(email)), strconv.FormatInt(generation, 10), strconv.FormatInt(expiry, 10)}, ".")
 	return fmt.Sprintf("%s.%s", payload, hex.EncodeToString(mac(payload, keys.keys[0])))
 }
 
 // sessionCookieHeader is the Set-Cookie header value that sets the session cookie to value.
 func sessionCookieHeader(value string, secure bool) string {
 	return cookieHeader(sessionCookieName, value, SessionMaxAgeSeconds, secure)
-}
-
-func sessionPayload(encodedEmail, generation, expiry string) string {
-	return strings.Join([]string{sessionFormat, encodedEmail, generation, expiry}, ".")
 }
 
 // ClearSessionCookie returns a Set-Cookie header value that immediately
@@ -220,6 +218,7 @@ type Session struct {
 	Login      string
 	Generation int64
 	Expires    time.Time
+	Passkey    bool
 }
 
 // VerifySession validates the dsession cookie value and returns its signed session generation on
@@ -227,7 +226,7 @@ type Session struct {
 // good until it expires.
 func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	parts := strings.Split(value, ".")
-	if len(parts) != 5 || parts[0] != sessionFormat {
+	if len(parts) != 5 || (parts[0] != sessionFormat && parts[0] != passkeySessionFormat) {
 		return Session{}, false
 	}
 	encodedEmail, generationText, expiryStr, signature := parts[1], parts[2], parts[3], parts[4]
@@ -239,7 +238,7 @@ func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	if err != nil || expiry <= time.Now().UnixMilli() {
 		return Session{}, false
 	}
-	payload := sessionPayload(encodedEmail, generationText, expiryStr)
+	payload := value[:strings.LastIndexByte(value, '.')]
 	if !keys.anyKeySigned(signature, func(key string) []byte { return mac(payload, key) }) {
 		return Session{}, false
 	}
@@ -247,7 +246,7 @@ func VerifySession(value string, keys SigningKeys) (Session, bool) {
 	if err != nil || len(email) == 0 {
 		return Session{}, false
 	}
-	return Session{Login: string(email), Generation: generation, Expires: time.UnixMilli(expiry)}, true
+	return Session{Login: string(email), Generation: generation, Expires: time.UnixMilli(expiry), Passkey: parts[0] == passkeySessionFormat}, true
 }
 
 // SessionFromRequest returns the valid signed session identity, its cookie signed with any key of

@@ -49,6 +49,21 @@ func TestIssueAndVerifySessionCookie(t *testing.T) {
 	checkSessionCookie(t, 7, true)
 }
 
+func TestAPasskeySessionCannotBecomeACachedSession(t *testing.T) {
+	t.Parallel()
+	const email = "invited@example.test"
+	ordinary := cookieValue(t, IssueSessionCookie(email, 7, testKeys, true))
+	passkey := cookieValue(t, IssuePasskeySessionCookie(email, 7, testKeys, true))
+	if session, ok := VerifySession(passkey, testKeys); !ok || !session.Passkey || session.Login != email || session.Generation != 7 {
+		t.Fatalf("passkey session = %+v, verified = %t", session, ok)
+	}
+	prefix, _, _ := strings.Cut(ordinary, ".")
+	_, rest, _ := strings.Cut(passkey, ".")
+	if _, ok := VerifySession(prefix+"."+rest, testKeys); ok {
+		t.Fatal("the cookie still verified after replacing its sign-in method")
+	}
+}
+
 func TestIssueSessionCookieInsecureFlag(t *testing.T) {
 	t.Parallel()
 	checkSessionCookie(t, 0, false)

@@ -14,6 +14,7 @@ internal/dispatch/api/issues.(*issueStateRun).attempt
 internal/dispatch/api/legion.(*Server).mutateTeamTask
 internal/dispatch/api/legion.(*Server).writeTaskWorkflowWait
 internal/dispatch/api/legion.(*Server).writeWorkflowWait
+internal/dispatch/app.Invitations.SignInPasskey
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot

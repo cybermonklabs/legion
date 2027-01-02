@@ -38,16 +38,16 @@ func (startup *startupState) startPush() func() {
 	return func() { waitForJob(done) }
 }
 
-func pushMembership(membership *identity.Membership) func(context.Context, string) error {
-	return func(ctx context.Context, login string) error {
-		err := membership.ConfirmUntilCanceled(ctx, login)
+func pushMembership(membership *identity.Membership) func(context.Context, string) (time.Time, error) {
+	return func(ctx context.Context, login string) (time.Time, error) {
+		until, err := membership.ConfirmUntilCanceled(ctx, login)
 		switch {
 		case errors.Is(err, identity.ErrSignInUnavailable), errors.Is(err, identity.ErrSignInReplaced):
-			return push.ErrMembershipUnavailable
+			return time.Time{}, push.ErrMembershipUnavailable
 		case errors.Is(err, identity.ErrNoIdentity):
-			return push.ErrMembershipEnded
+			return time.Time{}, push.ErrMembershipEnded
 		default:
-			return err
+			return until, err
 		}
 	}
 }

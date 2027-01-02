@@ -90,6 +90,7 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+	built.PasskeyLinksAvailable = boot.TestPasskeyLinksAvailable
 }
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each
@@ -116,6 +117,11 @@ func registrationTestHooks(registration *processes.Registration, err error) (*pr
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
+
+// testSignInDomainIssuer lets a loopback test issuer stand in for Google under DISPATCH_SIGNIN_DOMAIN.
+func testSignInDomainIssuer(boot bootConfig) bool {
+	return !testHooksOff && boot.TestSignInDomainIssuer
+}
 
 func beforeDeliveryCommit(mode string) func(context.Context, string, string) error {
 	switch mode {

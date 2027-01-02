@@ -61,6 +61,19 @@ IAP controls when its admission changes take effect for a new request, and a soc
 To dev sign-in (`DISPATCH_DEV_SIGNIN`), a request that reaches the process looking local (`ssh -L`, `socat`, a proxy that rewrites `Host` and adds nothing) is indistinguishable from one that is.
 Use a dedicated test database for dev sign-in, because tokens it mints and sign-outs it records affect every server that reads that database.
 
+Passkey enrollment starts at `/enroll#<token>`; enrollment and sign-in use the four `/auth/passkey/*` endpoints.
+The first enrollment makes the member restricted; an administrator may mark them full afterward.
+An owner must transfer their projects or access groups before first enrollment.
+Creating an enrollment link remains held with `409 RESTRICTED_MEMBER_UNAVAILABLE`.
+Removing the last direct listing, including ownership, cancels unused links in the same transaction.
+Listing the address again requires a new link.
+An uninterrupted listing on another project keeps the link valid.
+Every process checks the session generation in the database on each passkey request, so the next request after deletion is refused.
+The passkey endpoints count requests per address: the client address a proxy in `DISPATCH_TRUSTED_PROXY_RANGES` appends, or else the connection's own address, so a direct caller cannot move its bound with `X-Forwarded-For`.
+When the per-address request table is full, new addresses receive `429 PASSKEY_RATE_LIMITED` until idle entries expire.
+Deleting a person's passkeys ends all of their browser sessions when they had passkeys or a passkey confirmation, but does not revoke unused enrollment links.
+While Dispatch cannot read which projects list a passkey holder, their requests and document sockets answer `503 MEMBERSHIP_UNREADABLE` and the sign-in is kept.
+
 ## The caller header
 
 Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout`, the RUM forward, the GitHub link's start and completion and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.

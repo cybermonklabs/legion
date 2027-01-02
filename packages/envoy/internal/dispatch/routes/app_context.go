@@ -56,6 +56,7 @@ type AppContext struct {
 	Store                          *store.Store
 	SignIn                         *oidc.CodeFlow
 	SignInRule                     identity.SignInRule
+	Passkeys                       *identity.Passkeys
 	GitHubLink                     GitHubLink
 	gitHubFacts                    githubapi.Facts
 	principals                     auth.PrincipalStore
@@ -91,6 +92,7 @@ type AppContextOptions struct {
 	IdentityCache            *identity.Cache
 	SignIn                   *oidc.CodeFlow
 	SignInRule               identity.SignInRule
+	Passkeys                 *identity.Passkeys
 	GitHubLink               GitHubLink
 	Store, Requests          *store.Store
 	AgentTokens              *auth.SharedAgentTokens
@@ -196,6 +198,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
 		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
 	}
+	projects := opts.ProjectsDepsInput
+	projects.WorkspaceAddress = func(email string) bool { return identity.WorkspaceAddress(opts.SignInRule, email) }
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Requests:                 opts.Requests,
@@ -249,7 +253,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		IdentityDepsInput:  opts.IdentityDepsInput,
 		AgentsDepsInput:    opts.AgentsDepsInput,
 		PostsDepsInput:     opts.PostsDepsInput,
-		ProjectsDepsInput:  opts.ProjectsDepsInput,
+		ProjectsDepsInput:  projects,
 		GraphDepsInput:     graph.GraphDepsInput{QuestionMapETagKeys: opts.SigningKey.Derive(graph.QuestionMapETagKeyInfo)},
 	})
 	if err != nil {
@@ -284,6 +288,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:               opts.Store,
 		SignIn:              opts.SignIn,
 		SignInRule:          opts.SignInRule,
+		Passkeys:            opts.Passkeys,
 		GitHubLink:          opts.GitHubLink,
 		gitHubFacts:         opts.GitHubFacts,
 		principals:          principals,

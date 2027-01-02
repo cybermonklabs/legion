@@ -251,6 +251,7 @@ func newRouteTourOnStore(t *testing.T, register RegisterServer, queryTracer pgx.
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		Identity:                 principals,
 		Admins:                   []string{"alice"},
+		PasskeyLinksAvailable:    true,
 		Tracer:                   tracer,
 		Metrics:                  metrics.New(),
 		Telemetry:                eventStore.Reader(),

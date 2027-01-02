@@ -196,6 +196,7 @@ var rawFieldSchemas = map[rawFieldKeyOf]rawField{
 	{reflect.TypeOf(core.UpdateIssueInput{}), "repo"}:                        rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(apiaccess.ProjectDefaultRepositoryInput{}), "repo"}:      rawField{Fragment: openAPIRepository, Nullable: true},
 	{reflect.TypeOf(apiaccess.PatchProjectV2Input{}), "default_repository"}:  rawField{Fragment: openAPIRepository, Nullable: true},
+	{reflect.TypeOf(apiaccess.PatchPersonInput{}), "passkeys"}:               rawField{Fragment: map[string]any{"type": "null", "description": "null alone: delete the email's passkeys and clear its passkey confirmation; when either existed, every browser session of the person ends. Unused enrollment links stay."}},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "due_date"}:                rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(core.UpdateIssueInput{}), "due_date"}:                    rawField{Fragment: openAPIDay, Nullable: true},
 	{reflect.TypeOf(issuekit.CreateIssueInput{}), "blocked_by"}:              rawField{Fragment: openAPICreateIssueDependencies},

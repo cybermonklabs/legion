@@ -74,6 +74,8 @@ type recipient struct {
 	waiting    map[string]bool
 	checked    bool
 	membership error
+	// until is when the confirmation that membership reports ends. A push starts only before it.
+	until time.Time
 }
 
 const oneDelivery = `ask_id = $1 and login = $2 and endpoint = $3 and found_at = $4`
@@ -125,10 +127,10 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 				return time.Time{}, err
 			}
 			p := people[d.login]
-			if p.waiting[d.ask] && !d.found.Before(s.cfg.Clock.Now().Add(-deliveryAge)) &&
-				!p.checked && s.cfg.ConfirmMembership != nil {
+			if p.waiting[d.ask] && !d.found.Before(s.cfg.Clock.Now().Add(-deliveryAge)) && s.cfg.ConfirmMembership != nil &&
+				(!p.checked || p.membership == nil && !s.cfg.Clock.Now().Before(p.until)) {
 				p.checked = true
-				p.membership = s.confirm(ctx, d.login)
+				p.until, p.membership = s.confirm(ctx, d.login)
 				if errors.Is(p.membership, ErrMembershipEnded) {
 					if err := pushstore.DeleteOfEndedSessions(ctx, s.cfg.DB, d.login); err != nil {
 						return time.Time{}, err
@@ -154,21 +156,24 @@ func (s *Sender) sendDue(ctx context.Context, pairs []WaitingPair) (time.Time, e
 	return *next, nil
 }
 
-func (s *Sender) confirm(ctx context.Context, login string) error {
-	var confirmed *time.Time
-	if err := s.cfg.DB.QueryRow(ctx, `select confirmed_at from people where email = $1`, login).Scan(&confirmed); err != nil {
-		return err
-	}
-	if confirmed != nil && confirmed.After(s.cfg.Clock.Now().Add(-membershipAge)) {
-		return nil
-	}
+// confirm asks ConfirmMembership when login's membership's confirmation ends, every time: a recent
+// sign-in says nothing of the address's other confirmations, such as its passkey's, which
+// ConfirmMembership also holds the membership to. It keeps that moment as the membership answered
+// it, so the time the question took is not counted twice; a pass asks again before a later push to
+// login once that moment has come.
+func (s *Sender) confirm(ctx context.Context, login string) (time.Time, error) {
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	err := s.cfg.ConfirmMembership(bounded, login)
-	if errors.Is(err, context.DeadlineExceeded) {
-		return ErrMembershipUnavailable
+	until, err := s.cfg.ConfirmMembership(bounded, login)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return time.Time{}, ErrMembershipUnavailable
+	case err != nil:
+		return time.Time{}, err
+	case !until.After(s.cfg.Clock.Now()):
+		return time.Time{}, ErrMembershipUnavailable
 	}
-	return err
+	return until, nil
 }
 
 func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) error {
@@ -178,6 +183,10 @@ func (s *Sender) sendOne(ctx context.Context, d delivery, person *recipient) err
 	}
 	startedAt := s.cfg.Clock.Now()
 	if !startedAt.Before(c.until.Add(requestTimeout - claimLapse)) {
+		return nil
+	}
+	if s.cfg.ConfirmMembership != nil && !startedAt.Before(person.until) {
+		// The confirmation ended during the claim; the claim lapses, and a later pass confirms again.
 		return nil
 	}
 	bounded, cancel := s.cfg.Clock.WithTimeout(ctx, requestTimeout)

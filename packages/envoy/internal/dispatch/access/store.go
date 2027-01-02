@@ -207,16 +207,28 @@ func readProject(ctx context.Context, q store.Queryer, key, where string, args .
 // signed in with - is ErrOwnerNotAllowed. Every write that names an owner holds it to this: a
 // transfer (SetOwner), a group's write (PutGroup, in test builds alone), and a project's create,
 // whose default assignee the insert trigger stores as its owner (projects_owner_from_default; createProject). It
-// reads the person's row for share, held until q's transaction ends, so a change of their kind
-// (SetMemberKind, which takes the row for update and then reads what they own) waits for the write
-// that makes them an owner and refuses them, or commits first and is read here. The access
-// migration's fill stored a default assignee as owner without it, so the access routes, which read
-// the owner, hold what they read to it too: a stored owner who is not a full member does not act as
-// one (api's project_access.go).
-func OwnerAllowed(ctx context.Context, q store.Queryer, owner string) (string, error) {
+// takes the person's row for share, held until tx ends, so a change of their kind (SetMemberKind,
+// which takes the row for update and then reads what they own) waits for the write that makes them
+// an owner and refuses them, or commits first and is read here. It takes that row as a lock wait
+// (store.ExecLockWaitTag): a passkey sign-in (PrepareInvitedMember) holds it for update through its
+// own link's and sessions' lock waits, which wait past the role's default statement_timeout. A
+// login whose row the lock found none of is refused before the read, as where one statement locked
+// and read the row: a first sign-in that commits the row between the two would be read without its
+// lock, and a change of their kind could then make them restricted before this write commits. The
+// access migration's fill stored a default assignee as owner without it, so the access routes,
+// which read the owner, hold what they read to it too: a stored owner who is not a full member does
+// not act as one (api's project_access.go).
+func OwnerAllowed(ctx context.Context, tx pgx.Tx, owner string) (string, error) {
 	login := model.CanonicalLogin(owner)
+	locked, err := store.ExecLockWaitTag(ctx, tx, `select 1 from people where email = $1 for share`, login)
+	if err != nil {
+		return "", fmt.Errorf("lock a person's row: %w", err)
+	}
+	if locked.RowsAffected() == 0 {
+		return "", errOwnerNotAllowed
+	}
 	var kind string
-	err := q.QueryRow(ctx, memberKindQuery+` for share`, login).Scan(&kind)
+	err = tx.QueryRow(ctx, memberKindQuery, login).Scan(&kind)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", fmt.Errorf("read a person's member kind: %w", err)
 	}
@@ -259,6 +271,9 @@ func SetOwner(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, owner stri
 		return model.ProjectAccess{}, model.Event{}, err
 	}
 	if previous != "" {
+		if err := withdrawUnlistedLinks(ctx, tx, previous); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 		if err := loseProjects(ctx, tx, []string{key}, []string{previous}); err != nil {
 			return model.ProjectAccess{}, model.Event{}, err
 		}
@@ -494,6 +509,10 @@ func RemovePrincipal(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, kin
 	change := model.AccessPersonRemoved
 	if kind == PrincipalGroup {
 		change = model.AccessGroupRemoved
+	} else if len(admitted) != 0 {
+		if err := withdrawUnlistedLinks(ctx, tx, name); err != nil {
+			return model.ProjectAccess{}, model.Event{}, err
+		}
 	}
 	var removed string
 	if listed {

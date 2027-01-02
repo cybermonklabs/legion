@@ -24,11 +24,16 @@ const (
 
 // Each owner lock that waits, the machine-login approvals' lock, a write phase's lock wait
 // (WriteBatch.QueueLockWait), the search items lock, the BM25 counts fill's row lock, the stale
-// meaning vector sweep's progress row, and a meaning graph build's session lock wait for their
-// holder past the role's default statement_timeout and give their transaction back the bound in
-// force before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large
-// document among them - holds its lock through its whole transaction, as a search items batch, a
-// BM25 counts fill batch and a stale sweep batch hold theirs. The role's default is
+// meaning vector sweep's progress row, a meaning graph build's session lock, a person's passkey
+// links and passkey account locks (the address's, then the person's people row), an enrollment's
+// passkey link row lock and a new link's lock of the email's unused link rows wait for their holder
+// past the role's default statement_timeout and give their transaction back the bound in force
+// before (lockOwnersAt, ExecLockWait): the owner's writer - a block-index pass over a large document
+// among them - holds its lock through its whole transaction, as a search items batch, a BM25 counts
+// fill batch, a stale sweep batch, a new passkey link, a passkey enrollment (whose settlement takes
+// its link's row before the person's sessions' lock, LockPasskeyLink), an access write that
+// withdraws a link and an owner write that holds the new owner's people row for share
+// (access.OwnerAllowed) hold theirs. The role's default is
 // lockWaitRoleDefault on the test's database; each row holds the lock in one transaction, runs the
 // wait in another and lets the lock go lockWaitPastTheDefault after the waiter's backend queued
 // behind it. The wait answers nil, and its transaction reads the role's default again. A shared
@@ -69,6 +74,39 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 	bm25FillRows := func(ctx context.Context, tx pgx.Tx) error {
 		return lockBM25CountsFillRows(ctx, tx, []string{"ask"}, []string{"lock-wait"})
 	}
+	passkeyLink := func(token byte) func(context.Context, pgx.Tx) error {
+		return func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := MakeLinkTx(ctx, tx, [32]byte{token}, "waiter@example.test", "admin@example.test")
+			return err
+		}
+	}
+	passkeyAccount := func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := lockPasskeyAccountTx(ctx, tx, "waiter@example.test")
+		return err
+	}
+	recordTestPerson(t, s, "waiter@example.test")
+	ownerWriteRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select 1 from people where email = 'waiter@example.test' for share`)
+		return err
+	}
+	const enrollee = "enrollee@example.test"
+	recordTestPerson(t, s, enrollee)
+	enrolleeLink := makeTestPasskeyLink(t, s, enrollee)
+	linkRow := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `select 1 from passkey_links where token_sha256 = $1 for no key update`, enrolleeLink[:])
+		return err
+	}
+	enrollment := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := NewPgPasskeys(slow.Pool).EnrollTx(ctx, tx, enrolleeLink, enrollee, testPasskeyCredential("lock-wait"))
+		return err
+	}
+	const replaced = "replaced@example.test"
+	replacedLink := makeTestPasskeyLink(t, s, replaced)
+	enrollingLink := func(ctx context.Context, tx pgx.Tx) error { return LockPasskeyLink(ctx, tx, replacedLink) }
+	replacement := func(ctx context.Context, tx pgx.Tx) error {
+		_, _, err := MakeLinkTx(ctx, tx, [32]byte{3}, replaced, "admin@example.test")
+		return err
+	}
 	var primaryBound int64
 	for _, row := range []struct {
 		name       string
@@ -100,6 +138,11 @@ func TestTheOwnerLocksWaitPastTheRolesDefault(t *testing.T) {
 		{name: "a write phase's lock (WriteBatch.QueueLockWait)", hold: writePhase, wait: writePhase},
 		{name: "the search items (lockSearchItems)", hold: lockSearchItems, wait: lockSearchItems},
 		{name: "the BM25 fill batch's rows (lockBM25CountsFillRows)", hold: searchItemRow, wait: bm25FillRows},
+		{name: "a person's passkey links (MakeLinkTx)", hold: passkeyLink(1), wait: passkeyLink(2)},
+		{name: "a person's passkey account (lockPasskeyAccountTx)", hold: passkeyAccount, wait: passkeyAccount},
+		{name: "a person's passkey account behind an owner write's share of their row (lockPasskeyAccountTx)", hold: ownerWriteRow, wait: passkeyAccount},
+		{name: "a passkey link's row behind its withdrawal (EnrollTx)", hold: linkRow, wait: enrollment},
+		{name: "an email's unused passkey link behind its enrollment (MakeLinkTx)", hold: enrollingLink, wait: replacement},
 		{name: "the stale meaning vector sweep's progress row (lockStaleSweepProgress)", hold: lockStaleSweepProgress, wait: lockStaleSweepProgress},
 	} {
 		t.Run(row.name, func(t *testing.T) {

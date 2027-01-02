@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -99,7 +100,7 @@ func checkSignInSettings(boot bootConfig, identityMode string, problems *setting
 		}
 	}
 	if boot.SignInDomain != "" {
-		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer {
+		if !problems.has(issuer) && boot.SignInIssuer != googleIssuer && !testDomainIssuer(boot) {
 			problems.add(domain, "conflict", fmt.Errorf("DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER %s, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is %s", googleIssuer, redact.URL(boot.SignInIssuer)))
 		}
 		problems.invalid(domain, checkDomainShape(boot.SignInDomain))
@@ -119,6 +120,14 @@ func checkSignInSettingsBesideRefusedIdentity(boot bootConfig, problems *setting
 	if boot.SignInGroup != "" && (domainTaken || boot.SignInIssuer == googleIssuer) {
 		problems.add("DISPATCH_SIGNIN_GROUP", "conflict", fmt.Errorf("DISPATCH_SIGNIN_GROUP is refused by every DISPATCH_IDENTITY beside DISPATCH_SIGNIN_DOMAIN or %s: cookie identity takes a Cognito pool's group alone, with no domain and from no Google token, and iap and header identity take no group", googleIssuer))
 	}
+}
+
+func testDomainIssuer(boot bootConfig) bool {
+	if !testSignInDomainIssuer(boot) {
+		return false
+	}
+	issuer, err := url.Parse(boot.SignInIssuer)
+	return err == nil && net.ParseIP(issuer.Hostname()).IsLoopback()
 }
 
 func checkIAPSignInSettings(boot bootConfig, problems *settingProblems) {

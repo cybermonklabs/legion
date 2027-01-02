@@ -19,6 +19,7 @@ type ProjectsTestOptions struct {
 	SessionMoveConsumers     []core.ServiceSubject
 	SessionMoveLegacy        core.SessionMoveLegacy
 	ExclusionRosterReaders   map[string]string
+	PasskeyLinksAvailable    bool
 }
 
 func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
@@ -32,5 +33,6 @@ func projectsTestInput(options ProjectsTestOptions) access.ProjectsDepsInput {
 		SessionMoveConsumers:     options.SessionMoveConsumers,
 		SessionMoveLegacy:        options.SessionMoveLegacy,
 		ExclusionRosterReaders:   options.ExclusionRosterReaders,
+		PasskeyLinksAvailable:    options.PasskeyLinksAvailable,
 	}
 }

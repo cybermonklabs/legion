@@ -147,7 +147,10 @@ func (s *Server) projectScopeRefusal(
 	if belongsTo == "" || access.HidesTarget(ctx, path.PathValue("id"), path.PathValue("key")) || !access.CredentialCovers(credential, belongsTo, private) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
-	if route.HidesRow != nil && !reads.Reads(belongsTo) {
+	// A restricted member's token is held to what its person reads on a private target, so a private
+	// project they are not listed on gets the refusal of a missing one whatever the token lists. A
+	// full member's token writes by its list there (R3).
+	if (route.HidesRow != nil || private && reads.Restricted) && !reads.Reads(belongsTo) {
 		return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 	}
 	if second := s.SecondProjectResolverFor(*route); second != nil {
@@ -158,7 +161,7 @@ func (s *Server) projectScopeRefusal(
 			return fmt.Errorf("read the project of the retracted check: %w", err)
 		}
 		if checkProject == "" || !access.CredentialCovers(credential, checkProject, checkPrivate) ||
-			route.HidesRow != nil && !reads.Reads(checkProject) {
+			(route.HidesRow != nil || checkPrivate && reads.Restricted) && !reads.Reads(checkProject) {
 			return core.OutsideScopeRefusal(callerProject, delegatedWrite)
 		}
 	}

@@ -255,6 +255,7 @@ web_test_shards(
         "web/src/features/refs/model-sign-out",
         "web/src/features/refs/model-walk",
         "web/src/features/refs/model-walk-owner",
+        "web/src/features/signin",
     ],
 )
 

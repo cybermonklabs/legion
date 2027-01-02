@@ -1,0 +1,34 @@
+import { Button } from "@legion/design/ui";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+
+import { heldPress } from "../../components/held-press";
+import { QueryError } from "../../components/QueryError";
+import { linkText } from "../../theme/shell-classes";
+import type { CeremonyRefusal } from "./refusals";
+
+export function CeremonyAlert({
+  refusal,
+  onRetry,
+  retrying = false,
+}: {
+  refusal: CeremonyRefusal;
+  onRetry?: () => void;
+  retrying?: boolean;
+}): ReactNode {
+  return (
+    <div className="mt-4 space-y-3">
+      <QueryError message={refusal.message} />
+      {refusal.retry && onRetry !== undefined ? (
+        <Button onClick={heldPress(retrying, onRetry).onClick} pending={retrying} variant="link">
+          Try again
+        </Button>
+      ) : null}
+      {refusal.signIn ? (
+        <Link className={`block text-sm underline ${linkText}`} to="/">
+          Sign in with a passkey
+        </Link>
+      ) : null}
+    </div>
+  );
+}

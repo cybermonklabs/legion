@@ -36,26 +36,30 @@ type routeMux interface {
 }
 
 type router struct {
-	ctx           *AppContext
-	served        routeMux
-	noRooms       bool
-	retainedHeld  *semaphore.Weighted
-	assets        *assetCache
-	eventHead     func(context.Context) (int64, error)
-	pageScripts   pageScripts
-	pageLogin     func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
-	askAtCommit   func(context.Context, http.ResponseWriter, *http.Request) context.Context
-	sourceMap     http.HandlerFunc
-	cspReportRate *rate.Limiter
+	ctx             *AppContext
+	served          routeMux
+	noRooms         bool
+	retainedHeld    *semaphore.Weighted
+	assets          *assetCache
+	eventHead       func(context.Context) (int64, error)
+	pageScripts     pageScripts
+	pageLogin       func(http.ResponseWriter, *http.Request, []string) (login string, signIn, ok bool)
+	askAtCommit     func(context.Context, http.ResponseWriter, *http.Request) context.Context
+	sourceMap       http.HandlerFunc
+	cspReportRate   *rate.Limiter
+	passkeyBegins   *passkeyLimiter
+	passkeyFinishes *passkeyLimiter
 }
 
 func newRouter(ctx *AppContext) *router {
 	return &router{
-		ctx:           ctx,
-		retainedHeld:  semaphore.NewWeighted(maxRetainedBytesHeld),
-		assets:        newAssetCache(maxCachedAssetBytes),
-		pageScripts:   pageScripts{byTag: make(map[string]string)},
-		cspReportRate: rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		ctx:             ctx,
+		retainedHeld:    semaphore.NewWeighted(maxRetainedBytesHeld),
+		assets:          newAssetCache(maxCachedAssetBytes),
+		pageScripts:     pageScripts{byTag: make(map[string]string)},
+		cspReportRate:   rate.NewLimiter(cspReportsPerSecond, cspReportBurst),
+		passkeyBegins:   newPasskeyLimiter(),
+		passkeyFinishes: newPasskeyLimiter(),
 	}
 }
 
@@ -135,6 +139,7 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay, shares))
 	githubLinkCompleteRoute.HandleFunc(mux, usecases.NameCaller(r.endingGitHubLinkFlow(write(githubLinkCompleteRoute.Pattern(), "start again in Settings", r.authGitHubComplete))))
 	authWhoamiPath.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami, shares))))
+	r.mountPasskeys(mux, shares)
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports, shares))
 	rumForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM, shares))))
 	internalRUMForwardRoute.HandleFunc(mux, usecases.NameCaller(background.TimeAuth(accesslog.HandlerFunc(internalRUMForwardRoute.Pattern(), r.forwardRUM, shares))))

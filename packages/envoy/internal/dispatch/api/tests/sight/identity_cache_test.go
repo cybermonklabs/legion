@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -650,6 +651,11 @@ func refused(t *testing.T, what string, response *httptest.ResponseRecorder, cod
 //     than joining the held refresh and taking the answer from before the retirement
 //     (Membership.Confirm). The row lets the refresh return once that request is answered or
 //     waits on it (waitsOnARefresh).
+//   - The same retirement and held refresh, for an address that also holds a passkey account whose
+//     confirmation has lapsed. The held request rechecks the passkey's invitation first, which still
+//     stands, and then refreshes its Google confirmation. The request after the retirement finds no
+//     refresh token, so it rechecks the passkey's invitation alone, which no longer stands, rather
+//     than joining the held Google refresh of the same address.
 //   - A revoke of a personal token that writes, and of a read-only one (DELETE
 //     /api/v2/tokens/{id}: revokeAgentTokenOf), each then 401 TOKEN_REVOKED. The path
 //     spells the id in upper case, which the route and Postgres read as the token's id, and the
@@ -676,7 +682,7 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			refused(t, "the token's next request after its revoke", p.serve(bearer(secret)), "TOKEN_REVOKED")
 		}
 	}
-	heldRefresh := func(path string) func(t *testing.T, p *revocationProcess) {
+	heldRefresh := func(path string, lapsedPasskey bool) func(t *testing.T, p *revocationProcess) {
 		request := func(cookie *http.Cookie) *http.Request {
 			request := httptest.NewRequest(http.MethodGet, "http://dispatch.test"+path, nil)
 			request.AddCookie(cookie)
@@ -686,6 +692,10 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			cookie := p.signIn(t, "google-subject-a")
 			if _, err := p.raw.Pool.Exec(t.Context(), `update people set confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil {
 				t.Fatalf("date the confirmation two hours back: %v", err)
+			}
+			var passkeyChecks atomic.Int32
+			if lapsedPasskey {
+				p.holdALapsedPasskey(t, &passkeyChecks)
 			}
 			held := &heldConfirmation{PeopleStore: p.membership.People, wrote: make(chan struct{}), letGo: make(chan struct{})}
 			p.membership.People = held
@@ -713,6 +723,13 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			})
 			release()
 			refused(t, "the cookie's request that began after the retirement", testwait.Receive(t, "the request after the retirement to be answered", answered), "NO_IDENTITY")
+			want := int32(0)
+			if lapsedPasskey {
+				want = 2
+			}
+			if checks := passkeyChecks.Load(); checks != want {
+				t.Errorf("the passkey's invitation was rechecked %d times, want %d", checks, want)
+			}
 			if response := testwait.Receive(t, "the held request to be answered", confirmed); response.Code != http.StatusOK {
 				t.Errorf("the request whose refresh was held: status=%d body=%s, want 200: its refresh confirmed the person before the retirement", response.Code, response.Body.String())
 			}
@@ -770,8 +787,9 @@ func TestARevocationOnTheSameProcessIsRefusedAtTheNextRequest(t *testing.T) {
 			p.retireAnEarlierReleasesToken(t)
 			refused(t, "the cookie's next request after the retirement", p.serve(withCookie(cookie)), "NO_IDENTITY")
 		}},
-		{"a retirement while a refresh of the cookie's confirmation is held", heldRefresh("/api/v1/whoami")},
-		{"a retirement while a refresh of the cookie's confirmation is held, on GET /api/v2/me", heldRefresh("/api/v2/me")},
+		{"a retirement while a refresh of the cookie's confirmation is held", heldRefresh("/api/v1/whoami", false)},
+		{"a retirement while a refresh of the cookie's confirmation is held, on GET /api/v2/me", heldRefresh("/api/v2/me", false)},
+		{"a retirement while a refresh is held, of an address whose passkey confirmation has lapsed", heldRefresh("/api/v1/whoami", true)},
 		{"a revoke of a personal token that writes", tokenRevoke([]string{model.ScopePerson})},
 		{"a revoke of a read-only personal token", tokenRevoke([]string{model.ScopeRead, model.ScopePerson})},
 		{"a change of a personal token's scopes", func(t *testing.T, p *revocationProcess) {
@@ -821,6 +839,27 @@ func (p *revocationProcess) retireAnEarlierReleasesToken(t *testing.T) {
 		t.Fatalf("RetirePlainRefreshTokens = %d retired, %d failed, %v; want 1, 0", retired, failed, err)
 	}
 }
+
+// holdALapsedPasskey gives the address a passkey account confirmed two hours back, and a confirmer
+// that counts its checks: the first answers that the address's invitation stands, and each later one
+// that it no longer does. The confirmer writes no confirmation, so each request rechecks.
+func (p *revocationProcess) holdALapsedPasskey(t *testing.T, checks *atomic.Int32) {
+	t.Helper()
+	if tag, err := p.raw.Pool.Exec(t.Context(), `update people set passkey_handle = decode(repeat('ab', 16), 'hex'),
+		passkey_signed_in_at = now() - interval '2 hours', passkey_confirmed_at = now() - interval '2 hours' where email = $1`, revokedPerson); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("give the address a passkey account confirmed two hours back: %v (%v), want one row", tag, err)
+	}
+	p.membership.Passkeys = passkeyCheck(func(context.Context, string) error {
+		if checks.Add(1) == 1 {
+			return nil
+		}
+		return identity.ErrNoIdentity
+	})
+}
+
+type passkeyCheck func(ctx context.Context, email string) error
+
+func (f passkeyCheck) Confirm(ctx context.Context, email string) error { return f(ctx, email) }
 
 type revokesEveryToken struct{}
 

@@ -304,6 +304,22 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			noCaller: "it issues the cookie of the person it names on the loopback dev server, reading no credential the request presents",
 			probes:   get("/auth/_dev/signin?login=dave@d.example&next=/"),
 		},
+		"POST /auth/passkey/register/begin": {
+			noCaller: "it starts a passkey enrollment from the link its body names, reading no credential the request presents",
+			probes:   []callerProbe{{method: http.MethodPost, path: passkeyRegisterBeginPath.Pattern(), body: "{}"}},
+		},
+		"POST /auth/passkey/register/finish": {
+			noCaller: "it enrolls a passkey by its ceremony's signed state and signs that person in, reading no credential the request presents",
+			probes:   []callerProbe{{method: http.MethodPost, path: passkeyRegisterFinishPath.Pattern(), body: "{}"}},
+		},
+		"POST /auth/passkey/login/begin": {
+			noCaller: "it starts a passkey sign-in before anyone has signed in, reading no credential the request presents",
+			probes:   []callerProbe{{method: http.MethodPost, path: passkeyLoginBeginPath.Pattern(), body: "{}"}},
+		},
+		"POST /auth/passkey/login/finish": {
+			noCaller: "it signs a person in by their passkey and its ceremony's signed state, reading no credential the request presents",
+			probes:   []callerProbe{{method: http.MethodPost, path: passkeyLoginFinishPath.Pattern(), body: "{}"}},
+		},
 		"POST /auth/github/start":    {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: githubLinkStartPath}}},
 		"POST /auth/github/complete": {probes: []callerProbe{{method: http.MethodPost, path: githubLinkCompletePath}}},
 		"GET /auth/github/callback": {
