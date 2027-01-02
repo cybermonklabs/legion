@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
-	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -96,10 +95,6 @@ var ServerWhileCallerResolvesForTest = func(s *server, stillResolves func(*apiht
 
 var ServerWriteBrokerUnansweredForTest = func(s *server, w http.ResponseWriter, r *http.Request, err error) {
 	apiaccess.Of(s.Server).WriteBrokerUnanswered(w, r, err)
-}
-
-var ServerWriteMeInboxForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 apiinbox.MeInbox) {
-	(&apiinbox.Server{Server: s.Server}).WriteMeInbox(arg0, arg1, arg2)
 }
 
 var ServerWriteMemberOwnsForTest = func(s *server, arg0 http.ResponseWriter, arg1 *http.Request, arg2 *access.MemberOwns) {

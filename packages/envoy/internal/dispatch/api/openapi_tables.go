@@ -9,6 +9,7 @@ import (
 	"reflect"
 
 	"github.com/sjawhar/envoy/cipherwire"
+	inboxops "github.com/sjawhar/envoy/dispatchops/inbox"
 	"github.com/sjawhar/envoy/dispatchwire/invocations"
 	"github.com/sjawhar/envoy/dispatchwire/issues"
 	legionwire "github.com/sjawhar/envoy/dispatchwire/legion"
@@ -69,7 +70,7 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.CommentInput{}):                  "CreateCommentInput",
 	reflect.TypeOf(apiaccess.CreateAgentTokenResponse{}): "CreatedAgentToken",
 	reflect.TypeOf(documents.DocumentSummary{}):          "DocumentReferenceSummary",
-	reflect.TypeOf(apiinbox.InboxAsk{}):                  "InboxRow",
+	reflect.TypeOf(inboxops.InboxAsk{}):                  "InboxRow",
 	reflect.TypeOf(apiissues.IssueDetail{}):              "IssueDetails",
 	reflect.TypeOf(core.RankInput{}):                     "IssueRankInput",
 	reflect.TypeOf(apiissues.IssueSummaryDocument{}):     "IssueReferenceSummaryDocument",
