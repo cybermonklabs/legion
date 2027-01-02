@@ -364,6 +364,10 @@ The deployment supplies the file and its read-only mount; the Compose examples d
 
 Deploy a reader-capable listener and Dispatch everywhere before mounting the file, including each machine listener until its login ends.
 The reader-capable release reads both clear and keyed storage ids without needing the key.
+Mount the file with the first listener release that looks up a keyed hand-off before it sends one, once every listener runs it.
+You can mount it earlier, once every listener and Dispatch run a reader-capable release.
+The price is small: an earlier release stores a keyed hand-off under an id that the later one does not look up, so a send that is retried around that upgrade can store a second hand-off.
+The daemon records a question once for its project, identity and role token, so it delivers the two once.
 Once the file is mounted, removing it returns to clear writes but does not permit a release older than that reader-capable floor.
 Compare the startup fingerprint across the writers without printing the key.
 Replacing the file does not change an existing client's key; a new client reads it at startup.

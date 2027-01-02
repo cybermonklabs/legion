@@ -254,22 +254,12 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`set local session_replication_role = replica`,
-			`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
+	withoutTriggers(t, t.Context(), database,
+		`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
 				('carols', null, null, 'carol', 'session:carols', '{person:carol}'), ('hidden', 'SEEDB', true, 'erin', null, null), ('open', 'SEEDA', true, 'erin', null, null)`,
-			`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
-				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`,
-		} {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+		`insert into session_owners (session_id, login) values ('carols', 'carol')`,
+		`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
+				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`)
 	for _, reader := range []struct {
 		name                        string
 		viewer                      Viewer
