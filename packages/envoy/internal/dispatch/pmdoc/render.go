@@ -432,10 +432,8 @@ func holdsOnlyAnEmptyParagraph(n *Node) bool {
 }
 
 func typedFence(n *Node, column int) int {
-	return fenceAbove(closingColons(n, column))
+	return max(3, closingColons(n, column)+1)
 }
-
-func fenceAbove(colons int) int { return max(3, colons+1) }
 
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
@@ -523,10 +521,6 @@ func itemWritesOnly(item, block *Node) bool {
 
 func opensWithUnwrittenParagraph(item *Node) bool {
 	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
-}
-
-func leavesOutItsFirst(block *Node) bool {
-	return len(block.Children) > 1 && writtenClass(block.Children[0]) == blockEmptyParagraph
 }
 
 func opensWithEmptyParagraph(item *Node) bool {

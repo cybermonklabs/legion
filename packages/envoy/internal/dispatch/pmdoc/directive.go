@@ -121,14 +121,6 @@ func lineEnd(source []byte, segment gmtext.Segment) int {
 
 func closingColons(n *Node, column int) int {
 	longest := 0
-	for _, child := range n.Children {
-		longest = max(longest, closingColonsIn(child, column))
-	}
-	return longest
-}
-
-func closingColonsIn(child *Node, column int) int {
-	longest := 0
 	var visit func(node *Node, at int)
 	visit = func(node *Node, at int) {
 		if at-column > 3 {
@@ -165,7 +157,9 @@ func closingColonsIn(child *Node, column int) int {
 			}
 		}
 	}
-	visit(child, column)
+	for _, child := range n.Children {
+		visit(child, column)
+	}
 	return longest
 }
 

@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -15,12 +14,7 @@ func readsBlocksOfAnyLengthOf(start *Node, rendered *RenderedDocument) *WrittenR
 	linesOfNoBlock := strings.Repeat("\n", 2*len(rendered.Markdown))
 	longer := *rendered
 	longer.Markdown += linesOfNoBlock
-	return ValidDocument{doc: start}.ReadBacksOf(&longer)
-}
-
-func placesChanged(before, after []*Node) []changedPlace {
-	places, _ := changedPlaces(before, after, blockRuns(before, after), nil)
-	return places
+	return ReadBacksOf(start, &longer)
 }
 
 func checksWhatItsOperationRead(t *testing.T, name string, end *RenderedDocument, kept *WrittenReadBack) bool {
@@ -29,36 +23,15 @@ func checksWhatItsOperationRead(t *testing.T, name string, end *RenderedDocument
 	if kept.Tree != nil || kept.refused != nil || start == nil || !end.Layout.reading.Known() {
 		return false
 	}
-	places := placesChanged(start.Tree.Children, end.Tree.Children)
-	read := maps.Clone(kept.proven.read)
+	windows, _ := changedFrom(start.Tree.Children, end.Tree.Children)
+	read := len(kept.proven.read)
 	if !start.ReadChanges(end, start.RunsTo(end.Tree), kept).Known() {
 		t.Errorf("%s: the changed blocks decide the operation and not the check of the edit", name)
 	}
-	more := 0
-	for text := range kept.proven.read {
-		if _, held := read[text]; !held {
-			more++
-		}
-	}
-	if more > len(places) {
-		t.Errorf("%s: after the operation has read its parts, the check of the edit reads %d more, want at most the old text of each of the %d changed places", name, more, len(places))
+	if more := len(kept.proven.read) - read; more > len(windows) {
+		t.Errorf("%s: after the operation has read its parts, the check of the edit reads %d more, want at most the old text of each of the %d changed places", name, more, len(windows))
 	}
 	return true
-}
-
-func TestAPartThatFailsToReadLeavesNoOlderOneHeld(t *testing.T) {
-	t.Parallel()
-	proven := &provenBlocks{rendered: &RenderedDocument{Markdown: "A short text.\n"}}
-	failing := documentText{markdown: "It names nothing.\n", standIns: []string{"named"}}
-	for at := range 20 {
-		text := documentText{markdown: fmt.Sprintf("The text of operation %d.\n", at)}
-		if _, ok := proven.partsOf([]documentText{text, failing}); ok {
-			t.Fatal("a part whose stand-ins no mark names is read, want none")
-		}
-		if proven.held != len(text.markdown) || len(proven.read) != 1 {
-			t.Fatalf("after operation %d, %d texts of %d bytes are held, want its own text alone", at, len(proven.read), proven.held)
-		}
-	}
 }
 
 func sharingUnchangedBlocks(before, after *Node) *Node {

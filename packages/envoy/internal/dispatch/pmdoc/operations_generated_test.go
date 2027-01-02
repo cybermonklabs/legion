@@ -59,7 +59,7 @@ func (g *operationGen) document() *Node {
 		case node.Type == "doc" || isInlineNodeType(node.Type) || IsTypedBlock(node.Type):
 		case g.IntN(20) == 0:
 			node.Attrs = node.Attrs.withoutID()
-		case g.IntN(12) == 0, node.Type == "table_row" && g.IntN(4) == 0:
+		case g.IntN(12) == 0:
 			node.SetID("repeated")
 		case g.IntN(12) == 0 && node.Type == "paragraph":
 			node.Children = nil
@@ -80,9 +80,6 @@ func (g *operationGen) fragment() *Node {
 func (g *operationGen) quote(doc *Node) string {
 	text := []rune(buildFlattenedText(doc, false).value + " absent")
 	from := g.IntN(len(text))
-	if end := slices.Index(text[from:], '\n'); end > 4 && g.IntN(4) == 0 {
-		from += end - 4
-	}
 	quote := string(text[from : from+1+g.IntN(min(len(text)-from, 24))])
 	return g.one(quote, quote, quote, quote, quote, quote, quote+" ", "\n"+quote, "**"+quote+"**", "`"+quote+"`", "["+quote+"](https://example.com/a)",
 		strings.ReplaceAll(quote, " ", "  "), "# "+quote, "- "+strings.TrimSpace(quote), "1. "+strings.TrimSpace(quote), g.one("", " ", "#", "- ", "\x00", "\xff"+quote))
@@ -298,7 +295,7 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 	firstBefore := cloneNode(first)
 	valid := validOf(t, first).ForEdits()
 	texts, priorTexts := NewBlockTexts(first), BlockText(first)
-	splits := valid.MarkSplits()
+	var splits MarkSplits
 	for step := range 10 {
 		doc := valid.doc
 		own := validOf(t, cloneNode(doc))

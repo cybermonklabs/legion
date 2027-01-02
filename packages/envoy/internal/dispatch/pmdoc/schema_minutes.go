@@ -48,38 +48,44 @@ func minutesDigits(value any) string {
 	return strconv.FormatUint(uint64(n), 10)
 }
 
-func refuseSetMinutes(made func(visit func(*Node)), written []*Node, held func() *Node) error {
-	var kept, placed map[typedBlockKey][]*Node
+func refuseSetMinutes(nodes []*Node, held func() *Node, whole bool) error {
+	var kept, written map[typedBlockKey][]*Node
 	var refusal error
-	made(func(node *Node) {
-		typ, typed := typedBlock(node.Type)
-		if !typed || refusal != nil {
-			return
-		}
-		for _, attribute := range typ.Attributes {
-			if attribute.Kind != BlockAttributeMinutes {
-				continue
+	for _, root := range nodes {
+		Walk(root, func(node *Node) bool {
+			typ, typed := typedBlock(node.Type)
+			if !typed {
+				return true
 			}
-			value := node.Attrs.Block[attribute.Name]
-			if value == nil || bridgesMinutes(Element{Kind: AttributeElement, Block: node.Type, Name: attribute.Name}) {
-				continue
-			}
-			if _, ok := minutesAttributeValue(value); ok {
-				continue
-			}
-			if kept == nil {
-				kept = heldTypedBlocks(held)
-				if written != nil {
-					placed = typedBlocksByKey(written...)
+			for _, attribute := range typ.Attributes {
+				if attribute.Kind != BlockAttributeMinutes {
+					continue
+				}
+				value := node.Attrs.Block[attribute.Name]
+				if value == nil || bridgesMinutes(Element{Kind: AttributeElement, Block: node.Type, Name: attribute.Name}) {
+					continue
+				}
+				if _, ok := minutesAttributeValue(value); ok {
+					continue
+				}
+				if kept == nil {
+					kept = heldTypedBlocks(held)
+					if whole {
+						written = typedBlocksByKey(nodes...)
+					}
+				}
+				if after, ok := heldMinutesValue(value); !ok || !slices.Contains(heldMinutes(kept, written, node, attribute.Name), after) {
+					refusal = fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, node.Type, attribute.Name, minutesRefusal(attribute.Name))
+					return false
 				}
 			}
-			if after, ok := heldMinutesValue(value); !ok || !slices.Contains(heldMinutes(kept, placed, node, attribute.Name), after) {
-				refusal = fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, node.Type, attribute.Name, minutesRefusal(attribute.Name))
-				return
-			}
+			return true
+		})
+		if refusal != nil {
+			return refusal
 		}
-	})
-	return refusal
+	}
+	return nil
 }
 
 var uncreatedMinutesPattern = regexp.MustCompile(`^(?:(?:([0-9]+)h)?(?:([0-9]+)m)?|([0-9]+))$`)
@@ -116,18 +122,6 @@ func uncreatedMinutes(text string) (float64, bool) {
 }
 
 type typedBlockKey struct{ id, typ string }
-
-func minutesKey(node *Node) typedBlockKey {
-	if node == nil {
-		return typedBlockKey{}
-	}
-	typ, typed := typedBlock(node.Type)
-	id, named := node.Attrs.BlockID.Get()
-	if !typed || !named || !slices.ContainsFunc(typ.Attributes, func(attribute BlockAttribute) bool { return attribute.Kind == BlockAttributeMinutes }) {
-		return typedBlockKey{}
-	}
-	return typedBlockKey{id: id, typ: node.Type}
-}
 
 func typedBlocksByKey(roots ...*Node) map[typedBlockKey][]*Node {
 	blocks := map[typedBlockKey][]*Node{}

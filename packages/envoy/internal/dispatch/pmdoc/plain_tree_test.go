@@ -34,7 +34,7 @@ func blockIndex(doc *Node, target Range) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	index, _, _, err := childBlock(valid.Node(), 0, target, nodeSize)
+	index, _, _, err := childBlock(valid.Node(), 0, target)
 	return index, err
 }
 
