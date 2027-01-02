@@ -19,7 +19,7 @@ const timeoutMs = Number(process.env.CODEX_DRIVER_TIMEOUT_MS ?? "4000");
 const expectedFiles = (process.env.CODEX_DRIVER_EXPECTED_FILES ?? "").split(",").filter(Boolean);
 const deadline = Date.now() + timeoutMs;
 
-const proc = Bun.spawn([codexBin, "app-server", "--stdio"], {
+const proc = Bun.spawn([codexBin, "app-server", "--stdio", "--disable", "shell_snapshot"], {
   env: {
     ...process.env,
     CODEX_HOME: codexHome,

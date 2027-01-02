@@ -84,7 +84,7 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		} `json:"reads"`
 	}
 	readVectors(t, "role-lease-read", &vectors)
-	atLeast(t, "lease reads", len(vectors.Reads), 98)
+	atLeast(t, "lease reads", len(vectors.Reads), 106)
 	for _, vector := range vectors.Reads {
 		t.Run(vector.Name, func(t *testing.T) {
 			read, err := native.DecodeRoleLeaseRead(spliced(vector.Read, vector.Splice))
@@ -137,7 +137,6 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		"not allowed with an epoch":         {Result: native.LeaseResultNotAllowed, HolderEpoch: 8},
 		"not allowed with a retry_after_ms": {Result: native.LeaseResultNotAllowed, RetryAfterMs: 1000},
 		"unavailable with a holder":         {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, Holder: &holder},
-		"unavailable with an epoch":         {Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, HolderEpoch: 8},
 		"a lease with a retry_after_ms":     {Result: native.LeaseResultLease, HolderEpoch: 8, RetryAfterMs: 1000},
 		"unavailable at retry_after_ms 0":   {Result: native.LeaseResultUnavailable},
 		"a retry_after_ms past the largest JSON one": {
@@ -155,7 +154,10 @@ func TestRoleLeaseReadVectors(t *testing.T) {
 		"a held lease at epoch 0":            {Result: native.LeaseResultLease, Holder: &holder},
 		"a released lease at epoch 0":        {Result: native.LeaseResultLease},
 		"an epoch past the largest JSON one": {Result: native.LeaseResultLease, HolderEpoch: native.JSONSequenceMax + 1},
-		"an unknown result":                  {Result: "listener"},
+		"unavailable with an epoch past the largest JSON one": {
+			Result: native.LeaseResultUnavailable, RetryAfterMs: 1000, HolderEpoch: native.JSONSequenceMax + 1,
+		},
+		"an unknown result": {Result: "listener"},
 	} {
 		if raw, err := native.EncodeRoleLeaseRead(bad); err == nil {
 			t.Errorf("EncodeRoleLeaseRead of %s = %s, want a refusal", name, raw)
