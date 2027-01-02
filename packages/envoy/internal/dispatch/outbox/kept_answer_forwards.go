@@ -187,9 +187,6 @@ func (o *Outbox) checkKeptAnswerForward(ctx context.Context, next pendingKeptAns
 				`, id, notice.Role, notice.Session); err != nil {
 					return holderWrite{}, err
 				}
-				if err := queueLateTakeBack(ctx, tx, id, notice.Session); err != nil {
-					return holderWrite{}, err
-				}
 			}
 		}
 		if confirmed || stale {
