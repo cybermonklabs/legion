@@ -103,6 +103,28 @@ func (g *ControllerDeliveryGate) DeliverHistoricalDispatchMail(ctx context.Conte
 	if !attempt.created {
 		sequence, _ = client.ReadCommittedHistoricalMail(ctx, attempt.stream, attempt.permit, attempt.effect)
 	}
+	if !attempt.created && sequence == 0 {
+		// A permit that the broker shows canceled stores no effect, and can store none: the command
+		// binds a new permit, so that the mail is delivered once.
+		released, err := g.releaseCanceledHistoricalPermit(ctx, client, in, attempt.permit)
+		if err != nil {
+			return HistoricalDispatchMailDeliveryResult{}, ErrHistoricalDispatchMailUnknown
+		}
+		if released {
+			if attempt, err = g.bindHistoricalMailAttempt(ctx, client, in); err != nil {
+				if attempt.created {
+					return HistoricalDispatchMailDeliveryResult{}, ErrHistoricalDispatchMailUnknown
+				}
+				return HistoricalDispatchMailDeliveryResult{}, err
+			}
+			if attempt.delivered != 0 {
+				return HistoricalDispatchMailDeliveryResult{Sequence: attempt.delivered, AlreadyDelivered: true}, nil
+			}
+			if !attempt.created {
+				sequence, _ = client.ReadCommittedHistoricalMail(ctx, attempt.stream, attempt.permit, attempt.effect)
+			}
+		}
+	}
 	if sequence == 0 {
 		recorded, sendErr := g.sendBoundHistoricalMail(ctx, client, in, attempt)
 		if recorded != 0 && sendErr == nil {
@@ -121,6 +143,42 @@ func (g *ControllerDeliveryGate) DeliverHistoricalDispatchMail(ctx context.Conte
 		return HistoricalDispatchMailDeliveryResult{}, ErrHistoricalDispatchMailUnknown
 	}
 	return HistoricalDispatchMailDeliveryResult{Sequence: sequence, AlreadyDelivered: !newlyDelivered}, nil
+}
+
+// releaseCanceledHistoricalPermit clears the row's binding where the broker shows its permit
+// canceled, under the row's lock and only while the row holds that permit and no delivery. It
+// settles a permit that an earlier command left sealed with no verdict.
+func (g *ControllerDeliveryGate) releaseCanceledHistoricalPermit(ctx context.Context, client *bus.Client, in HistoricalDispatchMailDelivery, permit bus.DeliveryPermit) (bool, error) {
+	var released bool
+	err := pgx.BeginTxFunc(ctx, g.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		var delivered uint64
+		err := tx.QueryRow(ctx, `
+			select coalesce(delivered_sequence, 0) from public.historical_dispatch_mail
+			where stream_id = $1 and stream_sequence = $2 and permit_id = $3 and permit_sequence = $4 for update`,
+			in.StreamID, in.Sequence, permit.ID, permit.Sequence).Scan(&delivered)
+		if errors.Is(err, pgx.ErrNoRows) || (err == nil && delivered != 0) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		broker, cancel := context.WithTimeout(ctx, 2*bus.PublishBound)
+		defer cancel()
+		canceled, err := client.SettledHistoricalPermitCanceled(broker, permit)
+		if err != nil || !canceled {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `
+			update public.historical_dispatch_mail set authorization_kind = null, authorization_ref = null,
+				authorized_by = null, authorized_at = null, destination_subject = null,
+				delivery_stream_id = null, delivery_stream_epoch = null, permit_id = null, permit_sequence = null,
+				handover_role = null, handover_sequence = null
+			where stream_id = $1 and stream_sequence = $2 and permit_id = $3 and permit_sequence = $4`,
+			in.StreamID, in.Sequence, permit.ID, permit.Sequence)
+		released = err == nil && tag.RowsAffected() == 1
+		return err
+	})
+	return released, err
 }
 
 func (g *ControllerDeliveryGate) bindHistoricalMailAttempt(ctx context.Context, client *bus.Client, in HistoricalDispatchMailDelivery) (historicalMailAttempt, error) {

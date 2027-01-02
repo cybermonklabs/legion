@@ -150,6 +150,23 @@ func (c *Client) settleUnknownDeliveryPermit(ctx context.Context, permit Deliver
 	_, _, _ = c.settleDeliveryPermit(record, permit)
 }
 
+// SettledHistoricalPermitCanceled settles permit where an earlier commit left it past its pending
+// record with no verdict, and reports whether its verdict is canceled: then no effect of it is
+// stored, and none can be. A pending permit is not canceled, and the check writes nothing on it.
+func (c *Client) SettledHistoricalPermitCanceled(ctx context.Context, permit DeliveryPermit) (bool, error) {
+	result, last, err := c.deliveryPermitVerdict(ctx, permit)
+	if errors.Is(err, errPermitUnsettled) {
+		if last.Sequence <= permit.Sequence {
+			return false, nil
+		}
+		result, _, err = c.settleDeliveryPermit(ctx, permit)
+	}
+	if err != nil {
+		return false, err
+	}
+	return result == DeliveryPermitCanceled, nil
+}
+
 func (state historicalMailStreamState) retainsHistoricalPermitTail(permit uint64) bool {
 	if state.First == 0 || state.First > permit || state.Last < permit || state.Messages == 0 {
 		return false
