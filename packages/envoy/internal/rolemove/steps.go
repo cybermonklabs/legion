@@ -668,7 +668,7 @@ func (m *mover) copyRest() Decision {
 	if why := diff.cannotEnd(there); why != "" {
 		return m.giveUp(why)
 	}
-	plan := slices.Concat(diff.ends, diff.notices, diff.copies, diff.deletes, diff.holders)
+	plan := slices.Concat(diff.ends, diff.notices, map[bool][]Action{true: diff.copies}[there == rolelease.SideService], diff.deletes, diff.holders)
 	switch {
 	case len(plan) > 0:
 		return m.plans(plan)
