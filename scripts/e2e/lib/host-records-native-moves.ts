@@ -318,10 +318,12 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     goesOn = await session.heldTurn();
     const { turnId } = (await relay.heldTurn({ id: session.id(), launchedAt: turnFrom })).frame;
     const words = marker("the-person-stops-it");
-    /** The attempt that each row shows: a card names it, and the person's own words without a card are the first one. */
-    const seen = async (): Promise<{ readonly rows: number; readonly ofAttempts: readonly number[]; readonly asked: number }> => {
-      const cards = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words));
-      return { rows: cards.length, ofAttempts: cards.map((card) => Number(/^ *attempt: (\d+)$/m.exec(card)?.[1] ?? 1)), asked: session.requests(words) };
+    /** The attempt that each row shows: a card names it, and the person's own words without a card are the first one. The line that says that the person took the message back quotes it, and is no showing of it. */
+    const seen = async (): Promise<{ readonly rows: number; readonly ofAttempts: readonly number[]; readonly asked: number; readonly quoted: number }> => {
+      const all = (await session.rows(session.id())).flatMap((row) => row.split(/^envoy:$/m)).filter((card) => card.includes(words));
+      const isQuote = (card: string): boolean => /^\s*The person withdrew /m.test(card) && !/^ *attempt: \d+$/m.test(card);
+      const cards = all.filter((card) => !isQuote(card));
+      return { rows: cards.length, ofAttempts: cards.map((card) => Number(/^ *attempt: (\d+)$/m.exec(card)?.[1] ?? 1)), asked: session.requests(words), quoted: all.length - cards.length };
     };
     const waitsStill = async (when: string): Promise<void> => {
       const now = await seen();
@@ -380,12 +382,12 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
     // Each attempt is judged by what its person was told of it. One that was taken back never shows. One whose outcome is not known may.
     const isTakenBack = ({ isWithdrawn, error }: Json): boolean => isWithdrawn === true || /withdrew this attempt/i.test(String(error ?? ""));
     const isNotKnown = ({ error }: Json): boolean => /not known/i.test(String(error ?? ""));
-    const { attempts, ofAttempts, rows, asked } = atTheEnd;
+    const { attempts, ofAttempts, rows, asked, quoted } = atTheEnd;
     assert(attempts.every((each) => isTakenBack(each) || isNotKnown(each) || ofAttempts.includes(Number(each.attempt))), `The person is not told what became of an attempt that never showed: ${JSON.stringify(attempts)}`);
     for (const each of attempts) assert(!isTakenBack(each) || !ofAttempts.includes(Number(each.attempt)), `An attempt shows that the person reads was taken back: ${JSON.stringify({ each, ofAttempts })}`);
     assert(rows <= 1, `The message shows ${rows} times`);
-    if (rows + asked > 0) assert(attempts.some((each) => !isTakenBack(each)), `The agent got the message, and the person reads that each attempt was taken back: ${JSON.stringify(attempts)}`);
-    if (isNamed) assert.deepEqual([rows, asked], [0, 0], "The Stop names a message as taken back that the conversation or a request to the model holds");
+    if (rows > 0 || (asked > 0 && quoted === 0)) assert(attempts.some((each) => !isTakenBack(each)), `The agent got the message, and the person reads that each attempt was taken back: ${JSON.stringify(attempts)}`);
+    if (isNamed) assert(rows === 0 && (asked === 0 || quoted > 0), "The Stop names a message as taken back that the conversation or a request to the model holds");
   } finally {
     goesOn();
     unwatch();
