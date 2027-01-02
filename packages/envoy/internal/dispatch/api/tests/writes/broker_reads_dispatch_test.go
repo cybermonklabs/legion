@@ -5,7 +5,6 @@ package writes_test
 import (
 	"net/http"
 	"net/url"
-	"reflect"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -124,37 +123,12 @@ func TestDispatchAnswersTheReadsOfTheBrokersJudgeCheck(t *testing.T) {
 	)
 }
 
-func TestDispatchAnswersTheBrokersProjectReadsAsTheOldRoutesDo(t *testing.T) {
+func TestDispatchAnswersTheBrokersProjectReads(t *testing.T) {
 	t.Parallel()
 	f := newJudgeDispatchFixture(t)
 	const member, restricted, stranger = "another-member@example.com", "restricted-reader@example.com", "nobody-here@example.com"
 	f.rig.MakePrivate(t)
 	apitest.SeedExec(t, f.rig.Database, "add a restricted member", `insert into people (email, member_kind) values ($1, 'restricted')`, restricted)
-	account := f.issuer.MintMethod(t, apitest.ServiceTokenAudience)
-	answer := func(path string) (int, map[string]any) {
-		response := apitest.AgentRequest(t, f.rig.Handler, http.MethodGet, path, nil, account)
-		body := apitest.DecodeBody[map[string]any](t, response)
-		if response.Code != http.StatusOK {
-			return response.Code, map[string]any{"code": body["code"]}
-		}
-		delete(body, "as_of")
-		return response.Code, body
-	}
-	people := []string{apitest.BrokerTestPerson, restricted, stranger}
-	var paths []string
-	for _, person := range people {
-		paths = append(paths, "/access/person?person="+person)
-		for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, "NOSUCH"} {
-			paths = append(paths, "/projects/"+project+"/membership?person="+person)
-		}
-	}
-	for _, path := range append(paths, "/projects/"+apitest.PrivateTestProject+"/membership") {
-		oldStatus, old := answer("/api/v1" + path)
-		newStatus, now := answer("/api/v2" + path)
-		if oldStatus != newStatus || !reflect.DeepEqual(old, now) {
-			t.Errorf("GET %s answers %d %v on /api/v2, want %d %v as on /api/v1", path, newStatus, now, oldStatus, old)
-		}
-	}
 
 	f.addMember(t, apitest.BrokerTestPerson)
 	f.addMember(t, member)

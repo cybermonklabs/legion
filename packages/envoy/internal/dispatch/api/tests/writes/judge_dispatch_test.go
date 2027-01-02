@@ -162,7 +162,7 @@ func TestTheJudgeCredentialServesOnlyJudgeReads(t *testing.T) {
 	issue := f.rig.Issue(t, apitest.BrokerTestProject, "Judge route scope", map[string]any{"spec": "# Scope"})
 	ask := f.answeredAsk(t, issue, "Does this route require a separate credential?")
 	account := f.issuer.MintMethod(t, apitest.ServiceTokenAudience)
-	membership := "/api/v1/projects/" + apitest.BrokerTestProject + "/membership"
+	membership := "/api/v2/projects/" + apitest.BrokerTestProject + "/membership"
 	apitest.RequireTaken(t, "the access credential works on membership", apitest.AgentRequest(t, f.rig.Handler, http.MethodGet, membership, nil, account), http.StatusOK)
 	for _, path := range judgeReads(issue, ask) {
 		response := apitest.AgentRequest(t, f.rig.Handler, http.MethodGet, path, nil, account)
