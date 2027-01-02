@@ -37,7 +37,7 @@ func (p *deliveryRankProof) stillHeld(state api.State, holder scratchIssue) {
 func (p *deliveryRankProof) noSettingReader() {
 	board := p.withBoard(startScratchDispatchOn(p.t, scratchDispatchOptions{
 		root: p.root, binary: testbuild.EnvoyBinary(p.t, "./cmd/dispatch"), natsURL: p.broker, log: p.dispatchLog,
-		env: []string{"DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key"},
+		env: []string{"DISPATCH_SIGNING_KEY=delivery-rank-proof-signing-key", scratchBrokerTokenGiveUp(p.t)},
 	}))
 	a := board.project("A", 1)
 	proxy := board.dispatchProxy()

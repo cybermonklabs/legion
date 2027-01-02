@@ -1540,7 +1540,11 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
 		}, options.env...)
 	}
-	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
+	defaults := sharedScratchBroker().dispatchEnv()
+	if options.binary == "" {
+		defaults = append(defaults, scratchBrokerTokenGiveUp(t))
+	}
+	d.env = append(defaults, d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
 	}
