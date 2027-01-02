@@ -31,28 +31,43 @@ func provenSessionUse(caller ciphertoken.Caller) store.SessionUse {
 	return use
 }
 
-// RecordIssuedLogin records the use that the first request under login will be, so that the agent's row names
-// the login's projects before the agent can send or get a word. It tries once, and for no longer than a request
-// waits for such a record: its caller tells Dispatch again.
+// RecordIssuedLogin records the use and the person that the first request under login will, so that the agent's row
+// names the login's projects, and the agent is its person's, before the agent can send or get a word. It tries once,
+// and for no longer than a request waits for such a record: its caller tells Dispatch again.
+//
+// A session that is another person's stays theirs. Only the broker says whether its name went to somebody else,
+// and the first request asks it.
 func (s *Server) RecordIssuedLogin(ctx context.Context, login cipheroauth.IssuedLogin) error {
-	use := provenSessionUse(ciphertoken.Caller{
+	caller := ciphertoken.Caller{
 		Session: login.Session, Person: login.Person, Projects: login.Projects, ProjectScope: login.ProjectScope,
 		ResultsOnly: login.ProjectScope == cipheroauth.ProjectScopeResults,
-	})
+	}
+	ctx = store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx)))
+	err := s.recordIssuedUse(ctx, provenSessionUse(caller))
+	if err == nil {
+		err = s.recordSessionPerson(caller, func() (bool, error) {
+			newest, err := writeSessionTie(ctx, s.Deps.Store.Pool, sessionUseSettings, caller.Session, caller.Person, access.ProofUnasked)
+			if errors.Is(err, access.ErrSessionHolderUnasked) {
+				return false, nil
+			}
+			return newest, err
+		})
+	}
+	if err != nil && missedRecordReason(err) != "error" {
+		return fmt.Errorf("%w: %w", Errorf(apicode.TransactionTimeout, "the login could not be recorded in time; send it again"), err)
+	}
+	return err
+}
+
+func (s *Server) recordIssuedUse(ctx context.Context, use store.SessionUse) error {
 	if s.SessionRecords.Recorded(use) {
 		return nil
 	}
-	settled, err := s.writeSessionUseBriefly(store.WithSystemWork(store.AsideFromRequest(asof.WithoutCut(ctx))), use)
-	if err != nil {
-		if missedRecordReason(err) == "error" {
-			return err
-		}
-		return fmt.Errorf("%w: %w", Errorf(apicode.TransactionTimeout, "the login could not be recorded in time, so nothing was stored; send it again"), err)
-	}
-	if settled {
+	settled, err := s.writeSessionUseBriefly(ctx, use)
+	if err == nil && settled {
 		s.rememberSessionUse(use)
 	}
-	return nil
+	return err
 }
 
 func (s *Server) rememberSessionUse(use store.SessionUse) {

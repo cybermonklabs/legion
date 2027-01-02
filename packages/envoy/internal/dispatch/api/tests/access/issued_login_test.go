@@ -3,9 +3,12 @@
 package access_test
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/cipheroauth"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type loginRig struct {
@@ -44,8 +48,18 @@ func (r loginRig) row(t *testing.T, session string) (content, version string) {
 	return content, version
 }
 
+func (r loginRig) persons(t *testing.T, session string) string {
+	t.Helper()
+	var logins string
+	if err := r.Database.Pool.QueryRow(t.Context(), `select coalesce(string_agg(login, ', '), '') from session_owners where session_id = $1`, session).Scan(&logins); err != nil {
+		t.Fatalf("read whose session %s is: %v", session, err)
+	}
+	return logins
+}
+
 // TestARecordedLoginIsTheUseThatItsFirstRequestStores gives Dispatch a login before the agent's first request under it, and
-// reads the same row as the one that a first request alone leaves. Neither that request nor the same login again changes it.
+// reads the same row and person as the ones that a first request alone leaves. Neither that request nor the same login again
+// changes them.
 func TestARecordedLoginIsTheUseThatItsFirstRequestStores(t *testing.T) {
 	t.Parallel()
 	rig := newLoginRig(t)
@@ -89,8 +103,16 @@ func TestARecordedLoginIsTheUseThatItsFirstRequestStores(t *testing.T) {
 			if use := testserver.ReadSessionUse(t, rig.Database, login.Session); !slices.Equal(use.Projects, slices.Sorted(slices.Values(login.Projects))) {
 				t.Errorf("the login's row names the projects %v, want %v", use.Projects, login.Projects)
 			}
+			wantPersons := func(when string) {
+				t.Helper()
+				if got, want := rig.persons(t, login.Session), rig.persons(t, "unannounced-"+name); got != want || want != login.Person {
+					t.Errorf("%s the agent is %q's, want %q's as after a first request alone, whose login is %q's", when, got, want, login.Person)
+				}
+			}
+			wantPersons("after the login")
 			rig.record(t, "the same login again", login, http.StatusNoContent, apicode.Code{})
 			firstRequest(login.Session)
+			wantPersons("after the login again and the first request")
 			if after, latest := rig.row(t, login.Session); after != recorded || latest != version {
 				t.Errorf("the login again and the first request changed the row from\n%s (%s) to\n%s (%s)", recorded, version, after, latest)
 			}
@@ -98,7 +120,30 @@ func TestARecordedLoginIsTheUseThatItsFirstRequestStores(t *testing.T) {
 	}
 }
 
-func TestALoginThatCannotBeRecordedIsRefusedAndStoresNothing(t *testing.T) {
+func TestNobodyElsesTokenNamesAnAgentWhoseLoginIsRecorded(t *testing.T) {
+	t.Parallel()
+	rig := newLoginRig(t)
+	issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that everyone writes on", "")
+	token := apitest.MintPersonalToken(t, rig.Handler, "bob", "bob's token", nil).Token
+	asAgent := func(session string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+			map[string]any{"body": "Written as the agent.", "actor": apitest.NamedSession(session)}, token)
+	}
+	apitest.WantStatus(t, "bob's token names an agent that Dispatch does not know", asAgent("unknown-agent"), http.StatusCreated)
+
+	login := cipheroauth.IssuedLogin{Session: "alices-agent", Person: "alice", Projects: []string{"OTHER"}, ProjectScope: cipheroauth.ProjectScopeNamed}
+	rig.record(t, "alice's login", login, http.StatusNoContent, apicode.Code{})
+	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names alice's agent", asAgent(login.Session))
+
+	login.Person = "bob"
+	rig.record(t, "a login of bob's for the same agent", login, http.StatusNoContent, apicode.Code{})
+	apitest.RequireSessionOfAnotherPersonRefused(t, "bob's token names it after that login", asAgent(login.Session))
+	if persons := rig.persons(t, login.Session); persons != "alice" {
+		t.Errorf("the agent is %q's, want alice's until its first request under bob's login", persons)
+	}
+}
+
+func TestALoginThatCannotBeRecordedIsRefusedAndIsTakenOnceItCanBe(t *testing.T) {
 	t.Parallel()
 	rig := newLoginRig(t)
 	count := func(t *testing.T, want int64) {
@@ -131,11 +176,32 @@ func TestALoginThatCannotBeRecordedIsRefusedAndStoresNothing(t *testing.T) {
 	rig.record(t, "the same login once the session is free", whole, http.StatusNoContent, apicode.Code{})
 	count(t, 1)
 
+	hold, err := rig.Database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	free := sync.OnceFunc(func() { _ = hold.Rollback(context.Background()) })
+	defer free()
+	if _, err := advisorystore.LockSessionOwners([]string{"alice"}).Exec(t.Context(), hold); err != nil {
+		t.Fatalf("hold the lock that the record of alice's agent takes first: %v", err)
+	}
+	ofAlice := login(func(l *cipheroauth.IssuedLogin) { l.Session = "of-alice" })
+	rig.record(t, "a login while nobody can say that the agent is alice's", ofAlice, http.StatusServiceUnavailable, apicode.TransactionTimeout)
+	if persons := rig.persons(t, ofAlice.Session); persons != "" {
+		t.Errorf("the agent is %q's while the lock is held, so nothing was held up", persons)
+	}
+	free()
+	rig.record(t, "the same login once that can be said", ofAlice, http.StatusNoContent, apicode.Code{})
+	if persons := rig.persons(t, ofAlice.Session); persons != "alice" {
+		t.Errorf("the agent is %q's, want alice's", persons)
+	}
+	count(t, 2)
+
 	mend := breakSessionUse(t, rig.Database, useCommitRefused, "")
 	broken := login(func(l *cipheroauth.IssuedLogin) { l.Session = "broken" })
 	rig.record(t, "a login that the database refuses", broken, http.StatusInternalServerError, apicode.InternalError)
-	count(t, 1)
+	count(t, 2)
 	mend()
 	rig.record(t, "the same login once the database takes it", broken, http.StatusNoContent, apicode.Code{})
-	count(t, 2)
+	count(t, 3)
 }
