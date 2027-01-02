@@ -1,6 +1,8 @@
 package rolelease_test
 
 import (
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +13,7 @@ import (
 var secret = []byte("the service's own key")
 
 func unread(id string, projects ...string) rolelease.Unread {
-	return rolelease.Unread{ID: id, Mentions: rolelease.Mentions{Projects: projects, Placed: true}}
+	return rolelease.Unread{ID: id, EventID: "event-of-" + id, Mentions: rolelease.Mentions{Projects: projects, Placed: true}}
 }
 
 func unplaced(u rolelease.Unread) rolelease.Unread {
@@ -64,7 +66,10 @@ func TestWhoIsToldThatMailWaits(t *testing.T) {
 		if (got.ID != "") != (got.Kind == rolelease.NudgeRole) {
 			t.Errorf("%+v: a wake has an id, and a push has none", got)
 		}
-		if got.ID = ""; got != wants[want] {
+		if wakes := got.Kind == rolelease.NudgeRole; wakes != slices.Equal(got.Messages, []string{"event-of-c1"}) {
+			t.Errorf("%+v: a wake names the event of the one message it is for, event-of-c1, and a push names none", got)
+		}
+		if got.ID, got.Messages = "", nil; !reflect.DeepEqual(got, wants[want]) {
 			t.Errorf("%+v, want %+v", got, wants[want])
 		}
 	})
@@ -120,6 +125,25 @@ func TestWhichMessageWakes(t *testing.T) {
 		}
 		if row.first != "" && n.ID != at(row.f, row.first) {
 			t.Errorf("%s: the wake is not that of the copy %q", row.what, row.first)
+		}
+	}
+}
+
+func TestAWakeNamesEachMessageItsAgentCanSeeOnce(t *testing.T) {
+	hidden, shown, other := unread("hidden", "ACME", "CORE"), unread("shown", "ACME"), unread("other", "ACME")
+	for _, row := range []struct {
+		what string
+		f    rolelease.Facts
+		mail []rolelease.Unread
+		want []string
+	}{
+		{"nobody holds the role", facts(leaseless()), []rolelease.Unread{hidden, shown, other}, []string{"event-of-hidden", "event-of-shown", "event-of-other"}},
+		{"the holder that is gone sees two of them", facts(heldBy()), []rolelease.Unread{hidden, shown, other}, []string{"event-of-shown", "event-of-other"}},
+		{"one that nobody can ever see, a copy twice, and one whose event nobody read", facts(leaseless()), []rolelease.Unread{unplaced(hidden), shown, shown, {ID: "unread-event", Mentions: shown.Mentions}}, []string{"event-of-shown"}},
+	} {
+		n := rolelease.NudgeFor(row.f, row.mail, private, secret)
+		if n == nil || n.Kind != rolelease.NudgeRole || !slices.Equal(n.Messages, row.want) {
+			t.Errorf("%s: %+v, want a wake that names %v", row.what, n, row.want)
 		}
 	}
 }

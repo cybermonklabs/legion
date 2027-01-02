@@ -158,12 +158,13 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 		return ListenerWake{Kind: ListenerWakeReady, Session: ready.Session, At: wakeReportTime(ready.At), Report: eventID}, nil
 	}
 	var report struct {
-		Kind    string          `json:"kind"`
-		Role    string          `json:"role"`
-		Session string          `json:"session"`
-		Topic   wakeReportTopic `json:"topic"`
-		At      int64           `json:"at"`
-		Kept    bool            `json:"kept"`
+		Kind     string          `json:"kind"`
+		Role     string          `json:"role"`
+		Session  string          `json:"session"`
+		Topic    wakeReportTopic `json:"topic"`
+		At       int64           `json:"at"`
+		Kept     bool            `json:"kept"`
+		Messages []string        `json:"messages"`
 	}
 	if err := json.Unmarshal([]byte(payload), &report); err != nil {
 		return nil, fmt.Errorf("decode the listener's wake report: %w", err)
@@ -185,7 +186,36 @@ func decodeListenerWake(eventID, project, payload string) (Fact, error) {
 	if report.At <= 0 {
 		return nil, nil
 	}
-	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At), Kept: report.Kept, Report: eventID}, nil
+	return ListenerWake{Kind: report.Kind, Role: report.Role, Session: report.Session, Topic: string(report.Topic), At: wakeReportTime(report.At), Kept: report.Kept,
+		Messages: wakeReportMessages(report.Messages), Report: eventID}, nil
+}
+
+const (
+	maxWakeReportMessages     = listenerwire.MaxLegionWakeMessages
+	maxWakeReportMessageBytes = 255
+)
+
+func wakeReportMessages(messages []string) []string {
+	var named []string
+	for _, message := range messages {
+		if len(named) == maxWakeReportMessages {
+			break
+		}
+		if message == "" || len(message) > maxWakeReportMessageBytes || slices.Contains(named, message) || !printableASCII(message) {
+			continue
+		}
+		named = append(named, message)
+	}
+	return named
+}
+
+func printableASCII(s string) bool {
+	for i := range len(s) {
+		if b := s[i]; b < '!' || b > '~' {
+			return false
+		}
+	}
+	return true
 }
 
 func wakeReportTime(millis int64) time.Time {

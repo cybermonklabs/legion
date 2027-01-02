@@ -68,7 +68,7 @@ func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 			s := plainScene(t)
 			s.world.Private("ACME", row.public)
 			s.world.Private("_", rolelease.Unknown)
-			s.send(sender, "m-1", func(ask *roleservice.SendRequest) {
+			answer := s.send(sender, "m-1", func(ask *roleservice.SendRequest) {
 				ask.Role, ask.Project = row.role.Name, row.role.Project
 				ask.Envelope = envelopeOf(t, func(item *contracts.Envelope) { item.Topic = "notifications.role." + row.role.Key() })
 			})
@@ -86,7 +86,10 @@ func TestAWakeOfTheRoleGoesWhereItsProjectIsKnown(t *testing.T) {
 				if n.Subject != shared {
 					wantID += ":" + n.Subject
 				}
-				payload := `{"kind":"role_message","role":"` + row.role.Key() + `","at":1798372800000,"kept":true}`
+				payload := `{"kind":"role_message","role":"` + row.role.Key() + `","at":1798372800000,"kept":true,"messages":["` + answer.EventID + `"]}`
+				if answer.EventID == "" {
+					t.Errorf("the send of m-1 answers no event id: %+v", answer)
+				}
 				if got.Topic != n.Subject || got.Source != "envoy" || got.Payload != payload || got.PayloadSummary != "legion wake: role_message "+row.role.Key() ||
 					!strings.HasPrefix(got.DedupeKey, "legion.wake.role.") || n.ID != wantID || got.EventID != got.SourceEventID || got.IssuedAt != start.UnixMilli() {
 					t.Errorf("the report on %s is %s under %s", n.Subject, n.Body, n.ID)

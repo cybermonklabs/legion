@@ -23,9 +23,9 @@ type Pods interface {
 	RecordVolumeNotice(ctx context.Context, tx pgx.Tx, issue, podUID, trimmer string, episode int, at time.Time) (int, error)
 }
 
-func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) record.SuperviseRequest {
+func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string, deliveries ...string) record.SuperviseRequest {
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Generation: issue.GenerationOf("start", role), Task: task,
-		WakeKind: kind, WakeDetail: detail}
+		WakeKind: kind, WakeDetail: detail, Deliveries: record.StartDeliveries(deliveries...)}
 }
 
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
@@ -55,7 +55,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if fact.Kind == intake.ListenerWakeRole {
-		return intake.Result{}, e.retroWake(ctx, tx, named)
+		return intake.Result{}, e.retroWake(ctx, tx, named, fact.Messages...)
 	}
 	return intake.Result{}, nil
 }
@@ -96,13 +96,49 @@ func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Clai
 	}
 	kind, detail := wakeOfReport(fact)
 	if run.StartQueued() {
-		e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake takes nothing",
-			"issue", root.Key, "kind", kind, "detail", detail)
-		return true, nil
+		return true, e.joinQueuedStart(ctx, tx, root.Key, run, kind, detail, fact.Messages...)
 	}
 	e.logOnCommit(ctx, "wake: a message to the root architect whose session ended starts it again",
-		"issue", root.Key, "architect", held.Token, "kind", kind, "detail", detail)
-	return true, e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail))
+		"issue", root.Key, "architect", held.Token, "kind", kind, "detail", detail, "deliveries", record.StartDeliveries(fact.Messages...).IDs())
+	return true, e.enqueue(ctx, tx, root.Key, SessionWakeRow(*root, kind, detail, fact.Messages...))
+}
+
+func (e *Engine) joinQueuedStart(ctx context.Context, tx pgx.Tx, issue string, run record.RoleRun, kind, detail string, deliveries ...string) error {
+	joining := record.StartDeliveries(deliveries...).IDs()
+	if len(joining) == 0 {
+		e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake takes nothing",
+			"issue", issue, "kind", kind, "detail", detail)
+		return nil
+	}
+	row, err := JoinQueuedStart(ctx, tx, e.store, run, joining...)
+	if err != nil {
+		return err
+	}
+	if row == 0 {
+		e.warnOnCommit(ctx, "wake: the root architect is coming back on a start already running or full; that start does not carry this wake's deliveries",
+			"issue", issue, "kind", kind, "detail", detail, "deliveries", joining)
+		return nil
+	}
+	e.logOnCommit(ctx, "wake: the root architect is coming back on a start already queued; this wake joins its deliveries to that start",
+		"issue", issue, "kind", kind, "detail", detail, "row", row, "deliveries", joining)
+	return nil
+}
+
+// JoinQueuedStart joins deliveries, the ids of the kept messages or notices of a wake, to the first start of
+// run that is queued and not yet running, so the one start carries each of them. It returns that start's
+// outbox row, or 0 when no queued start takes them: the start already runs, or it carries the most it can.
+func JoinQueuedStart(ctx context.Context, tx pgx.Tx, records record.Store, run record.RoleRun, deliveries ...string) (int64, error) {
+	for _, queued := range run.Queued {
+		if queued.Running || !queued.Request.StartsWork() {
+			continue
+		}
+		joined, err := records.JoinStartDeliveries(ctx, tx, queued.ID, deliveries)
+		if err != nil || !joined {
+			return 0, err
+		}
+		return queued.ID, nil
+	}
+	return 0, nil
 }
 
 func wakeOfReport(fact intake.ListenerWake) (kind, detail string) {
@@ -128,8 +164,8 @@ func SessionWakeTask(kind, detail string) string {
 		"session as an Envoy card that shows kept_at, possibly before this task."
 }
 
-func SessionWakeRow(root record.Issue, kind, detail string) record.SuperviseRequest {
-	return wakeRow(root, claim.RoleArchitect, kind, detail, SessionWakeTask(kind, detail))
+func SessionWakeRow(root record.Issue, kind, detail string, deliveries ...string) record.SuperviseRequest {
+	return wakeRow(root, claim.RoleArchitect, kind, detail, SessionWakeTask(kind, detail), deliveries...)
 }
 
 func (e *Engine) markMessage(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {

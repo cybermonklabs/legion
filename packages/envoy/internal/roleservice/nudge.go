@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -124,21 +126,45 @@ func (e *Engine) wakeRole(ctx context.Context, n rolelease.Nudge, now time.Time)
 	if err != nil {
 		return err
 	}
-	report := listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(), At: now.UnixMilli(), Kept: true}
+	for i, named := range wakeChunks(n.Messages) {
+		wakeID := n.ID
+		if i > 0 {
+			wakeID += "." + strconv.Itoa(i)
+		}
+		if err := e.storeWake(ctx, subjects, wakeID, listenerwire.LegionWakeReport{Kind: listenerwire.WakeKindRole, Role: n.Role.Key(),
+			At: now.UnixMilli(), Kept: true, Messages: named}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func wakeChunks(messages []string) [][]string {
+	if len(messages) == 0 {
+		return [][]string{nil}
+	}
+	var chunks [][]string
+	for chunk := range slices.Chunk(messages, listenerwire.MaxLegionWakeMessages) {
+		chunks = append(chunks, listenerwire.WakeMessages(chunk...))
+	}
+	return chunks
+}
+
+func (e *Engine) storeWake(ctx context.Context, subjects []string, wakeID string, report listenerwire.LegionWakeReport) error {
 	payload, err := json.Marshal(report)
 	if err != nil {
 		return err
 	}
-	eventID := id.Keyed(n.ID)
+	eventID := id.Keyed(wakeID)
 	for _, subject := range subjects {
 		body, err := json.Marshal(contracts.Envelope{
-			EventID: eventID, Source: "envoy", SourceEventID: eventID, Topic: subject, DedupeKey: n.ID, IssuedAt: report.At,
+			EventID: eventID, Source: "envoy", SourceEventID: eventID, Topic: subject, DedupeKey: wakeID, IssuedAt: report.At,
 			PayloadSummary: "legion wake: " + report.Kind + " " + report.Role, Payload: string(payload), TraceID: eventID,
 		})
 		if err != nil {
 			return err
 		}
-		noticeID := n.ID
+		noticeID := wakeID
 		if subject != legionWakes {
 			noticeID += ":" + subject
 		}

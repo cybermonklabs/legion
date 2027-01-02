@@ -744,13 +744,26 @@ func TestANoticeForARootArchitectWhoseSessionEndedStartsIt(t *testing.T) {
 			if len(starts) != 1 || starts[0].WakeKind != want.WakeKind || starts[0].WakeDetail != want.WakeDetail || starts[0].Task != want.Task || starts[0].Phase != "" {
 				t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
 			}
+			carried := starts[0].Deliveries.IDs()
+			if len(carried) != 1 {
+				t.Fatalf("the start of the root architect carries %q, want the one delivery of its notice", carried)
+			}
 			root := readIssue(t, pool, "LEGION-1")
 			tree := treeSnapshot{noticeRoute: noticeRoute{project: "legion", root: *root, issues: map[string]record.Issue{root.Key: *root}}}
-			if err := runner.wakeRootForNotice(context.Background(), tree, token); err != nil {
+			if err := runner.wakeRootForNotice(context.Background(), tree, token, carried[0]); err != nil {
 				t.Fatalf("the notice's next attempt: %v", err)
 			}
-			if again := architectStartsOf(t, pool, "LEGION-1"); len(again) != 1 {
-				t.Fatalf("starts of the root architect after another attempt while the start is queued = %+v, want the first alone", again)
+			restarted := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: record.NewStore(), notices: publisher, supervisor: sup,
+				project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			if err := restarted.wakeRootForNotice(context.Background(), tree, token, "another-notice", carried[0]); err != nil {
+				t.Fatalf("another notice's attempt after a restart: %v", err)
+			}
+			if err := restarted.wakeRootForNotice(context.Background(), tree, token, "another-notice"); err != nil {
+				t.Fatalf("the other notice's next attempt: %v", err)
+			}
+			again := architectStartsOf(t, pool, "LEGION-1")
+			if len(again) != 1 || !slices.Equal(again[0].Deliveries.IDs(), []string{carried[0], "another-notice"}) {
+				t.Fatalf("starts of the root architect after more attempts while the start is queued = %+v, want the first alone, carrying each notice once", again)
 			}
 		})
 	}
@@ -864,19 +877,23 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			}
 			switch {
 			case tc.startQueued:
-				if len(starts) != 1 || starts[0].Task != "Your admission start." {
-					t.Fatalf("starts of the root architect = %+v, want the one start already queued: the notice queues no second one", starts)
+				if len(starts) != 1 || starts[0].Task != "Your admission start." || len(starts[0].Deliveries.IDs()) != 1 {
+					t.Fatalf("starts of the root architect = %+v, want the one start already queued, carrying the notice: the notice queues no second one", starts)
 				}
-				return
 			case !tc.starts:
 				if len(starts) != 0 {
 					t.Fatalf("starts of the root architect = %+v, want none", starts)
 				}
 				return
+			default:
+				want := workflow.SessionWakeRow(*readIssue(t, pool, "LEGION-1"), pods.WakeRoleMessage, string(token))
+				if len(starts) != 1 || starts[0].WakeKind != want.WakeKind || starts[0].WakeDetail != want.WakeDetail || starts[0].Task != want.Task || starts[0].Phase != "" {
+					t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
+				}
 			}
-			want := workflow.SessionWakeRow(*readIssue(t, pool, "LEGION-1"), pods.WakeRoleMessage, string(token))
-			if len(starts) != 1 || starts[0].WakeKind != want.WakeKind || starts[0].WakeDetail != want.WakeDetail || starts[0].Task != want.Task || starts[0].Phase != "" {
-				t.Fatalf("starts of the root architect = %+v, want one start of a role message's kind naming %s with the wake's task", starts, token)
+			carried := starts[0].Deliveries.IDs()
+			if len(carried) != 1 {
+				t.Fatalf("the start of the root architect carries %q, want the one delivery of its notice", carried)
 			}
 			if _, err := pool.Exec(context.Background(), "delete from outbox where kind = $1", string(record.OutboxKindSupervise)); err != nil {
 				t.Fatalf("finish the start: %v", err)
@@ -888,6 +905,8 @@ func TestANoticeForARootArchitectWhoseOwnExitEndedItsSessionStartsIt(t *testing.
 			}
 			if _, delivered := publisher.snapshot(); fmt.Sprint(deliveredKinds(t, delivered)) != "[pull-request-missing to LEGION-1]" || outboxRows(t, pool) != 0 {
 				t.Fatalf("after the woken root holds its role: delivered %v, %d rows left; want the notice delivered once", deliveredKinds(t, delivered), outboxRows(t, pool))
+			} else if delivered[0].key != carried[0] {
+				t.Fatalf("the notice reached the woken root as %s, and its start carried %s; want the same delivery", delivered[0].key, carried[0])
 			}
 		})
 	}

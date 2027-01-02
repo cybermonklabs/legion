@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -462,14 +463,15 @@ func takenRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig) map[stri
 func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, waiting []keptLaneWait) {
 	now := cfg.now()
 	wakes := false
+	var messages []string
 	for _, wait := range waiting {
 		if ctx.Err() != nil {
 			return
 		}
 		readCtx, cancel := context.WithTimeout(ctx, roleKeepDrainWindow)
-		laneWakes, err := keptLaneWakesItsRole(readCtx, cfg, wait, now, cfg.keptScanBound())
+		waking, err := keptLaneWakingCopies(readCtx, cfg, wait, now, cfg.keptScanBound())
 		if errors.As(err, new(*keptWalkAwaited)) || errors.Is(err, bus.ErrNotFromLeader) {
-			laneWakes, err = walkedCopyWakesItsRole(readCtx, cfg, wait, now, err)
+			waking, err = walkedWakingCopies(readCtx, cfg, wait, now, err)
 		}
 		cancel()
 		if err != nil {
@@ -480,35 +482,63 @@ func raiseKeptRoleWake(ctx context.Context, cfg listenerDeliveryHandlerConfig, r
 			}
 			continue
 		}
-		wakes = wakes || laneWakes
+		wakes = wakes || waking.wakes
+		messages = append(messages, waking.messages...)
 	}
 	if wakes {
-		cfg.wakeStore.publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now)
+		cfg.wakeStore.publishSweptRoleWake(ctx, cfg.clk(), cfg.client, cfg.logger, cfg.wakesWithoutProject, role, now, messages)
+	}
+}
+
+type wakingCopies struct {
+	wakes    bool
+	messages []string
+}
+
+func (w *wakingCopies) add(item contracts.Envelope) {
+	w.wakes = true
+	if item.EventID != "" {
+		w.messages = append(w.messages, item.EventID)
 	}
 }
 
 func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, wait keptLaneWait, now time.Time, scanMax int) (bool, error) {
+	waking, err := keptLaneWakingCopies(ctx, cfg, wait, now, scanMax)
+	return waking.wakes, err
+}
+
+func keptLaneWakingCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, wait keptLaneWait, now time.Time, scanMax int) (wakingCopies, error) {
+	var waking wakingCopies
 	look := keptLook{cfg: cfg, lane: wait.lane, cursor: wait.cursor, last: math.MaxUint64}
 	for after := wait.from - 1; scanMax > 0; scanMax-- {
 		stored, err := look.next(ctx, after)
 		if errors.Is(err, nats.ErrMsgNotFound) {
-			return false, nil
+			return waking, nil
 		}
 		if err != nil {
+			if waking.wakes {
+				return waking, nil
+			}
 			if !newestKeptUnread(err, wait.lane) {
 				err = reportedUnread(err)
 			}
-			return false, fmt.Errorf("read role %s's kept lane from %d: %w", wait.lane.role, after+1, err)
+			return waking, fmt.Errorf("read role %s's kept lane from %d: %w", wait.lane.role, after+1, err)
 		}
 		after = stored.Sequence
-		if keptCopyWakesItsRole(cfg, wait, stored, now) {
-			return true, nil
+		if item, wakes := keptCopyWaking(cfg, wait, stored, now); wakes {
+			waking.add(item)
 		}
 	}
-	return false, nil
+	return waking, nil
 }
 
 func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, wait keptLaneWait, now time.Time, unread error) (bool, error) {
+	waking, err := walkedWakingCopies(ctx, cfg, wait, now, unread)
+	return waking.wakes, err
+}
+
+func walkedWakingCopies(ctx context.Context, cfg listenerDeliveryHandlerConfig, wait keptLaneWait, now time.Time, unread error) (wakingCopies, error) {
+	var waking wakingCopies
 	ctx = bus.WithUnreadableUnreported(bus.WithStoredReadOwner(ctx, bus.KeptRoleReadOwner, wait.lane.role))
 	left := slices.DeleteFunc(slices.Clone(wait.walked), func(listed walkedKeptCopy) bool {
 		return listed.Sequence < wait.from || wait.cursor.Standing(listed.Sequence) != bus.KeptOwed
@@ -516,20 +546,29 @@ func walkedCopyWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConf
 	for _, listed := range left[:min(len(left), cfg.keptScanBound())] {
 		stored, stands, err := cfg.client.KeptMessageAt(ctx, listed.KeptPosition)
 		if err != nil {
-			return false, errors.Join(unread, err)
+			if waking.wakes {
+				return waking, nil
+			}
+			return waking, errors.Join(unread, err)
 		}
-		if stands && keptCopyWakesItsRole(cfg, wait, stored, now) {
-			return true, nil
+		if !stands {
+			continue
+		}
+		if item, wakes := keptCopyWaking(cfg, wait, stored, now); wakes {
+			waking.add(item)
 		}
 	}
-	return false, unread
+	if waking.wakes {
+		return waking, nil
+	}
+	return waking, unread
 }
 
-func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, wait keptLaneWait, stored bus.StoredMessage, now time.Time) bool {
+func keptCopyWaking(cfg listenerDeliveryHandlerConfig, wait keptLaneWait, stored bus.StoredMessage, now time.Time) (contracts.Envelope, bool) {
 	if now.Sub(bus.KeptCopyStart(stored)) > max(0, bus.KeptCopyWindow(stored, listenerRoleKeepWindow)-roleKeepWakeMargin) {
-		return false
+		return contracts.Envelope{}, false
 	}
 	judged := judgeKeptRoleCopy(cfg, wait.lane.role, "", session.SessionEntry{}, stored,
 		keptCopyClaimOf(wait.cursor, stored.Sequence), func() time.Time { return now }, nil)
-	return judged.step == keptCopyWait && bus.ClassifyKeptCopyFor(judged.item, stored.Keep.For) != bus.KeptCopyOutbox
+	return judged.item, judged.step == keptCopyWait && bus.ClassifyKeptCopyFor(judged.item, stored.Keep.For) != bus.KeptCopyOutbox
 }

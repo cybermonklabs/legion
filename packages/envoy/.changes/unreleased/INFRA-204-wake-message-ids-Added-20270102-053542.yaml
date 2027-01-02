@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  A role wake report that the listener or the role service publishes for a kept message now names
+  that message's Envoy event id in `messages`, the same id its sender's 202 answer carries. The
+  listener's sweep names each waiting copy it scans once, in reports of at most 32 ids under one
+  report key per 32, so a copy past the first 32 reaches the daemon in a later report of the same
+  sweep and is not left out when the first copies wait again. A wake that keeps nothing names none.
+  The role service's pass over a mailbox names no ids: its listing holds copy ids, not event ids.
+time: 2027-01-02T05:35:42Z
+custom:
+    Issue: INFRA-204-wake-message-ids

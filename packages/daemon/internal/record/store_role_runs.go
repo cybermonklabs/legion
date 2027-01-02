@@ -2,7 +2,9 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -217,4 +219,46 @@ func readRoleClaims(ctx context.Context, tx pgx.Tx, tokens []string, found func(
 		return fmt.Errorf("read the claims of %d role runs: %w", len(tokens), err)
 	}
 	return nil
+}
+
+func (s *Postgres) JoinStartDeliveries(ctx context.Context, tx pgx.Tx, id int64, deliveries []string) (bool, error) {
+	joining := StartDeliveries(deliveries...)
+	if joining.IsZero() {
+		return true, nil
+	}
+	row, err := scanOutbox(tx.QueryRow(ctx, `select `+outboxColumns+` from outbox
+		where id = $1 and kind = $2 and payload->>'op' = 'start' and not coalesce(lease_token <> '' and lease_until > now(), false)
+		for update`, id, string(OutboxKindSupervise)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read the start row %d to join the deliveries %v: %w", id, joining.IDs(), err)
+	}
+	decoded, err := DecodeOutboxPayload(row)
+	if err != nil {
+		return false, fmt.Errorf("read the start row %d to join the deliveries %v: %w", id, joining.IDs(), err)
+	}
+	start, ok := decoded.(SuperviseRequest)
+	if !ok {
+		return false, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+	}
+	joined := StartDeliveries(append(start.Deliveries.IDs(), joining.IDs()...)...)
+	if joined == start.Deliveries {
+		return true, nil
+	}
+	for _, delivery := range joining.IDs() {
+		if !slices.Contains(joined.IDs(), delivery) {
+			return false, nil
+		}
+	}
+	start.Deliveries = joined
+	carrying, err := NewOutboxRow(row.Issue, start, row.NextAt)
+	if err != nil {
+		return false, fmt.Errorf("join the deliveries %v to the start row %d: %w", joining.IDs(), id, err)
+	}
+	if _, err := tx.Exec(ctx, `update outbox set payload = $2 where id = $1`, id, string(carrying.Payload)); err != nil {
+		return false, fmt.Errorf("join the deliveries %v to the start row %d: %w", joining.IDs(), id, err)
+	}
+	return true, nil
 }

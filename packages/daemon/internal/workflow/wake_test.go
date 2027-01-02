@@ -424,6 +424,124 @@ func TestARoleMessageWakesARootArchitectWhoseOwnExitEndedItsSession(t *testing.T
 	})
 }
 
+func startDeliveriesOf(t *testing.T, pool *pgxpool.Pool) [][]string {
+	t.Helper()
+	var carried [][]string
+	for _, start := range superviseRowsOf(t, pool, "LEGION-208", "start") {
+		carried = append(carried, start.Deliveries.IDs())
+	}
+	return carried
+}
+
+func startsCarrying(carried [][]string, delivery string) int {
+	starts := 0
+	for _, start := range carried {
+		if slices.Contains(start, delivery) {
+			starts++
+		}
+	}
+	return starts
+}
+
+func queueArchitectStart(t *testing.T, pool *pgxpool.Pool, running bool) {
+	t.Helper()
+	queued, err := record.NewOutboxRow("LEGION-208", record.SuperviseRequest{Op: "start", Tree: "LEGION-208",
+		Role: claim.RoleArchitect, Generation: wakeIssueGeneration, Task: "Your admission start."}, wakeAt)
+	if err != nil {
+		t.Fatalf("encode the queued start: %v", err)
+	}
+	lease := ""
+	if running {
+		lease = "the-outbox-runs-it"
+	}
+	if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token, lease_until)
+		values ($1, 'LEGION-208', $2, 0, now(), '', $3, case when $3 <> '' then now() + interval '1 hour' end)`,
+		string(queued.Kind), string(queued.Payload), lease); err != nil {
+		t.Fatalf("queue the start: %v", err)
+	}
+}
+
+func TestEachStartOfARootArchitectWhoseSessionEndedCarriesEachKeptMessageOnce(t *testing.T) {
+	t.Parallel()
+	architect := func(t *testing.T) string { return string(wakeToken(t, claim.RoleArchitect)) }
+	kept := func(t *testing.T, report string, messages ...string) intake.ListenerWake {
+		return intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: architect(t), At: wakeAt, Kept: true, Messages: messages, Report: report}
+	}
+	var ids []string
+	for i := range 33 {
+		ids = append(ids, "event-"+strconv.Itoa(i))
+	}
+	oneStartCarriesEach := func(t *testing.T, pool *pgxpool.Pool, want []string) {
+		t.Helper()
+		carried := startDeliveriesOf(t, pool)
+		if len(carried) != 1 || !slices.Equal(carried[0], want) {
+			t.Fatalf("the starts of the architect carry %q, want one start that carries %q", carried, want)
+		}
+		for _, delivery := range want {
+			if starts := startsCarrying(carried, delivery); starts != 1 {
+				t.Errorf("%d starts carry %s, want exactly one", starts, delivery)
+			}
+		}
+	}
+
+	t.Run("distinct messages join the one start, a repeated one changes nothing, and after a restart the 33rd joins it", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		rig.apply("wake-1", kept(t, "report-1", ids[0]))
+		oneStartCarriesEach(t, rig.pool, ids[:1])
+		rig.apply("wake-2", kept(t, "report-2", ids[1]))
+		rig.apply("wake-3", kept(t, "report-3", ids[1], ids[0], "", ids[1]))
+		oneStartCarriesEach(t, rig.pool, ids[:2])
+		if !strings.Contains(rig.logged.String(), "this wake joins its deliveries to that start") {
+			t.Errorf("the log says no wake joined its deliveries to the queued start:\n%s", rig.logged)
+		}
+
+		restarted := New(record.NewStore(), rig.engine.cfg, slog.New(slog.NewTextHandler(rig.logged, nil)), testCore)
+		again := applyFacts(t, rig.pool, restarted)
+		again("wake-1", kept(t, "report-1", ids[0]))
+		again("wake-4", kept(t, "report-4", ids[:32]...))
+		again("wake-5", kept(t, "report-5", ids[:32]...))
+		oneStartCarriesEach(t, rig.pool, ids[:32])
+		again("wake-6", kept(t, "report-6", ids[32:]...))
+		again("wake-7", kept(t, "report-7", ids[:32]...))
+		oneStartCarriesEach(t, rig.pool, ids)
+	})
+
+	t.Run("a start queued before the wake carries the wake's message", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		queueArchitectStart(t, rig.pool, false)
+		rig.apply("wake-1", kept(t, "report-1", ids[0]))
+		oneStartCarriesEach(t, rig.pool, ids[:1])
+		if starts := wakeStarts(t, rig.pool); len(starts) != 1 || starts[0].Task != "Your admission start." {
+			t.Fatalf("supervise start rows = %+v, want the one start already queued", starts)
+		}
+	})
+
+	t.Run("a start that already runs takes no message, and the wake queues no second start", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		queueArchitectStart(t, rig.pool, true)
+		rig.apply("wake-1", kept(t, "report-1", ids[0]))
+		if carried := startDeliveriesOf(t, rig.pool); len(carried) != 1 || len(carried[0]) != 0 {
+			t.Fatalf("the starts of the architect carry %q, want the one running start with no delivery", carried)
+		}
+		if !strings.Contains(rig.logged.String(), "start already running or full") {
+			t.Errorf("the log does not say the running start does not carry the wake's message:\n%s", rig.logged)
+		}
+	})
+
+	t.Run("control: a wake that names no kept message queues a start that carries no id", func(t *testing.T) {
+		t.Parallel()
+		rig := newWakeRig(t)
+		rig.apply("wake-1", kept(t, "report-1"))
+		carried := startDeliveriesOf(t, rig.pool)
+		if len(carried) != 1 || startsCarrying(carried, ids[0]) != 0 || len(carried[0]) != 0 {
+			t.Fatalf("the starts of the architect carry %q, want one start that carries no delivery", carried)
+		}
+	})
+}
+
 func TestTheWakeTaskOfARootArchitectWhoseSessionEndedSaysItEnded(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic} {

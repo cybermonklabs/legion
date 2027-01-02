@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -160,6 +161,7 @@ func endHeldAttempt(t *testing.T, fake *clocktest.Fake, withheld *testnats.Withh
 type wakeRaised struct {
 	kind, name, key string
 	keyPrefix       bool
+	messages        []string
 }
 
 type wakeProducer struct {
@@ -184,11 +186,12 @@ func wakeProducers() []wakeProducer {
 			site: "send_role.go keepRoleSend: a marked send kept for the role's next holder",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
-				if status, body := rig.sendMarked(t, "ses_wake_row_kept_"+id.New(), role, "ses_wake_row_kept_sender"); status != http.StatusAccepted {
+				status, body := rig.sendMarked(t, "ses_wake_row_kept_"+id.New(), role, "ses_wake_row_kept_sender")
+				if status != http.StatusAccepted {
 					t.Fatalf("the marked send to %s that names its sender: status %d, body %s; want 202 kept", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true, messages: []string{answeredEventID(t, body)}}
 			},
 		},
 		{
@@ -206,11 +209,12 @@ func wakeProducers() []wakeProducer {
 			site: "confirmed.go roleSend.noHolder: a role publish kept for the role's next holder",
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
-				if status, body := rig.publishKeptToRole(t, role, "ses_wake_row_publish_kept_sender"); status != http.StatusAccepted {
+				status, body := rig.publishKeptToRole(t, role, "ses_wake_row_publish_kept_sender")
+				if status != http.StatusAccepted {
 					t.Fatalf("the publish from a sender to %s, which no session holds: status %d, body %s; want 202 kept", role, status, body)
 				}
 				awaitNoWakeInFlight(t, rig.deps.wakes)
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.", keyPrefix: true, messages: []string{answeredEventID(t, body)}}
 			},
 		},
 		{
@@ -218,9 +222,9 @@ func wakeProducers() []wakeProducer {
 			raise: func(t *testing.T, rig *wakeCopiesRig, project string) wakeRaised {
 				role := rig.role(project)
 				cfg := rig.cfg()
-				keepWakingCopy(t, cfg, role)
+				kept := keptWakingCopy(t, cfg, role, "wake-row-kept-"+role)
 				raiseKeptRoleWake(testwait.Context(t), cfg, role, []keptLaneWait{{lane: keptLane{role: role}, from: 1}})
-				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.role." + role + ".", keyPrefix: true}
+				return wakeRaised{kind: wakeKindRole, name: role, key: "legion.wake.role." + role + ".", keyPrefix: true, messages: []string{kept}}
 			},
 		},
 		{
@@ -283,10 +287,31 @@ func wakeProducers() []wakeProducer {
 
 func keepWakingCopy(t *testing.T, cfg listenerDeliveryHandlerConfig, role string) {
 	t.Helper()
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "wake-row-kept-"+role)
-	if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+	keptWakingCopy(t, cfg, role, "wake-row-kept-"+role)
+}
+
+func keptWakingCopy(t *testing.T, cfg listenerDeliveryHandlerConfig, role, key string) string {
+	t.Helper()
+	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, key)
+	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+	if err != nil {
 		t.Fatalf("keep a copy on %s's kept lane: %v", role, err)
 	}
+	if kept.item.EventID == "" {
+		t.Fatalf("the copy kept on %s's kept lane has no event id", role)
+	}
+	return kept.item.EventID
+}
+
+func answeredEventID(t *testing.T, body string) string {
+	t.Helper()
+	var answer struct {
+		EventID string `json:"event_id"`
+	}
+	if err := json.Unmarshal([]byte(body), &answer); err != nil || answer.EventID == "" {
+		t.Fatalf("the kept answer %s names no event id (%v)", body, err)
+	}
+	return answer.EventID
 }
 
 type wakeCopy struct {
@@ -902,4 +927,97 @@ func storedWakeRecorded(output, kind, field, name string) bool {
 		}
 	}
 	return false
+}
+
+func TestEachRoleWakeNamesTheKeptMessagesItIsForAndAWakeThatKeepsNothingNamesNone(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	named := map[string]string{}
+	for _, producer := range wakeProducers() {
+		raised := producer.raise(t, rig, wakeRowProject)
+		shared := storedWakeCopies(t, rig.harness.client, raised.kind, raised.name)[bus.LegionWakeTopic]
+		if len(shared) != 1 {
+			t.Errorf("%s: the stream holds %v on %s, want one wake", producer.site, shared, bus.LegionWakeTopic)
+			continue
+		}
+		if got := shared[0].report.Messages; !slices.Equal(got, raised.messages) {
+			t.Errorf("%s: the wake names the messages %q, want %q", producer.site, got, raised.messages)
+		}
+		for _, message := range shared[0].report.Messages {
+			if earlier, twice := named[message]; twice {
+				t.Errorf("%s: the wake names %s, which the wake of %s named", producer.site, message, earlier)
+			}
+			named[message] = producer.site
+		}
+	}
+	if len(named) != 3 {
+		t.Errorf("the wakes name %d kept messages, want the three kept copies: %v", len(named), named)
+	}
+}
+
+func TestASweptWakeNamesEachWaitingCopyOnceInReportsOfAtMostTheCap(t *testing.T) {
+	t.Parallel()
+	var ids []string
+	for i := range listenerwire.MaxLegionWakeMessages + 1 {
+		ids = append(ids, fmt.Sprintf("event-%d", i))
+	}
+	reports := sweptWakeMessages(append(append([]string{"", ids[0]}, ids...), ids[listenerwire.MaxLegionWakeMessages], ""))
+	if len(reports) != 2 || !slices.Equal(reports[0], ids[:listenerwire.MaxLegionWakeMessages]) || !slices.Equal(reports[1], ids[listenerwire.MaxLegionWakeMessages:]) {
+		t.Errorf("the reports of %d distinct events, twice two of them and two empty ids name %q, want the first %d and then the last one",
+			len(ids), reports, listenerwire.MaxLegionWakeMessages)
+	}
+	if none := sweptWakeMessages([]string{"", ""}); len(none) != 1 || none[0] != nil {
+		t.Errorf("the reports of no event name %q, want one report that names none", none)
+	}
+}
+
+func TestASweepAfterARestartNamesTheCopiesTheFirstReportLeftOutInEachLaterSweep(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	role := rig.role(wakeRowProject)
+	first := rig.cfg()
+	var kept []string
+	for i := range listenerwire.MaxLegionWakeMessages + 1 {
+		kept = append(kept, keptWakingCopy(t, first, role, fmt.Sprintf("wake-row-many-%s-%d", role, i)))
+	}
+	at := time.Now().Truncate(roleWakeInterval).Add(time.Second)
+	most := listenerwire.MaxLegionWakeMessages
+	first.wakeStore.publishSweptRoleWake(testwait.Context(t), first.clk(), first.client, first.logger, first.wakesWithoutProject, role, at,
+		append(append([]string{""}, kept[:most]...), kept[0]))
+	if shared := storedWakeCopies(t, rig.harness.client, wakeKindRole, role)[bus.LegionWakeTopic]; len(shared) != 1 || !slices.Equal(shared[0].report.Messages, kept[:most]) {
+		t.Fatalf("the first listener's one report left %v, want one wake that names the first %d copies", shared, most)
+	}
+
+	waiting := []keptLaneWait{{lane: keptLane{role: role}, from: 1}}
+	for sweep := 1; sweep <= 2; sweep++ {
+		restarted := rig.cfg()
+		restarted.client = setupPublishTestClient(t)
+		later := at.Add(time.Duration(sweep) * roleWakeInterval)
+		restarted.now = func() time.Time { return later }
+		raiseKeptRoleWake(testwait.Context(t), restarted, role, waiting)
+		key := sweptRoleWakeID(role, later)
+		named := map[string]int{}
+		reports := 0
+		for _, copy := range storedWakeCopies(t, rig.harness.client, wakeKindRole, role)[bus.LegionWakeTopic] {
+			if copy.msgID != key && !strings.HasPrefix(copy.msgID, key+".") {
+				continue
+			}
+			reports++
+			if len(copy.report.Messages) > most {
+				t.Errorf("sweep %d: the wake %s names %d messages, more than %d", sweep, copy, len(copy.report.Messages), most)
+			}
+			for _, message := range copy.report.Messages {
+				named[message]++
+			}
+		}
+		if reports != 2 || len(named) != len(kept) {
+			t.Errorf("sweep %d after the restart stored %d reports that name %d distinct copies, want 2 reports that name all %d",
+				sweep, reports, len(named), len(kept))
+		}
+		for _, message := range kept {
+			if named[message] != 1 {
+				t.Errorf("sweep %d after the restart names the copy %s %d times, want once", sweep, message, named[message])
+			}
+		}
+	}
 }

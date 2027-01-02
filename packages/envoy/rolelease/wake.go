@@ -9,9 +9,11 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Unread is a copy that waits in the role's mailbox.
+// Unread is a copy that waits in the role's mailbox. EventID is the event id its sender was told, where
+// the reader knows it.
 type Unread struct {
-	ID string
+	ID      string
+	EventID string
 	Mentions
 }
 
@@ -26,14 +28,15 @@ const (
 )
 
 // Nudge is a push or a wake. The fields that its kind does not use are empty, so none of them can slip
-// into a message that may not hold it.
+// into a message that may not hold it. A wake's Messages are the ids of the mail it is for, in stored order.
 type Nudge struct {
-	Kind    NudgeKind
-	Role    Role
-	ID      string
-	Epoch   uint64
-	Session string
-	Context string
+	Kind     NudgeKind
+	Role     Role
+	ID       string
+	Epoch    uint64
+	Session  string
+	Context  string
+	Messages []string
 }
 
 const roleWakePrefix = "legion.wake.role."
@@ -48,9 +51,10 @@ const roleWakePrefix = "legion.wake.role."
 // be dropped as a repeat.
 func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 	held := f.Held()
-	i := slices.IndexFunc(mail, func(u Unread) bool {
+	visible := func(u Unread) bool {
 		return u.Placed && u.Login.Fulfillable() && (held.Holder == nil || holderSees(u.Mentions, *held.Holder, public) != No)
-	})
+	}
+	i := slices.IndexFunc(mail, visible)
 	if i < 0 {
 		return nil
 	}
@@ -62,7 +66,13 @@ func NudgeFor(f Facts, mail []Unread, public Public, key []byte) *Nudge {
 		}
 	case held.Holds == Yes && held.Suspended != No:
 	default:
-		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
+		var messages []string
+		for _, u := range mail[i:] {
+			if visible(u) && u.EventID != "" && !slices.Contains(messages, u.EventID) {
+				messages = append(messages, u.EventID)
+			}
+		}
+		return &Nudge{Kind: NudgeRole, Role: f.Lease.Role, Messages: messages, ID: roleWakePrefix + digestOf(hmac.New(sha256.New, key), f.Lease.Role.Key(), mail[i].ID,
 			strconv.FormatInt(orZero(millis(f.Presence.Seen)), 10), strconv.FormatInt(f.Now.Unix()/3600, 10))}
 	}
 	return nil

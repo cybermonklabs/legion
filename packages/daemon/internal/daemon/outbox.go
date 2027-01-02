@@ -3016,7 +3016,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			case ownerStepNoHolder:
 				return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrNoHolder)
 			case ownerStepWaitsForCheckout:
-				if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
+				if err := r.wakeRootForNotice(ctx, tree, architect, dedupeKey); err != nil {
 					return fmt.Errorf("start the architect %s for its notice of %s: %w", architect, row.Issue, err)
 				}
 				return fmt.Errorf("%w: the owner-step of %s waits for the architect %s's receiving checkout", errNoticeWaits, row.Issue, architect)
@@ -4607,6 +4607,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		if brought != nil {
 			return brought
+		}
+		if deliveries := payload.Deliveries.IDs(); len(deliveries) > 0 {
+			r.log.Info("outbox start brings back its claim for the deliveries it carries", "row", row.ID, "issue", issue.Key, "claim", token,
+				"role", payload.Role, "deliveries", deliveries)
 		}
 		held, gave := machine.Claim(), false
 		if task != nil && payload.RuleResume && payload.LevelResume() && !supervise.HoldsWork(held.Pending) {

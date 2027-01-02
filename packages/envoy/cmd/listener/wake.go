@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -296,9 +297,13 @@ func (s wakeStore) logStoredWake(logger *logging.Logger, report wakeReport, key 
 	if held {
 		msg = "legion wake report was already stored"
 	}
-	logger.Info(msg, slog.String("kind", report.Kind),
+	fields := []slog.Attr{slog.String("kind", report.Kind),
 		slog.String("role", report.Role), slog.String("session", report.Session), slog.String("topic", report.Topic),
-		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", s.subjects(project)))
+		slog.Int("attempts", attempt), slog.String("dedupe_key", key), slog.Any("subjects", s.subjects(project))}
+	if len(report.Messages) > 0 {
+		fields = append(fields, slog.Any("messages", report.Messages))
+	}
+	logger.Info(msg, fields...)
 }
 
 func agentWakeID(sessionID string, key bus.MsgKey) string {
@@ -313,19 +318,41 @@ func sweptRoleWakeID(role string, now time.Time) string {
 	return "legion.wake.role." + role + "." + strconv.FormatInt(now.Truncate(roleWakeInterval).Unix(), 10)
 }
 
-func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time) {
+func (s wakeStore) publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, withoutProject *metrics.Counter, role string, now time.Time, messages []string) {
 	if client == nil {
 		return
 	}
-	key := sweptRoleWakeID(role, now)
-	report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true}
 	project := roleWakeProject(role)
-	project.count(withoutProject, wakeKindRole)
-	if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
-		logger.Warn(wakeReportLostLine, slog.String("kind", report.Kind),
-			slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
-			slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.String("error", err.Error()))
+	for i, named := range sweptWakeMessages(messages) {
+		key := sweptRoleWakeID(role, now)
+		if i > 0 {
+			key += "." + strconv.Itoa(i)
+		}
+		report := wakeReport{Kind: wakeKindRole, Role: role, At: now.UnixMilli(), Kept: true, Messages: named}
+		project.count(withoutProject, wakeKindRole)
+		if err := s.storeKeyedWake(lifetime, clk, client, logger, report, key, project); err != nil && !errors.Is(err, errWakeReportNotBuilt) {
+			logger.Warn(wakeReportLostLine, slog.String("kind", report.Kind),
+				slog.String("role", role), slog.String("session", report.Session), slog.String("topic", report.Topic),
+				slog.Int("attempts", 1), slog.String("dedupe_key", key), slog.Any("messages", named), slog.String("error", err.Error()))
+		}
 	}
+}
+
+func sweptWakeMessages(messages []string) [][]string {
+	var distinct []string
+	for _, message := range messages {
+		if message != "" && !slices.Contains(distinct, message) {
+			distinct = append(distinct, message)
+		}
+	}
+	if len(distinct) == 0 {
+		return [][]string{nil}
+	}
+	var reports [][]string
+	for chunk := range slices.Chunk(distinct, listenerwire.MaxLegionWakeMessages) {
+		reports = append(reports, listenerwire.WakeMessages(chunk...))
+	}
+	return reports
 }
 
 var errWakeReportNotBuilt = errors.New("the wake report could not be built")
@@ -379,14 +406,22 @@ func (r *wakeReporter) report(logger *logging.Logger, report wakeReport, key str
 	return wake
 }
 
-func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool) {
+func reportRoleWake(d *listenerDeps, logger *logging.Logger, role string, kept bool, messages ...string) {
 	if d == nil || role == "" {
 		return
 	}
 	role = strings.Clone(role)
 	project := roleWakeProject(role)
-	d.wakes.report(logger, wakeReport{Kind: wakeKindRole, Role: role, Kept: kept}, freshWakeID(),
+	report := wakeReport{Kind: wakeKindRole, Role: role, Kept: kept, Messages: listenerwire.WakeMessages(messages...)}
+	d.wakes.report(logger, report, freshWakeID(),
 		func(context.Context, clock.Clock) wakeProject { return project }, d.wakesWithoutProject)
+}
+
+func keptMessages(kept keptRoleCopy, err error) []string {
+	if err != nil || kept.item.EventID == "" {
+		return nil
+	}
+	return []string{kept.item.EventID}
 }
 
 func reportAgentWake(d *listenerDeps, logger *logging.Logger, sessionID string, key bus.MsgKey, read legionEntryRead) {

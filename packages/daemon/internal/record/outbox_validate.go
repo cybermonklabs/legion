@@ -265,6 +265,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.WakeDetail != "" && value.WakeKind == "" {
 			return fmt.Errorf("a supervise %s names a wake detail and no wake kind; only a wake's start names one", value.Op)
 		}
+		if err := validStartDeliveries(value); err != nil {
+			return err
+		}
 		if value.TurnStart != nil && value.Op != "end_session" {
 			return fmt.Errorf("a supervise %s names a turn start; only a left pod's close's end_session names one", value.Op)
 		}

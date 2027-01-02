@@ -27,6 +27,14 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			want:    ListenerWake{Kind: ListenerWakeRole, Role: role, At: at, Report: "wake-1"},
 		},
 		{
+			name:   "a role message that names kept messages, once each, of at most the cap and of printable ids",
+			source: "envoy",
+			payload: `{"kind":"role_message","role":"` + role + `","kept":true,"at":` + strconv.FormatInt(millis, 10) + `,"messages":["","m-0","m-0","` +
+				strings.Repeat("x", 256) + `","m\u0007bell",` + reportMessages(1, 33) + `]}`,
+			want: ListenerWake{Kind: ListenerWakeRole, Role: role, Kept: true, At: at, Report: "wake-1",
+				Messages: append([]string{"m-0"}, strings.Split(strings.ReplaceAll(reportMessages(1, 31), `"`, ""), ",")...)},
+		},
+		{
 			name:    "an agent message",
 			source:  "envoy",
 			payload: `{"kind":"agent_message","session":"session-1","at":` + strconv.FormatInt(millis, 10) + `}`,
@@ -170,6 +178,14 @@ func TestDecodeTheListenerWakeReport(t *testing.T) {
 			}
 		})
 	}
+}
+
+func reportMessages(from, to int) string {
+	var quoted []string
+	for i := from; i <= to; i++ {
+		quoted = append(quoted, `"m-`+strconv.Itoa(i)+`"`)
+	}
+	return strings.Join(quoted, ",")
 }
 
 func TestTheWakeConsumerNamesItsProjectOnItsOwnSubject(t *testing.T) {

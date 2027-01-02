@@ -1320,12 +1320,13 @@ type RetroReport struct {
 func (f RetroReport) namedIssue() (string, bool) { return f.Issue, true }
 
 type ListenerWake struct {
-	Kind    string
-	Role    string
-	Session string
-	Topic   string
-	At      time.Time
-	Kept    bool
+	Kind     string
+	Role     string
+	Session  string
+	Topic    string
+	At       time.Time
+	Kept     bool
+	Messages []string
 
 	Report string
 }

@@ -2028,3 +2028,55 @@ func TestOwedStartCarriesItsOriginalObligation(t *testing.T) {
 		})
 	}
 }
+
+func TestAStartCarriesEachValidDeliveryOnceAndNoOtherOperationCarriesOne(t *testing.T) {
+	t.Parallel()
+	if got := StartDeliveries("", "event-1", "event-1", strings.Repeat("x", 256), "bell\a", "event-2").IDs(); !slices.Equal(got, []string{"event-1", "event-2"}) {
+		t.Errorf("the deliveries a start carries of an empty id, event-1 twice, a long id, an id with a bell and event-2 = %q, want event-1 and event-2", got)
+	}
+	many := make([]string, MaxStartDeliveries+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("event-%d", i)
+	}
+	if got := StartDeliveries(many...).IDs(); len(got) != MaxStartDeliveries || got[len(got)-1] != many[MaxStartDeliveries-1] {
+		t.Errorf("a start carries %d of %d deliveries, want the first %d", len(got), len(many), MaxStartDeliveries)
+	}
+	if got := StartDeliveries("", "").IDs(); got != nil {
+		t.Errorf("the deliveries a start carries of empty ids = %q, want none", got)
+	}
+
+	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleArchitect, Generation: 3, Task: "A message waits.",
+		WakeKind: pods.WakeRoleMessage, WakeDetail: "legion-legion-legion-208-architect", Deliveries: StartDeliveries("event-1", "event-2")}
+	row, err := NewOutboxRow("LEGION-208", start, time.Now())
+	if err != nil {
+		t.Fatalf("encode a start that carries two deliveries: %v", err)
+	}
+	if !strings.Contains(string(row.Payload), `"deliveries":["event-1","event-2"]`) {
+		t.Errorf("the stored start = %s, want it to carry the deliveries event-1 and event-2", row.Payload)
+	}
+	decoded, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode the stored start: %v", err)
+	}
+	if got := decoded.(SuperviseRequest).Deliveries; got != start.Deliveries {
+		t.Errorf("the decoded start carries %q, want %q", got.IDs(), start.Deliveries.IDs())
+	}
+	start.Deliveries = StartDeliveries()
+	plain, err := NewOutboxRow("LEGION-208", start, time.Now())
+	if err != nil {
+		t.Fatalf("encode a start that carries no delivery: %v", err)
+	}
+	if strings.Contains(string(plain.Payload), "deliveries") {
+		t.Errorf("the stored start that carries no delivery = %s, want no deliveries key", plain.Payload)
+	}
+
+	for _, deliveries := range []string{`["event-1","event-1"]`, `[""]`, `["bell\u0007"]`, `"event-1"`} {
+		body := `{"op":"start","tree":"LEGION-208","role":"architect","generation":3,"task":"A message waits.","deliveries":` + deliveries + `}`
+		if _, err := DecodeOutboxPayload(OutboxRow{Issue: "LEGION-208", Kind: OutboxKindSupervise, Payload: json.RawMessage(body)}); err == nil {
+			t.Errorf("decode of a start that carries the deliveries %s succeeded, want it refused", deliveries)
+		}
+	}
+	if err := validStartDeliveries(SuperviseRequest{Op: "end_session", Deliveries: StartDeliveries("event-1")}); err == nil {
+		t.Errorf("an end_session that carries a delivery is valid, want only a start to carry one")
+	}
+}
