@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -91,6 +92,7 @@ type webhookPullRig struct {
 	server      *dispatchProcess
 	listener    *rulesListener
 	js          natsgo.JetStreamContext
+	bus         *natsgo.Conn
 	natsURL     string
 	env         map[string]string
 	durable     string
@@ -140,6 +142,7 @@ func newWebhookPullRig(t *testing.T, config webhookPullConfig) *webhookPullRig {
 	}
 	t.Cleanup(observer.Close)
 	rig.js = observer.JS()
+	rig.bus = observer.Connection()
 	rig.env = map[string]string{
 		"DISPATCH_SERVER_URL": apitest.TestServerURL, "DISPATCH_AGENT_SECRETS_URL": rig.workflow.BrokerTokens.Server.URL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "dispatch-broker-account", "webhook-test-account"),
@@ -281,6 +284,75 @@ func (r *webhookPullRig) observe(t *testing.T, p webhookPull) {
 	r.awaitConsumption(t, r.sendPull(t, p, uuid.NewString()))
 }
 
+func (r *webhookPullRig) holdIntake(t *testing.T) (release func()) {
+	t.Helper()
+	subject := "$JS.API.CONSUMER.PAUSE." + testnatsstream.NotificationsStream + "." + r.durable
+	set := func(body string, paused bool) func() bool {
+		return func() bool {
+			reply, err := r.bus.RequestWithContext(testwait.Context(t), subject, []byte(body))
+			var answer struct {
+				Paused bool            `json:"paused"`
+				Error  json.RawMessage `json:"error"`
+			}
+			return err == nil && json.Unmarshal(reply.Data, &answer) == nil && answer.Error == nil && answer.Paused == paused
+		}
+	}
+	until := time.Now().Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	testwait.Eventually(t, "Dispatch's durable "+r.durable+" to pause", set(`{"pause_until":"`+until+`"}`, true))
+	return func() {
+		t.Helper()
+		testwait.Eventually(t, "Dispatch's durable "+r.durable+" to resume", set(`{}`, false))
+	}
+}
+
+type pullIdentity struct {
+	repo           string
+	number         int
+	repoID, pullID int64
+	head           string
+}
+
+func (p webhookPull) identity() pullIdentity {
+	return pullIdentity{p.repo, webhookPullNumber, p.repoID, p.pullID, p.head}
+}
+
+func placementIdentity(p *report.Placement) pullIdentity {
+	return pullIdentity{p.Repository, p.PullRequest, p.RepositoryID, p.PullID, p.Revision}
+}
+
+func (p pullIdentity) String() string {
+	return fmt.Sprintf("%s#%d with repository ID %d, pull ID %d and head %s", p.repo, p.number, p.repoID, p.pullID, p.head)
+}
+
+func identityDiff(want, got pullIdentity) error {
+	if got != want {
+		return fmt.Errorf("got %s, want %s", got, want)
+	}
+	return nil
+}
+
+func (r *webhookPullRig) storedPull(t *testing.T, repo string) pullIdentity {
+	t.Helper()
+	var got pullIdentity
+	err := r.workflow.Database.Pool.QueryRow(t.Context(), `select repo, number, coalesce(pull_repository_id, 0),
+		coalesce(pull_request_id, 0), coalesce(head_sha, '') from pull_request_heads where lower(repo) = lower($1) and number = $2`,
+		repo, webhookPullNumber).Scan(&got.repo, &got.number, &got.repoID, &got.pullID, &got.head)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func (r *webhookPullRig) savedPlacement(t *testing.T) report.Placement {
+	t.Helper()
+	var saved report.Placement
+	if err := r.workflow.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+		where issue_key = $1 and run_id = $2 and launch = 1`, r.workflow.Issue.Key, r.attempt).Scan(&saved); err != nil {
+		t.Fatalf("read the saved launch placement: %v", err)
+	}
+	return saved
+}
+
 func (r *webhookPullRig) stored(t *testing.T, p webhookPull, state, merge string) bool {
 	t.Helper()
 	var count int
@@ -349,8 +421,8 @@ func (r *webhookPullRig) requireBinding(t *testing.T, want webhookPull) *report.
 		t.Fatalf("signed pull launch = %s, want HTTP 200 with a placement: %v", answer, err)
 	}
 	p := got.Placement
-	if p.Repository != want.repo || p.PullRequest != webhookPullNumber || p.RepositoryID != want.repoID || p.PullID != want.pullID || p.Revision != want.head {
-		t.Errorf("launch bound %+v, want %s#%d with repository ID %d, pull ID %d and head %s", p, want.repo, webhookPullNumber, want.repoID, want.pullID, want.head)
+	if err := identityDiff(want.identity(), placementIdentity(p)); err != nil {
+		t.Errorf("launch bound %+v: %v", p, err)
 	}
 	return p
 }
@@ -382,25 +454,84 @@ func TestSignedPullWebhookConfiguration(t *testing.T) {
 
 func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 	t.Parallel()
-	r := newWebhookPullRig(t, webhookPullConfig{body: true})
-	p := r.pull
-	r.requirePendingLaunch(t)
-	id := uuid.NewString()
-	first := r.sendPull(t, p, id)
-	r.awaitConsumption(t, first)
-	r.requireStored(t, p, "open", "")
-	before := r.requireBinding(t, p)
-	if replay := r.sendPull(t, p, id); replay.Sequence != first.Sequence {
-		t.Errorf("the same delivery was stored again at %d after %d", replay.Sequence, first.Sequence)
-	}
-	if after := r.requireBinding(t, p); *after != *before || r.launchCount(t) != 1 {
-		t.Errorf("same delivery replay changed binding from %+v to %+v or stored multiple launches", before, after)
-	}
-	r.stopDispatch(t)
-	r.startDispatch(t, true)
-	r.requireStored(t, p, "open", "")
-	if after := r.requireBinding(t, p); *after != *before || r.launchCount(t) != 1 {
-		t.Errorf("Dispatch restart changed binding from %+v to %+v or stored multiple launches", before, after)
+	for _, configuration := range []struct {
+		name   string
+		window bool
+	}{{"MergeWindow", true}, {"NoWindowOrReader", false}} {
+		t.Run(configuration.name, func(t *testing.T) {
+			for _, form := range []struct {
+				name string
+				body bool
+			}{{"ActualBody", true}, {"NormalizedForm", false}} {
+				t.Run(form.name, func(t *testing.T) {
+					t.Parallel()
+					r := newWebhookPullRig(t, webhookPullConfig{window: configuration.window, body: form.body})
+					p := r.pull
+					former, conflict := p, p
+					former.repoID, former.pullID, former.at, former.action = p.repoID-1, p.pullID-1, p.at.Add(-time.Second), "closed"
+					conflict.repo, conflict.pullID, conflict.at = webhookPullRenamed, p.pullID+1, p.at.Add(time.Second)
+					unread := func(step string) {
+						t.Helper()
+						if r.githubReads != nil && r.githubReads.Load() != 0 {
+							t.Errorf("Dispatch asked GitHub for the pull's identity %d times %s, want 0", r.githubReads.Load(), step)
+						}
+					}
+
+					r.requirePendingLaunch(t)
+					release := r.holdIntake(t)
+					id := uuid.NewString()
+					first := r.sendPull(t, p, id)
+					var envelope contracts.Envelope
+					if err := json.Unmarshal(first.Data, &envelope); err != nil || (envelope.GithubBody != "") != form.body {
+						t.Fatalf("event body present = %t, want %t: %v", envelope.GithubBody != "", form.body, err)
+					}
+					r.requireNoStoredPull(t, p)
+					r.requirePendingLaunch(t)
+					unread("while the signed event waited")
+					release()
+					r.awaitConsumption(t, first)
+					if err := identityDiff(p.identity(), r.storedPull(t, p.repo)); err != nil {
+						t.Fatalf("stored event once the delayed delivery arrived: %v", err)
+					}
+					r.requireStored(t, p, "open", "")
+					binding := r.requireBinding(t, p)
+					same := func(step string) {
+						t.Helper()
+						if err := identityDiff(p.identity(), r.storedPull(t, p.repo)); err != nil {
+							t.Errorf("stored event %s: %v", step, err)
+						}
+						r.requireStored(t, p, "open", "")
+						if after := r.requireBinding(t, p); *after != *binding {
+							t.Errorf("binding %s = %+v, want %+v", step, after, binding)
+						}
+						if saved, count := r.savedPlacement(t), r.launchCount(t); saved != *binding || count != 1 {
+							t.Errorf("saved placement %s = %+v in %d launches, want %+v in 1", step, saved, count, binding)
+						}
+						unread(step)
+					}
+					same("after the first binding")
+
+					if replay := r.sendPull(t, p, id); replay.Sequence != first.Sequence {
+						t.Errorf("the same delivery was stored again at %d after %d", replay.Sequence, first.Sequence)
+					}
+					same("after the replay")
+
+					r.observe(t, former)
+					same("after the late event from the former repository")
+
+					r.observe(t, conflict)
+					if err := identityDiff(conflict.identity(), r.storedPull(t, conflict.repo)); err != nil {
+						t.Errorf("stored conflicting event: %v", err)
+					}
+					r.requireStored(t, conflict, "open", "")
+					same("after the conflicting event")
+
+					r.stopDispatch(t)
+					r.startDispatch(t, true)
+					same("after the restart")
+				})
+			}
+		})
 	}
 }
 
@@ -477,15 +608,32 @@ func TestSignedPullWebhookIdentityAndSpelling(t *testing.T) {
 		former := p
 		former.repoID, former.pullID, former.at = p.repoID-1, p.pullID-1, p.at.Add(-time.Second)
 		r.observe(t, former)
-		if r.stored(t, p, "open", "") {
-			t.Error("Dispatch stored the former repository's event under the current repository's identity")
+		candidate := r.storedPull(t, p.repo)
+		if candidate != former.identity() {
+			t.Errorf("Dispatch stored the former repository's event as %s, want %s", candidate, former.identity())
+		}
+		if identityDiff(p.identity(), candidate) == nil {
+			t.Errorf("the stored event %s passes the identity comparison for the current pull", candidate)
+		}
+		if n := apitest.CountRows(t, r.workflow.Database, `select count(*) from pull_request_heads
+			where lower(repo) = lower($1) and number = $2 and (pull_repository_id = $3 or pull_request_id = $4)`,
+			p.repo, webhookPullNumber, p.repoID, p.pullID); n != 0 {
+			t.Errorf("Dispatch stored %d rows that give the former repository's event an identifier of the current pull", n)
 		}
 		r.requirePendingLaunch(t)
 		r.observe(t, p)
 		r.requireStored(t, p, "open", "")
 		binding := r.requireBinding(t, p)
+		spelled := *binding
+		spelled.RepositoryID, spelled.PullID = former.repoID, former.pullID
+		if identityDiff(p.identity(), placementIdentity(&spelled)) == nil {
+			t.Errorf("the binding %+v, named like the current pull with the former identifiers, passes the identity comparison", spelled)
+		}
 		former.action = "closed"
 		r.observe(t, former)
+		if err := identityDiff(p.identity(), r.storedPull(t, p.repo)); err != nil {
+			t.Errorf("stored event after the late event from the former repository: %v", err)
+		}
 		r.requireStored(t, p, "open", "")
 		if after := r.requireBinding(t, p); *after != *binding {
 			t.Errorf("late event from %d/%d changed binding from %+v to %+v", former.repoID, former.pullID, binding, after)
@@ -531,11 +679,8 @@ func TestSignedPullWebhookIdentityAndSpelling(t *testing.T) {
 		if replayed := r.requireBinding(t, p); *replayed != *binding {
 			t.Errorf("replay returned placement %+v, want the original %+v", replayed, binding)
 		}
-		var saved report.Placement
-		err := r.workflow.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
-			where issue_key = $1 and run_id = $2 and launch = 1`, r.workflow.Issue.Key, r.attempt).Scan(&saved)
-		if err != nil || saved != *binding || r.launchCount(t) != 1 {
-			t.Errorf("conflicting observation left placement %+v, want %+v: %v", saved, binding, err)
+		if saved := r.savedPlacement(t); saved != *binding || r.launchCount(t) != 1 {
+			t.Errorf("conflicting observation left placement %+v, want %+v", saved, binding)
 		}
 	})
 	t.Run("ConflictingSignedIDsAtFreshLaunch", func(t *testing.T) {
