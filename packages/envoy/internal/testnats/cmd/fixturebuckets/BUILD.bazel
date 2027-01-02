@@ -29,6 +29,7 @@ go_binary(
     embed = [":fixturebuckets_lib"],
     race = "off",
     visibility = [
+        "//packages/daemon/cmd/legiond:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
