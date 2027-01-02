@@ -3177,9 +3177,11 @@ func (d *listenerDeps) registerSession(
 		defer cancel()
 		_ = d.consumers.storedFilterWrite(settleCtx, d.registry, d.sessions, body.SessionID, filterAfterUnansweredRegistration)
 	}()
-	if err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked); err != nil {
+	tookStay, err := d.consumers.takeReturnAtRegistration(ctx, d, body.SessionID, asked)
+	if err != nil {
 		return registeredSession{}, nil, err
 	}
+	asked.tookStay = tookStay
 	replanned := false
 	asked.lastPass = &passPlace{}
 	for attempt := 1; attempt <= registrationPlanAttempts; {
@@ -3312,6 +3314,7 @@ func (d *listenerDeps) registerPass(
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
+		Stay:      asked.tookStay,
 	}, plan, mutation)
 	if err != nil {
 		return registered, false, nil, err
