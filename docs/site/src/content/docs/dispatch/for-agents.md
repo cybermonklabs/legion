@@ -217,7 +217,7 @@ Long text, such as a comment body or a document, goes on stdin through a quoted 
 the shell expands nothing in it:
 
 ```sh
-dispatch comment --issue LEGION-1 --body-file - <<'EOF'
+dispatch comment --issue LEGION-1 --mention-person bob@example.com --body-file - <<'EOF'
 Shipped in owner/repo#7.
 EOF
 ```
@@ -278,7 +278,7 @@ Each kind of write reaches people differently. Pick by what you need from them.
 | A decision only a person can make | An ask (`dispatch ask`, or an ask block in the spec) | The Inbox of its explicit recipient, else the issue's assignee, else the project's default assignee |
 | To point at a passage in a document | A comment with a quote (`dispatch comment`) | The document's margin and the issue's Conversation |
 | To change specific text | A suggestion (`dispatch suggest`) | The margin, where a person accepts or rejects it |
-| To tell people a deliverable landed | A comment on the issue (`dispatch comment --issue`) | The issue's Conversation |
+| To tell a person that a deliverable landed | A comment on the issue that names the person (`dispatch comment --issue` with `--mention-person`) | The person's Inbox and the first view of the issue's Conversation. A comment of an agent that names nobody stands under **Agents** there |
 | To answer a person's post | A reply (`dispatch comment --reply-to`, the command its delivery carries) | The thread of the post it answers, or your direct conversation with that person |
 
 Never post progress, "starting work", or status on a timer as a comment. If you need a decision
