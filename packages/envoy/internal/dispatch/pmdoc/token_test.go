@@ -139,10 +139,7 @@ func TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument(t *testing.T) {
 	documents := tokenTestDocuments(t)
 	trees := make([]namedTree, 0, len(documents)+1)
 	for _, document := range documents {
-		node, err := Parse(document.markdown)
-		if err != nil {
-			t.Fatalf("%s: parse: %v", document.name, err)
-		}
+		node := recorded(t, document.markdown)
 		trees = append(trees, namedTree{name: document.name, tree: node})
 	}
 	trees = append(trees, namedTree{name: "the large document", tree: largeTokenTestTree(t, documents, trees)})
@@ -316,10 +313,7 @@ func TestEncodeTokenJSONWritesMarksInTheOrderOfTheirEncodings(t *testing.T) {
 
 func TestEncodeTokenJSONLeavesOutServerOwnedAttributes(t *testing.T) {
 	t.Parallel()
-	open, err := Parse(":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	open := recorded(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nShip it?\n:::\n")
 	answered := cloneNode(open)
 	answered.Children[0].Attrs.Block["state"] = "answered"
 	openToken, err := EncodeTokenJSON(open, nil)

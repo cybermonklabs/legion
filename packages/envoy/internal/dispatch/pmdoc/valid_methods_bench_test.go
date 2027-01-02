@@ -5,7 +5,7 @@ import "testing"
 func benchmarkDocument(b *testing.B) (*Node, ValidDocument) {
 	b.Helper()
 	size := realSizeDocuments[0]
-	doc := parseRealSize(b, size.bytes, size.seed)
+	doc := realSizeDocument(size.sections, size.seed)
 	EnsureBlockIDs(doc)
 	valid, err := ValidateDocument(doc, "benchmark")
 	if err != nil {

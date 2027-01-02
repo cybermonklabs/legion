@@ -9,10 +9,7 @@ import (
 
 func TestSettingListSpreadReplacesAMalformedValue(t *testing.T) {
 	t.Parallel()
-	tree, err := Parse("* item\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := recorded(t, "* item\n")
 	doc := crdt.New()
 	frag := doc.GetXmlFragment("prosemirror")
 	writeUpdate(t, doc, frag, tree)

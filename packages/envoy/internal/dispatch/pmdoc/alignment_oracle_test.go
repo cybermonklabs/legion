@@ -505,32 +505,22 @@ func (c *oracleMoveCounter) longestKeeping(order []int, pinned []bool) (int, boo
 
 type oracleFinding struct {
 	check, class string
-	live, upload string
+	live, upload *Node
 	at, detail   string
 	blocks       int
 }
 
-func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpload)) ([]oracleFinding, oracleSets, *oracleTree, *oracleTree, error) {
-	live, err := Parse(liveText)
-	if err != nil {
-		return nil, oracleSets{}, nil, nil, fmt.Errorf("parse the live text: %w", err)
-	}
+func oracleJudge(live, upload *Node, budget int, plant func(*alignedUpload)) ([]oracleFinding, oracleSets, *oracleTree, *oracleTree, error) {
+	live, next := cloneNode(live), cloneNode(upload)
 	EnsureBlockIDs(live)
-	var next *Node
-	var aligned *StandIns
-	if budget == alignBudget {
-		next, aligned, _, err = parseForWriteHolding(uploadText, live, live, true, "", dropLeadingMark, NewWriteBudget())
-	} else if next, err = parseUnstamped(uploadText, NewWriteBudget()); err == nil {
-		if aligned, err = carryBlockIDsWithin(next, live, writtenBlockIDs(next), budget); err == nil {
-			EnsureBlockIDs(next)
-		}
-	}
+	aligned, err := matchedWithin(next, live, budget)
 	if err != nil {
-		return nil, oracleSets{}, nil, nil, fmt.Errorf("parse the upload: %w", err)
+		return nil, oracleSets{}, nil, nil, fmt.Errorf("match the upload: %w", err)
 	}
+	EnsureBlockIDs(next)
 	stands, err := aligned.In(live, next)
 	if err != nil {
-		return nil, oracleSets{}, nil, nil, fmt.Errorf("the parse's stand-ins: %w", err)
+		return nil, oracleSets{}, nil, nil, fmt.Errorf("the match's stand-ins: %w", err)
 	}
 	keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}}
 	var liveTypes, nextTypes []int
@@ -546,11 +536,7 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 		forced[pair[0]] = true
 	}
 	if budget == alignBudget {
-		budgetFindings, err := oracleBudgetFindings(liveText, uploadText, live, liveTree, blocks, plant)
-		if err != nil {
-			return nil, oracleSets{}, nil, nil, err
-		}
-		findings = append(findings, budgetFindings...)
+		findings = append(findings, oracleBudgetFindings(live, upload, liveTree, blocks, plant)...)
 	}
 	for held, stand := range stands {
 		i, j := liveTree.index[held], nextTree.index[stand]
@@ -576,7 +562,7 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 		}
 		findings = append(findings, oracleFinding{
 			check: "R3", class: fmt.Sprintf("R3 %s stand-in: %s (%s)", oracleKind(held), reason, content),
-			live: liveText, upload: uploadText, at: liveTree.paths[i] + "=" + nextTree.paths[j], blocks: blocks,
+			live: live, upload: upload, at: liveTree.paths[i] + "=" + nextTree.paths[j], blocks: blocks,
 			detail: oracleDescribe(judging, liveTree, nextTree, i),
 		})
 	}
@@ -590,7 +576,7 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 			if sets.changedStands(liveTree, nextTree, i) {
 				findings = append(findings, oracleFinding{
 					check: "R5 fail", class: fmt.Sprintf("R5 fail %s changed, every reading edits it in place at one place in order, no stand-in", oracleKind(liveTree.nodes[i])),
-					live: liveText, upload: uploadText, at: liveTree.paths[i] + "=" + nextTree.paths[j], blocks: blocks,
+					live: live, upload: upload, at: liveTree.paths[i] + "=" + nextTree.paths[j], blocks: blocks,
 					detail: oracleDescribe(judging, liveTree, nextTree, i),
 				})
 			}
@@ -608,20 +594,15 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 		}
 		findings = append(findings, oracleFinding{
 			check: check, class: fmt.Sprintf("%s %s unchanged, every reading keeps it at one place, no stand-in, %s", check, oracleKind(liveTree.nodes[i]), kept),
-			live: liveText, upload: uploadText, at: liveTree.paths[i] + "=" + nextTree.paths[j], blocks: blocks,
+			live: live, upload: upload, at: liveTree.paths[i] + "=" + nextTree.paths[j], blocks: blocks,
 			detail: oracleDescribe(judging, liveTree, nextTree, i),
 		})
 	}
 	return findings, sets, liveTree, nextTree, nil
 }
 
-func oracleBudgetFindings(liveText, uploadText string, live *Node, liveTree *oracleTree, blocks int, plant func(*alignedUpload)) ([]oracleFinding, error) {
-	compared := asReadBack(live)
-	parsed, err := parseUnstamped(uploadText, NewWriteBudget())
-	if err != nil {
-		return nil, fmt.Errorf("parse the upload: %w", err)
-	}
-	next := asReadBack(parsed)
+func oracleBudgetFindings(live, upload *Node, liveTree *oracleTree, blocks int, plant func(*alignedUpload)) []oracleFinding {
+	compared, next := StripAnchorMarks(live), StripAnchorMarks(upload)
 	written := writtenBlockIDs(next)
 	got := alignForTest(compared, next, written, alignBudget)
 	if plant != nil {
@@ -636,17 +617,17 @@ func oracleBudgetFindings(liveText, uploadText string, live *Node, liveTree *ora
 		if got.unread[comparedAt[path]] {
 			findings = append(findings, oracleFinding{
 				check: "budget", class: fmt.Sprintf("budget %s left undecided at the alignment's budget", oracleKind(liveTree.nodes[i])),
-				live: liveText, upload: uploadText, at: path, blocks: blocks,
+				live: live, upload: upload, at: path, blocks: blocks,
 			})
 		}
 	}
 	if failure := pastWithinShare(got, compared, next, written); failure != "" {
 		findings = append(findings, oracleFinding{
 			check: "budget", class: "budget part result that its phases' shares do not account for",
-			live: liveText, upload: uploadText, detail: failure, blocks: blocks,
+			live: live, upload: upload, detail: failure, blocks: blocks,
 		})
 	}
-	return findings, nil
+	return findings
 }
 
 func (s oracleSets) changedStands(live, next *oracleTree, i int) bool {
@@ -735,8 +716,8 @@ func oracleAgreed(readings []oracleReading, i int) (int, bool) {
 
 const oracleStandsLimit = 200_000
 
-func oracleStands(liveText, uploadText string, stands map[string]string, asked func(livePath, nextPath string) bool, exempt func(livePath string) bool) (failure string, fits bool) {
-	liveTree, nextTree, sets, fits := oracleReadTexts(liveText, uploadText)
+func oracleStands(live, upload *Node, stands map[string]string, asked func(livePath, nextPath string) bool, exempt func(livePath string) bool) (failure string, fits bool) {
+	liveTree, nextTree, sets, fits := oracleReadTrees(live, upload)
 	if !fits {
 		return "", false
 	}
@@ -751,7 +732,7 @@ func oracleStands(liveText, uploadText string, stands map[string]string, asked f
 		i, iKnown := liveTree.byPath[livePath]
 		j, jKnown := nextTree.byPath[stands[livePath]]
 		if !iKnown || !jKnown {
-			return fmt.Sprintf("the stand-in %s=%s names a block the texts do not hold", livePath, stands[livePath]), true
+			return fmt.Sprintf("the stand-in %s=%s names a block the documents do not hold", livePath, stands[livePath]), true
 		}
 		if exempt != nil && exempt(livePath) && !forced[i] {
 			return fmt.Sprintf("the stand-in %s=%s is on a block the alignment left to its fallback, which grants no stand-in", livePath, stands[livePath]), true
@@ -884,15 +865,7 @@ func oracleCertain(live, next *oracleTree) (pairs [][2]int, certain []bool, cont
 	return pairs, certain, containersCertain
 }
 
-func oracleReadTexts(liveText, uploadText string) (liveTree, nextTree *oracleTree, sets oracleSets, fits bool) {
-	live, err := Parse(liveText)
-	if err != nil {
-		return nil, nil, oracleSets{}, false
-	}
-	next, err := Parse(uploadText)
-	if err != nil {
-		return nil, nil, oracleSets{}, false
-	}
+func oracleReadTrees(live, next *Node) (liveTree, nextTree *oracleTree, sets oracleSets, fits bool) {
 	keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}}
 	var liveTypes, nextTypes []int
 	liveTree, nextTree = readOracleTree(live, keys, &liveTypes), readOracleTree(next, keys, &nextTypes)
@@ -907,8 +880,8 @@ func oracleReadTexts(liveText, uploadText string) (liveTree, nextTree *oracleTre
 	return liveTree, nextTree, sets, fits && len(sets.strict) > 0 && len(sets.loose) > 0 && len(sets.edited) > 0
 }
 
-func oracleIDs(liveText, uploadText string, carried map[string]string, alignment *alignedUpload) (failure string, fits bool) {
-	input, fits := oracleIDInput(liveText, uploadText, alignment.live, alignment.next)
+func oracleIDs(live, upload *Node, carried map[string]string, alignment *alignedUpload) (failure string, fits bool) {
+	input, fits := oracleIDInput(live, upload, alignment.live, alignment.next)
 	if !fits {
 		return "", false
 	}
@@ -962,7 +935,7 @@ func TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn(t *tes
 		{"plan v237: inside t1, an edited paragraph directly before a new one", ":::plan_task{#t1}\n" + oracleV237P + "\n:::\n", ":::plan_task{#t1}\n" + oracleV237Edited + "\n\n" + oracleV237N + "\n:::\n", "0/0=0/0", false},
 		{"plan v237: inside t1, an edited paragraph directly before a new one, read at the new one", ":::plan_task{#t1}\n" + oracleV237P + "\n:::\n", ":::plan_task{#t1}\n" + oracleV237Edited + "\n\n" + oracleV237N + "\n:::\n", "0/0=0/1", false},
 	} {
-		oracleCalibrate(t, row.name, row.live, row.upload, row.at, row.keep)
+		oracleCalibrate(t, row.name, recordedWithoutIDs(t, row.live), recordedWithoutIDs(t, row.upload), row.at, row.keep)
 	}
 	for _, row := range alignStandRows() {
 		oracleCalibrateRow(t, row.name, row.live, row.upload, row.stands)
@@ -978,14 +951,7 @@ func TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn(t *tes
 func oracleCalibrateRow(t *testing.T, name, liveText, uploadText string, stands map[string]string) {
 	t.Helper()
 	t.Run(name, func(t *testing.T) {
-		live, err := Parse(liveText)
-		if err != nil {
-			t.Fatal(err)
-		}
-		next, err := Parse(uploadText)
-		if err != nil {
-			t.Fatal(err)
-		}
+		live, next := recordedWithoutIDs(t, liveText), recordedWithoutIDs(t, uploadText)
 		keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}}
 		var liveTypes, nextTypes []int
 		liveTree, nextTree := readOracleTree(live, keys, &liveTypes), readOracleTree(next, keys, &nextTypes)
@@ -1004,15 +970,7 @@ func oracleCalibrateRow(t *testing.T, name, liveText, uploadText string, stands 
 
 func TestTheOraclesPrunedSearchReadsTheSameReadingsAsTheUnprunedOne(t *testing.T) {
 	t.Parallel()
-	read := func(liveText, uploadText string, unpruned bool) (oracleSets, bool) {
-		live, err := Parse(liveText)
-		if err != nil {
-			return oracleSets{}, false
-		}
-		next, err := Parse(uploadText)
-		if err != nil {
-			return oracleSets{}, false
-		}
+	read := func(live, next *Node, unpruned bool) (oracleSets, bool) {
 		keys := &oracleKeys{contents: map[string]int{}, types: map[string]int{}}
 		var liveTypes, nextTypes []int
 		liveTree, nextTree := readOracleTree(live, keys, &liveTypes), readOracleTree(next, keys, &nextTypes)
@@ -1027,12 +985,12 @@ func TestTheOraclesPrunedSearchReadsTheSameReadingsAsTheUnprunedOne(t *testing.T
 		return slices.Compact(out)
 	}
 	compared := 0
-	check := func(name, liveText, uploadText string) {
-		unpruned, fits := read(liveText, uploadText, true)
+	check := func(name string, live, next *Node) {
+		unpruned, fits := read(live, next, true)
 		if !fits {
 			return
 		}
-		pruned, _ := read(liveText, uploadText, false)
+		pruned, _ := read(live, next, false)
 		compared++
 		for _, set := range []struct {
 			name      string
@@ -1044,29 +1002,18 @@ func TestTheOraclesPrunedSearchReadsTheSameReadingsAsTheUnprunedOne(t *testing.T
 		}
 	}
 	for _, row := range standInRows {
-		check(row.name, row.live, row.upload)
+		check(row.name, recordedWithoutIDs(t, row.live), recordedWithoutIDs(t, row.upload))
 	}
 	for seed := range uint64(alignGenSeeds) {
 		if seed%4 == 3 {
 			continue
 		}
 		g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7439)), budget: 4 + int(seed%15)}
-		tree, err := Parse(g.document())
-		if err != nil {
-			continue
-		}
+		tree := g.document()
 		EnsureBlockIDs(tree)
-		liveText, err := Render(tree)
-		if err != nil {
-			continue
-		}
 		edited := cloneNode(tree)
 		g.edit(edited)
-		uploadText, err := Render(edited)
-		if err != nil {
-			continue
-		}
-		check(fmt.Sprintf("seed %d", seed), liveText, uploadText)
+		check(fmt.Sprintf("seed %d", seed), uploadedBlocks(tree), uploadedBlocks(edited))
 	}
 	if compared < alignGenSeeds/2 {
 		t.Errorf("the unpruned search finished on %d uploads, too few to judge the pruning", compared)
@@ -1089,11 +1036,7 @@ func TestEachShrunkSeedStandsWhereEveryDecidingReadingKeepsItsBlock(t *testing.T
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			live := alignCostTree(t, row.live, nil)
-			next, err := parseUnstamped(row.upload, NewWriteBudget())
-			if err != nil {
-				t.Fatal(err)
-			}
+			live, next := alignCostTree(t, recordedWithoutIDs(t, row.live), nil), recordedWithoutIDs(t, row.upload)
 			alignment := alignForTest(live, next, writtenBlockIDs(next), alignBudget)
 			if alignment.fellBack || alignment.degraded > 0 {
 				t.Fatalf("the upload fell back (%t) or left %d parts degraded", alignment.fellBack, alignment.degraded)
@@ -1106,9 +1049,9 @@ func TestEachShrunkSeedStandsWhereEveryDecidingReadingKeepsItsBlock(t *testing.T
 				}
 			}
 			asked := func(string, string) bool { return true }
-			failure, fits := oracleStands(row.live, row.upload, stands, asked, nil)
+			failure, fits := oracleStands(live, next, stands, asked, nil)
 			if !fits {
-				t.Fatal("the oracle does not read the two texts")
+				t.Fatal("the oracle does not read the two documents")
 			}
 			if failure != "" {
 				t.Error(failure)
@@ -1117,15 +1060,15 @@ func TestEachShrunkSeedStandsWhereEveryDecidingReadingKeepsItsBlock(t *testing.T
 	}
 }
 
-func oracleCalibrate(t *testing.T, name, liveText, uploadText, at string, keep bool) {
+func oracleCalibrate(t *testing.T, name string, held, upload *Node, at string, keep bool) {
 	t.Helper()
-	_, sets, live, next, err := oracleJudge(liveText, uploadText, alignBudget, nil)
+	_, sets, live, next, err := oracleJudge(held, upload, alignBudget, nil)
 	if err != nil {
 		t.Errorf("%s: %v", name, err)
 		return
 	}
-	held, stand, _ := strings.Cut(at, "=")
-	i, heldOK := live.byPath[held]
+	from, stand, _ := strings.Cut(at, "=")
+	i, heldOK := live.byPath[from]
 	j, standOK := next.byPath[stand]
 	if !heldOK || !standOK {
 		t.Errorf("%s: the trees hold no block at %s", name, at)
@@ -1142,18 +1085,15 @@ func oracleCalibrate(t *testing.T, name, liveText, uploadText, at string, keep b
 
 func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
 	t.Parallel()
-	findings, _, _, _, err := oracleJudge(alignRowsAcrossRulesLive, alignRowsAcrossRulesUpload, alignBudget, nil)
+	live, next := recordedWithoutIDs(t, alignRowsAcrossRulesLive), recordedWithoutIDs(t, alignRowsAcrossRulesUpload)
+	findings, _, _, _, err := oracleJudge(live, next, alignBudget, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, finding := range findings {
 		t.Errorf("%s at %s: %s", finding.class, finding.at, finding.detail)
 	}
-	live := alignCostTree(t, alignRowsAcrossRulesLive, nil)
-	next, err := parseUnstamped(alignRowsAcrossRulesUpload, NewWriteBudget())
-	if err != nil {
-		t.Fatal(err)
-	}
+	live = alignCostTree(t, live, nil)
 	written := writtenBlockIDs(next)
 	got := alignForTest(live, next, written, alignBudget)
 	if failure, _ := theWholeSearchAgrees(live, next, written, got); failure != "" {
@@ -1171,10 +1111,10 @@ func TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules(t *testing.T) {
 
 func TestTheNetsFailAPartReportedDegradedWithinItsShare(t *testing.T) {
 	t.Parallel()
-	liveText, uploadText := oracleText([]byte("SaSb"), false), oracleText([]byte("SbSa"), false)
+	live, upload := oracleTokens([]byte("SaSb"), false), oracleTokens([]byte("SbSa"), false)
 	budgetFindings := func(plant func(*alignedUpload)) []oracleFinding {
 		t.Helper()
-		findings, _, _, _, err := oracleJudge(liveText, uploadText, alignBudget, plant)
+		findings, _, _, _, err := oracleJudge(live, upload, alignBudget, plant)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1271,23 +1211,18 @@ var oracleWords = map[byte]string{
 
 var oracleCounts = []byte("012")
 
-func oracleText(tokens []byte, table bool) string {
-	var out strings.Builder
-	if table {
-		out.WriteString("| k | v |\n|---|---|\n")
-	}
+func oracleTokens(tokens []byte, inRows bool) *Node {
+	rows := [][]string{{"k", "v"}}
+	var paragraphs []*Node
 	for _, token := range tokens {
 		word := oracleWords[token]
-		if table {
-			fmt.Fprintf(&out, "| %s | %s |\n", strings.ToLower(word[:1]), word)
-		} else {
-			out.WriteString(word + ".\n\n")
-		}
+		rows = append(rows, []string{strings.ToLower(word[:1]), word})
+		paragraphs = append(paragraphs, paragraph(word+"."))
 	}
-	if out.Len() == 0 {
-		return "\n"
+	if inRows {
+		return synthDoc(table(rows...))
 	}
-	return out.String()
+	return synthDoc(paragraphs...)
 }
 
 func oracleLives(n int) [][]byte {
@@ -1331,7 +1266,7 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 		}
 	}
 	type job struct {
-		live, upload string
+		live, upload *Node
 		history      oracleStep
 		table        bool
 	}
@@ -1350,16 +1285,14 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 				for job := range jobs {
 					findings, sets, live, next, err := oracleJudge(job.live, job.upload, budget, nil)
 					if err != nil {
-						t.Errorf("live %q, upload %q: %v", job.live, job.upload, err)
+						t.Errorf("live blocks:\n%s\nuploaded blocks:\n%s\n%v", described(job.live), described(job.upload), err)
 						continue
 					}
 					historyErr := ""
 					if job.history.tokens != nil {
 						historyErr = oracleHistoryRanks(job.history, job.table, sets.edited, live, next)
 					}
-					if failure, err := certainPlacesAgreeOnTexts(job.live, job.upload); err != nil {
-						t.Errorf("live %q, upload %q: %v", job.live, job.upload, err)
-					} else if failure != "" {
+					if failure := certainPlacesAgreeOnTrees(job.live, job.upload); failure != "" {
 						findings = append(findings, oracleFinding{check: "judge", class: "judge certain places", live: job.live, upload: job.upload, detail: failure})
 					}
 					mu.Lock()
@@ -1371,7 +1304,7 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 						histories++
 					}
 					if historyErr != "" {
-						t.Errorf("live %q, upload %q: %s", job.live, job.upload, historyErr)
+						t.Errorf("live blocks:\n%s\nuploaded blocks:\n%s\n%s", described(job.live), described(job.upload), historyErr)
 					}
 					edits := "no edit in the best readings"
 					if slices.ContainsFunc(sets.edited, func(reading oracleReading) bool { return reading.edits > 0 }) {
@@ -1407,7 +1340,7 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 		for _, name := range names {
 			t.Logf("CLASS %s / %s: %d findings", net, name, counts[name])
 			for _, finding := range classes[name] {
-				t.Logf("  live %q, upload %q, stand-in %s: %s", finding.live, finding.upload, finding.at, finding.detail)
+				t.Logf("  live blocks:\n%s\nuploaded blocks:\n%s\nstand-in %s: %s", described(finding.live), described(finding.upload), finding.at, finding.detail)
 			}
 		}
 		failing := 0
@@ -1435,7 +1368,7 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 							continue
 						}
 						seen[string(upload.tokens)] = true
-						jobs <- job{live: oracleText(tokens, table), upload: oracleText(upload.tokens, table), history: upload, table: table}
+						jobs <- job{live: oracleTokens(tokens, table), upload: oracleTokens(upload.tokens, table), history: upload, table: table}
 					}
 				}
 			}
@@ -1450,19 +1383,20 @@ func TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock(t *testing.T) {
 	if nets["containers"] {
 		run("containers", func(jobs chan<- job) {
 			for _, live := range oracleNetLives() {
-				liveText, ok := oracleNetText(live)
+				liveTree, ok := oracleBlocks(live.children)
 				if !ok {
 					continue
 				}
-				seen := map[string]bool{liveText: true}
+				seen := map[string]bool{described(synthDoc(liveTree...)): true}
 				for _, one := range oracleNetSteps(oracleNetUpload{root: live}, 'x') {
 					for _, upload := range append([]oracleNetUpload{one}, oracleNetSteps(one, 'y')...) {
-						text, ok := oracleNetText(upload.root)
-						if !ok || seen[text] {
+						blocks, ok := oracleBlocks(upload.root.children)
+						uploaded := synthDoc(blocks...)
+						if !ok || seen[described(uploaded)] {
 							continue
 						}
-						seen[text] = true
-						jobs <- job{live: liveText, upload: text, history: oracleStep{kinds: upload.kinds}}
+						seen[described(uploaded)] = true
+						jobs <- job{live: synthDoc(liveTree...), upload: uploaded, history: oracleStep{kinds: upload.kinds}}
 					}
 				}
 			}
@@ -1669,16 +1603,6 @@ func oracleNetAt(root *oracleDrawn, path []int) *oracleDrawn {
 	return block
 }
 
-func oracleNetText(root *oracleDrawn) (string, bool) {
-	var text strings.Builder
-	oracleRender(root.children, "", &text)
-	if text.Len() == 0 {
-		return "\n", len(root.children) == 0
-	}
-	parsed, err := Parse(text.String())
-	return text.String(), err == nil && oracleSameShape(root.children, blockChildren(parsed))
-}
-
 func oracleHistoryRanks(history oracleStep, table bool, readings []oracleReading, live, next *oracleTree) string {
 	match := make([]int, len(live.nodes))
 	changed := make([]bool, len(live.nodes))
@@ -1811,47 +1735,48 @@ func oracleCopy(block *oracleDrawn) *oracleDrawn {
 	return out
 }
 
-func oracleRender(blocks []*oracleDrawn, prefix string, out *strings.Builder) {
-	for at, block := range blocks {
-		if at > 0 {
-			out.WriteString(strings.TrimRight(prefix, " ") + "\n")
-		}
+func oracleBlocks(drawn []*oracleDrawn) (blocks []*Node, writable bool) {
+	for at, block := range drawn {
 		switch block.kind {
 		case 'p':
-			out.WriteString(prefix + oracleWords[block.token] + ".\n")
+			blocks = append(blocks, paragraph(oracleWords[block.token]+"."))
 		case 'q':
-			oracleRender(block.children, prefix+"> ", out)
+			children, written := oracleBlocks(block.children)
+			if !written || len(children) == 0 {
+				return nil, false
+			}
+			blocks = append(blocks, blockquote(children...))
 		case 't':
-			for index, row := range block.children {
-				out.WriteString(prefix + "|")
+			var rows [][]string
+			for _, row := range block.children {
+				var cells []string
 				for _, cell := range row.children {
-					out.WriteString(" " + oracleWords[cell.children[0].token] + " |")
+					cells = append(cells, oracleWords[cell.children[0].token])
 				}
-				out.WriteString("\n")
-				if index == 0 {
-					out.WriteString(prefix + "|" + strings.Repeat(" --- |", len(row.children)) + "\n")
-				}
+				rows = append(rows, cells)
 			}
+			if len(rows) < 2 {
+				return nil, false
+			}
+			blocks = append(blocks, table(rows...))
 		case 'l':
-			for index, item := range block.children {
-				if index > 0 {
-					out.WriteString(strings.TrimRight(prefix, " ") + "\n")
-				}
-				var inner strings.Builder
-				oracleRender(item.children, "", &inner)
-				for line, text := range strings.Split(strings.TrimSuffix(inner.String(), "\n"), "\n") {
-					switch {
-					case line == 0:
-						out.WriteString(prefix + "- " + text + "\n")
-					case text == "":
-						out.WriteString(strings.TrimRight(prefix, " ") + "\n")
-					default:
-						out.WriteString(prefix + "  " + text + "\n")
-					}
-				}
+			if len(block.children) == 0 || at > 0 && drawn[at-1].kind == 'l' {
+				return nil, false
 			}
+			loose := len(block.children) > 1
+			var items [][]*Node
+			for _, item := range block.children {
+				children, written := oracleBlocks(item.children)
+				if !written || len(children) == 0 || children[0].Type != "paragraph" {
+					return nil, false
+				}
+				loose = loose || len(children) > 1
+				items = append(items, children)
+			}
+			blocks = append(blocks, bulletListAsRead(loose, items...))
 		}
 	}
+	return blocks, true
 }
 
 func oracleContainers(root *oracleDrawn) []*oracleDrawn {
@@ -2010,52 +1935,23 @@ func oracleTableStep(random *rand.Rand, tables []*oracleDrawn) {
 	}
 }
 
-func oracleDrawnPair(random *rand.Rand) (string, string, bool) {
+func oracleDrawnPair(random *rand.Rand) (live, next *Node, writable bool) {
+	root, upload := oracleDrawnTrees(random)
+	liveBlocks, liveWritable := oracleBlocks(root.children)
+	nextBlocks, nextWritable := oracleBlocks(upload.children)
+	live, next = synthDoc(liveBlocks...), synthDoc(nextBlocks...)
+	return live, next, liveWritable && nextWritable && !live.Equal(next)
+}
+
+func oracleDrawnTrees(random *rand.Rand) (root, upload *oracleDrawn) {
 	budget := 8
-	root := &oracleDrawn{kind: 'q'}
+	root = &oracleDrawn{kind: 'q'}
 	for budget > 0 && len(root.children) < 4 {
 		root.children = append(root.children, oracleDraw(random, 0, &budget))
 	}
-	upload := oracleCopy(root)
+	upload = oracleCopy(root)
 	for range 2 {
 		oracleDrawnStep(random, upload)
 	}
-	var liveText, uploadText strings.Builder
-	oracleRender(root.children, "", &liveText)
-	oracleRender(upload.children, "", &uploadText)
-	for _, drawn := range []struct {
-		root *oracleDrawn
-		text string
-	}{{root, liveText.String()}, {upload, uploadText.String()}} {
-		parsed, err := Parse(drawn.text)
-		if err != nil || !oracleSameShape(drawn.root.children, blockChildren(parsed)) {
-			return "", "", false
-		}
-	}
-	if liveText.String() == uploadText.String() {
-		return "", "", false
-	}
-	return liveText.String(), uploadText.String(), true
-}
-
-func oracleSameShape(drawn []*oracleDrawn, parsed []*Node) bool {
-	if len(drawn) != len(parsed) {
-		return false
-	}
-	for at, block := range drawn {
-		want := map[byte]string{'p': "paragraph", 'q': "blockquote", 'l': "bullet_list", 'i': "list_item", 't': "table", 'h': "table_header_row", 'r': "table_row", 'c': "table_cell"}[block.kind]
-		if block.kind == 'c' && parsed[at].Type == "table_header" {
-			want = "table_header"
-		}
-		if parsed[at].Type != want || (block.kind != 'p' && len(block.children) == 0) {
-			return false
-		}
-		if block.kind == 'i' && block.children[0].kind != 'p' {
-			return false
-		}
-		if !oracleSameShape(block.children, blockChildren(parsed[at])) {
-			return false
-		}
-	}
-	return true
+	return root, upload
 }

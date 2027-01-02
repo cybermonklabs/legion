@@ -10,7 +10,7 @@ import (
 //nolint:paralleltest // it counts the nodes that the whole process compares (CountTreeWorkForTest).
 func TestComparingTwoTokensReadsEachBlockOnce(t *testing.T) {
 	quoted := strings.Repeat("> ", 30)
-	left, right := parseFixture(t, quoted+"Alpha.\n"), parseFixture(t, quoted+"Bravo.\n")
+	left, right := recorded(t, quoted+"Alpha.\n"), recorded(t, quoted+"Bravo.\n")
 	nodes := 0
 	Walk(left, func(*Node) bool {
 		nodes++

@@ -417,31 +417,27 @@ func refusedForInlineNesting(err error) bool {
 	return errors.Is(err, ErrSchema) && strings.Contains(err.Error(), inlineNestingRefusal)
 }
 
+func quotesAroundText(textLevel int) *Node {
+	node := synthParagraph(synthText("a", Mark{
+		Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting)}},
+	}))
+	for range textLevel - 2 {
+		node = &Node{Type: "blockquote", Children: []*Node{node}}
+	}
+	return synthDoc(node)
+}
+
 func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	t.Parallel()
-	chain := func(textLevel int) *Node {
-		text := &Node{Type: "text", Text: "a", Marks: []Mark{{
-			Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting)}},
-		}}}
-		node := &Node{Type: "paragraph", Children: []*Node{text}}
-		for range textLevel - 2 {
-			node = &Node{Type: "blockquote", Children: []*Node{node}}
-		}
-		return &Node{Type: "doc", Children: []*Node{node}}
-	}
-
-	deepest := chain(expectedMaxTreeDepth)
+	deepest := quotesAroundText(expectedMaxTreeDepth)
 	if err := deepest.Validate(); err != nil {
 		t.Fatalf("a tree %d deep: %v, want it valid", expectedMaxTreeDepth, err)
-	}
-	if _, err := Render(deepest); err != nil {
-		t.Fatalf("render a tree %d deep: %v", expectedMaxTreeDepth, err)
 	}
 	token, err := EncodeTokenJSON(deepest, nil)
 	if err != nil || !json.Valid(token) {
 		t.Fatalf("token of a tree %d deep: valid JSON %t, %v; want JSON encoding/json reads", expectedMaxTreeDepth, json.Valid(token), err)
 	}
-	over := chain(expectedMaxTreeDepth + 1)
+	over := quotesAroundText(expectedMaxTreeDepth + 1)
 	if err := over.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprint(expectedMaxTreeDepth)) {
 		t.Fatalf("a tree %d deep: %v, want ErrSchema naming the bound", expectedMaxTreeDepth+1, err)
 	}

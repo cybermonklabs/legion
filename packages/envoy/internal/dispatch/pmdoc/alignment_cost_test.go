@@ -22,72 +22,105 @@ const alignCostWall = 2 * time.Second
 
 //nolint:paralleltest // it holds its uploads' time to a bound, which tests running beside it would stretch.
 func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *testing.T) {
-	var table strings.Builder
-	table.WriteString("| Name | Value |\n| --- | --- |\n")
-	for row := range 2_000 {
-		fmt.Fprintf(&table, "| row %d | value %d |\n", row, row)
-	}
-	repeated := func(count int, block func(int) string, inserted string) string {
-		var markdown strings.Builder
-		for index := range count {
-			if index == count/2 && inserted != "" {
-				markdown.WriteString(inserted + "\n\n")
+	type part func() []*Node
+	repeated := func(count int, block func(int) *Node, inserted string) part {
+		return func() []*Node {
+			var blocks []*Node
+			for index := range count {
+				if index == count/2 && inserted != "" {
+					blocks = append(blocks, paragraph(inserted))
+				}
+				blocks = append(blocks, block(index))
 			}
-			markdown.WriteString(block(index) + "\n\n")
+			return blocks
 		}
-		return markdown.String()
 	}
-	paragraphs := func(first, last string) string {
-		return first + "\n\n" + repeated(6_000, func(int) string { return "Same paragraph." }, "") + last + "\n"
+	copies := func(count int, text string) part {
+		return repeated(count, func(int) *Node { return paragraph(text) }, "")
 	}
-	code := func(index int) string { return fmt.Sprintf("```lang%d\nsame()\n```", index) }
-	callout := func(index int) string { return fmt.Sprintf(":::callout{#c%d}\nOne body.\n:::", index) }
-	text := func(texts int) func(int) string {
-		return func(index int) string { return fmt.Sprintf("P paragraph %d with words of its own.", index%texts) }
+	one := func(text string) part { return copies(1, text) }
+	document := func(parts ...part) func() *Node {
+		return func() *Node {
+			doc := synthDoc()
+			for _, blocks := range parts {
+				doc.Children = append(doc.Children, blocks()...)
+			}
+			return doc
+		}
 	}
-	reversed := func(block func(int) string) func(int) string {
-		return func(index int) string { return block(6_000 - 1 - index) }
+	text := func(markdown string) func() *Node { return func() *Node { return recordedWithoutIDs(t, markdown) } }
+	namedRows := document(func() []*Node {
+		rows := [][]string{{"Name", "Value"}}
+		for row := range 2_000 {
+			rows = append(rows, []string{fmt.Sprintf("row %d", row), fmt.Sprintf("value %d", row)})
+		}
+		return []*Node{table(rows...)}
+	})
+	paragraphs := func(first, last string) func() *Node {
+		return document(one(first), copies(6_000, "Same paragraph."), one(last))
 	}
-	same := func(int) string { return "Same paragraph." }
+	code := func(index int) *Node { return codeBlock(fmt.Sprintf("lang%d", index), "same()") }
+	callout := func(index int) *Node {
+		return drawnTyped("callout", fmt.Sprintf("c%d", index), nil, paragraph("One body."))
+	}
+	texts := func(count int) func(int) *Node {
+		return func(index int) *Node {
+			return paragraph(fmt.Sprintf("P paragraph %d with words of its own.", index%count))
+		}
+	}
+	reversed := func(count int, block func(int) *Node) func(int) *Node {
+		return func(index int) *Node { return block(count - 1 - index) }
+	}
+	same := func(int) *Node { return paragraph("Same paragraph.") }
 	colliding := fnvCollidingTexts(t, 256)
-	keptTable, editedTable := "| A | B |\n| --- | --- |\n| 0 | 0 |\n\n", "| A | B |\n| --- | --- |\n| 0 | 1 |\n\n"
-	collision := func(index int) string { return colliding[index] }
-	most := mostShortParagraphs(t)
+	keptTable := func(int) *Node { return table([]string{"A", "B"}, []string{"0", "0"}) }
+	editedTable := func(int) *Node { return table([]string{"A", "B"}, []string{"0", "1"}) }
+	collision := func(index int) *Node { return paragraph(colliding[index]) }
 	short := func(index int) string { return fmt.Sprintf("Short-%05d.", index) }
-	shortReversed := func(index int) string { return short(most - 1 - index) }
+	shortParagraph := func(index int) *Node { return paragraph(short(index)) }
 	tbd := func(index int) string {
 		if index%10 == 9 {
 			return "TBD."
 		}
 		return short(index)
 	}
-	halfReversed := firstHalfReversed(most, tbd, "TBD.")
+	halfReversed := firstHalfReversed(mostShortParagraphs, tbd, "TBD.")
 	byIndex := func(at int) float64 { return float64(at) }
-	var descent, descentUpload, named, swapped strings.Builder
-	descent.WriteString("A\n\nB\n\n")
-	for index := range 15_000 {
-		if index > 0 {
-			descent.WriteString("> >\n")
+	quotedY := func() *Node { return blockquote(paragraph("Y")) }
+	descentUpload := func() []*Node {
+		blocks := []*Node{quotedY(), paragraph("B"), paragraph("A")}
+		for range 5_000 {
+			blocks = append(blocks, quotedY(), rule())
 		}
-		descent.WriteString("> > X\n")
+		return blocks
 	}
-	descentUpload.WriteString("> Y\n\nB\n\nA\n\n")
-	for range 5_000 {
-		descentUpload.WriteString("> Y\n\n***\n\n")
+	sharedFirst := func(index int) *Node {
+		return drawnTyped("callout", fmt.Sprintf("c%d", index), nil, paragraph("X"), paragraph(fmt.Sprintf("A%d", index)))
 	}
-	for index := range 4_000 {
-		fmt.Fprintf(&named, ":::callout{#c%d kind=\"note\" title=\"\"}\nX\n\nA%d\n:::\n\n", index, index)
-		fmt.Fprintf(&swapped, ":::callout{#c%d kind=\"note\" title=\"\"}\nA%d\n\nX\n:::\n\n", index, index)
+	sharedLast := func(index int) *Node {
+		return drawnTyped("callout", fmt.Sprintf("c%d", index), nil, paragraph(fmt.Sprintf("A%d", index)), paragraph("X"))
 	}
-	copies := func(count int, block string) string { return strings.Repeat(block, count) }
-	rows := func(count int, row string) string { return "| A |\n| --- |\n" + copies(count, row) }
-	eitherOf := func(seed uint64) func(int) string {
+	items := func(count int, text string) part {
+		return func() []*Node {
+			list := bulletList(false)
+			for range count {
+				list.Children = append(list.Children, listItem(false, paragraph(text)))
+			}
+			return []*Node{list}
+		}
+	}
+	rows := func(count int, text string) part {
+		return func() []*Node {
+			return []*Node{table(append([][]string{{"A"}}, slices.Repeat([][]string{{text}}, count)...)...)}
+		}
+	}
+	eitherOf := func(seed uint64) func(int) *Node {
 		random := rand.New(rand.NewPCG(seed, 5))
-		return func(int) string { return []string{"a", "b"}[random.IntN(2)] }
+		return func(int) *Node { return paragraph([]string{"a", "b"}[random.IntN(2)]) }
 	}
 	for _, shape := range []struct {
 		name         string
-		live, upload string
+		live, upload func() *Node
 		liveObjects  func(int) float64
 		timed        bool
 		limit        time.Duration
@@ -96,12 +129,12 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 		walks        bool
 		keeps        func(index int, text string) bool
 	}{
-		{name: "a table of 2,000 rows uploaded unchanged", live: table.String(), upload: table.String()},
+		{name: "a table of 2,000 rows uploaded unchanged", live: namedRows, upload: namedRows},
 		{name: "6,000 equal paragraphs whose two unique ends swap", live: paragraphs("Start unique.", "End unique."), upload: paragraphs("End unique.", "Start unique.")},
 		{name: "6,000 code blocks of one text in distinct languages, with one paragraph inserted",
-			live: repeated(6_000, code, ""), upload: repeated(6_000, code, "Inserted paragraph."), timed: true},
+			live: document(repeated(6_000, code, "")), upload: document(repeated(6_000, code, "Inserted paragraph.")), timed: true},
 		{name: "6,000 code blocks of one text in distinct languages, the first and the last swapped",
-			live: repeated(6_000, code, ""), upload: repeated(6_000, func(index int) string {
+			live: document(repeated(6_000, code, "")), upload: document(repeated(6_000, func(index int) *Node {
 				switch index {
 				case 0:
 					return code(6_000 - 1)
@@ -109,64 +142,62 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 					return code(0)
 				}
 				return code(index)
-			}, ""), timed: true},
+			}, "")), timed: true},
 		{name: "4,000 named callouts of one body, with one paragraph inserted",
-			live: repeated(4_000, callout, ""), upload: repeated(4_000, callout, "Inserted paragraph.")},
+			live: document(repeated(4_000, callout, "")), upload: document(repeated(4_000, callout, "Inserted paragraph."))},
 		{name: "6,000 unique paragraphs reversed",
-			live: repeated(6_000, text(6_000), ""), upload: repeated(6_000, reversed(text(6_000)), ""), timed: true},
+			live: document(repeated(6_000, texts(6_000), "")), upload: document(repeated(6_000, reversed(6_000, texts(6_000)), "")), timed: true},
 		{name: "6,000 paragraphs of 3,000 texts, each written twice, reversed",
-			live: repeated(6_000, text(3_000), ""), upload: repeated(6_000, reversed(text(3_000)), ""), timed: true, someUnpaired: true},
+			live: document(repeated(6_000, texts(3_000), "")), upload: document(repeated(6_000, reversed(6_000, texts(3_000)), "")), timed: true, someUnpaired: true},
 		{name: "6,000 paragraphs of two texts, with a copy of one inserted in the middle",
-			live: repeated(6_000, text(2), ""), upload: repeated(6_000, text(2), text(2)(0)), timed: true,
+			live: document(repeated(6_000, texts(2), "")), upload: document(repeated(6_000, texts(2), TextContent(texts(2)(0)))), timed: true,
 			keeps: func(int, string) bool { return true }},
 		{name: "as many short unique paragraphs as one upload may hold, reversed",
-			live: repeated(most, short, ""), upload: repeated(most, shortReversed, ""), timed: true},
+			live: document(repeated(mostShortParagraphs, shortParagraph, "")), upload: document(repeated(mostShortParagraphs, reversed(mostShortParagraphs, shortParagraph), "")), timed: true},
 		{name: "as many short paragraphs as one upload may hold, every tenth TBD., the first half's unique ones reversed, the first written as TBD. and the last changed",
-			live: repeated(most, tbd, ""), upload: repeated(most, func(index int) string { return halfReversed[index] }, ""), timed: true, someUnpaired: true,
-			keeps: func(index int, text string) bool { return index >= most/2 && text == "TBD." }},
-		{name: "count tables whose rows repeat, edited past their counts' surplus, a row both a copy and an edit", live: "Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 2 | 2 |\n| 2 | 0 | 1 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n| 1 | 0 |\n\nUnique words 5 stand here.\n", upload: "Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 2 | 1 |\n| 0 | 0 | 2 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 1 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n| 1 | 0 |\n\n2\n\nUnique words 5 stand here.\n",
+			live: document(repeated(mostShortParagraphs, func(index int) *Node { return paragraph(tbd(index)) }, "")), upload: document(repeated(mostShortParagraphs, func(index int) *Node { return paragraph(halfReversed[index]) }, "")), timed: true, someUnpaired: true,
+			keeps: func(index int, text string) bool { return index >= mostShortParagraphs/2 && text == "TBD." }},
+		{name: "count tables whose rows repeat, edited past their counts' surplus, a row both a copy and an edit", live: text("Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 2 | 2 |\n| 2 | 0 | 1 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n| 1 | 0 |\n\nUnique words 5 stand here.\n"), upload: text("Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 1 |\n| 2 | 2 | 1 |\n| 0 | 0 | 2 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 1 |\n\n| A | B |\n| --- | --- |\n| 1 | 1 |\n| 1 | 0 |\n\n2\n\nUnique words 5 stand here.\n"),
 			keeps: func(_ int, text string) bool { return strings.HasPrefix(text, "Unique words") }},
-		{name: "count tables and count lists edited past their counts' surplus, with copies of two counts pasted at the top", live: "Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 0 |\n| 0 | 0 | 2 |\n| 0 | 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n\n- 2\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 0 |\n| 2 | 0 | 0 |\n| 2 | 2 | 2 |\n\nUnique words 9 stand here.\n", upload: "0\n\nUnique words 7 stand here.\n\n0\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 0 |\n| 0 | 0 | 2 |\n| 0 | 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 2 |\n\n- 2\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 2 |\n| 2 | 0 | 0 |\n| 2 | 1 | 2 |\n\nUnique words 9 stand here.\n",
+		{name: "count tables and count lists edited past their counts' surplus, with copies of two counts pasted at the top", live: text("Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 0 |\n| 0 | 0 | 2 |\n| 0 | 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 0 |\n\n- 2\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 0 |\n| 2 | 0 | 0 |\n| 2 | 2 | 2 |\n\nUnique words 9 stand here.\n"), upload: text("0\n\nUnique words 7 stand here.\n\n0\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 2 | 0 |\n| 0 | 0 | 2 |\n| 0 | 1 | 2 |\n\n| A | B |\n| --- | --- |\n| 2 | 2 |\n\n- 2\n\n  Unique words 8 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 0 | 2 |\n| 2 | 0 | 0 |\n| 2 | 1 | 2 |\n\nUnique words 9 stand here.\n"),
 			someUnpaired: true,
 			keeps:        func(_ int, text string) bool { return strings.HasPrefix(text, "Unique words") }},
 		{name: "eight copies of a table before 1,000 unique paragraphs reversed, one copy kept and seven edited alike, the unique ends swapped",
-			live:   "Alpha unique.\n\n" + strings.Repeat(keptTable, 8) + repeated(1_000, text(1_000), "") + "Omega unique.\n",
-			upload: "Omega unique.\n\n" + keptTable + strings.Repeat(editedTable, 7) + repeated(1_000, reversed(text(1_000)), "") + "Alpha unique.\n", timed: true},
+			live:   document(one("Alpha unique."), repeated(8, keptTable, ""), repeated(1_000, texts(1_000), ""), one("Omega unique.")),
+			upload: document(one("Omega unique."), repeated(1, keptTable, ""), repeated(7, editedTable, ""), repeated(1_000, reversed(6_000, texts(1_000)), ""), one("Alpha unique.")), timed: true},
 		{name: "nine copies of a table, one kept and eight edited alike, which spend the readings' whole budget",
-			live:   "Alpha unique.\n\n" + strings.Repeat(keptTable, 9) + "Omega unique.\n",
-			upload: "Omega unique.\n\n" + keptTable + strings.Repeat(editedTable, 8) + "Alpha unique.\n", timed: true, someUnpaired: true},
+			live:   document(one("Alpha unique."), repeated(9, keptTable, ""), one("Omega unique.")),
+			upload: document(one("Omega unique."), repeated(1, keptTable, ""), repeated(8, editedTable, ""), one("Alpha unique.")), timed: true, someUnpaired: true},
 		{name: "nine copies of a table before 12,000 unique paragraphs reversed, one copy kept and eight edited alike, which pass the coupled blocks one place's loose readings read",
-			live:   "Alpha unique.\n\n" + strings.Repeat(keptTable, 9) + repeated(12_000, text(12_000), "") + "Omega unique.\n",
-			upload: "Omega unique.\n\n" + keptTable + strings.Repeat(editedTable, 8) + repeated(12_000, func(index int) string { return text(12_000)(12_000 - 1 - index) }, "") + "Alpha unique.\n",
+			live:   document(one("Alpha unique."), repeated(9, keptTable, ""), repeated(12_000, texts(12_000), ""), one("Omega unique.")),
+			upload: document(one("Omega unique."), repeated(1, keptTable, ""), repeated(8, editedTable, ""), repeated(12_000, reversed(12_000, texts(12_000)), ""), one("Alpha unique.")),
 			timed:  true, someUnpaired: true},
-		{name: "count lists and count tables edited, two copies of a count pasted at the top", live: "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 0\n\n  Unique words 5 stand here.\n\n- 2\n\n  Unique words 6 stand here.\n\n- 2\n\n  Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 0 |\n| 2 | 0 | 2 |\n| 1 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n| 0 | 0 | 1 |\n| 1 | 2 | 1 |\n\nUnique words 8 stand here.\n", upload: "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 0\n\n  Unique words 5 stand here.\n\n- 0\n\n  Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 0 |\n| 0 | 0 | 2 |\n| 1 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n| 0 | 0 | 1 |\n| 0 | 2 | 1 |\n\n2\n\nUnique words 8 stand here.\n\n2\n",
+		{name: "count lists and count tables edited, two copies of a count pasted at the top", live: text("Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 0\n\n  Unique words 5 stand here.\n\n- 2\n\n  Unique words 6 stand here.\n\n- 2\n\n  Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 1 | 0 |\n| 2 | 0 | 2 |\n| 1 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n| 0 | 0 | 1 |\n| 1 | 2 | 1 |\n\nUnique words 8 stand here.\n"), upload: text("Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n\n- 1\n\n  Unique words 4 stand here.\n\n- 0\n\n  Unique words 5 stand here.\n\n- 0\n\n  Unique words 6 stand here.\n\n- 1\n\n  Unique words 7 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 0 |\n| 0 | 0 | 2 |\n| 1 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 1 | 0 | 0 |\n| 0 | 0 | 1 |\n| 0 | 2 | 1 |\n\n2\n\nUnique words 8 stand here.\n\n2\n"),
 			someUnpaired: true,
 			keeps:        func(_ int, text string) bool { return strings.HasPrefix(text, "Unique words") }},
 		{name: "4,000 paragraphs of one text, each holding an object-valued attribute of its own that the upload drops",
-			live: repeated(4_000, same, ""), upload: repeated(4_000, same, ""), liveObjects: byIndex, timed: true, fresh: true},
+			live: document(repeated(4_000, same, "")), upload: document(repeated(4_000, same, "")), liveObjects: byIndex, timed: true, fresh: true},
 		{name: "256 paragraphs of equal-length texts of one unkeyed FNV-1a hash, with one paragraph inserted",
-			live: repeated(256, collision, ""), upload: repeated(256, collision, "Inserted paragraph."), timed: true},
+			live: document(repeated(256, collision, "")), upload: document(repeated(256, collision, "Inserted paragraph.")), timed: true},
 		{name: "two unique paragraphs and one quote nesting 15,000 equal paragraphs, uploaded as the paragraphs swapped among 5,001 quotes of another paragraph",
-			live: descent.String(), upload: descentUpload.String(), timed: true, someUnpaired: true, walks: true},
+			live: func() *Node {
+				return synthDoc(paragraph("A"), paragraph("B"), blockquote(blockquote(copies(15_000, "X")()...)))
+			}, upload: document(descentUpload), timed: true, someUnpaired: true, walks: true},
 		{name: "4,000 named callouts each holding one shared paragraph and one of its own, each uploaded with the two swapped",
-			live: named.String(), upload: swapped.String(), timed: true, someUnpaired: true, walks: true},
+			live: document(repeated(4_000, sharedFirst, "")), upload: document(repeated(4_000, sharedLast, "")), timed: true, someUnpaired: true, walks: true},
 		{name: "4,096 equal paragraphs uploaded as 8,192 equal ones of another text",
-			live: copies(4_096, "Old.\n\n"), upload: copies(8_192, "New.\n\n"), timed: true, limit: 5 * time.Second, someUnpaired: true},
+			live: document(copies(4_096, "Old.")), upload: document(copies(8_192, "New.")), timed: true, limit: 5 * time.Second, someUnpaired: true},
 		{name: "1,600 equal paragraphs uploaded as 3,200 equal ones of another text, whose grid the budget only just holds",
-			live: copies(1_600, "Old.\n\n"), upload: copies(3_200, "New.\n\n")},
+			live: document(copies(1_600, "Old.")), upload: document(copies(3_200, "New."))},
 		{name: "3,200 paragraphs of two texts in random order uploaded as 9,792 of the same two, the slowest shape found",
-			live: repeated(3_200, eitherOf(1), ""), upload: repeated(9_792, eitherOf(2), ""), someUnpaired: true, walks: true},
+			live: document(repeated(3_200, eitherOf(1), "")), upload: document(repeated(9_792, eitherOf(2), "")), someUnpaired: true, walks: true},
 		{name: "4,096 equal list items uploaded as 8,192 equal ones of another text",
-			live: copies(4_096, "- Old.\n"), upload: copies(8_192, "- New.\n"), timed: true, someUnpaired: true},
+			live: document(items(4_096, "Old.")), upload: document(items(8_192, "New.")), timed: true, someUnpaired: true},
 		{name: "4,096 equal table rows uploaded as 8,190 equal ones of another text",
-			live: rows(4_096, "| Old. |\n"), upload: rows(8_190, "| New. |\n"), timed: true, someUnpaired: true},
+			live: document(rows(4_096, "Old.")), upload: document(rows(8_190, "New.")), timed: true, someUnpaired: true},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
-			live := alignCostTree(t, shape.live, shape.liveObjects)
-			next, err := parseUnstamped(shape.upload, NewWriteBudget())
-			if err != nil {
-				t.Fatal(err)
-			}
+			live, next := alignCostTree(t, shape.live(), shape.liveObjects), shape.upload()
 			written := writtenBlockIDs(next)
 			visits := &readingWalks{}
 			started := time.Now()
@@ -224,15 +255,15 @@ func TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks(t *tes
 
 func TestTheSearchOfAChangedShapeTakesAtMostFourTimesTheStepsOfTheUnchangedOne(t *testing.T) {
 	t.Parallel()
-	for _, shape := range []struct{ name, live, upload string }{
+	for _, shape := range []alignSample{
 		{name: "4,096 equal lines, all replaced", live: shortcutLines(4_096, shortcutText("a")), upload: shortcutLines(4_096, shortcutText("b"))},
 		{name: "32 rows, each with its status line changed", live: shortcutRows(32, shortcutText("Status: open")), upload: shortcutRows(32, shortcutText("Status: done"))},
 		{name: "256 rows, each with its status line changed", live: shortcutRows(256, shortcutText("Status: open")), upload: shortcutRows(256, shortcutText("Status: done"))},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
-			steps := func(over string, options alignOptions) int {
-				live, next := alignSample{shape.name, over, shape.upload}.trees(t)
+			steps := func(over *Node, options alignOptions) int {
+				live, next := alignSample{shape.name, over, shape.upload}.trees()
 				return alignProbedForTest(live, next, writtenBlockIDs(next), alignBudget, options).charged
 			}
 			changed, unchanged := steps(shape.live, alignOptions{}), steps(shape.upload, alignOptions{noCertainPairs: true})
@@ -246,19 +277,18 @@ func TestTheSearchOfAChangedShapeTakesAtMostFourTimesTheStepsOfTheUnchangedOne(t
 
 //nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestAnUploadOfManyTiedReadingsAllocatesAtMostTwiceWhatOneOfTwoDoes(t *testing.T) {
-	var quoted strings.Builder
+	quoted := blockquote()
 	for index := range 10_000 {
-		fmt.Fprintf(&quoted, "> Unique paragraph %d.\n>\n", index)
+		quoted.Children = append(quoted.Children, paragraph(fmt.Sprintf("Unique paragraph %d.", index)))
+	}
+	document := func(same int, before, after []*Node) *Node {
+		copies := shortcutCopies(same, shortcutText("Same."))
+		return synthDoc(slices.Concat([]*Node{cloneNode(quoted), paragraph("Start unique.")}, before, copies, after, []*Node{paragraph("End unique.")})...)
 	}
 	allocated := func(copies int) uint64 {
 		t.Helper()
-		same := strings.Repeat("Same.\n\n", copies)
-		kept := strings.Repeat("Same.\n\n", copies/2)
-		live := alignCostTree(t, quoted.String()+"\nStart unique.\n\n## Alpha x\n\n## Beta y\n\n"+same+"End unique.\n", nil)
-		next, err := parseUnstamped(quoted.String()+"\nStart unique.\n\n"+kept+"## Gamma u\n\n## Delta v\n\nEnd unique.\n", NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
+		live := alignCostTree(t, document(copies, []*Node{heading(2, "Alpha x"), heading(2, "Beta y")}, nil), nil)
+		next := document(copies/2, nil, []*Node{heading(2, "Gamma u"), heading(2, "Delta v")})
 		written := writtenBlockIDs(next)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
@@ -278,26 +308,17 @@ func TestAnUploadOfManyTiedReadingsAllocatesAtMostTwiceWhatOneOfTwoDoes(t *testi
 
 //nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestSmallAmbiguousPartsShareTheUploadsSearchStorage(t *testing.T) {
-	var fixed strings.Builder
-	for index := range 10_000 {
-		fmt.Fprintf(&fixed, "Unique filler %d.\n\n", index)
-	}
+	fixed := shortcutCopies(10_000, func(index int) string { return fmt.Sprintf("Unique filler %d.", index) })
 	allocated := func(parts int) uint64 {
 		t.Helper()
-		var beforeText, afterText strings.Builder
-		beforeText.WriteString(fixed.String())
-		afterText.WriteString(fixed.String())
+		beforeEdit, next := synthDoc(slices.Clone(fixed)...), cloneNode(synthDoc(fixed...))
 		for index := range parts {
 			same := fmt.Sprintf("Repeated in part %d.", index)
 			id := fmt.Sprintf("part-%d", index)
-			beforeText.WriteString(alignRowCallout(id, same, same) + "\n\n")
-			afterText.WriteString(alignRowCallout(id, same, fmt.Sprintf("Edited in part %d.", index)) + "\n\n")
+			beforeEdit.Children = append(beforeEdit.Children, drawnTyped("callout", id, nil, paragraph(same), paragraph(same)))
+			next.Children = append(next.Children, drawnTyped("callout", id, nil, paragraph(same), paragraph(fmt.Sprintf("Edited in part %d.", index))))
 		}
-		live := alignCostTree(t, beforeText.String(), nil)
-		next, err := parseUnstamped(afterText.String(), NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
+		live := alignCostTree(t, beforeEdit, nil)
 		written := writtenBlockIDs(next)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
@@ -327,11 +348,8 @@ func TestSmallAmbiguousPartsShareTheUploadsSearchStorage(t *testing.T) {
 
 func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
 	t.Parallel()
-	live := alignCostTree(t, "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n- 0\n\n  Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 0 |\n| 0 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 2 | 0 |\n\nUnique words 5 stand here.\n", nil)
-	next, err := parseUnstamped("2\n\nUnique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n- 0\n\n  Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 1 |\n| 0 | 0 | 1 |\n\n1\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 1 | 0 |\n\nUnique words 5 stand here.\n", NewWriteBudget())
-	if err != nil {
-		t.Fatal(err)
-	}
+	live := alignCostTree(t, recordedWithoutIDs(t, "Unique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n- 0\n\n  Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 0 |\n| 0 | 0 | 0 |\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 2 | 0 |\n\nUnique words 5 stand here.\n"), nil)
+	next := recordedWithoutIDs(t, "2\n\nUnique words 2 stand here.\n\n- 2\n\n  Unique words 3 stand here.\n- 0\n\n  Unique words 4 stand here.\n\n| A | B | C |\n| --- | --- | --- |\n| 2 | 1 | 1 |\n| 0 | 0 | 1 |\n\n1\n\n| A | B | C |\n| --- | --- | --- |\n| 0 | 1 | 0 |\n\nUnique words 5 stand here.\n")
 	written := writtenBlockIDs(next)
 	table := live.Children[2]
 	phase := func(got *alignedUpload, name readingPhase) (alignedPhase, bool) {
@@ -375,17 +393,13 @@ func TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn(t *testing.T) {
 
 //nolint:paralleltest // it reads the process's allocation counters (runtime.ReadMemStats), which tests running beside it would move.
 func TestAnUploadWhoseLinksPassTheBudgetAllocatesNoneOfThem(t *testing.T) {
-	equal := strings.Repeat("Same.\n\n", 3_000)
-	document := func(first, middle, last string) string {
-		return first + "\n\n" + equal + middle + "\n\n" + equal + last + "\n"
+	document := func(first, middle, last string) *Node {
+		equal := func() []*Node { return shortcutCopies(3_000, shortcutText("Same.")) }
+		return synthDoc(slices.Concat([]*Node{paragraph(first)}, equal(), []*Node{paragraph(middle)}, equal(), []*Node{paragraph(last)})...)
 	}
 	live := alignCostTree(t, document("Start unique.", "Middle unique.", "End unique."), nil)
-	allocated := func(markdown string) uint64 {
+	allocated := func(next *Node) uint64 {
 		t.Helper()
-		next, err := parseUnstamped(markdown, NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
 		written := writtenBlockIDs(next)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
@@ -451,23 +465,7 @@ func alignCostContent(t *testing.T, block *Node) string {
 	return string(encoded)
 }
 
-func mostShortParagraphs(t *testing.T) int {
-	t.Helper()
-	measure := func(count int) DocumentSize {
-		var markdown strings.Builder
-		for index := range count {
-			fmt.Fprintf(&markdown, "Short-%05d.\n\n", index)
-		}
-		return MeasureDocument(markdown.String())
-	}
-	one, two := measure(1), measure(2)
-	elements, bytes := two.Elements-one.Elements, two.Bytes-one.Bytes
-	most := min((MaxDocumentElements-(one.Elements-elements))/elements, (MaxDocumentBytes-(one.Bytes-bytes))/bytes)
-	if size := measure(most); size.Bytes > MaxDocumentBytes || size.TooHeavy() {
-		t.Fatalf("%d short paragraphs measure %+v, past what one upload may send", most, size)
-	}
-	return most
-}
+const mostShortParagraphs = MaxDocumentElements / 4
 
 func firstHalfReversed(count int, text func(int) string, repeated string) []string {
 	texts := make([]string, count)
@@ -488,18 +486,16 @@ func firstHalfReversed(count int, text func(int) string, repeated string) []stri
 	return upload
 }
 
-func alignCostTree(t *testing.T, markdown string, object func(int) float64) *Node {
+func alignCostTree(t *testing.T, tree *Node, object func(int) float64) *Node {
 	t.Helper()
-	parsed, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree = cloneNode(tree)
+	EnsureBlockIDs(tree)
 	if object == nil {
-		return StripAnchorMarks(parsed)
+		return StripAnchorMarks(tree)
 	}
 	doc := crdt.New()
 	frag := doc.GetXmlFragment("prosemirror")
-	writeUpdate(t, doc, frag, parsed)
+	writeUpdate(t, doc, frag, tree)
 	doc.Transact(func(txn *crdt.Transaction) {
 		for index, child := range frag.Children() {
 			if paragraph, ok := child.(*crdt.YXmlElement); ok && paragraph.NodeName == "paragraph" {

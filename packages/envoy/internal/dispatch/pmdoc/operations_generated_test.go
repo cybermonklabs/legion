@@ -43,6 +43,15 @@ func (g *operationGen) document() *Node {
 	if err != nil {
 		panic(err)
 	}
+	return g.disturbed(doc)
+}
+
+func (g *operationGen) recordedDocument(t testing.TB) *Node {
+	t.Helper()
+	return g.disturbed(recordedWithIDs(t, g.markdown(3+g.IntN(8)), g.mint))
+}
+
+func (g *operationGen) disturbed(doc *Node) *Node {
 	Walk(doc, func(node *Node) bool {
 		if last := len(node.Children) - 1; (node.Type == "paragraph" || node.Type == "heading") && last >= 0 && node.Children[last].Type == "text" && g.IntN(6) == 0 {
 			node.Children = append(node.Children, []*Node{
@@ -94,9 +103,9 @@ type operationArgs struct {
 	with    *Node
 }
 
-func (g *operationGen) args(doc *Node, on string) operationArgs {
+func (g *operationGen) args(doc *Node, on string, fragment func() *Node) operationArgs {
 	from := g.IntN(Size(doc)+7) - 3
-	args := operationArgs{id: "absent", opening: from, over: Range{From: from, To: from + g.IntN(60)}, after: g.IntN(2) == 0, index: g.IntN(4) - 1, with: g.fragment()}
+	args := operationArgs{id: "absent", opening: from, over: Range{From: from, To: from + g.IntN(60)}, after: g.IntN(2) == 0, index: g.IntN(4) - 1, with: fragment()}
 	texts, blocks, anywhere := 0, 0, g.IntN(6) == 0
 	walk(doc, func(node *Node, _ []int, pos, end int) bool {
 		if isTextblock(node.Type) {
@@ -293,82 +302,148 @@ func requireOperationsLikeOnesOfTheirOwn(t *testing.T, seed uint64, done, refuse
 	g := &operationGen{Rand: rand.New(rand.NewPCG(20261230, seed))}
 	first := g.document()
 	firstBefore := cloneNode(first)
-	valid := validOf(t, first).ForEdits()
-	texts, priorTexts := NewBlockTexts(first), BlockText(first)
-	var splits MarkSplits
+	edited := newEditedDocument(t, first)
 	for step := range 10 {
-		doc := valid.doc
-		own := validOf(t, cloneNode(doc))
-		same := func(what string, got, want []any) {
-			t.Helper()
-			if reflect.DeepEqual(got, want) {
-				return
-			}
-			if got, want := described(got...), described(want...); got != want && withFreshIDsNumbered(got) != withFreshIDsNumbered(want) {
-				t.Fatalf("seed %d step %d: %s answers\n%s\nwant\n%s\nover %s", seed, step, what, got, want, described(own.doc))
-			}
-		}
-		sameEach := func(what string, got, want map[string][]any) {
-			t.Helper()
-			for name := range want {
-				same(name+" "+what, got[name], want[name])
-			}
-		}
-		wantSplits := map[MarkRef]bool{}
-		for _, mark := range ListMarks(own.doc) {
-			wantSplits[mark.MarkRef] = mark.Split
-		}
-		same("MarkSplits", all(splits.Of(doc)), all(wantSplits))
-		finder, whole := valid.EditQuoteFinder(), newWholeSearch(own)
-		for range 4 {
-			quote, args := g.quote(doc), g.args(doc, g.one("", "table"))
-			var occurrence *int
-			if g.IntN(2) == 0 {
-				occurrence = new(g.IntN(5) - 1)
-			}
-			want := placesOf(own, quote, occurrence, args)
-			maps.Copy(want, placesWalked(own.doc, args))
-			sameEach(fmt.Sprintf("of %q and %+v", quote, args), placesOf(valid, quote, occurrence, args), want)
-			sameEach(fmt.Sprintf("%q", quote), stepsRead(quote, finder.stepMatches, finder), stepsRead(quote, whole.step, whole.finder))
-			sameEach(fmt.Sprintf("of %q at %v", quote, occurrence), editAnswers(finder, quote, occurrence), whole.answers(quote, occurrence))
-		}
-		index, inside := g.IntN(len(doc.Children)), []*Node{paragraph("x")}
-		for _, added := range []*Node{nil, {Type: "text", Text: "x"}, {Type: "list_item", Children: inside}, {Type: "paragraph", Children: inside}} {
-			bad := &Node{Type: "doc", Children: slices.Concat(doc.Children[:index], []*Node{added}, doc.Children[index:])}
-			_, err := valid.Edited(bad, "test")
-			_, want := ValidateDocument(bad, "test")
-			same(fmt.Sprintf("Edited with %+v", added), all(err), all(want))
-		}
+		doc := edited.valid.doc
+		edited.own, edited.where = validOf(t, cloneNode(doc)), fmt.Sprintf("seed %d step %d", seed, step)
+		edited.requirePlaces(t, g, g.fragment)
 
 		operation := generatedOperations[max(0, g.IntN(len(generatedOperations)+3)-3)]
-		args := g.args(doc, operation.on)
+		args := g.args(doc, operation.on, g.fragment)
 		ownArgs := args
 		ownArgs.with = cloneNode(args.with)
 		what := fmt.Sprintf("%s of %+v with %s", operation.name, args, described(args.with))
-		got := operation.run(valid, args)
-		same("the document given to "+what, all(doc), all(own.doc))
-		same(what, got, operation.run(own, ownArgs))
+		got := operation.run(edited.valid, args)
+		edited.same(t, "the document given to "+what, all(doc), all(edited.own.doc))
+		edited.same(t, what, got, operation.run(edited.own, ownArgs))
 		tree := got[0].(*Node)
 		if tree == nil {
 			refused[operation.name]++
 			continue
 		}
 		done[operation.name]++
-		next, err := valid.Edited(tree, "test")
-		_, wantErr := ValidateDocument(tree, "test")
-		if same("Edited after "+what, all(err), all(wantErr)); err != nil {
-			t.Fatalf("seed %d step %d: %s made a document that is not valid: %v", seed, step, what, err)
-		}
-		gained, added := texts.Next(tree)
-		wantGained, wantTexts := BlocksGainingText(priorTexts, tree)
-		wantAdded := slices.DeleteFunc(slices.Sorted(maps.Keys(wantTexts)), func(id string) bool {
-			_, held := priorTexts[id]
-			return held
-		})
-		same("BlockTexts after "+what, all(gained, slices.Sorted(slices.Values(added))), all(wantGained, wantAdded))
-		valid, priorTexts = next, wantTexts
+		edited.next(t, what, tree)
 	}
 	if !first.EqualWithBlockIDs(firstBefore) {
 		t.Fatalf("seed %d: the operations changed the first document to %s, which was %s", seed, described(first), described(firstBefore))
 	}
+}
+
+func TestEveryPlaceAnswersAsOverADocumentOfItsOwn(t *testing.T) {
+	t.Parallel()
+	for seed := range uint64(16) {
+		g := &operationGen{Rand: rand.New(rand.NewPCG(20270101, seed))}
+		first := g.recordedDocument(t)
+		for draw := range 10 {
+			edited := newEditedDocument(t, cloneNode(first))
+			for step := range 10 {
+				edited.own, edited.where = validOf(t, cloneNode(edited.valid.doc)), fmt.Sprintf("seed %d draw %d step %d", seed, draw, step)
+				edited.requirePlaces(t, g, func() *Node { return nil })
+				edited.next(t, "a change", g.changed(edited.valid.doc))
+			}
+		}
+	}
+}
+
+func (g *operationGen) changed(doc *Node) *Node {
+	blocks, at := slices.Clone(doc.Children), g.IntN(len(doc.Children))
+	block := blocks[at]
+	switch change := g.IntN(4); {
+	case change == 0 && len(blocks) > 1:
+		blocks = slices.Delete(blocks, at, at+1)
+	case change == 1:
+		blocks = slices.Delete(blocks, at, at+1)
+		blocks = slices.Insert(blocks, g.IntN(len(blocks)+1), block)
+	case change == 2:
+		block = cloneNode(block)
+		Walk(block, func(node *Node) bool {
+			if node.Type == "text" && g.IntN(2) == 0 {
+				node.Text += " gamma"
+			}
+			return true
+		})
+		blocks[at] = block
+	default:
+		added := paragraph("two alpha")
+		added.SetID(g.mint())
+		blocks = slices.Insert(blocks, at, added)
+	}
+	return &Node{Type: "doc", Children: blocks}
+}
+
+type editedDocument struct {
+	valid, own ValidDocument
+	where      string
+	texts      *BlockTexts
+	priorTexts map[string]string
+	splits     MarkSplits
+}
+
+func newEditedDocument(t *testing.T, first *Node) *editedDocument {
+	t.Helper()
+	return &editedDocument{valid: validOf(t, first).ForEdits(), texts: NewBlockTexts(first), priorTexts: BlockText(first)}
+}
+
+func (e *editedDocument) same(t *testing.T, what string, got, want []any) {
+	t.Helper()
+	if reflect.DeepEqual(got, want) {
+		return
+	}
+	if got, want := described(got...), described(want...); got != want && withFreshIDsNumbered(got) != withFreshIDsNumbered(want) {
+		t.Fatalf("%s: %s answers\n%s\nwant\n%s\nover %s", e.where, what, got, want, described(e.own.doc))
+	}
+}
+
+func (e *editedDocument) sameEach(t *testing.T, what string, got, want map[string][]any) {
+	t.Helper()
+	for name := range want {
+		e.same(t, name+" "+what, got[name], want[name])
+	}
+}
+
+func (e *editedDocument) requirePlaces(t *testing.T, g *operationGen, fragment func() *Node) {
+	t.Helper()
+	doc := e.valid.doc
+	wantSplits := map[MarkRef]bool{}
+	for _, mark := range ListMarks(e.own.doc) {
+		wantSplits[mark.MarkRef] = mark.Split
+	}
+	e.same(t, "MarkSplits", all(e.splits.Of(doc)), all(wantSplits))
+	finder, whole := e.valid.EditQuoteFinder(), newWholeSearch(e.own)
+	for range 4 {
+		quote, args := g.quote(doc), g.args(doc, g.one("", "table"), fragment)
+		var occurrence *int
+		if g.IntN(2) == 0 {
+			occurrence = new(g.IntN(5) - 1)
+		}
+		want := placesOf(e.own, quote, occurrence, args)
+		maps.Copy(want, placesWalked(e.own.doc, args))
+		e.sameEach(t, fmt.Sprintf("of %q and %+v", quote, args), placesOf(e.valid, quote, occurrence, args), want)
+		e.sameEach(t, fmt.Sprintf("%q", quote), stepsRead(quote, finder.stepMatches, finder), stepsRead(quote, whole.step, whole.finder))
+		e.sameEach(t, fmt.Sprintf("of %q at %v", quote, occurrence), editAnswers(finder, quote, occurrence), whole.answers(quote, occurrence))
+	}
+	index, inside := g.IntN(len(doc.Children)), []*Node{paragraph("x")}
+	for _, added := range []*Node{nil, {Type: "text", Text: "x"}, {Type: "list_item", Children: inside}, {Type: "paragraph", Children: inside}} {
+		bad := &Node{Type: "doc", Children: slices.Concat(doc.Children[:index], []*Node{added}, doc.Children[index:])}
+		_, err := e.valid.Edited(bad, "test")
+		_, want := ValidateDocument(bad, "test")
+		e.same(t, fmt.Sprintf("Edited with %+v", added), all(err), all(want))
+	}
+}
+
+func (e *editedDocument) next(t *testing.T, what string, tree *Node) {
+	t.Helper()
+	next, err := e.valid.Edited(tree, "test")
+	_, wantErr := ValidateDocument(tree, "test")
+	if e.same(t, "Edited after "+what, all(err), all(wantErr)); err != nil {
+		t.Fatalf("%s: %s made a document that is not valid: %v", e.where, what, err)
+	}
+	gained, added := e.texts.Next(tree)
+	wantGained, wantTexts := BlocksGainingText(e.priorTexts, tree)
+	wantAdded := slices.DeleteFunc(slices.Sorted(maps.Keys(wantTexts)), func(id string) bool {
+		_, held := e.priorTexts[id]
+		return held
+	})
+	e.same(t, "BlockTexts after "+what, all(gained, slices.Sorted(slices.Values(added))), all(wantGained, wantAdded))
+	e.valid, e.priorTexts = next, wantTexts
 }

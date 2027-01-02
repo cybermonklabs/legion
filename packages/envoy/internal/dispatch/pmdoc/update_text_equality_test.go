@@ -61,10 +61,7 @@ func TestEqualYTextPTextAnswersTheDeltaComparison(t *testing.T) {
 	texts := 0
 	for _, document := range corpusMarkdown(t) {
 		t.Run(document.name, func(t *testing.T) {
-			tree, err := Parse(document.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
+			tree := recorded(t, document.markdown)
 			EnsureBlockIDs(tree)
 			doc := crdt.New(crdt.WithClientID(3))
 			frag := doc.GetXmlFragment("prosemirror")

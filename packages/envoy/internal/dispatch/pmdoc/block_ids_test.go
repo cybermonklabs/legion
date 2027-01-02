@@ -423,10 +423,7 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 	t.Parallel()
 	parse := func(markdown string, ids ...string) *Node {
 		t.Helper()
-		tree, err := Parse(markdown)
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := recorded(t, markdown)
 		for index, id := range ids {
 			if id != "" {
 				tree.Children[index].Attrs.BlockID = Some(id)

@@ -170,18 +170,12 @@ func walkTestTrees(t *testing.T) []namedTree {
 		if err != nil {
 			t.Fatal(err)
 		}
-		doc, err := Parse(lineending.ToLF(string(raw)))
-		if err != nil {
-			t.Fatalf("%s: %v", path, err)
-		}
+		doc := recorded(t, lineending.ToLF(string(raw)))
 		trees = append(trees, namedTree{"corpus/" + filepath.Base(path), doc})
 	}
 
 	for _, fx := range loadFixtures(t) {
-		doc, err := Parse(lineending.ToLF(fx.Markdown))
-		if err != nil {
-			t.Fatalf("fixture %s: %v", fx.Name, err)
-		}
+		doc := recorded(t, lineending.ToLF(fx.Markdown))
 		trees = append(trees, namedTree{"fixture/" + fx.Name + "/markdown", doc})
 		if len(fx.PMJSON) == 0 || string(fx.PMJSON) == "null" {
 			continue
@@ -195,14 +189,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 
 	trees = append(trees, syntheticWalkTrees(t)...)
 
-	markdown := generatedMarkdown()
-	if len(markdown) < 400_000 {
-		t.Fatalf("generated markdown is %d bytes, want at least 400,000", len(markdown))
-	}
-	generated, err := Parse(lineending.ToLF(markdown))
-	if err != nil {
-		t.Fatalf("generated document: %v", err)
-	}
+	generated := walkDocument()
 	depth := treeDepth(generated)
 	if depth < 10 {
 		t.Fatalf("generated document is %d levels deep, want at least 10", depth)
@@ -212,7 +199,7 @@ func walkTestTrees(t *testing.T) []namedTree {
 		nodes++
 		return true
 	})
-	t.Logf("generated document: %d bytes of markdown, %d nodes, %d levels deep", len(markdown), nodes, depth)
+	t.Logf("generated document: %d nodes, %d levels deep", nodes, depth)
 	return append(trees, namedTree{"generated", generated})
 }
 
@@ -321,78 +308,69 @@ var walkWords = []string{
 	"\U0001FA0Atile",
 }
 
-func walkSentence(r *rand.Rand) string {
-	words := make([]string, 8+r.IntN(12))
+func walkSentence(r *rand.Rand) []*Node {
+	words := make([][]*Node, 8+r.IntN(12))
 	for index := range words {
 		word := walkWords[r.IntN(len(walkWords))]
 		switch r.IntN(24) {
 		case 0:
-			word = "**" + word + "**"
+			words[index] = runs(word, strongMark())
 		case 1:
-			word = "_" + word + "_"
+			words[index] = runs(word, emphasisMark("_"))
 		case 2:
-			word = "`" + word + "`"
+			words[index] = runs(word, codeMark())
 		case 3:
-			word = "~~" + word + "~~"
+			words[index] = runs(word, Mark{Type: "strike_through"})
 		case 4:
-			word = fmt.Sprintf("[%s](https://example.com/w%d)", word, r.IntN(1000))
-		}
-		words[index] = word
-	}
-	return strings.Join(words, " ") + "."
-}
-
-func walkParagraph(b *strings.Builder, r *rand.Rand) {
-	for sentence := range 3 + r.IntN(3) {
-		if sentence > 0 {
-			b.WriteByte(' ')
-		}
-		b.WriteString(walkSentence(r))
-	}
-	b.WriteString("\n\n")
-}
-
-func walkNestedList(b *strings.Builder, r *rand.Rand, indent string, depth int) {
-	for item := range 2 {
-		b.WriteString(indent + "- " + walkSentence(r) + "\n")
-		if item == 0 && depth > 1 {
-			walkNestedList(b, r, indent+"  ", depth-1)
+			words[index] = runs(word, linkMark(fmt.Sprintf("https://example.com/w%d", r.IntN(1000)), Null[string]()))
+		default:
+			words[index] = runs(word)
 		}
 	}
+	return joinedRuns("", joinedRuns(" ", words...), runs("."))
 }
 
-func walkQuotedOrderedList(b *strings.Builder, r *rand.Rand, indent string, depth int) {
-	for item := 1; item <= 2; item++ {
-		fmt.Fprintf(b, "> %s%d. %s\n", indent, item, walkSentence(r))
-		if item == 1 && depth > 1 {
-			walkQuotedOrderedList(b, r, indent+"   ", depth-1)
-		}
+func walkParagraph(r *rand.Rand) *Node {
+	sentences := make([][]*Node, 3+r.IntN(3))
+	for index := range sentences {
+		sentences[index] = walkSentence(r)
 	}
+	return synthParagraph(joinedRuns(" ", sentences...)...)
 }
 
-func generatedMarkdown() string {
+func walkNestedList(r *rand.Rand, depth int, list func(items ...*Node) *Node) *Node {
+	first := listItem(false, synthParagraph(walkSentence(r)...))
+	if depth > 1 {
+		first.Children = append(first.Children, walkNestedList(r, depth-1, list))
+	}
+	return list(first, listItem(false, synthParagraph(walkSentence(r)...)))
+}
+
+const walkSections = 57
+
+func walkDocument() *Node {
 	r := rand.New(rand.NewPCG(641, 2026))
-	var b strings.Builder
-	for section := 0; b.Len() < 420_000; section++ {
-		fmt.Fprintf(&b, "## Section %d %s\n\n", section, walkSentence(r))
-		for range 3 {
-			walkParagraph(&b, r)
-		}
-		walkNestedList(&b, r, "", 6)
-		b.WriteString("\n")
-		walkParagraph(&b, r)
-		walkQuotedOrderedList(&b, r, "", 5)
-		b.WriteString("\n| Column | Owner | State | Note |\n| --- | --- | --- | --- |\n")
-		for range 6 {
-			fmt.Fprintf(&b, "| %s | %s | %s | %s |\n", walkWords[r.IntN(len(walkWords))], walkWords[r.IntN(len(walkWords))], walkWords[r.IntN(len(walkWords))], walkSentence(r))
-		}
-		b.WriteString("\n")
-		walkParagraph(&b, r)
-		fmt.Fprintf(&b, ":::callout{#walk-callout-%d kind=\"note\" title=\"Section %d\"}\n%s\n\n", section, section, walkSentence(r))
-		walkNestedList(&b, r, "", 2)
-		b.WriteString(":::\n\n---\n\n")
+	bullets := func(items ...*Node) *Node { return bulletList(false, items...) }
+	ordered := func(items ...*Node) *Node {
+		return &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: items}
 	}
-	return b.String()
+	word := func() []*Node { return runs(walkWords[r.IntN(len(walkWords))]) }
+	doc := synthDoc()
+	for section := range walkSections {
+		title := heading(2, "")
+		title.Children = joinedRuns("", runs(fmt.Sprintf("Section %d ", section)), walkSentence(r))
+		doc.Children = append(doc.Children, title, walkParagraph(r), walkParagraph(r), walkParagraph(r),
+			walkNestedList(r, 6, bullets), walkParagraph(r), blockquote(walkNestedList(r, 5, ordered)))
+		rows := [][][]*Node{{runs("Column"), runs("Owner"), runs("State"), runs("Note")}}
+		for range 6 {
+			rows = append(rows, [][]*Node{word(), word(), word(), walkSentence(r)})
+		}
+		note := BlockValues{"kind": "note", "title": fmt.Sprintf("Section %d", section)}
+		doc.Children = append(doc.Children, tableOfRuns(rows...), walkParagraph(r),
+			drawnTyped("callout", fmt.Sprintf("walk-callout-%d", section), note, synthParagraph(walkSentence(r)...), walkNestedList(r, 2, bullets)), rule())
+	}
+	EnsureBlockIDs(doc)
+	return doc
 }
 
 func blockquoteChains(depth, nodes int) *Node {
@@ -418,10 +396,7 @@ func blockquoteChains(depth, nodes int) *Node {
 var positionedWalkSink int
 
 func BenchmarkPositionedWalk(b *testing.B) {
-	generated, err := Parse(lineending.ToLF(generatedMarkdown()))
-	if err != nil {
-		b.Fatal(err)
-	}
+	generated := walkDocument()
 	for _, bench := range []struct {
 		name string
 		doc  *Node
@@ -563,11 +538,7 @@ func TestWalkMatchesTheReferenceWalkOnACorpus(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", name, err)
 		}
-		parsed, err := Parse(lineending.ToLF(string(raw)))
-		if err != nil {
-			t.Errorf("%s: Parse refused it: %v", name, err)
-			continue
-		}
+		parsed := recorded(t, lineending.ToLF(string(raw)))
 
 		count, first, census := checkWalkedTree(parsed)
 		parsedCensus.add(census)

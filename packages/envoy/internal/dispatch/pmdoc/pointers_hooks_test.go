@@ -5,7 +5,6 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -110,29 +109,19 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 
 // A claim's pointers are written in its opening line as markdown reads them, refused by name when
 // malformed, and kept through the browser's Yjs document.
+const (
+	pointerToRequirement = "dispatch://CORE-1/spec#b-r1"
+	pointerToHandbook    = "dispatch://CORE/artifact/handbook-md#b-d%C3%A9cision%3A1@v3"
+	malformedPointer     = "dispatch://CORE-1/artifact/spec#b-r1"
+)
+
+func claimServing(pointers ...string) *Node {
+	return synthDoc(&Node{Type: "claim", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"serves": append([]string{}, pointers...)}}, Children: []*Node{paragraph("It holds.")}})
+}
+
 func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	useTestBlockSchema(t, blockPointerTestSchema(nil))
-	const (
-		first  = "dispatch://CORE-1/spec#b-r1"
-		second = "dispatch://CORE/artifact/handbook-md#b-d%C3%A9cision%3A1@v3"
-	)
-	for _, tc := range []struct {
-		markdown string
-		want     []string
-	}{
-		{":::claim{#c1 serves=\"" + first + " " + second + "\"}\nIt holds.\n:::\n", []string{first, second}},
-		{":::claim{#c1 serves=\"\"}\nIt holds.\n:::\n", []string{}},
-	} {
-		tree, err := Parse(tc.markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", tc.markdown, err)
-		}
-		if got := tree.Children[0].Attrs.Block["serves"]; !reflect.DeepEqual(got, tc.want) {
-			t.Fatalf("parsed serves = %#v, want %#v", got, tc.want)
-		}
-		if rendered, err := Render(tree); err != nil || rendered != tc.markdown {
-			t.Fatalf("render = %q, %v; want %q", rendered, err, tc.markdown)
-		}
+	for _, tree := range []*Node{claimServing(pointerToRequirement, pointerToHandbook), claimServing()} {
 		doc := crdt.New()
 		fragment := doc.GetXmlFragment("prosemirror")
 		if err := doc.TransactE(func(txn *crdt.Transaction) error {
@@ -151,14 +140,13 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if err := read.Validate(); err != nil {
 			t.Fatalf("the claim read from Yjs is outside the schema: %v", err)
 		}
-		if rendered, err := Render(read); err != nil || rendered != tc.markdown {
-			t.Fatalf("Yjs claim round-trip = %q, %v; want %q", rendered, err, tc.markdown)
+		if !read.EqualWithBlockIDs(tree) {
+			t.Fatalf("Yjs claim round-trip = %s, want %s", described(read), described(tree))
 		}
 	}
-	const malformed = "dispatch://CORE-1/artifact/spec#b-r1"
-	_, err := Parse(":::claim{#c1 serves=\"" + malformed + "\"}\nIt holds.\n:::\n")
-	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `"serves"`) || !strings.Contains(err.Error(), malformed) {
-		t.Fatalf("parse a malformed pointer = %v, want a schema refusal naming serves and %s", err, malformed)
+	err := claimServing(malformedPointer).Validate()
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `"serves"`) || !strings.Contains(err.Error(), malformedPointer) {
+		t.Fatalf("validate a malformed pointer = %v, want a schema refusal naming serves and %s", err, malformedPointer)
 	}
 }
 
@@ -219,10 +207,7 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 	}
 	parse := func(markdown string) *Node {
 		t.Helper()
-		tree, err := Parse(markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", markdown, err)
-		}
+		tree := recorded(t, markdown)
 		return tree
 	}
 	claim := func(ref string) *Node {
@@ -363,11 +348,8 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 			if c.override {
 				t.Cleanup(CreateStagedForTest())
 			}
-			tree, err := Parse(":::plan_task{#run needs=\"dispatch://" + c.target + "/spec#b-build\"}\nRun it.\n:::\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+			tree := recorded(t, ":::plan_task{#run needs=\"dispatch://"+c.target+"/spec#b-build\"}\nRun it.\n:::\n")
+			err := CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 				target := BlockTarget{
 					Types: []string{"plan_task"}, Document: c.target + "/spec",
 					Issue: c.target, InIssueTree: c.inIssueTree,

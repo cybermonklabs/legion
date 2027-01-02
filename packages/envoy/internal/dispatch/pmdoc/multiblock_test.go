@@ -20,10 +20,7 @@ func TestMultiblockRangeIsTheTextblocksTheEditorReads(t *testing.T) {
 		{"more than 240 characters", long + "\n\nNext\n", long + " Next", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			doc, err := Parse(test.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
+			doc := recorded(t, test.markdown)
 			quote, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -224,11 +225,8 @@ func TestCheckBlockPointersAsksForARetryOnlyWhereNoPointerIsRefusedForGood(t *te
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			tree, err := Parse(":::plan_task{#t9 " + test.attribute + "=\"" + test.refs + "\"}\nDo it.\n:::\n")
-			if err != nil {
-				t.Fatalf("parse the pointers: %v", err)
-			}
-			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+			tree := recorded(t, ":::plan_task{#t9 "+test.attribute+"=\""+test.refs+"\"}\nDo it.\n:::\n")
+			err := CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 				found := make(map[string]BlockTarget)
 				for _, pointer := range pointers {
 					id := text.TargetID(pointer.Target)
@@ -308,10 +306,7 @@ const (
 
 func parsedPlan(t *testing.T, markdown string) *Node {
 	t.Helper()
-	tree, err := Parse(LineFeeds(markdown))
-	if err != nil {
-		t.Fatalf("Parse(%q): %v", markdown, err)
-	}
+	tree := recorded(t, lineending.ToLF(markdown))
 	return tree
 }
 

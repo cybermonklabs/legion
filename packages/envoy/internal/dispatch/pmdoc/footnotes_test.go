@@ -213,10 +213,7 @@ func TestABlocksTextIsNotCopiedForEachPieceOfIt(t *testing.T) {
 		return
 	}
 	inPieces := func(pieces int) *Node {
-		tree, err := Parse(strings.Repeat("`a` b ", pieces/2) + "`end`")
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := recorded(t, strings.Repeat("`a` b ", pieces/2)+"`end`")
 		EnsureBlockIDs(tree)
 		if len(tree.Children) != 1 || len(tree.Children[0].Children) != pieces+1 {
 			t.Fatalf("the fixture is no single block of %d pieces", pieces+1)
