@@ -178,6 +178,7 @@ func TestAnAuthorFilterFollowsTheAuthorShown(t *testing.T) {
 			}
 			for _, reader := range readers {
 				t.Run(fmt.Sprintf("%s by %s, at a past time %t", list.name, reader.name, past), func(t *testing.T) {
+					t.Parallel()
 					read := func(author, of string) authoredAnswer {
 						path := list.by(author, rig.entries[of])
 						if past {
