@@ -2382,6 +2382,7 @@ _RELEASE_ONE_MOVED = [
 
 # keep
 _TWOBUILD_SAME_DEDICATED = [
+    ["TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore"],
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
     ["TestAContinuationCrossesTheTwoBuildsAsThePreviousBuildDeclaresIt"],
@@ -2679,7 +2680,7 @@ dispatch_build_test(
     exclude_tests = [_ROLE_FAILURE_ROLLBACK],
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
-    shard_count = 19,
+    shard_count = 20,
     tag = "twobuild",
     tags = [
         "cpu:2",
