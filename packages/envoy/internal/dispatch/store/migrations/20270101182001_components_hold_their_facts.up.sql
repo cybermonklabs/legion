@@ -110,11 +110,6 @@ revoke execute on function public.components_take_facts(), public.components_mir
 create trigger components_take_facts before insert on public.components
   for each row when (num_nonnulls(new.made_at, new.changed_at, new.digest) = 0)
   execute function public.components_take_facts();
-create trigger components_mirror_facts after insert or update of made_at, changed_at, digest on public.components
-  for each row execute function public.components_mirror_facts();
 create constraint trigger components_drop_facts after delete on public.components
   deferrable initially deferred
   for each row execute function public.components_drop_facts();
-create trigger component_facts_mirror after insert or update of made_at, changed_at, digest or delete
-  on public.component_facts
-  for each row execute function public.component_facts_mirror();
