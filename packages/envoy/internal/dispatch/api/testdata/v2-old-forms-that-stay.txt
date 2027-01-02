@@ -14,7 +14,6 @@ GET /api/v2/agents/{session_id}/check-ins
 GET /api/v2/artifacts/{id}
 GET /api/v2/artifacts/{id}/blocks/{block_id}
 GET /api/v2/artifacts/{id}/changes
-GET /api/v2/artifacts/{id}/spec-form
 GET /api/v2/artifacts/{id}/versions
 GET /api/v2/artifacts/{id}/versions/{number}
 GET /api/v2/asks
