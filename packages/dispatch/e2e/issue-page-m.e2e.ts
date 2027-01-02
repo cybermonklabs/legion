@@ -181,7 +181,7 @@ import { ask as placedAsk } from "./tree-arrivals";
 import { focusedTreeRow, focusTreeRow } from "./tree-row-focus";
 import { operate } from "./tree-store";
 import { assertPageFits } from "./unclipped";
-import { asUser } from "./users";
+import { asUser, signIn } from "./users";
 
 test.use({ conversation: "rule" });
 
