@@ -78,6 +78,8 @@ func SeedProjectAccessWithAnswerer(t *testing.T, vault bool, custom core.Answere
 	return seedProjectAccess(t, vault, custom, apitest.SearchTestOptions{}, nil)
 }
 
+var ProjectAccessTracerForScratch pgx.QueryTracer
+
 func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching apitest.SearchTestOptions, register RegisterServer) ProjectAccessFixture {
 	t.Helper()
 	ctx := context.Background()
@@ -88,7 +90,7 @@ func seedProjectAccess(t *testing.T, vault bool, custom core.Answerer, searching
 		answering = custom
 	}
 	searching.Embedder, searching.SlotWait, searching.RelatedBound = embedder, apitest.PastTheRun, apitest.MeaningVerdictBound(t)
-	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching, Register: register})
+	rig := NewBrokerTokenRigOn(t, TestServerOptions{Answerer: answering, SearchTestOptions: searching, Register: register, Tracer: ProjectAccessTracerForScratch})
 	handler, database, deps, served := rig.Handler, rig.Database, rig.Deps, rig.Served
 	(*api.ServerSearchBoundForTest(served)) = apitest.PastTheRun
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
