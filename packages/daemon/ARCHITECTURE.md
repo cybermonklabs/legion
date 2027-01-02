@@ -308,6 +308,25 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
+- The native issue worker writes pull-request associations only from the issue's own current Dispatch row.
+  The workflow engine leaves link-bearing facts to that writer and records the highest revision the writer still needs to read.
+  A link notice records that debt before acknowledgment.
+  An admission pass takes no issue row lock for links.
+  The caller records debt for its detail and listing reads after admission commits.
+  The link writer claims a revision only if it covers both the recorded links and all known debt.
+  A read takes a ticket from the `outbox.id` sequence before the Dispatch call, with no transaction held open.
+  That sequence uses a cache of one so values follow allocation order across connections.
+  Every association writer takes the pull-request number locks before it changes links, including links stored under the other name of a renamed repository.
+  It records frees in the same transaction, with a value from the same sequence.
+  The link writer leaves links held by another issue in place and rolls back any attempted association whose free is newer than the read's ticket.
+  The free-order guarantee applies to daemons that record frees.
+  During a rolling upgrade, a gap pass repairs stale links left by an older daemon sharing the database.
+
+- When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
+  The issue worker applies events with separate workflow effects.
+  A link event is covered once a read of the issue records its link revision.
+  If links are the only effects still owed, the normal status retry advances the revision after that write commits.
+
 - A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
   Two passes read the waiting issues, the owed pass and the pass over a listing.
   Each also reads the project's order there, last and right before its transaction (`readOrderForPass`), because the event that carries the order can come after the event that freed the slot.
@@ -334,9 +353,6 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So does the owed pass that reads every issue again because Dispatch asked for it, also where another pass ran meanwhile.
 
 - Four kinds of event are held back until the daemon has read the order: `workflow.task.dependency_changed`, `plan.recorded`, `pull_request.finalized` and `issue.pull_request_attribution_changed`.
-
-- When reconciliation records a changed open status for an existing native workflow, the current Dispatch read advances its lifecycle revision only through a complete event range whose changes the read applies.
-  The issue worker applies events with separate workflow effects.
 
 - A write of an issue stores its whole row, so a writer that holds an older copy would undo what another writer committed meanwhile.
   The row counts its writes (`issues.row_version`), and a whole write from a copy that is older than another transaction's write is refused (`treelock.CheckIssueCopy`).

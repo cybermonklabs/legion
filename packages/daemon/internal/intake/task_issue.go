@@ -35,6 +35,7 @@ type IssueHint struct {
 	Lifecycle     bool
 	Priority      bool
 	ParentChanged bool
+	Links         bool
 }
 
 type taskRootReopen struct {
@@ -131,6 +132,10 @@ func (p taskLifecyclePayload) explicitStop() bool {
 func explicitStop(eventType string, changed []string, status string, rights *bool, labelChange string) bool {
 	return eventType == "issue.updated" && labelChange != "removed" && !statusChanged(eventType, changed) && status == "backlog" &&
 		rights != nil && *rights
+}
+
+func (p taskLifecyclePayload) changesLinks() bool {
+	return slices.Contains(p.Changed, "external_links")
 }
 
 func (p taskLifecyclePayload) changesPriority() bool {
@@ -844,7 +849,7 @@ func (reopen *TaskChildReopen) addFoldedCheck(result DispatchResultChanged, clos
 
 // ReadTaskIssueLifecycle takes the transition from the event Dispatch committed.
 func ReadTaskIssueLifecycle(ctx context.Context, read taskIssueEventReader, hint IssueHint) (TaskIssueLifecycle, DispatchIssue, error) {
-	if !hint.Lifecycle && !hint.ParentChanged {
+	if !hint.Lifecycle && !hint.ParentChanged && !hint.Links {
 		return TaskIssueLifecycle{}, DispatchIssue{}, nil
 	}
 	return ReadTaskIssueChange(ctx, read, hint)
@@ -1343,6 +1348,21 @@ func ReadNewestStatusChangeThrough(ctx context.Context, read func(context.Contex
 func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
 	issue string, after, through int64,
 ) (bool, error) {
+	return readStandingStatusHistory(ctx, read, issue, after, through, nil)
+}
+
+// ReadStandingStatusLinkHistory reports the status coverage and the last link
+// revision separately. The native worker must verify that revision was paid.
+func ReadStandingStatusLinkHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
+	issue string, after, through int64,
+) (covered bool, linksThrough int64, err error) {
+	covered, err = readStandingStatusHistory(ctx, read, issue, after, through, &linksThrough)
+	return covered, linksThrough, err
+}
+
+func readStandingStatusHistory(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error),
+	issue string, after, through int64, linksThrough *int64,
+) (bool, error) {
 	covered := true
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		if event.Type != "issue.updated" {
@@ -1363,6 +1383,12 @@ func StandingStatusReadCoversHistory(ctx context.Context, read func(context.Cont
 				if !dispatch.ByPerson(event.Actor.Actor, nil) || payload.Status == "" ||
 					payload.Status == "todo" || record.OutOfWorkflow(payload.Status) {
 					covered = false
+				}
+			case "external_links":
+				if linksThrough == nil {
+					covered = false
+				} else {
+					*linksThrough = max(*linksThrough, event.Seq)
 				}
 			default:
 				covered = false
@@ -1557,6 +1583,7 @@ func dispatchIssueEventHint(project, subject, topic, key string, id int64, data 
 			return IssueHint{}, fmt.Errorf("read the potential lifecycle change of %s: %w", key, err)
 		}
 		hint.ParentChanged = slices.Contains(payload.Changed, "parent")
+		hint.Links = payload.changesLinks()
 		if event.Type == "issue.updated" {
 			hint.Labelled = payload.labelsTriageIssue()
 			hint.Lifecycle = payload.canChangeWork()

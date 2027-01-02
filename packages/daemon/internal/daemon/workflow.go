@@ -179,6 +179,10 @@ type workflowRuntime struct {
 	issueReconcileReading                                   issueReconcileOwed
 	issueReconcileFresh                                     freshWork
 	issueRepairs                                            atomic.Uint64
+	linkDebtWake                                            chan struct{}
+	linkDebtFailed                                          map[string]int64
+	linkDebtAfter                                           string
+	linkDebtYielded                                         bool
 	rereadWake, recoverWake, heldWake, liveWake, followWake chan struct{}
 	heldMu                                                  sync.Mutex
 	heldReads                                               map[string]limitedRead
@@ -267,7 +271,8 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, run s
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1), issueReconcileWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
+		linkDebtWake: make(chan struct{}, 1),
+		readied:      newWakeSet[claim.Token](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
 		rates:           rates, rateEvents: events, receipts: receipts, ownsTransport: ownsTransport,
@@ -518,7 +523,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
 		if watch != nil {
-			if read, ok := watch.reads[summary.Key]; ok && read.Seq == fact.Seq {
+			if row, ok := watch.reads[summary.Key]; ok && row.LastSeq == fact.Seq {
+				read := intake.ObservedIssue(row)
 				fact.Links, fact.LinksKnown = read.Links, read.LinksKnown
 			}
 		}
@@ -731,16 +737,29 @@ func (w *workflowRuntime) discardInterruptedRecovery(ctx context.Context) error 
 	})
 }
 
-// admitAtBoot is the admission the daemon's start runs: the boot listing, then the discard of a
-// recovery the last run left preparing, each a boot step that tries again on a transient failure
-// and fails the start on any other. The discard is a step of its own so that a moment's failure of
-// it does not list Dispatch again, and the start does not go on while it stands: a generation left
-// preparing would stay so for the life of the daemon. The rows of every generation no longer
-// preparing then leave in bounded batches, a published one into the base tables and a discarded
-// one into nothing; a failed batch is owed to the refresher (reclaimRecoveryOrOweIt).
+// admitAtBoot runs admission and reads the committed rank order, then records link debt and
+// discards any interrupted recovery in separate boot steps. A temporary store failure in either
+// step retries that step without listing Dispatch again. Boot waits for the discard because a
+// generation left preparing would stay so for the life of the daemon. The rows of every retired
+// generation then leave in bounded batches. A failed batch is owed to the refresher.
 func (w *workflowRuntime) admitAtBoot(probing context.Context, log *slog.Logger, bound time.Duration) error {
+	var listed []dispatch.IssueSummary
+	admitListing := func(ctx context.Context) error {
+		var err error
+		listed, err = w.admitBootListing(ctx)
+		return err
+	}
 	if err := bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
-		readinessAttempt(w.reconcileTaskAdmissionAtBoot, bound, dispatch.Unreachable)); err != nil {
+		readinessAttempt(admitListing, bound, dispatch.Unreachable)); err != nil {
+		return err
+	}
+	noteLinks := func(ctx context.Context) error { return w.noteListedLinksOwed(ctx, listed) }
+	retryLinkNotes := func(err error) bool {
+		lockUnavailable := fault.SQLState(err) == "55P03"
+		return lockUnavailable || transientStoreWrite(err)
+	}
+	if err := bootprobe.Run(probing, "record link debt from the boot listing", readinessRetry, log,
+		readinessAttempt(noteLinks, bound, retryLinkNotes)); err != nil {
 		return err
 	}
 	if err := bootprobe.Run(probing, "discard an interrupted Dispatch recovery", readinessRetry, log,
@@ -816,7 +835,7 @@ func (w *workflowRuntime) takeDispatchRefill(ctx context.Context, tx pgx.Tx, lis
 
 type listingWatch struct {
 	before, after map[string]*record.Issue
-	reads         map[string]intake.DispatchIssue
+	reads         map[string]dispatch.Issue
 }
 
 func (w *workflowRuntime) leftOutOfListing(key string, err error) bool {

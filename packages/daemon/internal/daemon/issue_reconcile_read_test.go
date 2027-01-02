@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const reconcileMerged = "CAPTURE-962"
@@ -29,6 +31,77 @@ const reconcileMerged = "CAPTURE-962"
 const mergedLink = "https://github.com/acme/widgets/pull/7"
 
 const levelServerErrorLine = "workflow: the issue reconcile leaves out of admission a level issue whose Dispatch event log read Dispatch answered with a server error"
+
+type droppingTaskDispatch struct {
+	*droppingDispatch
+	dispatch.TaskIssueClient
+}
+
+func (d *droppingTaskDispatch) EventsPage(ctx context.Context, key string, after int64) (dispatch.EventPage, error) {
+	events, err := d.EventsAfter(ctx, key, after)
+	if err != nil {
+		return dispatch.EventPage{}, err
+	}
+	return storedEventsPage(key, after, events)
+}
+
+func (d *droppingTaskDispatch) ListChildren(_ context.Context, parent string) ([]dispatch.IssueSummary, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return childrenIn(d.listed, parent), nil
+}
+
+func (d *droppingTaskDispatch) WorkflowSnapshot(_ context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 {
+		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NOT_FOUND", Message: "no issue " + key}
+	}
+	summary := d.listed[at]
+	open := summary.Status != record.DoneStatus
+	snapshot := dispatch.WorkflowSnapshot{Issue: key, Project: "CAPTURE", Revision: summary.LastSeq, Open: open, Status: summary.Status,
+		Labeled: summary.HandedOver, Admission: dispatch.WorkflowAdmission{Rank: &summary.Rank,
+			Eligible: open && summary.HandedOver && !dispatch.Parked(summary.Status) && summary.Status != "triage"}}
+	if summary.Parent != nil {
+		snapshot.Parent = &dispatch.WorkflowTaskReference{Issue: *summary.Parent}
+	}
+	for _, raw := range slices.Backward(d.logs[key]) {
+		change, err := intake.StatusChangeOf(raw)
+		if err != nil {
+			return dispatch.WorkflowSnapshot{}, err
+		}
+		if !change.Changed || change.Seq > summary.LastSeq {
+			continue
+		}
+		var event struct {
+			ID int64     `json:"id"`
+			At time.Time `json:"created_at"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return dispatch.WorkflowSnapshot{}, err
+		}
+		status := dispatch.WorkflowStatus{Value: summary.Status, IssueRevision: summary.LastSeq,
+			Changed: &dispatch.WorkflowPeopleSource{EventID: event.ID, Sequence: change.Seq, At: event.At, Actor: change.Actor}}
+		if change.StatusRole != "" {
+			status.WriterRole = new(string(change.StatusRole))
+		}
+		snapshot.People = &dispatch.WorkflowPeople{Status: status}
+		break
+	}
+	return snapshot, nil
+}
+
+func (*droppingTaskDispatch) OutsideTaskGrants(context.Context, string) ([]dispatch.OutsideTaskGrant, error) {
+	return nil, nil
+}
+
+// PutTaskPlan takes the default plan the daemon writes for an admitted root whose workflow shows none,
+// as Dispatch takes it. A refusal would fail every apply of that root's workflow, and the receiver
+// would return the notification for ever.
+func (*droppingTaskDispatch) PutTaskPlan(_ context.Context, _, id string, write dispatch.TaskPlanWrite) (dispatch.WorkflowPlan, error) {
+	return dispatch.WorkflowPlan{ID: id, Source: write.Source, Group: write.Group, Tasks: write.Tasks}, nil
+}
 
 func (r *issueReconcileRig) envelopeOf(t *testing.T, event intake.DispatchIssue) (subject string, envelope []byte, eventID string) {
 	t.Helper()
@@ -119,6 +192,32 @@ func (r *issueReconcileRig) consume(t *testing.T, event intake.DispatchIssue) {
 	drainFixtureRank(t, r.w.pool, r.w.admission, r.w.dispatch, r.w.handlers...)
 }
 
+func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, boot bool) error {
+	return w.reconcileReadTaskAdmission(ctx, listed, nil, boot, nil)
+}
+
+func (r *issueReconcileRig) receiveWithTaskWorker(t *testing.T, event intake.DispatchIssue) {
+	t.Helper()
+	spec := intake.ConsumerSpec{Project: r.w.dispatchProject, AckWait: hangGuardAckWait(t), NakDelay: 10 * time.Millisecond,
+		Logger: r.w.log, PrepareRepository: r.w.prepareRepository, ReadDispatchEvent: r.client.IssueEvent,
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the task issue receiver of the reconcile fixture")}
+	r.w.taskIssues.configureIntake(&spec)
+	consumers, err := intake.OpenConsumers(t.Context(), r.stream, r.w.pool, spec)
+	if err != nil {
+		t.Fatalf("open the task issue receiver: %v", err)
+	}
+	defer consumers.Close()
+	if err := consumers.StartDispatch(t.Context(), r.w.consumerHandlers()...); err != nil {
+		t.Fatalf("start the task issue receiver: %v", err)
+	}
+	subject, envelope, eventID := r.envelopeOf(t, event)
+	ack, err := r.stream.Publish(t.Context(), subject, envelope)
+	if err != nil {
+		t.Fatalf("publish %s: %v", eventID, err)
+	}
+	dispatchHandled(t, r.stream, r.w.dispatchProject, ack.Sequence)
+}
+
 // The workerless consumer needs the same history proof as direct fixture delivery. Read it
 // after intake settles any earlier give-up, since that can move the issue's recorded revision.
 func (r *issueReconcileRig) prepareConsumedIssue(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
@@ -161,6 +260,9 @@ func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailur
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: r.client.IssueEvent,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
 		PrepareRepository:        r.w.prepareRepository}
+	if r.w.taskIssues != nil {
+		r.w.taskIssues.configureIntake(&spec)
+	}
 	records := intake.Records{Pool: r.w.pool, Spec: spec}
 	if held {
 		records.Held = r.w.admission.HoldsIssue
@@ -550,6 +652,9 @@ func TestAGapsRowReadDispatchDoesNotAnswerStopsThePassAndOwesTheRest(t *testing.
 	}
 }
 
+// TestAReadTakesTheLinksOfTheEventsItPassed holds R53 (spec v193): a pull request Dispatch linked to
+// an issue is a committed fact that the workflow core reads. Lost or late notices leave that fact
+// to the own-row link reader, even when the admission read moves no lifecycle cursor.
 func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 	t.Parallel()
 	link := "https://github.com/acme/widgets/pull/8"
@@ -562,45 +667,185 @@ func TestAReadTakesTheLinksOfTheEventsItPassed(t *testing.T) {
 			return rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "needs_review" })
 		},
 	}
+	passed := func(t *testing.T, rig *issueReconcileRig, read, what string) int64 {
+		t.Helper()
+		got := readIssue(t, rig.w.pool, reconcileRunning)
+		if got == nil {
+			t.Fatalf("%s after %s has no record", reconcileRunning, what)
+		}
+		if read == "stale" && got.LastDispatchSeq != 3 {
+			t.Fatalf("%s after %s = %+v, want the row's sequence 3 recorded", reconcileRunning, what, got)
+		}
+		return got.LastDispatchSeq
+	}
+	readAndPay := func(t *testing.T, rig *issueReconcileRig, read string) {
+		t.Helper()
+		select {
+		case <-rig.w.issueReconcileWake:
+		default:
+			t.Fatal("the fixture did not wake issue reconciliation")
+		}
+		rig.w.reconcileOwed(t.Context())
+		rig.settleTaskAdmission(t)
+		assertLinkDebt(t, rig, reconcileRunning, 0, 3)
+		if read == "stale" {
+			got := readIssue(t, rig.w.pool, reconcileRunning)
+			rig.w.issueReconcileMu.Lock()
+			owed := rig.w.issueReconcileOwed.issues[reconcileRunning]
+			rig.w.issueReconcileMu.Unlock()
+			if got == nil || got.LastDispatchSeq >= 2 || !owed {
+				t.Fatalf("before paying link debt the record is %+v and status retry is owed=%t, want a revision below 2 and a retry", got, owed)
+			}
+		}
+		rig.w.payLinkDebt(t.Context(), true)
+		if read == "stale" {
+			rig.w.reconcileOwed(t.Context())
+			rig.settleTaskAdmission(t)
+		}
+	}
 	for _, read := range []string{"level", "stale"} {
 		t.Run("the replay after a "+read+" give-up's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link's replay with no read before it", func(t *testing.T) {
 				control := newIssueReconcileRig(t)
+				control.useTaskIssueWorker(t)
 				control.replay(t, control.giveUp(t, control.client.linkPullRequest(t, reconcileRunning, link), 11))
+				control.w.payLinkDebt(t.Context(), true)
 				linked(t, control, reconcileRunning, "the control's replay of the link", want)
 			})
 
 			rig := newIssueReconcileRig(t)
+			rig.useTaskIssueWorker(t)
 			given := rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
 			rig.giveUp(t, later[read](t, rig), 12)
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
-			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
-				t.Fatalf("%s after the give-up's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
+			rig.w.wakeIssueReconcile(reconcileRunning)
+			readAndPay(t, rig, read)
+			seq := passed(t, rig, read, "the give-up's read")
+			linked(t, rig, reconcileRunning, "the give-up's read before replay", want)
+			if read == "stale" {
+				t.Logf("before replay, %s recorded Dispatch sequence %d and held %s#%d", reconcileRunning, seq, want.Repo, want.Number)
 			}
 			rig.replay(t, given)
+			rig.w.payLinkDebt(t.Context(), true)
 			linked(t, rig, reconcileRunning, "the give-up's read and the link's replay", want)
 		})
 		t.Run("the delivery after a "+read+" gap's read", func(t *testing.T) {
 			t.Parallel()
 			t.Run("the control, the link delivered with no read before it", func(t *testing.T) {
 				control := newIssueReconcileRig(t)
-				control.deliver(t, "dispatch-1002", control.client.linkPullRequest(t, reconcileRunning, link))
+				control.useTaskIssueWorker(t)
+				control.receiveWithTaskWorker(t, control.client.linkPullRequest(t, reconcileRunning, link))
+				control.settleTaskAdmission(t)
+				control.w.payLinkDebt(t.Context(), true)
 				linked(t, control, reconcileRunning, "the control's delivered link", want)
 			})
 
 			rig := newIssueReconcileRig(t)
+			rig.useTaskIssueWorker(t)
 			linkEvent := rig.client.linkPullRequest(t, reconcileRunning, link)
 			laterEvent := later[read](t, rig)
-			rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
-			if got := readIssue(t, rig.w.pool, reconcileRunning); got == nil || got.LastDispatchSeq != 3 {
-				t.Fatalf("%s after the gap's read = %+v, want the row's sequence 3 recorded", reconcileRunning, got)
+			rig.w.wakeIssueRelist()
+			readAndPay(t, rig, read)
+			seq := passed(t, rig, read, "the gap's read")
+			if read == "stale" {
+				linked(t, rig, reconcileRunning, "the stale gap's read before delivery", want)
+				t.Logf("before delivery, %s recorded Dispatch sequence %d and held %s#%d", reconcileRunning, seq, want.Repo, want.Number)
 			}
-			rig.deliver(t, "dispatch-1002", linkEvent)
-			rig.deliver(t, "dispatch-1003", laterEvent)
+			rig.receiveWithTaskWorker(t, linkEvent)
+			rig.receiveWithTaskWorker(t, laterEvent)
+			rig.settleTaskAdmission(t)
+			rig.w.payLinkDebt(t.Context(), true)
 			linked(t, rig, reconcileRunning, "the gap's read and the delivery of both events", want)
 		})
 	}
+}
+
+func linkedAll(t *testing.T, rig *issueReconcileRig, key, what string, want ...linkedPull) {
+	t.Helper()
+	if got := linksOf(t, rig, key); !slices.Equal(got, want) {
+		t.Fatalf("%s after %s holds links %+v (record at sequence %d), want %+v", key, what, got, viewOf(t, rig.w.pool, key).LastDispatchSeq, want)
+	}
+}
+
+// TestEachReadOfARowGivesTheRecordItsLinks holds R53 (spec v193, line 429) for each read of an issue's
+// Dispatch row on the native path. No event is replayed. The admission or gap read notes the
+// revision, and the own-row link pass takes its exact links.
+func TestEachReadOfARowGivesTheRecordItsLinks(t *testing.T) {
+	t.Parallel()
+	link := "https://github.com/acme/widgets/pull/8"
+	want := linkedPull{Repo: "acme/widgets", Number: 8}
+	t.Run("the give-up read of a level root", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		rig.settleTaskAdmission(t)
+		assertLinkDebt(t, rig, reconcileRunning, 0, 2)
+		rig.w.payLinkDebt(t.Context(), true)
+		linked(t, rig, reconcileRunning, "the give-up read alone", want)
+	})
+	t.Run("the listing's read of a behind root that admission takes", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		rig.giveUp(t, rig.client.linkPullRequest(t, reconcileWaiting, link), 11)
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+		rig.settleTaskAdmission(t)
+		if _, rows, _ := rig.client.reads(); rows[reconcileWaiting] == 0 {
+			t.Fatalf("the listing read no row of %s, so this case decides nothing", reconcileWaiting)
+		}
+		rig.w.payLinkDebt(t.Context(), true)
+		linked(t, rig, reconcileWaiting, "the listing's read alone", want)
+	})
+	t.Run("the listing's read of a stale root", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, link), 11)
+		rig.giveUp(t, rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) { summary.Status = "todo" }), 12)
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGap, nil)
+		rig.settleTaskAdmission(t)
+		if _, rows, _ := rig.client.reads(); rows[reconcileRunning] == 0 {
+			t.Fatalf("the listing read no row of %s, so this case decides nothing", reconcileRunning)
+		}
+		rig.w.payLinkDebt(t.Context(), true)
+		linked(t, rig, reconcileRunning, "the listing's read alone", want)
+	})
+}
+
+// TestALateLinkEventLeavesTheLinksOfANewerRead: a read at sequence 3 gave a level root the links
+// Dispatch shows there, and the link event at 2 arrives after it. The older event does not write its
+// links over the newer ones (R53, line 429): the event at 3 was given up, so no later event would
+// repair them.
+func TestALateLinkEventLeavesTheLinksOfANewerRead(t *testing.T) {
+	t.Parallel()
+	first, second := linkedPull{Repo: "acme/widgets", Number: 8}, linkedPull{Repo: "acme/widgets", Number: 9}
+	t.Run("the control, the link event at 2 with no read before it", func(t *testing.T) {
+		t.Parallel()
+		control := newIssueReconcileRig(t)
+		control.useTaskIssueWorker(t)
+		event := control.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/8")
+		control.receiveWithTaskWorker(t, event)
+		control.settleTaskAdmission(t)
+		control.w.payLinkDebt(t.Context(), true)
+		linkedAll(t, control, reconcileRunning, "the control's link event at 2", first)
+	})
+	t.Run("the link event at 2 after the read at 3", func(t *testing.T) {
+		t.Parallel()
+		rig := newIssueReconcileRig(t)
+		rig.useTaskIssueWorker(t)
+		event := rig.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/8")
+		rig.giveUp(t, rig.client.linkPullRequest(t, reconcileRunning, "https://github.com/acme/widgets/pull/9"), 11)
+		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
+		rig.settleTaskAdmission(t)
+		rig.w.payLinkDebt(t.Context(), true)
+		linkedAll(t, rig, reconcileRunning, "the give-up read at 3", first, second)
+		rig.receiveWithTaskWorker(t, event)
+		rig.settleTaskAdmission(t)
+		rig.w.payLinkDebt(t.Context(), true)
+		linkedAll(t, rig, reconcileRunning, "the read at 3 and the late link event at 2", first, second)
+	})
 }
 
 func TestAStandingStatusReadSettlesALinkedRoot(t *testing.T) {
@@ -808,6 +1053,10 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 			issue.Status = "needs_review"
 		})
 
+		covered, err := intake.StandingStatusReadCoversHistory(t.Context(), rig.client.EventsPage, reconcileRunning, 1, event.Seq)
+		if err != nil || covered {
+			t.Fatalf("strict standing status history covered a link=%t, want false without an error: %v", covered, err)
+		}
 		rig.w.reconcileIssues(t.Context(), issueReconcileOnGiveUp, []string{reconcileRunning})
 		if got := readIssue(t, rig.w.pool, reconcileRunning); got.LastDispatchSeq >= event.Seq {
 			t.Errorf("the status read consumed revision %d before its link event was delivered", event.Seq)
@@ -815,7 +1064,9 @@ func TestAStandingStatusReadLeavesEventsItCannotApply(t *testing.T) {
 		if got := linksOf(t, rig, reconcileRunning); len(got) != 0 {
 			t.Fatalf("the status read recorded links %+v before delivery", got)
 		}
-		rig.consume(t, event)
+		rig.receiveWithTaskWorker(t, event)
+		assertLinkDebt(t, rig, reconcileRunning, 0, 3)
+		rig.w.payLinkDebt(t.Context(), true)
 		linked(t, rig, reconcileRunning, "the stored link event's delivery", linkedPull{Repo: "acme/widgets", Number: 8})
 	})
 	t.Run("uncovered child history reaches the fold", func(t *testing.T) {
@@ -929,6 +1180,8 @@ func useStandingStatusWorker(t *testing.T, rig *issueReconcileRig) {
 	}
 	queue.life, queue.lifecycleHandlers = t.Context(), w.handlers
 	w.taskIssues = queue
+	w.linkDebtWake = make(chan struct{}, 1)
+	w.engine.UseNativeLinks(workflow.NativeLinks{Owns: w.nativeLinkIssue, Owed: w.wakeLinkDebt})
 }
 
 func TestARecordBehindItsReadTakesNoLinks(t *testing.T) {

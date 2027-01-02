@@ -272,6 +272,11 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			q.work.letWaitingRetrosGo(hint.Issue, func(string) bool { return true })
 		}
 	}()
+	if hint.Links {
+		if err := q.work.noteLinkDebt(ctx, hint.Issue, hint.Revision); err != nil {
+			return err
+		}
+	}
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -1560,18 +1565,19 @@ func legacyProductionTask(key string) bool {
 }
 
 func (q *taskIssueQueue) applyTaskCloseFactFrom(ctx context.Context, source string, id int64, fact intake.Fact) error {
+	event := intake.DispatchEventID(id)
+	if issue, ok := fact.(intake.DispatchIssue); ok {
+		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
+			return err
+		}
+	}
 	handlers := q.lifecycleHandlers
 	if failed, ok := fact.(intake.DispatchResultChanged); ok {
 		handlers = []intake.Handler{taskLifecycleWrite(func(ctx context.Context, tx pgx.Tx) error {
 			return q.work.engine.KeepClosedCheckFailure(ctx, tx, failed)
 		})}
 	}
-	if issue, ok := fact.(intake.DispatchIssue); ok {
-		if err := q.work.catchUpPendingOwnWrite(ctx, issue); err != nil {
-			return err
-		}
-	}
-	_, err := intake.ApplyFact(ctx, q.work.pool, source, intake.DispatchEventID(id), fact, handlers...)
+	_, err := intake.ApplyFact(ctx, q.work.pool, source, event, fact, handlers...)
 	return err
 }
 

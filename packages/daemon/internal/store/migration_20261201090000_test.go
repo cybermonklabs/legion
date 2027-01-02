@@ -245,6 +245,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	applyVersion(t, store, issueVersionsVersion)
 	applyVersion(t, store, 20270101215500)
 	applyVersion(t, store, 20270101215501)
+	applyVersion(t, store, issueLinksSeqVersion)
 	records := record.NewStore()
 	given := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	openedAt, boundAt := given.Add(time.Hour), given.Add(25*time.Hour)

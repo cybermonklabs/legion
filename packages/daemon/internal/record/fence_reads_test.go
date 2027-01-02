@@ -37,6 +37,7 @@ var listedFencedReads = []string{
 	"record FlowRepositoriesTx", "record FlowIssueFactsTx",
 	"record Postgres.SparedThroughLinger",
 	"record Postgres.SelectedClaimWork", "record Postgres.SelectedClaimIssues", "store Store.ShownIssuesTx",
+	"record Postgres.LinksOwed",
 }
 
 const selectedClaimSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
@@ -126,6 +127,26 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return records.PutDispatchIssues(ctx, tx, []DispatchReading{
 				{Key: "A-2", Project: "A", Seq: 1, Status: Carry("done"), ClaimedBy: "session-1", ClaimSeq: 1},
 			})
+		},
+		"record Postgres.ClaimLinksSeq": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ClaimLinksSeq(ctx, tx, "A-2", 1)
+			return err
+		},
+		"record Postgres.ClaimOwnRowLinks": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ClaimOwnRowLinks(ctx, tx, "A-2", 1)
+			return err
+		},
+		"record Postgres.NoteLinksOwed": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.NoteLinksOwed(ctx, tx, "A-2", 1)
+			return err
+		},
+		"record Postgres.NoteListedLinksOwed": func(ctx context.Context, _ pgx.Tx) error {
+			_, err := records.NoteListedLinksOwed(ctx, st.Pool(), testpg.Project, map[string]int64{"A-2": 1})
+			return err
+		},
+		"record Postgres.ReplaceOwnPullRequestLinks": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.ReplaceOwnPullRequestLinks(ctx, tx, "A-2", nil, nil, 1)
+			return err
 		},
 		"record Postgres.DispatchIssuesApplied": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.DispatchIssuesApplied(ctx, tx, []string{"A-2"})

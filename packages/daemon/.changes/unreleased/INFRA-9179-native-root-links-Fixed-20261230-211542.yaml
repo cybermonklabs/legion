@@ -1,0 +1,17 @@
+kind: Fixed
+body: >-
+  A native root keeps the pull requests Dispatch links to it. The daemon records the
+  revisions that need a link read, including revisions from notices, boot and gap listings.
+  It replaces a native issue's links only from that issue's current Dispatch row.
+  A read leaves a pull request with its recorded owner and rejects a key that an upgraded
+  daemon freed after the read began.
+  During a rolling upgrade, an older daemon for another project can share the database
+  and attach and free the same pull request while an upgraded daemon's read is in flight.
+  If the upgraded daemon misses the requester's unlink notice, the stale link can hold a
+  close, create a merger obligation and send one pr-holds-close notice. A pull request
+  still recorded on the former owner's branch can cause a pr-link-refused notice.
+  A gap pass removes the stale link. The window ends when every daemon sharing the
+  database has upgraded.
+time: 2026-12-30T21:15:42Z
+custom:
+    Issue: INFRA-9179

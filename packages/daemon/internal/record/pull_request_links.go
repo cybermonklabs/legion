@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -11,38 +10,38 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
+type namedPullRequestLink struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+}
+
 func (s *Postgres) ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error {
 	describe := fmt.Sprintf("replace the links of %s to pull requests", issue)
-	type named struct {
-		Repo   string `json:"repo"`
-		Number int    `json:"number"`
+	if err := s.LockPullRequestLinkWrites(ctx, tx, issue, linkNumbers(links)); err != nil {
+		return fmt.Errorf("%s: %w", describe, err)
 	}
-	given := make([]named, len(links))
-	for at, link := range links {
-		if link.Repo == "" || link.Number < 1 {
-			return fmt.Errorf("%s: a link names a repository and a pull request; it names %q#%d", describe, link.Repo, link.Number)
-		}
-		given[at] = named{Repo: link.Repo, Number: link.Number}
-	}
-	encoded, err := json.Marshal(given)
+	encoded, err := encodePullRequestLinkKeys(links)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	var changed int
-	if err := tx.QueryRow(ctx, `with given as (
-			select distinct on (lower(repo), number) repo, number
-			from jsonb_to_recordset($2::jsonb) as link(repo text, number integer) order by lower(repo), number, repo),
+	if err := tx.QueryRow(ctx, `with given as (`+decodedLinkKeys+`),
 		gone as (
 			delete from pull_request_links stored where stored.issue = $1
 				and not exists (select 1 from given where lower(given.repo) = lower(stored.repo) and given.number = stored.number)
-			returning 1),
+			returning repo, number),
 		written as (
-			insert into pull_request_links (issue, repo, number) select $1, repo, number from given
+			insert into pull_request_links (issue, repo, number) select $1, repo, number from given order by number, lower(repo)
 			on conflict ((lower(repo)), number) do update set issue = excluded.issue, repo = excluded.repo, refused = '', told_at = null,
 				cleared_read = false
 			where pull_request_links.issue <> excluded.issue
-			returning 1)
-		select (select count(*) from gone) + (select count(*) from written)`, issue, encoded).Scan(&changed); err != nil {
+			returning old.issue as displaced, new.repo, new.number),
+		invalidated as (`+invalidateLinkRevisions+`
+			where key in (select displaced from written where displaced is not null)),
+		released as (
+			select repo, number from gone union select repo, number from written where displaced is not null),
+		marked as (`+markReleasedLinks+`)
+		select (select count(*) from gone) + count(*) from written`, issue, encoded).Scan(&changed); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
 	if changed > 0 {

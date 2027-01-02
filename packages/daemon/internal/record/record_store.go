@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -195,6 +196,14 @@ type Store interface {
 	ClearEarlierRunPullRequest(ctx context.Context, tx pgx.Tx, issue, repo string, number int) error
 
 	ReplacePullRequestLinks(ctx context.Context, tx pgx.Tx, issue string, links []PullRequestLink) error
+	ClaimLinksSeq(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error)
+	ClaimOwnRowLinks(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error)
+	NoteLinksOwed(ctx context.Context, tx pgx.Tx, key string, seq int64) (bool, error)
+	NoteListedLinksOwed(ctx context.Context, pool pg.BeginPool, project string, revisions map[string]int64) (int, error)
+	LinksOwed(ctx context.Context, tx pgx.Tx, project string) ([]OwedLinks, error)
+	LinkReadTicket(ctx context.Context, tx pgx.Tx) (int64, error)
+	LockPullRequestLinkWrites(ctx context.Context, tx pgx.Tx, key string, desired []int) error
+	ReplaceOwnPullRequestLinks(ctx context.Context, tx pgx.Tx, key string, links []PullRequestLink, partner func(string) (string, bool), ticket int64) (OwnLinkWrite, error)
 
 	PullRequestLinksOf(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequestLink, error)
 	PullRequestLinksWithRows(ctx context.Context, tx pgx.Tx) ([]LinkWithRow, error)

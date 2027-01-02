@@ -18,7 +18,7 @@ import (
 // for that row.
 func Handlers(records record.Store, project string, engine *workflow.Engine, admission *Admission) []intake.Handler {
 	return []intake.Handler{admissionFirst{}, blockers.NewMirror(records, project), engine, admission,
-		workflow.WaitReconciler{Engine: engine}, workflow.GoalReconciler{Engine: engine}}
+		workflow.WaitReconciler{Engine: engine}, workflow.GoalReconciler{Engine: engine}, workflow.LinkDebt{Engine: engine}}
 }
 
 type admissionFirst struct{}
