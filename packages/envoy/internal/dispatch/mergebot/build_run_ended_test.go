@@ -13,8 +13,10 @@ import (
 
 // TestBuildServiceStartsNoJobOfAPushWhoseRunEnded: a bot can start a Job of a push from a read made
 // before another bot ended the push's run, and the journal then refuses the Job's intent or its
-// create (ErrBuildRunEnded). A refused intent creates no Job, and the read goes on with no error; a
-// refused create deletes the Job that the manager just created, by its name and UID.
+// create (ErrBuildRunEnded), and each intent and create of the push after it, as the store does. A
+// refused intent creates no Job, and the read goes on with no error; a refused create deletes the
+// Job that the manager just created, by its name and UID, and the planning Job after it starts no
+// create.
 func TestBuildServiceStartsNoJobOfAPushWhoseRunEnded(t *testing.T) {
 	t.Parallel()
 	for _, kind := range []string{BuildJobIntent, BuildJobCreated} {
@@ -22,8 +24,10 @@ func TestBuildServiceStartsNoJobOfAPushWhoseRunEnded(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
 			r.jr.mu.Lock()
+			ended := false
 			r.jr.refuseAppend = func(e BuildEvent) error {
-				if e.Kind == kind {
+				if e.Kind == kind || ended && (e.Kind == BuildJobIntent || e.Kind == BuildJobCreated) {
+					ended = true
 					return ErrBuildRunEnded
 				}
 				return nil
