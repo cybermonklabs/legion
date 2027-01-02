@@ -1029,7 +1029,12 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       subject: mail.subject,
       raw: JSON.stringify(mail.envelope),
       ...(mail.elsewhere === "yes" && {
-        handledElsewhere: { from: mail.from, project: mail.project },
+        handledElsewhere: {
+          from: mail.from,
+          messageId: mail.id,
+          project: mail.project,
+          storedAt: mail.storedAt,
+        },
       }),
     };
     entry.owing ??= append({ kind: "owed", payload: { identity, debt, ...factsOf(entry) } }).then(
@@ -1177,8 +1182,8 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
 
   const isInReading = ({ isOwnMailbox, givenAt }: Mail): boolean =>
     isOwnMailbox && givenAt === undefined;
-  const factsOf = ({ mail, rendered }: OpenMail): CompletionFacts => {
-    if (isInReading(mail)) unhandled.delete(BEFORE_START);
+  const factsOf = ({ isOwed, mail, rendered }: OpenMail): CompletionFacts => {
+    if (!isOwed && isInReading(mail)) unhandled.delete(BEFORE_START);
     return {
       messageId: mail.id,
       ...(mail.isOwnMailbox && rendered.rejectedDelivery === undefined

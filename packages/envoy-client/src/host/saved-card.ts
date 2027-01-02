@@ -13,16 +13,11 @@ export interface SavedCard {
   readonly envelope: Envelope;
 }
 
-export function savedCardOf({
-  debt,
-  identity,
-  messageId: id,
-  logStoredAt: storedAt,
-}: OwedPayload): SavedCard | undefined {
-  const digest = identity.publicationDigest;
+export function savedCardOf({ debt, identity }: OwedPayload): SavedCard | undefined {
   if (debt.kind !== "card" || debt.handledElsewhere === undefined) return undefined;
-  if (id === undefined || storedAt === undefined || digest === undefined) return undefined;
-  const { from, project } = debt.handledElsewhere;
+  const { from, messageId: id, project, storedAt } = debt.handledElsewhere;
+  const digest = identity.publicationDigest;
+  if (digest === undefined) throw new Error(`the record of message ${id} has no digest`);
   const envelope = decodeEnvelope(debt.raw);
   return { identity, id, storedAt, digest, subject: debt.subject, project, from, envelope };
 }
