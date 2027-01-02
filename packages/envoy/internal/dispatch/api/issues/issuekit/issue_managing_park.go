@@ -52,12 +52,12 @@ func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.Is
 	) child`, step.Key, managingIssues).
 		Scan(&role, &parent, &status, &actorKind, &actorID, &proven, &moved, &reparented, &sameScope)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read the last park or stop of %s: %w", step.Key, err)
+		return fmt.Errorf("read the last move to backlog or stop of %s: %w", step.Key, err)
 	}
 	if err == nil {
 		switch {
 		case reparented && !moved:
-			return childResumeRefusal(step, "The child's parent changed after it was parked.")
+			return childResumeRefusal(step, "The child's parent changed after the child was stopped.")
 		case role == personParkRole || (actorKind == "user" && moved):
 			return childResumeRefusal(step, "A person stopped this child.")
 		case role == controllerStatusRole:
@@ -66,18 +66,18 @@ func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.Is
 			return childResumeRefusal(step, "Dispatch cannot verify the last stop.")
 		case moved && status == "backlog" && step.StatusBefore == status && proven && actorKind == "session" && actorID != "":
 			if role != managingParentParkRole {
-				return childResumeRefusal(step, "Dispatch cannot verify the permission used to park this child.")
+				return childResumeRefusal(step, "Dispatch cannot verify the permission used to move this child to backlog.")
 			}
 			if *step.ParentBefore != parent || !sameScope {
-				return childResumeRefusal(step, "The child's parent changed after it was parked.")
+				return childResumeRefusal(step, "The child's parent changed after the child moved to backlog.")
 			}
 			if actorID != session {
-				return childResumeRefusal(step, "Another session parked this child.")
+				return childResumeRefusal(step, "Another session stopped this child by moving it to backlog.")
 			}
 			return nil
 		}
 	}
-	return childResumeRefusal(step, "Dispatch cannot verify who parked this child.")
+	return childResumeRefusal(step, "Dispatch cannot verify who stopped this child.")
 }
 
 func childResumeRefusal(step core.IssueWriteStep, reason string) error {

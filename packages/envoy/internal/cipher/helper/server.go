@@ -447,7 +447,7 @@ func (s *Server) dormantRecord(sess *Session) func(identity) (Record, bool) {
 		gone := s.clock().Now()
 		rec, err := s.Registry.record(sess, cur)
 		if err != nil {
-			s.Log.Error("this session is parked without its signing key, so coming back under its name gets it a new identity, not the requests and grants of the one it had",
+			s.Log.Error("this session is kept dormant without its signing key, so coming back under its name gets it a new identity, not the requests and grants of the one it had",
 				"runtime_id", cur.RuntimeID, "session_id", cur.SessionID, "error", err)
 		}
 		rec.GoneAt = &gone

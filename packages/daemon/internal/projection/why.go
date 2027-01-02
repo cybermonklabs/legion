@@ -164,7 +164,7 @@ var heldSentences = map[record.HeldReason]heldSentence{
 			"in the last case that root's promotion ends this hold."
 	}},
 	record.HeldTreeParked: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(heldBy string) string {
-		return "Its tree is parked: " + heldBy + " stands in backlog or icebox, " +
+		return "Its tree is held: " + heldBy + " stands in backlog or icebox, " +
 			"and the daemon starts no issue of that tree until that root is put back at todo."
 	}},
 	record.HeldLabelOff: {states: []api.WhyState{api.WhyBlocked, api.WhyUnlisted}, sentence: func(string) string {

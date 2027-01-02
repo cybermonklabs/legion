@@ -46,26 +46,26 @@ type ParkedTaskEnd struct {
 // errNoticeUnroutable), and the end stays queued for the role (keepTaskEnd) and is offered again on
 // its backoff.
 func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskEnd, error) {
-	parked, err := ReadOnly(ctx, pool, "look for task ends a rollback parked", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+	parked, err := ReadOnly(ctx, pool, "look for task ends a rollback set aside", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		var present bool
 		err := tx.QueryRow(ctx, `select to_regclass($1) is not null`, parkedTaskEndsTable).Scan(&present)
 		return present, err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("look for task ends a rollback parked: %w", err)
+		return nil, fmt.Errorf("look for task ends a rollback set aside: %w", err)
 	}
 	if !parked {
 		return nil, nil
 	}
 	project := pool.Project()
 	if project == "" {
-		return nil, fmt.Errorf("put back the task ends a rollback parked: the pool serves no project")
+		return nil, fmt.Errorf("put back the task ends a rollback set aside: the pool serves no project")
 	}
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
 	}
 	var restored []ParkedTaskEnd
-	err = TransactScoped(ctx, pool, "put back the task ends a rollback parked", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, pool, "put back the task ends a rollback set aside", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		restored = nil
 		// The barrier holds legion.apply_fact. A read of pg_class under this statement's snapshot
 		// sees a drop that another boot committed while this one waited for that lock.
@@ -73,7 +73,7 @@ func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskE
 		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_class
 			where relname = $1 and relnamespace = (select oid from pg_namespace where nspname = current_schema()))`,
 			parkedTaskEndsTable).Scan(&still); err != nil {
-			return fmt.Errorf("read whether the parked task ends are still parked: %w", err)
+			return fmt.Errorf("read whether the task ends a rollback set aside are still set aside: %w", err)
 		}
 		if !still {
 			return nil
@@ -84,7 +84,7 @@ func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskE
 		}
 		rows, err := tx.Query(ctx, restoreParkedTaskEnds(columns), project)
 		if err != nil {
-			return fmt.Errorf("put the parked task ends back into the outbox: %w", err)
+			return fmt.Errorf("put the task ends set aside back into the outbox: %w", err)
 		}
 		for rows.Next() {
 			var row ParkedTaskEnd
@@ -96,25 +96,25 @@ func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskE
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return fmt.Errorf("put the parked task ends back into the outbox: %w", err)
+			return fmt.Errorf("put the task ends set aside back into the outbox: %w", err)
 		}
 		if _, err := tx.Exec(ctx, `delete from `+parkedTaskEndsTable+` where split_part(issue, '-', 1) = $1`, project); err != nil {
-			return fmt.Errorf("delete the task ends put back from the parked table: %w", err)
+			return fmt.Errorf("delete the task ends put back from the table of task ends set aside: %w", err)
 		}
 		var left bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from `+parkedTaskEndsTable+`)`).Scan(&left); err != nil {
-			return fmt.Errorf("read whether another project's task ends stay parked: %w", err)
+			return fmt.Errorf("read whether another project's task ends stay set aside: %w", err)
 		}
 		if left {
 			return nil
 		}
 		if _, err := tx.Exec(ctx, `drop table `+parkedTaskEndsTable); err != nil {
-			return fmt.Errorf("drop the table of parked task ends: %w", err)
+			return fmt.Errorf("drop the table of task ends set aside: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("put back the task ends a rollback parked: %w", err)
+		return nil, fmt.Errorf("put back the task ends a rollback set aside: %w", err)
 	}
 	return restored, nil
 }
@@ -133,14 +133,14 @@ func parkedTaskEndColumns(ctx context.Context, tx pgx.Tx) ([]string, error) {
 				where p.table_schema = o.table_schema and p.table_name = $1 and p.column_name = o.column_name)
 		order by o.ordinal_position`, parkedTaskEndsTable)
 	if err != nil {
-		return nil, fmt.Errorf("read the columns of the parked task ends: %w", err)
+		return nil, fmt.Errorf("read the columns of the task ends set aside: %w", err)
 	}
 	columns, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read the columns of the parked task ends: %w", err)
+		return nil, fmt.Errorf("read the columns of the task ends set aside: %w", err)
 	}
 	if !slices.Contains(columns, "id") || !slices.Contains(columns, "payload") {
-		return nil, fmt.Errorf("the parked task ends share no id and payload with outbox: %v", columns)
+		return nil, fmt.Errorf("the task ends set aside share no id and payload with outbox: %v", columns)
 	}
 	return columns, nil
 }

@@ -656,7 +656,7 @@ func (s *RepairStep) skipLossReceipt(ctx context.Context, d receiptDebt) error {
 	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set recovery_checked=true
 		where (repo,head_sha,kind,object_id,context,attempt,stream_epoch,delivery_guid)=($1,$2,$3,$4,$5,$6,$7,$8)`,
 		d.object.Repo, d.object.HeadSHA, d.object.Kind, d.object.ID, d.object.Name, d.object.Attempt, d.epoch, d.delivery); err != nil {
-		return fmt.Errorf("record covered or parked receipt: %w", err)
+		return fmt.Errorf("record a covered receipt or one whose copy ci_event_parked holds: %w", err)
 	}
 	return nil
 }

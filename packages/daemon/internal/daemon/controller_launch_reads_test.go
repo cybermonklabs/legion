@@ -120,7 +120,7 @@ func TestTheKeeperBoundsTheGitHubReadsOfTheControllerLaunchesItStarts(t *testing
 				retried = line
 			}
 		}
-		if !strings.Contains(retried, "is parked after failed GitHub reads") || !strings.Contains(retried, "next try: ") ||
+		if !strings.Contains(retried, "is held after failed GitHub reads") || !strings.Contains(retried, "next try: ") ||
 			!strings.Contains(retried, "GitHub App installation discovery failed (502)") {
 			t.Fatalf("the keeper's retry was logged %q, want its reason to name the parked read, its failure and its next trigger", retried)
 		}

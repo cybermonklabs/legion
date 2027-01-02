@@ -962,7 +962,7 @@ func RecordParkedRead(ctx context.Context, tx pgx.Tx, msg Message) error {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, statement, args...); err != nil {
-		return fmt.Errorf("cievents: record the parked read of %s %d: %w", r.Kind, r.ObjectID, err)
+		return fmt.Errorf("cievents: record the set-aside read of %s %d: %w", r.Kind, r.ObjectID, err)
 	}
 	return nil
 }

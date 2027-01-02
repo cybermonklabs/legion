@@ -44,27 +44,27 @@ func (r *outbox) parkDecision(ctx context.Context, issue, root string, notice re
 		pg.OnCommit(ctx, func() {
 			switch {
 			case !fresh:
-				r.log.Info("outbox parked decision handled before under this key", args...)
+				r.log.Info("outbox tree decision handled before under this key", args...)
 			case !recorded:
-				r.log.Info("outbox parked decision not relayed: its root has no record", args...)
+				r.log.Info("outbox tree decision not relayed: its root has no record", args...)
 			case superseded != nil && superseded.By == nil:
-				r.log.Info("outbox parked decision not relayed: the gate no longer holds the approval it reports",
+				r.log.Info("outbox tree decision not relayed: the gate no longer holds the approval it reports",
 					append(args, "version", notice.Version)...)
 			case superseded != nil:
-				r.log.Info("outbox parked decision not relayed: the person's approval followed it",
+				r.log.Info("outbox tree decision not relayed: the person's approval followed it",
 					append(args, "version", notice.Version, "approved", superseded.By.Version)...)
 			case replaced:
-				r.log.Info("outbox parked decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
+				r.log.Info("outbox tree decision not relayed: a newer changes request of its document replaced it", append(args, "ref", notice.Ref, "version", notice.Version)...)
 			case outcome == record.RelayKeptParked:
-				r.log.Info("outbox parked decision kept for its tree's next start", args...)
+				r.log.Info("outbox tree decision kept for its tree's next start", args...)
 			case outcome == record.RelayKept:
-				r.log.Info("outbox parked decision kept for its root's start, which waits for its slot", args...)
+				r.log.Info("outbox tree decision kept for its root's start, which waits for its slot", args...)
 			case outcome == record.RelayNoPerson, outcome == record.RelayNoPersonWaiting:
-				r.log.Info("outbox parked decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
+				r.log.Info("outbox tree decision not relayed: it names no person", append(args, "ref", notice.Ref)...)
 			case outcome == record.RelayNotParked:
-				r.log.Info("outbox parked decision not relayed: its root is not parked", args...)
+				r.log.Info("outbox tree decision not relayed: its lingering root is in a workflow status", args...)
 			default:
-				r.log.Info("outbox parked decision not relayed: its tree hears it", args...)
+				r.log.Info("outbox tree decision not relayed: its tree hears it", args...)
 			}
 		})
 		marked, err := r.records.MarkProcessed(ctx, tx, parkedDecisionSource, key)

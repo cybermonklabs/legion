@@ -218,7 +218,7 @@ func ciLaneControl(ctx context.Context, op string, args []string, env settingVal
 	}
 	generation := flags.Int64("generation", 0, "the control's generation: the latest recorded generation plus one, 1 for the first")
 	id := flags.String("id", "", "a fresh id for this control, which no recorded control holds")
-	wait := flags.Duration("wait", ciLaneWait, "how long to wait for the CI intake to apply or park the control")
+	wait := flags.Duration("wait", ciLaneWait, "how long to wait for the CI intake to apply the control or set it aside")
 	var evidencePath *string
 	if op == contracts.LaneActivate {
 		evidencePath = flags.String("evidence", "", "the operator's evidence record, a JSON file, - for standard input: their attestation of every GitHub webhook receiver path and its replicas, which the command checks for shape only")
@@ -395,7 +395,7 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 			where delivery = $1 and stream_epoch = $2 and stream_seq = $3`, c.MessageID(), epoch, int64(seq)).Scan(&reason, &text)
 		switch {
 		case err == nil:
-			return report.done(3, "the CI intake parked it (reason %s): %s", reason, text)
+			return report.done(3, "the CI intake set it aside (reason %s): %s", reason, text)
 		case !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil:
 			readErr = fmt.Errorf("read ci_event_parked: %w", err)
 		}
@@ -414,11 +414,11 @@ func readBackLaneControl(ctx context.Context, q store.Queryer, report laneReport
 			continue
 		}
 		if other != nil {
-			return report.done(3, "not applied: %s holds another request, and the CI intake has not parked this one within %s", other, wait)
+			return report.done(3, "not applied: %s holds another request, and the CI intake has not set this one aside within %s", other, wait)
 		}
 		if readErr != nil {
-			return report.done(3, "unknown: within %s the record did not show it applied or parked, and it may still apply (last read error: %v); run ci-lane status, then this command again", wait, readErr)
+			return report.done(3, "unknown: within %s the record did not show it applied or set aside, and it may still apply (last read error: %v); run ci-lane status, then this command again", wait, readErr)
 		}
-		return report.done(3, "unknown: within %s the CI intake neither applied nor parked it, and it may still apply; run ci-lane status, then this command again", wait)
+		return report.done(3, "unknown: within %s the CI intake neither applied it nor set it aside, and it may still apply; run ci-lane status, then this command again", wait)
 	}
 }

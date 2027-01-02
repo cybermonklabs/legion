@@ -287,7 +287,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			clocks = doc.StateVector()
 			pending, err = crdt.ContentIDsFromUpdateV1(crdt.EncodeStateAsUpdateV1(doc, clocks))
 			if err != nil {
-				return fmt.Errorf("read parked content at update %d: %w", version, err)
+				return fmt.Errorf("read held-back content at update %d: %w", version, err)
 			}
 			pending.Deletes = crdt.ExcludeIDSet(pending.Deletes, crdt.DeleteSetFromDoc(doc))
 		}

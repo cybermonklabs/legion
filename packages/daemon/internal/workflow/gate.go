@@ -607,7 +607,7 @@ func (e *Engine) refuseHandover(ctx context.Context, tx pgx.Tx, fact intake.Disp
 			}
 		}
 	}
-	e.warnOnCommit(ctx, "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover",
+	e.warnOnCommit(ctx, "workflow: a person's approval of a root in backlog or icebox is older than a change of the root's status; the root is not queued as their handover",
 		"issue", fact.Key, "artifact", fact.ArtifactID, "version", fact.Version, "actor", fact.Actor.Name(),
 		"approval_seq", fact.Mark.Seq, "status_change_seq", fact.StatusChangedSeq,
 		"kept", outcome == record.RelayKeptParked || outcome == record.RelayKept)

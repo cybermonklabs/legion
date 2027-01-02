@@ -364,7 +364,7 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member record.Issue
 	}
 	logged := "workflow: a closed tree's member joined a live tree"
 	if parked {
-		logged = "workflow: a parked tree's member joined a live tree with the records beneath it"
+		logged = "workflow: a member of a tree whose root stays in backlog or icebox past its linger joined a live tree with the records beneath it"
 	}
 	e.logOnCommit(ctx, logged, "issue", member.Key, "tree", root.Tree, "from", member.Tree, "moved", len(moving),
 		"generation", member.Generation+1)

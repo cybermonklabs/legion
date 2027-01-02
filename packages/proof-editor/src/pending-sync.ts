@@ -813,7 +813,7 @@ export function startPendingSync({
       const setAside = rows.filter((row) => inMemory.has(keyText(row.key)));
       if (setAside.length > 0) {
         await edits.park(setAside.map((row) => row.key)).catch((error: unknown) => {
-          console.error("Could not park a stored copy of a document edit kept in memory", error);
+          console.error("Could not set aside a stored copy of a document edit kept in memory", error);
         });
       }
       const candidates = foreignRows(rows.filter((row) => !inMemory.has(keyText(row.key))));

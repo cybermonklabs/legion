@@ -208,7 +208,7 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		return nil
 	}
 	if _, err := c.replayer.Due(ctx, c.pool, c.tuning.now()); err != nil {
-		c.tuning.log.Error("dispatch ci intake: read whether a parked row is due", "error", err)
+		c.tuning.log.Error("dispatch ci intake: read whether a set-aside row is due", "error", err)
 	}
 	c.replaying = true
 	c.metrics.bound.Set(1)
@@ -467,7 +467,7 @@ func (c *CIIntake) checkParked(ctx context.Context, starts bool) {
 	due, err := c.replayer.Due(ctx, c.pool, c.tuning.now())
 	if err != nil {
 		if ctx.Err() == nil {
-			c.tuning.log.Error("dispatch ci intake: read whether a parked row is due", "error", err)
+			c.tuning.log.Error("dispatch ci intake: read whether a set-aside row is due", "error", err)
 		}
 		return
 	}
@@ -485,7 +485,7 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 	if err != nil {
 		if ctx.Err() == nil {
 			c.replayAfter = c.tuning.now().Add(c.tuning.replayRetryPause)
-			c.tuning.log.Error("dispatch ci intake: replay parked rows", "error", err, "next_try_after", c.replayAfter)
+			c.tuning.log.Error("dispatch ci intake: replay set-aside rows", "error", err, "next_try_after", c.replayAfter)
 		}
 		return
 	}

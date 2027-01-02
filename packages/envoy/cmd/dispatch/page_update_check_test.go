@@ -35,7 +35,7 @@ const (
 
 const (
 	checkedPageImmediateLog = "dispatch: refuse a page's document update that inserts what the Proof schema never admits"
-	checkedPageParkedLog    = "dispatch: refuse a parked part of a page's document update that inserts what the Proof schema never admits"
+	checkedPageParkedLog    = "dispatch: refuse a held-back part of a page's document update that inserts what the Proof schema never admits"
 )
 
 const (

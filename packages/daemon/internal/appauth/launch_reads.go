@@ -80,7 +80,7 @@ type ParkedRead struct {
 func (e *ParkedRead) Error() string { return parkedReason(e.Cause, e.Next) }
 
 func parkedReason(cause, next string) string {
-	return fmt.Sprintf("%s is parked after failed GitHub reads (the last: %s); %s", launchCredential, cause, next)
+	return fmt.Sprintf("%s is held after failed GitHub reads (the last: %s); %s", launchCredential, cause, next)
 }
 
 // Spawn begins a chain at a new spawn request for the controller. A parked credential owes it one try.
@@ -212,7 +212,7 @@ func (l *LaunchReads) settle(err error) {
 	}
 	if !gitHubFailed(err) {
 		if l.parked {
-			l.log.Info("controller: a parked GitHub read of the controller's launch ended: its try did not fail on GitHub",
+			l.log.Info("controller: the hold on a GitHub read of the controller's launch ended: its try did not fail on GitHub",
 				"read", launchCredential, "error", err)
 		}
 		l.clearLocked()
@@ -226,7 +226,7 @@ func (l *LaunchReads) settle(err error) {
 	l.parked = true
 	l.lastTry = l.now()
 	next, _ := l.nextLocked(l.lastTry)
-	l.log.Warn("controller: a GitHub read of the controller's launch is parked", "read", launchCredential,
+	l.log.Warn("controller: a GitHub read of the controller's launch is held", "read", launchCredential,
 		"cause", l.cause, "failedSends", l.failed, "next", next)
 }
 

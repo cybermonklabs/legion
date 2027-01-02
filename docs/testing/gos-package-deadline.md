@@ -15,7 +15,7 @@ A new test of a subject that has more than one goes to the one of its topic:
 |`issues`|an issue's fields, tree, links and steps|
 |`issuelists`|the lists of issues and their query plans|
 |`issuestate`|status changes, a parent's status, folds, claims and role holders|
-|`closes`|an issue's close: its checks, its asks and what it settles; its park, its stop and its reopen|
+|`closes`|an issue's close: its checks, its asks and what it settles; its move to backlog, its stop and its reopen|
 |`legion`|Legion's fence, board, issues and agents, and the reports and the reviews of its runs|
 |`workflow`|Legion's plans and tasks, their approval and settlement, and a parent's approval|
 |`projects`|projects, priorities and ranks|
@@ -82,9 +82,9 @@ The fake's moment is the wall clock plus the moves made on it, so a due time is 
 wall time brings each deadline nearer while the test runs, and once wall time has made a deadline due, the next move of any size fires it, a `rig.runUntil` move of 0 included.
 A stalled read moves the intake's clock on by `RequestTimeout` and then ends at once with no answer (`fakeDaemon.stalls`), so it fails at its stall.
 A test checks that something did not happen after a barrier on the project's runner (`rig.drained`), or once the rig is quiet (`rig.quiet`: every message delivered, the durable past every message of the rig's the stream acknowledged, nothing in hand, every wake handled, and the same counts before and after a barrier on each runner), not after a span.
-The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back parked, its delivery there (`rigState.received`):
+The rig records the stream sequence of each publish's acknowledgement (`rig.publishEnvelope`), and quiet wants the durable's ack floor there, or, with a hand-back armed, its delivery there (`rigState.received`):
 nats-server acknowledges a publish before it signals the stream's consumers of the message, and a consumer counts the message as pending only at that signal, so between the two the durable's counts say nothing is pending or waiting for an ack.
-`rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or parked, and `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reads INFRA's share of the window only once the durable has delivered there (`rig.storedSeq`).
+`rig.judgedOrWaiting` waits for the same thing, the durable's delivery there, before it counts each message the durable has not acknowledged on the project's runner or in an armed hand-back, and `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` reads INFRA's share of the window only once the durable has delivered there (`rig.storedSeq`).
 `TestForcedOrderQuietWaitsForAStoredMessageTheDurableHasNotCounted`, `TestForcedOrderJudgedOrWaitingWaitsForAStoredMessageTheDurableHasNotCounted` and `TestForcedOrderTheWindowOfAProjectPastTheCapWaitsForItsLastMessages` hold that signal (`stream.signal`) and check that quiet, judgedOrWaiting and the window read of `TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute` each answer false; `packages/envoy/scripts/forced-order.sh` runs them on the nats-server the module links, as the target `//packages/envoy/scripts:forced_order_dispatch_test`.
 `rig.runUntil` waits for a condition, and each time the rig is quiet and the condition does not hold, it moves the clock forward to the earliest deadline armed on it, within the budget of moves the test gives it.
 The move only goes forward (`clocktest.Fake.Advance`):
@@ -93,7 +93,7 @@ That budget bounds the moves `runUntil` makes, not what wall time made due:
 a hand-back armed past the budget by less than the wall time since it was armed still comes back within it.
 So a test whose assertion is the length of a hand-back checks the delay the hand-back's line names (`heldLine`).
 `rig.waitFor` and `rig.runUntil` ask their condition through `testwait.UntilChanged` with the rig's source of changes (`rigChanges`), whose channel they take before each question, so a change that lands while the condition reads the rig wakes the next question at once.
-The rig signals each change of its own state that a condition reads: a line its intakes log, a call deferred on its clock or made, a hand-back parked, handed back, released or dropped at a stop, a wake sent or handled, and the stream sequence of a publish.
+The rig signals each change of its own state that a condition reads: a line its intakes log, a call deferred on its clock or made, a hand-back armed, handed back, released or dropped at a stop, a wake sent or handled, and the stream sequence of a publish.
 The rig has no signal for the durable's counts in NATS, the rows in Postgres, the intake's own state or the fake daemons' reads, so both waits ask again `testwait.Poll` after their last question where no change comes.
 
 These waits pass a span of real time, and stay:

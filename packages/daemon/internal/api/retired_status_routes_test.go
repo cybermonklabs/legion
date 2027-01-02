@@ -45,7 +45,7 @@ func TestTheRetiredRoutesAnswerGoneAndNameWhatToDoInstead(t *testing.T) {
 	}
 	// The resume a managing architect may make itself: Dispatch moves a child its own proven session
 	// parked back to todo, so the child routes' answers must name it beside what else to do.
-	const ownResume = "A child you parked in backlog yourself can go back to todo from the same proven session"
+	const ownResume = "A child you moved to backlog yourself can go back to todo from the same proven session"
 	for _, retired := range []struct {
 		path  string
 		body  map[string]any

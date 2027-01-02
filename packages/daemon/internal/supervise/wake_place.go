@@ -124,7 +124,7 @@ func (m *Machine) takeEarlierPlace(carried *wakepace.Place) bool {
 	if carried == nil || w == nil || w.place == nil || !m.placeBefore(carried, w.place) {
 		return false
 	}
-	m.log.Info("supervise: the relaunch a report of the recorded death parked takes the place the boot took for it",
+	m.log.Info("supervise: the waiting relaunch that a report of the recorded death raised takes the place the boot took for it",
 		"due", carried.Estimate(), "queue", carried.Queue().String())
 	w.place, w.dueAtJoin = carried, carried.Joined().Due
 	m.rebindWake(carried)

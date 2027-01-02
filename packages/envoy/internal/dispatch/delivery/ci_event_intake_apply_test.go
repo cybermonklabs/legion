@@ -484,7 +484,7 @@ func TestAMessageALockConflictEndsEveryTimeIsParkedForTheReplayerOnceItIsAnHourO
 	r.awaitAckFloor(last)
 	testwait.Until(t, "a replay of message 7's lock_conflict row that the deadlock fails", func() (int, bool) {
 		failed := 0
-		for _, line := range r.logged("dispatch ci intake: replay parked rows") {
+		for _, line := range r.logged("dispatch ci intake: replay set-aside rows") {
 			if text, _ := line["error"].(string); strings.Contains(text, "the injected 40P01") {
 				failed++
 			}

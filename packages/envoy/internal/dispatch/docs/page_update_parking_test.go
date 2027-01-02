@@ -119,7 +119,7 @@ func holdInflightGuardedRefusal(t *testing.T, f guardedHistory, frame []byte) in
 	if result.err != nil || len(result.won) != 1 || result.won[0] != (crdt.ID{Client: f.client, Clock: f.clock}) {
 		t.Fatalf("durable landing refusal = %v, %v", result.won, result.err)
 	}
-	if lines := logs.Lines("dispatch: refuse a parked part"); strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+	if lines := logs.Lines("dispatch: refuse a held-back part"); strings.Count(lines, "dispatch: refuse a held-back part") != 1 {
 		t.Fatalf("the overlapping landing did not log its one winning refusal: %s", lines)
 	}
 	return inflightGuardedRefusal{
@@ -360,8 +360,8 @@ func TestAMixedFrameKeepsItsValidPartAndLosesOnlyItsRefusedParkedPart(t *testing
 			for _, row := range storedRows(t, s.store, room) {
 				requireGuardedClient(t, row.update, f.client, f.clock, false)
 			}
-			lines := logs.Lines("dispatch: refuse a parked part")
-			if strings.Count(lines, "dispatch: refuse a parked part") != 1 || !strings.Contains(lines, "client=72") || !strings.Contains(lines, room) || !strings.Contains(lines, "bullet_list") {
+			lines := logs.Lines("dispatch: refuse a held-back part")
+			if strings.Count(lines, "dispatch: refuse a held-back part") != 1 || !strings.Contains(lines, "client=72") || !strings.Contains(lines, room) || !strings.Contains(lines, "bullet_list") {
 				t.Fatalf("parked refusal log = %s", lines)
 			}
 			loaded, e := s.persistence.Load(context.Background(), room)

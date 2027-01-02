@@ -1322,13 +1322,13 @@ func TestARefusalIsLoggedOnceWithItsRoomConnectionAndCause(t *testing.T) {
 	if err := testwait.Receive(t, "the parked value's durable refusal", done); err != nil {
 		t.Fatal(err)
 	}
-	lines = valueLogs.Lines("dispatch: refuse a parked part")
+	lines = valueLogs.Lines("dispatch: refuse a held-back part")
 	for _, field := range []string{valueRoom, "client=837", "block=parked-check", "type=check", `inserted="attribute \"surface\""`, valueRule, "error="} {
 		if !strings.Contains(lines, field) {
 			t.Fatalf("the parked value's log misses %s: %s", field, lines)
 		}
 	}
-	if strings.Count(lines, "dispatch: refuse a parked part") != 1 {
+	if strings.Count(lines, "dispatch: refuse a held-back part") != 1 {
 		t.Fatal(lines)
 	}
 	if logged := valueLogs.Lines(""); strings.Contains(logged, secret) {

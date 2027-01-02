@@ -128,11 +128,11 @@ func TestAPersonsAnswerOnAParkedTreeIsKeptForItsArchitect(t *testing.T) {
 	if got := controllerNotices(t, pool); len(got) != 0 {
 		t.Fatalf("controller notices = %#v, want none: the tree's architect is told at its next start", got)
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a session's reply on a parked tree is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
+	if n := strings.Count(logged.String(), `msg="workflow: a session's reply on a tree out of the workflow is not relayed"`); n != 2 || !strings.Contains(logged.String(), "actor=session:scrum") ||
 		!strings.Contains(logged.String(), "ask=ask-1") || !strings.Contains(logged.String(), "ask=ask-3") {
 		t.Fatalf("log %q; want both session replies logged, naming session:scrum, ask-1 and ask-3", logged.String())
 	}
-	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a parked tree is kept for its tree's next start"`); n != 1 ||
+	if n := strings.Count(logged.String(), `msg="workflow: a person's decision on a tree out of the workflow is kept for its tree's next start"`); n != 1 ||
 		!strings.Contains(logged.String(), "decision=ask-answered ref=dispatch://LEGION-ROOT/ask/ask-1 actor=user:alice") {
 		t.Fatalf("log %q; want the kept decision logged once with its decision, ref and actor", logged.String())
 	}
@@ -245,7 +245,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 	if got := controllerNotices(t, pool); len(got) != 0 {
 		t.Fatalf("controller notices = %#v, want none", got)
 	}
-	if strings.Contains(logged.String(), "parked tree") || strings.Count(logged.String(),
+	if strings.Contains(logged.String(), "tree out of the workflow") || strings.Count(logged.String(),
 		`msg="workflow: a person's decision on a tree waiting for its slot is kept for its architect's start"`) != 1 {
 		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}

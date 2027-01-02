@@ -488,7 +488,7 @@ func TestARefusedPersonsHandoverIsWarnedAndKeptForTheTree(t *testing.T) {
 		return intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "sjawhar/legion", Seq: seq, Type: "issue.updated", Status: "icebox",
 			Title: title, Rank: "U", HandedOver: true}
 	}
-	const warning = "workflow: a person's approval of a parked root is older than a change of the root's status; the root is not queued as their handover"
+	const warning = "workflow: a person's approval of a root in backlog or icebox is older than a change of the root's status; the root is not queued as their handover"
 	for _, tc := range []struct {
 		name     string
 		recorded bool
