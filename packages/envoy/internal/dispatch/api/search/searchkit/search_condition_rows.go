@@ -122,6 +122,9 @@ func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine s
 		found.scanEach(asked)
 		return found, nil
 	}
+	if p.conditionStops {
+		return p.conditionRowsByKind(ctx, tx, engine, asked, deadline)
+	}
 	most := cmp.Or(p.lookedRows, searchConditionListed) * searchConditionMetShare
 	met, err := p.rowsThatMeetTheCondition(ctx, tx, engine, asked, most+1)
 	if err != nil {
