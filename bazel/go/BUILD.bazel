@@ -58,6 +58,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["test-slices-check.sh"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 exports_files(["legion_release_modules.BUILD"])
 
 _GO_NAME_LISTS_PARTS = [
@@ -204,6 +209,14 @@ deadline_test(
         "required-cases-check.sh",
         "//bazel/go/internal/requiredcases",
     ],
+)
+
+deadline_test(
+    name = "test_slices_check_test",
+    size = "small",
+    src = "test-slices-check.test.sh",
+    command_case = True,
+    data = ["test-slices-check.sh"],
 )
 
 deadline_test(
