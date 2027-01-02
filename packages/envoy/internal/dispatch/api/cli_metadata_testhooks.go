@@ -113,7 +113,7 @@ type cliOperationInputs struct {
 }
 
 func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
-	inputs := cliOperationInputs{path: openAPIPathParameters(route.Pattern), bodyKind: route.Body.Kind}
+	inputs := cliOperationInputs{path: routing.PatternWildcards(route.Pattern), bodyKind: route.Body.Kind}
 	switch route.Body.Kind {
 	case routing.BodyStateUnion:
 		inputs.discriminator = routing.CLIInput{In: routing.PartBody, Name: "state"}
@@ -125,7 +125,7 @@ func cliInputsOf(route core.ApiRoute) (cliOperationInputs, error) {
 		}
 	}
 	if route.Decoded() {
-		query, err := core.CompileV2Query(route.Query)
+		query, err := route.QuerySchema()
 		inputs.query = query
 		return inputs, err
 	}
