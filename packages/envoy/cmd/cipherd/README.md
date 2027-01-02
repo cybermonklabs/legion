@@ -120,7 +120,7 @@ It takes no machine ID and only the scope `*`, its account must be a Kubernetes 
 Servers without a layout step are the ones that the log leaves: there it signs in as `service` and gets `natsgrant.LogMoveSource`.
 On servers of the step `native` it signs in as the operator user of each account that gets a store, and gets `natsgrant.LogMoveTarget` for the stores that move there (`natslayout.LogMoveStores`).
 Its answers come under `_INBOX_envoy._log_move` (`natsgrant.LogMoveInbox`), which no other grant names, since they hold the messages of the log.
-That grant deletes and purges the log, so keep the entry only for the time of the move: `packages/envoy/infra/docs/nats-hub.md` has the steps.
+`natsgrant.LogMoveTarget` deletes and purges the log, so keep the entry only for the time of the move: `packages/envoy/infra/docs/nats-hub.md` has the steps.
 
 With `BROKER_NATS_URLS` set, the auth service also requires `BROKER_NATS_LEGION_PROJECTS` and
 `BROKER_NATS_LISTENER_MACHINE_IDS`, each a nonempty list.

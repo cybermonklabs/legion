@@ -1304,8 +1304,8 @@ var streamConfigurationCalls = []string{
 // delete of topology.LeftoverStream, since the topology Job makes the first from that table and adds
 // lanes to the log, and no other login could remove the last outside a hold; so its account can read
 // every stream that way, and a deployment runs it only in that Job. The operator's grant holds stream
-// calls only while the writer hold is held (Operator), and every other start beside the auth service
-// reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
+// calls only while the writer hold is held (Operator), and every other start beside the auth service,
+// except the command that moves the log, reads its streams and makes none (bus.StreamsOperatorMadeEnvVar).
 //
 // A bucket's writer (KVWrite) keeps its stream info, its direct and stream gets, its key writes,
 // its watchers' consumer calls and their flow-control replies; the listener's grant keeps the

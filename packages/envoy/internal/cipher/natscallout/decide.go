@@ -57,8 +57,8 @@ type Deps struct {
 	Log            *slog.Logger
 	Metrics        *Metrics
 	Hold           *HoldView
-	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
-	// and the topology service is answered its grant less any stream create, update, delete or
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator,
+	// the topology service and the login that moves the log is answered its grant less any stream create, update, delete or
 	// restore (natsgrant.ForCallout), except that the two audit drills keep the delete of
 	// audit/drill, a stream that cannot exist. The topology service keeps natsgrant.Topology whole,
 	// the create and update of each stream of its table by name, the update of the log, to which it
@@ -129,8 +129,8 @@ type Decision struct {
 	Owner    natsgrant.ConsumerOwner
 	Families natsgrant.FamilyGrant
 	Labels   []string
-	// The operator keeps its own limit, and topology's tool does not reconnect.
-	// Neither gets a drawn length.
+	// The operator keeps its own limit, topology's tool does not reconnect, and the login that moves the log
+	// should end as seldom as it can during the move. None of the three gets a drawn length.
 	Drawn bool
 	// Account is the account the user is placed in: the one the layout step of the request's server
 	// places it in, the system account for the hold's census user and the connection-cut login, and ""

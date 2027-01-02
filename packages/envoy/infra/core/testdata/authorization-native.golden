@@ -868,7 +868,7 @@ accounts {
       {"service": {"account": "STORE", "subject": "$JS.API.INFO"}, "share": true}
     ]
   }
-  # The job that makes the stores, the only identity that may create or change one.
+  # The job that makes the stores, the only identity that may create or change one, except the login that moves the log while its entry stands.
   TOPOLOGY {
     imports: [
       {"service": {"account": "STORE", "subject": "$JS.API.STREAM.INFO.KV_envoy_listener"}, "share": true}
