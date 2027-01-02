@@ -2204,7 +2204,7 @@ This version does none of the work that they finish, and reads what that work wr
    This version removes the columns of `events` that held how far the delivery of an event is.
    A process of a release before `legion-envoy-v102.0.0` cannot write an event beside it, even where that process starts.
    Where text of the older search upkeep still waits, the migration `20270101230811_older_search_work_refused` fails with `search work of <kind> <id> waits in the tables of the older search upkeep alone` and changes nothing: take step 5 again.
-   Where the copy of step 7 has not ended, a migration from `20270102110200_priority_nodes_view` to `20270102110500_workflow_tuples_view` fails with `<table> holds rows that the graph is not proved to hold` and leaves that table as it is: take step 7 again.
+   Where the copy of step 7 has not ended, a migration from `20270102110000_cancellation_answers_of_graph_nodes` to `20270102110500_workflow_tuples_view` fails with `<table> holds rows that the graph is not proved to hold` and leaves that table as it is: take step 7 again.
 
 This version goes back to `legion-envoy-v103.0.0` with no step, and to nothing older: that needs the backup from before the upgrade.
 

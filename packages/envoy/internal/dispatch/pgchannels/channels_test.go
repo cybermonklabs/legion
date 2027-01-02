@@ -100,7 +100,7 @@ var entries = map[string]entry{
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
 	},
 	"dispatch_workflow_runs": {
-		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
+		sends: []string{"{strconv.FormatInt(newest, 10)}"}, form: rowNumber,
 		why: "the number of a new graph_tuples row, from one counter for all projects",
 	},
 
@@ -258,7 +258,7 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 	}
 
 	for _, plant := range []struct{ name, file, old, new, fault string }{
-		{"an issue's key in a run's signal", "workflowstore/write.go", "RunsChannel, strconv.FormatInt(written.newest, 10)", "RunsChannel, write.Issue",
+		{"an issue's key in a run's signal", "workflowstore/write.go", "RunsChannel, strconv.FormatInt(newest, 10)", "RunsChannel, write.Issue",
 			"workflowstore/write.go sends {write.Issue} on dispatch_workflow_runs"},
 		{"a project's key in a state's announcement", "legion/store.go", ", id::text) from recorded", ", $1) from recorded",
 			"legion/store.go sends {project} on dispatch_legion_state"},
