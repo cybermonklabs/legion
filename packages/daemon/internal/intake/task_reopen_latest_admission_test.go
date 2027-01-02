@@ -130,6 +130,24 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 			`"actor":{"kind":"session","id":"ses-architect"},"payload":{"status":"needs_review","changed":["status"]}`,
 			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"backlog","changed":["status"]}`,
 		}, superseded: true},
+		{name: "the root architect moves the root back to in progress after testing", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect","proven":true},"payload":{"status":"testing","changed":["status"]}`,
+			`"actor":{"kind":"session","id":"ses-architect","proven":true},"payload":{"status":"in_progress","changed":["status"]}`,
+		}},
+		{name: "another session moves the root back to in progress after testing", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect","proven":true},"payload":{"status":"testing","changed":["status"]}`,
+			`"actor":{"kind":"session","id":"ses-worker","proven":true},"payload":{"status":"in_progress","changed":["status"]}`,
+		}, superseded: true},
+		{name: "an unproven session under the architect's name moves the root to in progress", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect"},"payload":{"status":"in_progress","changed":["status"]}`,
+		}, superseded: true},
+		{name: "a person moves the root back to in progress after testing", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect","proven":true},"payload":{"status":"testing","changed":["status"]}`,
+			`"actor":{"kind":"user","id":"editor"},"payload":{"status":"in_progress","changed":["status"]}`,
+		}, superseded: true},
+		{name: "the root architect parks the root", changes: []string{
+			`"actor":{"kind":"session","id":"ses-architect","proven":true},"payload":{"status":"backlog","changed":["status"]}`,
+		}, superseded: true},
 		{name: "label removed and re-added", changes: []string{
 			`"payload":{"changed":["labels"],"legion_label_change":"removed"}`,
 			`"payload":{"changed":["labels"],"legion_label_change":"added"}`,
@@ -149,7 +167,7 @@ func TestFirstRootStartKeepsOnlyTheCurrentReadmission(t *testing.T) {
 				}
 				return page, nil
 			}
-			got, err := TaskRootStartSuperseded(t.Context(), read, issue, 18, 18+int64(len(tc.changes)))
+			got, err := TaskRootStartSuperseded(t.Context(), read, issue, 18, 18+int64(len(tc.changes)), []string{"ses-architect"})
 			if err != nil || got != tc.superseded {
 				t.Fatalf("first root start authority was superseded=%t, %v; want %t", got, err, tc.superseded)
 			}

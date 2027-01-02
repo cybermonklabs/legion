@@ -1277,16 +1277,17 @@ func readUnobservedTaskClose(ctx context.Context, read func(context.Context, str
 
 // TaskAdmissionSuperseded reports whether a later stored change displaced the admission event.
 func TaskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	return taskAdmissionSuperseded(ctx, read, issue, after, through, false)
+	return taskAdmissionSuperseded(ctx, read, issue, after, through, false, nil)
 }
 
-// TaskRootStartSuperseded also permits the daemon's own promotion to in progress and a move to
-// testing or needs_review, which on a task root only the root's architect session can write.
-func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (bool, error) {
-	return taskAdmissionSuperseded(ctx, read, issue, after, through, true)
+// TaskRootStartSuperseded also permits the daemon's own promotion to in progress, a move to
+// testing or needs_review, which on a task root only the root's architect session can write, and a
+// move to in progress that Dispatch proves came from one of the architect's sessions.
+func TaskRootStartSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, architectSessions []string) (bool, error) {
+	return taskAdmissionSuperseded(ctx, read, issue, after, through, true, architectSessions)
 }
 
-func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, allowPromotion bool) (bool, error) {
+func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64, allowPromotion bool, architectSessions []string) (bool, error) {
 	var superseded bool
 	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
 		switch event.Type {
@@ -1297,7 +1298,9 @@ func taskAdmissionSuperseded(ctx context.Context, read func(context.Context, str
 			if err != nil {
 				return err
 			}
-			kept := allowPromotion && ((payload.Status == "in_progress" && event.daemonActor()) || record.ArchitectDisplayStatus(payload.Status))
+			architect := event.Actor.Kind == "session" && event.Actor.Proven && slices.Contains(architectSessions, event.Actor.ID)
+			kept := allowPromotion && (record.ArchitectDisplayStatus(payload.Status) ||
+				payload.Status == "in_progress" && (event.daemonActor() || architect))
 			superseded = superseded || (statusChanged(event.Type, payload.Changed) && !kept) ||
 				slices.Contains(payload.Changed, "parent") || payload.LegionLabelChange != ""
 		}

@@ -169,7 +169,8 @@ func (w *workflowRuntime) checkArchitectProcessStart(ctx context.Context, c supe
 	if linked && (snapshot.Issue != c.Issue || snapshot.Parent != nil || snapshot.Revision != root.LastSeq) {
 		return fmt.Errorf("readmission no longer holds for root %s at revision %d: %w", c.Issue, readmission.Seq, supervise.ErrLaunchWaits)
 	}
-	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq)
+	sessions := slices.DeleteFunc([]string{c.Session, c.Abandoned.Session}, func(session string) bool { return session == "" })
+	superseded, err := intake.TaskRootStartSuperseded(ctx, w.dispatch.EventsPage, c.Issue, readmission.Seq, root.LastSeq, sessions)
 	if err == nil && !superseded && linked {
 		superseded, err = w.stoppedFromAbove(ctx, c.Issue, readmission.Seq, root.LastSeq)
 	}
