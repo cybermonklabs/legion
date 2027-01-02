@@ -255,6 +255,14 @@ test("a mark row draws a tick per mark inside the window, merges tall, and the l
   ]);
 });
 
+test("the work hours column is named only when a row has hours", () => {
+  const view = show([AGENT, PEOPLE]);
+  expect(screen.getByText("work h")).toBeInTheDocument();
+  view.unmount();
+  show([{ ...AGENT, hours: null }, subagents("none", 2, "kid"), PEOPLE]);
+  expect(screen.queryByText("work h")).toBeNull();
+});
+
 test("a long quiet time before now folds into an amber band in every lane, named in the axis and the legend", () => {
   const window: ChartWindow = {
     amber: true,

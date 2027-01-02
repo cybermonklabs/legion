@@ -50,7 +50,7 @@ const HATCH =
   "repeating-linear-gradient(135deg, var(--color-line-strong) 0 1px, var(--color-surface-muted) 1px 4px)";
 
 const GRID =
-  "grid grid-cols-[150px_270px_minmax(0,1fr)_56px] items-center gap-x-3 px-3 max-[720px]:grid-cols-[minmax(0,1fr)_44px] max-[720px]:gap-x-2";
+  "grid grid-cols-[150px_270px_minmax(0,1fr)_56px] items-center gap-x-3 px-3 max-[719px]:grid-cols-[minmax(0,1fr)_44px] max-[719px]:gap-x-2";
 
 const STATE_WEIGHT: Readonly<Partial<Record<ChartState["tone"], string>>> = {
   still: "font-semibold",
@@ -420,7 +420,7 @@ function RowLabel({
   const compactions = label.compactions ?? 0;
   return (
     <div
-      className={`flex min-w-0 items-baseline gap-2 overflow-hidden whitespace-nowrap max-[720px]:col-start-1 max-[720px]:row-start-1 ${kid ? "pl-3 text-xs text-ink-muted" : ""}`}
+      className={`flex min-w-0 items-baseline gap-2 overflow-hidden whitespace-nowrap max-[719px]:col-start-1 max-[719px]:row-start-1 ${kid ? "pl-3 text-xs text-ink-muted" : ""}`}
     >
       {label.to === undefined ? (
         <TruncatedText className={label.strong === true ? "font-semibold" : ""} title={title}>
@@ -452,7 +452,7 @@ function RowState({ state }: { readonly state: ChartState }): ReactNode {
   const words = [lead, text].filter((part) => part !== undefined && part !== "").join(" · ");
   return (
     <TruncatedText
-      className={`min-w-0 text-xs max-[720px]:col-span-2 max-[720px]:row-start-2 ${TONE_TEXT[state.tone]} ${STATE_WEIGHT[state.tone] ?? ""}`}
+      className={`min-w-0 text-xs max-[719px]:col-span-2 max-[719px]:row-start-2 ${TONE_TEXT[state.tone]} ${STATE_WEIGHT[state.tone] ?? ""}`}
       title={state.title ?? words}
     >
       {lead === undefined || lead === "" ? (
@@ -469,9 +469,11 @@ function RowState({ state }: { readonly state: ChartState }): ReactNode {
 
 function AxisLine({
   axis,
+  hours,
   narrow,
 }: {
   readonly axis: ChartAxis;
+  readonly hours: boolean;
   readonly narrow: boolean;
 }): ReactNode {
   const [strip, setStrip] = useState<HTMLDivElement | null>(null);
@@ -487,8 +489,8 @@ function AxisLine({
   const { fold, now, ticks } = chartTicks(axis, narrow, stripPx);
   return (
     <div className={`${GRID} h-7 border-b border-line text-xs text-ink-muted`}>
-      <span className="max-[720px]:hidden" />
-      <span className="max-[720px]:hidden" />
+      <span className="max-[719px]:hidden" />
+      <span className="max-[719px]:hidden" />
       <div
         aria-hidden="true"
         className="relative h-full min-w-0"
@@ -517,7 +519,7 @@ function AxisLine({
           </span>
         ))}
       </div>
-      <span className="text-right">work h</span>
+      <span className="text-right">{hours ? "work h" : null}</span>
     </div>
   );
 }
@@ -638,21 +640,25 @@ export function ActivityChart({
           </pattern>
         </defs>
       </svg>
-      <AxisLine axis={axis} narrow={narrow} />
+      <AxisLine
+        axis={axis}
+        hours={rows.some((row) => row.kind !== "marks" && row.hours !== null)}
+        narrow={narrow}
+      />
       {drawn.map(({ lane, row }) => {
         const kid = row.kind === "subagents" && row.size === "kid";
         return (
           <div
-            className={`${GRID} hover:bg-surface-muted max-[720px]:py-1 ${kid ? "min-h-6" : "min-h-8 border-t border-surface-muted"}`}
+            className={`${GRID} hover:bg-surface-muted max-[719px]:py-1 ${kid ? "min-h-6" : "min-h-8 border-t border-surface-muted"}`}
             data-chart-row={row.id}
             key={row.id}
           >
             <RowLabel kid={kid} label={row.label} />
             <RowState state={row.state} />
-            <div className="min-w-0 max-[720px]:col-span-2 max-[720px]:row-start-3">
+            <div className="min-w-0 max-[719px]:col-span-2 max-[719px]:row-start-3">
               <LaneSvg axis={axis} lane={lane} />
             </div>
-            <div className="text-right text-xs text-ink-secondary tabular-nums max-[720px]:col-start-2 max-[720px]:row-start-1">
+            <div className="text-right text-xs text-ink-secondary tabular-nums max-[719px]:col-start-2 max-[719px]:row-start-1">
               {row.kind === "marks" ? null : row.hours}
             </div>
           </div>
