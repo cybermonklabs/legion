@@ -281,10 +281,10 @@ func (s *Store) drainSearchItemsQueueBatch(ctx context.Context, form versions.Fo
 			return SearchItemsBatch{}, true, 0, fmt.Errorf("release the savepoint of a batch of the search items queue: %w", err)
 		}
 	case batch.counted() == 1 && endedByAServerLimit(ctx, failed):
-		if err := leaveEndedSearchItem(ctx, tx, savepoint, batch.first, batch.files > 0); err != nil {
+		if err := leaveEndedSearchItem(ctx, tx, savepoint, SearchItemKey{batch.first.kind, batch.first.id}, batch.files > 0); err != nil {
 			return SearchItemsBatch{}, true, 0, err
 		}
-		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.Kind, batch.first.ID, failed)
+		failed = fmt.Errorf("write the search item of %s %s alone, which now waits at the queue's end: %w", batch.first.kind, batch.first.id, failed)
 	default:
 		return batch, true, 0, failed
 	}
@@ -328,7 +328,7 @@ type SearchItemsBatch struct {
 	More      bool
 	files     int
 	filesWait bool
-	first     SearchItemKey
+	first     searchItemKey
 }
 
 func (b SearchItemsBatch) counted() int {
@@ -370,12 +370,12 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 	if err != nil {
 		return batch, fmt.Errorf("take the search items queue: %w", err)
 	}
-	seen := map[SearchItemKey]bool{}
+	seen := map[searchItemKey]bool{}
 	ofFiles := false
 	var applied []SearchItemKey
 	for queued.Next() {
-		var key SearchItemKey
-		if err := queued.Scan(&key.Kind, &key.ID, &ofFiles, &batch.filesWait); err != nil {
+		var key searchItemKey
+		if err := queued.Scan(&key.kind, &key.id, &ofFiles, &batch.filesWait); err != nil {
 			queued.Close()
 			return batch, fmt.Errorf("read a search items queue row: %w", err)
 		}
@@ -387,7 +387,7 @@ func DrainSearchItemsQueueIn(ctx context.Context, tx pgx.Tx, form versions.Form,
 			continue
 		}
 		seen[key] = true
-		applied = append(applied, key)
+		applied = append(applied, SearchItemKey{Kind: key.kind, ID: key.id})
 	}
 	queued.Close()
 	if err := queued.Err(); err != nil {
