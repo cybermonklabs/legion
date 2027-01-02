@@ -157,6 +157,20 @@ func TestResolveRefusesAnArtifactIDOutsideItsOwner(t *testing.T) {
 	}
 }
 
+func TestResolveIssueAsksForTwoIssuesOfTheReferenceAtTheCut(t *testing.T) {
+	const cut = "2026-10-01T08:00:00Z"
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
+		"resolve-issue": {{Body: []byte(`{"items":[{"key":"DSP-7"}],"total":1}`)}},
+	}}
+	got, err := ResolveIssue(t.Context(), x, Ref{Kind: Issue, External: "sjawhar/legion#12"}, cut, "")
+	if err != nil || got != "DSP-7" {
+		t.Fatalf("resolved %q, %v, want DSP-7", got, err)
+	}
+	if len(x.Calls) != 1 || x.Calls[0].Name != "resolve-issue" || x.Calls[0].In.Query.Encode() != "as_of=2026-10-01T08%3A00%3A00Z&limit=2&ref=sjawhar%2Flegion%2312" {
+		t.Fatalf("calls = %+v, want one resolve-issue query with the reference, the cut and a limit of 2", x.Calls)
+	}
+}
+
 func TestResolvePlanUsesItsIssuePointerAtCut(t *testing.T) {
 	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{
 		"read-plan-owner": {{Body: []byte(`{"plan_artifact_id":"` + testID + `"}`)}},

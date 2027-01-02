@@ -95,7 +95,7 @@ func TestExecutorStepOrder(t *testing.T) {
 			if !answer.OK {
 				t.Error("Client received no typed answer destination")
 			}
-			want := []string{"check:/view:key:", "send:/view", "check:/update::given", "mode"}
+			want := []string{"check:/view:key:", "send:/view", "check:/update::given"}
 			if !caller {
 				want = append(want, "guard")
 			}
@@ -123,6 +123,23 @@ func TestExecutorRefusesBeforeModeOrSend(t *testing.T) {
 	}
 	if _, err := x.Step(t.Context(), "write", StepInput{}, nil); !errors.Is(err, backend.checkErr) || !reflect.DeepEqual(backend.events, []string{"check:/write::"}) {
 		t.Fatalf("Skew refusal: %v, %v", err, backend.events)
+	}
+}
+
+func TestExecutorSingleWriteRefusesInvocationIDWithoutReadingMode(t *testing.T) {
+	backend := &executorClient{mode: dispatchclient.Invocations}
+	cmd := &cobra.Command{Use: "sample"}
+	cmd.Flags().String("invocation-id", "", "")
+	if err := cmd.ParseFlags([]string{"--invocation-id", "0183e845-86cc-7faa-83b9-e504d7fc995c"}); err != nil {
+		t.Fatal(err)
+	}
+	x := &commandExec{cmd: cmd, client: backend, index: backend, declaration: tools.Declaration{
+		Steps: []tools.Step{{Name: "write", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/write"}}},
+	}}
+	_, err := x.Step(t.Context(), "write", StepInput{}, nil)
+	var usage *clikit.CommandError
+	if !errors.As(err, &usage) || !strings.Contains(strings.Join(usage.Problem.Problems, " "), "several writes") || !reflect.DeepEqual(backend.events, []string{"check:/write::"}) {
+		t.Fatalf("refusal %v, events %v, want a usage refusal after the route check alone", err, backend.events)
 	}
 }
 

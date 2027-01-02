@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/clitest"
 	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
@@ -221,5 +222,17 @@ func TestReadHandoffSelectedVersion(t *testing.T) {
 				t.Fatalf("output = %+v, want selected handoff then its metadata", x.Printed)
 			}
 		})
+	}
+}
+
+func TestReadHandoffOutputDashPrintsOnlyTheBody(t *testing.T) {
+	const body = "Handoff body\r\nwithout a final newline"
+	t.Chdir(t.TempDir())
+	x := &cmdtest.Exec{Replies: map[string][]cmdtest.Reply{"list-issue-handoff": {{Body: []byte(`{"items":[{"id":"78cd6000-0a85-4eed-aa76-f51ffba7fbd8","issue_key":"DSP-1","phase":"build","version":3,"body":"Handoff body\r\nwithout a final newline"}],"total":3,"limit":1,"offset":0}`)}}}}
+	if err := runReadLeaf(t, x, addRead, "read", "DSP-1/handoff/build", "-o", "-"); err != nil {
+		t.Fatal(err)
+	}
+	if len(x.Printed) != 1 || x.Printed[0].Kind != clikit.Bytes || x.Printed[0].Text != body || string(x.Printed[0].Body) != body {
+		t.Fatalf("output = %+v, want the handoff body alone as bytes", x.Printed)
 	}
 }
