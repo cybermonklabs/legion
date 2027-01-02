@@ -186,7 +186,6 @@
 ["TestAMachineEndedWhileItsWriteIsInFlightIsCountedCancelled"]	300
 ["TestAMachineRefusesLimitsOrTimeoutsThatCannotWork"]	300
 ["TestAMalformedRequestFailsTheClaim"]	300
-["TestAMergersTextKeepsAQueuedHeadInPlaceWithoutASecondEntry"]	300
 ["TestAMessageMarkWhoseReadFailsTakesTheEventsMark"]	300
 ["TestAMessageStartedTurnEndedFromOutsideFarPastTheLimitNeverFailsTheClaim"]	300
 ["TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate"]	300

@@ -537,7 +537,7 @@ func TestARecordMarksNoEventAfterItsReadOfTheHold(t *testing.T) {
 	deps := scene.outbox.deps
 	deps.take = hold.TakeID()
 	deps.Store = tracedStore(t, scene.database, reads)
-	held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, reached: laneSubjects(), batched: laneSubjects()}}, scene.outbox.instance, graphWrite{})
+	held, _, err := recordBatch(t.Context(), deps, []outcome{{id: event.ID, state: published, reached: laneSubjects(), whileHeld: laneSubjects()}}, scene.outbox.instance, graphWrite{})
 	if err != nil || !ended {
 		t.Fatalf("the record answered %v, and the hold ended behind its read: %t; want no error and a hold that ended", err, ended)
 	}

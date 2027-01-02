@@ -1,0 +1,12 @@
+Fault: A selected custom plan also gets the default planner started, a role the plan does not name
+Expect: the task decisions are \[.*planner.*\], want \[\{Kind:2 Task:build
+diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
+index 1e26eb934bb..e74fa465b19 100644
+--- a/packages/daemon/internal/core/taskgraph/decide.go
++++ b/packages/daemon/internal/core/taskgraph/decide.go
+@@ -102,2 +102,5 @@ func Decide(issue Issue) []Action {
+ 	}
++	if issue.Selected && issue.Runnable && issue.Admitted {
++		actions = append(actions, Action{Kind: Launch, Task: "planner"})
++	}
+ 	return actions

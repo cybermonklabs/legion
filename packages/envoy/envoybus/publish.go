@@ -3,22 +3,32 @@ package envoybus
 import (
 	"context"
 	"errors"
+	"net/textproto"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// One error of a Publisher can match two of these. Ask for ErrUnacknowledged before every other: the
+// stream may hold the message, so only a repeat under the same id settles it, whatever else the error says.
 var (
-	ErrNoPublicationID    error = errors.New("a stored publication requires a publication id")
-	ErrWindowDeadline     error = bus.ErrWindowDeadline
-	ErrNotAcknowledged    error = bus.ErrNotAcknowledged
-	ErrPublishUnconfirmed error = bus.ErrPublishUnconfirmed
-	ErrPublishDenied      error = bus.ErrPublishDenied
-	ErrPublicationRefused error = bus.ErrRefused
-	ErrNotCaptured        error = bus.ErrNotCaptured
-	ErrStreamFull         error = bus.ErrStreamFull
-	ErrUnacknowledged     error = bus.ErrUnacknowledged
+	ErrUnacknowledged error = bus.ErrUnacknowledged
+	// ErrPublicationInProcess says that the stream is still storing an earlier try under the same id, so a
+	// repeat hears later what became of it.
+	ErrPublicationInProcess error = bus.ErrDuplicateInProcess
+	ErrPublicationID        error = errors.New("a stored publication requires an id with no space around it and no line break")
+	ErrPublishDenied        error = bus.ErrPublishDenied
+	ErrPublicationRefused   error = bus.ErrRefused
+	ErrStreamFull           error = bus.ErrStreamFull
 )
+
+func checkPublicationID(id string) error {
+	if id == "" || textproto.TrimString(id) != id || strings.ContainsAny(id, "\r\n") {
+		return ErrPublicationID
+	}
+	return nil
+}
 
 // StoredAck names the stored copy. Duplicate says that the stream held it before this publish, and
 // Resent that this publish went out twice, so that its own first try can be that copy.
@@ -49,39 +59,21 @@ func (p *Publisher) Close() { p.client.Close() }
 // refuses with ErrTooLarge a copy that the listener's send route would refuse: one of Dispatch's, or one
 // marked with a role, that leaves less than native.OriginHeaderRoomBytes free.
 func (p *Publisher) PublishStoredAck(ctx context.Context, subject string, item listenerwire.Envelope, publicationID string) (StoredAck, error) {
-	if publicationID == "" {
-		return StoredAck{}, ErrNoPublicationID
-	}
-	if err := p.awaitPayloadLimit(ctx); err != nil {
+	if err := checkPublicationID(publicationID); err != nil {
 		return StoredAck{}, err
 	}
-	if err := p.client.FirstCopyTooLarge(item, publicationID, bus.Keep{}); err != nil {
-		return StoredAck{}, err
-	}
-	ack, err := p.client.PublishStoredAck(ctx, subject, item, publicationID)
+	ack, err := p.client.PublishFirstCopy(ctx, subject, item, publicationID)
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: ack.Resent}, err
 }
 
 // PublishDirectSend is PublishStoredAck for a person's direct Send whose receiver, epoch, records its
 // first handling. The headers that name the attempt count against the same room.
 func (p *Publisher) PublishDirectSend(ctx context.Context, subject string, item listenerwire.Envelope, publicationID string, send listenerwire.DirectSend, epoch string) (StoredAck, error) {
-	if publicationID == "" {
-		return StoredAck{}, ErrNoPublicationID
-	}
-	if err := p.awaitPayloadLimit(ctx); err != nil {
+	if err := checkPublicationID(publicationID); err != nil {
 		return StoredAck{}, err
 	}
 	ack, err := p.client.PublishEnrolledDirectSend(ctx, subject, item, publicationID, send, epoch)
 	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: ack.Resent}, err
-}
-
-// awaitPayloadLimit waits for the connection, as the publish would: before the first one the server's
-// max payload is unknown, and a copy of any size passes the check of its size.
-func (p *Publisher) awaitPayloadLimit(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
-	defer cancel()
-	_, _, err := bus.BoundedOnConnection(ctx, p.client, func() (struct{}, error) { return struct{}{}, nil })
-	return err
 }
 
 // RecordDirectSendOrigin writes where the stream stored a direct Send, for the listener that proves its

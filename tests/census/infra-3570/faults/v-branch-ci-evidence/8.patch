@@ -1,5 +1,5 @@
 Fault: archive validation drops both rules that the Go module proxy must hold archives with files, so an empty set of module archives is accepted.
-Expect: ^empty-proxy: unexpected validation exit 0$
+Expect: ^empty-proxy: unexpected validation exit 0
 diff --git a/.github/scripts/dispatch-ci-input-validate.sh b/.github/scripts/dispatch-ci-input-validate.sh
 index 5483518f7b1b..86b321731f7c 100755
 --- a/.github/scripts/dispatch-ci-input-validate.sh

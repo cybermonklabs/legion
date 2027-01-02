@@ -102,8 +102,9 @@ def read_map(directory):
                 role = "control"
             elif role not in {"treatment", "control_case"}:
                 raise ValueError(f"{path}:{number}: unknown case role {role!r}")
-            children = [name.strip() for name in subtests.split(",") if name.strip() not in {"", "-"}]
             separator = " > " if runner == "bun" or "bun_test" in target else "/"
+            children = [name.strip() for name in re.split(r",(?!_)" if separator == "/" else r",(?![_ ])", subtests)
+                        if name.strip() not in {"", "-"}]
             names = [f"{test}{separator}{subtest}" for subtest in children] or [test]
             if children and separator == "/" and re.match(r"(?:Test|Example|Benchmark|Fuzz)(?:[A-Z0-9_]|$)", test):
                 owners[test].add(check_id)

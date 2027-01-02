@@ -186,6 +186,7 @@ func TestGroupedTaskReturnSurvivesReplacingThePreviousDaemon(t *testing.T) {
 			name = "take_before_upgrade"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			setup := prepareGroupedReturn(t)
 			r, client := setup.rig, setup.client
 			head, pull := setup.join.Commit, setup.pull

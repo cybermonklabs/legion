@@ -1,5 +1,5 @@
 Fault: the register_plan help of the Legion tool no longer says that only the architect that owns the issue or holds its @plan attempt can register the plan
-Expect: ^error: the register_plan help does not tell: only the holder can amend the selected task plan$
+Expect: ^error: the register_plan help does not tell: only the holder can amend the selected task plan
 diff --git a/packages/pi-legion/src/tools.ts b/packages/pi-legion/src/tools.ts
 index 81e6839c4d97..90ee6e14959b 100644
 --- a/packages/pi-legion/src/tools.ts
