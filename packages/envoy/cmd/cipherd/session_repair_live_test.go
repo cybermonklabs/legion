@@ -4,10 +4,12 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -130,9 +132,14 @@ type allRun struct {
 
 func (s *restoreStand) startsAll(t *testing.T) *allRun {
 	t.Helper()
+	return s.starts(t, s.signIn, "--all")
+}
+
+func (s *restoreStand) starts(t *testing.T, signIn string, repaired ...string) *allRun {
+	t.Helper()
 	r := &allRun{began: time.Now()}
 	r.command = exec.CommandContext(t.Context(), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../envoy-admin"}),
-		"session", "repair", "--all", "--servers", s.moveStand.hub, "--sign-in-url", s.signIn, "--token-file", s.token, "--operator-token-file", s.operator)
+		append(append([]string{"session", "repair"}, repaired...), "--servers", s.moveStand.hub, "--sign-in-url", signIn, "--token-file", s.token, "--operator-token-file", s.operator)...)
 	r.command.Stdout, r.command.Stderr = &r.out, &r.errout
 	if err := r.command.Start(); err != nil {
 		t.Fatal(err)
@@ -267,6 +274,83 @@ func everySessionGetsItsPath(t *testing.T, older bool) {
 			t.Errorf("the record of %s is %+v with %+v, %v, want the id %s", l.hub.ID, record, record.Change, err, l.transfer)
 		}
 	}
+}
+
+func (s *restoreStand) listed(t *testing.T, name string) (m *realMover, link string, list []string) {
+	t.Helper()
+	m = s.mover(t, name)
+	if _, err := s.js.Publish(movesRecords+m.id, []byte(livetest.Words)); err != nil {
+		t.Fatal(err)
+	}
+	path, link, _ := m.state(t)
+	return m, link, []string{m.id, "--at-path", path, "--at-link-sha256", fmt.Sprintf("%x", sha256.Sum256([]byte(link)))}
+}
+
+func (s *restoreStand) carriesChanges(t *testing.T, carry func(next http.Handler, w http.ResponseWriter, r *http.Request)) (signIn string) {
+	t.Helper()
+	next := http.HandlerFunc(s.carry)
+	service := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			carry(next, w, r)
+			return
+		}
+		next(w, r)
+	}))
+	t.Cleanup(service.Close)
+	return service.URL
+}
+
+func TestTheSameListReplacesOneLinkWithTheRealSignIn(t *testing.T) {
+	t.Parallel()
+	s := newRestoreStand(t, newMoveStand(t))
+	requireEnd := func(run *allRun, code int, begins, reason string, links ...string) {
+		t.Helper()
+		said, exit, _ := run.end(t)
+		if exit != code || !strings.HasPrefix(said, begins) || !strings.Contains(said, reason) {
+			t.Errorf("the repair ended with %d and\n%s\nwant %d, %q and %q", exit, said, code, begins, reason)
+		}
+		for _, link := range links {
+			if strings.Contains(said+run.errout.String(), link) {
+				t.Errorf("the output names the link %s", link)
+			}
+		}
+	}
+
+	m, before, list := s.listed(t, "its answer is lost")
+	loses := s.carriesChanges(t, func(next http.Handler, _ http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(httptest.NewRecorder(), r)
+		panic(http.ErrAbortHandler)
+	})
+	first := s.starts(t, loses, list...)
+	requireEnd(first, sessionmove.ExitRefused, "refused: ", "The path may have a new link, and no record was written.\n  link_unanswered: ", before)
+	_, given, _ := m.state(t)
+	if given == before {
+		t.Error("the first request has given no new link")
+	}
+	requireEnd(s.starts(t, s.signIn, list...), sessionmove.ExitRefused, "refused: ", "Nothing was written.\n  not_as_listed: ", before, given)
+	if path, link, changes := m.state(t); path != "legacy" || link != given || changes != 0 {
+		t.Errorf("after the same list again the path is %s with the link %s and %d changes, want legacy with %s and no change", path, link, changes, given)
+	}
+
+	m, before, list = s.listed(t, "its request is under way")
+	held, release, answered := make(chan struct{}), make(chan struct{}), httptest.NewRecorder()
+	holds := s.carriesChanges(t, func(next http.Handler, _ http.ResponseWriter, r *http.Request) {
+		close(held)
+		<-release
+		next.ServeHTTP(answered, r.WithContext(context.WithoutCancel(r.Context())))
+		panic(http.ErrAbortHandler)
+	})
+	first = s.starts(t, holds, list...)
+	<-held
+	requireEnd(s.starts(t, s.signIn, list...), sessionmove.ExitDone, "repaired: legacy serves "+m.id+". ", "", before)
+	_, given, _ = m.state(t)
+	close(release)
+	requireEnd(first, sessionmove.ExitRefused, "refused: ", "  link_unanswered: ", before, given)
+	if _, link, changes := m.state(t); given == before || link != given || changes != 0 || answered.Code != http.StatusConflict {
+		t.Errorf("the first request was answered with %d after the second one, and the link is %s after %d changes, want 409 and %s", answered.Code, link, changes, given)
+	}
+	m.mail(t, "after the repair")
+	m.servedOnLegacy(t, "after the repair")
 }
 
 func (s *restoreStand) recordOf(id string) (native.Transfer, error) {

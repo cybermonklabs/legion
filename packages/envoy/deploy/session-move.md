@@ -346,8 +346,35 @@ These reasons come from a repair alone:
 | `link_unanswered` | The answer to the request for a new link was lost or unclear, so the path may have one. Run the command with `--check`, which writes nothing, and then without it. |
 | `other_path` | Another request changed the path while the repair ran. Do the same as after `link_unanswered`. |
 | `other_runs` | End each other run for the session, and run the command again. |
+| `not_as_listed` | The path or its link is another one than `--at-path` and `--at-link-sha256` name. The first line says what was written. Read both again and decide again, as [below](#repairing-from-a-list). |
 
-Where a Job repairs the sessions of a list, put the session on a new list before the command runs again without `--check`.
+### Repairing from a list
+
+Where somebody decides on a repair first and a Job runs it later, give the command the path that the session had at that moment, and the SHA-256 of that path's link:
+
+```sh
+envoy-admin session repair session-example --at-path native --at-link-sha256 <sum> …
+```
+
+Never write the link itself on the list.
+This prints the path and the sum, and not the link:
+
+```sh
+curl -fsS -H @<(printf 'Authorization: Bearer %s' "$(cat /run/session-move/token)") \
+  https://sign-in.example.test/v1/nats/sessions/session-example/path |
+  jq -r '.path, .link' | { read -r path; read -r link; echo "$path $(printf %s "$link" | sha256sum)"; }
+```
+
+A session whose `path` is `none` has no link, so nothing repairs it from a list.
+
+Each time the run reads the path, it compares the path and the link's sum with the listed ones.
+Then it sends exactly the link that it has read, and the sign-in service compares that one with the stored link in the transaction that writes the new one.
+So one list gives a session one new link at most, also where the Job starts again after a lost answer or while its first request is still under way.
+A session whose record is good ends as `in order`, whatever the list names.
+
+After any other end than `repaired` or `in order`, run only `--check`, which takes the same two flags.
+If the session still needs a repair, read its path and its sum again and put it on a new list.
+No output of the command names a link.
 
 ## After the loss of the sign-in service's database
 

@@ -184,6 +184,7 @@ func TestTheSignInRefusesOrDoesNotAnswer(t *testing.T) {
 		want    error
 	}{
 		{"another path", service{status: 409, answer: `{"error": "other_path", "message": "secret words", "path": "legacy"}`}, refused("other_path", "legacy")},
+		{"a link in place of its words", service{status: 409, answer: `{"error": "` + link + `", "code": "` + link + `", "path": "` + link + `", "change": {"link": "` + link + `"}}`}, refused("http_409", "")},
 		{"no right", service{status: 403, answer: `{"error": "not_operator", "message": "secret words"}`}, refused("not_operator", "")},
 		{"a word of a later release", service{status: 409, answer: `{"error": "after_lunch", "path": "sideways"}`}, refused("after_lunch", "")},
 		{"the general form", service{status: 401, answer: `{"error": "secret words", "code": "UNAUTHENTICATED"}`}, refused("UNAUTHENTICATED", "")},

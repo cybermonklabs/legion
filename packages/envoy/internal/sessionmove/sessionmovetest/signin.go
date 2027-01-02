@@ -58,6 +58,9 @@ func (s *SignIn) NewLink() string {
 	return fmt.Sprintf("%064x", s.links)
 }
 
+// Links answers how many links it has given.
+func (s *SignIn) Links() int { return s.links }
+
 // Move changes the session's path as a request with the id transfer does.
 func (s *SignIn) Move(transfer string, to native.Side) {
 	s.Link, s.Path = s.NewLink(), string(to)

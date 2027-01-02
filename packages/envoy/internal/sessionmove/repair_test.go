@@ -2,6 +2,7 @@ package sessionmove_test
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"slices"
@@ -617,6 +618,90 @@ func TestARepairAsksForANewLinkOnlyOnce(t *testing.T) {
 		if out = n.repairs(context.Background(), sessionmove.Repair{}); out.Code != sessionmove.ExitDone || n.record().State != native.TransferClosed {
 			t.Errorf("%s: the same command again ended with %d and\n%s", name, out.Code, out.Text)
 		}
+	}
+}
+
+func (n *nativeSide) listed() sessionmove.Repair {
+	return sessionmove.Repair{AtPath: native.Side(n.Path), AtLinkSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(n.Link)))}
+}
+
+func TestARepairFromAListReplacesOnlyTheListedLink(t *testing.T) {
+	t.Parallel()
+	const differs = " Nothing was written.\n  not_as_listed: its path or the link of its path is no longer the one that --at-path and --at-link-sha256 name. Read both again, and decide again\n"
+	const isDamaged = "refused: the sign-in service says native, the record of ses_moved cannot be read." + differs
+	newLink := func(n *nativeSide, _ *sessionmove.Repair) { n.Link = n.NewLink() }
+	for name, tc := range map[string]struct {
+		side func(testing.TB) *nativeSide
+		set  func(n *nativeSide, command *sessionmove.Repair)
+		says string
+
+		links, fences int
+	}{
+		"the link is another one": {damaged(onNative), newLink, isDamaged, 1, 0},
+		"the path is another one": {damaged(onNative), func(_ *nativeSide, command *sessionmove.Repair) { command.AtPath = native.SideLegacy }, isDamaged, 0, 0},
+		"the path has lapsed": {damaged(neverMoved), func(n *nativeSide, _ *sessionmove.Repair) { n.Path, n.Link = sessionmove.PathNone, "" },
+			"refused: the sign-in service stores no path for ses_moved, the record of ses_moved cannot be read." + differs, 0, 0},
+		"the link becomes another one while the run waits for the native logins": {
+			damaged(wentBackBefore, endedList, func(n *nativeSide) {
+				n.consumer, n.stay, n.comesAfter, n.Changes[1].At = true, 2, 0, morning.Add(-time.Minute)
+			}),
+			func(n *nativeSide, _ *sessionmove.Repair) {
+				n.clock.asleep = func() { n.Link = n.NewLink() }
+			},
+			"refused: the sign-in service says legacy, the record of ses_moved cannot be read." + differs, 1, 0},
+		"the link of an open move is another one": {openMove, newLink,
+			"refused: the sign-in service says legacy, the record of ses_moved is open, so nobody serves it." + differs, 1, 0},
+		"the link of a good record is another one": {onNative, newLink, "in order: native serves ses_moved, change 1. Nothing was written.\n", 1, 0},
+		"an earlier request gets through right before this one": {damaged(onNative), func(n *nativeSide, _ *sessionmove.Repair) {
+			link := n.Link
+			n.world.before("ask for a new link", func() {
+				if _, err := n.Fence(native.SideNative, link); err != nil {
+					n.t.Error(err)
+				}
+			})
+		}, isDamaged, 1, 2},
+	} {
+		n := tc.side(t)
+		command, given, revision := n.listed(), n.Links(), n.revision
+		tc.set(n, &command)
+		requireText(t, name, n.repairs(context.Background(), command).Text, tc.says)
+		command.Check = true
+		requireText(t, name+", the dry run", n.repairs(context.Background(), command).Text, tc.says)
+		if links := n.Links() - given; links != tc.links || n.revision != revision || n.Requests != 0 || n.Fences > tc.fences {
+			t.Errorf("%s: %d new links, %d writes and %d requests", name, links, n.revision-revision, n.Requests+n.Fences)
+		}
+	}
+}
+
+func TestTheSameListGivesASessionOneNewLinkAtMost(t *testing.T) {
+	t.Parallel()
+	for _, s := range repairStories() {
+		t.Run(s.name, func(t *testing.T) {
+			t.Parallel()
+			whole := s.side(t)
+			if out := whole.repairs(context.Background(), whole.listed()); out.Code != sessionmove.ExitDone {
+				t.Fatalf("the repair ended with %d and\n%s", out.Code, out.Text)
+			}
+			for _, at := range cutsOf(whole.trace) {
+				for _, mode := range []cutMode{diesBefore, diesAfter, losesTheAnswer, getsThroughLate} {
+					t.Run(fmt.Sprintf("%s call %d, %s", mode, at, whole.trace[at-1]), func(t *testing.T) {
+						n := s.side(t)
+						command, given := n.listed(), n.Links()
+						n.cutAt, n.mode = at, mode
+						var out output
+						for range 3 {
+							out = n.repairs(context.Background(), command)
+							n.clock.Advance(time.Minute)
+						}
+						n.deliverLate()
+						out = n.repairs(context.Background(), command)
+						if links := n.Links() - given; links > 1 || out.Code != sessionmove.ExitDone && !strings.Contains(out.Text, "\n  not_as_listed: ") {
+							t.Errorf("after %d new links the last run ended with %d and\n%s%s", links, out.Code, out.progress, out.Text)
+						}
+					})
+				}
+			}
+		})
 	}
 }
 

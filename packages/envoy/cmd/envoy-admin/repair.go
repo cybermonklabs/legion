@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/sessionmove"
@@ -31,6 +32,12 @@ const repairUsage = `usage: envoy-admin session repair <session> [flags]
                           or all. A move that has not ended and whose session
                           holds another role stays open.
   --old-path-ended        The stack has ended the listener's path.
+  --at-path <path>        The session's path, legacy or native, when somebody
+                          decided on this repair. It needs --at-link-sha256.
+  --at-link-sha256 <sum>  The SHA-256 of the link of that path, as 64 lower-case
+                          hexadecimal characters. The run replaces no other
+                          link, and ends with not_as_listed and writes nothing
+                          where the path or its link is another one by now.
   --check                 Write nothing, and say what the command would do.
   --all                   Each session that has a record of a move, a list in the
                           log or a changed path.
@@ -52,6 +59,8 @@ use it.
 Exit codes: 0 in order or repaired, 1 refused, 2 usage, 75 run the same command
 again.
 `
+
+var sha256Hex = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 type sessionList []string
 
@@ -75,7 +84,7 @@ func repair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var command sessionmove.Repair
 	var all bool
 	var without sessionList
-	var servers, nativeServers, signInURL, tokenFile, operatorFile, served string
+	var servers, nativeServers, signInURL, tokenFile, operatorFile, served, atPath string
 	flags.StringVar(&servers, "servers", "", "the hub's NATS URLs")
 	flags.StringVar(&nativeServers, "native-servers", "", "the NATS URLs of the native path's own servers")
 	flags.StringVar(&signInURL, "sign-in-url", "", "the sign-in service's URL")
@@ -83,6 +92,8 @@ func repair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&operatorFile, "operator-token-file", "", "the operator's token file")
 	flags.StringVar(&served, "served-roles", "", "the roles that the role service serves")
 	flags.BoolVar(&command.OldPathEnded, "old-path-ended", false, "the stack has ended the listener's path")
+	flags.StringVar(&atPath, "at-path", "", "the path that the session had")
+	flags.StringVar(&command.AtLinkSHA256, "at-link-sha256", "", "the SHA-256 of the link of that path")
 	flags.BoolVar(&command.Check, "check", false, "write nothing")
 	flags.BoolVar(&all, "all", false, "every session")
 	flags.Var(&without, "without", "a session that is set aside")
@@ -107,6 +118,13 @@ func repair(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	if why != "" {
 		return wrong(why)
+	}
+	command.AtPath = native.Side(atPath)
+	switch isListed := atPath != "" || command.AtLinkSHA256 != ""; {
+	case isListed && (all || atPath == "" || command.AtLinkSHA256 == ""):
+		return wrong("--at-path and --at-link-sha256 are for one session, and only both together")
+	case isListed && (command.AtPath != native.SideLegacy && command.AtPath != native.SideNative || !sha256Hex.MatchString(command.AtLinkSHA256)):
+		return wrong("--at-path takes legacy or native, and --at-link-sha256 takes 64 lower-case hexadecimal characters")
 	}
 	if served != "" {
 		roles, err := sessionmove.ReadRoles(served)

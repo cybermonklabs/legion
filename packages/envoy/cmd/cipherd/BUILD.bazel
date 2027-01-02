@@ -312,6 +312,7 @@ _SESSION_MOVE_TESTS = [
     "TestACommandMovesASessionWithTheRealSignIn",
     "TestASessionWithoutAPathIsServedByOneSide",
     "TestEverySessionGetsItsPathAfterARestore",
+    "TestTheSameListReplacesOneLinkWithTheRealSignIn",
 ]
 
 _MULTIPROCESS_LOGIN = "TestLoginLevelHealthOfAnOlderBrokerBesideARefusedGeneration"
@@ -1498,6 +1499,7 @@ _LISTENER = "//packages/envoy/cmd/listener:listener_test_plain"
             "cipherd_session_move_test",
             "cipherd_session_without_a_path_test",
             "cipherd_session_repair_test",
+            "cipherd_session_repair_from_a_list_test",
         ],
         _SESSION_MOVE_TESTS,
     )

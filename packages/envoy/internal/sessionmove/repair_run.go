@@ -3,6 +3,8 @@ package sessionmove
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -12,12 +14,16 @@ import (
 
 // Repair is one call of the operator that makes the record of Session say again what the sign-in service, the log and
 // the two sides show. It takes no side. Served counts as in a Command. OldPathEnded says that the stack has ended its
-// old path, which a restored sign-in service does not know. Check writes nothing.
+// old path, which a restored sign-in service does not know. Check writes nothing. AtPath and AtLinkSHA256, both or
+// neither, are the path of Session and the SHA-256 of its link, in lower-case hexadecimal characters, when somebody
+// decided on the repair: the run replaces no other link, and writes nothing where one of them is another one by now.
 type Repair struct {
 	Session      string
 	Served       Roles
 	OldPathEnded bool
 	Check        bool
+	AtPath       native.Side
+	AtLinkSHA256 string
 }
 
 const (
@@ -28,6 +34,8 @@ const (
 	repairTheSession = "envoy-admin session repair gives it a new one"
 )
 
+var notAsListed = Reason{"not_as_listed", "its path or the link of its path is no longer the one that --at-path and --at-link-sha256 name. Read both again, and decide again"}
+
 type repairing struct {
 	oldPathEnded bool
 	stands       bool
@@ -35,6 +43,20 @@ type repairing struct {
 	leavesMail   bool
 	newLink      string
 	untold       []native.TransferLoss
+	atPath       native.Side
+	atLinkSHA256 string
+}
+
+func (p *repairing) isListed(path Path) bool {
+	sum := sha256.Sum256([]byte(path.Link))
+	return p.atLinkSHA256 == "" || path.Link != "" && path.Path == string(p.atPath) && hex.EncodeToString(sum[:]) == p.atLinkSHA256
+}
+
+func (p *repairing) pathHasChanged() *Reason {
+	if p.atLinkSHA256 != "" {
+		return &notAsListed
+	}
+	return &Reason{"other_path", otherPathWords}
 }
 
 // Repair does one call for one session. It ends when one side serves the session again, when only a person can go on,
@@ -46,7 +68,7 @@ func (m Mover) Repair(ctx context.Context, c Repair) Result {
 func (m Mover) repairer(c Repair) *run {
 	return &run{
 		Mover: m, Command: Command{Session: c.Session, Served: c.Served, Check: c.Check}, id: m.NewID(),
-		repair: &repairing{oldPathEnded: c.OldPathEnded},
+		repair: &repairing{oldPathEnded: c.OldPathEnded, atPath: c.AtPath, atLinkSHA256: c.AtLinkSHA256},
 	}
 }
 
@@ -87,6 +109,8 @@ func (r *run) repairOnce(ctx context.Context) (end *Result, waited bool) {
 		return &result, false
 	case r.repair.newLink != "":
 		return refuse(Reason{"other_runs", "its path, its record or the log has changed since this run gave the path a new link, and a run gives only one. End each other run for it first"})
+	case !r.repair.isListed(path):
+		return refuse(notAsListed)
 	case r.repair.oldPathEnded && newest != nil && newest.Side == native.SideLegacy:
 		return refuse(Reason{"old_path_ended", fmt.Sprintf("the sign-in service names %s, and the old path has ended, so nobody knows what came after. %s", changeWords(newest), setAsideWords)})
 	case found == goesOn:
@@ -311,7 +335,7 @@ func (r *run) fence(ctx context.Context, path Path) (link string, refusal *Reaso
 	r.repair.newLink = ""
 	switch refused.Code {
 	case "other_path", "no_path":
-		return "", &Reason{"other_path", otherPathWords}
+		return "", r.repair.pathHasChanged()
 	case "not_operator":
 		return "", &Reason{"not_operator", "the sign-in service does not take the token of --operator-token-file as the operator's, and only the operator gives a path a new link"}
 	}

@@ -593,7 +593,7 @@ func (r *run) refuse(ctx context.Context, reasons ...Reason) Result {
 
 func (r *run) end(ctx context.Context, why *Reason) *Result {
 	if r.repair != nil && why != nil && why.Code == "other_path" {
-		why = &Reason{why.Code, otherPathWords}
+		why = r.repair.pathHasChanged()
 	}
 	entry, err := r.readOnce(ctx)
 	r.stored, r.storedErr = entry, err

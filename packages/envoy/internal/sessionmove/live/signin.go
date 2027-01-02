@@ -260,7 +260,7 @@ func refusal(response *http.Response, raw []byte) error {
 	_ = json.Unmarshal(raw, &said)
 	code := "http_" + strconv.Itoa(response.StatusCode)
 	for _, word := range []any{said.Code, said.Error} {
-		if text, is := word.(string); is && refusalCode.MatchString(text) {
+		if text, is := word.(string); is && refusalCode.MatchString(text) && !native.ValidLink(text) {
 			code = text
 		}
 	}
