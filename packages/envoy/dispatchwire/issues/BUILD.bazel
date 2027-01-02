@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "issues",
     srcs = [
+        "claim.go",
         "delivery_rank.go",
         "patch.go",
         "state.go",
