@@ -137,6 +137,7 @@ import {
   type ArchitectureSource,
   type ArtifactUploadV2,
   type ArtifactV2,
+  type AskEditV2,
   type AskFollower,
   type AskThread,
   type AskV2,
@@ -149,6 +150,7 @@ import {
   type DirectPostInput,
   type DispatchLimitSet,
   type EditArtifactResponseV2,
+  type EditAskV2Input,
   type FinishedIssue,
   type GivenAnswer,
   type IssueListItemV2,
@@ -173,11 +175,9 @@ import {
   type PrioritiesV2,
   type ProjectV2,
   type paths,
-  type ReadArtifact,
   type RecordCheckInReminderInput,
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
-  type ResolveAskStateInput,
   type SchemaRead,
   type SessionCheckInsView,
   type StepTask,
@@ -1575,7 +1575,7 @@ function bodyInterruption(
 const PROXY_REQUEST_NOT_ALLOWED = "REQUEST_NOT_ALLOWED";
 
 const REVIEW_NOT_IN_APPROVE_RULE =
-  ". The secrets broker's `approve` rule must hold POST /api/v2/answers, and until it does, a new `dispatch review` is refused in the same way.";
+  ". The secrets broker's `approve` rule must hold POST /api/v2/artifacts/, and until it does, a new `dispatch review` is refused in the same way.";
 
 const BROKER_TOKEN_NOT_ACTIVE = "BROKER_TOKEN_NOT_ACTIVE";
 
@@ -1867,12 +1867,6 @@ export interface DispatchClientOptions {
 export type IssueNeedsMember = "needs_add" | "needs_remove";
 
 export type DecisionWrite = WithWriteRecipients<GivenAnswer> & { readonly recorded: boolean };
-
-interface OpenApprovalRequest {
-  readonly ask: string;
-  readonly expected_edited_at: string | null;
-  readonly others: readonly ReadArtifact[];
-}
 
 export type AskOwner =
   | { readonly kind: "issue"; readonly issue: string }
@@ -2575,8 +2569,11 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
   }
 
-  async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {
-    return this.#write("PUT", ["api", "v2", "asks", id, "state"], WRITE_ROWS.resolveAsk, input);
+  async resolveAsk(
+    id: string,
+    input: Pick<EditAskV2Input, "state" | "reason" | "actor">
+  ): Promise<AskEditV2> {
+    return this.#write("PATCH", ["api", "v2", "asks", id], WRITE_ROWS.resolveAsk, input);
   }
 
   async answerAsk(
@@ -2632,30 +2629,21 @@ export class DispatchClient {
   async reviewArtifact(
     artifactID: string,
     version: number,
-    input: Pick<NewAnswer, "actor" | "reason"> & {
+    input: {
+      readonly actor?: Actor;
       readonly state: "approved" | "changes_requested";
-      readonly request?: OpenApprovalRequest;
+      readonly reason?: string;
     }
-  ): Promise<DecisionWrite> {
-    const { request, state, ...said } = input;
-    const review = {
-      ...said,
-      outcome: state,
-      artifacts: [{ id: artifactID, version }, ...(request?.others ?? [])],
-      ...(request === undefined
-        ? {}
-        : { ask: request.ask, expected_edited_at: request.expected_edited_at }),
-    } satisfies NewAnswer;
+  ): Promise<WithWriteRecipients<ArtifactReview>> {
+    const path = ["api", "v2", "artifacts", artifactID, "reviews"];
+    const body = { actor: input.actor, state: input.state, reason: input.reason, version };
     try {
       const route = await this.#credential.approveRoute?.(this.#credentialSignal(this.#signal));
-      const via =
-        route === undefined ? undefined : this.#throughProxy(route, this.#url(ANSWERS_PATH));
-      return await this.#decide(WRITE_ROWS.reviewArtifact, review, { via });
+      const via = route === undefined ? undefined : this.#throughProxy(route, this.#url(path));
+      return await this.#write("POST", path, WRITE_ROWS.reviewArtifact, body, { via });
     } catch (error) {
       throw scrubError(
-        this.#refusalOfNoRoute(error, ANSWERS_PATH, (route) =>
-          reviewNoRouteRefusal(this.#baseUrl, route)
-        )
+        this.#refusalOfNoRoute(error, path, (route) => reviewNoRouteRefusal(this.#baseUrl, route))
       );
     }
   }

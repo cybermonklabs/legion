@@ -24752,7 +24752,7 @@ test("resolves an ask as the calling session", async () => {
   const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push({ pathname, body: JSON.parse(String(init?.body)) });
-    if (pathname !== "/api/v2/asks/a5c42000-0000-4000-8000-000000000042/state") {
+    if (pathname !== "/api/v2/asks/a5c42000-0000-4000-8000-000000000042") {
       throw new Error(`unexpected request: ${pathname}`);
     }
     return response({
@@ -24790,7 +24790,7 @@ test("resolves an ask as the calling session", async () => {
   });
   expect(requests).toHaveLength(1);
   expect(requests[0]).toEqual({
-    pathname: "/api/v2/asks/a5c42000-0000-4000-8000-000000000042/state",
+    pathname: "/api/v2/asks/a5c42000-0000-4000-8000-000000000042",
     body: {
       actor: {
         kind: "session",
@@ -24808,7 +24808,7 @@ test("resolving a document ask reports the document it lives on", async () => {
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const pathname = new URL(String(url)).pathname;
     requests.push(pathname);
-    if (pathname === "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0/state") {
+    if (pathname === "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0") {
       return response({
         id: "a5cd0c00-0000-4000-8000-0000000000d0",
         issue_key: null,
@@ -24859,7 +24859,7 @@ test("resolving a document ask reports the document it lives on", async () => {
     },
   });
   expect(requests).toEqual([
-    "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0/state",
+    "/api/v2/asks/a5cd0c00-0000-4000-8000-0000000000d0",
     "/api/v1/artifacts/a4cf7999-cab2-4326-939d-cb1e76733cc3",
   ]);
 });
@@ -26921,7 +26921,7 @@ const askWriteTools = [
   {
     tool: "dispatch_resolve_ask",
     args: (ask: string) => ({ ask, kind: "retracted", reason: "Superseded." }),
-    writes: [`PUT /api/v2/asks/${askUUID}/state`],
+    writes: [`PATCH /api/v2/asks/${askUUID}`],
   },
   {
     tool: "dispatch_follow",
