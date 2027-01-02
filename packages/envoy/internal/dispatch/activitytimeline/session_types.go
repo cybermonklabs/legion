@@ -131,11 +131,12 @@ type SessionEntry struct {
 }
 
 // SessionSkillRead is one skill that the session or a session below it read inside the window:
-// the skill's name, the way the call reached it, when the call started, and the session that
-// made the call.
+// the skill's name, the way the call reached it, whether only a part of it was read, when the
+// call started, and the session that made the call.
 type SessionSkillRead struct {
 	Name      string    `json:"name"`
 	Method    string    `json:"method"`
+	Partial   bool      `json:"partial"`
 	At        time.Time `json:"at"`
 	Host      string    `json:"host"`
 	SessionID string    `json:"session_id"`

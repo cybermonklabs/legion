@@ -162,16 +162,18 @@ type ToolCallRow struct {
 	SkillCandidate bool        `json:"skill_candidate"`
 	SkillLoads     []SkillLoad `json:"skill_loads"`
 	SkillOperands  uint32      `json:"skill_operands"`
-	SkillPartial   []bool      `json:"skill_partial"`
+	SkillReader    string      `json:"skill_reader"`
 	SkillSetup     bool        `json:"skill_setup"`
 }
 
-// SkillLoad is one skill that a tool call read, as the store's parser names it: the skill's name
-// and the way the call reached it. One call can read several skills, and the store gives no file
-// path for any of them.
+// SkillLoad is one skill that a tool call read, as the store's parser names it: the skill's name,
+// the way the call reached it, and whether the call read only a part of it. One call can read
+// several skills, one of them whole and another in part, and the store gives no file path for any
+// of them.
 type SkillLoad struct {
-	Name   string `json:"name"`
-	Method string `json:"method"`
+	Name    string `json:"name"`
+	Method  string `json:"method"`
+	Partial bool   `json:"partial"`
 }
 
 // StateSetRow is one set of the store's classifier for one session and one outcome: the version
