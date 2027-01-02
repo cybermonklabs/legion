@@ -405,6 +405,24 @@ func TestSchemaServesTheFanoutComponent(t *testing.T) {
 	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(fanout.Properties)))
 }
 
+func TestSchemaServesTheLoginComponent(t *testing.T) {
+	s := servedSchema(t)
+	login, ok := s.Resources["envoy-infra:gcp:EnvoyLogin"]
+	require.True(t, ok, "the schema lists envoy-infra:gcp:EnvoyLogin")
+	require.True(t, login.IsComponent)
+	required := []string{"namespace", "name", "image", "natsUrls", "natsAudience", "authCallout", "loginUser", "secretName", "settings"}
+	require.ElementsMatch(t, required, login.RequiredInputs)
+	require.ElementsMatch(t, append(required, "kubeconfig", "gkeCluster", "nativeNatsUrls", "cipher", "signInService", "databaseId", "routesNamespaces", "replicas", "cpu", "memory", "metricsNamespaces"),
+		slices.Collect(maps.Keys(login.InputProperties)))
+	require.True(t, login.InputProperties["kubeconfig"].Secret)
+	require.Equal(t, "string", login.InputProperties["settings"].AdditionalProperties.Type)
+	require.Equal(t, "#/types/envoy-infra:nats:AuthCallout", login.InputProperties["authCallout"].Ref, "the type that the hub takes")
+	require.Equal(t, "#/types/envoy-infra:gcp:NatsUser", login.InputProperties["loginUser"].Ref, "the type of the hub's users")
+	require.ElementsMatch(t, []string{"url", "publicUrl", "audience", "exchangeAudience", "accounts"}, s.Types["envoy-infra:gcp:EnvoyLoginCipher"].Required)
+	require.ElementsMatch(t, []string{"url", "audience"}, s.Types["envoy-infra:gcp:EnvoyLoginSignInService"].Required)
+	require.Equal(t, []string{"serviceAccount"}, slices.Collect(maps.Keys(login.Properties)))
+}
+
 func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	s := servedSchema(t)
 	dispatch, ok := s.Resources["envoy-infra:gcp:Dispatch"]
