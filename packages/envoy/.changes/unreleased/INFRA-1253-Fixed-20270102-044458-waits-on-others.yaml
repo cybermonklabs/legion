@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  In an issue's conversation tree, a question that waits on another person no longer has the dot
+  "waits for you" in Contents, and its state is not in the colour of what waits for you.
+time: 2027-01-02T04:44:59Z
+custom:
+  Issue: INFRA-1253

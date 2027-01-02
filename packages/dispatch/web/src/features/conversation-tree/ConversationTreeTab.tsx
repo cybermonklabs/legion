@@ -36,7 +36,6 @@ import {
   assembleTree,
   closedOf,
   firstLineIn,
-  isAskedBack,
   isOpenQuestion,
   isProposalKind,
   isRemoved,
@@ -287,14 +286,13 @@ function ReadersTree({
     const line = rowEdits.get(row);
     return line !== undefined && unsavedRows.has(row) ? wordsOf(line) : undefined;
   };
-  const askedBack = useMemo(() => new Set(asks?.filter(isAskedBack).map((ask) => ask.id)), [asks]);
-  const entries = useMemo(
-    () => treeMap(tree, maySettle, reader, askedBack),
-    [askedBack, maySettle, reader, tree]
-  );
   const onOthers = useMemo(
     () => new Set(asks?.filter((ask) => waitsOnOthers(ask, reader)).map((ask) => ask.id)),
     [asks, reader]
+  );
+  const entries = useMemo(
+    () => treeMap(tree, maySettle, reader, onOthers),
+    [maySettle, onOthers, reader, tree]
   );
   const [onOthersAtOpening, setOnOthersAtOpening] = useState<ReadonlySet<string>>();
   const { here, marks } = useTreePoint(

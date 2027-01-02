@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 
-import { type AssembledTree, hereOf, NONE_ASKED_BACK } from "./assemble";
+import { type AssembledTree, hereOf, NONE_ON_OTHERS } from "./assemble";
 
 export type PointMark = "here" | "path";
 
@@ -41,7 +41,7 @@ export function useTreePoint(
   items: ReadonlyMap<string, { readonly id: string; readonly parent: string | null }>,
   live: string | null,
   reader: string,
-  onOthers: ReadonlySet<string> = NONE_ASKED_BACK,
+  onOthers: ReadonlySet<string> = NONE_ON_OTHERS,
   onOthersAtOpening: ReadonlySet<string> = onOthers
 ): { readonly here: string | undefined; readonly marks: ReadonlyMap<string, PointMark> } {
   const line = live === null ? undefined : items.get(live);

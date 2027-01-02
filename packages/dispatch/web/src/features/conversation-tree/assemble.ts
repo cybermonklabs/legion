@@ -58,7 +58,7 @@ export interface AssembledTree {
   readonly byAddress: ReadonlyMap<string, string>;
 }
 
-export const NONE_ASKED_BACK: ReadonlySet<string> = new Set();
+export const NONE_ON_OTHERS: ReadonlySet<string> = new Set();
 
 export function answerRowId(askRow: string): string {
   return `${askRow}/answer`;
@@ -303,7 +303,7 @@ export function treeMap(
   tree: AssembledTree,
   maySettle: boolean,
   reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  onOthers: ReadonlySet<string> = NONE_ON_OTHERS
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
   const walk = (row: TreeRow, depth: number): { requirements: number; waits: boolean } => {
@@ -320,7 +320,7 @@ export function treeMap(
       requirements += below.requirements;
       waitsBelow ||= below.waits;
     }
-    const waits = waitsOnReader(row, maySettle, reader, askedBack);
+    const waits = waitsOnReader(row, maySettle, reader, onOthers);
     if (listed) {
       entries[slot] = {
         depth,
@@ -376,10 +376,10 @@ export function waitsOnReader(
   row: TreeRow,
   maySettle: boolean,
   reader: string | undefined,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  onOthers: ReadonlySet<string> = NONE_ON_OTHERS
 ): boolean {
   if (row.kind === "question") {
-    return isOpenQuestion(row) && !askedBy(row, reader) && !askedBack.has(row.node.id);
+    return isOpenQuestion(row) && !askedBy(row, reader) && !onOthers.has(row.node.id);
   }
   return rowWaits(row, maySettle);
 }
@@ -407,7 +407,7 @@ function firstWaitingQuestion(
 export function hereOf(
   tree: AssembledTree,
   reader: string | undefined,
-  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
+  onOthers: ReadonlySet<string> = NONE_ON_OTHERS
 ): string | undefined {
   const waiting = firstWaitingQuestion(tree, reader, onOthers);
   if (waiting !== undefined) return waiting;
@@ -427,7 +427,7 @@ export function hereOf(
 export function landingOf(
   tree: AssembledTree,
   reader: string | undefined,
-  onOthers: ReadonlySet<string> = NONE_ASKED_BACK
+  onOthers: ReadonlySet<string> = NONE_ON_OTHERS
 ): string | undefined {
   return firstWaitingQuestion(tree, reader, onOthers) ?? tree.order[0];
 }

@@ -6,6 +6,7 @@ import { answerRequests } from "../../__tests__/network";
 import { ApiError, api } from "../../api/client";
 import { issueAsksQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { pageStateText } from "../../theme/classes";
 import { moveTheBox, resetWhereThePageLeftIt } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -774,7 +775,7 @@ test("a link back to the row the page opened on moves the focus to it, from anot
   });
 });
 
-test("the tree does not open on a question that was handed to another person", async () => {
+test("the tree does not open on a question that was handed to another person, and neither Contents nor its own label says that it waits for the reader", async () => {
   await withoutTheWait(async () => {
     for (const [person, opens] of [
       ["alice", true],
@@ -785,6 +786,17 @@ test("the tree does not open on a question that was handed to another person", a
       await waitFor(() => expect(tab.box.contains(document.activeElement)).toBe(true), SEEN);
       expect(document.activeElement === tab.row(Q2), `the question waits on ${person}`).toBe(opens);
       expect(markedEntry() === Q2, `Contents marks the question of ${person}`).toBe(opens);
+      expect(
+        entryOf(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`) !== null,
+        `Contents says that the question of ${person} waits for the reader`
+      ).toBe(opens);
+      expect(
+        tab
+          .row(Q2)
+          .querySelector("[data-tree-label] [data-node-state]")
+          ?.parentElement?.classList.contains(pageStateText.waiting),
+        `the label of the question of ${person} has the colour of what waits for the reader`
+      ).toBe(opens);
       unmounts.pop()?.();
     }
   });
