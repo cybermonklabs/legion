@@ -58,13 +58,14 @@ type timelineTestTask struct {
 }
 
 type timelineTestAnswer struct {
-	Key          string               `json:"issue_key"`
-	AsOf         time.Time            `json:"as_of"`
-	DueDate      json.RawMessage      `json:"due_date"`
-	ClosedAt     json.RawMessage      `json:"closed_at"`
-	Tasks        []timelineTestTask   `json:"tasks"`
-	OmittedTasks int                  `json:"omitted_tasks"`
-	Outputs      []timelineTestOutput `json:"outputs"`
+	Key             string               `json:"issue_key"`
+	AsOf            time.Time            `json:"as_of"`
+	DueDate         json.RawMessage      `json:"due_date"`
+	ClosedAt        json.RawMessage      `json:"closed_at"`
+	Tasks           []timelineTestTask   `json:"tasks"`
+	OmittedTasks    int                  `json:"omitted_tasks"`
+	Outputs         []timelineTestOutput `json:"outputs"`
+	SignsIncomplete bool                 `json:"signs_incomplete"`
 }
 
 const timelinePlan = `:::plan_task{#ready steps="planner"}
@@ -360,6 +361,25 @@ func TestIssueTimelineDatesRecordedTaskPass(t *testing.T) {
 		string(work.DoneAt) == "null" || !slices.Equal(work.DoneAt, work.Runs[0].EndedAt) {
 		t.Fatalf("want the task dated by its recorded pass, got done_at=%s, run=%+v", work.DoneAt, work.Runs[0])
 	}
+
+	ended := apitest.DatabaseClock(t, rig.Database).Add(-time.Hour)
+	for _, fields := range []map[string]any{
+		{"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "session": "session-widget-implementer", "started_at": ended.Add(-time.Hour)},
+		{"ended_at": ended, "result": "passed"},
+	} {
+		apitest.WantStatus(t, "write the step record of the run", rig.Call(t, http.MethodPut, "/steps/"+attempt, rig.Daemon, fields), http.StatusOK)
+	}
+	requireStepEnd := func() {
+		t.Helper()
+		work := timelineTaskByKey(t, timelineAnswer(t, rig.RouteTour, rig.Issue.Key, "alice"), "work")
+		if at := timelineCompletionClock(t, work); len(work.Runs) != 1 || !slices.Equal(work.DoneAt, work.Runs[0].EndedAt) || at == nil || !at.Equal(ended) {
+			t.Fatalf("the task is done at %s, want %s, the end that the step record gives its one run: %+v", work.DoneAt, ended, work.Runs)
+		}
+	}
+	requireStepEnd()
+	apitest.SeedExec(t, rig.Database, "leave the start of the attempt without an end", `update workflow_run_launches set ended_at = null where run_id = $1::uuid`, attempt)
+	apitest.SeedExec(t, rig.Database, "leave the report without the time of its acceptance", `update events set payload = payload - 'receipt' where type = $1`, report.Event)
+	requireStepEnd()
 }
 
 func TestIssueTimelineAttributesDocumentVersionsWithinTheRun(t *testing.T) {
@@ -420,10 +440,13 @@ func TestIssueTimelineConcealsUnreadableIssue(t *testing.T) {
 	}
 }
 
+// TestIssueTimelineQueryCountDoesNotGrow gives the timeline's optional reads a budget of its own, so
+// that a slow first read does not leave them out of one of the two counts.
 func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 	t.Parallel()
 	trace := &apitest.PoolStatements{}
 	tour := testserver.NewRouteTourTracing(t, trace)
+	tour.Served.Hooks.TimelineOptionalBudget.Store(int64(time.Minute))
 	marked := context.WithValue(t.Context(), apitest.CountedRead{}, true)
 	var one int
 	if err := tour.Database.Pool.QueryRow(marked, "select 1").Scan(&one); err != nil || one != 1 {
@@ -456,6 +479,9 @@ func TestIssueTimelineQueryCountDoesNotGrow(t *testing.T) {
 		before := trace.Count()
 		answer := timelineOf[timelineTestAnswer](t, apitest.WantStatus(t, "read the measured timeline", tour.Serve(request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true))), http.StatusOK))
 		statements := slices.DeleteFunc(trace.Since(before), func(stmt apitest.DrivenStatement) bool { return !stmt.Marked })
+		if answer.SignsIncomplete {
+			t.Fatalf("%d tasks: the read ran out of the budget of its optional reads, so it counts none of them: %d SQL statements", count, len(statements))
+		}
 		if !slices.ContainsFunc(statements, func(stmt apitest.DrivenStatement) bool {
 			return strings.Contains(stmt.Sql, "from wanted join pull_request_heads")
 		}) {

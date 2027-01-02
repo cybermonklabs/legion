@@ -78,23 +78,24 @@ func readTimelineNewestChildRuns(ctx context.Context, q store.Queryer, past []st
 	}
 	history := make(map[string]workflowstore.IssueFirstRuns, len(past))
 	for _, key := range past {
-		steps, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
+		runs, err := workflowstore.IssueNewestStepReads(ctx, q, key, timelineChildRunLimit, seen)
 		if err != nil {
 			return nil, err
 		}
-		history[key] = workflowstore.IssueFirstRuns{Steps: steps, Runs: len(steps)}
+		history[key] = workflowstore.IssueFirstRuns{Steps: runs, Runs: first[key].Runs}
 	}
-	if err := nativeReader.WithEnds(ctx, q, history); err != nil {
+	imported, err := nativeReader.Imported(ctx, q, history)
+	if err != nil {
 		return nil, err
 	}
 	newest := make(map[string]FirstStepRecords, len(past))
 	for _, key := range past {
-		steps := history[key].Steps
-		records := make([]model.StepRecord, 0, len(steps)+len(native[key]))
-		for _, read := range steps {
-			records = append(records, read.Record())
+		runs, _ := workflowstore.OverNodes(history[key].Steps, imported[key])
+		runs = append(runs, native[key]...)
+		records := make([]model.StepRecord, 0, len(runs))
+		for _, run := range runs {
+			records = append(records, run.Record())
 		}
-		records = append(records, native[key]...)
 		newest[key] = FirstStepRecords{Records: newestStepRecords(records, timelineChildRunLimit), Runs: first[key].Runs}
 	}
 	return newest, nil

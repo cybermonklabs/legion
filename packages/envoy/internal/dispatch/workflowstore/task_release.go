@@ -267,7 +267,7 @@ func (w *TaskWorkflow) clearTaskCustody(ctx context.Context, tx pgx.Tx, slot *Ta
 	if err := w.releaseSlot(ctx, tx, slot, kept, releaseID); err != nil {
 		return err
 	}
-	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+	if _, err := w.FinishFailureRounds(ctx, tx); err != nil {
 		return err
 	}
 	return w.custodyChanged(ctx, tx, slot)

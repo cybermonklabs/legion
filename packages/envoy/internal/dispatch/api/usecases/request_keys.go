@@ -38,6 +38,9 @@ func KeyedMethod(route core.ApiRoute) bool {
 	return false
 }
 
+// KeyedWrites is handler as a write that runs once under its Idempotency-Key. The request's viewer is read
+// before the key is claimed, so a repeat reads the caller's access again before it shows the kept answer:
+// access that ended since would still pass.
 func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
@@ -46,8 +49,6 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	base := mounted.Keyed()
 	if missing := mounted.HidesRow; missing != nil {
 		base.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
-			// The request's viewer was read before the key was claimed, so access that ended since would
-			// still pass: a repeat reads the caller's access again before it shows the kept answer.
 			ctx, _, err := core.SnapshotViewerOf(r.Context(), s.Deps.Store.Pool)
 			if err != nil && !errors.Is(err, core.ErrNoRequestViewer) {
 				s.WriteHandlerError(&core.ReplayedRefusal{ResponseWriter: w}, r, err)
@@ -121,8 +122,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			}
 		}
 		login := prepared.Login
-		replayDurable := replaysDecision(route, mounted, prepared)
-		if replayDurable && prepared.StorageKey != "" && route.ReplayBeforeClaim(w, r, login, prepared.StorageKey, prepared.Digest) {
+		if replayDecision(w, r, route, mounted, prepared, prepared.StorageKey) {
 			return
 		}
 		var spill *requestkit.KeyedSpillError
@@ -162,7 +162,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		if answered {
 			return
 		}
-		if replayDurable && route.ReplayBeforeClaim(w, r, login, claim.Key, prepared.Digest) {
+		if replayDecision(w, r, route, mounted, prepared, claim.Key) {
 			requestkit.Of(s.Server).ReleaseRequestKey(r.Context(), claim)
 			return
 		}
@@ -217,6 +217,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
 			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
+			NeedsPoint:              route.NeedsPoint,
 		})
 		if named && !keepsSteps {
 			answer.ReplaceBody(refusal)
@@ -230,9 +231,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 	}
 }
 
-func replaysDecision(route core.KeyedRoute, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest) bool {
-	return route.ReplayBeforeClaim != nil && prepared.InspectErr == nil &&
-		prepared.Err == nil && prepared.Digest != "" && prepared.Size <= mounted.BodyLimit.Bytes
+func replayDecision(w http.ResponseWriter, r *http.Request, route core.KeyedRoute, mounted core.ApiRoute, prepared *requestkit.PreparedKeyedRequest, storageKey string) bool {
+	return route.ReplayBeforeClaim != nil && storageKey != "" && prepared.InspectErr == nil &&
+		prepared.Err == nil && prepared.Digest != "" && prepared.Size <= mounted.BodyLimit.Bytes &&
+		route.ReplayBeforeClaim(w, r, prepared.Login, storageKey, prepared.Digest)
 }
 
 func takeOwnRefusal(headers http.Header) bool {
@@ -297,7 +299,7 @@ func (s *Server) ClaimRequestKey(
 			}
 		}
 		if err != nil {
-			if route.ReplayBeforeClaim != nil && (apiissues.IsReportRefusalKey(err) || apiissues.IsReportAcceptanceKey(err)) &&
+			if route.ReplayBeforeClaim != nil && apiissues.IsReportAnswerKey(err) &&
 				route.ReplayBeforeClaim(w, r, login, claim.Key, digest) {
 				return claim, true
 			}
@@ -316,7 +318,7 @@ func (s *Server) ClaimRequestKey(
 			continue
 		}
 		state := held.State(digest, route)
-		if s.answerHeldKey(w, r, login, claim.Key, key, held, state, mounted, route) {
+		if s.answerHeldKey(w, r, claim.Key, key, held, state, mounted, route) {
 			return claim, true
 		}
 		if state == core.KeyExpired {
@@ -429,13 +431,9 @@ func (s *Server) ReadHeldRequestKeyReleasingRefusal(
 }
 
 func (s *Server) answerHeldKey(
-	w http.ResponseWriter, r *http.Request, login, storageKey, key string, held core.HeldRequestKey, state core.KeyState, mounted core.ApiRoute, route core.KeyedRoute,
+	w http.ResponseWriter, r *http.Request, storageKey, key string, held core.HeldRequestKey, state core.KeyState, mounted core.ApiRoute, route core.KeyedRoute,
 ) bool {
 	prepared := requestkit.PreparedKeyedRequestOf(r)
-	if state == core.KeyCommitted && prepared != nil && replaysDecision(route, mounted, prepared) &&
-		route.ReplayBeforeClaim(w, r, login, storageKey, prepared.Digest) {
-		return true
-	}
 	if prepared != nil && prepared.InspectErr != nil {
 		success := state == core.KeyRecovered || state == core.KeyAnswered && held.Succeeded()
 		if success {
@@ -451,7 +449,7 @@ func (s *Server) answerHeldKey(
 		return true
 	}
 	answered := state == core.KeyRecovered || state == core.KeyCommitted || state == core.KeyAnswered
-	if answered && !s.seesKept(w, r, mounted, route, held) {
+	if answered && !s.seesKept(w, r, mounted, route, held, state) {
 		held.NoteChargedSession(r.Context())
 		return true
 	}
@@ -482,7 +480,9 @@ func (s *Server) answerHeldKey(
 	case core.KeyInFlight:
 		requestkit.Of(s.Server).WriteKeyInFlight(w, r, route, key, held.Recovery)
 	case core.KeyCommitted:
-		requestkit.Of(s.Server).WriteKeyCommitted(w, r, route, key, held)
+		if prepared == nil || !replayDecision(w, r, route, mounted, prepared, storageKey) {
+			requestkit.Of(s.Server).WriteKeyCommitted(w, r, route, key, held)
+		}
 	default:
 		return false
 	}
@@ -536,7 +536,7 @@ func (s *Server) answerFromKeyAlone(
 	}
 	if found {
 		state := held.State(prepared.Digest, route)
-		if s.answerHeldKey(w, r, prepared.Login, prepared.StorageKey, key.Logical, held, state, mounted, route) {
+		if s.answerHeldKey(w, r, prepared.StorageKey, key.Logical, held, state, mounted, route) {
 			return
 		}
 		if state == core.KeyAbandoned {

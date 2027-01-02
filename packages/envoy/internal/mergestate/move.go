@@ -65,7 +65,7 @@ func (l *Listener) moveRecord(source Record, destination PullRequest) error {
 		if r.MovedTo != nil {
 			r.MovedTo, r.MoveCommitted = nil, false
 			r.Claim, r.First = nil, nil
-			r.Owe("")
+			r.oweAt("", l.now())
 		}
 		for _, head := range source.Told {
 			if !slices.Contains(r.Told, head) {

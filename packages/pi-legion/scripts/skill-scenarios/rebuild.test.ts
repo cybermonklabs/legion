@@ -1935,11 +1935,14 @@ function finishedIssue(key: string, closedAt: string) {
     title: `Issue ${key}`,
     closed_at: closedAt,
     plan: null,
+    plans: [],
     ratings: [{ rating: 4, reason: `The plan of ${key} fit.`, step_id: key, ended_at: closedAt }],
     started_at: closedAt,
     ended_at: closedAt,
     duration_seconds: 3600,
     failed_steps: 0,
+    attempts: 0,
+    failures: 0,
     set_model_steps: { on: 0, off: 0, unknown: 0 },
     fixes: 0,
     experiment: null,
@@ -4218,9 +4221,9 @@ test("rebuild answers and keeps a planning case's comments and issue update", as
   );
   const writes = await writeRows(run);
   expect(writes.map(({ method, path, answered }) => [method, path, answered])).toEqual([
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
-    ["POST", "/api/v1/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
+    ["POST", "/api/v2/issues/DEMO-21/comments", true],
     ["PATCH", "/api/v2/issues/DEMO-21", true],
   ]);
   expect(JSON.parse(writes[1]?.body ?? "")).toMatchObject({
@@ -4366,7 +4369,7 @@ test("rebuild answers each write 403 in a planning case whose writes are not ans
   expect(writes.map(({ method, path }) => [method, path])).toEqual([
     ["POST", "/api/v2/issues"],
     ["POST", "/api/v2/issues/DEMO-21/artifacts"],
-    ["POST", "/api/v1/issues/DEMO-21/comments"],
+    ["POST", "/api/v2/issues/DEMO-21/comments"],
     ["PATCH", "/api/v2/issues/DEMO-21"],
   ]);
   expect(writes.map((row) => Object.keys(row).sort())).toEqual(
@@ -5166,7 +5169,17 @@ test("rebuild serves no rating of the plans read recorded after the case's time,
     offset: 0,
   });
   expect(served).toEqual(JSON.parse(plans ?? "null"));
-  const members = ["plan", "failed_steps", "set_model_steps", "fixes", "experiment", "variant"];
+  const members = [
+    "plan",
+    "plans",
+    "failed_steps",
+    "attempts",
+    "failures",
+    "set_model_steps",
+    "fixes",
+    "experiment",
+    "variant",
+  ];
   expect(record).toEqual([
     ...[plansRoute, plansCountRoute].map((route) => ({
       case: credentialsKase.id,

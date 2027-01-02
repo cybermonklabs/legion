@@ -306,7 +306,7 @@ func deliveredLegacyStepEnd(count record.LateCount, ends []report.StepRecord) (e
 		if candidate.ID != write.ID {
 			continue
 		}
-		if !end.IsZero() || candidate.Agent != write.Agent || candidate.Generation != int64(write.Generation) ||
+		if !end.IsZero() || candidate.Agent != write.Agent || store.StoredGeneration(candidate) != write.Generation ||
 			candidate.Task != write.Task || candidate.Step != write.Step || candidate.Kind != write.Kind ||
 			candidate.Role != write.Role || candidate.Type != write.Type || count.StartedAt.IsZero() ||
 			candidate.StartedAt == nil || !candidate.StartedAt.Equal(count.StartedAt) ||

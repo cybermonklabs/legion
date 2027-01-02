@@ -43,9 +43,9 @@ func seedCensusHeads(t *testing.T, r *WindowReconcile, repo string, bases []stri
 }
 
 // TestTheOrdinaryCensusFitsItsBudget paces a census of eleven pages, confirms that it asks GitHub
-// once for the queue, once for each page and once for the default branch's rules, with no request
-// for a single pull request, and that it records no readiness coverage. A fault that needs more than
-// 110 open pull requests is not caught here.
+// once for the queue and once for each page, with no request for a branch's rules or for a single
+// pull request, and that it records no readiness coverage. A fault that needs more than 110 open
+// pull requests is not caught here.
 func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 	t.Parallel()
 	const pages, perPage = 11, 10
@@ -81,10 +81,7 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 		}
 		clock.Advance(200 * time.Millisecond)
 	}
-	fake.readinessRuleTime = func(string) {
-		ruleReads.Add(1)
-		clock.Advance(500 * time.Millisecond)
-	}
+	fake.readinessRuleTime = func(string) { ruleReads.Add(1) }
 	start := clock.Now()
 	err := r.Pass(ctx)
 	elapsed := clock.Now().Sub(start)
@@ -95,8 +92,8 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 		t.Errorf("the census of %d pull requests on %d pages sent %d queries, %d of them lists; want one of the queue and one of each page",
 			pages*perPage, pages, queries.Load(), lists.Load())
 	}
-	if ruleReads.Load() != 1 {
-		t.Errorf("the census of %d pull requests read branch rules %d times, want once", pages*perPage, ruleReads.Load())
+	if ruleReads.Load() != 0 {
+		t.Errorf("the census of %d pull requests read branch rules %d times, want none", pages*perPage, ruleReads.Load())
 	}
 	fake.mu.Lock()
 	restReads := fake.restReadCount()
@@ -772,6 +769,83 @@ func TestAReadinessReadAtStartTriesAgainWhenACoveredRepositoryIsDue(t *testing.T
 	clock.AwaitArmedAt(t, "the tenth try when "+covered+" is due", due)
 }
 
+// TestAReadinessReadAtStartTriesAgainWhenARepositoryThatRenewedItsCoverageIsDue: at start GitHub
+// fails each list of acme/widgets, which holds no coverage. GitHub answers the list of acme/other
+// but leaves #7 out of each batch, so each read of acme/other renews its coverage and ends with #7
+// unread, which is an error of the read. At the second try GitHub holds the read of acme/widgets
+// until 1.5 seconds before acme/other is due again, and then fails it. The wait that failure earns,
+// 2 seconds, would end after acme/other is due: the read at start tries again when acme/other is
+// due.
+//
+// Fails where only a read with no error brings the next try forward, so a repository whose read
+// renewed its coverage and left a pull request unread waits the whole doubled wait.
+func TestAReadinessReadAtStartTriesAgainWhenARepositoryThatRenewedItsCoverageIsDue(t *testing.T) {
+	t.Parallel()
+	const failing, renewing = "acme/widgets", "acme/other"
+	r, fake := newWindowTestReconcileWithClock(t, &windowTestCI{}, clocktest.New(windowTestStart), failing, renewing)
+	onInstallationTwo(t, r, fake)
+	r.WithGitHubReadiness([]string{failing, renewing})
+	fake.readinessRepos = map[string]bool{failing: true, renewing: true}
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	clearReadinessCoverage(t, r)
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	var holdNext atomic.Bool
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	answer := sync.OnceFunc(func() { close(release) })
+	defer answer()
+	fake.mu.Lock()
+	fake.failListOf = failing
+	fake.omitDirect = map[int]bool{7: true}
+	fake.beforeQueueOf = func(ctx context.Context, repo string) {
+		if repo != failing || !holdNext.CompareAndSwap(true, false) {
+			return
+		}
+		held <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+	fake.mu.Unlock()
+	clock := startReadinessLoop(t, r, windowReadinessSweepLease, func(ctx context.Context, leases duty.Leases) {
+		go r.readGitHubReadinessAtStart(ctx, leases)
+	})
+	renewedReads := func(n int) func() (int, bool) {
+		return func() (int, bool) {
+			got := len(slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+				return record["msg"] != "dispatch: merge window readiness census" || record["repo"] != renewing ||
+					record["renewed"] != true || record["complete"] != false
+			}))
+			return got, got == n
+		}
+	}
+	testwait.Until(t, "control: the first read of "+renewing+" renewing its coverage with #7 unread", renewedReads(1))
+	at := windowTestStart.Add(windowReadinessStartRetry)
+	clock.AwaitArmedAt(t, "the second try after the first failed", at)
+	holdNext.Store(true)
+	clock.Set(at)
+	testwait.Receive(t, "GitHub holding the read of "+failing+" at the second try", held)
+	testwait.Until(t, "the second read of "+renewing+" renewing its coverage with #7 unread", renewedReads(2))
+	due := at.Add(windowReadinessSweepInterval)
+	failed := due.Add(-1500 * time.Millisecond)
+	clock.Set(failed)
+	answer()
+	tries := testwait.Until(t, "the second failed try and its wait", func() ([]map[string]any, bool) {
+		tries := slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+			return record["msg"] != "dispatch: merge window readiness read at start"
+		})
+		return tries, len(tries) >= 2
+	})
+	if got, want := tries[1]["retry_in"], float64(due.Sub(failed)); got != want {
+		t.Fatalf("the second failed try waits %v ns; want %v ns, until %s is due at %v", got, want, renewing, due)
+	}
+	clock.AwaitArmedAt(t, "the third try when "+renewing+" is due", due)
+}
+
 func holdWindowLeaseElsewhere(t *testing.T, r *WindowReconcile, lease string) (release func()) {
 	t.Helper()
 	sibling, err := pgx.ConnectConfig(t.Context(), r.pool.Config().ConnConfig)
@@ -1180,4 +1254,51 @@ func TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart(t *testing.T) {
 	clock.Set(windowTestStart.Add(2 * time.Minute))
 	close(handoff)
 	clock.AwaitArmedAt(t, "the first sweep five minutes after the read at start began", windowTestStart.Add(windowReadinessSweepInterval))
+}
+
+// TestRunStartsTheReadinessScheduleAtTheDueTimeOfTheReadAtStart: Run's read at start of
+// acme/widgets begins at the start of the test's clock, and GitHub answers its list two minutes
+// later. Run then hands over to the schedule, whose first sweep reads five minutes after the read
+// at start began. TestTheReadinessScheduleStartsAtTheDueTimeOfTheReadAtStart holds the same rule
+// for the schedule alone; this test holds Run's own handoff line.
+//
+// Fails where Run starts the schedule a whole interval after the handoff, which puts the first
+// sweep as late as the read at start took.
+func TestRunStartsTheReadinessScheduleAtTheDueTimeOfTheReadAtStart(t *testing.T) {
+	t.Parallel()
+	r, fake := newReadinessTestReconcile(t)
+	fake.pulls = []map[string]any{readinessTestPull("MERGEABLE", "base")}
+	fake.readinessBranchRules = []any{map[string]any{"type": "pull_request", "parameters": map[string]any{"required_approving_review_count": 1}}}
+	if err := r.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var logs lockedBuffer
+	r.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	var run *windowRunLoop
+	ready := make(chan struct{})
+	var moved sync.Once
+	fake.mu.Lock()
+	fake.readinessQueryTime = func(_, query string) {
+		if !strings.Contains(query, "pullRequests(states:OPEN") || !strings.Contains(query, "potentialMergeCommit") {
+			return
+		}
+		<-ready
+		moved.Do(func() { run.clock.Set(windowTestStart.Add(2 * time.Minute)) })
+	}
+	fake.mu.Unlock()
+	run = startWindowRun(t, r, nil)
+	close(ready)
+	reads := func(n int) func() (int, bool) {
+		return func() (int, bool) {
+			got := len(slices.DeleteFunc(loggedRecords(&logs), func(record map[string]any) bool {
+				return record["msg"] != "dispatch: merge window readiness census" || record["complete"] != true
+			}))
+			return got, got == n
+		}
+	}
+	testwait.Until(t, "control: the complete read at start", reads(1))
+	first := windowTestStart.Add(windowReadinessSweepInterval)
+	run.clock.AwaitArmedAt(t, "a wait that ends five minutes after the read at start began", first)
+	run.clock.Set(first)
+	testwait.Until(t, "the schedule's first sweep reading five minutes after the read at start began", reads(2))
 }

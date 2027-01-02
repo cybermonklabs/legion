@@ -221,6 +221,11 @@ func TestTheProjectReadCountsNativeAndImportedFixesOnce(t *testing.T) {
 			row.issue, row.run, row.task, row.check); err != nil {
 			t.Fatal(err)
 		}
+		if _, err := pool.Exec(ctx, `
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+			values ($1, $2::uuid, 1, $2, 'task', 0, 1, 'session-' || $2, gen_random_uuid())`, row.issue, row.run); err != nil {
+			t.Fatal(err)
+		}
 	}
 	read, err := ProjectPlans(ctx, pool, "LEG", Window{}, PlansFilter{})
 	if err != nil {

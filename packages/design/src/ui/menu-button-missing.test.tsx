@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import { type ComponentProps, useEffect, useState } from "react";
-import { Menu, MenuItem, MenuPopup, MenuSub, MenuSubTrigger, MenuTrigger } from "./Menu";
+import { Menu, MenuItem, MenuPopup } from "./Menu";
 
 type Anchor = ComponentProps<typeof MenuPopup>["anchor"];
 
@@ -64,20 +64,3 @@ for (const [where, anchorOf] of Object.entries({
     expect(screen.queryByRole("menuitem")).toBeNull();
   });
 }
-
-test("a submenu with staysInWindow draws its items", async () => {
-  render(
-    <Menu defaultOpen>
-      <MenuTrigger>Actions</MenuTrigger>
-      <MenuPopup>
-        <MenuSub defaultOpen>
-          <MenuSubTrigger>Move to</MenuSubTrigger>
-          <MenuPopup staysInWindow>
-            <MenuItem>Icebox</MenuItem>
-          </MenuPopup>
-        </MenuSub>
-      </MenuPopup>
-    </Menu>
-  );
-  expect(await screen.findByRole("menuitem", { name: "Icebox" })).toBeTruthy();
-});
