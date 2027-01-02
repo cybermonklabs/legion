@@ -2,7 +2,7 @@
 -- process serves a build that reads the three columns of components. component_facts holds each value of them.
 set local lock_timeout = '500ms';
 
-lock table public.component_facts, public.components in share row exclusive mode nowait;
+lock table public.component_facts, public.components in access exclusive mode nowait;
 
 drop trigger component_facts_mirror on public.component_facts;
 drop trigger components_drop_facts on public.components;

@@ -1,6 +1,7 @@
 -- 20270102031000_architecture_sources_read_without_enabled.up.sql: the function that a save in Settings calls and the trigger of an
--- older build's push no longer read architecture_sources.enabled. The column holds true on each row, and each build that saves
--- a source sets it, so both act as before. The column stays for the builds that still name it.
+-- older build's push no longer read architecture_sources.enabled. The column holds true on each row: an older build sets it with
+-- each save, and its default fills it where a build does not name it. So both act as before. The column stays for the builds that
+-- still name it.
 --
 -- Lock, to the commit: SHARE ROW EXCLUSIVE on architecture_sources. Reads go on.
 --

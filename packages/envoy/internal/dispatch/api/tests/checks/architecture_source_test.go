@@ -101,7 +101,6 @@ func TestArchitectureSourcesListAddAndChangeBranch(t *testing.T) {
 	fake.Installations["legion/arch"] = "write"
 	handler, database := testserver.NewArchitectureSourceServer(t, fake)
 	apitest.CreateTestProject(t, handler, "CORE")
-	// No write or read of a source needs the column enabled, which holds true on every row for the releases before this one.
 	if _, err := database.Pool.Exec(t.Context(), `alter table architecture_sources drop column enabled`); err != nil {
 		t.Fatalf("drop architecture_sources.enabled: %v", err)
 	}
