@@ -17,6 +17,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -391,7 +392,7 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 				t.Errorf("%s, a send to %s is answered %d %s (%v), want its holder %q", where, role, sent.Code, sent.Body, err, holder)
 			}
 			claimed, named := at.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true}), ""
-			for _, session := range []string{shown, hidden} {
+			for _, session := range []string{shown, hidden, "ses_new_path_back"} {
 				if strings.Contains(claimed.Body.String(), session) {
 					named += session
 				}
@@ -417,11 +418,29 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 	rig.makePrivate(t, "PRIV")
 	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: ""})
 
+	const back, backsRole = "ses_new_path_back", "INFRA.back"
+	moves := followMoves(t, lists)
+	moves.put(t, back, moveEnded(native.SideNative, false))
+	moves.look(t)
+	lists.putListEntry(t, back, "INFRA", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
+	rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: back, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
+	if answer := rig.claimsItself(t, back, backsRole, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
+		t.Fatalf("the claim of %s by %s itself is answered %+v", backsRole, back, answer)
+	}
+	requireHolders("at a listener that still remembers the move of a holder whose list has ended", rig, map[string]string{backsRole: ""})
+
 	elsewhere := rig.edgeBeside(t, "PRIV")
 	for _, at := range []*sidesRig{rig, edge} {
 		at.deps.sessions.StopWatch()
+		at.deps.known.StopWatch()
 	}
 	elsewhere.register(t, shown, "epoch-1", "PRIV")
+	for _, at := range []*sidesRig{rig, edge} {
+		_, recorded, err := at.deps.known.Look().Lookup(shown)
+		if _, unheard := at.deps.sessions.Get(shown); !errors.Is(unheard, natsgo.ErrKeyNotFound) || recorded || err != nil {
+			t.Fatalf("UNKNOWN: a listener whose copies stand still has heard of the registration: %v, %t (%v)", unheard, recorded, err)
+		}
+	}
 	requireHolders("at an edge listener that has not heard of the holder's registration for another project", edge, map[string]string{sidesRole: ""})
 	requireHolders("at a listener that has not heard of the holder's registration for the private project", rig, map[string]string{sidesRole: ""})
 }

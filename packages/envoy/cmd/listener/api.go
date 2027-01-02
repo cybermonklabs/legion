@@ -1776,7 +1776,7 @@ func writeHolderUnchecked(w http.ResponseWriter, logger *logging.Logger, role, h
 func holderNamed(ctx context.Context, r *http.Request, d *listenerDeps, holderID string) (bool, error) {
 	scope := edgeScopeOf(r, nil)
 	if holderID == "" {
-		return scope.namesHolderConfirmed(ctx, d.sessions, holderID)
+		return scope == nil, nil
 	}
 	return sessionShown(ctx, d, scope, d.privateProjects.holdOf(r), holderID)
 }
