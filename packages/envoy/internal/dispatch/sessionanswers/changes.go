@@ -261,7 +261,7 @@ func readableEvent(viewer string) string {
 // a full read's own start: an after read lists an item from that window whatever start the read
 // that took its cursor named. An after read takes its next position in its own snapshot (Changes).
 func PositionAt(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time) (Position, error) {
-	return readPosition(ctx, db, viewer, horizon, floor, positionQuery)
+	return scanPosition(db.QueryRow(ctx, positionQuery, horizon, floor, access.VisibilityArgument(viewer)), horizon)
 }
 
 // The existence check and the visibility read see the same repeatable-read snapshot.
@@ -279,7 +279,7 @@ func positionInSnapshot(ctx context.Context, tx pgx.Tx, viewer model.Viewer, hor
 		}
 	}
 	if mask != 0 {
-		return readPosition(ctx, tx, viewer, horizon, floor, positionQueries[mask])
+		return scanPosition(tx.QueryRow(ctx, positionQueries[mask], horizon, floor, access.VisibilityArgument(viewer)), horizon)
 	}
 	if createdAt != nil {
 		position.CreatedAt = createdAt.UTC()
@@ -287,10 +287,10 @@ func positionInSnapshot(ctx context.Context, tx pgx.Tx, viewer model.Viewer, hor
 	return position, nil
 }
 
-func readPosition(ctx context.Context, db queryRower, viewer model.Viewer, horizon int64, floor time.Time, statement string) (Position, error) {
+func scanPosition(row pgx.Row, horizon int64) (Position, error) {
 	var position Position
 	var createdAt, unsettled *time.Time
-	if err := db.QueryRow(ctx, statement, horizon, floor, access.VisibilityArgument(viewer)).Scan(&position.ID, &createdAt, &unsettled); err != nil {
+	if err := row.Scan(&position.ID, &createdAt, &unsettled); err != nil {
 		return Position{}, fmt.Errorf("read the answers position at event %d: %w", horizon, err)
 	}
 	if createdAt != nil {
