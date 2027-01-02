@@ -69,6 +69,12 @@ func (s *roleSides) route(ctx context.Context, call rolelease.Act, role string, 
 	}
 }
 
+func (s *roleSides) reached(call rolelease.Act, side roleSide) {
+	if side.service() {
+		s.elsewhere.Inc([2]string{"act", string(call)})
+	}
+}
+
 func (e *roleAwayError) nameSideChange(header http.Header) {
 	if e.sideChanged != 0 {
 		header.Set(native.RoleSideChangedHeader, strconv.FormatUint(e.sideChanged, 10))
@@ -105,6 +111,9 @@ func (s *roleSides) movedSince(ctx context.Context, role string, side roleSide, 
 func (s *roleSides) atSide(ctx context.Context, call rolelease.Act, role string, passedOn bool, here func() error, there func(roleSide) error) error {
 	for passes := 0; ; {
 		side, err := s.route(ctx, call, role, passedOn)
+		if passes == 0 && !passedOn {
+			s.reached(call, side)
+		}
 		if err != nil {
 			return err
 		}

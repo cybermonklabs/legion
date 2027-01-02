@@ -366,6 +366,8 @@ The listener's `/metrics` say how it reads:
 | `envoy_listener_role_group_stopped` | 1 while no record of a `group` counts for the listener, so that the group's roles hear "try again", and 0 while one does, also in a move, and where the hub has said that it has no role service and has only been silent since. With a fixed key of the hub the listener has no sample. The alert `envoy_role_group_stopped` fires after a minute of 1. |
 | `envoy_listener_role_group_store` | What each of the two buckets last said, by `group`, `store` and `said`. `spoiled` says that its newest value is no record. Where an earlier good one counts, the roles go on. |
 | `envoy_listener_role_try_again_total` | The answers "try again", by `cause`. A few of `moving` in a move are normal. Every other cause says what is missing. |
+| `envoy_listener_role_calls_elsewhere_total` | The calls that reach the listener for a role that this service serves, by `act`. Until every program asks this service itself, such calls are normal, and the listener passes them on. Once they have all changed over, each one comes from a program that still asks the wrong side. |
+| `envoy_listener_role_cutoff_unread_seconds` | For how long the listener has failed to read a cutoff, the value that ends its writing for a group that moves. Until it can read it, the roles of the group hear "try again". The alert `envoy_role_cutoff_unread` fires above 60. |
 | `envoy_listener_role_lane_messages_elsewhere_total` | The messages that a program published on the subject of a role that the listener does not serve, by `side`. The listener hands each to the side that serves the role, for a sender that nobody knows. Where that side does not take it within two seconds, the message counts as failed, and the listener logs a line at ERROR. |
 | `envoy_listener_role_sends_too_large_for_service_total` | The sends that this service refuses for their size, by `caller_kind` and `side`. With `side` `listener` they are still delivered, and would not be once the group moves: look at it before a move. |
 
@@ -552,6 +554,9 @@ Beside the sends, the service answers `claim`, `read`, `catchup`, `receipt`, `re
 A listener of every project hears `successors` under the reply prefix of its other calls, `_INBOX_envoy.listener.<machine id>.roles.<context>`.
 A listener of some projects may not ask, and gets no answer: a chain names sessions of other projects.
 `catchup` hears no answer to `successors` yet: the service answers under `_INBOX_envoy.catchup.<identity>.roles.` alone, since `catchup` keeps other inboxes beside that one, and no grant lets the service publish there.
+
+A `successors` request of the kind `chain` names every session that the asked one replaced, and one of the kind `replaced_by` every session that replaced it, each directly or through another.
+Two sessions can each take a role of one session, so the second answer can part into branches, and its rows name both.
 
 The requests and the answers are in `packages/envoy/listenerwire/native` (`role_calls.go`, `leaseread.go` and `role_chain.go`).
 Each call states the caller's scope in the header `Envoy-Role-Authority`.

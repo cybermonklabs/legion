@@ -3727,13 +3727,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - A handover gives a replaced session's mail only to a session whose known-session record names the same principal as the replaced session's.
   A replaced session with no record gives no access: its handover waits with nothing copied, and the successor is told, until a record shows that link or the handover's life ends.
 
-- The lookup of the sessions that replaced a session goes over both message paths, since a session that gets its mail from the read service is replaced in its list alone.
+- The lookup of the sessions that replaced a session joins three places, and asks each again for every session that it finds, since a chain can change from one place to another with each session.
+  They are the listener's handover records, the last list entry of a session that gets its mail from the read service, and, from the first move of a group of roles on, the links that the role service writes for the claims that it grants.
   The listener decides with the read service's own rule whether a handover in a list counts, so that both lead to the same session.
   A session on the new path is the person or service that the rights in its last list entry name, whatever it last registered as.
   The record of its moves counts before that entry, as for a direct message.
-  Where the list cannot be read, or that record for a session with a list, the lookup is unavailable and never a shorter chain: Dispatch takes a session that is not named for refused, and tries an unavailable lookup again.
-  For an edge, and for a caller whose token lacks a private project, the lookup reads no list and goes by the listener's own records alone.
-  Those records also decide what such a caller may see, and a list can name newer rights than they do.
+  A successor that is missing in the answer has its reply refused for good, so where one of the three cannot be read, or who serves a group of roles, the lookup is unavailable and never a shorter chain, and Dispatch has the reply tried again.
+  Where nobody has ever written who serves a group, and no place of a move stands in the log, the role service has no link, and the listener does not ask it, so such a stack does not depend on the service.
+  The service links two sessions of one principal alone, so its word is enough for a session that has neither a list nor a known-session record; a list or a record that names another principal still takes a session out.
+  For an edge, and for a caller whose token lacks a private project, the lookup reads no list.
+  The listener's own records also decide what such a caller may see, and a list can name newer rights than they do.
+  A listener of some projects alone does not ask the role service either, since a chain can name sessions of other projects, and Dispatch asks no such listener.
 
 - The listener's copy of the role claims serves lists; every act on a role reads the claim from the bucket, since the copy can lag it.
 

@@ -106,32 +106,41 @@ func successorFailure(logger *logging.Logger, sessionID string, err error, sanit
 
 var errSuccessorUnchecked = errors.New("a session in its chain of successors could not be checked")
 
+var errLinksUnread = errors.New("this listener cannot read whether the role service knows more sessions that replaced it")
+
 func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, withoutLists bool) (string, []string, error) {
 	lists := sessionLists{d: d, off: withoutLists, read: map[string]listedSession{}}
 	principal, state, err := lists.principal(ctx, sessionID)
-	if err == nil && state == principalUnavailable {
+	switch {
+	case err != nil:
+		return "", []string{}, err
+	case state == principalUnavailable:
 		return "", nil, session.ErrKnownSessionsUnavailable
 	}
-	if err != nil || state != principalRecorded {
-		return "", []string{}, err
+	recorded := state == principalRecorded
+	linked, err := d.sides.linksSessions(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("%w: %w", errLinksUnread, err)
+	}
+	if !recorded && !linked {
+		return "", []string{}, nil
 	}
 	named := map[string]bool{sessionID: true}
 	successors := []string{}
 	for from := []string{sessionID}; len(from) > 0; {
 		var next []string
 		for _, replaced := range from {
-			listed, err := lists.successors(ctx, replaced)
+			listed, err := lists.successors(ctx, replaced, linked)
 			if err != nil {
 				if replaced != sessionID {
 					err = successorUnchecked{err: err}
 				}
 				return "", nil, err
 			}
-			for _, successor := range listed {
+			for successor, ofOnePrincipal := range listed {
 				if named[successor] {
 					continue
 				}
-				named[successor] = true
 				other, state, err := lists.principal(ctx, successor)
 				if err != nil {
 					return "", nil, successorUnchecked{err: err}
@@ -139,7 +148,11 @@ func handoverSuccessors(ctx context.Context, d *listenerDeps, sessionID string, 
 				if state == principalUnavailable {
 					return "", nil, session.ErrKnownSessionsUnavailable
 				}
-				if state == principalRecorded && other == principal {
+				if recorded && state == principalRecorded {
+					ofOnePrincipal = other == principal
+				}
+				if ofOnePrincipal {
+					named[successor] = true
 					successors = append(successors, successor)
 					next = append(next, successor)
 				}
@@ -201,16 +214,35 @@ func (l sessionLists) principal(ctx context.Context, sessionID string) (string, 
 	return recordedPrincipal(ctx, l.d.clk(), l.d.known, sessionID)
 }
 
-func (l sessionLists) successors(ctx context.Context, replaced string) ([]string, error) {
+func (l sessionLists) successors(ctx context.Context, replaced string, linked bool) (map[string]bool, error) {
 	recorded, err := l.d.client.HandoverSuccessors(ctx, replaced)
 	if err != nil {
 		return nil, err
 	}
-	listed, err := l.successor(ctx, replaced)
-	if err != nil || listed == "" {
-		return recorded, err
+	inList, err := l.successor(ctx, replaced)
+	if err != nil {
+		return nil, err
 	}
-	return append(recorded, listed), nil
+	if inList != "" {
+		recorded = append(recorded, inList)
+	}
+	listed := make(map[string]bool, len(recorded))
+	for _, successor := range recorded {
+		listed[successor] = false
+	}
+	if !linked {
+		return listed, nil
+	}
+	ctx, cancel := clock.WithShownTimeout(l.d.clk(), ctx, sendRequestBound(handoverReadBound))
+	defer cancel()
+	links, err := l.d.sides.service.replacedBy(ctx, replaced)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errLinksUnread, err)
+	}
+	for _, successor := range links {
+		listed[successor] = true
+	}
+	return listed, nil
 }
 
 func (l sessionLists) successor(ctx context.Context, replaced string) (string, error) {
