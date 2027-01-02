@@ -99,6 +99,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.linux-podless-flush",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.linux-podless-flush",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.linux-podless-flush",
 				}
 				kept = []string{"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.listener-example-machine"}
 				if kind == config.NATSEdgeListener {
@@ -161,6 +164,9 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.theorem-session-watch-wake.>",
 					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.theorem-session-watch-wake",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.linux-podless-flush",
+					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.linux-podless-flush.>",
+					"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.linux-podless-flush",
 				}
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-INFRA-dispatch"}
 				unchanged = false
@@ -177,6 +183,12 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSOSSVFindConsumers:
 				owner = natsgrant.OSSVFindConsumersOwner()
 				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ossv-find-builder"}
+			case config.NATSLinuxFlush:
+				owner = natsgrant.LinuxFlushOwner()
+				kept = []string{"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.linux-podless-flush", "$JS.ACK.ENVOY_NOTIFICATIONS.linux-podless-flush.>"}
+			case config.NATSLinuxFlushConsumers:
+				owner = natsgrant.LinuxFlushConsumersOwner()
+				kept = []string{"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.linux-podless-flush"}
 			case config.NATSCatchupStore:
 				owner = natsgrant.CatchupStoreOwner()
 				kept = []string{"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"}

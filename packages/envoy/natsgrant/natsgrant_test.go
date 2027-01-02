@@ -562,6 +562,84 @@ func TestOSSVFindConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
 	})
 }
 
+// If this test fails because it is brittle, delete it.
+func TestLinuxFlushIsExactly(t *testing.T) {
+	require.Equal(t, "linux-podless-flush", natsgrant.LinuxFlushDurable)
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.linux-podless-flush",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.linux-podless-flush",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.linux-podless-flush.>",
+			"$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS",
+		},
+		Subscribe: []string{"_INBOX_linux_flush.>"},
+	}, natsgrant.LinuxFlush(), "LinuxFlush()")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestLinuxFlushConsumersIsExactly(t *testing.T) {
+	require.Equal(t, natsgrant.Permissions{
+		Publish: []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.linux-podless-flush",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.linux-podless-flush",
+		},
+		Subscribe: []string{"_INBOX_linux_flush_consumers.>"},
+	}, natsgrant.LinuxFlushConsumers(), "LinuxFlushConsumers()")
+}
+
+// If this test fails because it is brittle, delete it.
+func TestLinuxFlushSubscribesOnlyItsOwnInbox(t *testing.T) {
+	require.Equal(t, "_INBOX_linux_flush", natsgrant.LinuxFlushInbox)
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the flush's own inbox", "_INBOX_linux_flush.Fq3kZ.*", true},
+		{"the flush's pull inbox", "_INBOX_linux_flush.Fq3kZ", true},
+		{"the inbox of the Job that makes its durable", "_INBOX_linux_flush_consumers.Fq3kZ.*", false},
+		{"the OSS Verify runner's inbox", "_INBOX_ossv_find.Fq3kZ.*", false},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
+		{"a token under the reply root", "_INBOX_envoy.x.*", false},
+		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
+		{"a push that the durable reads", "notifications.github.theorem-labs.machcsl-riscv.push.branch.main", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.LinuxFlush(), row.subscription),
+				"LinuxFlush() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
+		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
+	})
+}
+
+// If this test fails because it is brittle, delete it.
+func TestLinuxFlushConsumersSubscribesOnlyItsOwnInbox(t *testing.T) {
+	require.Equal(t, "_INBOX_linux_flush_consumers", natsgrant.LinuxFlushConsumersInbox)
+	rows := []struct {
+		name, subscription string
+		admitted           bool
+	}{
+		{"the Job's own inbox", "_INBOX_linux_flush_consumers.Fq3kZ.*", true},
+		{"the flush's inbox", "_INBOX_linux_flush.Fq3kZ.*", false},
+		{"nats.go's inbox, where other clients' replies arrive", "_INBOX.Fq3kZ.*", false},
+		{"the JetStream reader's inbox", "_INBOX_legion_jsread.x.*", false},
+		{"a token under the reply root", "_INBOX_envoy.x.*", false},
+		{"a session's delivery channel", "notifications.envoy.deliver.ses_a", false},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			require.Equal(t, row.admitted, subscribes(t, natsgrant.LinuxFlushConsumers(), row.subscription),
+				"LinuxFlushConsumers() admits a subscription to %q", row.subscription)
+		})
+	}
+	t.Run("control: a grant of nats.go's inbox admits its row", func(t *testing.T) {
+		require.True(t, subscribes(t, natsgrant.Daemon(), "_INBOX.Fq3kZ.*"))
+	})
+}
+
 func topologyPublish(t *testing.T) []string {
 	t.Helper()
 	publish := []string{"$JS.API.INFO"}
@@ -702,6 +780,8 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 		{"stepdown", natsgrant.StepDown(), "", []string{"_INBOX_envoy_stepdown.>"}},
 		{"ossv-find", natsgrant.OSSVFind(), "", []string{"_INBOX_ossv_find.>"}},
 		{"ossv-find-consumers", natsgrant.OSSVFindConsumers(), "", []string{"_INBOX_ossv_find_consumers.>"}},
+		{"linux-flush", natsgrant.LinuxFlush(), "", []string{"_INBOX_linux_flush.>"}},
+		{"linux-flush-consumers", natsgrant.LinuxFlushConsumers(), "", []string{"_INBOX_linux_flush_consumers.>"}},
 		{"topology", natsgrant.Topology(), natsgrant.TopologyInbox, nil},
 		{"operator", natsgrant.Operator(natsgrant.OperatorPhaseReleased), natsgrant.OperatorInbox, nil},
 		{"intake receiver", natsgrant.IntakeReceiver(), bus.IntakeReceiverInbox, nil},

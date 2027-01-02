@@ -594,6 +594,8 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindAuditDrill, natscred.AuditDrillUser, ClientsAccount),
 		place(natsgrant.KindAuditDrillControl, natscred.AuditDrillControlUser, ClientsAccount),
 		place(natsgrant.KindSessionWatch, natscred.ServiceUser, ClientsAccount),
+		place(natsgrant.KindLinuxFlush, natscred.ServiceUser, ClientsAccount),
+		place(natsgrant.KindLinuxFlushConsumers, natscred.ServiceUser, ClientsAccount),
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{

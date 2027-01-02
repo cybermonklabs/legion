@@ -1014,6 +1014,52 @@ func OSSVFindConsumers() Permissions {
 	})
 }
 
+// LinuxFlushInbox is the inbox prefix of the Linux podless flush, the CronJob that reads GitHub only
+// after a push it pulls from its one durable (LinuxFlush).
+const LinuxFlushInbox = "_INBOX_linux_flush"
+
+// LinuxFlushConsumersInbox is the inbox prefix of the Job that makes the flush's durable
+// (LinuxFlushConsumers).
+const LinuxFlushConsumersInbox = "_INBOX_linux_flush_consumers"
+
+// LinuxFlushDurable is the one durable consumer of ENVOY_NOTIFICATIONS that the Linux podless flush
+// reads: it filters the pushes to the branches and the tag whose change the flush reads GitHub for.
+const LinuxFlushDurable = "linux-podless-flush"
+
+// LinuxFlush is the grant of the Linux podless flush: the info of its one durable, the pull of its
+// messages and their acknowledgement, and the info of ENVOY_NOTIFICATIONS, whose first sequence tells
+// the flush that the stream dropped a push it had not pulled. It creates and deletes no consumer and
+// subscribes its own inbox alone.
+//
+// The stream info is wider than the flush needs: a request whose body names a subjects_filter answers
+// with the count of each subject of the stream, every project's included, and no grant can hold the
+// body to a filter (legion#19192 took this right from the daemon for the same reason). So a
+// deployment lists a linux-flush entry only where no project is private, as it lists capture-read.
+func LinuxFlush() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + LinuxFlushDurable,
+			jsAPI + "CONSUMER.MSG.NEXT." + bus.Stream + "." + LinuxFlushDurable,
+			jsAck + bus.Stream + "." + LinuxFlushDurable + ".>",
+			jsAPI + "STREAM.INFO." + bus.Stream,
+		},
+		Subscribe: []string{LinuxFlushInbox + ".>"},
+	})
+}
+
+// LinuxFlushConsumers is the grant of the Job that makes the Linux podless flush's durable: the create
+// or update of that durable alone, and its info. A create can read every message that a filter subject
+// it names admits, so the deployment runs this account only in that Job.
+func LinuxFlushConsumers() Permissions {
+	return built(Permissions{
+		Publish: []string{
+			jsAPI + "CONSUMER.CREATE." + bus.Stream + "." + LinuxFlushDurable,
+			jsAPI + "CONSUMER.INFO." + bus.Stream + "." + LinuxFlushDurable,
+		},
+		Subscribe: []string{LinuxFlushConsumersInbox + ".>"},
+	})
+}
+
 // SessionWatchInbox is the inbox prefix of theorem-session's watch (SessionWatch): every answer to
 // its JetStream calls and every delivery of its wake durable arrives under it.
 const SessionWatchInbox = ReplyRoot + "._session_watch"

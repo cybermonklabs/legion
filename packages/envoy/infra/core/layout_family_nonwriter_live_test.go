@@ -75,6 +75,10 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.OSSVFind()
 	case natsgrant.KindOSSVFindConsumers:
 		grant = natsgrant.OSSVFindConsumers()
+	case natsgrant.KindLinuxFlush:
+		grant = natsgrant.LinuxFlush()
+	case natsgrant.KindLinuxFlushConsumers:
+		grant = natsgrant.LinuxFlushConsumers()
 	case natsgrant.KindTopology:
 		grant = natsgrant.Topology()
 	case natsgrant.KindEdgeListener:

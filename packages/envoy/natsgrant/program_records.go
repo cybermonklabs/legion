@@ -37,7 +37,8 @@ const (
 )
 
 var otherTeamsKinds = []string{
-	KindProofFrontier, KindOSSVFind, KindOSSVFindConsumers, KindSessionWatch, KindConsumerAge, KindConsumerDrill,
+	KindProofFrontier, KindOSSVFind, KindOSSVFindConsumers, KindLinuxFlush, KindLinuxFlushConsumers, KindSessionWatch, KindConsumerAge,
+	KindConsumerDrill,
 }
 
 // Service is an entry of BROKER_NATS_SERVICES as ParseProgramRecords reads it: its kind, its machine id, and
