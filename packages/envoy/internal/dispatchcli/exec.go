@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -42,6 +43,7 @@ type commandExec struct {
 
 	invocation    *dispatchclient.Invocation
 	key           string
+	calls         map[string]int
 	fileInput     map[string][]byte
 	records       []stepRecord
 	writes        []clikit.Step
@@ -196,10 +198,17 @@ func (x *commandExec) prepareWrite(ctx context.Context, step tools.Step, request
 			x.invocation = &dispatchclient.Invocation{ID: x.key, Digest: digest}
 		}
 	}
+	if x.calls == nil {
+		x.calls = make(map[string]int)
+	}
+	x.calls[step.Name]++
 	request.Key = x.key
 	if compound {
 		request.Key = dispatchclient.StepKey(x.key, step.Name)
 		request.Invocation = x.invocation
+	}
+	if call := x.calls[step.Name]; call > 1 {
+		request.Key = dispatchclient.StepKey(x.key, step.Name+"#"+strconv.Itoa(call))
 	}
 	return nil
 }
