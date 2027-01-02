@@ -22,7 +22,6 @@ const (
 	revokeOrigin = "http://" + revokeHost
 )
 
-// brokerAccountToken is Dispatch's own credential at the broker. The fake takes each bearer.
 const brokerAccountToken = "the-account-token-of-dispatch"
 
 type brokerRig struct {

@@ -181,7 +181,6 @@ func TestDispatchAnswersTheBrokersReadsOfAProjectsRepositories(t *testing.T) {
 			('PRIV-1', 'PRIV', 1, 'Names a repository', 'todo', 'acme/gadgets', '{"kind":"user","id":"alice"}', 'U1'),
 			('PRIV-2', 'PRIV', 2, 'Names another', 'todo', 'Other/Thing', '{"kind":"user","id":"alice"}', 'U2'),
 			('PRIV-3', 'PRIV', 3, 'Takes the default', 'todo', null, '{"kind":"user","id":"alice"}', 'U3')`)
-	// The broker refuses a list with a member that it does not know, so a sample holds the whole of each.
 	exchange := func(project, token string) brokerExchange {
 		path := "/api/v2/access/projects/" + project + "/repositories"
 		return brokerExchangeOf(t, "project-access", path, apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, token), nil)

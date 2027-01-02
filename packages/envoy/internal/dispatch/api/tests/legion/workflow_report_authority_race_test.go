@@ -124,8 +124,6 @@ func TestTaskLaunchRechecksThePresentedCredentialAfterGitHubRead(t *testing.T) {
 			testcleanup.Add(t, brokerServer.Close)
 			daemonSession := core.LegionDaemonSessionPrefixForTest + project
 			caller := testserver.NewBrokerCaller(t)
-			// Another person than the rig's own daemon proved the session for, so Dispatch asks the
-			// broker who holds it.
 			minted := testserver.LiveDaemonTokenOf(caller.Jkt, project)
 			minted.Person = "ada@example.com"
 			daemon := testserver.TourCaller{Token: broker.MintToken(minted), Broker: caller}

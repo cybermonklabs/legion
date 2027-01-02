@@ -181,7 +181,6 @@ func (s *Server) denyCredentialRecord(w http.ResponseWriter, r *http.Request) {
 	s.RelayBrokerResponse(w, r, answer.Body, err)
 }
 
-// machineLookup refuses a body that the broker would refuse, under the broker's own code.
 func (s *Server) machineLookup(w http.ResponseWriter, r *http.Request) (cipherwire.MachineLookupRequest, bool) {
 	var lookup cipherwire.MachineLookupRequest
 	body, ok := s.readRelayBody(w, r)
@@ -190,7 +189,6 @@ func (s *Server) machineLookup(w http.ResponseWriter, r *http.Request) (cipherwi
 	}
 	decoder := json.NewDecoder(bytes.NewReader(body))
 	decoder.DisallowUnknownFields()
-	// Decode stops after the first value, and the broker refuses a body that goes on.
 	if err := decoder.Decode(&lookup); err != nil || !json.Valid(body) {
 		code := apicode.InvalidLookup
 		apirefusal.WriteBody(w, r, refusalform.V1, apicode.Relayed(code.Name(), code.Status()), 0, func(string) any {
