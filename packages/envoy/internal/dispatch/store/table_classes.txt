@@ -435,6 +435,7 @@ user_threads project content
 verification_decisions server repositories
 verification_logged_runs server repositories
 verification_owed server repositories
+verification_writer_scope server repositories
 word_questions link content
 word_records_cursor server content
 workflow_launch_task_texts project repositories
