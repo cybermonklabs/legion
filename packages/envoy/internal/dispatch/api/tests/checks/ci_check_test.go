@@ -106,7 +106,7 @@ func TestEveryDocumentWriteRefusesACICheckThatBreaksARule(t *testing.T) {
 			"op": "retype", "block": "c1", "type": "check", "attributes": attributes,
 		}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 		broken.FailNextLoad(id)
-		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 			map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 		if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 			t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -168,7 +168,7 @@ func TestEveryDocumentWriteRefusesACICheckNamingCIOK(t *testing.T) {
 				"attributes": map[string]any{"negative_control": apitest.CiCheckNegativeControl, "ci_check": ciOK},
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", refusal("c1"))
 			broken.FailNextLoad(id)
-			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)
@@ -586,7 +586,7 @@ func TestEveryDocumentWriteRefusesACIRepoThatBreaksARule(t *testing.T) {
 				"op": "retype", "block": "c1", "type": "check", "attributes": test.attributes,
 			}), http.StatusBadRequest, "INVALID_CI_CHECK", ciRepoRefusal("c1", test.repo, test.rule))
 			broken.FailNextLoad(id)
-			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+id+"/rebuild",
+			apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/rebuilds",
 				map[string]any{"markdown": added}, "alice"), http.StatusBadRequest, "INVALID_CI_CHECK", want)
 			if after := testserver.DocumentMarkdown(t, handler, id); after != before {
 				t.Fatalf("verification.md after refused writes = %q, want %q unchanged", after, before)

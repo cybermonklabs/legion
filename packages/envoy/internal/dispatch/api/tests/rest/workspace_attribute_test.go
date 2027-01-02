@@ -43,16 +43,16 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	restoreWriter()
 
 	reader, stopReader := testserver.VersionBlocksProcess(t, database)
-	planVersions := "/api/v1/artifacts/" + plan.ID + "/versions/"
+	planVersions := "/api/v2/artifacts/" + plan.ID + "/versions/"
 	want := map[string]string{"build": "worktree", "review": "issue"}
-	apitest.RequireTaskAttribute(t, "the writer's version", apitest.ReadVersionBlocks(t, reader, planVersions+"1?blocks=true"), "workspace", pmdoc.BlockAttributeEnum, want)
+	apitest.RequireTaskAttribute(t, "the writer's version", apitest.ReadVersionBlocks(t, reader, planVersions+"1?include=blocks"), "workspace", pmdoc.BlockAttributeEnum, want)
 	testserver.UploadIssueDocument(t, reader, issue, "plan.md", strings.Replace(placed, "Review the parser.", "Review the parser and its tests.", 1))
-	apitest.RequireTaskAttribute(t, "this build's prose edit", apitest.ReadVersionBlocks(t, reader, planVersions+"2?blocks=true"), "workspace", pmdoc.BlockAttributeEnum, want)
+	apitest.RequireTaskAttribute(t, "this build's prose edit", apitest.ReadVersionBlocks(t, reader, planVersions+"2?include=blocks"), "workspace", pmdoc.BlockAttributeEnum, want)
 
 	notes := testserver.CreateIssueDocument(t, reader, issue, "notes.md", plain)
 	refused := apitest.IssueDocumentUpload(t, reader, issue, "notes.md", placed)
 	apitest.RequireRefused(t, refused, http.StatusBadRequest, "INVALID_MARKDOWN")
-	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v1/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
+	if version := apitest.DispatchRequest(t, reader, http.MethodGet, "/api/v2/artifacts/"+notes.ID+"/versions/2", nil, "alice"); version.Code != http.StatusNotFound {
 		t.Fatalf("the refused write left a version: %d %s", version.Code, version.Body.String())
 	}
 	stopReader()
@@ -63,6 +63,6 @@ func TestAVersionsBlocksCarryATasksWorkspace(t *testing.T) {
 	}
 	testcleanup.Add(t, restoreOlder)
 	older, _ := testserver.VersionBlocksProcess(t, database)
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, planVersions+"1?blocks=true", nil, "alice"),
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, older, http.MethodGet, planVersions+"1?include=blocks", nil, "alice"),
 		http.StatusConflict, "DOC_NEWER_CONTENT")
 }

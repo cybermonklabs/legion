@@ -178,8 +178,8 @@ func TestEachCredentialKindIsTimedOnceInTheServersMetrics(t *testing.T) {
 		requireAuthSeriesMoved(t, signIn, "a GitHub proxy read with the sign-in cookie", map[string]int64{"cookie": 1}, func() {
 			requireAuthSeriesStatus(t, signIn, http.MethodGet, githubapi.Prefix+"repos/acme/web/pulls/1", person, http.StatusOK)
 		})
-		requireAuthSeriesMoved(t, signIn, "GET /api/v1 (resolves no credential and runs no gate)", map[string]int64{}, func() {
-			requireAuthSeriesStatus(t, signIn, http.MethodGet, "/api/v1", person, http.StatusOK)
+		requireAuthSeriesMoved(t, signIn, "GET /api/v2 (resolves no credential and runs no gate)", map[string]int64{}, func() {
+			requireAuthSeriesStatus(t, signIn, http.MethodGet, "/api/v2", person, http.StatusOK)
 		})
 
 		var minted expiringToken

@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  In Oh My Pi, a session on Envoy's native path keeps a topic that the agent subscribed to before
+  Envoy gave the session its first list, also where a person's request to remove a topic arrives in that
+  time. Before, such a request made the next start end every topic that still waited for that list, also
+  a topic that the request did not name.
+time: 2027-01-01T23:55:00Z
+custom:
+  Issue: INFRA-9352

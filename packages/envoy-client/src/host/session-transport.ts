@@ -117,14 +117,17 @@ export interface SessionTransportSetup extends NativePath {
 
 export interface NativeSession {
   readonly ready: Promise<void>;
-  change(wanted: readonly Pick<TopicChange, "topic" | "kind">[]): ReturnType<MailHost["change"]>;
+  change(
+    wanted: readonly Pick<TopicChange, "topic" | "kind">[],
+    when?: "unless-asked"
+  ): ReturnType<MailHost["change"]>;
   saveAsked(asked: readonly string[]): Promise<void>;
   stop(): Promise<readonly StoppedMessage[]>;
   wantRole(role: RoleName, previous?: string): void;
   takeRole(role: RoleName): Promise<void>;
   tellGrant(role: RoleName, text?: string): void;
   claimUnderWay(role: RoleName): string | undefined;
-  unsettled(): number;
+  unsettled(except?: (identity: HandledIdentity) => boolean): number;
   hasRights(): boolean;
   releaseRole(role: RoleName, mode: RoleReleaseMode): ReturnType<RoleMail["release"]>;
 }
@@ -288,7 +291,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
   ): NativeSession => ({
     ready,
     hasRights,
-    change: (wanted) => mail.change(wanted, (changes) => session.change(changes)),
+    change: (wanted, when) => mail.change(wanted, (changes) => session.change(changes), when),
     saveAsked: (asked) => mail.saveAsked(asked),
     stop: () => mail.stop(),
     wantRole(role, previous) {
@@ -302,7 +305,7 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
     },
     tellGrant: (role, text) => mail.tellGrant(role, text),
     claimUnderWay: (role) => mail.claimUnderWay(role),
-    unsettled: () => mail.unsettled(),
+    unsettled: (except) => mail.unsettled(except),
     releaseRole(role, mode) {
       mail.releaseRole(role);
       return session.release(role, mode);
@@ -478,7 +481,8 @@ export function openSessionTransport(setup: SessionTransportSetup): SessionTrans
       clock,
       clockOffset: setup.clockOffset,
       log: (line) => log("warn", line),
-      removals: { ...setup.removals, handOn: (changes) => session?.change(changes) },
+      handOn: (changes) => session?.change(changes),
+      removals: setup.removals,
       mailTimes: () => session?.status(),
       takes: given.takes,
       opening: given.signal,

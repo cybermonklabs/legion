@@ -144,7 +144,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 			execAll(t, database, test.states...)
 
 			publisher := &recordingPublisher{}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, OwnSubjectEvents: wholeOwnSubjects})
 			answers, err := SelectWriteDestinations(t.Context(), t.Context, deps, []int64{event.ID})
 			if err != nil || len(answers) != 1 {
 				t.Fatalf("the writer got %d answers and the error %v, want one answer", len(answers), err)

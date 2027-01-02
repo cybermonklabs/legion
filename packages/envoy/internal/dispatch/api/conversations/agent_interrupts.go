@@ -539,7 +539,15 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 }
 
 func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
-	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
+	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by reply_to is null, id for no key update`, ids)
+}
+
+func lockWithdrawnAttempts(ctx context.Context, tx pgx.Tx, ids, targets []string, attempts []int32) error {
+	return store.ExecLockWait(ctx, tx, `
+		select 1 from comment_deliveries d
+		join unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
+		  on d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt
+		order by d.comment_id, d.target, d.attempt for update of d`, ids, targets, attempts)
 }
 
 func lockWithdrawnAttempts(ctx context.Context, tx pgx.Tx, ids, targets []string, attempts []int32) error {

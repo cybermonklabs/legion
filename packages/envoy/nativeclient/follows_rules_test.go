@@ -576,6 +576,26 @@ func TestFollows_FO17_TheLibraryWakesForAFollowThatIsNotTaken(t *testing.T) {
 	r.brings("a waits for 2m0s")
 }
 
+// The service stores nothing for a call that only asks for topics in `later`, so `stored` names the list of the base again.
+func TestFollows_FO17_AnAnswerThatStoredNothingBringsNoCallBeforeItsTime(t *testing.T) {
+	t.Parallel()
+	r := signedInWith(t, topicC)
+	followed := r.wishes(topicA, false)
+	r.brings("list add a, on l1:11")
+	for range 2 {
+		r.hears(inLater(storedList("l1", 11, topicC), topicA))
+		r.brings("save l1:11 [c]")
+		r.saves()
+		r.beats("l1", 11)
+		r.now = r.now.Add(30*time.Second - time.Millisecond)
+		r.brings()
+		r.now = r.now.Add(time.Millisecond)
+		r.brings("list add a, on l1:11")
+	}
+	r.hears(storedList("l1", 12, topicC, topicA))
+	r.brings("save l1:12 [c a], " + followed)
+}
+
 func TestFollows_FO21_AnOwnEndExplainsNoFollowFromElsewhere(t *testing.T) {
 	t.Parallel()
 	r := signedInWith(t, topicC)
