@@ -172,6 +172,7 @@ func TestTheActualOutboxAndKeyedListenerShareKeepAndForwardSequences(t *testing.
 	d := listenerHarness.publishDeps(t)
 	const keptRole, forwardRole, holder = "keyed-pair-kept", "keyed-pair-forward", "ses_keyed_pair_holder"
 	claimRoleFor(t, harness.registry, harness.sessions, holder, forwardRole, nil)
+	keptRoleAdmission(t, reader, holder)
 	recorded := dispatchKeptCopiesOf(t, 2).Copies
 	// The record holds no issue time, which the outbox stamps and the hand-over requires.
 	for i := range recorded {
