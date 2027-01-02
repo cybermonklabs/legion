@@ -53,9 +53,9 @@ export async function oracle(when: string, base: Server, head: Server | undefine
     if (text.kind !== "comment" && text.kind !== "ask") return;
     const own = (await sql`
       select e.number, e.words_in, e.part_ids, e.part_words, e.part_from, e.part_to, e.correction_id::text as correction, e.replaced_at,
-        coalesce(e.words, case when e.words_in = 'item' then c.body end, later.words) as said, v.payload as event, e.place
+        coalesce(e.words, case when e.words_in = 'item' then c.body end, case when e.comment_id is not null then v.payload ->> 'body' end, later.words) as said, v.payload as event, e.place
       from text_editions e left join comments c on c.id = e.comment_id left join events v on v.id = e.words_event
-      left join lateral (select coalesce(n.words, case when n.words_in = 'item' then c.body end) as words from text_editions n
+      left join lateral (select coalesce(n.words, case when n.words_in = 'item' then c.body end, (select w.payload ->> 'body' from events w where w.id = n.words_event)) as words from text_editions n
         where n.comment_id = e.comment_id and n.place > e.place and n.words_in <> 'next' order by n.place limit 1) later on e.words_in = 'next'
       where (${text.kind} = 'comment' and e.comment_id = ${text.id}::uuid) or (${text.kind} = 'ask' and e.ask_id = ${text.id}::uuid) order by e.place`) as any[];
     if (text.kind === "comment") {

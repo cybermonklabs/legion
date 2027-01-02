@@ -26,6 +26,7 @@ export async function controls(base: Server, head: Server, rig: any) {
   check("control: nothing else is marked", open.every((row) => row.id === made.id));
   check("control: neither copy is compared", rows.every((row) => row.compared_at === null));
   check("control: my comparison of text_links fails too", mine.links.differ.length > 0, `${mine.links.differ.length} differ`);
+  check("control: my comparison of text_editions fails too", mine.editions.differ.length > 0, JSON.stringify(mine.editions.differ.slice(0, 2)));
 
   say("== the repair of the document: correct the function, to_build, empty compared_at");
   await sql.unsafe(links);

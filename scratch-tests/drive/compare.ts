@@ -55,10 +55,10 @@ export async function editionsDiff(ignoreOpen: boolean) {
     for (const row of await sql.unsafe(query)) found.push({ what, ...row });
   };
   const words = `words as materialized (
-      select e.*, coalesce(e.words, case when e.words_in = 'item' then c.body end, later.words) as said
+      select e.*, coalesce(e.words, case when e.words_in = 'item' then c.body end, (select v.payload ->> 'body' from events v where v.id = e.words_event), later.words) as said
       from text_editions e join comments c on c.id = e.comment_id
       left join lateral (
-        select coalesce(n.words, case when n.words_in = 'item' then c.body end) as words from text_editions n
+        select coalesce(n.words, case when n.words_in = 'item' then c.body end, (select v.payload ->> 'body' from events v where v.id = n.words_event)) as words from text_editions n
         where n.comment_id = e.comment_id and n.place > e.place and n.words_in <> 'next' order by n.place limit 1
       ) later on e.words_in = 'next'
       where e.comment_id is not null and ${open("comment", "e.comment_id")})`;
@@ -102,6 +102,24 @@ export async function editionsDiff(ignoreOpen: boolean) {
       select distinct on (t.block_id) t.block_id, t.text from comment_block_texts t where t.comment_id = e.comment_id and t.revision <= e.number order by t.block_id, t.revision desc) x where x.text is not null) old
     where e.comment_id is not null and e.number is not null and ${open("comment", "e.comment_id")} and exists (select from comments d where d.id = e.comment_id and d.deleted_at is null)
       and array(select unnest(e.part_ids) order by 1) is distinct from coalesce(old.parts, '{}')`);
+  for (const [what, kind, item, items] of [["comment", "comment", "comment_id", "comments"], ["question", "ask", "ask_id", "asks"]]) {
+    const saved = kind === "comment" ? "coalesce(i.deleted_at, i.edited_at, i.created_at)" : "coalesce(i.edited_at, i.created_at)";
+    await ask(`${what}: the time of an edition`, `
+      select e.${item} as id, e.number, e.words_in, e.at, old.changed, ${saved} as saved, before.replaced_at from text_editions e join ${items} i on i.id = e.${item}
+      cross join lateral (select max(greatest(case when b.changed_revision = e.number then b.changed_at end, case when t.first = e.number then b.made_at end, case when t.last = e.number and t.ended then b.removed_at end)) as changed
+        from ${kind}_blocks b left join lateral (select min(t.revision) as first, max(t.revision) as last, (array_agg(t.text order by t.revision desc))[1] is null as ended from ${kind}_block_texts t where t.${item} = b.${item} and t.block_id = b.block_id) t on true where b.${item} = e.${item}) old
+      left join lateral (select n.replaced_at from text_editions n where n.${item} = e.${item} and n.place < e.place and n.replaced_at is not null order by n.place desc limit 1) before on true
+      where e.${item} is not null and e.number is not null and e.words_in <> 'lost' and ${open(kind, `e.${item}`)}
+        and (e.at is null or e.at is distinct from old.changed)
+        and not (old.changed is null and e.at is not null and (e.at = ${saved} or e.at = i.created_at or abs(extract(epoch from e.at - before.replaced_at)) < 2
+          or exists (select from events v where v.payload ->> 'id' = e.${item}::text and abs(extract(epoch from coalesce((v.payload ->> 'edited_at')::timestamptz, v.created_at) - e.at)) < 0.001)))`);
+    await ask(`${what}: the type of a part, or the edition that made it`, `
+      select e.${item} as id, e.number, p.id as part, p.type, b.type as old_type, p.made, t.first as old_made, b.made_at from text_editions e
+      cross join lateral unnest(e.part_ids, e.part_types, e.part_made) as p (id, type, made)
+      left join ${kind}_blocks b on b.${item} = e.${item} and b.block_id = p.id
+      left join lateral (select min(t.revision) as first from ${kind}_block_texts t where t.${item} = e.${item} and t.block_id = p.id) t on true
+      where e.${item} is not null and ${open(kind, `e.${item}`)} and (p.type is distinct from b.type or p.made is distinct from case when b.made_at is null then 0 else t.first end)`);
+  }
   await ask("question: the present row is not the state's", `
     select s.ask_id as id, s.revision, e.number, s.next_block, e.next_part
     from ask_block_state s left join text_editions e on e.ask_id = s.ask_id and e.words_in = 'item'

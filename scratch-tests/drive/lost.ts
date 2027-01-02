@@ -39,12 +39,16 @@ const rows = async () =>
   new Map(((await sql`select comment_id::text as id, string_agg((to_jsonb(e) - 'id')::text, chr(10) order by place) as said from text_editions e
     where comment_id in (select unnest(${sql.array(made.map(({ id }) => id), "uuid")})) group by 1`) as any[]).map(({ id, said }) => [id as string, said as string]));
 const parts = async (id: string) =>
-  ((await sql`select number, words_in, part_ids, part_made, part_from from text_editions where comment_id = ${id}::uuid order by place`) as any[]).map((row) => `${row.number} ${row.words_in} ${[...row.part_ids].map((part: string, n: number) => `${part}:${row.part_made[n]}@${row.part_from[n]}`).join(" ")}`).join(" | ");
+  ((await sql`select number, words_in, part_ids, part_made, part_from from text_editions where comment_id = ${id}::uuid order by place`) as any[]).map((row) => `${row.number} ${row.words_in} ${[...(row.part_ids ?? [])].map((part: string, n: number) => `${part}:${row.part_made[n]}@${row.part_from[n]}`).join(" ")}`).join(" | ");
 
 export async function buildAgain(when: string, edit?: Server[]) {
   const [{ n: first }] = await sql`select count(*)::int as n from text_editions e cross join lateral unnest(e.part_ids, e.part_made, e.part_from) as p (id, made, place)
     where e.comment_id in (select unnest(${sql.array(made.map(({ id }) => id), "uuid")})) and e.words_in = 'lost' and e.number > 1 and p.made = e.number and p.place is null`;
   check(`${when}: there are parts first made in an edition without kept words`, first >= made.length, `${first} parts in ${made.length} comments`);
+  const [{ lost, event }] = await sql`select count(*) filter (where words_in = 'lost')::int as lost, count(*) filter (where words_in = 'event' and number = 1)::int as event from text_editions`;
+  const gone = made.reduce((sum, { shape }) => sum + shapes[shape].lose.filter((index) => index > 0).length, 0);
+  const inEvent = made.filter(({ shape }) => shapes[shape].lose.includes(0)).length;
+  check(`${when}: no edition but these is lost, and a first wording comes from its event`, lost === gone && event >= inEvent, `${lost} lost, want ${gone}; ${event} in an event, want ${inEvent} or more`);
   for (const round of [1, 2]) {
     const before = await rows();
     const shown = await Promise.all(made.slice(0, shapes.length).map(({ id }) => parts(id)));

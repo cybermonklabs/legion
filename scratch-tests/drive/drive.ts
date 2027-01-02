@@ -179,6 +179,13 @@ const longest = (names: string[]) => Math.round(Math.max(0, ...writes.filter(({ 
 say(`longest save: ${longest(["base-alone"])} ms with the build before alone, ${longest(["head-migrates", "migrated-alone", "head-starts", "both-copying", "both-copied", "both-again"])} ms with both, ${longest(["base-after"])} ms with the build before alone after`);
 const broken = writes.filter(({ status }) => status === 0 || status >= 500);
 check("no save failed", broken.length === 0, `${writes.length} saves, ${broken.length} failed ${JSON.stringify(broken.slice(0, 5))}`);
+const refused = writes.filter(({ status, op, code }) => status >= 400 && status < 500 && !(op === "ask.resolve" && code === "ASK_ANSWERED"));
+const codes: Record<string, number> = {};
+for (const { op, build, status, code } of refused) codes[`${op} ${build} ${status} ${code.slice(0, 120)}`] = (codes[`${op} ${build} ${status} ${code.slice(0, 120)}`] ?? 0) + 1;
+check("no save is refused, but the closing of an answered question", refused.length === 0, `${refused.length} of ${writes.length} ${JSON.stringify(codes)}; ${pool.cut} saves were cut off by the kill of their server`);
+const ended: Record<string, number> = {};
+for (const { op, status, build } of writes) if (status > 0 && status < 300) ended[`${op} ${build}`] = (ended[`${op} ${build}`] ?? 0) + 1;
+say(`saves that went through: ${JSON.stringify(ended)}`);
 check("no save waited 3 s", writes.every(({ ms }) => ms < 3000), `longest ${Math.round(Math.max(...writes.map(({ ms }) => ms)))} ms`);
 writeFileSync(`${work}/samples.json`, JSON.stringify(samples));
 await base.stop();

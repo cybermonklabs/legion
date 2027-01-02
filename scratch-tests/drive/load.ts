@@ -7,7 +7,8 @@ export const pool = {
   docComments: [] as Text[],
   messages: [] as Text[],
   asks: [] as (Text & { labels: string[] })[],
-  docs: [] as { id: string; project: boolean; address: string }[],
+  docs: [] as { id: string; project: boolean; address: string; lines?: string[] }[],
+  cut: 0,
   hot: undefined as Text | undefined,
 };
 export type Sample = { phase: string; build: string; op: string; ms: number; status: number; code: string; at: number };
@@ -69,7 +70,10 @@ export async function timed(phase: string, server: Server, op: string, method: s
   } catch (error) {
     answer = { status: 0, text: String(error), json: undefined };
   }
-  if (answer.status === 0 && server.child !== running) return answer;
+  if (answer.status === 0 && server.child !== running) {
+    pool.cut++;
+    return answer;
+  }
   const code = answer.status < 300 && answer.status > 0 ? "" : (answer.json?.error?.code ?? answer.json?.code ?? answer.text.slice(0, 200));
   samples.push({ phase, build: server.name, op, ms: performance.now() - began, status: answer.status, code: String(code), at });
   return answer;
@@ -168,6 +172,33 @@ const ops: [number, string, (phase: string, server: Server, op: string) => Promi
     const doc = pick(pool.docs);
     if (!doc) return;
     await timed(phase, server, op, "POST", `/api/v1/artifacts/${doc.id}/edits`, { ops: [{ op: "insert", after: "end", markdown: paragraph() }] });
+  }],
+  [6, "doc.line", async (phase, server, op) => {
+    const doc = pick(pool.docs);
+    if (!doc) return;
+    const line = `Line ${crypto.randomUUID().slice(0, 8)} names ${link()} and ${link()}.`;
+    const answer = await timed(phase, server, op, "POST", `/api/v1/artifacts/${doc.id}/edits`, { ops: [{ op: "insert", after: "end", markdown: line }] });
+    if (answer.status < 300) (doc.lines ??= []).push(line);
+  }],
+  [5, "doc.line.change", async (phase, server, op) => {
+    const doc = pick(pool.docs.filter(({ lines }) => lines?.length));
+    const line = doc?.lines?.splice(int(doc.lines.length), 1)[0];
+    if (!doc || !line) return;
+    const gone = random() < 0.5;
+    const next = `Line ${crypto.randomUUID().slice(0, 8)} now names ${link()}.`;
+    const answer = await timed(phase, server, gone ? "doc.line.delete" : op, "POST", `/api/v1/artifacts/${doc.id}/edits`, { ops: [gone ? { op: "delete", find: line } : { op: "replace", find: line, with: next }] });
+    if (!gone && answer.status < 300) doc.lines?.push(next);
+  }],
+  [1, "doc.delete", async (phase, server, op) => {
+    if (pool.docs.length < 25) return;
+    const [doc] = pool.docs.splice(int(pool.docs.length), 1) as [(typeof pool.docs)[number]];
+    pool.docComments = pool.docComments.filter((text) => text.doc !== doc.id);
+    await timed(phase, server, op, "DELETE", `/api/v1/artifacts/${doc.id}`);
+  }],
+  [3, "ask.close", async (phase, server, op) => {
+    if (pool.asks.length < 10) return;
+    const [ask] = pool.asks.splice(int(pool.asks.length), 1) as [(typeof pool.asks)[number]];
+    await timed(phase, server, op, "POST", `/api/v1/asks/${ask.id}/resolve`, { kind: "resolved", reason: `${sentence(3)} ${link()}` });
   }],
   [5, "doc.comment", async (phase, server, op) => {
     const doc = pick(pool.docs.filter(({ project }) => project));
