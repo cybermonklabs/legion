@@ -1,0 +1,89 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch DELETE /api/v2/settings/new-issue reply.route
+
+# help, completion, an unknown flag, a typo and refusals before any request
+fake-mark dispatch
+dispatch-exit 0 setting delete --help
+stdout 'delete'
+dispatch-exit 0 __complete setting delete --pro
+stdout --project
+dispatch-exit 2 setting delete new-issue --projectz DSP
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 settign delete new-issue
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'setting'
+dispatch-exit 2 setting delete delivery
+! stdout .
+stderr 'Unknown setting delivery\.'
+dispatch-exit 2 setting delete default-assignee --project DSP
+! stdout .
+stderr 'project update DSP --default-assignee VALUE'
+dispatch-exit 2 setting delete proven-sessions --project DSP
+! stdout .
+stderr 'project update DSP --proven-sessions on\|off'
+dispatch-exit 2 setting delete gated-steps --project DSP
+! stdout .
+stderr 'gated-steps is read-only'
+dispatch-exit 2 setting delete spec-sources --project DSP
+! stdout .
+stderr 'Use spec-sources/owner/name to name a source\.'
+dispatch-exit 2 setting delete
+! stdout .
+dispatch-exit 0 setting delete new-issue --dry-run
+stdout '"action": "unset"'
+stdout '"setting": "new-issue"'
+fake-idle dispatch
+
+# leaf: setting delete output
+fake-mark dispatch
+dispatch-exit 0 setting delete new-issue
+stdout '^null$'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting delete json
+fake-mark dispatch
+dispatch-exit 0 setting delete new-issue --json
+stdout '^\{"setting":"new-issue","value":null\}$'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting delete fields
+dispatch-exit 0 setting delete new-issue --fields setting
+stdout 'new-issue'
+
+# leaf: setting delete whole
+dispatch-exit 0 setting delete new-issue
+fake-field dispatch DELETE /api/v2/settings/new-issue /actor/kind 1 '^session$'
+
+# leaf: setting delete refused-field
+fake-mark dispatch
+dispatch-exit 2 setting delete new-issue --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: setting delete stderr
+fake-route dispatch DELETE /api/v2/settings/new-issue refused.route
+fake-mark dispatch
+dispatch-exit 1 setting delete new-issue
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr GET /api/v2/openapi
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/settings/new-issue": {"delete": {"parameters": [{"in": "query", "name": "session"}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"actor": {}}}}}}}}}}
+
+-- reply.route --
+[{"status": 204}]
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This credential does not hold the settings scope"}

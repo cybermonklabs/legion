@@ -1,0 +1,94 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/settings/new-issue reply.route
+
+# help, completion, an unknown flag, a typo and refusals before any request
+fake-mark dispatch
+dispatch-exit 0 setting view --help
+stdout 'view'
+dispatch-exit 0 __complete setting view --pro
+stdout --project
+dispatch-exit 0 __complete setting view leg
+stdout legion-daemon
+dispatch-exit 2 setting view new-issue --projectz DSP
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 settign view new-issue
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'setting'
+dispatch-exit 2 setting view delivery
+! stdout .
+stderr 'Unknown setting delivery\.'
+dispatch-exit 2 setting view legion-daemon
+! stdout .
+stderr 'A project setting requires --project\.'
+dispatch-exit 2 setting view new-issue --project DSP
+! stdout .
+stderr 'new-issue is a deployment setting and takes no project\.'
+dispatch-exit 2 setting view
+! stdout .
+dispatch-exit 0 setting view new-issue --dry-run
+stdout '"action": "get"'
+stdout '"setting": "new-issue"'
+fake-idle dispatch
+
+# leaf: setting view output
+fake-mark dispatch
+dispatch-exit 0 setting view new-issue
+stdout '"label": "triage"'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting view json
+fake-mark dispatch
+dispatch-exit 0 setting view new-issue --json
+stdout '^\{"setting":"new-issue","value":\{"label":"triage","session":"ses-7"\}\}$'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting view fields
+dispatch-exit 0 setting view new-issue --fields setting
+stdout 'new-issue'
+
+# leaf: setting view whole
+dispatch-exit 0 setting view new-issue
+cmp stdout view.txt
+
+# leaf: setting view refused-field
+fake-mark dispatch
+dispatch-exit 2 setting view new-issue --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: setting view stderr
+fake-route dispatch GET /api/v2/settings/new-issue refused.route
+fake-mark dispatch
+dispatch-exit 1 setting view new-issue
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr GET /api/v2/openapi
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/settings/new-issue": {"get": {"parameters": [{"in": "query", "name": "session"}]}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"label": "triage", "session": "ses-7"}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this setting"}
+
+-- view.txt --
+{
+  "label": "triage",
+  "session": "ses-7"
+}

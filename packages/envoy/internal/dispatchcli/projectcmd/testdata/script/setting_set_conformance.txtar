@@ -1,0 +1,101 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch PUT /api/v2/settings/new-issue reply.route
+
+# help, completion, an unknown flag, a typo and refusals before any request
+fake-mark dispatch
+dispatch-exit 0 setting set --help
+stdout 'set'
+dispatch-exit 0 __complete setting set --pro
+stdout --project
+dispatch-exit 2 setting set new-issue '{}' --projectz DSP
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 settign set new-issue '{}'
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'setting'
+dispatch-exit 2 setting set delivery '{}'
+! stdout .
+stderr 'Unknown setting delivery\.'
+dispatch-exit 2 setting set default-assignee alice --project DSP
+! stdout .
+stderr 'project update DSP --default-assignee VALUE'
+dispatch-exit 2 setting set default-repository acme/widgets --project DSP
+! stdout .
+stderr 'project update DSP --default-repository VALUE'
+dispatch-exit 2 setting set proven-sessions true --project DSP
+! stdout .
+stderr 'project update DSP --proven-sessions on\|off'
+dispatch-exit 2 setting set gated-steps '[]' --project DSP
+! stdout .
+stderr 'gated-steps is read-only'
+dispatch-exit 2 setting set new-issue '[]'
+! stdout .
+stderr 'Expected a JSON object\.'
+dispatch-exit 2 setting set architecture-sources/acme/widgets ' ' --project DSP
+! stdout .
+stderr 'A source branch must not be blank\.'
+dispatch-exit 2 setting set legion-daemon
+! stdout .
+dispatch-exit 0 setting set new-issue '{"label":"triage","session":"ses-7"}' --dry-run
+stdout '"action": "set"'
+stdout '"setting": "new-issue"'
+fake-idle dispatch
+
+# leaf: setting set output
+fake-mark dispatch
+dispatch-exit 0 setting set new-issue '{"label":"triage","session":"ses-7"}'
+stdout '"label": "triage"'
+stdout '"write_recipients"'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting set json
+fake-mark dispatch
+dispatch-exit 0 setting set new-issue '{"label":"triage","session":"ses-7"}' --json
+stdout '^\{"setting":"new-issue","value":\{"label":"triage","session":"ses-7"\},"write_recipients":\{"known":true,"items":\[\],"event_ids":\[\]\}\}$'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting set fields
+dispatch-exit 0 setting set new-issue '{"label":"triage","session":"ses-7"}' --fields setting
+stdout 'new-issue'
+
+# leaf: setting set whole
+dispatch-exit 0 setting set new-issue '{"label":"triage","session":"ses-7"}'
+fake-field dispatch PUT /api/v2/settings/new-issue /label 1 '^triage$'
+fake-field dispatch PUT /api/v2/settings/new-issue /session 1 '^ses-7$'
+fake-field dispatch PUT /api/v2/settings/new-issue /actor/kind 1 '^session$'
+
+# leaf: setting set refused-field
+fake-mark dispatch
+dispatch-exit 2 setting set new-issue '{"label":"triage","session":"ses-7"}' --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: setting set stderr
+fake-route dispatch PUT /api/v2/settings/new-issue refused.route
+fake-mark dispatch
+dispatch-exit 1 setting set new-issue '{"label":"triage","session":"ses-7"}'
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr GET /api/v2/openapi
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/settings/new-issue": {"put": {"parameters": [{"in": "query", "name": "session"}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"actor": {}, "label": {}, "session": {}}}}}}}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"label": "triage", "session": "ses-7", "write_recipients": {"known": true, "items": [], "event_ids": []}}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This credential does not hold the settings scope"}

@@ -17,6 +17,7 @@ go_library(
         "project_create.go",
         "project_list.go",
         "project_update.go",
+        "setting_common.go",
         "setting_delete.go",
         "setting_list.go",
         "setting_set.go",
@@ -30,7 +31,11 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/issues",
         "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/wholelist",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
@@ -45,6 +50,7 @@ go_test(
         "setting_set_test.go",
         "setting_view_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":projectcmd"],
     deps = [
         "//packages/envoy/clikit",

@@ -1,0 +1,121 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/settings/new-issue reply.route
+
+# help, completion, an unknown flag, a typo and refusals before any request
+fake-mark dispatch
+dispatch-exit 0 setting list --help
+stdout 'list'
+dispatch-exit 0 __complete setting list --pro
+stdout --project
+dispatch-exit 2 setting list --projectz DSP
+! stdout .
+stderr '(?i)unknown flag'
+dispatch-exit 2 settign list
+! stdout .
+stderr 'Did you mean this\?'
+stderr 'setting'
+dispatch-exit 2 setting list extra
+! stdout .
+dispatch-exit 2 setting list --project dsp
+! stdout .
+stderr 'project is not a project key'
+dispatch-exit 0 setting list --project DSP --dry-run
+stdout '"action": "list"'
+stdout '"project": "DSP"'
+fake-idle dispatch
+
+# leaf: setting list output
+fake-mark dispatch
+dispatch-exit 0 setting list
+stdout 'triage'
+stderr 'Use --project KEY to read project settings\.'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting list json
+fake-mark dispatch
+dispatch-exit 0 setting list --json
+stdout '"setting":"new-issue","scope":"deployment","value":\{"label":"triage"'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: setting list fields
+dispatch-exit 0 setting list --fields setting
+stdout 'new-issue'
+
+# leaf: setting list whole
+dispatch-exit 0 setting list
+cmp stdout list.txt
+
+# leaf: setting list refused-field
+fake-mark dispatch
+dispatch-exit 2 setting list --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: setting list stderr
+fake-route dispatch GET /api/v2/settings/new-issue refused.route
+fake-mark dispatch
+dispatch-exit 1 setting list
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr GET /api/v2/openapi
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/settings/new-issue": {"get": {"parameters": [{"in": "query", "name": "session"}]}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"label": "triage", "session": "ses-7"}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this setting"}
+
+-- list.txt --
+[
+  {
+    "setting": "legion-daemon",
+    "scope": "project"
+  },
+  {
+    "setting": "default-repository",
+    "scope": "project"
+  },
+  {
+    "setting": "default-assignee",
+    "scope": "project"
+  },
+  {
+    "setting": "gated-steps",
+    "scope": "project"
+  },
+  {
+    "setting": "proven-sessions",
+    "scope": "project"
+  },
+  {
+    "setting": "architecture-sources",
+    "scope": "project"
+  },
+  {
+    "setting": "spec-sources",
+    "scope": "project"
+  },
+  {
+    "setting": "new-issue",
+    "scope": "deployment",
+    "value": {
+      "label": "triage",
+      "session": "ses-7"
+    }
+  }
+]
