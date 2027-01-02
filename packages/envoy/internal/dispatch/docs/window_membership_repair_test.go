@@ -70,7 +70,6 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 	owners := map[string]string{
 		refs.DocumentWindowKind: document,
 		"comment_block":         "comment/" + comment,
-		"message_block":         "message/" + message,
 		"ask_part":              "ask/" + ask,
 	}
 	want := map[string]map[string][]string{}
@@ -81,9 +80,9 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 		}
 	}
 	membershipExec(t, database, `update embeddings set covers = array['obsolete']
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part');
+		where kind in ('document_block', 'comment_block', 'ask_part');
 		update embedding_queue set covers = array['obsolete']
-		where kind in ('document_block', 'comment_block', 'message_block', 'ask_part')`)
+		where kind in ('document_block', 'comment_block', 'ask_part')`)
 	drainMembershipWriters(t, database)
 	for {
 		batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 1)
@@ -94,6 +93,10 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 			break
 		}
 	}
+	if listed := membershipListed(t, database, message); len(listed) != 0 {
+		t.Fatalf("the seed lists a message or its comment as %v, want neither", listed)
+	}
+	membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('message', $1)`, message)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -118,9 +121,62 @@ func TestWindowMembershipRepairResumesAllKindsAndKeepsHeldOwnerDebt(t *testing.T
 			t.Errorf("%s windows = %v, want %v", kind, got, want[kind])
 		}
 	}
+	if listed := membershipListed(t, database, message); len(listed) != 0 {
+		t.Errorf("the message that the older build listed is still listed as %v", listed)
+	}
 	if again, err := resumed.ReconcileWindowMembership(ctx, new(WindowMembershipRepair)); err != nil || again {
 		t.Fatalf("a step after the completion asks for the next: %t, %v", again, err)
 	}
+}
+
+// TestWindowMembershipRepairLeavesADirectPostWithoutAWindow: the text of a direct post is its
+// conversation's alone, and a window's text goes to the embedding service. The seed lists no direct
+// post. One that an older build listed, and gave a window that waits for its vector, holds no window
+// once the repair is complete, and nothing of it waits.
+func TestWindowMembershipRepairLeavesADirectPostWithoutAWindow(t *testing.T) {
+	t.Parallel()
+	database, service := activeMembershipService(t)
+	ctx := t.Context()
+	var post string
+	if err := database.Pool.QueryRow(ctx, `insert into comments (direct_session_id, author, body)
+		values ('s-planner', '{"kind":"user","id":"alice"}', 'A word for one agent.') returning id::text`).Scan(&post); err != nil {
+		t.Fatal(err)
+	}
+	reconcileBlockIndex(t, service, "")
+	drainMembershipWriters(t, database)
+	for seeded := false; !seeded; {
+		batch, err := refs.SeedWindowMembershipBatch(ctx, database.Pool, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seeded = batch.Seeded
+	}
+	if listed := membershipListed(t, database, post); len(listed) != 0 {
+		t.Fatalf("the seed lists the direct post as %v, want nothing", listed)
+	}
+	membershipExec(t, database, `insert into embedding_window_membership_owed (kind, id) values ('comment', $1)`, post)
+	window := "comment/" + post + "#b1"
+	membershipExec(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash)
+		values ('comment_block', $1, 'A word for one agent.', 'older')`, window)
+	membershipExec(t, database, `insert into embedding_queue (kind, id, text_snapshot, content_hash)
+		values ('comment_block', $1, 'A word for one agent.', 'older') on conflict do nothing`, window)
+	finishMembership(t, database, service)
+	if held := windowsOf(t, database, "comment_block", "comment/"+post); len(held) != 0 {
+		t.Errorf("the direct post holds the windows %v after the repair, want none", held)
+	}
+	var waits int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from embedding_queue where split_part(id, '#', 1) = $1`, "comment/"+post).Scan(&waits); err != nil || waits != 0 {
+		t.Errorf("%d windows of the direct post wait for the embedding service after the repair, want none: %v", waits, err)
+	}
+}
+
+func membershipListed(t *testing.T, database *store.Store, id string) (kinds []string) {
+	t.Helper()
+	if err := database.Pool.QueryRow(t.Context(), `select coalesce(array_agg(kind order by kind), '{}')
+		from embedding_window_membership_owed where id = $1`, id).Scan(&kinds); err != nil {
+		t.Fatal(err)
+	}
+	return kinds
 }
 
 const (
@@ -131,7 +187,8 @@ const (
 // TestWindowMembershipRepairEndsAfterTheOlderTriggersStop: a deployment may stop the older triggers while
 // owners still wait for the repair, and while one of its calls runs. The repair then finds texts that
 // the window writer put into embeddings before, and it must leave each window with its vector or in
-// the queue. The migrations after the one that stops the triggers run once that call has ended: one that
+// the queue. The windows of a comment that a message was moved to are none of the repair's: only the
+// current writer makes them, so they hold the right blocks from the start. The migrations after the one that stops the triggers run once that call has ended: one that
 // builds an index concurrently would wait for it.
 func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	t.Parallel()
@@ -156,7 +213,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	settle(t, database, waiting)
 	comment, message, ask := seedItemsWithBlocks(t, database)
 	reconcileBlockIndex(t, service, "")
-	returned := []string{"comment/" + comment, "message/" + message}
+	returned := []string{"comment/" + comment}
 	membershipExec(t, database, `with stored as (
 			update embeddings set embedding = array_fill(0.1::real, array[1536])::vector, embedded_hash = content_hash,
 				model = $2, embedded_at = now()
@@ -171,8 +228,9 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	membershipExec(t, database, `select embedding_windows_enqueue(kind, split_part(id, '#', 1), jsonb_agg(jsonb_build_object(
 			'suffix', split_part(id, '#', 2), 'text', 'The text between.', 'covers', covers)))
 		from embeddings where split_part(id, '#', 1) = any($1) group by kind, split_part(id, '#', 1)`, returned)
-	membershipExec(t, database, `update embeddings set covers = array['obsolete'] where kind <> 'issue'`)
-	membershipExec(t, database, `update embedding_queue set covers = array['obsolete'] where kind <> 'issue'`)
+	for _, table := range []string{"embeddings", "embedding_queue"} {
+		membershipExec(t, database, `update `+table+` set covers = array['obsolete'] where kind <> 'issue' and split_part(id, '#', 1) <> $1`, "comment/"+message)
+	}
 	var between int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from embeddings e join embedding_queue q using (kind, id)
 		where e.text_snapshot = 'The text between.' and q.text_snapshot = e.text_snapshot
@@ -220,8 +278,8 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	if err := database.Pool.QueryRow(ctx, `select public.search_upkeep_kept_triggers_stand()`).Scan(&stand); err != nil || stand {
 		t.Fatalf("after the migration the older triggers work: %t, %v", stand, err)
 	}
-	if left := membershipReasons(t, database); len(left) != 3 {
-		t.Fatalf("when the triggers stop %d owners wait for the repair, want 3: %v", len(left), left)
+	if left := membershipReasons(t, database); len(left) != 2 {
+		t.Fatalf("when the triggers stop %d owners wait for the repair, want 2: %v", len(left), left)
 	}
 	if err := slot.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -305,7 +363,7 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 	t.Parallel()
 	database, service := activeMembershipService(t)
 	ctx := t.Context()
-	comment, message, _ := seedItemsWithBlocks(t, database)
+	comment, _, ask := seedItemsWithBlocks(t, database)
 	membershipExec(t, database, `update comments set body = '' where id = $1`, comment)
 	drainMembershipWriters(t, database)
 	for {
@@ -317,17 +375,17 @@ func TestWindowMembershipRepairKeepsUnreadyDebtAndSettlesEmptyAndAbsentSources(t
 			break
 		}
 	}
-	membershipExec(t, database, `delete from message_block_state where message_id = $1`, message)
-	if settled, err := service.repairWindowOwner(ctx, "message", message); err != nil || settled {
+	membershipExec(t, database, `delete from ask_block_state where ask_id = $1`, ask)
+	if settled, err := service.repairWindowOwner(ctx, "ask", ask); err != nil || settled {
 		t.Fatalf("missing item index: %t, %v", settled, err)
 	}
 	var retained bool
-	if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_window_membership_owed where kind = 'message' and id = $1)
-		and exists (select from message_block_state where message_id = $1 and owed_at is not null)`, message).Scan(&retained); err != nil || !retained {
+	if err := database.Pool.QueryRow(ctx, `select exists (select from embedding_window_membership_owed where kind = 'ask' and id = $1)
+		and exists (select from ask_block_state where ask_id = $1 and owed_at is not null)`, ask).Scan(&retained); err != nil || !retained {
 		t.Fatalf("unready item lost debt or indexing request: %t, %v", retained, err)
 	}
-	membershipExec(t, database, `delete from messages where id = $1`, message)
-	if settled, err := service.repairWindowOwner(ctx, "message", message); err != nil || !settled {
+	membershipExec(t, database, `delete from asks where id = $1`, ask)
+	if settled, err := service.repairWindowOwner(ctx, "ask", ask); err != nil || !settled {
 		t.Fatalf("deleted item: %t, %v", settled, err)
 	}
 	for _, kind := range refs.WindowMembershipRepairKinds {

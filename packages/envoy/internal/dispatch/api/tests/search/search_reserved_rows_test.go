@@ -36,13 +36,11 @@ func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector [
 	ask := apitest.CreateSearchAsk(t, w.handler, w.issue, "Who holds the "+name+" marlinspike?", "The mate", "The bosun")
 	apitest.AnswerSearchAsk(t, w.handler, ask, map[string]any{"text": "The mate."})
 	comment := w.searchAtCutWorld.Comment(t, "The "+name+" marlinspike is bent.")
-	message := w.Message(t, "The "+name+" marlinspike is lost.")
 	return []reservableRow{
 		{"issue", issue, graphstore.KindIssue, issue},
 		{"document", document.ID, graphstore.KindArtifact, document.RefKey},
 		{"ask", ask, graphstore.KindAsk, ask},
 		{"comment", comment, graphstore.KindComment, comment},
-		{"message", message, graphstore.KindMessage, message},
 	}
 }
 
@@ -55,7 +53,7 @@ func (w *vectorArmWorld) reservableRows(t *testing.T, name string, issueVector [
 // the one kind whose test every build keeps.
 func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	t.Parallel()
-	kinds := append(slices.Clone(searchkit.SearchRowNodeKinds), refs.ItemComment.BlockKind(), refs.ItemMessage.BlockKind())
+	kinds := append(slices.Clone(searchkit.SearchRowNodeKinds), refs.ItemComment.BlockKind())
 	if !testserver.InAProcessWhoseGateKeeps(t, 3*time.Minute, kinds...) {
 		return
 	}
@@ -66,7 +64,6 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	strained := apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "strained.md", "The tackle strains.\n")
 	covering := []reservableRow{
 		{kind: "comment", id: w.searchAtCutWorld.Comment(t, "The tackle creaks."), nodeKind: refs.ItemComment.BlockKind()},
-		{kind: "message", id: w.Message(t, "The tackle holds."), nodeKind: refs.ItemMessage.BlockKind()},
 		{kind: "document", id: strained.ID, nodeKind: refs.BlockNodeKind, nodeID: strained.RefKey},
 	}
 	testserver.WindowOwedOwners(t, (*api.ServerDepsForTest(w.served)))
@@ -105,7 +102,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("reserve a block of a comment, of a message and of a document for alice: %v", err)
+		t.Fatalf("reserve a block of a comment and of a document for alice: %v", err)
 	}
 
 	search := func(t *testing.T, login string, query url.Values) searchAnswer {
@@ -161,21 +158,17 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			t.Errorf("the key of the issue that alice reserved answers bob %v, want what the key of no issue answers, %v", his.whole, never.whole)
 		}
 	})
-	t.Run("the blocks of a comment, of a message and of a document", func(t *testing.T) {
-		message := covering[1]
+	t.Run("the blocks of a comment and of a document", func(t *testing.T) {
 		hers, his := search(t, "alice", byMeaning), search(t, "bob", byMeaning)
 		for _, row := range covering {
 			if hit := hers.hit(row.kind, row.id); hit == nil || hit.BlockID == nil || *hit.BlockID != blocks[row.kind] {
 				t.Errorf("control: alice is not shown her %s by the block %s", row.kind, blocks[row.kind])
 			}
 		}
-		for _, row := range []reservableRow{covering[0], covering[2]} {
+		for _, row := range covering {
 			if his.hit(row.kind, row.id) != nil {
 				t.Errorf("bob is shown a %s by the meaning of a block that alice reserved", row.kind)
 			}
-		}
-		if hit := his.hit(message.kind, message.id); hit == nil || hit.BlockID != nil {
-			t.Errorf("bob's result for the message is %+v, want one that names no block", hit)
 		}
 	})
 	t.Run("the check for related items", func(t *testing.T) {

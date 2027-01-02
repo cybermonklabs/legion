@@ -39,6 +39,24 @@ func MigrateOlderEvents(ctx context.Context, database *store.Store) error {
 	return database.Migrate(ctx)
 }
 
+// MigrateOlderVectors applies every embedded migration to a database whose embeddings hold vectors of their
+// own. Between the two it does what the release before the drop does there: it copies every
+// vector into meaning_vectors, without which the migration that drops them refuses.
+func MigrateOlderVectors(ctx context.Context, database *store.Store) error {
+	if err := MigrateThrough(ctx, database, beforeTheVectorGoes); err != nil {
+		return err
+	}
+	for done := false; !done; {
+		if err := database.Pool.QueryRow(ctx, `select done from meaning_vectors_fill_batch(200)`).Scan(&done); err != nil {
+			return fmt.Errorf("copy the vectors into meaning_vectors: %w", err)
+		}
+	}
+	return database.Migrate(ctx)
+}
+
+// The newest migration before those that take the vector out of embeddings (20270102061500).
+const beforeTheVectorGoes = 20270102055114
+
 // MigrateWithout applies every embedded migration but the one of version, as a database stands where
 // that one comes late.
 func MigrateWithout(ctx context.Context, database *store.Store, version int) error {

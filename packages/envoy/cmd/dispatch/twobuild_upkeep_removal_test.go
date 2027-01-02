@@ -301,6 +301,17 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 
 var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
 
+// missingObjectLines leaves out the failed build of an index that is none of this removal's: once a later migration drops a
+// table, the previous build still owes that table's index.
+func missingObjectLines(output string) []string {
+	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
+		return strings.Contains(line, indexBuildFailedLine) && !slices.ContainsFunc(olderUpkeepObjects, func(object string) bool {
+			relation, found := strings.CutPrefix(object, "relation ")
+			return found && strings.Contains(line, "public."+relation)
+		})
+	})
+}
+
 func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*dispatchProcess) {
 	t.Helper()
 	waitForNoOwnerOwedWindows(t, run.database)
@@ -310,7 +321,7 @@ func requireRemovalSettled(t *testing.T, run *upkeepRemovalBuilds, serving ...*d
 	requireUpkeepItemsMatchSource(t, run.database, headShape)
 	assertUpkeepRoutes(t, run.database, upkeepCoverageSource(t), serving...)
 	for _, p := range run.seen {
-		if lines := missingObjectLine.FindAllString(p.process.Output.String(), -1); len(lines) != 0 {
+		if lines := missingObjectLines(p.process.Output.String()); len(lines) != 0 {
 			t.Errorf("the %s used an object the removal dropped:\n%s", p.build, strings.Join(lines, "\n"))
 		}
 	}

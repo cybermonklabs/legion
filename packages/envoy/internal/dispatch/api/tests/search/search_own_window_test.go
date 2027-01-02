@@ -34,7 +34,7 @@ func ownWindowItemPositions(hits, items []string) []int {
 	return positions
 }
 
-func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMeaning(t *testing.T) {
+func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveAsksNearInMeaning(t *testing.T) {
 	t.Parallel()
 	const project, query = "TIDES", "beacon tide table"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
@@ -43,10 +43,10 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	document := testserver.CreateProjectDocument(t, handler, project, "harbour-notes.md",
 		"# Harbour notes\n\nThe beacon tide table for the north harbour is out.\n")
 	comment := apitest.SearchComment(t, handler, issue.Key, "alice", "The beacon tide table is posted at the quay.")
-	const messages = searchkit.SearchDefaultLimit + 5
-	for n := range messages {
-		id := searchIssueMessage(t, handler, issue.Key, "alice", fmt.Sprintf("Harbour watch log, entry %d.", n))
-		apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+id, apitest.AngledVector(0.85, 10+n))
+	const asks = searchkit.SearchDefaultLimit + 5
+	for n := range asks {
+		id := apitest.CreateSearchAsk(t, handler, issue.Key, fmt.Sprintf("Who logs harbour watch %d?", n))
+		apitest.EmbedWindowsAs(t, database, embedder, "ask_part", "ask/"+id, apitest.AngledVector(0.85, 10+n))
 	}
 	testserver.WindowOwedOwners(t, deps)
 	apitest.EmbedWindowsAs(t, database, embedder, "document_block", document.ID, apitest.AngledVector(0.9, 3))
@@ -62,12 +62,12 @@ func TestAKeywordDocumentAndCommentRankWhereMainRanksThemAboveMessagesNearInMean
 	for _, result := range response.Results {
 		hits = append(hits, result.Kind+"/"+result.ID)
 	}
-	messageHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "message/") })
-	if len(messageHits) < searchkit.SearchDefaultLimit-3 {
-		t.Fatalf("the page %v holds %d messages, want the rest of the page but one, so the messages' meaning decides nothing", hits, len(messageHits))
+	askHits := slices.DeleteFunc(slices.Clone(hits), func(hit string) bool { return !strings.HasPrefix(hit, "ask/") })
+	if len(askHits) < searchkit.SearchDefaultLimit-3 {
+		t.Fatalf("the page %v holds %d asks, want the rest of the page but one, so the asks' meaning decides nothing", hits, len(askHits))
 	}
 	if got := ownWindowItemPositions(hits, items); !slices.Equal(slices.Sorted(slices.Values(got)), []int{0, 1}) {
-		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every message",
+		t.Errorf("the document and the comment stand at %v of the page %v, want the first two places, above every ask",
 			got, hits)
 	}
 }
@@ -432,7 +432,7 @@ func TestAKeywordDocumentHitNamesItsNearestWindowsBlock(t *testing.T) {
 	var north string
 	for id, window := range windows {
 		if strings.Contains(window, "north harbour") {
-			north = id
+			north = document.ID + "#" + id
 		}
 	}
 	zeroed, err := database.Pool.Exec(context.Background(), `update meaning_vectors set embedding = array_fill(0::real, array[1536])::vector::halfvec(1536)
@@ -482,17 +482,16 @@ func (p *ownWindowPages) take() []explaintest.Statement {
 	return sent
 }
 
-// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the own-window legs' reads
-// of the copies, whether the vector arm found the item (meaningVectorArmFinds), kept to the projects
-// the arm reaches, and the distance of the item's own window, kept to the projects the reader may
-// read, in the plan
-// PostgreSQL makes for the page statement under the meaning scan's settings, as the search runs
-// it. OWNR, which bob may read, and OWNH, private to alice, each hold a comment that holds
-// "varnish" and a document that holds "almanac", their windows embedded and copied into their
-// project's partition of meaning_vectors, each slice small enough that the arms read it exactly
-// (store.MeaningReachExact). bob's search of comments for "varnish" and of documents for "almanac"
-// each answer OWNR's item alone, and the plan of each one's page statement names OWNR's partition,
-// which the read keeps to, and no node of OWNH's.
+// TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead holds the page statement, in the
+// plan PostgreSQL makes for it under the meaning scan's settings, as the search runs it, to reading
+// the copies of the projects that the reader may read alone: its own-window legs leave out a row that
+// the arm's list holds already (searchOwnWindowLegs), and take the distance of each other row's own
+// window from its copy, kept to the reader's projects. OWNR, which bob may read, and OWNH, private to
+// alice, each hold a comment that holds "varnish" and a document that holds "almanac", their windows
+// embedded and copied into their project's partition of meaning_vectors, each slice small enough that
+// the arms read it exactly (store.MeaningReachExact). bob's search of comments for "varnish" and of
+// documents for "almanac" each answer OWNR's item alone, and the plan of each one's page statement
+// names OWNR's partition, which the read keeps to, and no node of OWNH's.
 func TestTheOwnWindowLegsPlanNoPartitionOfAProjectTheReaderMayNotRead(t *testing.T) {
 	t.Parallel()
 	const readable, hidden = "OWNR", "OWNH"

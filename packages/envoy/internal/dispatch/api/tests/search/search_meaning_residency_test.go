@@ -16,14 +16,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly holds the issue, ask and message
-// arms to reading exactly a project whose partition may not be walked, however many copies of a
+// TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly holds the issue and ask arms
+// to reading exactly a project whose partition may not be walked, however many copies of a
 // kind it holds: the meaning vector fill is done, BIG's partition is attached with no graph built,
-// and it holds more copies of message windows, the windows of one long message, than the server's
-// bound of an exact read, so its message slice's reach is store.MeaningReachMissing. A search of
-// every project and one of BIG run the arms over meaning_vectors, answer that message by its meaning
+// and it holds more copies of ask windows, the windows of one long question, than the server's
+// bound of an exact read, so its ask slice's reach is store.MeaningReachMissing. A search of
+// every project and one of BIG run the arms over meaning_vectors, answer that question by its meaning
 // alone and are not marked degraded. Its control is an arm that leaves such a project out, as the
-// document and comment arms do: it misses the message.
+// document and comment arms do: it misses the question.
 //
 // The server's bound here is 1,000 copies, the most that a search of one project takes from the
 // message arm, so BIG still holds more than one search takes. The product's bound of 11,669 would
@@ -35,19 +35,19 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{query: apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
 		Embedder:                  embedder,
-		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("message").OneProjectDepth),
+		MeaningVectorExactWindows: int64(searchkit.MeaningGraphKindForTest("ask").OneProjectDepth),
 	})
-	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long message", "Body text.")
-	message := apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A long message."}, "alice")
+	issue := apitest.CreateInteractionIssue(t, handler, "BIG", "A thread of one long question", "Body text.")
+	ask := apitest.CreateSearchAsk(t, handler, issue.Key, "A long question?")
 	apitest.ProcessAllPending(t, database, embedder)
-	graph := searchkit.ServerMeaningGraphKindOfForTest(served.Server, searchkit.MeaningVectorMessageArmForTest)
+	graph := searchkit.ServerMeaningGraphKindOfForTest(served.Server, searchkit.MeaningVectorAskArmForTest)
 	giveEmbeddings(t, database)
-	apitest.SeedExec(t, database, "the long message's windows", `insert into embeddings_given
+	apitest.SeedExec(t, database, "the long question's windows", `insert into embeddings_given
 		  (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		select 'message_block', 'message/' || $1 || '#w' || n, 'A long message, window ' || n,
+		select 'ask_part', 'ask/' || $1 || '#w' || n, 'A long question, window ' || n,
 		       md5('w' || n), md5('w' || n), $2, $3::vector, now(),
-		       (select covers from embeddings where kind = 'message_block' and id like 'message/' || $1 || '#%' limit 1)
-		  from generate_series(1, $4) n`, message.ID, embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 3)), graph.ExactBound+100)
+		       (select covers from embeddings where kind = 'ask_part' and id like 'ask/' || $1 || '#%' limit 1)
+		  from generate_series(1, $4) n`, ask, embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 3)), graph.ExactBound+100)
 	if err := database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
 		t.Fatalf("make the projects' meaning_vectors partitions: %v", err)
 	}
@@ -56,11 +56,11 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 	apitest.MarkMeaningVectorsFillDone(t, database)
 	reach, err := store.ReadMeaningReach(t.Context(), database.Pool, []string{"BIG"}, []store.MeaningGraphKind{graph})
 	if err != nil {
-		t.Fatalf("read how the message arm reaches BIG: %v", err)
+		t.Fatalf("read how the ask arm reaches BIG: %v", err)
 	}
 	slice := reach[graph.Key]["BIG"]
 	if slice.State != store.MeaningReachMissing {
-		t.Fatalf("the message arm reaches BIG as %+v; want more than the %d copies of an exact read and no graph", slice, graph.ExactBound)
+		t.Fatalf("the ask arm reaches BIG as %+v; want more than the %d copies of an exact read and no graph", slice, graph.ExactBound)
 	}
 
 	requireNoKeywordHit(t, handler, "q="+query)
@@ -73,9 +73,9 @@ func TestAnArmReadsAProjectOfManyCopiesWithNoWalkableGraphExactly(t *testing.T) 
 			t.Errorf("GET /api/v1/search?%s ran as %q, so no arm over meaning_vectors answered it", search, shape)
 		}
 		if !slices.ContainsFunc(response.Results, func(result displaymodel.SearchResult) bool {
-			return result.Kind == "message" && result.ID == message.ID
+			return result.Kind == "ask" && result.ID == ask
 		}) {
-			t.Errorf("GET /api/v1/search?%s answers %+v; want the message of BIG, whose partition holds %d copies and no graph",
+			t.Errorf("GET /api/v1/search?%s answers %+v; want the question of BIG, whose partition holds %d copies and no graph",
 				search, response.Results, slice.Copies)
 		}
 	}

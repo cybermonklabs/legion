@@ -32,6 +32,7 @@ workspace_sources(
 # gazelle:build_tags repackcheck
 # gazelle:build_tags testhooks
 # gazelle:build_tags twobuild
+# gazelle:build_tags twobuild_release_one
 # gazelle:build_tags upkeepbuild
 # gazelle:build_tags versionmeasure
 
@@ -394,6 +395,7 @@ _DISPATCH_TEST_DATA = glob(["testdata/**"]) + [":" + name for name in LINE_SERVE
     "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
     "//packages/envoy/internal/dispatch/store:files_migrations_any",
+    "//packages/envoy/internal/dispatch/store:testdata/dropped_schema.sql",
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
     "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
@@ -1279,9 +1281,9 @@ go_test(
         "//packages/envoy/agentloop",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
-        "//packages/envoy/cipherclient",
+        "//packages/envoy/cipherfake",
+        "//packages/envoy/cipherfake/accountsession",
         "//packages/envoy/cipheroauth",
-        "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/ciphertoken/ciphertokentest",
         "//packages/envoy/cipherwire",
@@ -1480,6 +1482,7 @@ go_test(
         "//packages/envoy/natsurl",
         "//packages/envoy/oplimit",
         "//packages/envoy/poolguard",
+        "//packages/envoy/roleholder",
         "//packages/envoy/roleresolution",
         "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/roundtrip",
@@ -2335,6 +2338,20 @@ _TWOBUILD_PREVIOUS_DEDICATED = [
 ]
 
 # keep
+_RELEASE_ONE_MOVED = [
+    "TestABaseMessageRetryOfAMovedPostIsPublishedOnceUnderOneKey",
+    "TestABaseReplyInAMovedThreadAfterARollbackIsSentOnce",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyAfterTheBaseStops",
+    "TestACarriedPendingAttemptIsSentOnceUnderItsMessageKeyWhileTheBaseLives",
+    "TestADirectPostDrainedByBothBuildsKeepsItsReferences",
+    "TestAKeptRoleCopysEndIsSettledByReleaseOne",
+    "TestAKilledHeadsSendsAreFinishedOnceAfterARollback",
+    "TestReleaseOneSendsWhatABaseProcessOpenedAtOnce",
+    "TestTheBaseFailsAndDoublesNoReleaseOnePostWhileItHoldsThePublisher",
+    "TestTheCarriedHistoryReadsOnTheHeadAlone",
+]
+
+# keep
 _TWOBUILD_SAME_DEDICATED = [
     ["TestThePagesOfBothBuildsWriteBesideEachOtherAndAfterEitherHasGone"],
     ["TestTwoBuildsRoomWritersExcludeEachOther"],
@@ -2367,6 +2384,7 @@ dispatch_build_test(
     },
     builds = {
         "DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release",
+        "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
         "DISPATCH_ROLLBACK_FLOOR_BUILD": "//packages/envoy/scripts:dispatch_rollback_floor_release",
     },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_previous_test.tsv",
@@ -2375,6 +2393,7 @@ dispatch_build_test(
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_PREVIOUS_DEDICATED]),
     ),
@@ -2587,13 +2606,17 @@ dispatch_build_test(
             "test": _TWOBUILD_DOCUMENTS,
         },
     },
-    builds = {"DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build"},
+    builds = {
+        "DISPATCH_PREVIOUS_BUILD": ":dispatch_current_build",
+        "DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release",
+    },
     case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_twobuild_same_test.tsv",
     data = _CURRENT_DATA,
     deadline = 120,
     declare = _CURRENT_DECLARE,
     env = dict(
         _CURRENT_ENV,
+        DISPATCH_RELEASE_ONE_TEMPLATE_ROWS = ",".join(_RELEASE_ONE_MOVED),
         DISPATCH_TEST_LAZY_TEMPLATES = "1",
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(["+".join(group) for group in _TWOBUILD_SAME_DEDICATED]),
     ),
@@ -2676,6 +2699,104 @@ _UPKEEP_RESERVATIONS = [
         ("cold_start_kept_triggers", "TestAColdStartWithTheKeptTriggersKeepsEverySeededItem"),
     ]
 ]
+
+# keep
+go_tagged_inner(
+    name = "dispatch_twobuild_release_one_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/contracts:release_one_no_route_answers",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
+    ],
+    tag = "twobuild_release_one",
+)
+
+# keep
+RELEASE_ONE_TWOBUILD = [
+    "TestTheBaseDoublesNoReleaseOnePostOnceReleaseOneHoldsThePublisherAndAfterARollback",
+    "TestABaseWriteAfterTheMigrationShowsAtOnceOnReleaseOne",
+    "TestABaseWriteAfterARollbackIsOnItsCommentAtOnce",
+    "TestABaseDeliveryIsNotHeldBehindAReleaseOneIntentInBackOff",
+    "TestTheBaseRelaysAReleaseOneReplyInAMovedIssueThreadOnce",
+    "TestAReplyInAMovedThreadGoesToItsRecipientOnBothBuilds",
+    "TestAnIntentPastItsBoundIsFailedAndNeverSent",
+    "TestAnAnswerThatMeetsABaseProcessReachesReleaseOne",
+    "TestABasePluginsAnswerToADirectPostIsRefusedOnTheBase",
+    "TestTheBaseAnswersNoRouteAtEachNewPath",
+    "TestTheHeadsDirectReplyAnswersAreTheFixture",
+    "TestABaseRepeatOfAReleaseOneKeyedMessageWriteIsRetryable",
+    "TestTheHeadsDirectPostFramesAreTheFixtures",
+    "TestTheOwnerCheckRefusesACommentWithNoOwner",
+    "TestABaseNodedDirectPostResolvesOnTheHeadBeforeAndAfterTheCensus",
+    "TestTheBaseSearchAndReadsGiveNoTextOfADirectPost",
+    "TestTheKeywordFillPassesADirectPostOnEitherBuild",
+    "TestTheBaseAloneWindowsBothSidesAfterARollback",
+    "TestAReleaseOneAttemptOfAPostDeletedOnTheBaseIsSettledFailedUnsent",
+    "TestTheBaseReadsACopiedPostsBlocksAfterTheMigrateStep",
+    "TestAMovedPostDeletedOnTheBaseGivesNoBlockText",
+    "TestABaseActOnAPostReleaseOneChangedCarriesTheActAlone",
+    "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwn",
+    "TestAReleaseOneDeleteReadsOnTheBaseAsItsOwnAfterARollback",
+    "TestBothBuildsNumberTheAttemptsOfAMessageAlike",
+    "TestEachWayTheBaseOpensAnAttemptWorksOnItsOwnPost",
+    "TestEachWayTheBaseOpensAnAttemptWorksAfterARollback",
+    "TestARollbackSendsNoRetryOfReleaseOneAgain",
+    "TestABaseRetryTakesAWaitingRetryOfReleaseOneOver",
+    "TestABaseRetryOfARetryReleaseOneNeverTried",
+    "TestAFailedMentionOfReleaseOneLeavesTheSessionItsCopy",
+    "TestAPersonsReplyOnTheBaseReachesItsThreadsAgentOnce",
+    "TestAPersonsReplyAfterARollbackReachesItsThreadsAgentOnce",
+    "TestAPersonsReplyGoesToTheSameAgentsOnTheBaseAndOnReleaseOne",
+    "TestReleaseOneSendsAPersonsReplyOfTheBaseOnce",
+    "TestADirectConversationOfAPrivateProjectReadsAsMissingByIDOnBothBuilds",
+]
+
+_RELEASE_ONE_TWOBUILD_PARTS = {
+    test: "dispatch_twobuild_release_one_%s_test" % "".join([
+        "_" + char.lower() if char in "ABCDEFGHIJKLMNOPQRSTUVWXYZ" else char
+        for char in test[4:].elems()
+    ])[1:]
+    for test in RELEASE_ONE_TWOBUILD
+}
+
+[
+    dispatch_build_test(
+        name = name,
+        size = "small",
+        timeout = "short",
+        builds = {"DISPATCH_RELEASE_ONE_BASE_BUILD": "//packages/envoy/scripts:dispatch_release_one_base_release"},
+        data = _CURRENT_DATA,
+        deadline = 60,
+        declare = _CURRENT_DECLARE,
+        env = dict(
+            _CURRENT_ENV,
+            DISPATCH_TEST_LAZY_TEMPLATES = "1",
+        ),
+        inner = ":dispatch_twobuild_release_one_inner",
+        services = ["postgres"],
+        tags = [
+            "cpu:2",
+            "x86_64",
+        ],
+        test = test,
+    )
+    for test, name in _RELEASE_ONE_TWOBUILD_PARTS.items()
+]
+
+test_suite(
+    name = "dispatch_twobuild_release_one_test",
+    tests = [":" + name for name in _RELEASE_ONE_TWOBUILD_PARTS.values()],
+)
+
+harness_test(
+    name = "dispatch_twobuild_release_one_parts_test",
+    size = "small",
+    timeout = "short",
+    src = "dispatch-twobuild-release-one-parts.test.sh",
+    args = ["$(rootpath //tools/tagged-tests)"] + RELEASE_ONE_TWOBUILD,
+    data = glob(["*_test.go"]) + ["//tools/tagged-tests"],
+    deadline = 60,
+)
 
 # keep
 exports_files(

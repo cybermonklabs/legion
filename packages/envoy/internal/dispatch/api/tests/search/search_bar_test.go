@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -401,7 +400,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 	unfiltered := apitest.SearchResponse(t, handler, "q=astrolabe")
 	for _, want := range []struct{ kind, id string }{
 		{"comment", editedComment}, {"comment", keptComment},
-		{"message", editedMessage}, {"message", keptMessage},
+		{"comment", editedMessage}, {"comment", keptMessage},
 	} {
 		if apitest.SearchResultOf(unfiltered, want.kind, want.id) == nil {
 			t.Fatalf("unfiltered results = %#v, want the %s %s, or the filter below decides nothing",
@@ -413,7 +412,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		"q": {"astrolabe"}, "updated_since": {cut.Format(time.RFC3339Nano)},
 	}.Encode())
 	for _, want := range []struct{ kind, id string }{
-		{"comment", editedComment}, {"message", editedMessage},
+		{"comment", editedComment}, {"comment", editedMessage},
 	} {
 		if apitest.SearchResultOf(body, want.kind, want.id) == nil {
 			t.Fatalf("results = %#v, want the %s %s, whose text was written by an edit after the watermark",
@@ -421,7 +420,7 @@ func TestSearchKeepsAPostEditedAfterTheDateItNarrowsBy(t *testing.T) {
 		}
 	}
 	for _, gone := range []struct{ kind, id string }{
-		{"comment", keptComment}, {"message", keptMessage},
+		{"comment", keptComment}, {"comment", keptMessage},
 	} {
 		if apitest.SearchResultOf(body, gone.kind, gone.id) != nil {
 			t.Fatalf("results = %#v, want nothing of the %s %s, written before the watermark and never edited",
@@ -509,8 +508,8 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	want := map[[2]string]*time.Time{
 		{"comment", editedComment}: new(editedAt("comments", editedComment)),
 		{"comment", keptComment}:   nil,
-		{"message", editedMessage}: new(editedAt("messages", editedMessage)),
-		{"message", keptMessage}:   nil,
+		{"comment", editedMessage}: new(editedAt("comments", editedMessage)),
+		{"comment", keptMessage}:   nil,
 	}
 	for _, query := range []string{"q=astrolabe&keywords_only=true", "q=astrolabe"} {
 		page := apitest.SearchResponse(t, handler, query)
@@ -529,37 +528,34 @@ func TestSearchCarriesTheEditTimeOfAnEditedPost(t *testing.T) {
 	}
 }
 
-func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
+func TestSearchHitOfAPostDeletedSinceCarriesItsDeleteMark(t *testing.T) {
 	t.Parallel()
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
+	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"remark": apitest.QueryVector()}}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := apitest.SearchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := apitest.SearchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
-	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
-	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
-	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, apitest.AngledVector(0.9, 2))
-	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, apitest.AngledVector(0.9, 3))
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, apitest.AngledVector(0.9, 4))
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, apitest.AngledVector(0.9, 5))
+	deletedMessage := baseIssueMessage(t, database, issue.Key, "alice", "A remark about the sextant, to withdraw.")
+	keptMessage := baseIssueMessage(t, database, issue.Key, "alice", "A remark about the compass that stands.")
+	for index, id := range []string{deletedComment, keptComment, deletedMessage, keptMessage} {
+		apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+id, apitest.AngledVector(0.9, 2+index))
+	}
 	apitest.ProcessAllPending(t, database, embedder)
 	left := map[string]string{}
-	for _, ownerKey := range []string{"comment/" + deletedComment, "message/" + deletedMessage} {
-		left[ownerKey] = postWindowRows(t, database, ownerKey)
+	for _, id := range []string{deletedComment, deletedMessage} {
+		left[id] = postWindowRows(t, database, "comment/"+id)
 	}
-	const commentQuery = "q=remark&keywords_only=true"
-	commentPage := apitest.SearchResponse(t, handler, commentQuery)
-	for _, id := range []string{deletedComment, keptComment} {
-		if hit := searchHit(t, commentPage, "comment", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
+	const query = "q=remark"
+	page := apitest.SearchResponse(t, handler, query)
+	for _, id := range []string{deletedComment, keptComment, deletedMessage, keptMessage} {
+		if hit := searchHit(t, page, "comment", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
 			t.Fatalf("before the delete, the comment %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
 		}
 	}
 	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	messagePage := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-	for _, id := range []string{deletedMessage, keptMessage} {
-		if hit := searchHit(t, messagePage, "message", id); hit.DeletedAt != nil || hit.DeletedBy != nil {
-			t.Fatalf("before the delete, the message %s carries the delete mark %v by %#v", id, hit.DeletedAt, hit.DeletedBy)
-		}
+	byMeaning := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	for _, id := range []string{deletedComment, keptComment, deletedMessage, keptMessage} {
+		searchHit(t, byMeaning, "comment", id)
 	}
 
 	comment := apitest.DeleteThreadComment(t, handler, deletedComment, "alice")
@@ -567,62 +563,58 @@ func TestSearchMeaningHitOfADeletedPostCarriesItsDeleteMark(t *testing.T) {
 	if comment.DeletedAt == nil || message.DeletedAt == nil {
 		t.Fatalf("the deletes answered no mark: comment %#v, message %#v", comment.DeletedAt, message.DeletedAt)
 	}
-	if cleared := apitest.SearchResponse(t, handler, commentQuery); apitest.SearchResultOf(cleared, "comment", deletedComment) != nil ||
-		apitest.SearchResultOf(cleared, "comment", keptComment) == nil {
-		t.Fatalf("after the delete, results = %#v, want the comment %s that stands and not the deleted %s",
-			cleared.Results, keptComment, deletedComment)
+	for id, rows := range left {
+		writeBackPostWindows(t, database, "comment_block_state", "comment_id", id, rows)
+		if windows := apitest.PostEmbeddingWindows(t, database, "comment/"+id); windows == 0 {
+			t.Fatalf("comment %s holds no window after its windows were written back, so the tick below drops nothing", id)
+		}
 	}
-	writeBackPostWindows(t, database, "comment_block_state", "comment_id", deletedComment, left["comment/"+deletedComment])
-	writeBackPostWindows(t, database, "message_block_state", "message_id", deletedMessage, left["message/"+deletedMessage])
-	for ownerKey := range left {
-		if windows := apitest.PostEmbeddingWindows(t, database, ownerKey); windows == 0 {
-			t.Fatalf("%s holds no window after its windows were written back, so the tick below drops nothing", ownerKey)
+	after := apitest.SearchResponse(t, handler, query)
+	searchHit(t, after, "comment", keptComment)
+	searchHit(t, after, "comment", keptMessage)
+	for id := range left {
+		if hit := apitest.SearchResultOf(after, "comment", id); hit != nil {
+			t.Fatalf("after the delete, the search still finds the deleted comment %s, whose windows stand: %#v", id, hit)
 		}
 	}
 	marks := searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}
-	for _, page := range []displaymodel.SearchResponse{commentPage, messagePage} {
-		if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, page.Results); err != nil {
-			t.Fatalf("stamp the page answered before the delete: %v", err)
+	if err := searchkit.ServerReadAfterPageForTest(served.Server, core.WithHeldViewerForTest(context.Background(), apitest.EveryProjectViewer), searchkit.SearchReadsAfterPageForTest(searchkit.Of(served.Server).SearchReads(marks)), marks, page.Results); err != nil {
+		t.Fatalf("stamp the page answered before the delete: %v", err)
+	}
+	byMeaning = apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	searchHit(t, byMeaning, "comment", keptComment)
+	searchHit(t, byMeaning, "comment", keptMessage)
+	for id := range left {
+		if hit := apitest.SearchResultOf(byMeaning, "comment", id); hit != nil {
+			t.Fatalf("after the delete, with its windows written back, a search finds the deleted comment %s by meaning: %#v; a delete takes the vectors of its post", id, hit)
 		}
 	}
-	if fresh := apitest.SearchResponse(t, handler, "q=wibbleflorp"); apitest.SearchResultOf(fresh, "message", deletedMessage) != nil ||
-		apitest.SearchResultOf(fresh, "message", keptMessage) == nil {
-		t.Fatalf("after the delete, with its windows written back, results = %#v, want the message %s that stands and not the deleted %s: a delete takes the copies of its post",
-			fresh.Results, keptMessage, deletedMessage)
-	}
 	for _, want := range []struct {
-		kind, id string
-		page     displaymodel.SearchResponse
-		at       *time.Time
+		id string
+		at *time.Time
 	}{
-		{"comment", deletedComment, commentPage, comment.DeletedAt},
-		{"comment", keptComment, commentPage, nil},
-		{"message", deletedMessage, messagePage, message.DeletedAt},
-		{"message", keptMessage, messagePage, nil},
+		{deletedComment, comment.DeletedAt}, {keptComment, nil}, {deletedMessage, message.DeletedAt}, {keptMessage, nil},
 	} {
-		hit := searchHit(t, want.page, want.kind, want.id)
+		hit := searchHit(t, page, "comment", want.id)
 		if want.at == nil {
 			if hit.DeletedAt != nil || hit.DeletedBy != nil {
-				t.Fatalf("the %s %s, which stands, carries the delete mark %v by %#v", want.kind, want.id, hit.DeletedAt, hit.DeletedBy)
+				t.Fatalf("the comment %s, which stands, carries the delete mark %v by %#v", want.id, hit.DeletedAt, hit.DeletedBy)
 			}
 			continue
 		}
 		if hit.DeletedAt == nil || !hit.DeletedAt.Equal(*want.at) {
-			t.Fatalf("the deleted %s %s's deleted_at = %v, want the delete's time %v", want.kind, want.id, hit.DeletedAt, *want.at)
+			t.Fatalf("the deleted comment %s's deleted_at = %v, want the delete's time %v", want.id, hit.DeletedAt, *want.at)
 		}
 		if hit.DeletedBy == nil || hit.DeletedBy.Kind != "user" || hit.DeletedBy.ID != "alice" {
-			t.Fatalf("the deleted %s %s's deleted_by = %#v, want the user alice, who deleted it", want.kind, want.id, hit.DeletedBy)
+			t.Fatalf("the deleted comment %s's deleted_by = %#v, want the user alice, who deleted it", want.id, hit.DeletedBy)
 		}
 	}
 
 	apitest.WindowOwedItems(t, database)
-	for ownerKey := range left {
-		if windows := apitest.PostEmbeddingWindows(t, database, ownerKey); windows != 0 {
-			t.Fatalf("%s keeps %d windows after the tick", ownerKey, windows)
+	for id := range left {
+		if windows := apitest.PostEmbeddingWindows(t, database, "comment/"+id); windows != 0 {
+			t.Fatalf("comment %s keeps %d windows after the tick", id, windows)
 		}
-	}
-	if after := apitest.SearchResponse(t, handler, "q=wibbleflorp"); apitest.SearchResultOf(after, "message", deletedMessage) != nil {
-		t.Fatalf("after the tick, results = %#v still hold the deleted message %s", after.Results, deletedMessage)
 	}
 }
 
@@ -654,30 +646,23 @@ func writeBackPostWindows(t *testing.T, database *store.Store, state, column, id
 
 func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 	t.Parallel()
-	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"wibbleflorp": apitest.QueryVector()}}
+	embedder := &apitest.FakeEmbedder{}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	issue := apitest.CreateInteractionIssue(t, handler, "SRCH", "Instrument survey", "Body text.")
 	deletedComment := apitest.SearchComment(t, handler, issue.Key, "alice", "A remark about the quadrant, to withdraw.")
 	keptComment := apitest.SearchComment(t, handler, issue.Key, "alice", "A remark about the astrolabe that stands.")
-	deletedMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the sextant, to withdraw.")
-	keptMessage := searchIssueMessage(t, handler, issue.Key, "alice", "A message about the compass that stands.")
-	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+deletedComment, apitest.AngledVector(0.9, 2))
-	apitest.EmbedWindowsAs(t, database, embedder, "comment_block", "comment/"+keptComment, apitest.AngledVector(0.9, 3))
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+deletedMessage, apitest.AngledVector(0.9, 4))
-	apitest.EmbedWindowsAs(t, database, embedder, "message_block", "message/"+keptMessage, apitest.AngledVector(0.9, 5))
+	deletedMessage := baseIssueMessage(t, database, issue.Key, "alice", "A message about the sextant, to withdraw.")
+	keptMessage := baseIssueMessage(t, database, issue.Key, "alice", "A message about the compass that stands.")
+	apitest.WindowOwedItems(t, database)
 	apitest.ProcessAllPending(t, database, embedder)
 
-	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage}
-	kept := []string{"comment/" + keptComment, "message/" + keptMessage}
-	requireNoKeywordHit(t, handler, "q=wibbleflorp")
-	before := apitest.SearchResponse(t, handler, "q=wibbleflorp")
+	deleted := []string{"comment/" + deletedComment, "message/" + deletedMessage, "comment/" + deletedMessage}
+	kept := []string{"comment/" + keptComment, "message/" + keptMessage, "comment/" + keptMessage}
 	for _, ownerKey := range deleted {
 		if windows := apitest.PostEmbeddingWindows(t, database, ownerKey); windows == 0 {
 			t.Fatalf("%s holds no window before its delete, so dropping them proves nothing", ownerKey)
 		}
 	}
-	searchHit(t, before, "message", deletedMessage)
-	searchHit(t, before, "message", keptMessage)
 
 	apitest.DeleteThreadComment(t, handler, deletedComment, "alice")
 	apitest.DeleteIssueMessage(t, handler, deletedMessage, "alice")
@@ -692,11 +677,6 @@ func TestDeleteDropsThePostsWindowsBeforeAnyTick(t *testing.T) {
 		if windows := apitest.PostEmbeddingWindows(t, database, ownerKey); windows == 0 {
 			t.Fatalf("%s, which stands, holds no window after the other posts' deletes", ownerKey)
 		}
-	}
-	after := apitest.SearchResponse(t, handler, "q=wibbleflorp")
-	searchHit(t, after, "message", keptMessage)
-	if hit := apitest.SearchResultOf(after, "message", deletedMessage); hit != nil {
-		t.Fatalf("the meaning arm still returns the deleted message %s after its delete: %#v", deletedMessage, hit)
 	}
 }
 

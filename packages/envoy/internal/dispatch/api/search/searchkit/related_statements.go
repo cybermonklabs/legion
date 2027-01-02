@@ -130,16 +130,7 @@ var relatedKeywordLegs = `
     left join issues i on i.key = k.issue_key
     left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
     left join projects p on p.key = a.project_key
-   where s.kind = 'ask'
-  union all
-  select 'message', 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, s.r
-    from keyword_matches s
-    join messages m on m.id = ` + store.CastableUUID("s.id") + `
-    join issues i on i.key = m.issue_key
-   where s.kind = 'message' and m.deleted_at is null`
+   where s.kind = 'ask'`
 
 type RelatedStatement struct {
 	plain     string

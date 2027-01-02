@@ -157,5 +157,5 @@ func newPlanIndexCatalog(database *store.Store) *apitest.PlanIndexCatalog {
 }
 
 var searchMeaningArmKinds = map[string]string{
-	"issue": "issue", "document": "document_block", "comment": "comment_block", "ask": "ask_part", "message": "message_block",
+	"issue": "issue", "document": "document_block", "comment": "comment_block", "ask": "ask_part",
 }

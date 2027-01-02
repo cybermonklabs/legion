@@ -598,7 +598,7 @@ func hiddenRowsChangeNoCountPastTheKeywordDepth(t *testing.T, lists searchkit.Se
 const capReadable = decidedSearchCountCap
 
 // TestTheCountCapCountsOnlyRowsItsReaderMayRead holds the capped count to the rows its reader may
-// read: with exactly capReadable messages bob may read that hold the word, beside more than
+// read: with exactly capReadable comments bob may read that hold the word, beside more than
 // capReadable+1 that he may not, in PRIV, every route answers total
 // capReadable and total_capped false, keywords_only and with its meaning arms; with one more
 // readable match it answers total_capped true. A count that read capReadable+1 rows and then
@@ -637,8 +637,8 @@ func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServe
 	private := apitest.CreateInteractionIssue(t, handler, "PRIV", hiddenRowsPrivateTitle, "").Key
 	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
 	testserver.SeedMember(t, database, deps, hiddenRowsReader, "full", "")
-	seedSextantMessagesBySQL(t, database, host, capReadable)
-	seedSextantMessagesBySQL(t, database, private, capReadable+2)
+	seedSextantCommentsBySQL(t, database, host, capReadable)
+	seedSextantCommentsBySQL(t, database, private, capReadable+2)
 	apitest.DrainThenAnalyze(t, t.Context(), database, "analyze search_items")
 	check := func(state string, capped bool) {
 		t.Helper()
@@ -650,7 +650,7 @@ func requireTheCountCapOfReadableRows(t *testing.T, options testserver.TestServe
 		}
 	}
 	check(fmt.Sprintf("with %d readable matches beside %d bob may not read", capReadable, capReadable+2), false)
-	seedSextantMessagesBySQL(t, database, host, 1)
+	seedSextantCommentsBySQL(t, database, host, 1)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	check(fmt.Sprintf("with %d readable matches", capReadable+1), true)
 	requireBothPathsOf(t, "the cap fixture's searches", w.paths, lists)
