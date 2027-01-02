@@ -95,6 +95,7 @@ type grantCall struct {
 	clientSecret  string
 	insecure      bool
 	timeout       time.Duration
+	idToken       func(token string) error
 }
 
 type grantAnswer struct {
@@ -437,9 +438,15 @@ func processTokenAnswer(call grantCall, answer *proofAnswer) (hookkit.Object, er
 			return nil, invalid()
 		}
 	}
-	if given, present := object.Get("id_token"); present && !nonEmpty("id_token") {
-		_ = given
-		return nil, invalid()
+	if given, present := object.Get("id_token"); present {
+		if !nonEmpty("id_token") {
+			return nil, invalid()
+		}
+		if call.idToken != nil {
+			if err := call.idToken(given.(string)); err != nil {
+				return nil, err
+			}
+		}
 	}
 	lowered := strings.ToLower(tokenType.(string))
 	if !(call.tokenExchange && lowered == "n_a") && lowered != "dpop" && lowered != "bearer" {
@@ -503,15 +510,22 @@ func grantRequest(ctx context.Context, call grantCall) (grantAnswer, error) {
 }
 
 func responseOf(err error) (int, http.Header, bool) {
-	switch typed := err.(type) {
-	case *responseBodyError:
-		return typed.status, typed.header, true
-	case *wwwAuthenticateError:
-		return typed.status, typed.header, true
-	case *oauthClientError:
-		if typed.status != 0 {
+	cause := err
+	for depth := 0; depth < 4 && cause != nil; depth++ {
+		switch typed := cause.(type) {
+		case *responseBodyError:
 			return typed.status, typed.header, true
+		case *wwwAuthenticateError:
+			return typed.status, typed.header, true
+		case *oauthClientError:
+			if typed.status != 0 {
+				if depth+1 < 4 {
+					return typed.status, typed.header, true
+				}
+				return 0, nil, false
+			}
 		}
+		cause = errors.Unwrap(cause)
 	}
 	return 0, nil, false
 }
