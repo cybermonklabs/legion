@@ -22,6 +22,11 @@ type session struct {
 	notBefore  time.Time
 	after      uint64
 
+	own     bool
+	ownRead ownRead
+	prepaid bool
+	near    bool
+
 	list      *list
 	handed    []*owed
 	unwritten int
@@ -48,6 +53,7 @@ func newSession(name string, mark native.FanoutBehind, turn uint64, now time.Tim
 	return &session{
 		name: name, turn: turn, mark: mark, from: mark.LogSeq, marked: now,
 		noRights: mark.Reason == native.FanoutBehindRightsNotReadable,
+		own:      mark.NewSession != nil && mark.LogSeq <= mark.ListLogSeq,
 		list: &list{
 			raw: mark.List, logID: mark.ListLogID, writeID: mark.ListWriteID,
 			seq: mark.ListLogSeq, countFrom: mark.ListCountFrom, change: mark.Change,
@@ -64,7 +70,7 @@ func listOf(m route.Message, e route.ListEntry) *list {
 }
 
 func (s *session) waits(readable bool, now time.Time) bool {
-	return !s.on && !s.joined && len(s.handed) == 0 && !now.Before(s.notBefore) && (readable || !s.noRights)
+	return !s.own && !s.on && !s.joined && len(s.handed) == 0 && !now.Before(s.notBefore) && (readable || !s.noRights)
 }
 
 func (s *session) late() bool {

@@ -3,19 +3,13 @@
 package slice
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -29,7 +23,9 @@ func TestAFirstListCountsFromTheFirstDirectMailThatWaited(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mail := []string{jsonNumber(rig.mail(waiting, "one")), jsonNumber(rig.publish(dispatch, "two")), jsonNumber(rig.mail(waiting, "three"))}
+	mail := []string{jsonNumber(rig.mail(waiting, "one")), jsonNumber(rig.publish(dispatch, "two"))}
+	rig.publish(topic, "on the topic, from before its first list")
+	mail = append(mail, jsonNumber(rig.mail(waiting, "three")))
 	counted := make(map[string]native.FanoutBehind)
 	var mu sync.Mutex
 	run := rig.served(rig.take("first"), nil)
@@ -48,7 +44,7 @@ func TestAFirstListCountsFromTheFirstDirectMailThatWaited(t *testing.T) {
 	want := map[string][]string{waiting: mail}
 	sessions := []string{waiting, quiet, late}
 	for _, session := range sessions {
-		rig.list(session)
+		rig.list(session, topic)
 		testwait.Receive(t, "the count of the mail that waits for "+session, looked)
 	}
 	for _, session := range sessions {
@@ -112,70 +108,55 @@ func TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy(t *testing.T) 
 	}
 }
 
-func (r *rig) mailMany(session string, count int) (last uint64) {
-	r.t.Helper()
-	subject := contracts.AgentTopicPrefix + session
-	acks := make([]nats.PubAckFuture, count)
-	for i := range acks {
-		text := fmt.Sprintf("many-%d", i)
-		body, err := json.Marshal(listenerwire.Envelope{EventID: text, Source: "agent", SourceEventID: text, Topic: subject, DedupeKey: text, IssuedAt: time.Now().UnixMilli(), PayloadSummary: text, TraceID: text})
-		if err != nil {
-			r.t.Fatal(err)
-		}
-		if acks[i], err = r.raw.PublishMsgAsync(&nats.Msg{Subject: subject, Data: body}); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	for _, ack := range acks {
-		select {
-		case stored := <-ack.Ok():
-			last = max(last, stored.Sequence)
-		case err := <-ack.Err():
-			r.t.Fatal(err)
-		case <-r.ctx.Done():
-			r.t.Fatal(r.ctx.Err())
-		}
-	}
-	return last
-}
-
-func TestARiseOfTheLogsFirstNumberTellsALossOnlyAboveAThousandWaitingMessages(t *testing.T) {
-	rig := newRig(t)
-	many, few := rig.name(0), rig.name(1)
-	first := rig.mail(rig.foreign(), "ends beside the waiting mail")
-	one := rig.mail(few, "waits alone")
-	rig.mailMany(many, countedMail+1)
-	run := rig.runner(rig.take("first"), nil)
-	marks := tellMarks(&run.d)
-	due, release := make(chan string, 8), make(chan struct{})
-	var once sync.Once
-	defer once.Do(func() { close(release) })
-	run.Runner = New(run.cfg, run.d)
-	run.holds.beforeCompare = func(session string) {
-		due <- session
-		<-release
-	}
-	run.begin()
-	rig.list(many)
-	rig.list(few)
-	testwait.Receive(t, "the first look at the waiting mail", due)
-	testwait.Receive(t, "the second look at the waiting mail", due)
-	rig.endLogBelow(first + 1)
-	once.Do(func() { close(release) })
-	for range 2 {
-		m := testwait.Receive(t, "a start to reach the old-log pass", marks)
-		want := map[string]int{many: 1}[m.session]
-		if m.session == few && m.mark.LogSeq != one {
-			t.Errorf("%s starts at %d, want %d", few, m.mark.LogSeq, one)
-		}
-		if got := testwait.Until(t, "the gap of a start", func() (int, bool) {
-			got := len(gapsOf(t, rig, m.session))
-			return got, got >= want
-		}); got != want {
-			t.Errorf("%s was told %d gaps after the log's first number rose, want %d", m.session, got, want)
-		}
-	}
-	if _, err := rig.raw.GetMsg(bus.Stream, one, nats.Context(rig.ctx)); err != nil {
-		t.Fatal(err)
+func TestANewOwnerGoesOnWithTheMailThatWaits(t *testing.T) {
+	for name, ends := range map[string]bool{"before_the_search_has_ended": false, "before_the_gap_is_stored": true} {
+		t.Run(name, func(t *testing.T) {
+			rig := newRig(t)
+			session, busy := rig.name(0), rig.name(1)
+			rig.mail(rig.foreign(), "the log's first, and where the mark stands at first")
+			first := rig.mail(session, "the first that waits")
+			rig.publish(topic, "on the topic, from before its first list")
+			mail := []string{jsonNumber(rig.mail(session, "the next one"))}
+			held := make(chan route.Copy, 8)
+			run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) {
+				d.Writer = heldWriter{Writer: d.Writer, held: held, holds: func(route.Copy) bool { return true }}
+			})
+			due, release := make(chan string, 1), make(chan struct{})
+			run.holds.beforeCompare = func(session string) {
+				due <- session
+				<-release
+			}
+			run.begin()
+			rig.list(busy)
+			below := rig.mail(busy, "keeps the slice's place below the other list")
+			testwait.Receive(t, "the copy that keeps the place", held)
+			list := rig.list(session, topic)
+			testwait.Receive(t, "the search for the waiting mail", due)
+			if ends {
+				rig.endLogBelow(first + 1)
+				close(release)
+				if gap := testwait.Receive(t, "the gap to be handed out", held); gap.Kind != native.SessionLiveGap {
+					t.Fatalf("the first owner hands out %+v, want the gap", gap)
+				}
+			}
+			run.passes()
+			run.kill()
+			if !ends {
+				rig.endLogBelow(first)
+				close(release)
+			}
+			testwait.Receive(t, "the first owner to end", run.ended)
+			if place := rig.place(); place.LogSeq >= list {
+				t.Fatalf("the place is at %d, want it below the list at %d, which the next owner reads again", place.LogSeq, list)
+			}
+			rig.begins("second")
+			mail = append(mail, jsonNumber(rig.mail(session, "after the takeover")))
+			if ends {
+				rig.untilEntries(session, slices.Insert(mail, 0, native.FanoutGapBeforeFirstCopy)...)
+			} else {
+				rig.untilEntries(session, slices.Insert(mail, 0, jsonNumber(first))...)
+			}
+			rig.untilEntries(busy, jsonNumber(below))
+		})
 	}
 }

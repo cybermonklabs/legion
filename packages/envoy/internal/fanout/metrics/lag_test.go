@@ -131,7 +131,7 @@ func TestEachFaultIsCountedByItsName(t *testing.T) {
 	s := fanout.New(registry, clocktest.New(logStart)).Slice(3, &hourlyLog{first: 1, last: 90, hour: 100})
 	counted := func() map[string]float64 {
 		got := map[string]float64{}
-		for _, fault := range []string{"form_refused", "older_row", "place_lost", "damaged_copy", "copy_not_found", "copy_impossible", "no_border"} {
+		for _, fault := range []string{"form_refused", "older_row", "place_lost", "damaged_copy", "copy_not_found", "copy_impossible", "no_border", "search_unanswered"} {
 			value, stands := served(t, registry)[fmt.Sprintf("envoy_fanout_partition_faults_total{partition=\"3\",fault=%q}", fault)]
 			if !stands {
 				t.Errorf("the fault %s has no series", fault)
@@ -140,17 +140,17 @@ func TestEachFaultIsCountedByItsName(t *testing.T) {
 		}
 		return got
 	}
-	want := map[string]float64{"form_refused": 0, "older_row": 0, "place_lost": 0, "damaged_copy": 0, "copy_not_found": 0, "copy_impossible": 0, "no_border": 0}
+	want := map[string]float64{"form_refused": 0, "older_row": 0, "place_lost": 0, "damaged_copy": 0, "copy_not_found": 0, "copy_impossible": 0, "no_border": 0, "search_unanswered": 0}
 	if got := counted(); !maps.Equal(got, want) {
 		t.Errorf("before the first fault %v are counted, want %v", got, want)
 	}
 	s.Finds(slice.FormRefused)
 	s.Finds(slice.PlaceLost)
-	s.Runs(&fakeSlice{counts: slice.Counts{FormsRefused: 1, OlderRows: 2, PassedNewer: 3, MissingCopies: 4, CopiesMissing: 6, CopiesImpossible: 7, NoBorder: 8}}, noPass)
+	s.Runs(&fakeSlice{counts: slice.Counts{FormsRefused: 1, OlderRows: 2, PassedNewer: 3, MissingCopies: 4, CopiesMissing: 6, CopiesImpossible: 7, NoBorder: 8, SearchesUnanswered: 9}}, noPass)
 	s.Runs(nil, nil)
 	s.Runs(&fakeSlice{counts: slice.Counts{MissingCopies: 1}}, noPass)
 	s.Runs(nil, nil)
-	want = map[string]float64{"form_refused": 2, "older_row": 5, "place_lost": 1, "damaged_copy": 5, "copy_not_found": 6, "copy_impossible": 7, "no_border": 8}
+	want = map[string]float64{"form_refused": 2, "older_row": 5, "place_lost": 1, "damaged_copy": 5, "copy_not_found": 6, "copy_impossible": 7, "no_border": 8, "search_unanswered": 9}
 	if got := counted(); !maps.Equal(got, want) {
 		t.Errorf("after a takeover and two runs %v are counted, want %v", got, want)
 	}

@@ -1,0 +1,264 @@
+//go:build natslive && unix
+
+package slice
+
+import (
+	"maps"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/fanout/copywrite"
+	"github.com/sjawhar/envoy/internal/fanout/fanouttest"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+func TestAReturnAfterTheListHasEndedGetsTheDirectMailThatWaited(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		absence func(rig *rig, run *served, sessions []string) *served
+		gaps    []string // the one after the mail from before the absence, and the one after the mail from it
+	}{
+		{"its_owner_ran_all_along", func(rig *rig, run *served, sessions []string) *served {
+			run.ageLists(rig, sessions, time.Now().Add(-absence))
+			return run
+		}, []string{"", native.FanoutGapListChainBroken}},
+		{"an_owner_that_read_its_old_list", func(rig *rig, run *served, sessions []string) *served {
+			run.stop()
+			rig.ageLists(sessions, time.Now().Add(-absence))
+			return rig.begins("second")
+		}, []string{native.FanoutGapRowLost, ""}},
+		{"an_owner_after_its_record_had_gone", func(rig *rig, run *served, sessions []string) *served {
+			run.stop()
+			rig.ageLists(sessions, time.Now().Add(-absence))
+			rig.keeping.Lock()
+			rig.stored = nil
+			rig.keeping.Unlock()
+			return rig.begins("second")
+		}, []string{native.FanoutGapRowLost, native.FanoutGapListChainBroken}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newRig(t)
+			from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "settled on the old path")}
+			stayed, moved := rig.name(0), rig.name(1)
+			sessions := []string{stayed, moved}
+			headers := map[string]nats.Header{stayed: {}, moved: {fromHeader: {from.LogID + "/" + jsonNumber(from.Seq)}}}
+			list := func(write int) {
+				for _, session := range sessions {
+					header := maps.Clone(headers[session])
+					header[fanouttest.FixtureListWriteHeader] = []string{writeID(write)}
+					rig.writes[session] = 0
+					rig.entry(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Change: 2}, header)
+				}
+			}
+			want := map[string][]string{}
+			mail := func(text string) (last uint64) {
+				for _, session := range sessions {
+					last = rig.mail(session, text)
+					want[session] = append(want[session], jsonNumber(last))
+				}
+				return last
+			}
+			run := rig.begins("first")
+			list(1)
+			stands := rig.mail(rig.foreign(), "the first message that stands")
+			before := mail("before the absence")
+			for _, session := range sessions {
+				rig.untilEntries(session, want[session]...)
+			}
+			rig.passed(before)
+			run = c.absence(rig, run, sessions)
+			rig.endLogBelow(stands)
+			rig.passed(mail("while it is away"))
+			list(99)
+			mail("after the return")
+			for _, session := range sessions {
+				told := []string{want[session][0], c.gaps[0], want[session][1], c.gaps[1], want[session][2]}
+				rig.untilEntries(session, slices.DeleteFunc(told, func(gap string) bool { return gap == "" })...)
+			}
+		})
+	}
+}
+
+func TestAReturnWithMailStillInLine(t *testing.T) {
+	for _, c := range []struct {
+		name              string
+		refused, newOwner bool
+		want              func(before, inLine, away, after string) []string
+	}{
+		{"refused", true, false, func(before, inLine, _, after string) []string {
+			return []string{before, native.FanoutGapListChainBroken, inLine, after}
+		}},
+		{"refused_and_a_new_owner", true, true, func(before, inLine, _, after string) []string {
+			return []string{before, native.FanoutGapRowLost, inLine, after}
+		}},
+		{"on_its_way", false, false, func(before, inLine, away, after string) []string {
+			return []string{before, inLine, away, native.FanoutGapListChainBroken, after}
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			rig := newRig(t)
+			name := rig.name(0)
+			list := func(write int, topics ...string) uint64 {
+				rig.writes[name] = 0
+				return rig.entry(fanouttest.FixtureListEntry{Session: name, Kind: route.EntryList, Topics: topics, Change: 1}, nats.Header{fanouttest.FixtureListWriteHeader: {writeID(write)}})
+			}
+			slow := &slowWriter{}
+			run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) { slow.Writer, d.Writer = d.Writer, slow })
+			run.begin()
+			list(1, topic)
+			before := rig.publish(topic, "before the absence")
+			rig.untilEntries(name, jsonNumber(before))
+			if c.refused {
+				rig.capMailboxes(1)
+			} else {
+				slow.waits(true)
+			}
+			inLine := rig.publish(topic, "on a topic that the new list does not name")
+			if c.refused {
+				testwait.Until(t, "the mark of the refused copy", func() (bool, bool) { has := rig.hasMark(name); return has, has })
+			} else {
+				run.untilSession(name, "the copy to be on its way", func(s *session) bool { return s.inLine(inLine + 1) })
+			}
+			ended := time.Unix(0, rig.logTime(inLine)+1).Add(-look.Kept)
+			if c.newOwner {
+				run.stop()
+				rig.ageLists([]string{name}, ended)
+				run = rig.begins("second")
+			} else {
+				run.ageLists(rig, []string{name}, ended)
+			}
+			rig.publish(topic, "on the topic, while it is away")
+			away := rig.mail(name, "while it is away")
+			list(99)
+			if c.refused {
+				rig.passed(rig.mail(rig.foreign(), "the new list is in force"))
+				rig.capMailboxes(-1)
+			} else {
+				run.untilSession(name, "the first list to wait for the copy", func(s *session) bool { return s.starting() != nil && !s.starting().asked })
+				slow.waits(false)
+			}
+			after := rig.mail(name, "after the return")
+			stop := time.AfterFunc(8*time.Second, func() { // TMPDUMP
+				run.core.r.queue.put(func() {
+					s := run.core.sessions[name]
+					t.Logf("TMPDUMP open=%d sent=%v starts=%d settling=%v judged=%v behind=%+v stood=%+v gapFirst=%v writing=%v row=%+v", len(s.open), s.sent, len(s.starts), s.settling, s.judged, s.behind, s.stood, s.gapFirst, s.writing, s.row)
+					for _, st := range s.starts {
+						t.Logf("TMPDUMP start inLine=%v asked=%v list=%d", st.inLine, st.asked, st.list.Entry.Seq)
+					}
+					for _, o := range s.open {
+						t.Logf("TMPDUMP open seq=%d own=%v kind=%v stood=%v unjudged=%v", o.m.Seq, o.own, o.copy.Kind, o.stood, o.unjudged)
+					}
+				})
+			})
+			defer stop.Stop()
+			rig.untilEntries(name, c.want(jsonNumber(before), jsonNumber(inLine), jsonNumber(away), jsonNumber(after))...)
+		})
+	}
+}
+
+// slowWriter holds every copy back while it waits, in its order.
+type slowWriter struct {
+	Writer
+
+	mu      sync.Mutex
+	holds   bool
+	waiting []func()
+}
+
+func (w *slowWriter) Send(c route.Copy, m route.Message, done func(copywrite.Result)) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.holds {
+		w.waiting = append(w.waiting, func() { w.Writer.Send(c, m, done) })
+		return
+	}
+	w.Writer.Send(c, m, done)
+}
+
+func (w *slowWriter) waits(holds bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.holds = holds
+	for _, send := range w.waiting {
+		send()
+	}
+	w.waiting = nil
+}
+
+func TestAReplacedSessionThatIsOpenedAgainGetsNothingThatItsSuccessorGot(t *testing.T) {
+	rig := newRig(t)
+	replaced, next := rig.name(0), rig.name(1)
+	run := rig.begins("first")
+	rig.list(replaced)
+	rig.list(next)
+	rig.handover(replaced, next, nil)
+	taken := rig.mail(replaced, "while the next one takes its mail")
+	rig.untilEntries(next, jsonNumber(taken))
+	rig.passed(taken)
+	run.stop()
+	rig.ageLists([]string{replaced}, time.Unix(0, rig.logTime(taken)+1).Add(-look.Kept))
+	waited := rig.mail(replaced, "once the handover has ended")
+	rig.writes[replaced] = 0
+	rig.entry(fanouttest.FixtureListEntry{Session: replaced, Kind: route.EntryList, Change: 1}, nats.Header{fanouttest.FixtureListWriteHeader: {writeID(99)}})
+	after := rig.mail(replaced, "between the list and the count")
+	rig.begins("second")
+	rig.untilEntries(replaced, native.FanoutGapRowLost, jsonNumber(waited), jsonNumber(after))
+	rig.untilEntries(next, jsonNumber(taken))
+}
+
+const absence = 73 * time.Hour
+
+func (r *rig) begins(process string) *served {
+	r.t.Helper()
+	run := r.served(r.take(process), nil)
+	run.begin()
+	return run
+}
+
+// ageLists has the sessions' lists stored at that time, in their rows and in the session records.
+func (r *rig) ageLists(sessions []string, stored time.Time) {
+	r.t.Helper()
+	at := stored.UnixNano()
+	r.keeping.Lock()
+	defer r.keeping.Unlock()
+	for _, session := range sessions {
+		row, _ := r.row(session)
+		row.List.StoredAt = at
+		r.put(r.rowKey(session), row)
+		for i := range r.stored {
+			if r.stored[i].Entry.Session == session {
+				r.stored[i].Entry.StoredAt = at
+			}
+		}
+	}
+}
+
+// ageLists does the same in the running slice, which keeps its lists and rows in memory.
+func (s *served) ageLists(r *rig, sessions []string, stored time.Time) {
+	r.t.Helper()
+	r.ageLists(sessions, stored)
+	at, aged := stored.UnixNano(), make(chan int, 1)
+	s.core.r.queue.put(func() {
+		var entries []route.ListEntry
+		for _, name := range sessions {
+			session := s.core.sessions[name]
+			for i := range session.lists {
+				session.lists[i].Entry.StoredAt = at
+				entries = append(entries, session.lists[i].Entry)
+			}
+			session.row.List.StoredAt = at
+		}
+		s.core.route.Load(entries)
+		aged <- len(entries)
+	})
+	if n := testwait.Receive(r.t, "the running slice to age its lists", aged); n != len(sessions) {
+		r.t.Fatalf("the running slice holds %d lists of %v, want one of each", n, sessions)
+	}
+}

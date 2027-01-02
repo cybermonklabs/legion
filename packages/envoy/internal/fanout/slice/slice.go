@@ -121,6 +121,8 @@ type OwnCopies interface {
 // Dependencies are what a slice works with. Mailboxes carries only leader reads of single entries. Without Wakes
 // the slice wakes nobody and owes no delivery_ready.
 type Dependencies struct {
+	// Stands is how long the present connection of Log still stands. Without it that has no end.
+	Stands    func() time.Duration
 	Log       jetstream.JetStream
 	Mailboxes jetstream.JetStream
 	State     State
@@ -251,6 +253,8 @@ type Counts struct {
 	// FormsRefused are the rows, marks and places that could not be written because their own form refused
 	// them, each time again.
 	FormsRefused int64
+	// SearchesUnanswered are the searches for a new session's waiting mail that ended without an answer.
+	SearchesUnanswered int64
 	// SetAside are the sessions that the slice set aside, each time again, by one of SetAsideCauses.
 	SetAside map[string]int64
 	// NoBorder are the daemon instructions that no session got because no border of instructions is set.
@@ -260,7 +264,7 @@ type Counts struct {
 type counters struct {
 	read, copies, covered, rows, olderRows, places, marks, marksEnded                      atomic.Int64
 	rowReads, rowsLost, passedNewer, looks, heldBack, missing, copyMissing, copyImpossible atomic.Int64
-	refused, ended, formsRefused, noBorder                                                 atomic.Int64
+	refused, ended, formsRefused, searchesUnanswered, noBorder                             atomic.Int64
 	forged, setAside                                                                       countByReason
 }
 
@@ -277,13 +281,15 @@ type Runner struct {
 	queue *queue
 	count counters
 	holds holds
+	own   *OwnMail
 	core  *core
-	done  chan struct{}
+
+	done chan struct{}
 }
 
 // New prepares a slice. It reads and writes nothing.
 func New(cfg Config, d Dependencies) *Runner {
-	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), done: make(chan struct{})}
+	r := &Runner{cfg: cfg.withDefaults(), d: d, queue: newQueue(), own: &OwnMail{js: d.Log, waiting: make(map[string][]uint64)}, done: make(chan struct{})}
 	r.core = newCore(r)
 	return r
 }
@@ -305,7 +311,7 @@ func (r *Runner) Counts() Counts {
 		RowReads: r.count.rowReads.Load(), RowsLost: r.count.rowsLost.Load(), PassedNewer: r.count.passedNewer.Load(), Looks: r.count.looks.Load(),
 		HeldBack: r.count.heldBack.Load(), CopiesMissing: r.count.copyMissing.Load(), CopiesImpossible: r.count.copyImpossible.Load(), MissingCopies: r.count.missing.Load(),
 		Refused: r.count.refused.Load(), Ended: r.count.ended.Load(), Forged: r.count.forged.all(),
-		FormsRefused: r.count.formsRefused.Load(), SetAside: r.count.setAside.all(), NoBorder: r.count.noBorder.Load(),
+		FormsRefused: r.count.formsRefused.Load(), SearchesUnanswered: r.count.searchesUnanswered.Load(), SetAside: r.count.setAside.all(), NoBorder: r.count.noBorder.Load(),
 	}
 }
 
