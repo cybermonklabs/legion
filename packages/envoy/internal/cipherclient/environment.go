@@ -197,8 +197,8 @@ func (e *MachineClientError) Unwrap() error { return e.Err }
 
 // NewMachineClient builds the client that trades the identity that the environment names, with the
 // environment's projects and key, for a login of session at the broker that the environment names.
-// It asks for no launcher credential, sends userAgent and follows no redirect of the broker. Each
-// error is a *MachineClientError.
+// It asks for no launcher credential and sends userAgent; like every Client, its trade follows no
+// redirect of the broker. Each error is a *MachineClientError.
 func NewMachineClient(getenv func(string) string, session, userAgent string) (*Client, error) {
 	subject, err := MachineIdentity(getenv)
 	if err != nil {
@@ -215,11 +215,9 @@ func NewMachineClient(getenv func(string) string, session, userAgent string) (*C
 	if err != nil {
 		return nil, &MachineClientError{MachineStepKey, err}
 	}
-	brokerHTTP := HTTPClient()
-	brokerHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	client, err := New(Config{
 		BrokerURL: cipheraddr.New(getenv(BrokerURLVar)), Key: key, Subject: subject, Session: session,
-		Projects: projects, NoLauncherCredential: true, UserAgent: userAgent, HTTP: brokerHTTP,
+		Projects: projects, NoLauncherCredential: true, UserAgent: userAgent, HTTP: HTTPClient(),
 	})
 	if err != nil {
 		return nil, &MachineClientError{MachineStepClient, err}
