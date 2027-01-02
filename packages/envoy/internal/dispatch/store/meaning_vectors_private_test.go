@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -128,7 +129,8 @@ func (p partitionedProject) attach(t *testing.T) {
 func (p partitionedProject) repair(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "every queued repair of a moved vector's owner to end", func() (int, bool) {
-		if _, err := RepairMeaningVectorOwners(t.Context(), p.db.Pool, 1000); err != nil {
+		_, err := RepairMeaningVectorOwners(t.Context(), p.db.Pool, 1000)
+		if err != nil && !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 			t.Fatal(err)
 		}
 		left := repairCount(t, p.db, `select count(*) from meaning_vectors_owner_repairs`)

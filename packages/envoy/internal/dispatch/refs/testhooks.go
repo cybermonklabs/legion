@@ -31,6 +31,9 @@ func init() {
 	})
 }
 
+// MarkTargetsInTreeForTest is markTargetsInTree, which BlockTargets asks for the needs of a plan.
+var MarkTargetsInTreeForTest = markTargetsInTree
+
 type keptCountHooks struct {
 	// BeforeCommit runs inside a unit that counted asks, after it wrote their counts and deleted
 	// their marks and before it commits.

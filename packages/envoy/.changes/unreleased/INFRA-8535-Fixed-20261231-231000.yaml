@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A send that `envoy-role-service` cannot finish after it handed the message to its stream of role mail is now `unavailable` with the reason `maybe_stored`. Before, the reason was missing, so the sender read that nothing was stored, and the same words under a new id reached the role's holder twice. `envoy_role_service_sends_total` counts such a send under the new reason `stores_maybe_stored`, and `stores_unavailable` now means that nothing was stored.
+time: 2026-12-31T23:10:00Z
+custom:
+  Issue: INFRA-8535

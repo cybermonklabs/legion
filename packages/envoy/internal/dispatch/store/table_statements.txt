@@ -93,7 +93,6 @@ ci_lane_covers duty | the commits whose CI was read whole after the tables that 
 ci_lane_head_holds duty | the commits whose CI is not yet trusted after the tables that CI events fill were switched on, and why
 ci_loss_interior_scan duty | how far a search for lost events inside a stream was | until no running build names it, then INFRA-10507 deletes it
 ci_loss_recovery duty | each search for reports that were lost in a gap, and how far it is
-ci_merged_head_runs observation | the check runs of a commit whose pull request has merged | until no running release reads or writes it, then INFRA-10506 deletes it
 ci_receipt_debts duty | each report of CI that Envoy took and that was not applied at once, and how far GitHub has been asked for it again
 ci_reconcile_passes event | each pass that reads at GitHub the CI of pull requests that the record of Envoy's listener lacks, with its cost and its end
 ci_repair_looks duty | at which state of a commit's CI record, and under which rules, the CI repair last looked for what it still has to read, and whether it found anything | nearest ci_head_evidence: only the intake raises that row and it may not be deleted, while a look may be deleted at any time and is made again
@@ -102,15 +101,19 @@ ci_repair_passes duty | when each pass of the CI repair that may send to GitHub 
 ci_repair_turns duty | for each installation of the app, which kind of CI read has the next turn when requests are short | nearest merge_window_reconcile_attempts: it holds when a repository had its turn, not which kind of read comes next
 ci_workflow_jobs observation | each job of a workflow run at GitHub, as GitHub last reported it
 ci_workflow_runs observation | each attempt of a workflow run at GitHub, as GitHub last reported it
+comment_acceptances judgement | that a session took a comment, so that no second one takes it | until a unique index on comment_deliveries says it, then INFRA-10505 deletes it | into comment_deliveries | nearest comment_deliveries: that index is not built yet
 comment_block_refs link | the links that each block of a comment contains, and since when | until one index holds the links of every text, then INFRA-10504 deletes it
 comment_block_state duty | which text of a comment its blocks were last made from, and whether that is owed again | until nodes hold the blocks of every text, then INFRA-10504 deletes it
 comment_block_texts text | the full text of each block of a comment at each revision that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+comment_block_texts_owed duty | the comments made from messages whose block texts still have to be stored, with the blocks that the message had | until the messages are comments, then INFRA-10495 deletes it | nearest comment_block_state: a later edit overwrites the digest there
 comment_blocks text | the blocks into which a comment's text divides, also those since removed, each with a short piece of its words and a name that a link can use | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 comment_deliveries delivery | each sending of a comment to a session or role, and how it ended
 comment_fallback_copies delivery | the second copies of a comment that an older build sent to a session or a role | until production holds no row of it, then INFRA-10507 deletes it
 comment_list_marks duty | for each comment of an issue or a document, the number that the comment list had when the comment last changed
 comment_mentions link | the sessions and roles that a comment names
-comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until graph_tuples holds its rows, then INFRA-10505 deletes it | into graph_tuples
+comment_parties_cursor duty | how far the walk is that gives older direct comments in the graph the two sides of their conversation | until no build writes one without them, then INFRA-187 deletes it | nearest key_fills: it serves the filling of projects alone
+comment_send_request_keys link | the repeat key with which a direct comment was sent | until comments has the column, then INFRA-10507 deletes it | into comments | replaces message_send_request_keys
+comment_thread_follows link | the choice of a session to follow a comment thread or to leave it; a session that only wrote in the thread has no row | until no release that writes it can run, then INFRA-10505 deletes it | into graph_tuples
 comment_watermarks duty | a number for each issue or document that rises with each change of its comments, so that a page can ask whether its list is current
 comments text | the comments: what was written, where it stands and what it answers
 commit_holds observation | whether a merge contains a commit
@@ -157,7 +160,8 @@ doc_room_state duty | for each document that was edited: its newest change, how 
 doc_settlements_pending duty | the documents that were edited and whose text still has to become a version
 doc_snapshots text | the state of a document at one of its changes, kept under a name | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 doc_updates text | the stored changes to a document, in the form in which editors send them, the oldest of which can join all the earlier ones | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
-document_block_texts text | the full text of each block of a document at each version that changed it | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
+document_block_text_compaction duty | how far the passes are that shorten the stored texts of older blocks, and whether they are paused | until nodes hold the blocks of every text, then INFRA-10504 deletes it | nearest artifact_version_pass_sweep: it holds one place in the versions
+document_block_texts text | the text of each block of a document at each version that changed it, a long past one as the place where it stands in its version | until nodes hold the blocks of every text, then INFRA-10504 deletes it | into graph_nodes
 document_block_versions duty | which version of a document its blocks were last made from, and what is owed on them | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_blocks text | the blocks into which a document's newest text divides, each with a name that a link can use | until the text that holds now stands in rows of its own, then INFRA-10515 deletes it
 document_edit_notices delivery | the notice, still to be sent, that a person changed a document
@@ -197,6 +201,7 @@ github_read_attempts duty | when each kind of reading at GitHub was last tried, 
 github_read_claims duty | which reading of a quoted piece of a file at GitHub runs now, so that no second one asks for the same | until duty_holds holds its rows, then INFRA-10507 deletes it | into duty_holds
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
+github_repository_observations observation | which number GitHub gave for a repository's name, and when | nearest github_repository_visibility: it holds only the last answer
 github_repository_visibility observation | whether a repository is public or private
 github_send_allowances duty | how many requests to GitHub, or passes of the CI repair that send them, each share used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
@@ -213,7 +218,6 @@ going_run_grants actor | the right of one run of the command bar to act for a pe
 going_run_steps text | the steps of a run of the command bar, in order: what the model said and called, and what the person decided on a plan
 going_runs node | each run of the command bar: the words, their author, and how it ended
 graph_backfill_horizon duty | for each rule of filling the graph, the place in the event log where the newest filling began | until every database has filled its graph, then INFRA-10507 deletes it
-graph_copies_run duty | how far the one run came that took the stored project and the stored visibility out of the links of document blocks | until production's key fill has ended, then INFRA-10507 deletes it
 graph_nodes node | every thing that has a name and a state in the graph, such as a comment, a question, a decision or a session
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next
@@ -289,7 +293,6 @@ merge_group_cancel_events observation | the reports of GitHub that decide whethe
 merge_group_cancel_runs observation | the workflow runs of a merge group that may have to be cancelled | until ci_workflow_runs holds its rows, then INFRA-10510 deletes it | into ci_workflow_runs
 merge_window_base_force_pushes observation | when each base branch was last replaced, made or deleted, or may have been, so that older file lists no longer count
 merge_window_base_moves_owed duty | the branches whose move could not be stored when GitHub reported it, so that older file lists still have to be marked as out of date
-merge_window_code_owners observation | the file that says who must review which paths of a repository
 merge_window_decision_inputs judgement | for each repository, a digest of the facts on which the merge window's last decisions rest, with their number and time
 merge_window_decisions judgement | whether the merge window lets a pull request merge, and who holds it
 merge_window_dispatch_changes duty | the changes of an issue, or of the issue of a pull request, that are not in merge_window_events yet
@@ -297,8 +300,6 @@ merge_window_event_gaps duty | each time that the merge window may have missed e
 merge_window_event_positions duty | how far in Envoy's stream the merge window is for each repository
 merge_window_event_stream duty | which stream of Envoy the merge window reads, and when it last had read all of it
 merge_window_events event | each change that could alter a decision of the merge window, with the times by which its delay is measured
-merge_window_file_bootstrap_budget duty | how many catch-up requests for file lists went to GitHub since the last whole hour without one
-merge_window_file_failures duty | when the reading of a pull request's list of files last failed, also where a later reading worked
 merge_window_label_writes event | each try of the merge window to set its label on a pull request or take it off, and how it ended
 merge_window_merge_groups observation | the merge groups that GitHub's queue made, and when each ended
 merge_window_mergeable_attempts duty | when an extra reading of whether a pull request can merge was last tried
@@ -318,6 +319,7 @@ message_blocks text | the blocks into which a message's text divides, also those
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
 message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
 messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
+moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
@@ -349,6 +351,9 @@ pull_request_deploys link | the deploy with which a pull request's merge went li
 pull_request_event_window_checks view | how the checks of a pull request's commit stand | from ci_check_runs, ci_check_suites, ci_workflow_runs, ci_workflow_jobs, ci_commit_statuses
 pull_request_former_heads observation | the commits that an open pull request had before its present one, and when it left each | until pull_request_item_heads stands and holds its rows, then INFRA-10506 deletes it
 pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
+pull_request_item_claim_marks duty | the pull requests whose claims have to be worked out again, with what a deleted row named | nearest pull_request_moves_owed: it says only that a pull request is owed
+pull_request_item_heads observation | every commit and branch that a pull request had | replaces pull_request_former_heads
+pull_request_items link | the issues that claim a pull request, kept also after its live row is gone | nearest pull_request_heads: its row goes with the live commit, and the claims outlast it
 pull_request_link_reads duty | the pull requests that have to be read at GitHub for the issue that they name
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub
@@ -446,10 +451,10 @@ suggestion_outcome_cursor duty | how far in the event log it is judged whether a
 table_copies duty | how far each one-time copy from an old table into a new one is, and whether both were equal at its end | nearest key_fills: each row there is a step of the key fill, so a copy there would keep that fill open
 table_copy_open duty | each text or row that such a copy does not have right yet, and why | nearest refs_forms_owed: it asks for a text to be read again, and a copy that differs must wait for a person
 task_progress_owed duty | the issues whose count of done tasks has to be made again
-task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
 text_tree_rebuild duty | how far the texts are parsed again for a new form
 text_trees view | the parsed form of a text, so that no page parses it again | from artifact_versions, comments, messages, broadcasts, asks, artifact_reviews, check_results, components, graph_nodes, graph_tuples
+user_agent_comment_thread_dismissed mark | that a person dismissed a conversation with a session that a comment began | until one table holds what a person marks on a session, then INFRA-10505 deletes it | replaces user_agent_thread_dismissed
 user_agent_pin mark | that a person pinned a session | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_read mark | how far a person read a session's conversation | until one table holds what a person marks on a session, then INFRA-10505 deletes it
 user_agent_reply_read mark | each single reply of a session that a person read after the point that user_agent_read holds | until one table holds what a person marks on a session, then INFRA-10505 deletes it

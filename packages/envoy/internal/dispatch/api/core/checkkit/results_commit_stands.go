@@ -14,45 +14,66 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks []displaymodel.CheckBlock) {
+type checkCommits struct {
+	check   *displaymodel.CheckBlock
+	results []displaymodel.CheckResult
+}
+
+func recordedCommits(checks []displaymodel.CheckBlock) []checkCommits {
+	var recorded []checkCommits
+	for index := range checks {
+		if check := &checks[index]; check.When != docs.CheckWhenBeforeMerge && len(check.Results) != 0 {
+			recorded = append(recorded, checkCommits{check: check, results: check.Results})
+		}
+	}
+	return recorded
+}
+
+func (c *ComparisonReader) runningCommits(ctx context.Context, checks []displaymodel.CheckBlock) []checkCommits {
+	if c.at != NoCommitNamed {
+		return nil
+	}
+	var running []checkCommits
+	for index := range checks {
+		check := &checks[index]
+		if !ReadsTheLiveDeploy(*check) {
+			continue
+		}
+		if build := c.runningBuildOf(ctx, *check); build.deploy != nil {
+			running = append(running, checkCommits{check: check, results: []displaymodel.CheckResult{build.asResult(check.IssueKey)}})
+		}
+	}
+	return running
+}
+
+func (c *ComparisonReader) answersFor(commits []checkCommits) {
+	c.answering = commits
+	clear(c.heldAsked)
+}
+
+func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, commits []checkCommits) {
 	if c.at != NoCommitNamed {
 		return
 	}
 	var keys [][3]string
 	planned := map[[3]string]bool{}
-	for index := range checks {
-		check := &checks[index]
-		if check.When == docs.CheckWhenBeforeMerge || len(check.Results) == 0 {
-			continue
-		}
-		compared := c.comparisonOf(ctx, check)
-		if compared.reason != "" || compared.unread != "" || compared.mergeUnread != "" ||
-			len(compared.bases) != 1 || compared.branchMerge.state == mergeAbsent {
-			continue
-		}
-		own := c.repos[check.IssueKey]
-		if !own.Answered || own.Repo == nil {
-			continue
-		}
-		repo := compared.at.asked(*own.Repo)
-		basis := compared.bases[0]
-		if basis.Repo != "" {
-			continue
-		}
-		if branch, read := c.defaultBranchIn(ctx, repo); read != delivery.RepositoryReadable || branch != basis.Branch {
-			continue
-		}
-		for _, result := range check.Results {
-			key := [3]string{repo, basis.Branch, result.CommitSHA}
-			if result.CommitRepo != nil || planned[key] ||
-				c.branchCommitRepositoryOf(ctx, check.IssueKey, nil, result.CommitRepoID, compared.at).other ||
-				compared.exactRefs[[3]string{strings.ToLower(repo), basis.Branch, result.CommitSHA}] {
+	for _, named := range commits {
+		check := named.check
+		compared := c.ofCheck(ctx, check, c.chosenFor(ctx, *check))
+		for _, result := range named.results {
+			target, _, decided := c.branchTargetOf(ctx, *check, compared, result)
+			if decided || target.exact {
 				continue
 			}
-			if _, answered := c.Commits[key]; answered {
+			key := [3]string{target.repo, target.basis.Branch, result.CommitSHA}
+			row := [3]string{strings.ToLower(target.repo), target.basis.Branch, result.CommitSHA}
+			if _, answered := c.Commits[key]; answered || planned[row] {
 				continue
 			}
-			planned[key] = true
+			if branch, read := c.defaultBranchIn(ctx, target.repo); read != delivery.RepositoryReadable || branch != target.basis.Branch {
+				continue
+			}
+			planned[row] = true
 			keys = append(keys, key)
 		}
 	}
@@ -78,12 +99,68 @@ func (c *ComparisonReader) prefetchBranchComparisons(ctx context.Context, checks
 	}
 }
 
+type heldQuestion struct {
+	compared    comparisonKey
+	repo, merge string
+}
+
+func (c *ComparisonReader) prefetchHolds(ctx context.Context, check displaymodel.CheckBlock, target branchTarget) {
+	asked := heldQuestion{compared: comparisonKeyFor(check, CiRepoScope(check)), repo: strings.ToLower(target.repo), merge: target.merge.commit}
+	if c.heldAsked[asked] {
+		return
+	}
+	c.heldAsked[asked] = true
+	var reads []*delivery.HoldRead
+	for _, named := range c.answering {
+		if comparisonKeyFor(*named.check, CiRepoScope(*named.check)) != asked.compared {
+			continue
+		}
+		compared := c.ofCheck(ctx, named.check, c.chosenFor(ctx, *named.check))
+		for _, result := range named.results {
+			if _, decided := c.standsWithoutBranch(ctx, *named.check, compared, result); decided {
+				continue
+			}
+			owner := c.branchCommitRepositoryOf(ctx, named.check.IssueKey, result.CommitRepo, result.CommitRepoID, compared.at)
+			if owner.other || !strings.EqualFold(owner.named, target.named) {
+				continue
+			}
+			at, _, decided := c.branchTargetOf(ctx, *named.check, compared, result)
+			if decided || at.exact || at.merge != target.merge || result.CommitSHA == at.merge.commit ||
+				c.onBranch(ctx, at.repo, at.basis.Branch, result.CommitSHA) != delivery.BranchCarries {
+				continue
+			}
+			key := holdKeyOf(at.repo, result.CommitSHA, at.merge.commit)
+			if _, answered := c.HoldAnswers[key]; answered || c.holdFetches[key] != nil {
+				continue
+			}
+			read := delivery.ReadStoredHold(ctx, c.server.Deps.Store.Pool, c.holdStore(ctx), at.repo, result.CommitSHA, at.merge.commit)
+			c.holdFetches[key] = read
+			if !read.Known() {
+				reads = append(reads, read)
+			}
+		}
+	}
+	fetchSideBySide(ctx, resultsReadConcurrency, len(reads), func(fetchCtx context.Context, index int) {
+		reads[index].AskGitHub(fetchCtx, c.server.Deps.ResultsGitHubForAPI())
+	})
+}
+
 func (c *ComparisonReader) commitStands(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
 ) model.ResultCommitStands {
+	target, stands, decided := c.branchTargetOf(ctx, check, compared, result)
+	if decided {
+		return stands
+	}
+	return c.onNamedBranch(ctx, check, target, result)
+}
+
+func (c *ComparisonReader) standsWithoutBranch(
+	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
+) (stands model.ResultCommitStands, decided bool) {
 	scope, valid := checkapply.RepoScope(check.CIRepo)
 	if !valid {
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit}, true
 	}
 	var scopedLinked string
 	if scope != "" {
@@ -92,58 +169,58 @@ func (c *ComparisonReader) commitStands(
 		if repo == "" {
 			own, answered := c.RepositoryOf(ctx, check.IssueKey)
 			if !answered {
-				return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+				return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}, true
 			}
 			if own != nil {
 				repo = *own
 			}
 		}
 		if !strings.EqualFold(scope, repo) {
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit}, true
 		}
 	}
 	if basis := compared.derivedAt(result); basis != nil {
-		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}, true
 	}
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
-		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
+		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}, true
 	}
 	if compared.unread == "" && compared.mergeUnread == "" {
 		switch compared.reason {
 		case model.ReasonNoPullRequestOrBranch, model.ReasonNotMerged, model.ReasonNoPullRequestOnBranches:
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: scopedLinked}
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: scopedLinked}, true
 		case model.ReasonRepositoryUnreadable, model.ReasonNoGitHubReader, model.ReasonReadFailed:
 			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason}
 			if check.When != docs.CheckWhenBeforeMerge {
 				stands.Repo = scopedLinked
 			}
-			return stands
+			return stands, true
 		}
 	}
 	if c.at != NoCommitNamed {
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit}, true
 	}
 	if check.When == docs.CheckWhenBeforeMerge || compared.mergeUnread != "" {
 		owner := c.commitRepositoryOf(ctx, check.IssueKey, result.CommitRepo)
 		if owner.linked != "" && core.RepositoryNotSeen(owner.read) {
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: branchReadReason(owner.read), Repo: owner.named}
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: branchReadReason(owner.read), Repo: owner.named}, true
 		}
 		if unread := cmp.Or(compared.mergeUnread, compared.unread); unread != "" {
 			stands := model.ResultCommitStands{Answer: model.CommitUnknown, Reason: unread}
 			if owner.linked != "" && c.discoveryFailedFor(check.IssueKey, strings.ToLower(owner.linked)) {
 				stands.Repo = owner.named
 			}
-			return stands
+			return stands, true
 		}
 		if owner.linked != "" {
-			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}, true
 		}
 		if reason := c.nothingReason(ctx, check.IssueKey); reason != model.ReasonNoPullRequestOrBranch {
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason}
+			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: reason}, true
 		}
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		return model.ResultCommitStands{Answer: model.CommitOtherCommit}, true
 	}
-	return c.onNamedBranch(ctx, check, compared, result)
+	return model.ResultCommitStands{}, false
 }
 
 func (c comparison) derivedAt(result displaymodel.CheckResult) *model.CheckBasis {
@@ -190,45 +267,63 @@ func (c *ComparisonReader) resultBasisAt(ctx context.Context, issueKey string, b
 	})
 }
 
-func (c *ComparisonReader) onNamedBranch(
+type branchTarget struct {
+	repo, named string
+	rowNamed    bool
+	basis       model.CheckBasis
+	merge       mergeAnswer
+	exact       bool
+}
+
+func (c *ComparisonReader) branchTargetOf(
 	ctx context.Context, check displaymodel.CheckBlock, compared comparison, result displaymodel.CheckResult,
-) model.ResultCommitStands {
+) (target branchTarget, stands model.ResultCommitStands, decided bool) {
+	if stands, decided := c.standsWithoutBranch(ctx, check, compared, result); decided {
+		return branchTarget{}, stands, true
+	}
 	exactRefs := compared.exactRefs
 	repo, answered := c.RepositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
-		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}
+		return branchTarget{}, model.ResultCommitStands{Answer: model.CommitUnknown, Reason: model.ReasonReadFailed}, true
 	}
-	walked, named, rowNamed := compared.at.asked(*repo), "", false
+	target.repo = compared.at.asked(*repo)
 	owner := c.branchCommitRepositoryOf(ctx, check.IssueKey, result.CommitRepo, result.CommitRepoID, compared.at)
 	if owner.other {
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
+		return branchTarget{}, model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}, true
 	}
 	if owner.linked != "" {
 		namesRepository := func(basis model.CheckBasis) bool {
 			return strings.EqualFold(basis.Repo, owner.named)
 		}
-		rowNamed = !slices.ContainsFunc(compared.bases, namesRepository) &&
+		target.rowNamed = !slices.ContainsFunc(compared.bases, namesRepository) &&
 			!slices.ContainsFunc(compared.linked, namesRepository)
 		compared = c.linkedBranchBases(ctx, check, owner.linked)
 		if len(compared.bases) == 0 {
 			if compared.reason == model.ReasonNotMerged {
-				return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}
+				return branchTarget{}, model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: owner.named}, true
 			}
-			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
+			return branchTarget{}, model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}, true
 		}
-		walked, named = owner.linked, owner.named
+		target.repo, target.named = owner.linked, owner.named
 	}
 	if compared.unread != "" {
-		return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: named}
+		return branchTarget{}, model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.unread, Repo: target.named}, true
 	}
-	merge := compared.branchMerge
-	if len(compared.bases) == 0 || merge.state == mergeAbsent {
-		return model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: named}
+	if len(compared.bases) == 0 || compared.branchMerge.state == mergeAbsent {
+		return branchTarget{}, model.ResultCommitStands{Answer: model.CommitOtherCommit, Repo: target.named}, true
 	}
+	target.basis, target.merge = compared.bases[0], compared.branchMerge
+	target.exact = exactRefs[[3]string{strings.ToLower(target.repo), target.basis.Branch, result.CommitSHA}]
+	return target, model.ResultCommitStands{}, false
+}
+
+func (c *ComparisonReader) onNamedBranch(
+	ctx context.Context, check displaymodel.CheckBlock, target branchTarget, result displaymodel.CheckResult,
+) model.ResultCommitStands {
+	walked, named, basis, merge := target.repo, target.named, target.basis, target.merge
 	defaultBranch, read := c.defaultBranchIn(ctx, walked)
-	basis := compared.bases[0]
 	var answer delivery.BranchAnswer
-	if exactRefs[[3]string{strings.ToLower(walked), basis.Branch, result.CommitSHA}] {
+	if target.exact {
 		answer = c.onExactBranch(ctx, walked, basis.Branch, result.CommitSHA)
 	} else {
 		answer = c.onBranch(ctx, walked, basis.Branch, result.CommitSHA)
@@ -242,6 +337,7 @@ func (c *ComparisonReader) onNamedBranch(
 		case mergeUnknown:
 			answer = delivery.BranchUnknown
 		case mergeHeld:
+			c.prefetchHolds(ctx, check, target)
 			switch c.holds(ctx, walked, result.CommitSHA, merge.commit) {
 			case delivery.DoesNotHold:
 				answer = delivery.BranchDoesNotCarry
@@ -250,7 +346,7 @@ func (c *ComparisonReader) onNamedBranch(
 			}
 		}
 		if answer == delivery.BranchCarries {
-			if rowNamed {
+			if target.rowNamed {
 				basis.Repo = named
 			}
 			return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &basis}

@@ -28,6 +28,7 @@ export type AuthScheme = "Bearer" | "DPoP";
 export interface RequestCredential {
   readonly scheme: AuthScheme;
   readonly allowAnonymousFallback?: false;
+  readonly mayReadPastTime?: false;
   headers(
     method: string,
     url: string,

@@ -6,19 +6,9 @@ import (
 	"github.com/sjawhar/envoy/cipherfake/accountsession"
 )
 
-type (
-	AccountSessionRig    = accountsession.Rig
-	AccountSessionTunnel = accountsession.Tunnel
-)
+type AccountSessionRig = accountsession.Rig
 
-const (
-	AccountSessionWriterService = accountsession.WriterService
-	AccountSessionWriterAccount = accountsession.WriterAccount
-)
-
-func NewAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
-	return accountsession.NewRig(t, account)
-}
+const AccountSessionWriterAccount = accountsession.WriterAccount
 
 func NewProcessAccountSessionRig(t testing.TB, account string) *AccountSessionRig {
 	return accountsession.NewProcessRig(t, account)

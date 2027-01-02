@@ -1,10 +1,6 @@
 import { type BrokerEnvironment, usesTokenFile } from "@legion/cipher-client/environment";
 import { isOfTradeAfter, lastTradeBegun } from "@legion/cipher-client/token-client";
-import {
-  type CanonicalScope,
-  decodeRoleRequestAuthority,
-  encodeRoleRequestAuthority,
-} from "@legion/contracts/envoy-native";
+import type { CanonicalScope } from "@legion/contracts/envoy-native";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { type BrokerSessionName, sessionName } from "../broker-credential";
@@ -24,12 +20,15 @@ import {
   keepNatsCredential,
   type NatsToken,
   type NatsTokenFunctions,
+  rightsOf,
   type SessionNatsCredential,
   sessionNatsCredential,
   sharedTokenFunctions,
+  type TokenRights,
   TRADE_DEADLINE_MS,
   untilReplaced,
 } from "../nats-credential";
+import { logNatsOutages } from "../nats-outage";
 import { type NativeClock, systemClock } from "./clock";
 import type { PathNeed, SignedIn } from "./mail-connection";
 import { type OtherPath, OtherPathError, otherPathOf } from "./mail-path";
@@ -43,11 +42,6 @@ export interface BrokerSignInOptions {
   readonly warn: (text: string) => void;
   readonly dial?: (options: ConnectionOptions) => Promise<NatsConnection>;
   readonly clock?: NativeClock;
-}
-
-interface Rights {
-  readonly scope: CanonicalScope;
-  readonly text: string;
 }
 
 export function brokerSignIn(
@@ -64,6 +58,14 @@ export function brokerSignIn(
     }
   };
   const { clock = systemClock } = options;
+  const watched = (connection: NatsConnection): NatsConnection => {
+    logNatsOutages(connection, {
+      session: () => sessionName(session),
+      log: warn,
+      clock: dialClock(clock),
+    });
+    return connection;
+  };
   const open = async (
     broker: SessionNatsCredential,
     signal: AbortSignal | undefined,
@@ -106,7 +108,7 @@ export function brokerSignIn(
   return async (signal, need) => {
     if (usesTokenFile(env)) {
       const connection = await open(sessionNatsCredential(env, session), signal);
-      return { connection, rights: undefined, current: () => true };
+      return { connection: watched(connection), rights: undefined, current: () => true };
     }
     for (;;) {
       signal?.throwIfAborted();
@@ -143,7 +145,7 @@ export function brokerSignIn(
       }
       if (!isTaken) continue;
       return {
-        connection,
+        connection: watched(connection),
         rights: own.rights(),
         pathChange: own.pathChange,
         otherPath: own.otherPath,
@@ -175,7 +177,7 @@ function tokensOfOneRights(
   readonly onOtherPath: (tell: () => void) => void;
   readonly refresh: (signal: AbortSignal) => Promise<boolean>;
 } {
-  let first: { readonly rights: Rights | undefined } | undefined;
+  let first: { readonly rights: TokenRights | undefined } | undefined;
   let onOthers: (() => void) | undefined;
   let onOtherPath = () => {};
   let pending: Promise<NatsToken> | undefined;
@@ -295,17 +297,4 @@ function dialClock(clock: NativeClock): NatsDialClock {
     },
     arm: (ms, expire) => clock.setTimer(ms, expire),
   };
-}
-
-function rightsOf(snapshot: NatsToken | undefined): Rights | undefined {
-  if (snapshot?.token.authority == null) return undefined;
-  try {
-    const authority = decodeRoleRequestAuthority(
-      JSON.stringify({ scope: snapshot.token.authority })
-    );
-    if (!("scope" in authority)) return undefined;
-    return { scope: authority.scope, text: encodeRoleRequestAuthority(authority) };
-  } catch {
-    return undefined;
-  }
 }

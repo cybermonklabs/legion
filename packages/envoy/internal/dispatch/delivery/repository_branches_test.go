@@ -488,7 +488,7 @@ func TestADefaultBranchCorrectsItsFinishedPullRequestsInBatches(t *testing.T) {
 			if _, err := tx.Exec(ctx, `update repository_default_branches set default_branch = $2, read_at = now() where repo = $1`, repo, branch); err != nil {
 				return err
 			}
-			_, err := appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, repo, 0, pulls)
+			_, err := appendFinalizedEvents(ctx, tx, broker, finalizedCorrections, []any{repo, 0, pulls})
 			return err
 		})
 	}
