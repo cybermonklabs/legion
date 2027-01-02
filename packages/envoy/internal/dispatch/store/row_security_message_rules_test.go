@@ -587,10 +587,10 @@ func TestTheLastStepAddsToWhatAnEventHolds(t *testing.T) {
 
 // TestNoStepShowsARowWhoseSourceIsClosed: two other steps give a whole row a further source. The event of an answer to a message
 // takes that message's keys, and the kept answer of a broadcast those of the broadcast, beside what each held. Where the source
-// is closed the row is closed too after the first batch, and it is never without keys.
+// is closed the row is closed too at the end, and after no batch is it without keys.
 func TestNoStepShowsARowWhoseSourceIsClosed(t *testing.T) {
 	t.Parallel()
-	database, _ := openDirectPostStore(t)
+	database, request := openDirectPostStore(t)
 	changeRow(t, database, `insert into projects (key, name, default_assignee, visibility, owner) values ('DIRGONE', 'direct gone', 'alice', 'private', 'alice')`)
 	const asked, answer, sent, copied = "9f000000-0000-4000-8000-0000000000a1", "9f000000-0000-4000-8000-0000000000a2", "9f000000-0000-4000-8000-0000000000a3", "9f000000-0000-4000-8000-0000000000a4"
 	const answers = `{"kind":"session","id":"direct-public"}`
@@ -612,12 +612,15 @@ func TestNoStepShowsARowWhoseSourceIsClosed(t *testing.T) {
 	if !found {
 		t.Fatal("no step gives a kept answer the keys of its broadcast")
 	}
+	closedKeys := map[string]string{"events": "{!,DIRGONE,DIRPRIV}", "request_keys": "{!,DIRGONE,DIRPRIV,DIRPUB}"}
 	for _, step := range []keyFill{RowSecurityClasses.replyPreviews(), keptAnswers} {
 		changeRow(t, database, `insert into key_fills (table_name) values ($1) on conflict (table_name) do update set started_at = null, done_at = null, next_block = 0, stale = 0`, step.progress)
 		batches := 0
 		if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, watchedStep(step, func() {
-			if batches++; batches == 1 {
-				contentWant(t, database, `select target_project_keys::text from `+step.table+` where target_project_keys && '{DIRGONE}' or target_project_keys is null`, "{!,DIRGONE,DIRPRIV}")
+			batches++
+			contentWant(t, database, `select count(*) || ' ' || count(*) filter (where target_project_keys is null) from `+step.table+` where target_project_keys && '{DIRGONE}' or target_project_keys is null`, "1 0")
+			if readsRow(t, request, Viewer{Person: "erin", Open: true, Sees: publicProjectAlone}, "events", "id = $1::bigint", event) {
+				t.Errorf("after %d batches of the step %s a full member who sees the public project alone reads the event of the answer", batches, step.progress)
 			}
 		})); err != nil {
 			t.Fatalf("the step %s: %v", step.progress, err)
@@ -625,6 +628,7 @@ func TestNoStepShowsARowWhoseSourceIsClosed(t *testing.T) {
 		if batches == 0 {
 			t.Errorf("the step %s ran no batch", step.progress)
 		}
+		contentWant(t, database, `select target_project_keys::text from `+step.table+` where target_project_keys && '{DIRGONE}'`, closedKeys[step.table])
 		contentWant(t, database, `select (done_at is not null)::text from key_fills where table_name = '`+step.progress+`'`, "true")
 	}
 }
