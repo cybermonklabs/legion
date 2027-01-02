@@ -40,7 +40,6 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses, sta
 	// pending stop. Each one that the log takes also settles the evidence it was holding back, so
 	// the stop is read again after them, and a request that stopped being pending is refused.
 	if e.closes.owes(r.Session) {
-		e.retryCloses(ctx, r.Session)
 		if status, err = e.pendingStop(ctx, r); err != nil {
 			return nil, err
 		}
