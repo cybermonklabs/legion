@@ -177,15 +177,16 @@ func (r *architectFailureScenario) retry(token claim.Token) {
 	if !ok {
 		r.t.Fatalf("retry %s: the daemon has no supervisor for the claim", token)
 	}
-	var due time.Time
-	waitArchitectScenario(r.t, "claim to schedule its next retry", func() bool {
-		if wake := machine.WaitingWake(); wake != nil {
-			due = wake.At
+	starts := len(r.runtime.launches(token))
+	waitArchitectScenario(r.t, "next launch of "+string(token), func() bool {
+		if len(r.runtime.launches(token)) > starts {
 			return true
 		}
-		return false
+		if machine.LaunchParkedAt(machine.Published().Generation) {
+			r.clock.fireNext()
+		}
+		return len(r.runtime.launches(token)) > starts
 	})
-	r.clock.advanceTo(due)
 }
 
 func (r *architectFailureScenario) controllerNotices() []listenerPublish {
