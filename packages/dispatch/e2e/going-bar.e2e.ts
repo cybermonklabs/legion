@@ -338,19 +338,16 @@ test("the bar opened on a project page that has not settled survives that page's
 
   try {
     const page = await context.newPage();
-    const sources = await holdFirstRequest(
-      page,
-      /\/api\/v1\/projects\/[^/]+\/architecture-sources$/u
-    );
+    const artifacts = await holdFirstRequest(page, /\/api\/v2\/projects\/CORE\/artifacts\?/u);
 
     await page.goto("/projects/CORE");
-    const heldSources = await sources.held;
+    const heldArtifacts = await artifacts.held;
     await pressOnceTheShellListens(page, "/");
     await expect(bar(page)).toBeVisible();
     const box = page.getByRole("combobox", { name: "Search" });
     await expect(box).toBeVisible();
 
-    await heldSources.continue();
+    await heldArtifacts.continue();
     await expect(page).toHaveURL(/\/projects\/CORE\/issues$/);
 
     await expect(bar(page)).toBeVisible();

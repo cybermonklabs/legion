@@ -11,14 +11,7 @@
 import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
-import {
-  createAsk,
-  createIssue,
-  createProject,
-  putArchitectureSource,
-  syncArchitectureSource,
-} from "./api";
-import { seedFakeGithub } from "./fake-github-helpers";
+import { createAsk, createIssue, createProject } from "./api";
 import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
 import { pressChord } from "./keyboard";
@@ -120,37 +113,6 @@ const listTest = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "List palette" });
   return { issue: issue.key, project: "CORE" };
-});
-
-const architectureTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: { "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n" },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
-  return { project: "CORE" };
-});
-
-const nestedArchitectureTest = stubbed(async () => {
-  await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: {
-        "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n",
-        "web.md": "---\ntitle: Web\nparent: platform\n---\nThe SPA.\n",
-      },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  expect((await syncArchitectureSource("CORE", "legion/arch")).last_error).toBeNull();
-  return { project: "CORE" };
 });
 
 test("a failed palette search keeps its Retry action", async ({ page, scene }) => {
@@ -439,32 +401,6 @@ test("below xl the margin is the route's own sheet, so Shift+M and its row chang
   expect(await stored()).toBe(before);
 });
 
-architectureTest(
-  "the Architecture tab offers its focused component's Open row, and not its movement keys",
-  async ({ page, scene }) => {
-    await page.goto(`/projects/${scene.project}/architecture`);
-    const row = page.locator('[data-component-row="platform"]');
-    await expect(row).toBeVisible();
-    await page.locator("body").focus();
-    await page.keyboard.press("j");
-    await expect(row).toBeFocused();
-
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
-      name: "Actions",
-    });
-    const open = actions.getByRole("option", {
-      name: "Open the focused component: its children, else its details",
-    });
-    await expect(open).toHaveCount(1);
-    for (const absent of ["Next component", "Previous component"]) {
-      await expect.soft(actions.getByRole("option", { name: absent })).toHaveCount(0);
-    }
-    await open.click();
-    await expect(page).toHaveURL(/\/projects\/CORE\/architecture\?component=platform$/);
-  }
-);
-
 test("Keyboard shortcuts is a row that opens its own dialog, and a project is a row of the bar itself", async ({
   page,
   scene,
@@ -509,30 +445,6 @@ test("the arrows keep the highlighted row in view when the list is longer than t
   );
   await expect(last).toBeInViewport();
 });
-
-nestedArchitectureTest(
-  "a nested Architecture level offers Up one level, and not the keys that move into children",
-  async ({ page, scene }) => {
-    await page.goto(`/projects/${scene.project}/architecture?component=platform`);
-    const row = page.locator('[data-component-row="web"]');
-    await expect(row).toBeVisible();
-    await page.locator("body").focus();
-    await page.keyboard.press("j");
-    await expect(row).toBeFocused();
-
-    await page.keyboard.press(`${await modKey(page)}+k`);
-    const actions = page.getByRole("dialog", { name: "Search" }).getByRole("group", {
-      name: "Actions",
-    });
-    const up = actions.getByRole("option", { name: "Up one level" });
-    await expect(up).toHaveCount(1);
-    await expect(
-      actions.getByRole("option", { name: "Into the focused component's children" })
-    ).toHaveCount(0);
-    await up.click();
-    await expect(page).toHaveURL(/\/projects\/CORE\/architecture$/);
-  }
-);
 
 test("on a short window the palette fits the screen and each highlighted row shows whole", async ({
   page,

@@ -1,0 +1,46 @@
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+bun_test(
+    name = "bun_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "web/frame.test.ts",
+        "web/source-link.test.ts",
+    ],
+    data = [
+        "web/frame.ts",
+        "web/source-link.ts",
+    ],
+)
+
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    timeout = "short",
+    data = glob([
+        "src/**/*.ts",
+        "web/**/*.ts",
+    ]) + [
+        "package.json",
+        "tsconfig.json",
+        "//packages/dispatch:web/explorer.ts",
+    ],
+)
+
+filegroup(
+    name = "srcs",
+    srcs = glob(
+        [
+            "src/**",
+            "web/**",
+        ],
+        exclude = ["**/*.test.ts"],
+    ) + ["package.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)

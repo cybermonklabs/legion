@@ -2277,6 +2277,7 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 		"index.html": "<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>Dispatch</title>\n<script>" + indexScript +
 			"</script>\n<script type=\"module\" src=\"/assets/app.js\"></script>\n</head><body><div id=\"root\"></div></body></html>\n",
 		"other.html":    "<!doctype html>\n<html><head><script>" + firstScript + "</script></head><body><script>" + otherScript + "</script></body></html>\n",
+		"explorer.html": "<!doctype html><title>Stack Explorer</title><script src=\"/assets/app.js\"></script>",
 		"assets/app.js": "console.log(\"app\");\n",
 		"favicon.svg":   "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>\n",
 		"robots.txt":    "User-agent: *\nDisallow:\n",
@@ -2314,6 +2315,10 @@ func TestEveryPageAndFileCarriesItsSecurityHeaders(t *testing.T) {
 		{"GET /issues/ACME-1/artifact/spec.md", serve(http.MethodGet, "/issues/ACME-1/artifact/spec.md", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET /issues/ACME-1/conversation", serve(http.MethodGet, "/issues/ACME-1/conversation", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET /other.html", serve(http.MethodGet, "/other.html", nil), http.StatusOK, framedByNoSite, []string{firstScript, otherScript}},
+		{"GET /explorer.html", serve(http.MethodGet, "/explorer.html", nil), http.StatusOK, pageFrame{policy: "frame-ancestors 'self'"}, nil},
+		{"GET /explorer.html with a query", serve(http.MethodGet, "/explorer.html?view=one", nil), http.StatusOK, pageFrame{policy: "frame-ancestors 'self'"}, nil},
+		{"HEAD /explorer.html", serve(http.MethodHead, "/explorer.html", nil), http.StatusOK, pageFrame{policy: "frame-ancestors 'self'"}, nil},
+		{"GET /%65xplorer.html", serve(http.MethodGet, "/%65xplorer.html", nil), http.StatusOK, framedByNoSite, nil},
 		{"HEAD /", serve(http.MethodHead, "/", nil), http.StatusOK, framedByNoSite, []string{indexScript}},
 		{"GET / revalidated", serve(http.MethodGet, "/", http.Header{"If-None-Match": {root.Header().Get("ETag")}}), http.StatusNotModified, framedByNoSite, []string{indexScript}},
 	} {

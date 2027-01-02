@@ -1479,6 +1479,12 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
   {
+    queryKey: ["project"],
+    matchesKey: (key) =>
+      key[2] === "explorer-bytes" || (key[2] === "artifacts" && key[3] === "explorer"),
+    discardData: true,
+  },
+  {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",
     discardData: true,

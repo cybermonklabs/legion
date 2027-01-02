@@ -1,16 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { ArchitectureSource, IssueSummary } from "@legion/contracts";
+import type { IssueSummary } from "@legion/contracts";
 import { IDEMPOTENCY_KEY_COMMITTED } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_WEB_READ_HEADER } from "@legion/contracts/dispatch-api-limits";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import {
-  act,
-  render,
-  screen,
-  waitFor,
-  waitForElementToBeRemoved,
-  within,
-} from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { Window as HappyWindow } from "happy-dom";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
@@ -26,13 +22,12 @@ import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api, notOfferedYetError } from "../../api/client";
-import {
-  membersQuery,
-  projectAccessQuery,
-  projectArchitectureSourcesQuery,
-  projectAsksWaitingCountQuery,
-} from "../../api/queries";
+import { accessChangeReads } from "../../api/event-refresh";
+import type { Result } from "../../api/paths";
+import { membersQuery, projectAccessQuery, projectAsksWaitingCountQuery } from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
+import { refreshQueries } from "../../api/query-refresh";
+import { backgroundRead, readingAs } from "../../api/read-purpose";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -56,16 +51,22 @@ function LocationProbe() {
     <output data-testid="location">
       {location.pathname}
       {location.search}
+      {location.hash}
     </output>
   );
 }
 
-function GoBack(): ReactNode {
+function HistoryButtons(): ReactNode {
   const navigate = useNavigate();
   return (
-    <button onClick={() => navigate(-1)} type="button">
-      Go back
-    </button>
+    <>
+      <button onClick={() => navigate(-1)} type="button">
+        Go back
+      </button>
+      <button onClick={() => navigate(1)} type="button">
+        Go forward
+      </button>
+    </>
   );
 }
 
@@ -83,7 +84,7 @@ function renderPage(
   ],
   login: string | null = "alice",
   blockedOnYou = 0,
-  sources: ArchitectureSource[] | ApiError | "pending" = [],
+  artifacts: ArtifactV2[] | ApiError | "pending" = [],
   memberKind: "full" | "restricted" = "full",
   beforeMe?: () => void | Promise<void>,
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -130,23 +131,33 @@ function renderPage(
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
-    items: [],
-    limit: 200,
-    offset: 0,
-    total: 0,
-  });
-  const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
-  if (sources === "pending") {
-    listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
-  } else if (sources instanceof ApiError) {
-    listProjectArchitectureSources.mockRejectedValue(sources);
+  const listProjectArtifacts = spyOn(api, "listProjectArtifacts");
+  if (artifacts === "pending") {
+    listProjectArtifacts.mockImplementation(() => Promise.withResolvers<never>().promise);
+  } else if (artifacts instanceof ApiError) {
+    listProjectArtifacts.mockRejectedValue(artifacts);
   } else {
-    listProjectArchitectureSources.mockResolvedValue(sources);
+    listProjectArtifacts.mockResolvedValue(artifactPage(artifacts));
   }
-  const getArchitecture = spyOn(api, "getArchitecture").mockImplementation(
-    () => Promise.withResolvers<never>().promise
+  answerRequests(
+    http.get(
+      "/api/v2/artifacts/:id/versions/:number",
+      () => new Response(Uint8Array.of(31, 139, 8))
+    )
   );
+  const { fetch: browserFetch } = (window as unknown as HappyWindow).happyDOM.settings;
+  const priorInterceptor = browserFetch.interceptor;
+  browserFetch.interceptor = {
+    ...priorInterceptor,
+    async beforeAsyncRequest(context) {
+      if (new URL(context.request.url).pathname === "/explorer.html") {
+        return new context.window.Response("<!doctype html><title>Fake viewer</title>", {
+          headers: { "Content-Type": "text/html" },
+        });
+      }
+      return priorInterceptor?.beforeAsyncRequest?.(context);
+    },
+  };
   const entries = typeof path === "string" ? [path] : [...path];
   const view = render(
     <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
@@ -154,7 +165,7 @@ function renderPage(
         <KeymapProvider>
           <ProjectPage />
           <LocationProbe />
-          {entries.length > 1 ? <GoBack /> : null}
+          {entries.length > 1 ? <HistoryButtons /> : null}
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>,
@@ -162,8 +173,7 @@ function renderPage(
   );
   const restore = () => {
     view.unmount();
-    getArchitecture.mockRestore();
-    listProjectArchitectureSources.mockRestore();
+    browserFetch.interceptor = priorInterceptor;
     getProjectAsksWaitingCount.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
@@ -173,7 +183,6 @@ function renderPage(
     getMe.mockRestore();
   };
   return {
-    listProjectArchitectureSources,
     getProjectAsksWaitingCount,
     getMyState,
     boardIssues,
@@ -1545,28 +1554,48 @@ test("a person is not removed while Dispatch is sending their machine-login appr
   }
 });
 
-const coreSource: ArchitectureSource = {
-  branch: "main",
-  components: 0,
+type ProjectArtifactPage = Result<"/api/v2/projects/{key}/artifacts", "get">;
+
+function artifactPage(items: ArtifactV2[]): ProjectArtifactPage {
+  return { items, limit: 200, offset: 0, total: items.length };
+}
+
+const explorerName = "stack-explorer.example.engine.json.gz";
+const coreExplorer: ArtifactV2 = {
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  enabled: true,
-  last_commit: null,
-  last_error: null,
-  last_sync_at: null,
+  id: "explorer",
+  issue_key: null,
+  kind: "file",
+  latest_version: 2,
+  latest_version_at: "2026-09-10T00:00:00Z",
+  latest_version_size: 3,
+  name: explorerName,
+  primary: false,
   project: "CORE",
-  repo: "legion/legion",
+  ref_key: `CORE/${explorerName}`,
+  session_id: null,
+  slug: explorerName,
+  unsettled: null,
+  version_count: 2,
 };
 
-test("the bare project path opens on Architecture when the project has sources, forwarding nothing, from one read", async () => {
+const coreSourceFile: ArtifactV2 = {
+  ...coreExplorer,
+  id: "source",
+  name: "stack-explorer.example.engine.source.json.gz",
+};
+
+test("the bare project path opens on Architecture when a project file supplies the explorer", async () => {
   const user = userEvent.setup();
-  const page = renderPage("/projects/CORE", undefined, "alice", 0, [
-    coreSource,
-    { ...coreSource, repo: "acme/infra" },
-  ]);
+  const page = renderPage("/projects/CORE", undefined, "alice", 0, [coreExplorer, coreSourceFile]);
   try {
     await screen.findByRole("heading", { name: "Core" });
-    expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/architecture");
+    await waitFor(() =>
+      expect(screen.getByTestId("location").textContent).toBe(
+        `/projects/CORE/architecture?repo=${explorerName}`
+      )
+    );
     expect(screen.getByRole("tab", { name: "Architecture" })).toHaveAttribute(
       "aria-selected",
       "true"
@@ -1575,20 +1604,26 @@ test("the bare project path opens on Architecture when the project has sources, 
     expect(screen.queryByRole("button", { name: "Board" })).not.toBeInTheDocument();
     await user.keyboard("v");
     expect(window.localStorage.getItem("dispatch.project.issue-view:alice")).toBeNull();
-    expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(1);
-    expect(page.listProjectArchitectureSources).toHaveBeenCalledWith("CORE");
+    expect(page.listProjectArtifacts).toHaveBeenCalledTimes(1);
+    expect(page.listProjectArtifacts).toHaveBeenCalledWith("CORE", {
+      issue: "none",
+      limit: 200,
+      offset: 0,
+    });
   } finally {
     page.restore();
   }
 });
 
-test("the bare project path with a query opens on Architecture without it when the project has sources", async () => {
+test("the bare project path drops issue filters when it opens on Architecture", async () => {
   const page = renderPage("/projects/CORE?label=frontend&q=core", undefined, "alice", 0, [
-    coreSource,
+    coreExplorer,
   ]);
   try {
     await waitFor(() =>
-      expect(screen.getByTestId("location").textContent).toBe("/projects/CORE/architecture")
+      expect(screen.getByTestId("location").textContent).toBe(
+        `/projects/CORE/architecture?repo=${explorerName}`
+      )
     );
     expect(screen.getByRole("tab", { name: "Architecture" })).toHaveAttribute(
       "aria-selected",
@@ -1599,8 +1634,10 @@ test("the bare project path with a query opens on Architecture without it when t
   }
 });
 
-test("the bare project path opens on Issues with the filter parameters forwarded when there is no source, and the tab is absent", async () => {
-  const page = renderPage("/projects/CORE?label=frontend&q=core");
+test("a source file alone does not offer Architecture and the Issues redirect preserves filters", async () => {
+  const page = renderPage("/projects/CORE?label=frontend&q=core", undefined, "alice", 0, [
+    coreSourceFile,
+  ]);
   try {
     await screen.findByRole("heading", { name: "Core" });
     await waitFor(() =>
@@ -1616,7 +1653,7 @@ test("the bare project path opens on Issues with the filter parameters forwarded
   }
 });
 
-test("an old Delivery, Finished or Pipeline tab address opens on Issues, even with an architecture source, and no such tab is offered", async () => {
+test("an old Delivery, Finished or Pipeline tab address opens on Issues even with an explorer file", async () => {
   for (const [tab, search] of [
     ["delivery", ""],
     ["finished", "?view=done"],
@@ -1627,7 +1664,7 @@ test("an old Delivery, Finished or Pipeline tab address opens on Issues, even wi
       undefined,
       "alice",
       0,
-      [coreSource]
+      [coreExplorer]
     );
     try {
       await waitFor(() =>
@@ -1647,12 +1684,12 @@ test("an old Delivery, Finished or Pipeline tab address opens on Issues, even wi
   }
 });
 
-test("any other failure of the source lookup is shown, never silently turned into Issues", async () => {
+test("a failure listing explorer files is shown on the bare project path", async () => {
   const page = renderPage("/projects/CORE", undefined, "alice", 0, new ApiError(500, {}));
   try {
     expect(await screen.findByRole("alert")).toHaveProperty(
       "textContent",
-      expect.stringContaining("Could not load this project's architecture sources.")
+      expect.stringContaining("Could not load this project's architecture files.")
     );
     expect(screen.getByTestId("location").textContent).toBe("/projects/CORE");
     expect(screen.queryByRole("tab", { name: "Issues" })).not.toBeInTheDocument();
@@ -1661,7 +1698,7 @@ test("any other failure of the source lookup is shown, never silently turned int
   }
 });
 
-test("on Issues, Navigation says the source read is pending, or failed with a Retry that brings the Architecture tab", async () => {
+test("on Issues, Navigation reports a pending or failed explorer file lookup", async () => {
   const user = userEvent.setup();
   const pending = renderPage("/projects/CORE/issues", undefined, "alice", 0, "pending");
   try {
@@ -1678,7 +1715,7 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
   try {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Could not check for an architecture.");
-    failed.listProjectArchitectureSources.mockResolvedValue([coreSource]);
+    failed.listProjectArtifacts.mockResolvedValue(artifactPage([coreExplorer]));
     await user.click(within(alert).getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
     expect(screen.queryByText("Could not check for an architecture.")).not.toBeInTheDocument();
@@ -1700,8 +1737,8 @@ test("on Issues, Navigation says the source read is pending, or failed with a Re
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Could not check for an architecture.");
     expect(within(alert).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    const { queryKey } = projectArchitectureSourcesQuery("CORE");
-    refused.listProjectArchitectureSources.mockImplementation(() => new Promise(() => {}));
+    const queryKey = ["project", "CORE", "artifacts", "explorer"];
+    refused.listProjectArtifacts.mockImplementation(() => new Promise(() => {}));
     await act(async () => {
       void refused.queryClient.refetchQueries({ queryKey });
       await afterFrameAndTasks();
@@ -1727,9 +1764,9 @@ test.each([
       const alert = await screen.findByRole("alert");
       expect(alert).toHaveTextContent("Could not check for an architecture.");
       const retry = within(alert).getByRole("button", { name: "Retry" });
-      const answer = Promise.withResolvers<ArchitectureSource[]>();
-      page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
-      const { queryKey } = projectArchitectureSourcesQuery("CORE");
+      const answer = Promise.withResolvers<ProjectArtifactPage>();
+      page.listProjectArtifacts.mockImplementation(() => answer.promise);
+      const queryKey = ["project", "CORE", "artifacts", "explorer"];
       act(() => {
         retry.focus();
         onlineManager.setOnline(connection === "with a connection");
@@ -1742,12 +1779,12 @@ test.each([
       await afterFrameAndTasks();
       expect(document.activeElement).toBe(retry);
       expect(alert).toBeInTheDocument();
-      expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(
+      expect(page.listProjectArtifacts).toHaveBeenCalledTimes(
         connection === "with a connection" ? 2 : 1
       );
       await act(async () => onlineManager.setOnline(true));
       await waitFor(() => expect(retry).toHaveAttribute("aria-disabled", "true"));
-      await act(async () => answer.resolve([]));
+      await act(async () => answer.resolve(artifactPage([])));
       await waitFor(() => expect(retry).not.toBeInTheDocument());
       await afterFrameAndTasks();
       expect(document.activeElement).toBe(screen.getByRole("button", { name: "List" }));
@@ -1761,18 +1798,18 @@ test.each([
 );
 
 test.each(["/projects/CORE", "/projects/CORE/architecture"])(
-  "Retry of the sources that %s needs keeps the focus until its read has run",
+  "Retry of the explorer file lookup for %s keeps the focus until its read has run",
   async (path) => {
     const page = renderPage(path, undefined, "alice", 0, new ApiError(500, {}));
     try {
       const retry = await screen.findByRole("button", { name: "Retry" });
-      const answer = Promise.withResolvers<ArchitectureSource[]>();
-      page.listProjectArchitectureSources.mockImplementation(() => answer.promise);
+      const answer = Promise.withResolvers<ProjectArtifactPage>();
+      page.listProjectArtifacts.mockImplementation(() => answer.promise);
       await pressHeld(userEvent.setup(), retry, {
         name: "Retry",
-        sent: () => page.listProjectArchitectureSources.mock.calls.length - 1,
+        sent: () => page.listProjectArtifacts.mock.calls.length - 1,
       });
-      await act(async () => answer.resolve([coreSource]));
+      await act(async () => answer.resolve(artifactPage([coreExplorer])));
       expect(await screen.findByRole("tab", { name: "Architecture" })).toBeInTheDocument();
     } finally {
       disarm();
@@ -1781,16 +1818,388 @@ test.each(["/projects/CORE", "/projects/CORE/architecture"])(
   }
 );
 
-test("/architecture renders nothing while the source lookup is pending, like the bare path, so the tab strip never shows without its active tab", async () => {
+test("a direct Architecture address reports that its files are loading", async () => {
   const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, "pending");
   try {
-    await waitForElementToBeRemoved(() =>
-      within(page.view.container).queryByText("Loading project…")
+    expect(await screen.findByText("Loading architecture…")).toHaveAttribute("role", "status");
+    expect(page.listProjectArtifacts).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("tab", { name: "Architecture" })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("an Architecture address without an explorer file shows the empty state", async () => {
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [coreSourceFile]);
+  try {
+    await screen.findByText("This project has no architecture files.");
+    expect(screen.queryByRole("tab", { name: "Architecture" })).not.toBeInTheDocument();
+    expect(screen.queryByTitle("Stack explorer")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("a reader refused access to the explorer file gets the refusal instead of a frame", async () => {
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [coreExplorer]);
+  answerRequests(
+    http.get("/api/v2/artifacts/explorer/versions/2", () =>
+      Response.json({ code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, { status: 404 })
+    )
+  );
+  try {
+    expect(await screen.findByRole("alert")).toHaveTextContent("Artifact not found.");
+    expect(screen.queryByTitle("Stack explorer")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("an access change removes the displayed explorer while the project files are checked again", async () => {
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [coreExplorer]);
+  const nextList = Promise.withResolvers<ProjectArtifactPage>();
+  try {
+    await screen.findByTitle("Stack explorer");
+    page.listProjectArtifacts.mockImplementation(() => nextList.promise);
+    await act(async () => refreshQueries(page.queryClient, accessChangeReads));
+    expect(screen.queryByTitle("Stack explorer")).not.toBeInTheDocument();
+    expect(screen.getByText("Loading architecture…")).toBeInTheDocument();
+    await act(async () => nextList.reject(new ApiError(403, {})));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Could not load this project's architecture files."
     );
-    expect(page.listProjectArchitectureSources).toHaveBeenCalledTimes(1);
-    expect(page.view.container.innerHTML).toBe(
-      '<output data-testid="location">/projects/CORE/architecture</output>'
+  } finally {
+    page.restore();
+  }
+});
+
+async function explorerFrameMessages() {
+  const frame = await screen.findByTitle("Stack explorer");
+  if (!(frame instanceof HTMLIFrameElement) || frame.contentWindow === null) {
+    throw new Error("Expected the explorer iframe");
+  }
+  const frameWindow = frame.contentWindow;
+  const origin = window.location.origin;
+  const posted = spyOn(frameWindow, "postMessage").mockImplementation(() => {});
+  const send = (data: object, fromOrigin = origin, source: Window = frameWindow) =>
+    act(async () => {
+      window.dispatchEvent(new MessageEvent("message", { data, origin: fromOrigin, source }));
+    });
+  return { frame, origin, posted, send };
+}
+
+test("explorer review: the default repository appears in its copied address", async () => {
+  const path = "/projects/CORE/architecture";
+  const page = renderPage(`${path}#room=workers`, undefined, "alice", 0, [coreExplorer]);
+  try {
+    await screen.findByTitle("Stack explorer");
+    expect(screen.getByTestId("location").textContent).toBe(
+      `${path}?repo=stack-explorer.example.engine.json.gz#room=workers`
     );
+    const other = {
+      ...coreExplorer,
+      id: "other",
+      name: "stack-explorer.example.store.json.gz",
+      slug: "stack-explorer.example.store.json.gz",
+    };
+    page.listProjectArtifacts.mockResolvedValue(artifactPage([other]));
+    await act(async () =>
+      page.queryClient.invalidateQueries({ queryKey: ["project", "CORE", "artifacts"] })
+    );
+    await screen.findByText(
+      "This repository's architecture file is no longer available.",
+      {},
+      {
+        timeout: 2500,
+      }
+    );
+    expect(screen.queryByTitle("Stack explorer")).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("combobox", { name: "Repository" }));
+    await user.click(await screen.findByRole("option", { name: "example/store" }));
+    await screen.findByTitle("Stack explorer");
+    expect(screen.getByTestId("location").textContent).toBe(
+      `${path}?repo=stack-explorer.example.store.json.gz`
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("explorer review: a source read refusal removes the diagram and shows the refusal", async () => {
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [
+    coreExplorer,
+    coreSourceFile,
+  ]);
+  answerRequests(
+    http.get("/api/v2/artifacts/source/versions/2", () =>
+      Response.json({ error: "You cannot read this file." }, { status: 403 })
+    )
+  );
+  try {
+    const { send } = await explorerFrameMessages();
+    await send({ v: 1, type: "explorer-ready" });
+    await send({ v: 1, type: "explorer-need-source" });
+    expect(await screen.findByRole("alert", {}, { timeout: 2500 })).toHaveTextContent(
+      "You cannot read this file."
+    );
+    expect(screen.queryByTitle("Stack explorer")).not.toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("an artifact-not-found source read removes the frame and checks project files again", async () => {
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [
+    coreExplorer,
+    coreSourceFile,
+  ]);
+  const nextList = Promise.withResolvers<ProjectArtifactPage>();
+  answerRequests(
+    http.get("/api/v2/artifacts/source/versions/2", () =>
+      Response.json({ code: "ARTIFACT_NOT_FOUND", error: "Artifact not found." }, { status: 404 })
+    )
+  );
+  try {
+    const { send } = await explorerFrameMessages();
+    page.listProjectArtifacts.mockImplementation(() => nextList.promise);
+    await send({ v: 1, type: "explorer-ready" });
+    await send({ v: 1, type: "explorer-need-source" });
+    expect(await screen.findByRole("alert", {}, { timeout: 2500 })).toHaveTextContent(
+      "Artifact not found."
+    );
+    expect(screen.queryByTitle("Stack explorer")).not.toBeInTheDocument();
+    expect(
+      page.queryClient.getQueryData(["project", "CORE", "explorer-bytes", "explorer", 2])
+    ).toBeUndefined();
+    expect(page.listProjectArtifacts).toHaveBeenCalledTimes(2);
+    await act(async () => nextList.resolve(artifactPage([coreExplorer])));
+    expect(await screen.findByTitle("Stack explorer")).toBeInTheDocument();
+  } finally {
+    page.restore();
+  }
+});
+
+test("explorer review: a queued view from before Back cannot replace the restored view", async () => {
+  const path = "/projects/CORE/architecture?repo=stack-explorer.example.engine.json.gz";
+  const page = renderPage([`${path}#room=first`, `${path}#room=second`], undefined, "alice", 0, [
+    coreExplorer,
+  ]);
+  try {
+    const { send } = await explorerFrameMessages();
+    await send({ v: 1, type: "explorer-ready" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Go back" }));
+    expect(screen.getByTestId("location").textContent).toBe(`${path}#room=first`);
+    await send({ v: 1, type: "explorer-view", generation: 0, hash: "#room=queued", push: true });
+    expect(screen.getByTestId("location").textContent).toBe(`${path}#room=first`);
+    await send({ v: 1, type: "explorer-view", generation: 1, hash: "#room=chosen", push: true });
+    expect(screen.getByTestId("location").textContent).toBe(`${path}#room=chosen`);
+  } finally {
+    page.restore();
+  }
+});
+
+test("the explorer restores distinct history entries with the same hash", async () => {
+  const path = `/projects/CORE/architecture?repo=${explorerName}`;
+  const hash = "#room=workers";
+  const page = renderPage([`${path}#room=first`, `${path}${hash}`], undefined, "alice", 0, [
+    coreExplorer,
+  ]);
+  try {
+    const { origin, posted, send } = await explorerFrameMessages();
+    await send({ v: 1, type: "explorer-ready" });
+    await send({ v: 1, type: "explorer-view", generation: 0, entry: 1, hash, push: true });
+    await send({ v: 1, type: "explorer-view", generation: 0, entry: 2, hash, push: true });
+    await send({
+      v: 1,
+      type: "explorer-view",
+      generation: 0,
+      entry: 2,
+      hash: "#room=storage",
+      push: false,
+    });
+
+    const user = userEvent.setup();
+    const back = screen.getByRole("button", { name: "Go back" });
+    await user.click(back);
+    expect(posted).toHaveBeenLastCalledWith(
+      { v: 1, type: "explorer-go", generation: 1, entry: 1, hash },
+      origin
+    );
+    await user.click(back);
+    expect(posted).toHaveBeenLastCalledWith(
+      { v: 1, type: "explorer-go", generation: 2, entry: 0, hash },
+      origin
+    );
+
+    const forward = screen.getByRole("button", { name: "Go forward" });
+    await user.click(forward);
+    expect(posted).toHaveBeenLastCalledWith(
+      { v: 1, type: "explorer-go", generation: 3, entry: 1, hash },
+      origin
+    );
+    await user.click(forward);
+    expect(posted).toHaveBeenLastCalledWith(
+      { v: 1, type: "explorer-go", generation: 4, entry: 2, hash: "#room=storage" },
+      origin
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("explorer review: a new version discovered in the background reads at background priority", async () => {
+  const page = renderPage("/projects/CORE/architecture", undefined, "alice", 0, [coreExplorer]);
+  const reads: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v2/artifacts/explorer/versions/3", ({ request }) => {
+      reads.push(request.headers.get(DISPATCH_WEB_READ_HEADER));
+      return new Response(Uint8Array.of(31, 139, 8));
+    })
+  );
+  try {
+    await screen.findByTitle("Stack explorer");
+    page.listProjectArtifacts.mockResolvedValue(
+      artifactPage([{ ...coreExplorer, latest_version: 3 }])
+    );
+    await act(async () =>
+      readingAs(backgroundRead(), () =>
+        page.queryClient.invalidateQueries({ queryKey: ["project", "CORE", "artifacts"] })
+      )
+    );
+    await waitFor(() => expect(reads).toHaveLength(1), { timeout: 2500 });
+    expect(reads).toEqual(["background"]);
+  } finally {
+    page.restore();
+  }
+});
+
+test("the explorer exchanges bytes and view addresses only with its own same-origin frame", async () => {
+  const path = `/projects/CORE/architecture?keep=1&repo=${explorerName}`;
+  const page = renderPage(
+    [`${path}#previous`, `${path}#g=groups&room=workers`],
+    undefined,
+    "alice",
+    0,
+    [coreExplorer, coreSourceFile]
+  );
+  let sourceReads = 0;
+  const sourceResponse = Promise.withResolvers<Response>();
+  answerRequests(
+    http.get("/api/v2/artifacts/source/versions/2", () => {
+      sourceReads += 1;
+      return sourceResponse.promise;
+    })
+  );
+  try {
+    const { origin, posted, send } = await explorerFrameMessages();
+
+    await send({ v: 1, type: "explorer-ready" }, "https://other.example");
+    await send({ v: 1, type: "explorer-ready" }, origin, window);
+    await send({ v: 2, type: "explorer-ready" });
+    expect(posted).not.toHaveBeenCalled();
+    expect(sourceReads).toBe(0);
+    expect(screen.queryByRole("combobox", { name: "Repository" })).not.toBeInTheDocument();
+
+    await send({ v: 1, type: "explorer-ready" });
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    expect(posted).toHaveBeenLastCalledWith(
+      {
+        v: 1,
+        type: "explorer-data",
+        bytes: Uint8Array.of(31, 139, 8).buffer,
+        entry: 0,
+        generation: 0,
+        hash: "#g=groups&room=workers",
+      },
+      origin,
+      [Uint8Array.of(31, 139, 8).buffer]
+    );
+    expect(sourceReads).toBe(0);
+
+    await send({ v: 1, type: "explorer-need-source" }, "https://other.example");
+    expect(sourceReads).toBe(0);
+    await send({ v: 1, type: "explorer-need-source" });
+    await waitFor(() => expect(sourceReads).toBe(1));
+    await act(async () => {
+      await page.queryClient.invalidateQueries({ queryKey: ["project", "CORE", "explorer-bytes"] });
+    });
+    await act(async () => {
+      sourceResponse.resolve(new Response(Uint8Array.of(31, 139, 9)));
+    });
+    await waitFor(() =>
+      expect(posted).toHaveBeenLastCalledWith(
+        { v: 1, type: "explorer-source", bytes: Uint8Array.of(31, 139, 9).buffer },
+        origin,
+        [Uint8Array.of(31, 139, 9).buffer]
+      )
+    );
+    expect(sourceReads).toBe(1);
+
+    await send({ v: 1, type: "explorer-view", hash: "#forged", push: true }, origin, window);
+    expect(screen.getByTestId("location")).toHaveTextContent(`${path}#g=groups&room=workers`);
+    await send({ v: 1, type: "explorer-view", generation: 0, hash: "#room=database", push: true });
+    await send({ v: 1, type: "explorer-view", generation: 0, hash: "#room=storage", push: false });
+    expect(screen.getByTestId("location")).toHaveTextContent(`${path}#room=storage`);
+    expect(posted).toHaveBeenCalledTimes(2);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Go back" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(`${path}#g=groups&room=workers`);
+    expect(posted).toHaveBeenLastCalledWith(
+      { v: 1, type: "explorer-go", hash: "#g=groups&room=workers", entry: 0, generation: 1 },
+      origin
+    );
+
+    answerRequests(
+      http.get("/api/v2/artifacts/source/versions/2", () =>
+        Response.json({ error: "Source file not found." }, { status: 404 })
+      )
+    );
+    await send({ v: 1, type: "explorer-need-source" });
+    await waitFor(() =>
+      expect(posted).toHaveBeenLastCalledWith(
+        { v: 1, type: "explorer-source", error: "Source file not found." },
+        origin
+      )
+    );
+  } finally {
+    page.restore();
+  }
+});
+
+test("the repository picker opens the selected artifact and writes its address for a copied link", async () => {
+  const otherName = "stack-explorer.example.store.json.gz";
+  const other: ArtifactV2 = {
+    ...coreExplorer,
+    id: "other",
+    name: otherName,
+    ref_key: `CORE/${otherName}`,
+    slug: otherName,
+  };
+  const page = renderPage("/projects/CORE/architecture#room=workers", undefined, "alice", 0, [
+    coreExplorer,
+    coreSourceFile,
+    other,
+  ]);
+  const reads: string[] = [];
+  answerRequests(
+    http.get("/api/v2/artifacts/:id/versions/2", ({ params }) => {
+      reads.push(String(params.id));
+      return new Response(Uint8Array.of(31, 139, 8));
+    })
+  );
+  try {
+    await screen.findByTitle("Stack explorer");
+    const user = userEvent.setup();
+    const picker = screen.getByRole("combobox", { name: "Repository" });
+    expect(picker).toHaveTextContent("example/engine");
+    await user.click(picker);
+    await user.click(await screen.findByRole("option", { name: "example/store" }));
+    expect(screen.getByTestId("location")).toHaveTextContent(
+      `/projects/CORE/architecture?repo=${otherName}`
+    );
+    expect(picker).toHaveTextContent("example/store");
+    await screen.findByTitle("Stack explorer");
+    expect(reads).toEqual(["explorer", "other"]);
   } finally {
     page.restore();
   }

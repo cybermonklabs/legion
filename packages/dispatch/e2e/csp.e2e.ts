@@ -26,6 +26,14 @@ import {
   waitForRouteSettled,
 } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
+import {
+  citedFile,
+  citedText,
+  countedNoun,
+  heldKindNoun,
+  heldNoun,
+  seedExplorerPolicyFiles,
+} from "./stack-explorer-policy-fixture";
 import { expect, type Locator, type Page, test } from "./test";
 import { throwawayCertificate } from "./throwaway-certificate";
 import { asUser, withAlice } from "./users";
@@ -140,6 +148,103 @@ for (const route of reviewedRoutes) {
     });
   });
 }
+
+// SLOW(>=2s): a fresh project, two binary uploads and a draw in the real viewer.
+test("the stack explorer draws under the enforced frame policy", async ({ page }) => {
+  const project = "CORE";
+  const architecture = `/projects/${project}/architecture`;
+  await createProject({ key: project, name: "Core" });
+  const source = await seedExplorerPolicyFiles(page, project);
+  const sourcePath = `/api/v2/artifacts/${source.id}/versions/1`;
+  let sourceReads = 0;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname === sourcePath) sourceReads += 1;
+  });
+
+  await page.clock.install();
+  await page.addInitScript(recordViolations);
+  const explorerEntry = /\/assets\/explorer-[^/]+\.js$/;
+  const releaseEntry = Promise.withResolvers<void>();
+  let entryRequests = 0;
+  await page.route(explorerEntry, async (route) => {
+    entryRequests++;
+    await releaseEntry.promise;
+    await route.continue();
+  });
+  const frame = page.locator('iframe[title="Stack explorer"]');
+  const viewer = frame.contentFrame();
+  const notice = page.getByRole("alert").getByText("The stack explorer did not respond.", {
+    exact: true,
+  });
+  try {
+    const [frameResponse] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.request().resourceType() === "document" &&
+          new URL(response.url()).pathname === "/explorer.html"
+      ),
+      page.waitForRequest(explorerEntry),
+      page.goto(architecture, { waitUntil: "commit" }),
+    ]);
+    expect(frameResponse.ok()).toBe(true);
+    const policy = await frameResponse.headerValue("content-security-policy");
+    expect(directivesOf(policy ?? "").get("frame-ancestors")).toEqual(["'self'"]);
+    await expect(page.getByRole("tab", { name: "Architecture", selected: true })).toBeVisible();
+    await expect(viewer.locator("#explorer-status")).toBeVisible();
+    await page.clock.fastForward(11_000);
+    await expect(notice).toBeVisible();
+    await expect(frame).toHaveCount(1, { timeout: 2500 });
+  } finally {
+    releaseEntry.resolve();
+  }
+  await expect(notice).toHaveCount(0);
+  const graph = viewer.getByRole("img", { name: /^Example Engine 3D architecture stack/ });
+  await expect(graph.getByRole("button", { name: "Open Lookup" })).toBeVisible();
+  await expect(graph.getByRole("button", { name: "Open Archive" })).toBeVisible();
+  await expect(graph.locator(".iso-edge--top .iso-edge-line")).toBeVisible();
+  await expect(viewer.locator(".stack-hero__meta")).toContainText("1 <MARK>MODULE</MARK>S");
+  await expect(viewer.locator("#explorer-status")).toBeHidden();
+  expect(entryRequests).toBe(1);
+  await page.unroute(explorerEntry);
+
+  const panel = viewer.locator("#panel");
+  const counts = panel.getByText(`1 ${countedNoun}.`, { exact: false });
+  await expect(counts).toBeVisible();
+  await expect(counts).toContainText(`1 ${heldKindNoun} (1 ${heldNoun} connection)`);
+  await panel.getByText("About this picture", { exact: true }).click();
+  await expect(panel.getByText(`lists the ${heldNoun} rows`, { exact: false })).toBeVisible();
+
+  const flatGraph = viewer.locator("#svg");
+  await panel.getByRole("button", { name: "Open Top view →", exact: true }).click();
+  await expect(flatGraph.locator('g.node[data-id="lookup"]')).toBeVisible();
+  await viewer.locator("#top-menu > summary").click();
+  await viewer.getByRole("button", { name: /^What is not shown/ }).click();
+  const omitted = viewer.locator("#bar");
+  await omitted.getByText(/Show the 1 connection we know is missing/).click();
+  const citation = omitted.getByRole("button", { name: `${citedFile}:2`, exact: true });
+  await expect(citation).toBeVisible();
+  await expect(omitted.getByRole("link", { name: "GitHub", exact: true })).toHaveAttribute(
+    "href",
+    "https://github.com/example/engine/blob/0123456789abcdef0123456789abcdef01234567/src/read%23part%3Fmode%25.ts#L2"
+  );
+  expect(sourceReads).toBe(0);
+  await citation.click();
+  const excerpt = omitted.locator("pre.code .hit code");
+  await expect(excerpt).toHaveText(citedText);
+  await citation.click();
+  await expect(excerpt).toHaveText(citedText);
+  expect(sourceReads).toBe(1);
+  expect(await viewer.locator("body").evaluate(() => window.__cspViolations)).toEqual([]);
+
+  for (const savedView of ["room=constructor&s=missing", "room=removed-room"]) {
+    await test.step(`Open saved view #${savedView}`, async () => {
+      await page.goto("about:blank");
+      await page.goto(`${architecture}#${savedView}`);
+      await expect(flatGraph.locator('g.node[data-id="lookup"]')).toBeVisible();
+      await expect(flatGraph.locator('g.node[data-id="archive"]')).toBeVisible();
+    });
+  }
+});
 
 // SLOW(>=2s): seeds the review corpus and plays the clip under the server policy and on a control page.
 test("the video view holds under the enforced page policy", async ({ browser }) => {

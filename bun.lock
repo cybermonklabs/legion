@@ -140,6 +140,7 @@
         "@legion/contracts": "workspace:*",
         "@legion/design": "workspace:*",
         "@legion/proof-editor": "workspace:*",
+        "@legion/stack-explorer": "workspace:*",
         "@tailwindcss/typography": "^0.5.20",
         "@tailwindcss/vite": "^4.3.3",
         "@tanstack/match-sorter-utils": "8.19.4",
@@ -368,6 +369,13 @@
         "fake-indexeddb": "^6.2.5",
         "happy-dom": "^20.14.6",
         "typescript": "^5.3.0",
+      },
+    },
+    "packages/stack-explorer": {
+      "name": "@legion/stack-explorer",
+      "version": "0.1.0",
+      "dependencies": {
+        "elkjs": "0.11.1",
       },
     },
     "packages/test-fixtures": {
@@ -873,6 +881,8 @@
     "@legion/proof-editor": ["@legion/proof-editor@workspace:packages/proof-editor"],
 
     "@legion/scripts": ["@legion/scripts@workspace:scripts"],
+
+    "@legion/stack-explorer": ["@legion/stack-explorer@workspace:packages/stack-explorer"],
 
     "@legion/test-fixtures": ["@legion/test-fixtures@workspace:packages/test-fixtures"],
 

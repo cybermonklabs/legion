@@ -383,7 +383,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     pattern: "/projects/:key",
     ready: (page) => [
       page.getByRole("heading", { exact: true, level: 1, name: "Core" }),
-      page.getByRole("tab", { name: "Architecture", selected: true }),
+      page.getByRole("tab", { name: "Issues", selected: true }),
     ],
     reuseWide: true,
   },
@@ -391,9 +391,7 @@ export const layoutRoutes: readonly LayoutRoute[] = [
     name: "project-architecture",
     path: (seed) => `/projects/${seed.project}/architecture`,
     pattern: "/projects/:key/architecture",
-    ready: (page) => [
-      page.getByTestId("architecture-source").filter({ hasText: `${ARCHITECTURE_REPO}/main` }),
-    ],
+    ready: (page) => [page.getByText("This project has no architecture files.")],
     reuseWide: true,
   },
   {

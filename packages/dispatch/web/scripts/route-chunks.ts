@@ -114,7 +114,7 @@ export function routePageChunks(
   routes: readonly RouteEntry[],
   modulesOf: (key: string) => readonly string[]
 ): { staticKeys: string[]; pages: Map<string, string> } {
-  const entries = htmlEntryKeys(manifest);
+  const entries = htmlEntryKeys(manifest).filter((key) => manifest.get(key)?.src === "index.html");
   const staticKeys = closure(manifest, entries, (entry) => entry.imports, new Set());
   const isStatic = new Set(staticKeys);
   const dynamicKeys = closure(manifest, entries, allImports, new Set()).filter(

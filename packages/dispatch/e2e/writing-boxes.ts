@@ -19,11 +19,8 @@ import {
   createProject,
   getComment,
   listSessionAnswers,
-  putArchitectureSource,
-  syncArchitectureSource,
 } from "./api";
 import { editorDocument } from "./editor";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { expectNoneOf } from "./none-of";
 import {
   expectPickerArrowWalk,
@@ -126,20 +123,6 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
     spec: host.primary_artifact_id,
     target: target.key,
   };
-}
-
-export async function seedArchitecture(): Promise<void> {
-  const repo = "legion/writing-boxes-arch";
-  await seedFakeGithub({
-    [repo]: {
-      contents: "read",
-      files: { "web.md": "---\ntitle: Web\n---\nThe **SPA**.\n" },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo });
-  const source = await syncArchitectureSource("CORE", repo);
-  expect(source.last_error).toBeNull();
 }
 
 export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {

@@ -32,10 +32,6 @@ function commitOf(files: Record<string, string>): string {
 const legionCommit = commitOf(legionFiles);
 const infraCommit = commitOf(infraFiles);
 
-function componentRow(page: Page, title: string): Locator {
-  return page.getByRole("article", { name: new RegExp(`^${title},`) });
-}
-
 async function addSource(page: Page, repo: string): Promise<void> {
   await pickFromList(listTrigger(page, "Source project"), "CORE · Core");
   await page.getByLabel("Source repository").fill(repo);
@@ -50,8 +46,8 @@ async function addSource(page: Page, repo: string): Promise<void> {
   await saved;
 }
 
-// SLOW(>=2s): the row crosses four surfaces - Settings, the Architecture page, the issue's
-test("a project with two architecture sources shows both in Settings, on its Architecture page and in an issue's Components picker", async ({
+// SLOW(>=2s): two source syncs in Settings and a write from the issue's Components picker.
+test("a project with two architecture sources shows both in Settings and in an issue's Components picker", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -99,34 +95,6 @@ test("a project with two architecture sources shows both in Settings, on its Arc
     await expect(sourceRow("acme/infra")).toContainText(
       `Synced ${infraCommit.slice(0, 12)} · 3 components`
     );
-
-    await navigateInApp(page, "/projects/CORE");
-    await expect(page).toHaveURL(/\/projects\/CORE\/architecture$/);
-    await expect(componentRow(page, "Platform")).toBeVisible();
-    await expect(componentRow(page, "Cluster")).toBeVisible();
-    await expect(componentRow(page, "DNS")).toBeVisible();
-    await expect(componentRow(page, "Web")).toHaveCount(0);
-    await expect(componentRow(page, "Ingress")).toHaveCount(0);
-
-    const sources = page.getByTestId("architecture-source");
-    await expect(sources).toHaveCount(2);
-    await expect(sources.nth(0)).toContainText("legion/arch/main");
-    await expect(sources.nth(0)).toContainText(`at ${legionCommit.slice(0, 8)}`);
-    await expect(sources.nth(1)).toContainText("acme/infra/main");
-    await expect(sources.nth(1)).toContainText(`at ${infraCommit.slice(0, 8)}`);
-
-    const details = page.getByTestId("component-details");
-    const repository = details.locator('dt:text-is("Repository") + dd');
-    await componentRow(page, "DNS").getByRole("link", { exact: true, name: "DNS" }).click();
-    await expect(page).toHaveURL(/\?component=infra-dns$/);
-    await expect(details.getByRole("heading", { level: 2, name: "DNS" })).toBeVisible();
-    await expect(repository).toHaveText("acme/infra");
-    await componentRow(page, "Platform")
-      .getByRole("link", { exact: true, name: "Platform" })
-      .click();
-    await expect(page).toHaveURL(/\?component=platform$/);
-    await expect(details.getByRole("heading", { level: 2, name: "Platform" })).toBeVisible();
-    await expect(repository).toHaveText("legion/arch");
 
     await navigateInApp(page, `/issues/${issue.key}`);
     await openIssueDetails(page);

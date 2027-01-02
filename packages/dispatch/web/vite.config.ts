@@ -1,4 +1,4 @@
-import { mkdir, readdir, rename } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -47,10 +47,14 @@ function thirdPartyNoticesFile(): { page: Plugin; worker: () => Plugin } {
         );
         const inputs = await viteBundleInputs(this, pageBundle, root, GENERATED_CODE);
         for (const input of workerInputs) inputs.add(input);
+        const fontNotices = await readFile(
+          new URL("../../stack-explorer/web/fonts/LICENSES.txt", import.meta.url),
+          "utf8"
+        );
         this.emitFile({
           type: "asset",
           fileName: "THIRD_PARTY_NOTICES.txt",
-          source: await thirdPartyNotices(inputs, root),
+          source: `${await thirdPartyNotices(inputs, root)}\n${fontNotices}`,
         });
       },
     },
@@ -280,7 +284,13 @@ export default defineConfig({
   build: {
     outDir: "dist",
     sourcemap: "hidden",
-    rollupOptions: { output: sourceMapOutput },
+    rollupOptions: {
+      input: {
+        index: fileURLToPath(new URL("./index.html", import.meta.url)),
+        explorer: fileURLToPath(new URL("./explorer.html", import.meta.url)),
+      },
+      output: sourceMapOutput,
+    },
     chunkSizeWarningLimit: 600,
     emptyOutDir: true,
   },

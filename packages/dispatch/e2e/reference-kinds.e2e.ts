@@ -341,12 +341,6 @@ test("the picker reaches every kind, and each pick reads as its node's name and 
       "true"
     );
 
-    await page.goto(`/issues/${world.host.key}/conversation`);
-    const third = await expandedComment(page, stored.id);
-    await third.locator(`a[data-dispatch-ref="${COMPONENT_REFERENCE}"]`).click();
-    await expect(page).toHaveURL(`/projects/CORE/architecture?component=${COMPONENT_ID}`);
-    await expect(page.getByRole("heading", { name: COMPONENT_TITLE }).first()).toBeVisible();
-
     await page.goto(`/issues/${world.host.key}/activity`);
     await page
       .getByRole("button", { name: `Copy issue key ${world.host.key}` })

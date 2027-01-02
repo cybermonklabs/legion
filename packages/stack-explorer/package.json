@@ -1,0 +1,19 @@
+{
+  "name": "@legion/stack-explorer",
+  "version": "0.1.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./web/client.ts",
+    "./frame": "./web/frame.ts",
+    "./style.css": "./web/style.css"
+  },
+  "scripts": {
+    "test": "bun test web/frame.test.ts",
+    "typecheck": "tsgo -p tsconfig.json"
+  },
+  "dependencies": {
+    "elkjs": "0.11.1"
+  }
+}

@@ -1202,6 +1202,7 @@ filegroup(
         "//packages/pi-shared:package.json",
         "//packages/proof-editor:package.json",
         "//packages/proof-editor:sdk_tarballs",
+        "//packages/stack-explorer:package.json",
         "//packages/test-fixtures:package.json",
         "//patches:tree",
         "//plugins/claude-code-cipher:package.json",

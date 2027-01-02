@@ -420,7 +420,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   }, []);
   const inboxBarOnPhone = inboxOnPhone && pageNavigation > 0;
   const inboxTightHead = useMediaQuery(INBOX_TIGHT_HEAD_QUERY) && routeIsInbox(location.pathname);
-  const pageInset = inboxTightHead ? `${shellMainInset} pt-2` : shellMainInset;
+  const explorerHere = parseProjectPath(location.pathname)?.kind === "architecture";
+  const pageInset = explorerHere
+    ? `${shellMainInset} pb-0`
+    : inboxTightHead
+      ? `${shellMainInset} pt-2`
+      : shellMainInset;
   const mainInset = inboxBarOnPhone
     ? fillsViewport
       ? "px-5 pb-3"

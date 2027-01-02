@@ -24,10 +24,8 @@ import {
   markThreadRead,
   mintAgentToken,
   patchIssue,
-  putArchitectureSource,
   requestApproval,
   snoozeAsk,
-  syncArchitectureSource,
 } from "./api";
 import { openCardRecipients } from "./ask-card";
 import { openBoardPages } from "./board-seed";
@@ -37,7 +35,6 @@ import {
   setMachineLogins,
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { listOf, listTrigger } from "./filters";
 import {
   afterPress,
@@ -199,27 +196,6 @@ async function seedIssue(title: string, spec?: string) {
 test("Sign out keeps keyboard focus while signing out", async ({ page }) => {
   await page.goto("/");
   await checkPress(await openSignOut(page), "Sign out", /Signing out/, "POST", /\/auth\/logout$/);
-});
-
-test("Architecture Refresh keeps keyboard focus while syncing", async ({ page }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "legion/arch": {
-      contents: "read",
-      files: { "platform.md": "---\ntitle: Platform\n---\nEverything that runs.\n" },
-      installation_id: 101,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "legion/arch" });
-  await syncArchitectureSource("CORE", "legion/arch");
-  await page.goto("/projects/CORE/architecture");
-  await checkPress(
-    button(page, "Refresh legion/arch"),
-    "Architecture Refresh",
-    /Refreshing/,
-    "POST",
-    /\/api\/v2\/projects\/CORE\/architecture-syncs$/
-  );
 });
 
 const machineRecord = "record-machine-login";

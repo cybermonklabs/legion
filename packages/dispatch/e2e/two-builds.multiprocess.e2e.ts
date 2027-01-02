@@ -27,8 +27,6 @@ import {
   dashboardOrigin,
   e2eAgentToken,
   patchIssue,
-  putArchitectureSource,
-  syncArchitectureSource,
   uploadAgentPicture,
   uploadIssueFile,
   userHeaders,
@@ -38,7 +36,6 @@ import { issueCheckIn, moveCheckInClock, recordReminder, turnOnCheckIn } from ".
 import { codeSamples } from "./code-samples";
 import { seedDeliverySettings } from "./delivery-seed";
 import { connectedDot, documentEditor } from "./editor";
-import { seedFakeGithub } from "./fake-github-helpers";
 import { setModelRules } from "./fake-model-helpers";
 import { controlRow } from "./filters";
 import {
@@ -258,15 +255,6 @@ async function seedEveryRoute(dist: Dist, answerAgent: AnswerAgentStream): Promi
   ]);
   await setLiveSessions([session]);
   await createProject({ key: "CORE", name: "Core" });
-  await seedFakeGithub({
-    "acme/architecture": {
-      contents: "read",
-      files: { "web.md": "---\ntitle: Web\n---\nThe dashboard.\n" },
-      installation_id: 559,
-    },
-  });
-  await putArchitectureSource("CORE", { branch: "main", repo: "acme/architecture" });
-  expect((await syncArchitectureSource("CORE", "acme/architecture")).last_error).toBeNull();
   const issue = await createIssue({
     project: "CORE",
     priority: 1,
@@ -932,16 +920,14 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       route: "/projects/:key",
       shows: (page) => [
         heading(page, "Core"),
-        page.getByRole("tab", { name: "Architecture", selected: true }),
+        page.getByRole("tab", { name: "Issues", selected: true }),
       ],
       url: "/projects/CORE",
     },
     {
       addsNoAsset: true,
       route: "/projects/:key/architecture",
-      shows: (page) => [
-        page.getByTestId("architecture-source").filter({ hasText: "acme/architecture/main" }),
-      ],
+      shows: (page) => [page.getByText("This project has no architecture files.")],
       url: "/projects/CORE/architecture",
     },
     {

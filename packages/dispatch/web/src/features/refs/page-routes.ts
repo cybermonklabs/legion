@@ -482,6 +482,7 @@ export function parseAgentLivePath(
 export function routeFillsViewport(pathname: string): boolean {
   return (
     matchPath(AGENT_LIVE_PATH, pathname) !== null ||
-    matchPath(AGENT_WORKSPACE_PATH, pathname) !== null
+    matchPath(AGENT_WORKSPACE_PATH, pathname) !== null ||
+    parseProjectPath(pathname)?.kind === "architecture"
   );
 }

@@ -26,6 +26,8 @@ Each package under `packages/` and `plugins/` has an `ARCHITECTURE.md`, which th
 
 - `packages/dispatch/` (guide): Dispatch's web app.
 
+- `packages/stack-explorer/` (guide): the diagram viewer Dispatch embeds in its Architecture tab.
+
 - `packages/proof-editor/` (guide): Dispatch's document editor.
 
 - `packages/contracts/` (guide): the shared event contracts and Dispatch specs, and the Go generated from them.

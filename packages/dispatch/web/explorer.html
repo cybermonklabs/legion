@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stack Explorer</title>
+</head>
+<body>
+<header id="top">
+  <div class="top-left">
+    <div id="title"></div>
+    <nav id="top-path" aria-label="Current stack path" hidden></nav>
+  </div>
+  <div id="controls">
+    <span class="search"><input id="search" type="search" placeholder="Find a box  ( / )" autocomplete="off"><div id="results" hidden></div></span>
+    <details id="top-menu">
+      <summary>Menu ▾</summary>
+      <div class="menu-pop">
+        <div class="menu-row menu-row--flat"><label for="view" id="viewlabel">Grouping</label><select id="view" title="How the boxes are grouped"></select></div>
+        <div class="menu-row menu-row--nav">
+          <button type="button" id="back" title="Back (Alt+←)">◀ Back</button>
+          <button type="button" id="fwd" title="Forward (Alt+→)">Forward ▶</button>
+        </div>
+        <button type="button" id="collapse" title="Switch between 3D Stack and Top view">Top view</button>
+        <button type="button" id="share" title="Copy a link that opens this view">Copy this view</button>
+        <button type="button" id="edit" class="menu-flat-only" title="Edit the grouping and save it as a file">Edit grouping</button>
+        <button type="button" id="cancel" hidden title="Drop your changes to the grouping">Cancel edit</button>
+        <button id="quiet-lines" type="button" hidden>Show quiet lines</button>
+        <button type="button" id="notshown" title="Connections that were found but are not drawn">What is not shown ▾</button>
+        <details id="phone-legend">
+          <summary>Arrows and review marks</summary>
+          <p id="phone-arrow-key"></p>
+          <p id="phone-unchecked-key" hidden></p>
+        </details>
+        <button type="button" id="help" title="What this is and how to use it">Help &amp; legend</button>
+      </div>
+    </details>
+  </div>
+</header>
+<p id="explorer-status" role="status">Opening the stack explorer…</p>
+<main data-mode="stack">
+  <aside id="stack-rail" aria-label="Live stack levels" hidden></aside>
+  <section id="stack-stage" aria-label="3D architecture stack"></section>
+  <div id="stage" hidden>
+    <nav id="viewpath" data-view="" data-path="" aria-label="Diagram key" tabindex="-1">
+      <span id="view-path-links"></span>
+      <div id="view-jump"><span id="view-jump-location" role="status"></span> <button id="view-jump-back" type="button" hidden></button></div>
+    </nav>
+    <p id="selection-note" hidden></p>
+    <fieldset id="diagram-zoom" aria-label="Diagram zoom">
+      <button id="diagram-zoom-out" type="button" aria-label="Zoom out">−</button>
+      <button id="diagram-zoom-in" type="button" aria-label="Zoom in">+</button>
+    </fieldset>
+    <div id="canvas">
+      <div id="pinned-frame" aria-hidden="true" hidden></div>
+      <svg id="svg" xmlns="http://www.w3.org/2000/svg"><title>Architecture diagram</title></svg>
+    </div>
+    <div id="intro"></div>
+    <div id="bar" hidden></div>
+  </div>
+  <button id="panel-toggle" type="button" title="Hide side panel" aria-label="Toggle side panel" aria-expanded="true">›</button>
+  <aside id="panel"></aside>
+</main>
+<div id="toast" hidden></div>
+<pre id="check" hidden></pre>
+<script type="module" src="/explorer.ts"></script>
+</body>
+</html>

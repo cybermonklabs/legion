@@ -1,0 +1,209 @@
+#comparison-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 5px 12px;
+  border-bottom: 1px solid #d0d7de;
+  font-size: 12px;
+}
+#comparison-toolbar select,
+#comparison-toolbar button,
+#comparison-panel button {
+  font: inherit;
+  color: inherit;
+  background: #f6f8fa;
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+#comparison-toolbar button[aria-expanded="true"],
+#comparison-panel button[aria-current="true"] {
+  background: #ddf4ff;
+  border-color: #54aeff;
+}
+#comparison-toolbar span,
+#comparison-panel .comparison-detail {
+  color: var(--soft);
+}
+#comparison-panel {
+  border-left: 1px solid #d0d7de;
+  padding: 12px 16px;
+  overflow: auto;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.4;
+}
+#comparison-panel h2 {
+  margin: 0 0 6px;
+  font-size: 16px;
+}
+#comparison-panel h3 {
+  margin: 14px 0 4px;
+  font-size: 13px;
+}
+#comparison-panel p,
+#comparison-panel ul {
+  margin: 4px 0 8px;
+}
+#comparison-panel ul {
+  padding-left: 18px;
+}
+#comparison-panel nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 12px;
+}
+#comparison-panel ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+#comparison-panel li {
+  margin-block: 3px;
+  overflow-wrap: anywhere;
+}
+#comparison-panel ol button {
+  width: 100%;
+  text-align: left;
+  background: #fff;
+}
+#comparison-panel ol button:hover {
+  background: #f6f8fa;
+}
+#comparison-panel button small {
+  display: block;
+  color: var(--soft);
+}
+#comparison-panel summary {
+  cursor: pointer;
+}
+#comparison-panel .comparison-detail:not([hidden]) {
+  padding: 8px 10px;
+  margin-top: 10px;
+  background: #f6f8fa;
+  border-radius: 6px;
+}
+#comparison-panel .comparison-detail h3 {
+  margin-top: 0;
+  color: var(--ink);
+}
+#comparison-box-source:not([hidden]) {
+  background: var(--part);
+  border: 1px solid #d0d7de;
+  border-radius: 6px;
+  margin-bottom: 12px;
+  padding: 8px 10px;
+  overflow-wrap: anywhere;
+}
+#comparison-panel #comparison-box-source {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+body.comparison-full-picture main {
+  grid-template-columns: minmax(0, 1fr);
+}
+#stage[aria-busy="true"] #svg {
+  visibility: hidden;
+}
+:root {
+  --comparison-added: #167043;
+  --comparison-removed: #b42318;
+  --comparison-changed: #965600;
+}
+[data-change-mark="added"],
+[data-mark="added"] {
+  --comparison-ink: var(--comparison-added);
+}
+[data-change-mark="removed"],
+[data-mark="removed"] {
+  --comparison-ink: var(--comparison-removed);
+}
+[data-change-mark="changed"],
+[data-mark="changed"] {
+  --comparison-ink: var(--comparison-changed);
+}
+#comparison-key:not([hidden]) {
+  display: inline-flex;
+  gap: 10px;
+  align-items: center;
+}
+#comparison-key span {
+  color: var(--comparison-ink);
+  font-weight: 600;
+}
+#comparison-key span::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  border-top: 3px solid;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+#comparison-key [data-change-mark="removed"]::before {
+  border-top-style: dashed;
+}
+#comparison-panel button[data-mark] {
+  border-inline-start: 3px solid var(--comparison-ink);
+}
+#comparison-panel nav button {
+  color: var(--comparison-ink);
+}
+#comparison-panel .comparison-item-name {
+  font-weight: 600;
+}
+#comparison-panel small.comparison-item-path {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+#comparison-paths:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding: 6px 12px;
+  background: #f6f8fa;
+  border-bottom: 1px solid #d0d7de;
+}
+#comparison-paths > div {
+  flex: 1 1 320px;
+  min-width: 0;
+  padding-left: 8px;
+  border-left: 2px solid #d0d7de;
+  font-size: 12px;
+}
+#comparison-paths small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--soft);
+  font-size: 11px;
+}
+#comparison-paths span + span::before {
+  content: " › ";
+}
+#svg .view-frame-group[data-mark] > rect.view-frame,
+#svg .node[data-mark] > rect.box {
+  stroke: var(--comparison-ink);
+  stroke-width: 2.4;
+}
+#svg .edge[data-mark] > path.l {
+  stroke: var(--comparison-ink);
+  stroke-width: 2.4;
+}
+#svg .edge[data-mark="removed"] > path.l {
+  stroke-dasharray: 6 4;
+}
+body[data-comparison-picture="old"] #viewlabel,
+body[data-comparison-picture="old"]
+  :is(#view, #edit, #cancel, #notshown, #help, #title .meta, #intro),
+body[data-comparison-picture="new"] #viewlabel,
+body[data-comparison-picture="new"]
+  :is(#view, #edit, #cancel, #notshown, #help, #title .meta, #intro) {
+  display: none;
+}

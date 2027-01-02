@@ -2565,7 +2565,7 @@ export class DispatchApiClient {
   async getArtifactVersionBytes(
     id: string,
     version: number,
-    options: { cache?: "no-store" } = {}
+    options: { cache?: "no-store"; signal?: AbortSignal } = {}
   ): Promise<ArtifactVersionBlob> {
     const response = await this.response(
       routeUrl("/api/v2/artifacts/{id}/versions/{number}", { id, number: String(version) }),
