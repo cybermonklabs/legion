@@ -759,11 +759,11 @@ func peerSocket(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	socket := parsed.Query().Get("path")
-	if socket == "" {
+	dir, port := parsed.Query().Get("host"), parsed.Query().Get("port")
+	if dir == "" || port == "" {
 		return "", fmt.Errorf("the URL file %s names no socket", path)
 	}
-	return socket, nil
+	return filepath.Join(dir, ".s.PGSQL."+port), nil
 }
 
 func peerConnect(socket string, guard time.Duration) string {
