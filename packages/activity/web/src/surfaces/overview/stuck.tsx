@@ -25,7 +25,7 @@ const groups = [
   { id: "check", label: "Check failed", kinds: ["check"] },
   { id: "merge", label: "Approved, not merged", kinds: ["merge", "queue"] },
   { id: "blocked", label: "Blocked by another issue", kinds: ["blocker"] },
-  { id: "idle", label: "Nobody on it", kinds: ["unclaimed", "none"] },
+  { id: "idle", label: "Nobody claimed it", kinds: ["unclaimed", "none"] },
 ] as const;
 const groupOf = (kind: Wait["kind"]) =>
   groups.find(({ kinds }) => (kinds as readonly string[]).includes(kind)) ?? groups[5];
@@ -84,7 +84,7 @@ function StuckRow({ row, asOf, under }: { row: Row; asOf: number; under?: boolea
         title={item.title ?? name}
       >
         <span className="stuck-key">{name}</span>
-        {item.title && <span className="stuck-title"> {item.title}</span>}
+        {item.title && <span className="stuck-title-text"> {item.title}</span>}
       </a>
       {wait.href ? (
         <a

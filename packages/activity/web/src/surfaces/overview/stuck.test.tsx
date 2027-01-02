@@ -173,7 +173,7 @@ test("the list groups the items by what would move them, and each item is one li
       "Waits for a person 4",
       "Agent stopped 2",
       "Approved, not merged 2",
-      "Nobody on it 2",
+      "Nobody claimed it 2",
       "Check failed 1",
       "Blocked by another issue 1",
     ]);

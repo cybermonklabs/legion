@@ -179,6 +179,32 @@ test("check-in uses the scoped author's last surviving comment, separates bounde
   }
 });
 
+test("issues done counts an issue whose change to done is in the window, not a later edit of an issue done before the window", async () => {
+  const f = await fixture([
+    dispatch("1", "issue.created", 0, { title: "Root A", status: "todo" }),
+    dispatch("2", "issue.updated", 5, { status: "done" }),
+    dispatch("3", "issue.updated", 30, { title: "Root A renamed", status: "done" }),
+    dispatch(
+      "4",
+      "issue.created",
+      0,
+      { title: "Root B", status: "todo" },
+      { issueKey: "MAPLE-3002" }
+    ),
+    dispatch("5", "issue.updated", 31, { status: "done" }, { issueKey: "MAPLE-3002" }),
+  ]);
+  try {
+    const section = f.read({ since: iso(20), observedAt: epoch + 100 });
+    expect(section.changes.rows.map((row) => row.id)).toEqual(["dispatch:3", "dispatch:5"]);
+    expect(section.counts?.finished).toBe(1);
+    expect(section.doneByIssue?.rows.map(({ key, done }) => [key, done])).toEqual([
+      ["MAPLE-3002", true],
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
 test("a comment in the thread of an ask that is open at the cut stays out of Changes, Decisions in comments and Earlier summaries", async () => {
   const request = "Decisions requested:\n1. Keep the pool at four?";
   const f = await fixture([

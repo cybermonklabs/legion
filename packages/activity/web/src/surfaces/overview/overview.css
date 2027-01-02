@@ -119,12 +119,14 @@
     padding-top: 14px;
   }
   .stuck-row {
-    grid-template-columns: minmax(0, 1fr) 3.5rem;
-    height: 56px;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 40%);
+    column-gap: 8px;
+    row-gap: 0;
+    height: 48px;
     align-content: center;
   }
   .stuck-row > * {
-    line-height: 1.5;
+    line-height: 1.4;
   }
   .stuck-row .stuck-wait {
     grid-row: 2;
