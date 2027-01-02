@@ -935,9 +935,21 @@ func (f AgentSecretsTokenResult) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeAgentSecretsTokenResult, plain(f))
 }
 
+// MarshalJSON writes a pod's hello with all of its fields. A harness's hello, which names a claim, names no
+// pod, so it carries none of the pod's identity fields, not even empty ones.
 func (f LauncherHello) MarshalJSON() ([]byte, error) {
 	type plain LauncherHello
-	return marshalFrame(TypeLauncherHello, plain(f))
+	if f.Claim == "" {
+		return marshalFrame(TypeLauncherHello, plain(f))
+	}
+	return marshalFrame(TypeLauncherHello, struct {
+		plain
+		Token      string `json:"token,omitempty"`
+		Sandbox    string `json:"sandbox,omitempty"`
+		Role       string `json:"role,omitempty"`
+		PodUID     string `json:"podUid,omitempty"`
+		LauncherID string `json:"launcherId,omitempty"`
+	}{plain: plain(f), Token: f.Token, Sandbox: f.Sandbox, Role: f.Role, PodUID: f.PodUID, LauncherID: f.LauncherID})
 }
 
 func (f LauncherHelloAck) MarshalJSON() ([]byte, error) {

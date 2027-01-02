@@ -8,7 +8,14 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+func TestAStartToTheHarnessNamesTheRoleTextAsTheSystemPromptFile(t *testing.T) {
+	if SystemPromptFile != shimwire.HarnessRoleTextFile {
+		t.Fatalf("SystemPromptFile is %q and the harness takes only %q: a start to the harness would be refused", SystemPromptFile, shimwire.HarnessRoleTextFile)
+	}
+}
 
 func writePromptFiles(t *testing.T, dir string, files ...[2]string) []string {
 	t.Helper()

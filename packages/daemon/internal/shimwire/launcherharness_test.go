@@ -136,6 +136,9 @@ func TestAHarnessHelloRoundTripsAndPassesOnlyTheEnrolledCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if string(encoded) != line {
+		t.Fatalf("the harness's hello encodes as %s, want %s (no pod field, not even empty)", encoded, line)
+	}
 	again, err := Decode(encoded)
 	if err != nil || !reflect.DeepEqual(again, decoded) {
 		t.Fatalf("the hello did not survive its own line %s: %#v, %v", encoded, again, err)
@@ -198,7 +201,10 @@ func TestAHarnessHelloRefusesWhatOnlyAPodNames(t *testing.T) {
 		{"no program", "agentPrograms", hello(func(h *LauncherHello) { h.AgentPrograms = nil })},
 		{"another program beside it", "agentPrograms", hello(func(h *LauncherHello) { h.AgentPrograms = append(h.AgentPrograms, AgentProgramClaudeCode) })},
 		{"another program", "agentPrograms", hello(func(h *LauncherHello) { h.AgentPrograms = []string{AgentProgramOhMyPi} })},
-		{"no registration offer", "harnessRegister", hello(func(h *LauncherHello) { h.HarnessRegister = false })},
+		{"no registration offer", "all of", hello(func(h *LauncherHello) { h.HarnessRegister = false })},
+		{"no state offer", "all of", hello(func(h *LauncherHello) { h.HarnessState = false })},
+		{"no release offer", "all of", hello(func(h *LauncherHello) { h.WorkspaceRelease = false })},
+		{"no retirement offer", "all of", hello(func(h *LauncherHello) { h.ExecutorRetire = false })},
 	} {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: ValidateEnrolled = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
@@ -285,7 +291,8 @@ func TestARegistrationAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 	t.Parallel()
 	register := LauncherRegister{ID: "reg-1", Generation: 9, Session: harnessTestRoot, PluginContract: 300}
 	registered := func(change func(*claim.RegisterResponse)) LauncherRegisterAnswer {
-		response := &claim.RegisterResponse{ClaimToken: harnessTestClaim, Generation: 9, Secret: "capability"}
+		response := &claim.RegisterResponse{ClaimToken: harnessTestClaim, Tree: "ACME-900", Issue: "ACME-945", Role: claim.RoleImplementer,
+			Generation: 9, Secret: "capability", PromptAgents: []string{}}
 		change(response)
 		return LauncherRegisterAnswer{RegisterResponse: response, ID: "reg-1"}
 	}
@@ -313,6 +320,10 @@ func TestARegistrationAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
 		{"a registration without its claim", "claimToken", registered(func(r *claim.RegisterResponse) { r.ClaimToken = "" }).Validate()},
 		{"a registration without its generation", "claimToken", registered(func(r *claim.RegisterResponse) { r.Generation = 0 }).Validate()},
 		{"a registration without its secret", "claimToken", registered(func(r *claim.RegisterResponse) { r.Secret = "" }).Validate()},
+		{"a registration without its tree", "tree", registered(func(r *claim.RegisterResponse) { r.Tree = "" }).Validate()},
+		{"a registration without its issue", "issue", registered(func(r *claim.RegisterResponse) { r.Issue = "" }).Validate()},
+		{"a registration without its role", "role", registered(func(r *claim.RegisterResponse) { r.Role = "" }).Validate()},
+		{"a registration without its promptAgents", "promptAgents", registered(func(r *claim.RegisterResponse) { r.PromptAgents = nil }).Validate()},
 	} {
 		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
@@ -336,7 +347,7 @@ func TestAHarnessStateRefusesWhatTheDaemonCanKnowIsWrong(t *testing.T) {
 	}
 	for name, err := range map[string]error{
 		"an empty state":                      (LauncherHarnessState{ID: "st-1", Generation: 9, Revision: 1}).Validate(),
-		"a session without a workspace":       state(func(f *LauncherHarnessState) { f.Sessions[1].Workspace = nil }),
+		"a session without a workspace":       state(func(f *LauncherHarnessState) { f.Sessions[1].Workspace, f.Sessions[1].KeepIdentity = nil, true }),
 		"a parent that the state omits":       state(func(f *LauncherHarnessState) { f.Sessions[1].Parent = harnessTestOther }),
 		"a child with a workspace of its own": workspace(func(w *LauncherHarnessWorkspace) { w.Revision = 7 }),
 		"a second executor on another host": workspace(func(w *LauncherHarnessWorkspace) {
@@ -364,8 +375,9 @@ func TestAHarnessStateRefusesWhatTheDaemonCanKnowIsWrong(t *testing.T) {
 		{"two sessions that are each other's parent", "circle", state(func(f *LauncherHarnessState) { f.Sessions[0].Parent = harnessTestChild })},
 		{"a circle of three", "circle", state(func(f *LauncherHarnessState) {
 			f.Sessions[0].Parent = harnessTestOther
-			f.Sessions = append(f.Sessions, LauncherHarnessSession{Session: harnessTestOther, Parent: harnessTestChild})
+			f.Sessions = append(f.Sessions, LauncherHarnessSession{Session: harnessTestOther, Parent: harnessTestChild, KeepIdentity: true})
 		})},
+		{"an idle session", "neither keeps its identity nor holds a workspace", state(func(f *LauncherHarnessState) { f.Sessions[1].Workspace = nil })},
 		{"a workspace without its revision", "revision", workspace(func(w *LauncherHarnessWorkspace) { w.Revision = 0 })},
 		{"a workspace without an executor", "executorId", workspace(func(w *LauncherHarnessWorkspace) { w.ExecutorID = "" })},
 		{"a workspace whose executor has a space", "executorId", workspace(func(w *LauncherHarnessWorkspace) { w.ExecutorID = "a b" })},
@@ -398,6 +410,31 @@ func TestAHarnessSessionWithoutKeepIdentityIsMalformed(t *testing.T) {
 	line := `{"type":"launcher_harness_state","id":"st-1","generation":9,"revision":4,"sessions":[{"session":"` + harnessTestRoot + `"}]}`
 	if _, err := Decode([]byte(line)); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "keepIdentity") {
 		t.Fatalf("Decode = %v, want ErrMalformedFrame that names keepIdentity", err)
+	}
+}
+
+func TestAHarnessStateCarriesItsSessionsArrayEvenWhenEmpty(t *testing.T) {
+	t.Parallel()
+	const head = `{"type":"launcher_harness_state","id":"st-1","generation":9,"revision":4`
+	for name, line := range map[string]string{
+		"no sessions":   head + `}`,
+		"null sessions": head + `,"sessions":null}`,
+	} {
+		if _, err := Decode([]byte(line)); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "sessions array") {
+			t.Errorf("%s: Decode = %v, want ErrMalformedFrame that names the sessions array", name, err)
+		}
+	}
+	empty := head + `,"sessions":[]}`
+	decoded, err := Decode([]byte(empty))
+	if err != nil {
+		t.Fatalf("an empty state: %v", err)
+	}
+	if state, ok := decoded.(LauncherHarnessState); !ok || state.Sessions == nil || len(state.Sessions) != 0 {
+		t.Fatalf("an empty state decodes as %#v, want no session in a non-nil array", decoded)
+	}
+	encoded, err := json.Marshal(LauncherHarnessState{ID: "st-1", Generation: 9, Revision: 4})
+	if err != nil || string(encoded) != empty {
+		t.Fatalf("a state of no session encodes as %s (%v), want %s", encoded, err, empty)
 	}
 }
 
@@ -487,6 +524,7 @@ func TestTheAnswersToAReleaseAndARetirementRefuseTheirMalformedForms(t *testing.
 	}{
 		{"a release's answer without an id", "id", (LauncherWorkspaceReleaseAnswer{OpID: op, State: LifecyclePending}).Validate()},
 		{"a release's answer without an opId", "opId", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", State: LifecyclePending}).Validate()},
+		{"a release's answer with a retirement's opId", "launch-stop", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: end, State: LifecyclePending}).Validate()},
 		{"a release's answer of an unknown state", "state", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: "done"}).Validate()},
 		{"a release's answer that it retired", "state", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRetired}).Validate()},
 		{"a refused release without a reason", "state", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRefused}).Validate()},
@@ -494,6 +532,7 @@ func TestTheAnswersToAReleaseAndARetirementRefuseTheirMalformedForms(t *testing.
 		{"a pending release with a revision", "workspaceRevision", (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecyclePending, WorkspaceRevision: 4}).Validate()},
 		{"a retirement's answer without an id", "id", (LauncherExecutorRetireAnswer{OpID: end, State: LifecycleRetired}).Validate()},
 		{"a retirement's answer without an opId", "opId", (LauncherExecutorRetireAnswer{ID: "ret-1", State: LifecycleRetired}).Validate()},
+		{"a retirement's answer with a release's opId", "executor-end", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: op, State: LifecyclePending}).Validate()},
 		{"a retirement's answer that it released", "state", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleReleased}).Validate()},
 		{"a refused retirement without a reason", "state", (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleRefused, Reason: " "}).Validate()},
 	} {
@@ -528,14 +567,22 @@ func TestAStartToAHarnessCarriesNoSecret(t *testing.T) {
 		{"a GitHub credential", "gitHubCredential", start(func(f *LauncherStart) {
 			f.GitHubCredential = &LauncherGitHubCredential{HostsFile: "hosts.yml", TokenDigest: "d", WaitMs: 1}
 		})},
-		{"a resume session ID", "resume", start(func(f *LauncherStart) { f.ResumeSessionID = "ses_1" })},
+		{"a resume session ID", "resumeSessionId", start(func(f *LauncherStart) { f.ResumeSessionID = "ses_1" })},
 		{"a resume file", "resumeFile", start(func(f *LauncherStart) { f.ResumeFile = "session.jsonl" })},
+		{"a resume session", "resumeSession", start(func(f *LauncherStart) { f.ResumeSession = "ses_1" })},
 		{"a providers directory", "providerEnvDir", start(func(f *LauncherStart) { f.Agent.ProviderEnvDir = "/var/run/legion/providers" })},
 		{"tool servers", "toolServers", start(func(f *LauncherStart) {
 			f.Agent.ToolServers = []LauncherToolServer{{Name: "legion", Command: "/opt/bun", Env: map[string]string{"TOKEN": "x"}}}
 		})},
+		{"an executable", "executable", start(func(f *LauncherStart) { f.Agent.Executable = "/usr/local/bin/omp" })},
+		{"beside commands", "beside", start(func(f *LauncherStart) { f.Agent.Beside = [][]string{{"/bin/sh", "-c", "echo $TOKEN"}} })},
+		{"plugin directories", "pluginDirs", start(func(f *LauncherStart) { f.Agent.PluginDirs = []string{"/opt/plugin"} })},
+		{"a skill installer", "skillInstaller", start(func(f *LauncherStart) { f.Agent.SkillInstaller = "/usr/local/bin/activate-role" })},
 		{"no role text file", "roleTextFile", start(func(f *LauncherStart) { f.Agent.RoleTextFile = "" })},
 		{"no files", "files", start(func(f *LauncherStart) { f.Files = nil })},
+		{"a boot token in place of the role's text", "roleTextFile", start(func(f *LauncherStart) {
+			f.Agent.RoleTextFile, f.Files = "/state/g9/LEGION_BOOT_TOKEN", map[string]string{"LEGION_BOOT_TOKEN": "x"}
+		})},
 		{"a file beside the role's text", "files", start(func(f *LauncherStart) { f.Files["boot-token"] = "x" })},
 		{"another file in place of the role's text", "files", start(func(f *LauncherStart) { f.Files = map[string]string{"boot-token": "x"} })},
 		{"an executor without a pod", "podUid", start(func(f *LauncherStart) { f.Agent.Executor.PodUID, f.Agent.Executor.HostRef = "", "pod:" })},

@@ -75,5 +75,6 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/podsafety",
+        "//packages/daemon/internal/shimwire",
     ],
 )

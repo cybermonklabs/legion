@@ -2,21 +2,25 @@ package api
 
 // 20270102044518 go-harness-stream: the worker stream's lines of the Go harness, which is its own
 // launcher and holds one connection to the daemon for each claim that it serves. Its
-// `launcher_hello` names the claim (`claim`), offers `harnessRegister`, `harnessState`,
+// `launcher_hello` names the claim (`claim`), offers all four of `harnessRegister`, `harnessState`,
 // `workspaceRelease` and `executorRetire`, runs only the agent program `go-harness`, and carries
-// no token, pod UID, sandbox or role (`shimwire.LauncherHello.ValidateEnrolled`). Before its ack
+// no token, pod UID, sandbox or role, not even empty (`shimwire.LauncherHello.ValidateEnrolled`). Before its ack
 // the daemon sends `launcher_harness_challenge{proofURL}`, the broker's enrolment route for the
 // claim and a nonce from the connection's TLS exporter, and the harness answers
 // `launcher_harness_proof{proof}`. `launcher_hello_ack` gains the same four switches. On such a
 // link: `launcher_register{id, generation, session, pluginContract}` is answered with
 // `launcher_register_answer`, the register answer of `POST /legion/v1/claims/register` with no
-// boot token; `launcher_harness_state` (the harness's sessions, each with its parent and its
+// boot token, whose answer carries the claim token, tree, issue, role, generation, secret and a
+// promptAgents array; `launcher_harness_state` (the whole `sessions` array, never absent or null, of
+// the sessions that keep their identity or hold a workspace, each with its parent and its
 // workspace) with `launcher_harness_state_answer`; `launcher_workspace_release` (opId
 // `launch-stop:<run>:<launch>`) with `launcher_workspace_release_answer`; and
 // `launcher_executor_retire` (opId `executor-end:<incarnation>`) with
-// `launcher_executor_retire_answer`. A `launcher_start` to the harness carries no secret: no
-// argv, env, GitHub credential, provider env directory, tool servers or resume fields, and only
-// the role text file (`shimwire.LauncherStart.ValidateEnrolledHarness`). The agent order gains
+// `launcher_executor_retire_answer`, each answer with an opId of its own kind. A `launcher_start`
+// to the harness carries no secret and no command: no argv, env, GitHub credential, provider env
+// directory, tool servers, resume session ID, executable, beside commands, plugin directories or
+// skill installer, and of files only the role text, `system-prompt.md`
+// (`shimwire.LauncherStart.ValidateEnrolledHarness`). The agent order gains
 // `executor{podUid, hostRef}`, the issue pod whose executor runs the session's tools, which only
 // a `go-harness` order may carry.
 //

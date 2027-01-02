@@ -52,12 +52,16 @@ const MaxHarnessProofBytes = 3072
 const (
 	harnessEnrollmentsPath = "/v1/harness-enrollments/"
 	harnessNonceBytes      = 32
-	maxProofURLBytes       = 2048
+	maxProofURLBytes       = 1024
 	releaseOpPrefix        = "launch-stop:"
 	retireOpPrefix         = "executor-end:"
 	podHostPrefix          = "pod:"
 	paneHostPrefix         = "host:"
 )
+
+// HarnessRoleTextFile is the one file that a start to a harness carries, the role's text: the name of the
+// daemon's system prompt file, which the runtime package names SystemPromptFile.
+const HarnessRoleTextFile = "system-prompt.md"
 
 var (
 	harnessClaim = regexp.MustCompile(`^[a-z][a-z0-9-]{0,127}$`)
@@ -71,9 +75,10 @@ var (
 func ValidHarnessClaim(claim string) bool { return harnessClaim.MatchString(claim) }
 
 // ValidateEnrolled checks the hello of a harness that holds its connection itself: it names a claim and
-// the program AgentProgramGoHarness alone, offers HarnessRegister, and names nothing of a pod (no token,
-// sandbox, role, pod UID, launcher, pool, actor or leak check), because the daemon proves the harness by
-// its enrolment (LauncherHarnessChallenge) and not by a pod.
+// the program AgentProgramGoHarness alone, offers all four of HarnessRegister, HarnessState,
+// WorkspaceRelease and ExecutorRetire, and names nothing of a pod (no token, sandbox, role, pod UID,
+// launcher, pool, actor or leak check), because the daemon proves the harness by its enrolment
+// (LauncherHarnessChallenge) and not by a pod.
 func (f LauncherHello) ValidateEnrolled() error {
 	switch {
 	case !ValidHarnessClaim(f.Claim):
@@ -86,8 +91,8 @@ func (f LauncherHello) ValidateEnrolled() error {
 		return fmt.Errorf("%w: a harness's launcher_hello names a leak check", ErrMalformedFrame)
 	case !slices.Equal(f.AgentPrograms, []string{AgentProgramGoHarness}):
 		return fmt.Errorf("%w: a harness's launcher_hello names agentPrograms %q, want only %q", ErrMalformedFrame, f.AgentPrograms, AgentProgramGoHarness)
-	case !f.HarnessRegister:
-		return fmt.Errorf("%w: a harness's launcher_hello does not offer harnessRegister, without which the daemon starts no harness", ErrMalformedFrame)
+	case !f.HarnessRegister || !f.HarnessState || !f.WorkspaceRelease || !f.ExecutorRetire:
+		return fmt.Errorf("%w: a harness's launcher_hello does not offer all of harnessRegister, harnessState, workspaceRelease and executorRetire", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -111,10 +116,12 @@ type LauncherHarnessProof struct {
 	Proof string `json:"proof"`
 }
 
-// Validate checks that ProofURL is the URL of an enrolment proof: an absolute http or https URL without
-// user, query or fragment whose path ends in `/v1/harness-enrollments/<claim>/<nonce>`, where the nonce is
-// 32 bytes in base64url without padding. Only the signer, which knows the configured broker, can check
-// the host.
+// Validate checks that ProofURL has the shape of the URL of an enrolment proof: an absolute http or https
+// URL without user, query or fragment whose path ends in `/v1/harness-enrollments/<claim>/<nonce>`, where
+// the nonce is 32 bytes in base64url without padding, and of at most 1024 bytes, so that the broker's
+// proof for it fits MaxHarnessProofBytes. This is a shape check alone, not the guard against a signing
+// oracle: only the signer knows the configured broker, so it checks the scheme, host and path prefix
+// against that broker and the nonce against its own side's TLS exporter, and signs nothing else.
 func (f LauncherHarnessChallenge) Validate() error {
 	_, err := f.claim()
 	return err
@@ -212,8 +219,9 @@ func (f LauncherRegisterAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_register_answer carries no id", ErrMalformedFrame)
 	case (f.RegisterResponse != nil) == (f.Error != ""):
 		return fmt.Errorf("%w: launcher_register_answer carries not exactly one of a registration and an error", ErrMalformedFrame)
-	case f.RegisterResponse != nil && (f.ClaimToken == "" || f.Generation == 0 || f.Secret == ""):
-		return fmt.Errorf("%w: launcher_register_answer carries a registration without its claimToken, generation or secret", ErrMalformedFrame)
+	case f.RegisterResponse != nil && (f.ClaimToken == "" || f.Generation == 0 || f.Secret == "" ||
+		f.Tree == "" || f.Issue == "" || f.Role == "" || f.PromptAgents == nil):
+		return fmt.Errorf("%w: launcher_register_answer carries a registration without its claimToken, generation, secret, tree, issue, role or promptAgents", ErrMalformedFrame)
 	}
 	return nil
 }
@@ -254,6 +262,28 @@ type LauncherHarnessStateAnswer struct {
 	ID       string `json:"id"`
 	Revision uint64 `json:"revision,omitempty"`
 	Error    string `json:"error,omitempty"`
+}
+
+// UnmarshalJSON requires the sessions array: a line without it, or with null, could read as a state that
+// holds nothing, and a state replaces the whole of the last one.
+func (f *LauncherHarnessState) UnmarshalJSON(data []byte) error {
+	type plain LauncherHarnessState
+	var line struct {
+		plain
+		Sessions *[]LauncherHarnessSession `json:"sessions"`
+	}
+	if err := json.Unmarshal(data, &line); err != nil {
+		return err
+	}
+	if line.Sessions == nil {
+		return fmt.Errorf("%w: launcher_harness_state carries no sessions array", ErrMalformedFrame)
+	}
+	*f = LauncherHarnessState(line.plain)
+	f.Sessions = *line.Sessions
+	if f.Sessions == nil {
+		f.Sessions = []LauncherHarnessSession{}
+	}
+	return nil
 }
 
 func (s *LauncherHarnessSession) UnmarshalJSON(data []byte) error {
@@ -302,6 +332,9 @@ func (f LauncherHarnessState) Validate() error {
 		}
 		parents[s.Session] = s.Parent
 		if s.Workspace == nil {
+			if !s.KeepIdentity {
+				return malformed("lists session %s, which neither keeps its identity nor holds a workspace", s.Session)
+			}
 			continue
 		}
 		if err := s.Workspace.validate(); err != nil {
@@ -464,8 +497,8 @@ func (f LauncherWorkspaceRelease) Validate() error {
 
 func (f LauncherWorkspaceReleaseAnswer) Validate() error {
 	switch {
-	case f.ID == "" || f.OpID == "":
-		return fmt.Errorf("%w: launcher_workspace_release_answer carries no id or no opId", ErrMalformedFrame)
+	case f.ID == "" || !validReleaseOpID(f.OpID):
+		return fmt.Errorf("%w: launcher_workspace_release_answer carries no id, or an opId %q that is not launch-stop:<run>:<launch>", ErrMalformedFrame, f.OpID)
 	case !validLifecycleAnswer(f.State, LifecycleReleased, f.Reason):
 		return fmt.Errorf("%w: launcher_workspace_release_answer state %q is not released, pending, stale or refused with a reason", ErrMalformedFrame, f.State)
 	case (f.WorkspaceRevision != 0) != (f.State == LifecycleReleased):
@@ -513,12 +546,17 @@ func (f LauncherExecutorRetire) Validate() error {
 
 func (f LauncherExecutorRetireAnswer) Validate() error {
 	switch {
-	case f.ID == "" || f.OpID == "":
-		return fmt.Errorf("%w: launcher_executor_retire_answer carries no id or no opId", ErrMalformedFrame)
+	case f.ID == "" || !validRetireOpID(f.OpID):
+		return fmt.Errorf("%w: launcher_executor_retire_answer carries no id, or an opId %q that is not executor-end:<incarnation>", ErrMalformedFrame, f.OpID)
 	case !validLifecycleAnswer(f.State, LifecycleRetired, f.Reason):
 		return fmt.Errorf("%w: launcher_executor_retire_answer state %q is not retired, pending, stale or refused with a reason", ErrMalformedFrame, f.State)
 	}
 	return nil
+}
+
+func validRetireOpID(op string) bool {
+	incarnation, ok := strings.CutPrefix(op, retireOpPrefix)
+	return ok && canonicalUUID(incarnation)
 }
 
 func validLifecycleAnswer(state, success, reason string) bool {
@@ -529,8 +567,9 @@ func validLifecycleAnswer(state, success, reason string) bool {
 // ValidateEnrolledHarness checks a start for a harness that holds its connection itself. Such a start
 // carries no secret, so that the daemon can send it again to each process of the harness that holds the
 // connection: it names the claim and an agent of AgentProgramGoHarness, and it carries no argv, no env,
-// no GitHub credential, no provider keys, no tool servers and no resume, and of files only the role's
-// text, under the name of Agent.RoleTextFile.
+// no GitHub credential, no provider keys, no tool servers, no resume, and no command of the agent order
+// (executable, beside, pluginDirs or skillInstaller), and of files only the role's text, under the name of
+// Agent.RoleTextFile.
 func (f LauncherStart) ValidateEnrolledHarness() error {
 	malformed := func(what string) error {
 		return fmt.Errorf("%w: launcher_start to a harness %s", ErrMalformedFrame, what)
@@ -550,17 +589,27 @@ func (f LauncherStart) ValidateEnrolledHarness() error {
 		return malformed("carries env")
 	case f.GitHubCredential != nil:
 		return malformed("carries a gitHubCredential")
-	case f.ResumeFile != "" || f.ResumeSession != "" || f.ResumeSessionID != "":
-		return malformed("names a resume")
+	case f.ResumeSessionID != "":
+		return malformed("names a resumeSessionId")
 	case order.ProviderEnvDir != "":
 		return malformed("names a providerEnvDir")
 	case len(order.ToolServers) != 0:
 		return malformed("names toolServers")
+	case order.Executable != "":
+		return malformed("names an executable")
+	case len(order.Beside) != 0:
+		return malformed("names beside commands")
+	case len(order.PluginDirs) != 0:
+		return malformed("names pluginDirs")
+	case order.SkillInstaller != "":
+		return malformed("names a skillInstaller")
 	case order.RoleTextFile == "":
 		return malformed("names no roleTextFile")
+	case path.Base(order.RoleTextFile) != HarnessRoleTextFile:
+		return malformed(fmt.Sprintf("names the roleTextFile %q, whose name is not %s", order.RoleTextFile, HarnessRoleTextFile))
 	}
-	if _, prompt := f.Files[path.Base(order.RoleTextFile)]; !prompt || len(f.Files) != 1 {
-		return malformed("carries files other than the role's text " + path.Base(order.RoleTextFile))
+	if _, prompt := f.Files[HarnessRoleTextFile]; !prompt || len(f.Files) != 1 {
+		return malformed("carries files other than the role's text " + HarnessRoleTextFile)
 	}
 	return nil
 }
@@ -613,8 +662,12 @@ func (f LauncherRegisterAnswer) MarshalJSON() ([]byte, error) {
 	return marshalFrame(TypeLauncherRegisterAnswer, plain(f))
 }
 
+// MarshalJSON writes an empty state's sessions as [], never null.
 func (f LauncherHarnessState) MarshalJSON() ([]byte, error) {
 	type plain LauncherHarnessState
+	if f.Sessions == nil {
+		f.Sessions = []LauncherHarnessSession{}
+	}
 	return marshalFrame(TypeLauncherHarnessState, plain(f))
 }
 
