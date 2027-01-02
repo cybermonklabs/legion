@@ -134,6 +134,7 @@ go_test(
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/rolemove/atleader",
         "//packages/envoy/internal/roles",
         "//packages/envoy/internal/roleservice",
         "//packages/envoy/internal/roleservice/storetest",
