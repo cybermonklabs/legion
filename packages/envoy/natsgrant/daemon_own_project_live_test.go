@@ -1,7 +1,6 @@
 package natsgrant_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 
@@ -14,12 +13,10 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// A daemon that gives its consumers the filters of its own project runs beside one that reads every
-// project, and follows one on the same durables: it takes them over at their place, with the message
-// that the one before it did not acknowledge.
+// Under the grant that a daemon has today it may give its consumers the filters of its own project: it
+// takes them over at their place, with the message that the daemon before it did not acknowledge.
 func TestAScopedDaemonMayNarrowItsDispatchConsumersToItsOwnProjectInPlace(t *testing.T) {
 	t.Parallel()
-	const create = "$JS.API.CONSUMER.CREATE." + bus.Stream + "."
 	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), scopedProjects, scopedAccount)
 	require.NoError(t, err)
 	seed, public := testnats.User(t)
@@ -29,7 +26,7 @@ func TestAScopedDaemonMayNarrowItsDispatchConsumersToItsOwnProjectInPlace(t *tes
 	require.NoError(t, err)
 	_, err = hub.CreateStream(ctx, jetstream.StreamConfig{Name: bus.Stream, Subjects: []string{"notifications.>"}})
 	require.NoError(t, err)
-	conn, refusals := intakeSeedConnection(t, server.URL(), seed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(scopedAccount)))
+	conn, _ := intakeSeedConnection(t, server.URL(), seed, nats.CustomInboxPrefix(natsgrant.InboxPrefix(scopedAccount)))
 	daemon, err := jetstream.New(conn)
 	require.NoError(t, err)
 
@@ -39,8 +36,7 @@ func TestAScopedDaemonMayNarrowItsDispatchConsumersToItsOwnProjectInPlace(t *tes
 		{"project-access", "notifications.dispatch.project.*.project.access_changed", "notifications.dispatch.project.%s.project.access_changed", "notifications.dispatch.project.%s.project.access_changed"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			durable := "legion-go-ACME-" + row.name
-			own, foreign := fmt.Sprintf(row.of, "ACME"), fmt.Sprintf(row.of, "PEER")
+			durable, own := "legion-go-ACME-"+row.name, fmt.Sprintf(row.of, "ACME")
 			ownEvent, foreignEvent := fmt.Sprintf(row.event, "ACME"), fmt.Sprintf(row.event, "PEER")
 			store := func(subject, body string) {
 				t.Helper()
@@ -74,27 +70,11 @@ func TestAScopedDaemonMayNarrowItsDispatchConsumersToItsOwnProjectInPlace(t *tes
 			require.NoError(t, err)
 			require.Zero(t, info.NumPending, "the narrowed consumer still has another project's event to read")
 
-			for _, suffix := range []string{"", "-probe", "-probe-leader"} {
-				if suffix != "" {
-					for _, filter := range []string{row.every, own} {
-						_, err := daemon.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{Durable: durable + suffix, FilterSubject: filter, AckPolicy: jetstream.AckExplicitPolicy})
-						require.NoError(t, err, "open %s%s on %s", durable, suffix, filter)
-						require.NoError(t, hub.DeleteConsumer(ctx, bus.Stream, durable+suffix))
-					}
-				}
-				subject := create + durable + suffix + "." + foreign
-				require.NoError(t, conn.Publish(subject, []byte("{}")))
-				awaitRefused(t, refusals, subject, "a consumer of another project's events")
+			for _, probe := range []string{"-probe", "-probe-leader"} {
+				config.Durable = durable + probe
+				_, err := daemon.CreateConsumer(ctx, bus.Stream, config)
+				require.NoError(t, err, "open %s on %s", config.Durable, own)
 			}
-			body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
-				"durable_name": durable, "ack_policy": "explicit", "filter_subject": foreign,
-			}})
-			require.NoError(t, err)
-			reply, err := conn.RequestWithContext(ctx, create+durable+"."+own, body)
-			require.NoError(t, err)
-			var answer struct{ Error *jetstream.APIError }
-			require.NoError(t, json.Unmarshal(reply.Data, &answer))
-			require.NotNil(t, answer.Error, "JetStream took another project's filter in the body of a create on the own one's subject")
 		})
 	}
 }

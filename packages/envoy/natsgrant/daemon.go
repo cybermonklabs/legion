@@ -73,21 +73,6 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	}, nil
 }
 
-// ownProjectConsumers are the rows of DaemonConsumers that read every project, each under the filter
-// that a daemon which reads its own project alone gives it. The scoped grant allows both filters while
-// daemons of both kinds run.
-func ownProjectConsumers(project string) []DaemonConsumer {
-	name := func(kind consumernames.DaemonConsumerKind) string {
-		return consumernames.DaemonConsumerName(project, kind)
-	}
-	events := bus.DispatchTopicPrefix + "project." + project + ".project."
-	return []DaemonConsumer{
-		{Name: name(consumernames.DaemonDispatch), Filter: contracts.DispatchIssueTopicPrefix + project + ".>"},
-		{Name: name(consumernames.DaemonProject), Filter: events + "updated"},
-		{Name: name(consumernames.DaemonProjectAccess), Filter: events + "access_changed"},
-	}
-}
-
 func DaemonEarlierConsumers(project string) []string {
 	return []string{daemonConsumerPrefix + project + "-dispatch-server"}
 }
@@ -136,14 +121,13 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 		return Permissions{}, fmt.Errorf("natsgrant: scoped daemon needs an account and at least one project")
 	}
 	projects = slices.Compact(slices.Sorted(slices.Values(projects)))
-	var consumers, probes, own []DaemonConsumer
+	var consumers, probes []DaemonConsumer
 	for _, project := range projects {
 		rows, err := DaemonConsumers(project)
 		if err != nil {
 			return Permissions{}, err
 		}
 		consumers = append(consumers, rows...)
-		own = append(own, ownProjectConsumers(project)...)
 		for _, row := range rows {
 			if row.Probe {
 				probes = append(probes, DaemonConsumer{Name: row.Name + "-probe", Filter: row.Filter})
@@ -171,11 +155,6 @@ func WithinProjects(grant Permissions, projects []string, account string) (Permi
 			for _, c := range probes {
 				pub(calls("CREATE", c.Name) + "." + c.Filter)
 				pub(calls("CREATE", c.Name+"-leader") + "." + c.Filter)
-			}
-			for _, c := range own {
-				for _, suffix := range []string{"", "-probe", "-probe-leader"} {
-					pub(calls("CREATE", c.Name+suffix) + "." + c.Filter)
-				}
 			}
 		case daemonConsumerAPI + "INFO." + bus.Stream + ".>":
 			for _, c := range consumers {

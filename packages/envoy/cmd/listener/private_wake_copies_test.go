@@ -1,23 +1,22 @@
 package main
 
 import (
-	"bytes"
+	"context"
 	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (rig *wakeCopiesRig) storeWakesBeside(private *privateProjects) {
-	store := wakeStore{private: private}
-	rig.deps.wakes.store = store
-	rig.deps.delivery.wakeStore = store
+	rig.deps.delivery.private = private
+	rig.deps.wakes.store = rig.deps.delivery.wakeStore()
 }
 
 func requireOwnWakeAlone(t *testing.T, what string, copies map[string][]wakeCopy, own string) wakeCopy {
@@ -26,7 +25,7 @@ func requireOwnWakeAlone(t *testing.T, what string, copies map[string][]wakeCopy
 		t.Fatalf("%s: the stream holds %v, want one copy, on %s", what, copies, own)
 	}
 	held := copies[own][0]
-	if held.item.Topic != own || held.msgID != bus.ForwardMsgID(held.item.DedupeKey, own) || held.item.EventID != id.Keyed(held.item.DedupeKey) {
+	if held.item.Topic != own || held.msgID != bus.ForwardMsgID(held.item.DedupeKey, own) || held.item.EventID != held.item.DedupeKey {
 		t.Errorf("%s: the copy %v carries topic %s and event %s; want the topic, the msg id and the event id that the project's copy of a public project has",
 			what, held, held.item.Topic, held.item.EventID)
 	}
@@ -64,7 +63,7 @@ func TestEachWakeOfAPrivateProjectReachesItsOwnDaemonAlone(t *testing.T) {
 func TestAWakeThatNamesAPrivateProjectStaysOffTheSharedSubject(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
-	const vault, vaultIssue = "notifications.legion.vault.wake", "notifications.dispatch.issue.VAULT.VAULT-1.issue.updated"
+	const vault = "notifications.legion.vault.wake"
 	shared, both := []string{bus.LegionWakeTopic}, []string{bus.LegionWakeTopic, wakeRowProjectSubject}
 	listed, unread := privateList(harness, "VAULT"), unreadPrivateList(harness)
 	public, noRole := wakeProject{token: wakeRowProject}, wakeProject{cause: wakeCauseNotALegionRole}
@@ -72,26 +71,22 @@ func TestAWakeThatNamesAPrivateProjectStaysOffTheSharedSubject(t *testing.T) {
 		name    string
 		store   wakeStore
 		project wakeProject
-		report  wakeReport
+		role    string
 		want    []string
 		err     error
 	}{
 		{name: "the session's project is private", store: wakeStore{private: listed}, project: wakeProject{token: "vault"}, want: []string{vault}},
 		{name: "a host's listener too", store: wakeStore{sharedOnly: true, private: listed}, project: wakeProject{token: "vault"}, want: []string{vault}},
-		{
-			name: "a session of a public project follows an issue of a private one", store: wakeStore{private: listed}, project: public,
-			report: wakeReport{Topic: vaultIssue}, want: []string{wakeRowProjectSubject},
-		},
-		{name: "a role of a private project that is no Legion role", store: wakeStore{private: listed}, project: noRole, report: wakeReport{Role: "VAULT.lead"}, want: []string{vault}},
-		{name: "a role of no project", store: wakeStore{private: unread}, project: noRole, report: wakeReport{Role: "lead"}, want: shared},
+		{name: "a role of a private project that is no Legion role", store: wakeStore{private: listed}, project: noRole, role: "VAULT.lead", want: []string{vault}},
+		{name: "a role of no project", store: wakeStore{private: unread}, project: noRole, role: "lead", want: shared},
 		{name: "the session's project is public", store: wakeStore{private: listed}, project: public, want: both},
 		{name: "the session's project is unknown", store: wakeStore{private: listed}, project: wakeProject{cause: wakeCauseUnread}, want: shared},
 		{name: "listener_ready", store: wakeStore{private: unread}, want: shared},
 		{name: "no list read yet", store: wakeStore{private: unread}, project: public, want: []string{wakeRowProjectSubject}, err: errPrivateProjectsUnknown},
-		{name: "no list read yet, and a role of a project that is no Legion role", store: wakeStore{private: unread}, project: noRole, report: wakeReport{Role: "VAULT.lead"}, err: errPrivateProjectsUnknown},
+		{name: "no list read yet, and a role of a project that is no Legion role", store: wakeStore{private: unread}, project: noRole, role: "VAULT.lead", err: errPrivateProjectsUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got, err := row.store.subjects(row.project, row.report); !slices.Equal(got, row.want) || !errors.Is(err, row.err) {
+			if got, err := row.store.subjects(row.project, row.role); !slices.Equal(got, row.want) || !errors.Is(err, row.err) {
 				t.Errorf("the wake goes on %v (error %v), want %v (error %v)", got, err, row.want, row.err)
 			}
 		})
@@ -113,7 +108,7 @@ func TestAWakeRaisedBeforeTheListIsReadWaitsForItOffTheSharedSubject(t *testing.
 		t.Run(row.name, func(t *testing.T) {
 			private := unreadPrivateList(rig.harness)
 			role := rig.role(wakeRowProject)
-			report := wakeReport{Kind: wakeKindRole, Role: role}
+			report := wakeReport{Kind: wakeKindRole, Role: role, At: private.now().UnixMilli()}
 			raise := func() error {
 				return wakeStore{private: private}.storeKeyedWake(testwait.Context(t), rig.deps.clock, client, rig.deps.delivery.logger, report,
 					sweptRoleWakeID(role, private.now()), roleWakeProject(role))
@@ -134,34 +129,96 @@ func TestAWakeRaisedBeforeTheListIsReadWaitsForItOffTheSharedSubject(t *testing.
 	}
 }
 
-func TestAWakeOfASessionOfNoKnownProjectNamesNoTopicWhileAProjectMayBePrivate(t *testing.T) {
+func TestAWakeNamesATopicOnlyOfAPublicProjectOrItsOwnWhileAProjectIsPrivate(t *testing.T) {
 	t.Parallel()
-	rig := newWakeCopiesRig(t)
-	client := rig.harness.client
-	const topic = "notifications.dispatch.issue.VAULT.VAULT-1.issue.updated"
+	harness := newListenerDeliveryHarness(t)
+	const (
+		ofAcme  = "notifications.dispatch.issue.ACME.ACME-1.issue.updated"
+		ofInfra = "notifications.dispatch.issue.INFRA.INFRA-1.issue.updated"
+		ofVault = "notifications.dispatch.issue.VAULT.VAULT-1.issue.updated"
+		github  = "notifications.github.acme.vault-secrets.pr.1"
+		team    = "notifications.team.planning"
+	)
+	every := []string{ofAcme, ofInfra, ofVault, github, team}
 	for _, row := range []struct {
 		name    string
 		private *privateProjects
-		hidden  bool
+		project string
+		shown   []string
 	}{
-		{"a project is private", privateList(rig.harness, "VAULT"), true},
-		{"no list read yet", unreadPrivateList(rig.harness), true},
-		{"no project is private", privateList(rig.harness), false},
+		{"a wake of a public project", privateList(harness, "VAULT"), "acme", []string{ofAcme, ofInfra}},
+		{"a wake of the private project", privateList(harness, "VAULT"), "vault", []string{ofAcme, ofInfra, ofVault}},
+		{"a wake of no known project", privateList(harness, "VAULT"), "", []string{ofAcme, ofInfra}},
+		{"no list read yet", unreadPrivateList(harness), "acme", []string{ofAcme}},
+		{"no list read yet, and no known project", unreadPrivateList(harness), "", nil},
+		{"no project is private", privateList(harness), "", every},
+		{"a listener that reads no list", nil, "acme", every},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			follower := "ses_wake_hidden_topic_" + id.New()
-			key := followedWakeID(follower, topic, 0, time.Now())
-			if err := (wakeStore{private: row.private}).storeKeyedWake(testwait.Context(t), rig.deps.clock, client, rig.deps.delivery.logger,
-				wakeReport{Kind: wakeKindFollowed, Session: follower, Topic: topic, At: contracts.NowMillis()}, key, wakeProject{cause: wakeCauseNoEntry}); err != nil {
-				t.Fatalf("store the followed-topic wake: %v", err)
+			var shown []string
+			for _, topic := range every {
+				if got := (wakeStore{private: row.private}).shownTopic(wakeProject{token: row.project}, topic); got == topic {
+					shown = append(shown, topic)
+				} else if got != "" {
+					t.Errorf("the wake names the topic %q of a message on %s, want it or none", got, topic)
+				}
 			}
-			shared := requireSharedWakeAlone(t, "the wake of "+follower, storedWakeCopies(t, client, wakeKindFollowed, follower))
-			if named := bytes.Contains(shared.data, []byte("VAULT")) || strings.Contains(shared.msgID, "VAULT"); named == row.hidden {
-				t.Errorf("the shared copy, msg id %s, names the topic: %t, want %t; it is %s", shared.msgID, named, !row.hidden, shared.data)
-			}
-			if shared.item.EventID != id.Keyed(key) {
-				t.Errorf("the shared copy has event id %s, want %s, which every listener makes of the wake", shared.item.EventID, id.Keyed(key))
+			if !slices.Equal(shown, row.shown) {
+				t.Errorf("the wake names the topics %v, want %v", shown, row.shown)
 			}
 		})
+	}
+}
+
+func TestNoStoredWakeNamesAPrivateProjectToAnotherProjectsDaemon(t *testing.T) {
+	t.Parallel()
+	rig := newWakeCopiesRig(t)
+	rig.storeWakesBeside(privateList(rig.harness, "VAULT"))
+	client := rig.harness.client
+	for _, producer := range wakeProducers() {
+		producer.raise(t, rig, "vault")
+	}
+	const ofAcme, ofNone = "ses_wake_bytes_acme", "ses_wake_bytes_none"
+	projects := map[string]wakeProject{ofAcme: {token: wakeRowProject}, ofNone: {cause: wakeCauseNoEntry}}
+	rig.agentOf(t, ofAcme, wakeRowProject)
+	rig.deps.delivery.known = rig.known
+	registerScoped(t, rig.known, "person:ada@example.com", []string{"VAULT"}, ofAcme, ofNone)
+	for session := range projects {
+		putWakeFollower(t, rig.harness, session, "notifications.>", true)
+	}
+	followed := []string{"notifications.dispatch.issue.VAULT.VAULT-1.issue.updated", "notifications.github.acme.vault-secrets.pr.1"}
+	for _, topic := range followed {
+		handFollowedMessage(t, client, durableTestHandler(t, rig.cfg()), rig.store(t, listenerTestEnvelope(topic, "wake-bytes-"+topic)))
+	}
+	senders := []string{"legion-task-waiting/VAULT-1/7", "0a1b:role:VAULT.lead:0"}
+	for session, project := range projects {
+		for _, sender := range senders {
+			key := bus.MsgIDKey(contracts.Envelope{DedupeKey: sender})
+			if err := rig.cfg().wakeStore().storeAgentWake(rig.deps.clock, client, rig.deps.delivery.logger, session, key, project); err != nil {
+				t.Fatalf("store the wake of %s for the key %s: %v", session, sender, err)
+			}
+			rig.deps.wakes.report(rig.deps.delivery.logger, wakeReport{Kind: wakeKindAgent, Session: session}, agentWakeID(session, key)+"/reported",
+				func(context.Context, clock.Clock) wakeProject { return project }, nil)
+		}
+	}
+	awaitNoWakeInFlight(t, rig.deps.wakes)
+	counts := map[string]map[string]int{ofAcme: {}, ofNone: {}}
+	for _, copy := range storedWakeReports(t, client) {
+		if copy.subject == contracts.LegionWakeSubject("vault") {
+			continue
+		}
+		if stored := strings.ToLower(copy.msgID + " " + string(copy.data)); strings.Contains(stored, "vault") {
+			t.Errorf("%s holds a wake that names the private project: msg id %s, %s", copy.subject, copy.msgID, copy.data)
+		}
+		if held := counts[copy.report.Session]; held != nil {
+			held[copy.subject]++
+		}
+	}
+	each := len(followed) + 2*len(senders)
+	if want := (map[string]int{bus.LegionWakeTopic: each, wakeRowProjectSubject: each}); !maps.Equal(counts[ofAcme], want) {
+		t.Errorf("the public project's session has the wakes %v by subject, want %v", counts[ofAcme], want)
+	}
+	if want := (map[string]int{bus.LegionWakeTopic: each}); !maps.Equal(counts[ofNone], want) {
+		t.Errorf("the session of no known project has the wakes %v by subject, want %v", counts[ofNone], want)
 	}
 }

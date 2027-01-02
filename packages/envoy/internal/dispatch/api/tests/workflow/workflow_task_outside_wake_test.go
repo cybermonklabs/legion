@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -85,29 +86,28 @@ func TestEachChangeOfAnOutsideSourceWakesTheIssueThatHoldsItsTask(t *testing.T) 
 				apitest.SetIssueStatus(t, source.Handler, source.Issue.Key, status)
 				return testserver.DependencyEventAfter(t, tour, source.Issue.Key, kind, before)
 			}
-			release := func(holder grant, task, act string, body map[string]any) (string, int64) {
+			release := func(task, act string, by testserver.TourCaller, body map[string]any) (string, int64) {
 				t.Helper()
 				before := apitest.EventHead(t, tour.Database)
-				body["team_run"] = holder.team
 				released := apitest.DecodeBody[struct {
 					ID string `json:"release_id"`
-				}](t, apitest.WantStatus(t, act+" "+task, source.Call(t, http.MethodPost, "/tasks/"+task+"/release/"+act, holder.Daemon, body), http.StatusOK))
+				}](t, apitest.WantStatus(t, act+" "+task, source.Call(t, http.MethodPost, "/tasks/"+task+"/release/"+act, by, body), http.StatusOK))
 				return released.ID, testserver.DependencyEventAfter(t, tour, source.Issue.Key, report.TaskChangedEvent, before)
 			}
 
 			ofDropped, ofClosed, ofFreed := take("dropped"), take("closed"), take("freed")
-			_, stopped := release(ofClosed, "closed", "close", map[string]any{"attempt": ofClosed.attempt})
-			requireWoken(stopped, false, ofClosed)
-			id, stopped := release(ofFreed, "freed", "close", map[string]any{"attempt": ofFreed.attempt})
-			requireWoken(stopped, false, ofFreed)
-			_, opened := release(ofFreed, "freed", "open", map[string]any{"release_id": id, "ended": []any{}})
-			requireWoken(opened, false, ofFreed)
+			id, stopped := release("freed", "close", ofFreed.Daemon, map[string]any{"team_run": ofFreed.team, "attempt": ofFreed.attempt})
+			requireWoken(stopped, false, ofDropped, ofClosed, ofFreed)
+			_, opened := release("freed", "open", ofFreed.Daemon, map[string]any{"team_run": ofFreed.team, "release_id": id, "ended": []any{}})
+			requireWoken(opened, false, ofDropped, ofClosed, ofFreed)
 
 			if row.hidden {
 				makeSightProjectPrivate(t, tour, project)
 			}
 			apitest.WantStatus(t, "the holder's daemon reads the source", source.Call(t, http.MethodGet, "/workflow", ofDropped.Daemon, nil), row.read)
 
+			_, stopped = release("closed", "close", testserver.TourPerson("alice"), map[string]any{"team_run": ofClosed.team, "attempt": ofClosed.attempt})
+			requireWoken(stopped, false, ofDropped, ofClosed)
 			requireWoken(selectPlan(2, dropped, closed, freed, apitest.GraphTask("added")), true, ofDropped, ofClosed)
 			requireWoken(selectPlan(3, closed, freed), true, ofDropped, ofClosed)
 			slot := apitest.TaskSlotIn(t, *testserver.ReadDependencyWorkflow(t, source).TaskWorkflow, "dropped")
@@ -118,4 +118,33 @@ func TestEachChangeOfAnOutsideSourceWakesTheIssueThatHoldsItsTask(t *testing.T) 
 			requireWoken(setStatus("done", "issue.closed"), false, ofDropped, ofClosed)
 		})
 	}
+}
+
+func TestAStopFromAboveAndASettledCheckWakeTheIssueThatHoldsATask(t *testing.T) {
+	t.Parallel()
+	source := testserver.NewTaskWorkflowRig(t)
+	tour, project := source.RouteTour, core.LegionProjectOfForTest(source.Issue.Key)
+	source.SetPlan(t, apitest.GraphTask("work"))
+	testserver.SetDefaultRepository(t, source.Handler, project, "acme/source")
+	holder, team := testserver.ActiveTaskTeam(t, tour)
+	apitest.WantStatus(t, "take the source's task for an issue of another project", source.Call(t, http.MethodPost, "/tasks/work/take", holder.Daemon,
+		apitest.OutsideTaskTakeBody(holder.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer")), http.StatusOK)
+	parent := apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create the source's parent",
+		apitest.DispatchRequest(t, source.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "The parent of the work", "labels": []string{"legion"}, "force": true,
+		}, "alice"), http.StatusCreated))
+	apitest.WantStatus(t, "put the source below its parent", source.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+		map[string]any{"parent": parent.Key}), http.StatusOK)
+	apitest.SetIssueStatus(t, source.Handler, parent.Key, "in_progress")
+	client := testserver.RunTaskDependencyOutbox(t, tour)
+	woken := map[string]string{holder.Issue.Key: core.LegionProjectOfForTest(holder.Issue.Key)}
+
+	check := commitIssueEvent(t, tour, source.Issue.Key, model.CheckStateChangedEventType, model.CheckStatesActor,
+		model.CheckStateChangedEventPayload{Issue: source.Issue.Key, Check: new("the-check"), State: new("yes")})
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), check.ID, woken)
+
+	before := apitest.EventHead(t, tour.Database)
+	apitest.SetIssueStatus(t, source.Handler, parent.Key, "backlog")
+	stop := testserver.DependencyEventAfter(t, tour, source.Issue.Key, contracts.DispatchIssueStopped, before)
+	testserver.AssertTaskDependencyReceipts(t, tour, client.JS(), stop, woken)
 }

@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  The broker lets a Legion daemon held to its projects give its consumers of Dispatch events the filter of its own project alone.
-  - `legion-go-<project>-dispatch`, `-project` and `-project-access` may each have it, beside the filter of every project that daemons set today.
-time: 2027-01-02T03:12:00Z
-custom:
-  Issue: INFRA-7181

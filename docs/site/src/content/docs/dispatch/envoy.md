@@ -1663,8 +1663,9 @@ The listener stores each wake of a known public project a second time, on that p
 subject, `notifications.legion.<project>.wake`, where that project's daemon reads its own project's
 wakes. The two copies are one envelope with one event id, but for its topic, which names the
 subject that holds the copy.
-The shared copy's logical publication id is the report's key, and the project copy's is that key, a
-colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
+Their event id and dedupe key are a hash of the report's key, since the key can name the issue, the
+role or the repository of another project. The shared copy's logical publication id is that hash, and
+the project copy's is the hash, a colon and the project's subject. With `ENVOY_MESSAGE_ID_KEY_FILE` set, the bus derives each copy's
 opaque storage id from its operation kind and logical id.
 A report counts as stored only when each copy that is due is stored.
 A role wake's project is the token in its role's name, `legion-<project>-…`.
@@ -1682,11 +1683,13 @@ Each listener counts each no-project wake it decides, whether or not the publish
 start and every five minutes, except while its last one still waits for NATS.
 The shared subject carries every wake of a public project that a listener reports, and
 `listener_ready`.
-A wake that names a private project, by its session's entry, by its role or by its topic, goes on a
-project's own wake subject alone, `notifications.legion.<project>.wake`, so the daemon of no other
-project reads it. While the listener has no list of the private projects, it stores a project's wake
-there, and tries the shared copy again until it has one. A wake of a session whose project it does
-not know goes on the shared subject, and names no topic while any project is private.
+The wake of a private project, by its session's entry or by its role, goes on that project's own wake
+subject alone, `notifications.legion.<project>.wake`, so the daemon of no other project reads it.
+While the listener has no list of the private projects, it stores a project's wake there, and tries
+the shared copy again until it has one. While any project is private, a wake names its topic only
+where that is a topic of the wake's own project or of a public one: a topic of a private project, and
+one that tells no project, such as a GitHub repository's, is left out. A daemon resumes the session
+without the topic too.
 The stream also keeps a private project's own wake subject,
 `private.<project>.notifications.legion.wake`, which `-private-wake` reads. A listener stores nothing
 there. The role service, where it holds the project's roles, stores the wake of a private project's
@@ -1817,7 +1820,6 @@ Where such a filter differs, run a daemon release that opens the consumer.
 No daemon release opens `legion-go-<token>-answers` yet.
 Where that consumer exists with another filter, set the one that `DaemonConsumers` gives it by one consumer update, and do not delete the consumer.
 Send the update under the daemon's own account, with replies below that account's own inbox prefix (`natsgrant.InboxPrefix`): its login may set that filter and no other.
-Three of its consumers, `legion-go-<project>-dispatch`, `-project` and `-project-access`, may also have the same filter for the project alone, such as `notifications.dispatch.issue.<project>.>`, which a daemon that reads no other project's events sets.
 Leave the consumer's other fields as they are, and read its filter and its place back.
 Try this on a staging hub first, with messages that wait and messages in hand.
 The start of a daemon under `daemon/-/-` is finished once each consumer that `DaemonConsumers` in `packages/envoy/natsgrant/daemon.go` names has the filter that it gives that name, and `legion-go-<project>-dispatch-server` is gone.

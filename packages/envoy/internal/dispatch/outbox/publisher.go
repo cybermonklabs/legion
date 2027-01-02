@@ -1596,10 +1596,12 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 			if own {
 				ownSources[source] = struct{}{}
 			}
-			sourceEvents = append(sourceEvents, taskSourceEvent{id: event.event.ID, source: source})
 			if event.event.Type == "pull_request.finalized" {
 				finalized = append(finalized, event.event.ID)
 			}
+		}
+		if source, wakes := taskHolderSource(event.event, event.record); wakes {
+			sourceEvents = append(sourceEvents, taskSourceEvent{id: event.event.ID, source: source})
 		}
 		_, _ = eventDestinations(event, want)
 	}
@@ -1633,18 +1635,19 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	}
 	for _, event := range resolvable {
 		to, err := eventDestinations(event, found)
-		source, wakes, own := taskDependencySource(event.event, event.record)
+		source, wakes := taskHolderSource(event.event, event.record)
 		if wakes {
 			if dependencyErr != nil {
 				err = errors.Join(err, dependencyErr)
 			} else {
-				var targets []taskDependentIssue
-				for _, target := range dependentIssues[source] {
-					if target.issue != source || own {
-						targets = append(targets, target)
+				targets := slices.Clone(grantTargets[event.event.ID])
+				if _, dependents, own := taskDependencySource(event.event, event.record); dependents {
+					for _, target := range dependentIssues[source] {
+						if target.issue != source || own {
+							targets = append(targets, target)
+						}
 					}
 				}
-				targets = append(targets, grantTargets[event.event.ID]...)
 				targets = append(targets, joinedTargets[event.event.ID]...)
 				for _, target := range targets {
 					dest, buildErr := taskDependentDestination(event.item, event.event.ID, target)
@@ -1696,13 +1699,27 @@ func taskDependencySource(event model.Event, record *recordIssue) (source string
 	}
 }
 
+// taskHolderSource names the issue whose tasks an event changes: for each event that wakes the issue's
+// dependents, and for each other one at which the daemon of a task's holder reads the issue again.
+func taskHolderSource(event model.Event, record *recordIssue) (source string, wakes bool) {
+	if source, wakes, _ := taskDependencySource(event, record); wakes {
+		return source, true
+	}
+	if event.IssueKey == nil || event.ArtifactID != nil {
+		return "", false
+	}
+	update, _ := issueOf(event)
+	return *event.IssueKey, report.ChangesIssueTasks(event.Type, report.IssueUpdate{Changed: update.Changed, Status: update.Status,
+		StatusRights: update.StatusRights, LegionLabelChange: update.LegionLabelChange})
+}
+
 type taskDependentIssue struct {
 	project string
 	issue   string
 }
 
-// taskSourceEvent is an event of the issue source that other issues' tasks depend on
-// (taskDependencySource). A plan record has no issue of its own, so the source stands beside its id.
+// taskSourceEvent is an event of the issue source that changes its tasks (taskHolderSource). A plan
+// record has no issue of its own, so the source stands beside its id.
 type taskSourceEvent struct {
 	id     int64
 	source string
@@ -1717,6 +1734,13 @@ type taskSourceEvent struct {
 // and a change of a task wakes each open issue that has held it, since a release takes the holder out
 // of the slot before the event is sent. A private source wakes them too: the wake names the team's
 // issue and no other.
+//
+// The slot is read when the event is sent. A holder that another plan took out of it in the seconds
+// before is not found, and its daemon learns of the event at its next hourly read of the source.
+//
+// The lateral with offset 0 takes the team's issue out of the attempt before the join. Under the row
+// rules Postgres gives an index no condition that holds the operator ->>, which is not leakproof, and
+// would read every issue of the team's project for each attempt.
 func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, events []taskSourceEvent) (map[int64][]taskDependentIssue, error) {
 	ids, sources := make([]int64, len(events)), make([]string, len(events))
 	for i, event := range events {
@@ -1731,8 +1755,13 @@ func readTaskGrantWakeTargets(ctx context.Context, db store.Queryer, events []ta
 		cross join lateral (
 			select e.type = $3 and coalesce(e.payload->>'task' in (s.task_key, s.task_id), false) as task
 		) changes
-		join workflow_task_attempts a on a.issue_key = s.issue_key and a.task_key = s.task_key and (a.id = s.attempt or changes.task)
-		join issues team on team.key = a.task->>'team_issue' and team.project_key = a.team_project
+		cross join lateral (
+			select a.id, a.task->>'team_issue' as team_issue, a.team_project
+			from workflow_task_attempts a
+			where a.issue_key = s.issue_key and a.task_key = s.task_key and (a.id = s.attempt or changes.task)
+			offset 0
+		) a
+		join issues team on team.key = a.team_issue and team.project_key = a.team_project
 		where team.key <> source.key and case when team.project_key = source.project_key
 			then changes.task and a.id = s.attempt and s.closed_at is null and not s.cancelled
 			else a.id = s.attempt or team.closed_at is null end

@@ -4227,7 +4227,7 @@ A copy with no keep time of its own, stored more than two hours before the walk 
 A copy Dispatch's outbox kept gets no dead letter at all: whatever its age, and inside its hour when the role's live holder does not take its delivery mode, or its next copy is too large for the bus, the walk tells Dispatch with an expiry notice instead (below).
 Nor does a copy of a role publish that names a Dispatch post and that the publish route kept: at the same ends, the walk stores the same expiry notice for Dispatch, naming the post.
 An expired one counts under `kept_by="listener"`.
-While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on `notifications.legion.wake` and on the wake subject of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
+While a lane holds a copy the listener kept that still waits for the role's holder, with at least twenty minutes of its keep window left, and no live session holds the role, each sweep raises the role's wake report again, on the wake subjects of the project the role's token names ("Wake subjects" below), at most once for a role in each five-minute interval on each subject across every listener.
 A copy that the next walk ends whoever holds the role wakes nobody: one that a walk claimed for its dead letter or its expiry notice and did not confirm, or one that the source check refuses (`keptCopyWakesItsRole`).
 A copy claimed for a forward still waits, since nobody knows that the holder got it.
 A sweep's report the bus refuses before it sends anything, while the deployed stream does not capture one of its wake subjects, as a read of its subjects made for the publish confirms (`bus.ErrSubjectNotDeployed`), is logged and not sent again by that sweep, and so is a report the stream did not store both copies of.
@@ -5726,8 +5726,8 @@ confirms (`bus.ErrSubjectNotDeployed`). Below the handler's last try the
 message is sent back to be decided again; at that try it is acknowledged with that ERROR line and
 WARN `listener ended a message whose last try failed`, and on a core delivery, which nothing
 delivers again, it ends with the ERROR line alone. A
-message no daemon took gets one wake report, on `notifications.legion.wake` and on the wake subject
-of the project the session's Legion agent registry entry names ("Wake subjects" below), keyed on
+message no daemon took gets one wake report, on the wake subjects of the project the session's
+Legion agent registry entry names ("Wake subjects" below), keyed on
 the message's dedupe key (`agentWakeID`), as the send route's report of the same message is, so
 the stream keeps one agent wake of the message on each subject whichever listeners decide it. Its
 project comes from
@@ -5804,6 +5804,7 @@ An exception's first try runs where the report is made.
 The wakes and `listener_ready` have theirs in the background, at most 64 at once (`wakeReportsInFlight`): one past them is kept untried, as one whose first try failed.
 A report whose first try failed logs WARN `listener report kept: NATS has not taken it yet, and it is tried until NATS does`, and one loop tries every kept report again: 250 ms after the first of them was kept, then after waits that double up to 15 s.
 A failed try ends that pass for the reports of the same path, JetStream or core NATS, and puts its report last, so one report that NATS cannot take yet holds back no other for long.
+A wake that waits for the list of private projects ("Wake subjects" below) ends no pass, since its failed try says nothing of NATS.
 
 No time limit ends a kept report.
 It ends in one of three ways:
@@ -5880,15 +5881,17 @@ The listener reports each wake of a released Legion pod of a public project on t
 Except under `ENVOY_LISTENER_ROLE=host`, it stores each report of a known project on that project's wake subject too, `notifications.legion.<project token>.wake`.
 The host listener shares its publishing grant with sessions and stores only the shared copy, so a refusal on the project subject cannot make it redeliver work it already woke.
 
-A wake that names a private project goes on a project's own subject alone, `notifications.legion.<project token>.wake`, also under `ENVOY_LISTENER_ROLE=host` (`wakeStore.subjects`).
-A wake names a project by the entry of its session, by its role and by its topic.
-So where a session of a public project follows an issue of a private one, the wake goes on the own subject of the session's project.
-Where the listener does not know the session's project while a project is private, the wake goes on the shared subject, and it and its dedupe key name the session and no topic (`wakeStore.hidesTopic`).
+The wake of a private project, by its session's entry or by its role, goes on that project's own subject alone, `notifications.legion.<project token>.wake` (`wakeStore.subjects`).
+The grant of a listener with `ENVOY_LISTENER_ROLE=host` refuses that subject, so a wake that its routes report is given up with an ERROR line and counted as `refused`, and one of a stored message is not stored and ends with that message's last try.
+While any project is private or the listener holds no list, a wake names its topic only where that is a topic of the wake's own project or of a project that the list shows as public (`wakeStore.shownTopic`).
+So the wake of a public project's session that follows a private project's issue goes on both subjects without its topic, and so does one for a topic that tells no project, such as a GitHub repository's.
+The daemon resumes the session without the topic too.
 While the listener holds no list of private projects that it may act on, it stores a wake that names a project on the project's own subject, counts it as not stored, and tries again until it can tell whether the shared copy is due.
 A listener that connects as a static NATS user reads no project as private, so it stores every wake as one of a public project.
 
-The shared copy goes first, with the report's key as its logical publication id and dedupe key.
-When the listener stores a project copy, it goes second, with logical publication id `<key>:<project subject>` (`bus.ForwardMsgID`).
+The event id and the dedupe key of a report are the hash of its key (`id.Keyed`), since a key can name another project's issue, role or repository.
+The shared copy goes first, with that hash as its logical publication id.
+When the listener stores a project copy, it goes second, with logical publication id `<hash>:<project subject>` (`bus.ForwardMsgID`).
 The bus derives each stored `Nats-Msg-Id` from that copy's operation kind and logical id when the key is configured, and otherwise uses its clear logical id.
 The two copies are one envelope but for its topic, which names the subject that stores the copy, so both carry one event id.
 Where the stream answers that it already held the shared copy, the project copy is the copy the stream holds, read by the sequence its answer names (`STREAM.MSG.GET`, which the listener's grant holds), so the copies match also where two listeners raced to store one keyed report.
@@ -5920,7 +5923,6 @@ So the send route and the durable of every listener that decides one message sto
 The route derives the base from the request envelope at each answer that reports a wake: a stored send, a repeat, `404`, the delivery-mode `403`, connected-only `409` and a failed publish.
 A repeat reads no stored copy for its wake key; `requestRecord.held` identifies only the copy returned in its answer.
 The key is never the message's own stream message id (`bus.ForwardMsgID`): the wake subjects and the agent subjects are one stream, which would drop the wake as a duplicate of the message.
-The event id of every report is made of its key (`id.Keyed`).
 
 Every wake subject that the listener reports on is under `notifications.legion.>`, a private stream subject, so no session may register an interest reaching one (`bus.ReachesPrivateStreamSubject`), and a project copy causes no delivery and no wake in a listener whose durable reads it, as the shared copy causes none.
 The stream also takes a private project's wake subject, `private.<KEY>.notifications.legion.wake` (`bus.PrivateLegionWakeSubjects`), where the role service and the fan-out publish, and no listener does: each stores the wake of a private project there, and on no other subject.
@@ -5932,7 +5934,7 @@ The publish route refuses every wake subject to its callers (`bus.IsLegionWakeSu
 
 ### Followed-topic wakes
 
-A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on `notifications.legion.wake` and on the wake subject of the project the session's Legion agent registry entry names ("Wake subjects" above); under `ENVOY_LISTENER_ROLE=host` it stores the shared copy alone.
+A shared listener also publishes a `followed_topic` report for a gone session that follows the message's subject, on the wake subjects of the project the session's Legion agent registry entry names ("Wake subjects" above).
 It finds both gone sessions whose interest rows still name this listener and sessions whose rows the reaper has stopped.
 A session's own publishes and messages on private stream subjects raise no followed-topic wake.
 Edge listeners raise none, and earlier listener releases do not report this wake.
