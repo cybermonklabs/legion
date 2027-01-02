@@ -117,13 +117,13 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	failed := decidingFailure(checks)
 	mayAsk := firstFailure(checks) == nil || r.opts.SkipChecks
 	if mayAsk {
-		row.notPending = r.stillPending(ctx, p)
+		row.notPending = requests.SanitizeRedacted(r.stillPending(ctx, p), maxRawAnswer)
 	}
 	if row.notPending == "" && (mayAsk || failed != nil && failed.Final) {
 		set, digest, err := r.opts.Requests.RecordScope(ctx, p.RecordID)
 		switch {
 		case err != nil:
-			row.notPending = "the request's scope could not be read: " + err.Error()
+			row.notPending = requests.SanitizeRedacted("the request's scope could not be read: "+err.Error(), maxRawAnswer)
 		case !mayAsk:
 			row.scopeDigest = digest
 		default:
@@ -237,10 +237,12 @@ func (r *Runner) stillPending(ctx context.Context, p requests.PendingRequest) st
 
 func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) ([]check, Data) {
 	var checks []check
+	// A failed check's detail can quote an error's text, so it is redacted where it is written:
+	// the row, the judge's refusal and its log line each hold it so.
 	add := func(name string, ok bool, detail string, final bool) bool {
 		c := check{Check: name, Passed: ok}
 		if !ok {
-			c.Detail, c.Final = detail, final
+			c.Detail, c.Final = requests.SanitizeRedacted(detail, maxRawAnswer), final
 		}
 		checks = append(checks, c)
 		return ok || r.opts.SkipChecks
@@ -614,14 +616,14 @@ func (r *Runner) refusalNotApplied(p requests.PendingRequest, modelID string, er
 
 // refusalOf is the judge's refusal as the request's detail holds it: requests.JudgeRefusalLead, the
 // reason cut to requests.JudgeRefusalReasonRunes, and requests.JudgeRefusalEnd, which the grant
-// log reads the reason back by. The model's reason was redacted where the model gave it (combine);
-// a failed check's detail, which can quote an error, is redacted here (requests.SanitizeRedacted).
+// log reads the reason back by. The model's reason was redacted where the model gave it
+// (Model.Ask), and a failed check's detail where the check was written (beforeTheModel).
 func refusalOf(row verdictRow) string {
-	why := record.Sanitize(row.verdict.Reason, requests.JudgeRefusalReasonRunes)
+	why := row.verdict.Reason
 	if failed := decidingFailure(row.checks); failed != nil && failed.Final {
-		why = requests.SanitizeRedacted(failed.Detail, requests.JudgeRefusalReasonRunes)
+		why = failed.Detail
 	}
-	return requests.JudgeRefusalLead + why + requests.JudgeRefusalEnd
+	return requests.JudgeRefusalLead + record.Sanitize(why, requests.JudgeRefusalReasonRunes) + requests.JudgeRefusalEnd
 }
 
 func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
@@ -644,7 +646,7 @@ func (r *Runner) logged(p requests.PendingRequest, row verdictRow) {
 		attrs = append(attrs, "raw_answer", row.raw)
 	}
 	if row.err != nil {
-		attrs = append(attrs, "model_err", row.err)
+		attrs = append(attrs, "model_err", requests.SanitizeRedacted(row.err.Error(), maxRawAnswer))
 	}
 	if row.notPending != "" {
 		attrs = append(attrs, "not_pending", row.notPending)

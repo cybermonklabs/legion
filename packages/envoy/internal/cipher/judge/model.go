@@ -182,8 +182,10 @@ func verdictOf(value json.RawMessage) (Verdict, string, error) {
 			fmt.Errorf("the model's answer could not be read: %w", err)
 	}
 	if answer.Verdict != Grant && answer.Verdict != Deny {
+		// The verdict is read for a credential whole and cut after, so the cut leaves no piece of
+		// one that the model gave as its verdict.
 		return Verdict{Word: Deny}, requests.SanitizeRedacted(string(value), maxRawAnswer),
-			fmt.Errorf("the model answered the verdict %q, which is neither grant nor deny", record.ClampRunes(answer.Verdict, 20))
+			fmt.Errorf("the model answered the verdict %q, which is neither grant nor deny", requests.SanitizeRedacted(answer.Verdict, 20))
 	}
 	return Verdict{Word: answer.Verdict, Reason: requests.SanitizeRedacted(answer.Reason, maxReasonRunes)}, "", nil
 }

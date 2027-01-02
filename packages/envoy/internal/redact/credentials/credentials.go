@@ -200,7 +200,9 @@ func gitleaksConfig(extra string) (config.Config, error) {
 // which joinedDetector puts in the place of openStart, starts one anywhere: after a letter or a
 // digit too, where a deleted line break joined the token to the word before it (JoinedSpans).
 // azureStart is how the Azure client secret rules start a secret: after the text's start, a blank,
-// a quote or an assignment's mark.
+// a quote or an assignment's mark. headerStart is how credentials.toml's header rules start a
+// header's name: at a word boundary, or after curl's -H option or a group of short options that
+// ends in H.
 const (
 	gitleaksEnd  = `(?:[\x60'"\s;]|\\[nr]|$)`
 	azureEnd     = `(?:$|[\\'"\x60\s<),])`
@@ -209,17 +211,21 @@ const (
 	openStart    = `(?:\b|_)`
 	joinedStart  = ``
 	azureStart   = `(?:^|[\\'"\x60\s>=:(,)])`
+	headerStart  = `(?:\b|(?:^|[ \t])-[a-z]*H)`
 )
 
-// markStarts are the rules that start a token after a mark group of their own rather than at
-// openStart (TestEachRuleThatKeepsAStartOrAnEndIsListed), each with that group as the rule writes
-// it. joinedDetector drops the group, so a deleted line break that joined one of their tokens to
-// the word before it hides it no more than it hides the others. A release that writes one of them
-// otherwise fails detectorStarting.
+// markStarts are the rules that start a token, or the header name before one, after a mark group
+// of their own rather than at openStart (TestEachRuleThatKeepsAStartOrAnEndIsListed), each with
+// that group as the rule writes it. joinedDetector drops the group, so a deleted line break that
+// joined one of their tokens or headers to the word before it (DENYAuthorization: Bearer …) hides
+// it no more than it hides the others. A release that writes one of them otherwise fails
+// detectorStarting.
 var markStarts = map[string]string{
 	"azure-ad-client-secret":          azureStart,
 	"azure-ad-client-secret-mark-end": azureStart,
 	"dispatch-agent-token":            `(?:^|[^0-9A-Za-z_-])`,
+	"authorization-header":            headerStart,
+	"cookie-header":                   headerStart,
 }
 
 // closingEnd is where gitleaks' generic-api-key rule ends a value in the detector: where gitleaks

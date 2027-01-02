@@ -150,105 +150,155 @@ func detectedSpans(text string, spans func(string) [][]int) []credentialform.Spa
 	return found
 }
 
-// redactedText is text with each run that holds a credential replaced by one credentialform.Mark:
-// a credential of a known form, or one the detector finds (detectedSpans with credentials.Spans).
-// It is for free text read whole, before anything cut it, so it has no rule at the cut. The
-// detector reads a text's first credentials.ScanBytes and hides the rest of a longer one.
-func redactedText(text string) string {
+// SanitizeRedacted is text as the broker writes a free text that nothing refused: with each
+// credential in it replaced by credentialform.Mark, and then held to a request's own rules and cut
+// to limit runes by record.Sanitize. It finds every credential in the text before it replaces any
+// (writtenSpans), so a piece of a credential that one read finds, and another read finds whole, is
+// one run with no tail left over. Then it reads the cleaned text as the grant log reads a stored
+// one (redactedStored), so the row it writes holds nothing that the grant log would hide, and it
+// cuts last: a credential that runs over the cut is whole in each read, where the cut would leave
+// a piece no rule finds.
+func SanitizeRedacted(text string, limit int) string {
 	if text == "" {
 		return text
 	}
-	return credentialform.Replace(text, detectedSpans(text, credentials.Spans))
+	whole := record.Sanitize(credentialform.Replace(text, writtenSpans(text)), math.MaxInt)
+	return record.Sanitize(redactedStored(whole, nil), limit)
 }
 
-// SanitizeRedacted is text as the broker writes a free text that nothing refused: with each
-// credential in it replaced by credentialform.Mark (redactedText), and then held to a request's
-// own rules and cut to limit runes by record.Sanitize. The detector reads the text whole, before
-// the cut, as given, since deleting its line breaks and tabs joins a credential or a curl command
-// to the word before it, where a rule that starts at a word boundary no longer finds it; with the
-// runes Sanitize deletes gone, since a credential that an invisible rune (U+200B) split is whole
-// only then; and with its escapes read (escapedSpans), since an error that quotes the text it
-// could not parse writes a line break before a credential as \n and an invisible rune inside one
-// as \u200b. A credential that runs over the cut is whole in each read, where the cut would leave
-// a piece no rule finds.
-func SanitizeRedacted(text string, limit int) string {
-	text = credentialform.Replace(text, escapedSpans(text, func(view string) []credentialform.Span {
-		return detectedSpans(view, credentials.Spans)
-	}))
-	whole := record.Sanitize(redactedText(text), math.MaxInt)
-	return record.Sanitize(redactedText(whole), limit)
+// writtenSpans are the spans of text that hold a credential, read whole before anything cut it
+// (wholeSpans): as given; with the runes record.Sanitize deletes gone, since deleting a line break
+// or a tab joins a credential to the word before it, and a credential that an invisible rune
+// (U+200B) split is whole only then; and with its escapes read (escapedSpans). Each span comes back
+// as the bytes of text it was read from.
+func writtenSpans(text string) []credentialform.Span {
+	given := wholeView(text)
+	found := given.spans(wholeSpans)
+	if kept := given.withoutRefused(); kept.text != text {
+		found = append(found, kept.spans(wholeSpans)...)
+	}
+	return append(found, escapedSpans(text, wholeSpans)...)
 }
 
-// escapedSpans are the spans of text that find reads as a credential once each escape in it is
-// read as the rune it stands for (Go's and JSON's \n, \t, \", \\, \u200b, \x41 and the like,
-// strconv.UnquoteChar): an error quotes a text it could not parse with strconv.Quote, so a line
-// break before a credential is written \n, whose n joins the credential to a word, and an
-// invisible rune inside one \u200b, which record.Sanitize does not delete. find reads the text
-// with its escapes read, and again with the runes Sanitize deletes gone from that, and each span
-// it finds comes back as the bytes of text it was read from, escapes and all. A text with no
-// backslash has no span.
+// wholeSpans is each run of text that holds a credential of a known form (credentialform.Spans),
+// that the detector finds (credentials.Spans), or that it finds where a word runs into it
+// (credentials.JoinedSpans), as record.Sanitize leaves a credential whose line break it deleted.
+func wholeSpans(text string) []credentialform.Span {
+	return detectedSpans(text, joinedToo(credentials.Spans))
+}
+
+// joinedToo is spans, and credentials.JoinedSpans beside it.
+func joinedToo(spans func(string) [][]int) func(string) [][]int {
+	return func(text string) [][]int { return append(spans(text), credentials.JoinedSpans(text)...) }
+}
+
+// escapeLevels is how many levels of escapes escapedSpans reads back. An error quotes a text it
+// could not parse with strconv.Quote, and a model's answer is JSON, which escapes its own strings,
+// so a credential in an answer the judge could not read is escaped twice in the error; the third
+// level is for an answer that itself quotes an escaped text. Each level costs two reads of the
+// detector, and a text can nest escapes about as deep as it is long, so the levels stop there.
+const escapeLevels = 3
+
+// escapedSpans are the spans of text that find reads as a credential once the escapes in it are
+// read as the runes they stand for (Go's and JSON's \n, \t, \", \\, \u200b, \x41 and the like,
+// strconv.UnquoteChar), one level after another up to escapeLevels: an error quotes a text it
+// could not parse with strconv.Quote, so a line break before a credential is written \n, whose n
+// joins the credential to a word, and an invisible rune inside one \u200b, which record.Sanitize
+// does not delete. At each level find reads the text with its escapes read, and again with the
+// runes Sanitize deletes gone from that, and each span it finds comes back as the bytes of text
+// it was read from, escapes and all. A text with no backslash has no span.
 func escapedSpans(text string, find func(string) []credentialform.Span) []credentialform.Span {
 	if !strings.Contains(text, `\`) {
 		return nil
 	}
-	view, at := unescaped(text)
-	found := spansIn(find(view), at)
-	kept, keptAt := withoutRefused(view, at)
-	return append(found, spansIn(find(kept), keptAt)...)
+	var found []credentialform.Span
+	v := wholeView(text)
+	for range escapeLevels {
+		next := v.unescaped()
+		if next.text == v.text {
+			break
+		}
+		found = append(found, next.spans(find)...)
+		if kept := next.withoutRefused(); kept.text != next.text {
+			found = append(found, kept.spans(find)...)
+		}
+		if !strings.Contains(next.text, `\`) {
+			break
+		}
+		v = next
+	}
+	return found
 }
 
-// unescaped is text with each escape strconv.UnquoteChar reads replaced by the rune or byte it
-// stands for, and at, where each byte of it comes from: at[i] is the byte of text that byte i
-// starts at or was read from, and at[len] is len(text). A backslash that starts no escape stays.
-func unescaped(text string) (string, []int) {
-	var view []byte
-	at := make([]int, 0, len(text)+1)
-	for i := 0; i < len(text); {
-		if text[i] == '\\' {
-			if r, multibyte, tail, err := strconv.UnquoteChar(text[i:], '"'); err == nil {
-				before := len(view)
+// view is a text read another way, and where each of its bytes comes from: at[i] is the byte of
+// the text read that byte i starts at or was read from, and at[len(text)] is that text's length.
+type view struct {
+	text string
+	at   []int
+}
+
+// wholeView is text as given, each byte read from itself.
+func wholeView(text string) view {
+	at := make([]int, len(text)+1)
+	for i := range at {
+		at[i] = i
+	}
+	return view{text, at}
+}
+
+// spans are the spans find finds in the view, each as the bytes of the text read that it was read
+// from.
+func (v view) spans(find func(string) []credentialform.Span) []credentialform.Span {
+	found := find(v.text)
+	out := make([]credentialform.Span, 0, len(found))
+	for _, span := range found {
+		out = append(out, credentialform.Span{From: v.at[span.From], To: v.at[span.To]})
+	}
+	return out
+}
+
+// unescaped is the view with each escape strconv.UnquoteChar reads replaced by the rune or byte it
+// stands for. A backslash that starts no escape stays.
+func (v view) unescaped() view {
+	var out []byte
+	at := make([]int, 0, len(v.text)+1)
+	for i := 0; i < len(v.text); {
+		if v.text[i] == '\\' {
+			if r, multibyte, tail, err := strconv.UnquoteChar(v.text[i:], '"'); err == nil {
+				before := len(out)
 				if multibyte {
-					view = utf8.AppendRune(view, r)
+					out = utf8.AppendRune(out, r)
 				} else {
-					view = append(view, byte(r))
+					out = append(out, byte(r))
 				}
-				for range len(view) - before {
-					at = append(at, i)
+				for range len(out) - before {
+					at = append(at, v.at[i])
 				}
-				i = len(text) - len(tail)
+				i = len(v.text) - len(tail)
 				continue
 			}
 		}
-		view = append(view, text[i])
-		at = append(at, i)
+		out = append(out, v.text[i])
+		at = append(at, v.at[i])
 		i++
 	}
-	return string(view), append(at, len(text))
+	return view{string(out), append(at, v.at[len(v.text)])}
 }
 
-// withoutRefused is view with each rune record.ReasonRefuses gone, and where each of its bytes
-// comes from in the text at maps view's bytes to, as unescaped answers it.
-func withoutRefused(view string, at []int) (string, []int) {
+// withoutRefused is the view with each rune record.ReasonRefuses gone, which record.Sanitize
+// deletes.
+func (v view) withoutRefused() view {
 	var kept []byte
-	keptAt := make([]int, 0, len(at))
-	for i := 0; i < len(view); {
-		r, size := utf8.DecodeRuneInString(view[i:])
+	at := make([]int, 0, len(v.at))
+	for i := 0; i < len(v.text); {
+		r, size := utf8.DecodeRuneInString(v.text[i:])
 		if !record.ReasonRefuses(r) {
-			kept = append(kept, view[i:i+size]...)
-			keptAt = append(keptAt, at[i:i+size]...)
+			kept = append(kept, v.text[i:i+size]...)
+			at = append(at, v.at[i:i+size]...)
 		}
 		i += size
 	}
-	return string(kept), append(keptAt, at[len(view)])
-}
-
-// spansIn is spans, each a span of a view, as the bytes of the text at maps the view's bytes to.
-func spansIn(spans []credentialform.Span, at []int) []credentialform.Span {
-	out := make([]credentialform.Span, 0, len(spans))
-	for _, span := range spans {
-		out = append(out, credentialform.Span{From: at[span.From], To: at[span.To]})
-	}
-	return out
+	return view{string(kept), append(at, v.at[len(v.text)])}
 }
 
 // The model judge's texts as the broker writes them (package judge): it cuts a model's answer and
@@ -290,11 +340,7 @@ func redactedStored(text string, cuts []int) string {
 	if slices.Contains(cuts, utf8.RuneCountInString(text)) {
 		spans = credentials.CutSpans
 	}
-	read := func(text string) []credentialform.Span {
-		return detectedSpans(text, func(text string) [][]int {
-			return append(spans(text), credentials.JoinedSpans(text)...)
-		})
-	}
+	read := func(text string) []credentialform.Span { return detectedSpans(text, joinedToo(spans)) }
 	return credentialform.Replace(text, append(read(text), escapedSpans(text, read)...))
 }
 
