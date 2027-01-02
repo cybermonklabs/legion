@@ -83,13 +83,25 @@ func taskPlanSelector(ctx context.Context, q Queryer, writer IssueWriter, issue,
 	return "", errNotPlanArchitect
 }
 
-var nearestPlanArchitectSQL = `with recursive tree as (
+var planAncestrySQL = `with recursive tree as (
 		select c.key, c.parent_key, c.project_key, 0 as depth from issues c where c.key = $1
 		union all
 		select p.key, p.parent_key, p.project_key, c.depth + 1
 		from tree c join issues p on p.key = c.parent_key and ` + refs.IssueParentInProject + `
 		where c.depth < ` + ParentDepthCapSQL + `
-	)
+	)`
+
+// PlanAuthorityIssues answers issue and each issue above it in its project, nearest first: the
+// issues whose architects nearestPlanArchitect reads while no team holds the plan task of issue.
+// A write of an issue's role holders holds the issue's owner lock, so a plan write that holds the
+// owner locks of these issues reads their architects as they stay until it commits.
+func PlanAuthorityIssues(ctx context.Context, q Queryer, issue string) ([]string, error) {
+	var keys []string
+	err := q.QueryRow(ctx, planAncestrySQL+` select coalesce(array_agg(key order by depth), '{}') from tree`, issue).Scan(&keys)
+	return keys, err
+}
+
+var nearestPlanArchitectSQL = planAncestrySQL + `
 	select holder.session, c.key from tree c cross join lateral (
 		select session, daemon_proven from issue_role_session_holders
 		where issue_key = c.key and role = 'architect'
