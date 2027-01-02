@@ -214,6 +214,9 @@ func (m *Mail) take(d *delivery, data []byte) {
 		m.put(d, Message{ID: d.key, Blocks: textBlocks(fmt.Sprintf("Envoy sent a message that cannot be read (%v). It says:\n\n%s", err, data))})
 		return
 	}
+	if settlement, topic, notice := settlementNotice(d.envelope); notice {
+		d.envelope, d.topic = settlement, topic
+	}
 	e := d.envelope
 	if e.Source == sourceDispatch {
 		d.event = readDispatchEvent(e.Payload)
@@ -248,7 +251,8 @@ func (m *Mail) show(d *delivery) {
 			follows = m.cfg.CurrentFollows(follows.topics)
 		}
 		d.pullView = viewPullRequest(&m.pulls, e, d.topic, follows)
-		if reopened, known := follows.reopened[d.pullView.Pull]; d.pullView.Closed && known && d.pullView.Position.at <= reopened.At {
+		if reopened, known := follows.reopened[d.pullView.Pull]; d.pullView.Closed && known &&
+			reopenedAfterClose(reopened.At, d.pullView.Position.at, d.pullView.Merged) {
 			d.pullView = pullRequestView{}
 		}
 		d.reopenPending = d.pullView.Reopened && m.cfg.ReopenFollows != nil
@@ -259,6 +263,11 @@ func (m *Mail) show(d *delivery) {
 		return
 	}
 	id := m.names.id(e, firstOf(e.EventID, d.key))
+	if d.pullView.Checks && m.names.settlementShown(id) {
+		m.pulls.finished(d.pullView, id, false)
+		m.close(d)
+		return
+	}
 	if d.pullView.Closed && m.cfg.EndFollows != nil {
 		topics, err := m.names.closeFollows(id, d.pullView.Unfollow)
 		d.prepareClose = err != nil
@@ -277,11 +286,16 @@ func (m *Mail) show(d *delivery) {
 		text = cardText(e, d.topic)
 	}
 	message := Message{ID: id, Blocks: textBlocks(text), Quiet: d.event.removal()}
-	if d.pullView.Settled != "" {
+	if d.pullView.Checks {
 		message.canWrite = func() bool {
 			m.mu.Lock()
 			defer m.mu.Unlock()
-			return !m.names.settlementShown(message.ID) && m.pulls.canWrite(d.pullView)
+			return !m.names.settlementShown(id) && m.pulls.beforeWrite(d.pullView, id)
+		}
+		message.writeFailed = func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			m.pulls.failedWrite(d.pullView, id)
 		}
 	}
 	switch {
@@ -300,10 +314,12 @@ func (m *Mail) put(d *delivery, message Message) {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.settled(message.ID, refused)
-		if refused == "" && d.pullView.Settled != "" {
-			d.checksPending = message.ID
-		} else {
-			m.pulls.finished(d.pullView, false)
+		if d.pullView.Checks {
+			if refused == "" {
+				d.checksPending = message.ID
+			} else {
+				m.pulls.finished(d.pullView, message.ID, false)
+			}
 		}
 		if e := d.envelope; refused != "" && refused != "taken_back" && refused != checksSuperseded {
 			if fromAgent(e) {
@@ -336,8 +352,8 @@ func (m *Mail) checksSaved(d *delivery) bool {
 		m.cfg.Log.Warn("the saved check settlement is not on the disk", "message", d.checksPending, "error", err)
 		return false
 	}
+	m.pulls.finished(d.pullView, d.checksPending, first)
 	d.checksPending = ""
-	m.pulls.finished(d.pullView, first)
 	return true
 }
 
@@ -346,7 +362,7 @@ func (m *Mail) finishUnfollow(d *delivery) bool {
 		return true
 	}
 	view := d.pullView
-	if m.pulls.reopenedSince(view.Pull, view.Position) {
+	if m.pulls.reopenedSince(view.Pull, view.Position, view.Merged) {
 		return true
 	}
 	if err := m.cfg.EndFollows(view.Pull, view.Unfollow, d.pullDelivery()); err != nil {
@@ -358,7 +374,7 @@ func (m *Mail) finishUnfollow(d *delivery) bool {
 }
 
 func (d *delivery) pullDelivery() pullDelivery {
-	return pullDelivery{At: d.pullView.Position.at, IssuedAt: d.envelope.IssuedAt, Stream: d.stream, Sequence: d.seq}
+	return pullDelivery{At: d.pullView.Position.at, IssuedAt: d.envelope.IssuedAt, Stream: d.stream, Sequence: d.seq, Merged: d.pullView.Merged}
 }
 
 func (m *Mail) reopenSaved(d *delivery) bool {

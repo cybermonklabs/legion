@@ -1,7 +1,20 @@
 # Ordering pull request check settlements
 
 Read this when you write or review code that decides which `pr.<n>.checks` settlement of one commit is current.
-Use the Legion daemon's implementation as the reference: `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `packages/daemon/internal/classify` of cybermonklabs/legion.
+For the Legion daemon's check policy, see `CompareAttemptSets`, `ClassifySettlement`, `EffectiveOutcome` and `ApplySettlement` in `packages/daemon/internal/classify`.
+
+## Session checks cards
+
+- Order the pull request head by GitHub's `updated_at`. An explicit `before` that matches the current head breaks a tie.
+  Skip cards for a head known to have been replaced. A card for an unseen head can still be current.
+- Compare `generation` and envelope `issued_at` for the same commit at the handoff.
+  A lower generation with an earlier envelope time is stale. A later envelope time can follow a publisher reset.
+  The replacement list describes the runs in one settlement. A later settlement can make a run current again.
+- Suppress a repeated message ID across full, short and cut deliveries. A wildcard checks card also shows only changes in the result or failing names.
+- For a cut settlement, derive the result from run counts, then legacy check groups, then the GitHub headline.
+  The listener's oversized-delivery notice carries the GitHub subject, event ID and headline in its payload when they fit.
+  Match an abbreviated SHA only when exactly one known head has that prefix.
+  With no readable result, show `unknown`.
 
 ## What a settlement carries
 
@@ -90,7 +103,7 @@ A later result of a run that has no completion time is not recorded over a resul
 Across workflow runs, the runs of one check name replace those of another workflow run only with the same workflow file and event, when that workflow run's newest attempt started later, every replacing run started later than every replaced one, none was skipped or neutral, the record shows no attempt of either workflow run that it does not know, and the last name of at least one replacing job is known.
 Earlier listeners send none of these fields, and earlier readers ignore them.
 
-## Order settlements of one commit
+## Order settlements for the daemon's check policy
 
 1. **Compare attempts by run ID.** Compare the names both sets share. An incoming-only name counts as higher.
    Ignore a stored-only name: a check can vanish from GitHub's view, and a key-value record recreated after its seven-day time to live starts sparse.

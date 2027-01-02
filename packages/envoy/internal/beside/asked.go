@@ -44,6 +44,7 @@ type pullDelivery struct {
 	Stream   string `json:"stream"`
 	Sequence uint64 `json:"sequence"`
 	SeenAt   int64  `json:"seen_at,omitempty"`
+	Merged   bool   `json:"merged,omitempty"`
 }
 
 func (p pullDelivery) after(previous pullDelivery) bool {
@@ -54,6 +55,10 @@ func (p pullDelivery) after(previous pullDelivery) bool {
 		return p.Sequence > previous.Sequence
 	}
 	return p.IssuedAt > previous.IssuedAt
+}
+
+func reopenedAfterClose(reopened, closed int64, merged bool) bool {
+	return reopened > closed || reopened == closed && !merged
 }
 
 type savedFollow struct {
@@ -79,7 +84,11 @@ type news struct {
 }
 
 func readAsked(file string) (asked, error) {
-	var a asked
+	return readJSONState[asked](file)
+}
+
+func readJSONState[T any](file string) (T, error) {
+	var a T
 	raw, err := os.ReadFile(file)
 	if file == "" || errors.Is(err, os.ErrNotExist) {
 		return a, nil
@@ -91,10 +100,14 @@ func readAsked(file string) (asked, error) {
 }
 
 func (a asked) save(file string) error {
+	return saveJSONState(file, a)
+}
+
+func saveJSONState(file string, state any) error {
 	if file == "" {
 		return nil
 	}
-	raw, err := json.Marshal(a)
+	raw, err := json.Marshal(state)
 	if err != nil {
 		return err
 	}
@@ -111,6 +124,11 @@ func (l *link) begin() {
 	var err error
 	if l.asked, err = readAsked(l.askedFile()); err != nil {
 		l.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
+	}
+	if retries, err := readJSONState[reopenRetries](l.reopenFile()); err != nil {
+		l.Log.Error("the pending pull request reopens cannot be read", "error", err)
+	} else if retries.Session == l.session {
+		l.reopenRetry = retries.Pulls
 	}
 	if l.asked.Instance == "" {
 		l.asked.Instance = id.New()
@@ -130,6 +148,18 @@ func (s Settings) askedFile() string {
 		return ""
 	}
 	return filepath.Join(s.StateDir, "envoy-asked.json")
+}
+
+type reopenRetries struct {
+	Session string           `json:"session"`
+	Pulls   map[string]int64 `json:"pulls"`
+}
+
+func (l *link) reopenFile() string {
+	if file := l.askedFile(); file != "" {
+		return file + ".reopens"
+	}
+	return ""
 }
 
 func (a asked) ending() []string {
@@ -303,7 +333,7 @@ func (l *link) leave(ctx context.Context, registered []string) error {
 	return l.change(func(a *asked) {
 		a.Leaving = without(a.Leaving, was.Leaving)
 		for pull, closed := range was.Closing {
-			if at, retry := l.reopenRetry[pull]; retry && at >= closed.Delivery.At {
+			if at, retry := l.reopenRetry[pull]; retry && reopenedAfterClose(at, closed.Delivery.At, closed.Delivery.Merged) {
 				continue
 			}
 			if current, ok := a.Closing[pull]; ok && current.Delivery == closed.Delivery {
@@ -320,11 +350,12 @@ func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) e
 		}
 	}
 	if err := l.change(func(a *asked) {
-		if reopened, known := a.Reopened[pull]; known && delivery.At <= reopened.At {
+		if reopened, known := a.Reopened[pull]; known && reopenedAfterClose(reopened.At, delivery.At, delivery.Merged) {
 			return
 		}
 		closed, pending := a.Closing[pull]
-		if pending && !delivery.after(closed.Delivery) || !pending && len(topics) == 0 {
+		if pending && (!delivery.after(closed.Delivery) || delivery.At == closed.Delivery.At && closed.Delivery.Merged && !delivery.Merged) ||
+			!pending && len(topics) == 0 {
 			return
 		}
 		if a.Closing == nil {
@@ -355,14 +386,9 @@ func (l *link) endFollows(pull string, topics []string, delivery pullDelivery) e
 }
 
 func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
-	l.mu.Lock()
-	if l.reopenRetry == nil {
-		l.reopenRetry = make(map[string]int64)
+	if err := l.rememberReopen(pull, delivery.At); err != nil {
+		return err
 	}
-	if at, known := l.reopenRetry[pull]; !known || delivery.At > at {
-		l.reopenRetry[pull] = delivery.At
-	}
-	l.mu.Unlock()
 	delivery.SeenAt = time.Now().UnixMilli()
 	var restored bool
 	if err := l.change(func(a *asked) {
@@ -374,7 +400,7 @@ func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
 		}
 		a.Reopened[pull] = delivery
 		closed, pending := a.Closing[pull]
-		if !pending || delivery.At < closed.Delivery.At {
+		if !pending || !reopenedAfterClose(delivery.At, closed.Delivery.At, closed.Delivery.Merged) {
 			return
 		}
 		delete(a.Closing, pull)
@@ -393,14 +419,33 @@ func (l *link) reopenFollows(pull string, delivery pullDelivery) error {
 		return err
 	}
 	l.mu.Lock()
-	if l.reopenRetry[pull] <= delivery.At {
+	if at, present := l.reopenRetry[pull]; present && at <= delivery.At {
 		delete(l.reopenRetry, pull)
+		if err := saveJSONState(l.reopenFile(), reopenRetries{l.session, l.reopenRetry}); err != nil {
+			l.Log.Warn("the finished pull request reopen is still in the retry file", "pull", pull, "error", err)
+		}
 	}
 	l.mu.Unlock()
 	if restored {
 		l.again()
 	}
 	return nil
+}
+
+func (l *link) rememberReopen(pull string, at int64) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	closed, pending := l.asked.Closing[pull]
+	if !pending || !reopenedAfterClose(at, closed.Delivery.At, closed.Delivery.Merged) {
+		return nil
+	}
+	if l.reopenRetry == nil {
+		l.reopenRetry = make(map[string]int64)
+	}
+	if previous, known := l.reopenRetry[pull]; !known || at > previous {
+		l.reopenRetry[pull] = at
+	}
+	return saveJSONState(l.reopenFile(), reopenRetries{l.session, l.reopenRetry})
 }
 
 func (a *asked) pruneReopens(now time.Time) {

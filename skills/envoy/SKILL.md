@@ -90,6 +90,9 @@ A lookup, publish or delivery failure does not release a role claim. The role-cl
    Use the event rather than polling GitHub or running `gh event listen` for CI (GitHub can return HTTP 422).
    Envoy waits for recorded checks to finish. It also requires `ENVOY_CI_DEBOUNCE` (normally 5 seconds) without a check event. You do not need `ci.workflow_job` events.
    Retries can settle the same SHA again. If no CI starts, no settlement may arrive.
+   A cut settlement or an oversized-delivery notice can give a result from its run counts, then its check groups, then the GitHub headline.
+   With no result in those sources, the card says `unknown`.
+   Match an abbreviated SHA only when it uniquely identifies a known head.
 
 | Event | What it tells you |
 | --- | --- |

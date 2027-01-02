@@ -232,7 +232,11 @@ func (l *link) subscribe(ctx context.Context, topics []string) (any, error) {
 				a.Topics = append(a.Topics, topic)
 			}
 			a.Since[topic] = now
-			if base, ok := namedPullRequestBase(topic); ok {
+			base, ok := pullRequestBase(topic)
+			if !ok {
+				base, ok = namedPullRequestBase(topic)
+			}
+			if ok {
 				a.OptedOut = without(a.OptedOut, []string{base})
 			}
 		}
