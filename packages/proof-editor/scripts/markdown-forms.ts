@@ -64,6 +64,10 @@ export const markdownForms: Record<string, (next: Next) => string> = {
     `- ${pick(next, ["", "a\n  "])}|  |  |\n  | - | - |\n  | ${word(next)} | ${word(next)} |`,
   "footnote name over two lines": (next) =>
     `${pick(next, ["", "| ", "- "])}a [^b\n${pick(next, ["|-", "- c", "c"])}] |\n\n[^b\n${pick(next, ["|-", "c"])}]: d`,
+  "blank character in the brackets of a link": (next) =>
+    `[${pick(next, ["\f", "\v", "\t", "\u00a0", "\n"])}][x]\n\n[x]: /u`,
+  "definition over two lines": (next) =>
+    `${pick(next, ["", "a\n\n"])}[x]:${pick(next, ["", " ", "  ", "\t"])}\n${pick(next, ["", " ", "  "])}/u`,
   "emoji beside a mark": (next) =>
     `${pick(next, ["🎉", "✅", "𠀀", ""])}**${pick(next, ["Done!", '"Launch"', "(a)"])}**${pick(next, ["🎉", "𠀀"])}`,
 };

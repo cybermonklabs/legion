@@ -22,9 +22,12 @@ let right: string;
 let wrong: string;
 let headless: string;
 let base: string;
+let heading: string;
 
 beforeAll(() => {
   scratch = mkdtempSync(join(tmpdir(), "differential-rules-"));
+  heading = join(scratch, "heading.jsonl");
+  writeFileSync(heading, `${JSON.stringify({ id: "heading", md: "## h\n" })}\n`);
   right = built("PMDOC_RULES_EDITOR");
   base = join(scratch, "base");
   mkdirSync(base);
@@ -67,6 +70,8 @@ function compare(name: string, headEditor: string, ...args: string[]) {
       "--only-new-texts",
       "--generated",
       "60",
+      "--corpus",
+      heading,
       "--out",
       join(scratch, name),
       ...args,
@@ -132,6 +137,6 @@ test("a text that Dispatch refuses for the content of its ask counts as refused"
   );
   const only = ["--generated", "0", "--corpus", texts];
   const { exitCode, out } = compare("asks", right, "--no-base", "--fail-on-main", ...only);
-  expect(out).toContain("judged 2 texts, of which the server stores 1\n");
+  expect(out).toContain("judged 3 texts, of which the server stores 2\n");
   expect(exitCode).toBe(0);
 });

@@ -177,7 +177,35 @@ function block(next: Next, depth: number): DocumentNode {
   }
 }
 
+const styled = (next: Next, text: string, most = 0.5): DocumentNode => ({
+  type: "text",
+  text,
+  marks: styles.slice(0, 3).filter((_, index) => index === 0 || next() < most),
+});
+
+const openings = ["# ", "- ", "1. ", "- [x] ", "> ", ":::", "+ ", "| "] as const;
+const beside = ["🎉", "𠀀", "\\a", "C:\\a", "a", "1", "]", "\u00a0", " "] as const;
+const bolds = ["b", "Done!", "(b)", "“Go”", "「x」", "*", "b "] as const;
+
+export const pageForms: Record<string, (next: Next) => DocumentNode[]> = {
+  "byte order mark before a mark of a block": (next) => [
+    { type: "text", text: `\ufeff${pick(next, openings)}a ` },
+    styled(next, "b"),
+  ],
+  "characters beside a mark": (next) => [
+    { type: "text", text: pick(next, beside) },
+    styled(next, pick(next, bolds)),
+    { type: "text", text: pick(next, [...beside, " c"]) },
+  ],
+};
+
+const pageFormNames = Object.keys(pageForms);
+
 export function pageDocument(seed: number): DocumentNode {
   const next = random(seed);
+  if (next() < 0.3) {
+    const content = pageForms[pick(next, pageFormNames)](next);
+    return { type: "doc", content: [{ type: "paragraph", content }] };
+  }
   return { type: "doc", content: Array.from({ length: few(next, 4) }, () => block(next, 2)) };
 }

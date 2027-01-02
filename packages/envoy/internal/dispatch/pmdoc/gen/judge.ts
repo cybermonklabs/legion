@@ -208,6 +208,10 @@ function unanswered(kind: string): boolean {
   return kind.startsWith("no answer");
 }
 
+function serverAnswered({ doc, stored, refusal, parsed, parseRefusal }: Side): boolean {
+  return Boolean((stored || refusal) && (doc || parsed || parseRefusal));
+}
+
 export function verdicts(head: Side, base?: Side): Verdict[] {
   const before = base?.editor ? judge(base) : undefined;
   const found = judge(head).map((kind): Verdict => {
@@ -216,7 +220,7 @@ export function verdicts(head: Side, base?: Side): Verdict[] {
   });
   if (base?.stored && !head.stored) found.push({ state: "NEW", kind: "refused" });
   if (base?.parsed && !head.parsed) found.push({ state: "NEW", kind: "refused by Parse" });
-  if (base && ((!base.stored && !base.refusal) || (!base.parsed && !base.parseRefusal))) {
+  if (base && !serverAnswered(base)) {
     found.push({ state: "FOUND", kind: "no answer from the base's server" });
   }
   return found;

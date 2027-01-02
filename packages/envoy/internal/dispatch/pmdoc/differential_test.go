@@ -257,9 +257,8 @@ func diffSource(dump *diffDump, markdown string, doc json.RawMessage) (*Node, er
 	if doc != nil {
 		return FromJSON(doc)
 	}
-	SetBlockIDGenerator(counterBlockIDs())
-	var parsed *Node
-	if err := diffStep(dump, "parse", func() (err error) { parsed, err = Parse(markdown); return err }); err != nil {
+	parsed, err := diffParse(dump, "parse", Parse, markdown)
+	if err != nil {
 		dump.Parse = err.Error()
 	} else {
 		dump.Parsed = dump.print("parsed", parsed)
@@ -267,18 +266,22 @@ func diffSource(dump *diffDump, markdown string, doc json.RawMessage) (*Node, er
 	return diffStore(dump, "write", markdown)
 }
 
-func diffStore(dump *diffDump, name, markdown string) (stored *Node, err error) {
+func diffStore(dump *diffDump, name, markdown string) (*Node, error) {
+	return diffParse(dump, name, func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }, markdown)
+}
+
+func diffParse(dump *diffDump, name string, parse func(string) (*Node, error), markdown string) (doc *Node, err error) {
 	SetBlockIDGenerator(counterBlockIDs())
 	err = diffStep(dump, name, func() (err error) {
-		if stored, err = ParseForWrite(markdown, nil); err != nil {
+		if doc, err = parse(markdown); err != nil {
 			return err
 		}
-		return AskWrittenContentError(stored)
+		return AskWrittenContentError(doc)
 	})
 	if err != nil {
 		return nil, err
 	}
-	return stored, nil
+	return doc, nil
 }
 
 func diffRender(dump *diffDump, tree *Node) {

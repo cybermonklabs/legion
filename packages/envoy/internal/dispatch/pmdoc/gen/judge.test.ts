@@ -445,6 +445,12 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     ],
   },
   {
+    change: "none, in a document of the page alone, which has no text for Parse",
+    base: side(read, { doc: read, parsed: null, editor: null }),
+    head: side(read, { doc: read, parsed: null, shown: null, display: null, version: null }),
+    found: [],
+  },
+  {
     change: "the head repairs the fault",
     base: side(read, { stored: other }),
     head: side(),
