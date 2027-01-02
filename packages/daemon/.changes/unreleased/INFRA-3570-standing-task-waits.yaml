@@ -4,3 +4,5 @@ custom:
 body: |
   The Legion tool's `read_record` and both forms of `legion state` show native task waits and retained run waits together. Each wait keeps its own claim, attempt, reason, declaration and wake time. Ending one wait no longer hides another wait on the same issue.
   A retry records why it ended the task wait even if it cannot wake the task afterward.
+  A native task wait shows the generation that its declaration returned, also after its launch's process is replaced.
+  A retry of a waiting launch under a Dispatch release that does not know the `operator_retry` end reason ends the wait with no reason and continues. Before, it failed with 503.
