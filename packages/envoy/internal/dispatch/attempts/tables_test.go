@@ -34,8 +34,6 @@ var (
 
 	// buildersOfOtherTables are the other files of Dispatch that write a table whose name a variable holds.
 	buildersOfOtherTables = []string{
-		// The deletion of a comment fails the attempts of it that are pending.
-		"internal/dispatch/api/conversations/post_history.go",
 		// The comparison of two builds repeats the writes of one database in its copy.
 		"cmd/dispatch-side-by-side/replay.go",
 		// These write no attempt.

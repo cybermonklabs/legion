@@ -411,11 +411,9 @@ func TestACommentsMentionFinishesWhenItsClientGivesUp(t *testing.T) {
 // seeded at those ages, they would have aged since, and past model.DeliveryClaimLapse the pass
 // would read them as owed.
 //
-// The sweep itself sends nothing in this build: it settles what nothing can send, and the one
-// attempt that is owed is adopted by the outbox's intent pass and sent by the relay beside the
-// server, which is what the wait below is for (dispatch://INFRA-7343). That outbox starts once the
-// attempts stand: it adopts when it takes its hold, and then once a minute, when the live claim
-// would have lapsed too.
+// The sweep itself sends nothing: it settles what nothing can send. Of these attempts the owed one
+// alone has a place in the queue, so the relay beside the server sends it and no other, which is
+// what the wait below is for (dispatch://INFRA-7343).
 func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
@@ -466,6 +464,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	unclaimed := message("-")
 	old := message("5 days/5 days")
 	owed := message("5 minutes/5 minutes")
+	apitest.QueueStrandedMessage(t, database, owed, 0)
 	at.Arm(func(ctx context.Context) (int64, error) {
 		tag, err := database.Pool.Exec(ctx, `
 			update comment_deliveries d set claimed_at = case
@@ -541,10 +540,10 @@ func TestTheDeliveryResumeLoopSendsAnOwedSideQuestion(t *testing.T) {
 // they never crowd what can be sent: a batch's worth and one more of each cause. A second pass
 // changes nothing.
 //
-// The sweep itself sends nothing in this build: what a dead process owed is adopted by the
-// outbox's intent pass and sent by the relay beside the server (dispatch://INFRA-7343), so every
-// attempt a dead process left is seeded as that older build left it - with no delivery intent of
-// its own - and the sends are waited for rather than read off the pass.
+// The sweep itself sends nothing: the attempts of the closed issue keep their place in the queue and
+// the relay beside the server sends them (dispatch://INFRA-7343), so those sends are waited for
+// rather than read off the pass. The attempts that nothing can send have no place in the queue, so
+// nothing but the sweep ends one.
 func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 	t.Parallel()
 	listener, sends := apitest.NewBroadcastListener(t, apitest.AgentSessions)
