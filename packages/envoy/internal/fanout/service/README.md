@@ -55,6 +55,8 @@ A login with too short a life for 5 seconds gives half of what is left at its re
 ## The run of a slice
 
 A slice starts with the claim that `owner` took for the process, and `Listed` is true once its takeover has read the lists.
+All slices of a process together read the records of at most 96 sessions at a time.
+A store has 120 places for such reads, and one that waits a second for a place fails the whole takeover; the rest is for the questions around them.
 After an error of its run the slice is taken over again after a second, on a renewed claim.
 After `state.ErrOwnerNumberLowered` the process gives the claim up instead.
 A copy goes out only while the process owns the slice of its session.

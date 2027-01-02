@@ -27,6 +27,7 @@ var errPassStopped = errors.New("the caller stopped the pass")
 
 const (
 	defaultReadWait = 5 * time.Second
+	resetAsk        = time.Second
 	pullMessages    = 500
 	pullBytes       = 4 << 20
 	// pullFull is how the server ends a pull whose next message does not fit in pullBytes any more, for
@@ -66,7 +67,7 @@ type Entry struct {
 // count of what is left can be wrong, so it only sizes a pull.
 // A pass that ends early gives its error last, with a zero Entry. A key that is written during the pass
 // can come twice, and its higher revision counts. Only a reader's leader answers its reset, so a reader
-// that is not there, or has no leader now, answers nothing and the pass ends at its wait of five seconds.
+// that is not there, or gets no leader within five seconds, answers nothing, and the pass ends then.
 func (s *State) Rows(ctx context.Context, slice int) iter.Seq2[Entry, error] {
 	return func(yield func(Entry, error) bool) {
 		err := s.pass(ctx, slice, func(entry Entry) bool { return yield(entry, nil) })
@@ -79,7 +80,32 @@ func (s *State) Rows(ctx context.Context, slice int) iter.Seq2[Entry, error] {
 func (s *State) setBack(ctx context.Context, stream, reader string) (*jetstream.ConsumerResetResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, s.readWait)
 	defer cancel()
-	return s.js.ResetConsumerToSequence(ctx, stream, reader, 1)
+	type result struct {
+		question int
+		reset    *jetstream.ConsumerResetResponse
+		err      error
+	}
+	results := make(chan result, s.readWait/resetAsk+2)
+	ask := func(question int) {
+		reset, err := s.js.ResetConsumerToSequence(ctx, stream, reader, 1)
+		results <- result{question, reset, err}
+	}
+	again := time.NewTicker(resetAsk)
+	defer again.Stop()
+	newest := 1
+	go ask(newest)
+	for {
+		select {
+		case got := <-results:
+			if got.question == newest {
+				return got.reset, got.err
+			}
+			again.Stop()
+		case <-again.C:
+			newest++
+			go ask(newest)
+		}
+	}
 }
 
 type pass struct {

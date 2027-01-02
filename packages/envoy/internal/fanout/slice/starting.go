@@ -42,7 +42,7 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	c.oweSubagentGap(s, list, m, work)
 	st := &starting{list: list, work: work}
 	change := list.Entry.Change
-	known := st.moved() && s.row.FromChange == change
+	known := st.moved() && !s.movesBy(list)
 	switch {
 	case known && s.row.FromListLogSeq == list.Entry.Seq, (known || !st.moved()) && !c.isFirstList(list):
 		return
@@ -55,9 +55,13 @@ func (c *core) listRead(s *session, list StoredList, m route.Message, work *logW
 	c.takeStart(s)
 }
 
+func (s *session) movesBy(list StoredList) bool {
+	return list.Origin.From.LogID != "" && s.row.FromChange != list.Entry.Change
+}
+
 func (c *core) oweSubagentGap(s *session, list StoredList, m route.Message, work *logWork) {
 	note := s.row.SubagentBeforeList
-	if note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {
+	if s.movesBy(list) || note == nil || list.Entry.Kind != route.EntryList && list.Entry.Kind != route.EntryOwnEnd {
 		return
 	}
 	gap := native.FanoutGap{Reason: native.FanoutGapSubagentMailBeforeList, Since: uint64(note.StoredAt / 1e6)}
@@ -241,6 +245,7 @@ func (c *core) noteStart(s *session, st *starting) {
 		return
 	}
 	s.row.FromChange, s.row.FromListLogSeq = st.list.Entry.Change, st.list.Entry.Seq
+	s.row.SubagentBeforeList = nil
 	c.rowOwed(s, due{then: func() { c.endStart(s) }})
 	c.send(s)
 }

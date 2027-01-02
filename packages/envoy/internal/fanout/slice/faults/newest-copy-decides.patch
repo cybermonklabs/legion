@@ -1,16 +1,16 @@
 diff --git a/packages/envoy/internal/fanout/slice/starting.go b/packages/envoy/internal/fanout/slice/starting.go
 --- a/packages/envoy/internal/fanout/slice/starting.go
 +++ b/packages/envoy/internal/fanout/slice/starting.go
-@@ -45,7 +45,7 @@
+@@ -42,7 +42,7 @@
  	c.oweSubagentGap(s, list, m, work)
  	st := &starting{list: list, work: work}
  	change := list.Entry.Change
--	known := st.moved() && s.row.FromChange == change
+-	known := st.moved() && !s.movesBy(list)
 +	known := st.moved() && s.row.Change == change
  	switch {
  	case known && s.row.FromListLogSeq == list.Entry.Seq, (known || !st.moved()) && !c.isFirstList(list):
  		return
-@@ -99,7 +99,7 @@
+@@ -100,7 +100,7 @@
  	entry := st.list.Entry
  	b := s.behind
  	switch {

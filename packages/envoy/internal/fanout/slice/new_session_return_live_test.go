@@ -98,10 +98,10 @@ func TestAReturnAfterTheListHasEndedGetsTheDirectMailThatWaited(t *testing.T) {
 
 func TestARowNamesNoLaterListThanTheStartThatIsNotMarkedYet(t *testing.T) {
 	rig := newRig(t)
-	session := rig.name(0)
+	name := rig.name(0)
 	list := func(write, before int) uint64 {
-		rig.writes[session] = before
-		return rig.entry(fanouttest.FixtureListEntry{Session: session, Kind: route.EntryList, Change: 1}, nats.Header{fanouttest.FixtureListWriteHeader: {writeID(write)}})
+		rig.writes[name] = before
+		return rig.entry(fanouttest.FixtureListEntry{Session: name, Kind: route.EntryList, Change: 1}, nats.Header{fanouttest.FixtureListWriteHeader: {writeID(write)}})
 	}
 	slow := &slowWriter{}
 	run := rig.served(rig.take("first"), func(_ *Config, d *Dependencies) { slow.Writer, d.Writer = d.Writer, slow })
@@ -116,20 +116,20 @@ func TestARowNamesNoLaterListThanTheStartThatIsNotMarkedYet(t *testing.T) {
 	run.begin()
 	old := list(1, 0)
 	testwait.Receive(t, "the count of the new session's mail", counted)
-	before := rig.mail(session, "before the absence")
-	rig.untilEntries(session, jsonNumber(before))
+	before := rig.mail(name, "before the absence")
+	rig.untilEntries(name, jsonNumber(before))
 	rig.passed(before)
-	run.ageLists(rig, []string{session}, time.Now().Add(-absence))
-	away := rig.mail(session, "while it is away")
+	run.ageLists(rig, []string{name}, time.Now().Add(-absence))
+	away := rig.mail(name, "while it is away")
 	slow.waits(true)
 	list(50, 0)
 	testwait.Receive(t, "the count of the returning session's mail", counted)
 	list(51, 50)
 	run.reads(rig.mail(rig.foreign(), "after both lists"))
 	slow.waits(false)
-	rig.untilEntries(session, jsonNumber(before), native.FanoutGapListChainBroken)
-	run.untilSession(session, "the gap's row to be stored or to wait", func(s *session) bool { return s.sent == nil && !s.writing })
-	row, _ := rig.row(session)
+	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken)
+	run.untilSession(name, "the gap's row to be stored or to wait", func(s *session) bool { return s.sent == nil && !s.writing })
+	row, _ := rig.row(name)
 	run.kill()
 	once.Do(func() { close(release) })
 	testwait.Receive(t, "the first owner to end", run.ended)
@@ -137,7 +137,34 @@ func TestARowNamesNoLaterListThanTheStartThatIsNotMarkedYet(t *testing.T) {
 		t.Errorf("before its start is marked the row of a returning session names the list %+v, want the one at %d, which says where its mail begins", row.List, old)
 	}
 	rig.begins("second")
-	rig.untilEntries(session, jsonNumber(before), native.FanoutGapListChainBroken, native.FanoutGapRowLost, jsonNumber(away), jsonNumber(rig.mail(session, "after the return")))
+	rig.untilEntries(name, jsonNumber(before), native.FanoutGapListChainBroken, native.FanoutGapRowLost, jsonNumber(away), jsonNumber(rig.mail(name, "after the return")))
+}
+
+func TestAReturnTellsOfItsSubagentsMailFromTheAbsenceAndANewMoveDoesNot(t *testing.T) {
+	rig := newRig(t)
+	from := look.Known{LogID: rig.logID, Seq: rig.mail(rig.foreign(), "settled on the old path")}
+	back, again := rig.name(0), rig.name(1)
+	list := func(write int, name string, change, start uint64) {
+		rig.writes[name] = 0
+		rig.entry(fanouttest.FixtureListEntry{Session: name, Kind: route.EntryList, Change: change},
+			nats.Header{fromHeader: {from.LogID + "/" + jsonNumber(start)}, fanouttest.FixtureListWriteHeader: {writeID(write)}})
+	}
+	run := rig.begins("first")
+	before := map[string]uint64{}
+	for _, name := range []string{back, again} {
+		list(1, name, 2, from.Seq)
+		before[name] = rig.mail(name, "before the absence")
+		rig.untilEntries(name, jsonNumber(before[name]))
+	}
+	rig.passed(before[again])
+	run.ageLists(rig, []string{back, again}, time.Now().Add(-absence))
+	rig.publish(childOf(back), "a reply while its agent is away")
+	replied := rig.publish(childOf(again), "a reply that the old way delivers")
+	rig.passed(replied)
+	list(99, back, 2, from.Seq)
+	list(99, again, 4, replied)
+	rig.untilEntries(back, jsonNumber(before[back]), native.FanoutGapSubagentMailBeforeList, native.FanoutGapListChainBroken, jsonNumber(rig.mail(back, "after the return")))
+	rig.untilEntries(again, jsonNumber(before[again]), native.FanoutGapListChainBroken, jsonNumber(rig.mail(again, "after the return")))
 }
 
 func TestAReturnWithMailStillInLine(t *testing.T) {

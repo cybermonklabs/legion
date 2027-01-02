@@ -156,6 +156,8 @@ Where such copies wait without a mark, the start waits until they are stored, an
 A subagent's message that is read before its parent's first list is only noted in the row, with its number and time.
 That list then gives `subagent_mail_before_list` before the first copy.
 The subagent's messages from before the list are told and not copied, also where direct mail waited for the same list.
+The list at which the slice takes the start of a move gives none: the old way delivered the messages from before the move's number, and the start copies those from it on.
+A session that comes back later can name its move again, and that list gives the gap, since nothing copied what its subagents got in between.
 This gap and its row name no log number, so it hides no direct mail that waited longer.
 
 ## The two places
