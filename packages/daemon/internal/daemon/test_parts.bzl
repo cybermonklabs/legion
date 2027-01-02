@@ -149,9 +149,12 @@ _ATTESTATION = {
     "daemon_dependency_swap_y_test": "TestDependencySwapKeepsAttestationTargetsWhenYNeedsTheReport",
     "daemon_joined_checks_between_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputBetweenItsParts",
     "daemon_joined_checks_first_test": "TestJoinedChecksAttestTheirNamedInputsWithTheJoinedInputFirst",
+    "daemon_merge_c_names_merge_test": "TestTheMergeTaskScenarioWhereCNamesTheMerge",
+    "daemon_merge_checker_join_test": "TestTheMergeTaskScenarioStartsTheCheckerAndJoinBeforeDelivery",
+    "daemon_merge_f_names_merge_test": "TestTheMergeTaskScenarioWhereFNamesTheMerge",
     "daemon_merge_joins_test": "TestJoinsDeliverThroughTheirOwnMergeTask",
-    "daemon_merge_scenario_test": "TestTheMergeTaskScenario",
-    "daemon_merge_without_test": "TestWorkWithoutASeparateMerge",
+    "daemon_merge_unchanged_test": "TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumerInTheDaemon",
+    "daemon_merge_without_test": "TestWorkWithoutAMergeTaskDeliversNothingSeparately",
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 

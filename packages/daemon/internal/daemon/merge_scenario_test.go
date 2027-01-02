@@ -32,24 +32,25 @@ const mergeScenarioWebhookSecret = "merge-scenario-webhook"
 
 var mergeScenarioRevision = regexp.MustCompile("Use " + regexp.QuoteMeta(liveRepo) + " at revision ([0-9a-f]{40})\\.")
 
-// TestTheMergeTaskScenario runs one plan of producers, a merge task, implementers and their own
-// reviewers through the daemon, the scratch Dispatch and a GitHub stand-in whose merge route is the
-// only protected write. Each case is one graph of that plan.
-func TestTheMergeTaskScenario(t *testing.T) {
+// TestTheMergeTaskScenarioWhereCNamesTheMerge runs the merge scenario's plan through the daemon, the
+// scratch Dispatch and a GitHub stand-in whose merge route is the only protected write: c names the
+// merge task of b, and f names b itself.
+func TestTheMergeTaskScenarioWhereCNamesTheMerge(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "c-needs-the-merge-task", run: func(t *testing.T) { runMergeTaskHold(t, "f", "c") }},
-		{name: "f-needs-the-merge-task", run: func(t *testing.T) { runMergeTaskHold(t, "c", "f") }},
-		{name: "checker-and-join-before-delivery", run: runCheckerAndJoinBeforeDelivery},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			tc.run(t)
-		})
-	}
+	runMergeTaskHold(t, "f", "c")
+}
+
+// TestTheMergeTaskScenarioWhereFNamesTheMerge runs the same plan with the two needs exchanged.
+func TestTheMergeTaskScenarioWhereFNamesTheMerge(t *testing.T) {
+	t.Parallel()
+	runMergeTaskHold(t, "c", "f")
+}
+
+// TestTheMergeTaskScenarioStartsTheCheckerAndJoinBeforeDelivery holds b's delivery while its checker
+// and a join start on b's report, then merges b into another branch before its protected merge.
+func TestTheMergeTaskScenarioStartsTheCheckerAndJoinBeforeDelivery(t *testing.T) {
+	t.Parallel()
+	runCheckerAndJoinBeforeDelivery(t)
 }
 
 type mergeScenario struct {
@@ -235,13 +236,13 @@ func (s *mergeScenario) idle(when string, ids ...string) {
 	}
 }
 
-func (s *mergeScenario) startsOn(revision string) []string {
+func (s *mergeScenario) startsOn(input string) []string {
 	var started []string
 	for _, attempt := range s.view().Attempts {
-		if attempt.Definition.Role != "implementer" || len(attempt.Launches) == 0 || attempt.Launches[0].Placement == nil {
+		if attempt.Definition.Role != "implementer" || len(attempt.Launches) == 0 {
 			continue
 		}
-		if attempt.Launches[0].Placement.Revision == revision {
+		if slices.ContainsFunc(attempt.Inputs, func(edge dispatch.WorkflowInput) bool { return edge.Attempt == input }) {
 			started = append(started, attempt.Definition.ID)
 		}
 	}
@@ -654,8 +655,8 @@ func runMergeTaskHold(t *testing.T, onReport, onMerge string) {
 	s.idle("after the merge task's report", onMerge)
 	s.review("m", reportedM, pull)
 	s.idle("while the merge task waits for its protected write", onMerge)
-	if started := s.startsOn(bHead); !slices.Equal(started, []string{onReport}) {
-		t.Fatalf("implementers that started on b's reported %s: %v, want only %s", bHead, started, onReport)
+	if started := s.startsOn(reportedB.Run); !slices.Equal(started, []string{onReport}) {
+		t.Fatalf("implementers that started on b's report at %s: %v, want only %s", bHead, started, onReport)
 	}
 	if delivered := attestationAttempt(t, s.view(), reportedM.Run).Delivered; delivered {
 		t.Fatal("the merge task counts as delivered before any protected write")

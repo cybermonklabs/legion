@@ -95,22 +95,19 @@ func TestJoinsDeliverThroughTheirOwnMergeTask(t *testing.T) {
 	}
 }
 
-// TestWorkWithoutASeparateMerge runs the merge scenario's producers where no merge task names them,
-// and where a merge task names work that reported no change.
-func TestWorkWithoutASeparateMerge(t *testing.T) {
+// TestWorkWithoutAMergeTaskDeliversNothingSeparately runs the merge scenario's producers where no
+// merge task names them: a consumer and a checker use b's report, and nothing merges.
+func TestWorkWithoutAMergeTaskDeliversNothingSeparately(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		run  func(*testing.T)
-	}{
-		{name: "no-merge-task", run: runWithoutAMergeTask},
-		{name: "unchanged-work", run: runUnchangedWorkWithAMergeTask},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			tc.run(t)
-		})
-	}
+	runWithoutAMergeTask(t)
+}
+
+// TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumerInTheDaemon names a merge task for work that
+// reported no change: the worker that names the work and the worker that names the merge task each
+// start on the result they name, with no pull request and no protected write.
+func TestAMergeTaskOfUnchangedWorkHoldsNeitherConsumerInTheDaemon(t *testing.T) {
+	t.Parallel()
+	runUnchangedWorkWithAMergeTask(t)
 }
 
 func runWithoutAMergeTask(t *testing.T) {
