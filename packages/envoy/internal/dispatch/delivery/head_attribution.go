@@ -98,7 +98,7 @@ func writeHeadAttributionAndLinkRead(
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		if keys := head.commitKeys; keys != nil {
-			batch.Queue("", storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version)
+			batch.Queue("", storeCommitKeys, head.Repo, head.Number, keys.head, keys.base, keys.keys, keys.trailerKeys, attributiontext.Version, keys.baseSHA)
 		}
 		if upsert && head.keep == nil {
 			batch.Queue("", storeReadInputs, head.Repo, head.Number, head.readInputs)
@@ -184,6 +184,7 @@ type headAttributionResult struct {
 	rank                 int
 	named                bool
 	messages             []string
+	comparedBase         string
 	commits              *commitKeys
 	ownHead              bool
 	complete             bool
@@ -330,6 +331,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 type headCommitRead struct {
 	at     commitHead
 	stored func() (*commitKeys, error)
+	trunk  func() (bool, error)
 	kept   func(keptRead) (bool, error)
 	bound  func(context.Context) (context.Context, context.CancelFunc)
 }
@@ -383,13 +385,18 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	if err != nil {
 		return headAttributionResult{source: string(sourceNone)}, err
 	}
+	if read.trunk != nil {
+		if read.at.trunk, err = read.trunk(); err != nil {
+			return headAttributionResult{source: string(sourceNone)}, err
+		}
+	}
 	readCtx := ctx
 	if read.bound != nil {
 		var cancel context.CancelFunc
 		readCtx, cancel = read.bound(ctx)
 		defer cancel()
 	}
-	messagesRead, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
+	messagesRead, comparedBase, readErr := messages.readAt(readCtx, waits, client, func() (string, error) { return token(readCtx) }, owner, repo, number, read.at)
 	if readErr != nil {
 		if limited, ok := githubapp.AsRateLimit(readErr); ok {
 			return headAttributionResult{source: string(sourceNone)}, limited
@@ -403,7 +410,7 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	facts.CommitMessages = messagesRead
 	attributed, err = a.headAttribution(ctx, logger, pool, facts, headRepo)
-	attributed.messages = messagesRead
+	attributed.messages, attributed.comparedBase = messagesRead, comparedBase
 	return attributed, err
 }
 
@@ -426,7 +433,7 @@ func readInputsOf(attributed headAttributionResult, checkedAt *time.Time, named 
 	if checkedAt == nil || !attributed.complete {
 		return nil
 	}
-	if attributed.messages != nil && !named {
+	if (attributed.messages != nil || attributed.commits != nil) && !named {
 		return &standsForNoInputs
 	}
 	return &attributed.inputsDigest

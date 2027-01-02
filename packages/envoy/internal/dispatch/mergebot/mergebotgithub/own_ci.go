@@ -39,26 +39,13 @@ const ownCIKeptMost = 4096
 
 type ownCIKept struct {
 	mu    sync.Mutex
-	facts map[ownCIKey]ownCIRunRead
-	order []ownCIKey
+	facts map[mergebot.OwnCIAttempt]mergebot.OwnCIAttemptFact
+	order []mergebot.OwnCIAttempt
 }
 
-type ownCIRunRead struct {
-	fact         mergebot.OwnCI
-	draftSkipped bool
-}
-
-type ownCIKey struct {
-	repo, head, baseRef string
-	number              int
-	run                 int64
-	attempt             int
-	conclusion          string
-}
-
-func (k *ownCIKept) get(key ownCIKey) (ownCIRunRead, bool) {
+func (k *ownCIKept) get(key mergebot.OwnCIAttempt) (mergebot.OwnCIAttemptFact, bool) {
 	if k == nil {
-		return ownCIRunRead{}, false
+		return mergebot.OwnCIAttemptFact{}, false
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -66,14 +53,14 @@ func (k *ownCIKept) get(key ownCIKey) (ownCIRunRead, bool) {
 	return fact, ok
 }
 
-func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
+func (k *ownCIKept) keep(key mergebot.OwnCIAttempt, fact mergebot.OwnCIAttemptFact) {
 	if k == nil {
 		return
 	}
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.facts == nil {
-		k.facts = map[ownCIKey]ownCIRunRead{}
+		k.facts = map[mergebot.OwnCIAttempt]mergebot.OwnCIAttemptFact{}
 	}
 	if _, held := k.facts[key]; !held {
 		k.order = append(k.order, key)
@@ -120,13 +107,14 @@ func (k *ownCIKept) keep(key ownCIKey, fact ownCIRunRead) {
 //
 // A read that fails, and a timeout these records do not tie to this pull request, is
 // mergebot.OwnCIUnread. Each read is the bot's call to GitHub (botRepo), and a complete read of a
-// finished run's attempt is kept (ownCIKept).
+// finished run's attempt is kept (ownCIKept), with WithOwnCIRecords also past the process. The runs
+// at the head are asked for each time.
 func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef string) mergebot.OwnCI {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "repository"), err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, ownCIEvent, head, r.keptRunList(repo, number, head))
 	if err != nil {
 		return r.ownCIReadFailed(ctx, repo, number, head, ownCIFact(mergebot.OwnCIUnread, 0, "runs"), err)
 	}
@@ -137,40 +125,48 @@ func (r Reads) OwnCI(ctx context.Context, repo string, number int, head, baseRef
 	fallback := ownCIFact(mergebot.OwnCINotPassed, 0, "no_run")
 	for i, run := range runs {
 		read := r.readOwnCIRun(ctx, repo, owner, name, run, number, head, baseRef)
-		if !read.draftSkipped {
-			return read.fact
+		if !read.DraftSkipped {
+			return read.OwnCI
 		}
 		if i == 0 {
-			fallback = read.fact
+			fallback = read.OwnCI
 		}
 	}
 	return fallback
 }
 
-func (r Reads) readOwnCIRun(ctx context.Context, repo, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) ownCIRunRead {
+func (r Reads) readOwnCIRun(ctx context.Context, repo, owner, name string, run delivery.FetchedRun, number int, head, baseRef string) mergebot.OwnCIAttemptFact {
 	switch {
 	case run.Status != "completed":
-		return ownCIRunRead{fact: ownCIFact(mergebot.OwnCINotPassed, run.RunID, mergebot.OwnCIUnfinished)}
+		return mergebot.OwnCIAttemptFact{OwnCI: ownCIFact(mergebot.OwnCINotPassed, run.RunID, mergebot.OwnCIUnfinished)}
 	case run.RunAttempt == nil || *run.RunAttempt < 1:
-		return ownCIRunRead{fact: ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")}
+		return mergebot.OwnCIAttemptFact{OwnCI: ownCIFact(mergebot.OwnCIUnread, run.RunID, "attempt")}
 	case run.Conclusion == nil || !cievidence.Conclusion(*run.Conclusion).Ended():
-		return ownCIRunRead{fact: ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")}
+		return mergebot.OwnCIAttemptFact{OwnCI: ownCIFact(mergebot.OwnCIUnread, run.RunID, "run_conclusion")}
 	}
-	key := ownCIKey{repo: repo, head: head, baseRef: baseRef, number: number, run: run.RunID, attempt: *run.RunAttempt, conclusion: *run.Conclusion}
+	key := mergebot.OwnCIAttempt{Repo: repo, Head: head, BaseRef: baseRef, Number: number, Run: run.RunID, Attempt: *run.RunAttempt, Conclusion: *run.Conclusion}
 	if fact, kept := r.ownCI.get(key); kept {
 		return fact
 	}
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, key.attempt)
+	if fact, held := r.recordedFact(ctx, key); held {
+		r.ownCI.keep(key, fact)
+		return fact
+	}
+	readAt := r.clock.Now()
+	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.clock, r.client, owner, name, run.RunID, key.Attempt)
 	if err != nil {
 		fact := ownCIFact(mergebot.OwnCIUnread, run.RunID, "jobs")
-		return ownCIRunRead{fact: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
+		return mergebot.OwnCIAttemptFact{OwnCI: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
 	}
 	fact, err := r.readOwnCI(ctx, owner, name, run, jobs, number, head, baseRef)
 	if err != nil {
-		return ownCIRunRead{fact: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
+		return mergebot.OwnCIAttemptFact{OwnCI: r.ownCIReadFailed(ctx, repo, number, head, fact, err)}
 	}
-	read := ownCIRunRead{fact: fact, draftSkipped: draftSkippedRun(run, jobs)}
+	read := mergebot.OwnCIAttemptFact{OwnCI: fact, DraftSkipped: draftSkippedRun(run, jobs)}
 	r.ownCI.keep(key, read)
+	if ownCISettled(read, run.CompletedAt, readAt) {
+		r.recordFact(ctx, key, read)
+	}
 	return read
 }
 
@@ -210,6 +206,11 @@ func draftSkippedRun(run delivery.FetchedRun, jobs []delivery.FetchedJob) bool {
 			job.Status != "completed" || job.Conclusion == nil || !cievidence.Conclusion(*job.Conclusion).RanNothing()
 	})
 }
+
+// OwnCIRule is the version of the rule by which OwnCI makes a fact of a finished attempt's records.
+// A change that gives any attempt another fact raises it, so that no process uses a fact that an
+// older rule stored.
+const OwnCIRule = 1
 
 func (r Reads) readOwnCI(ctx context.Context, owner, name string, run delivery.FetchedRun, jobs []delivery.FetchedJob, number int, head, baseRef string) (mergebot.OwnCI, error) {
 	attempt := *run.RunAttempt

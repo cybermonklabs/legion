@@ -522,6 +522,10 @@ func (g *GitHub) compareAnswer(w http.ResponseWriter, path string) {
 	var messages []string
 	for _, p := range g.pulls {
 		if p.Head == head {
+			if p.CommitsStatus != 0 {
+				g.encode(w, p.CommitsStatus, map[string]any{"message": http.StatusText(p.CommitsStatus)})
+				return
+			}
 			messages = p.Commits
 			break
 		}

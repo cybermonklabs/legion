@@ -9483,7 +9483,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeGroupCancelInTwoDispatchProcesses"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_19","go",["TestMergeGroupCancelInTwoDispatchProcesses"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestMergeGroupCancelOffWithoutThePrimaryAppKey"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeGroupCancelsSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_16","go",["TestMergeGroupCancelsSetting"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeStateQueryReadsEveryRepositoryOfTheBatch"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestMergeStateQueryReadsValidatedNumbersOfOneRepository"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowQueueCapsSetting"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestMergeWindowRepositoriesSetting"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_23","go",["TestMergeWindowRepositoriesSetting"]]

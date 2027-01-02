@@ -3,6 +3,7 @@ package delivery
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -344,6 +346,74 @@ func TestListWorkflowEventRunsRefusesAWindowGitHubListsShort(t *testing.T) {
 		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 1, 23, 59, 59, 0, time.UTC))
 	if err == nil || !strings.Contains(err.Error(), "10 of the 15 runs") || runs != nil {
 		t.Fatalf("ListWorkflowEventRuns over a short listing = %d runs, %v; want no runs and an error naming 10 of the 15 runs", len(runs), err)
+	}
+}
+
+func TestListWorkflowEventRunsAsksOncePerHundredRuns(t *testing.T) {
+	t.Parallel()
+	day := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name     string
+		runs     int
+		runBytes int
+		requests int64
+	}{
+		{"no run", 0, 0, 1},
+		{"one page of the largest run seen", 100, 20_498, 1},
+		{"a busy day", 250, 0, 3},
+		{"the most runs that GitHub lists for one window", githubResultCap, 0, 10},
+		{"ten busy days in one", 2500, 0, 31},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			runs := repeatRunItems(row.runs, 1)
+			for i, run := range runs {
+				run["created_at"] = day.Add(time.Duration(i) * 24 * time.Hour / time.Duration(row.runs)).Format(time.RFC3339)
+				run["display_title"] = strings.Repeat("t", row.runBytes)
+			}
+			slices.Reverse(runs)
+			fake := newFakeGitHub(t)
+			var asked atomic.Int64
+			fake.handle("GET /repos/acme/widgets/actions/workflows/ci.yaml/runs", func(w http.ResponseWriter, r *http.Request) {
+				asked.Add(1)
+				query := r.URL.Query()
+				since, until, _ := strings.Cut(query.Get("created"), "..")
+				size, sizeErr := strconv.Atoi(query.Get("per_page"))
+				page, pageErr := strconv.Atoi(cmp.Or(query.Get("page"), "1"))
+				if err := errors.Join(sizeErr, pageErr); err != nil {
+					t.Errorf("the request %s: %v", r.URL, err)
+				}
+				if size*page > githubResultCap {
+					refuseRequest(t, w, "page %s of %s runs is past the runs that GitHub lists for a window", query.Get("page"), query.Get("per_page"))
+					return
+				}
+				created := slices.DeleteFunc(slices.Clone(runs), func(run map[string]any) bool {
+					at := run["created_at"].(string)
+					return at < since || at > until
+				})
+				start, end := min(size*(page-1), len(created)), min(size*page, len(created))
+				if end < len(created) {
+					githubtest.LinkNextPage(w, r, page+1)
+				}
+				mustEncode(t, w, map[string]any{"total_count": len(created), "workflow_runs": created[start:end]})
+			})
+
+			listed, err := ListWorkflowEventRuns(t.Context(), fake.newTestClient(), "acme", "widgets", "ci.yaml", "merge_group", day, day.Add(24*time.Hour-time.Second))
+			if err != nil {
+				t.Fatalf("ListWorkflowEventRuns: %v", err)
+			}
+			ids := map[int64]bool{}
+			for _, run := range listed {
+				ids[run.RunID] = true
+			}
+			if len(listed) != row.runs || len(ids) != row.runs {
+				t.Errorf("listed %d runs with %d IDs, want each of the %d runs once", len(listed), len(ids), row.runs)
+			}
+			t.Logf("%d runs cost %d requests", row.runs, asked.Load())
+			if asked.Load() != row.requests {
+				t.Errorf("%d runs cost %d requests, want %d", row.runs, asked.Load(), row.requests)
+			}
+		})
 	}
 }
 

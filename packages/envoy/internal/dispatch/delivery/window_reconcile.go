@@ -365,7 +365,7 @@ func (r *WindowReconcile) repositoriesByAttempt(ctx context.Context) ([]string, 
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantWhole bool, through *windowEventsThrough, cost *windowPassCost) (whole bool, err error) {
+func (r *WindowReconcile) readRepository(ctx context.Context, full string, due windowCompleteDue, through *windowEventsThrough, cost *windowPassCost) (whole bool, err error) {
 	stage := "repository setup"
 	begin := r.clock.Now()
 	var left []string
@@ -383,7 +383,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		}
 		r.logger.Info(message, attrs...)
 	}()
-	whole = wantWhole
+	whole = due.owed && !due.waits
 	repo, err := settingRepo(full)
 	if err != nil {
 		return whole, err
@@ -410,7 +410,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	moved := prior != "" && queue.base != prior
 	lagging := false
 	if moved {
-		whole = true
+		whole = !due.waits
 		comparison, err := askGitHubBranchComparison(ctx, r.github, full, queue.base, prior)
 		if errors.Is(err, githubapp.ErrCompareNotFound) {
 			if held, heldErr := RepositoryHoldsCommit(ctx, r.github, full, prior); held || heldErr != nil {
@@ -422,7 +422,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		lagging = comparison == "ahead" && storedBranch == queue.branch && priorMovedAt != nil && priorMovedAt.After(queue.started.Add(-windowBaseLag))
 		switch {
 		case lagging:
-			whole, moved = wantWhole, false
+			whole, moved = due.owed && !due.waits, false
 		case comparison != "behind" && comparison != "identical":
 			if _, err := markWindowLostBaseMove(ctx, r.pool, full, queue.branch, prior, priorMovedAt); err != nil {
 				return whole, err
@@ -453,7 +453,8 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		return whole, keep(err)
 	}
 	if whole {
-		if stage, err = r.completePullRequests(ctx, repo, cost); err != nil {
+		stage, err = r.completePullRequests(ctx, repo, cost)
+		if err = r.paceCompleteReads(ctx, full, err); err != nil {
 			return whole, keep(err)
 		}
 	} else {
@@ -462,6 +463,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			return whole, keep(err)
 		}
 	}
+	waiting := !whole && (due.owed || moved)
 	complete := whole && !lagging
 	whole = complete
 	stage = "prune checks"
@@ -479,10 +481,14 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		full); err != nil {
 		return whole, err
 	}
+	if waiting {
+		left = append(left, windowLeftComplete)
+	}
 	var readAt *time.Time
 	switch {
 	case complete:
 		readAt = &queue.started
+	case waiting && (due.lossy || moved):
 	case r.caughtUp(ctx, through):
 		readAt = &through.at
 	default:
@@ -544,7 +550,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 		)
 		select prior.effective is distinct from `+store.RepositoryDefaultBranch+`
 		from prior cross join written r left join repository_default_branches b using (repo)`,
-			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced, lagging, priorMovedAt).Scan(&changed)
+			full, queue.branch, queue.base, readAt, prior, complete, queue.started, queue.private, forced, lagging || waiting && moved, priorMovedAt).Scan(&changed)
 		if err == nil {
 			_, err = tx.Exec(writeCtx, hiddenCreditReadsOwed, full, turned, MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 		}

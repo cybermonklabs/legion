@@ -342,10 +342,17 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 	})
 }
 
+// ForgetInstallationLists drops the lists that ListInstallations and
+// ListInstallationRepositoriesByID keep, so the next call of each asks GitHub.
+func (c *Client) ForgetInstallationLists() {
+	c.installations.forget(installationsCacheKey)
+	c.installationRepos.mu.Lock()
+	clear(c.installationRepos.items)
+	c.installationRepos.mu.Unlock()
+}
+
 // ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
-// read past the repository cache and leaving that cache as it was. The merge-state reader resolves
-// a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
-// list taken before a repository was installed or renamed would resolve that trigger without it.
+// read past the repository cache and leaving that cache as it was.
 func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
 	if c == nil {
 		return nil, ErrNoAppKey

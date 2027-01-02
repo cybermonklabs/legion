@@ -79,12 +79,11 @@ const storeWindowClaim = `
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
 // them at (storeCommitKeys) and attributiontext.Version, where it applies and the row stands at that head
-// and base. The messages are that head's: a merged pull request's own list, a list whose commits
-// all came from the first page and whose last commit is the head, or else GitHub's comparison
-// of the base and the head (commitHead.proves, CommitMessageReads.readAt). A later envelope of
-// that head and base is attributed from them and reads no commit list (storedCommitKeys). The keys
-// name the head they were read at, so a write that moves the head leaves them standing, and they
-// answer no other head.
+// and base, and where the read names the base they belong to (readCommitKeys). Keys that a comparison
+// from the event's base commit named are stored with that commit too, and answer only an envelope
+// that names it. A later envelope of that head and base is attributed from them and reads no commits
+// (storedCommitKeys). The keys name the head they were read at, so a write that moves the head
+// leaves them standing, and they answer no other head.
 //
 // A complete write, one that read every source its issue can come from and stamps the row read,
 // stores the digest of the inputs other than the commits (read_inputs_digest, readInputsDigest).

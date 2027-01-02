@@ -1105,7 +1105,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An answer to a mention's delivery stores no record, and neither does any write in a retired document.
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
-  The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.
+  The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL but the merge bot's run lists.
   A GitHub 304 updates the stored answer's metadata and validator only when its own ETag selects that response under RFC 9111 §4.3.4 and that exact answer remains cached, so an unmatched or late validation cannot replace a newer answer or restore one the byte bound evicted.
   Each GitHub client also keeps the rate holds it learns, so a request that waited for its REST permit is not sent into a hold its client knows, and this check makes no database read.
   A hold whose write to Postgres failed lives only in that client until it ends, which is safe because it stops that client's own requests alone.
@@ -1122,6 +1122,10 @@ The six share one module, which pins their dependency versions, and one image; t
   An ask's inbound count is kept in Postgres across requests (`internal/dispatch/refs`'s kept counts): a read answers the stored count only where the database holds no mark of a write the count has not seen, under the storage identity and the build's definition it was counted with, and otherwise counts it live.
   Its marking triggers and the guards of its own tables fire in every session, and each process whose roles include `worker` runs the worker that counts the marked asks again.
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked: after one, the operator runs `insert into public.backlink_pending (kind, key) values ('everything', '')`.
+
+- An answer that a GitHub client keeps for its conditional reads (`githubapp.ConditionalReads`) belongs to one scope (an App, an installation or a person), one `Accept` header and one URL, and is served only after GitHub answered 304 to that very request.
+  GitHub hashes the request's token and the answer that it would give into the `ETag`, so a token that may not read the URL never gets the kept answer, also where Dispatch computed the `ETag` itself for a new token.
+  The merge bot's lists of a pull request's `ci` runs outlive the process: Postgres keeps their bytes (`merge_bot_own_ci_lists`), and a new process sends the `ETag` of those bytes (`githubapp.KeptPage`).
 
 - At its start the server gives the Go runtime a memory limit of three quarters of its container's (`memorybudget.SetGoLimit`), and `GOMEMLIMIT` wins over it.
   Without it, the runtime does not know the container's limit, and lets the heap grow to twice what is live even past that.

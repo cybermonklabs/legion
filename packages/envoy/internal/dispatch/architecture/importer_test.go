@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
@@ -99,6 +100,7 @@ type fakeSource struct {
 	// blobShaFollowsContent names each note's blob by its content too, as GitHub does, so a note a
 	// commit changes has a blob of another SHA; else a note's blob is named by its name alone.
 	blobShaFollowsContent bool
+	gitBlobIDs            bool
 	// dispatchPadding adds that many files that no read takes (pad0000.txt and on) to each
 	// .dispatch listing, so that a test can list a directory of more than maxKeptEntries entries.
 	dispatchPadding int
@@ -258,6 +260,13 @@ func archTreeSHA(commit string, files map[string]string, followsCommit bool) str
 func ciChecksBlobSHA(content string) string {
 	sum := sha256.Sum256([]byte(content))
 	return "blob-cichecks-" + hex.EncodeToString(sum[:])[:12]
+}
+
+func (f *fakeSource) noteSHA(name, content string) string {
+	if f.gitBlobIDs {
+		return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content)))
+	}
+	return noteBlobSHA(name, content, f.blobShaFollowsContent)
 }
 
 // noteBlobSHA is the SHA of the blob of the note name holding content.
@@ -432,7 +441,7 @@ func (f *fakeSource) handler() http.Handler {
 		entries := []map[string]any{}
 		for _, name := range names {
 			entries = append(entries, map[string]any{
-				"path": name, "mode": "100644", "type": "blob", "sha": noteBlobSHA(name, repo.files[name], f.blobShaFollowsContent), "size": len(repo.files[name]),
+				"path": name, "mode": "100644", "type": "blob", "sha": f.noteSHA(name, repo.files[name]), "size": len(repo.files[name]),
 			})
 		}
 		if err := json.NewEncoder(w).Encode(map[string]any{
@@ -481,7 +490,7 @@ func (f *fakeSource) handler() http.Handler {
 		content, ok := "", false
 		for _, snapshot := range slices.Concat([]fakeSnapshot{{files: repo.files}}, f.snapshots(r)) {
 			for name, file := range snapshot.files {
-				if noteBlobSHA(name, file, f.blobShaFollowsContent) == blobSHA {
+				if f.noteSHA(name, file) == blobSHA {
 					content, ok = file, true
 				}
 			}

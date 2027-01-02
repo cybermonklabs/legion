@@ -316,7 +316,7 @@ const WorkflowRunsPageSize = 10
 // MaxWorkflowRunsPage is the largest page a listing of workflow runs asks for. One run's object is
 // about 13 KB on average and more with a long commit message, so a listing of pages larger than
 // WorkflowRunsPageSize reads each page within PollResponseLimit rather than the 1 MiB bound.
-const MaxWorkflowRunsPage = 50
+const MaxWorkflowRunsPage = 100
 
 // ListWorkflowRuns lists runs in a created window, of the runs event started where event is not
 // empty and of every event where it is, perPage runs to a page (WorkflowRunsPageSize where perPage
@@ -336,15 +336,30 @@ func (c *Client) ListWorkflowRuns(ctx context.Context, owner, repo, workflow, ev
 	if perPage > WorkflowRunsPageSize {
 		limit = PollResponseLimit
 	}
-	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, retry, decode)
+	return c.listActionsPages(ctx, owner, repo, path, "workflow runs", min(perPage, MaxWorkflowRunsPage), splitAt, limit, false, nil, retry, decode)
+}
+
+// KeptPage is a caller's own copy of the first page of a listing, for as long as the caller likes:
+// the client's memory of GitHub's answers ends with the process.
+//
+// Held gives the copy, and nil where the caller has none. The client asks for it only where its
+// memory holds no answer, and never answers with it unproven: it sends the ETag that GitHub gives
+// these bytes, and uses them only once GitHub answers 304. So a copy that is damaged or out of date
+// costs one full read, and a read that GitHub refuses fails as it does without a copy.
+//
+// Keep takes the body of a first page that GitHub sent in full, byte for byte, since one changed
+// byte gives another ETag. It gets nil where the listing has more pages than that one.
+type KeptPage struct {
+	Held func(ctx context.Context) []byte
+	Keep func(ctx context.Context, body []byte)
 }
 
 // ListWorkflowRunsAtHead lists the runs of workflow that event started at headSHA, and requires a
-// whole listing.
-func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, retry PageRetry, decode ActionsPageDecode) error {
+// whole listing. kept is the caller's copy of the first page, nil for none.
+func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workflow, event, headSHA string, kept *KeptPage, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + "/actions/workflows/" + url.PathEscape(workflow) + "/runs?event=" + url.QueryEscape(event) + "&head_sha=" + url.QueryEscape(headSHA)
 	what := fmt.Sprintf("%s runs of %s/%s at %s", event, owner, repo, headSHA)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, WorkflowRunsPageSize, -1, 0, true, kept, retry, decode)
 	return err
 }
 
@@ -352,7 +367,7 @@ func (c *Client) ListWorkflowRunsAtHead(ctx context.Context, owner, repo, workfl
 func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, runID int64, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/jobs?filter=latest", runID)
 	what := fmt.Sprintf("jobs of %s/%s run %d", owner, repo, runID)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, false, nil, retry, decode)
 	return err
 }
 
@@ -360,7 +375,7 @@ func (c *Client) ListWorkflowRunJobs(ctx context.Context, owner, repo string, ru
 func (c *Client) ListWorkflowRunAttemptJobs(ctx context.Context, owner, repo string, runID int64, attempt, perPage int, retry PageRetry, decode ActionsPageDecode) error {
 	path := RepoPath(owner, repo) + fmt.Sprintf("/actions/runs/%d/attempts/%d/jobs", runID, attempt)
 	what := fmt.Sprintf("jobs of %s/%s run %d attempt %d", owner, repo, runID, attempt)
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
 	return err
 }
 
@@ -373,7 +388,7 @@ func (c *Client) ListWorkflowRunArtifacts(ctx context.Context, owner, repo strin
 		path += "?name=" + url.QueryEscape(name)
 		what += fmt.Sprintf(" named %q", name)
 	}
-	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, retry, decode)
+	_, err := c.listActionsPages(ctx, owner, repo, path, what, perPage, -1, 0, true, nil, retry, decode)
 	return err
 }
 
@@ -383,7 +398,7 @@ type ActionsPageStatusError struct{ *StatusError }
 
 func (e *ActionsPageStatusError) Unwrap() error { return e.StatusError }
 
-func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, retry PageRetry, decode ActionsPageDecode) (int, error) {
+func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what string, perPage, splitAt int, limit int64, whole bool, kept *KeptPage, retry PageRetry, decode ActionsPageDecode) (int, error) {
 	if c == nil {
 		return 0, ErrNoAppKey
 	}
@@ -394,7 +409,11 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		if err != nil {
 			return nil, false, fmt.Errorf("mint installation token for %s (page %d): %w", what, page, err)
 		}
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: limit}, retry)
+		options := restOptions{scope: c.TokenScope(token), limit: limit}
+		if page == 1 {
+			options.kept = kept
+		}
+		body, status, _, response, err := c.readListPage(ctx, token, target, options, retry)
 		if err == nil && status != http.StatusOK {
 			err = &ActionsPageStatusError{&StatusError{Status: status, Body: string(body)}}
 		}
@@ -410,6 +429,12 @@ func (c *Client) listActionsPages(ctx context.Context, owner, repo, path, what s
 		}
 		if page == 1 {
 			total = pageTotal
+			if kept != nil && !replayedPage(response) {
+				if count < total {
+					body = nil
+				}
+				kept.Keep(ctx, body)
+			}
 		}
 		listed += count
 		split := page == 1 && splitAt >= 0 && total > splitAt
@@ -528,27 +553,41 @@ func (c *Client) ListCommitPullRequests(ctx context.Context, owner, repo, sha st
 // the commit reads GitHub refuses for good.
 var ErrCommitPageUndecodable = errors.New("decode commits")
 
-// CommitList is the commits one read of GitHub listed, in commit order: their messages, the SHA
-// of the last (Last), "" where it listed none, and the pages it read, a page that failed to read
-// included but not a token mint that failed before it.
+// CommitList is the commits one read of GitHub listed, in commit order: their ids (SHAs), their
+// messages, the SHA of the last (Last), "" where it listed none, and the pages it read, a page that
+// failed to read included but not a token mint that failed before it.
 // FirstPageOnly is true only for a nonempty list whose commits all came from its first page:
 // an empty continuation probe counts in Pages but cannot mix commits from another head.
+//
+// Two facts are a comparison's alone (CompareCommits). Total is how many commits GitHub says it
+// holds, which can be more than the pages gave. DatesRunBack is true where one of them has an
+// earlier committer date than a parent of it: a pull request's list then gives the same commits in
+// another order, since GitHub puts parents first in a comparison and not in a list.
 type CommitList struct {
-	Messages      []string
-	Last          string
-	Pages         int
-	FirstPageOnly bool
+	SHAs, Messages []string
+	Last           string
+	Pages          int
+	FirstPageOnly  bool
+	Total          int
+	DatesRunBack   bool
 }
 
 type listedCommit struct {
 	SHA    string `json:"sha"`
 	Commit struct {
-		Message string `json:"message"`
+		Message   string `json:"message"`
+		Committer struct {
+			Date string `json:"date"`
+		} `json:"committer"`
 	} `json:"commit"`
+	Parents []struct {
+		SHA string `json:"sha"`
+	} `json:"parents"`
 }
 
 func (l *CommitList) add(commits []listedCommit) {
 	for _, commit := range commits {
+		l.SHAs = append(l.SHAs, commit.SHA)
 		l.Messages = append(l.Messages, commit.Commit.Message)
 		l.Last = commit.SHA
 	}
@@ -567,19 +606,34 @@ func (c *Client) PullRequestCommits(ctx context.Context, owner, repo string, num
 
 // CompareCommits reads the commits of head that base does not hold, GitHub's three-dot comparison
 // (`GET /repos/{o}/{r}/compare/{base}...{head}`), at most maxPages pages of 100: the commits of a
-// pull request whose head is head and whose base branch is base, named by the head itself, which
-// a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
+// pull request whose head is head and whose base is base, a branch or a commit, named by the head
+// itself, which a pull request's own list (PullRequestCommits) is not. GitHub pages a comparison only when asked
 // for pages, and answers at most 250 commits otherwise.
 func (c *Client) CompareCommits(ctx context.Context, owner, repo, base, head string, maxPages int, limit int64, token func() (string, error), retry PageRetry) (CommitList, error) {
 	path := RepoPath(owner, repo) + "/compare/" + url.PathEscape(base) + "..." + url.PathEscape(head)
-	return c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
+	var total int
+	var datesRunBack bool
+	dates := map[string]string{}
+	list, err := c.readCommits(ctx, path, base+"..."+head, maxPages, limit, token, retry,
 		func(body []byte) ([]listedCommit, error) {
 			var comparison struct {
+				Total   int            `json:"total_commits"`
 				Commits []listedCommit `json:"commits"`
 			}
-			err := json.Unmarshal(body, &comparison)
-			return comparison.Commits, err
+			if err := json.Unmarshal(body, &comparison); err != nil {
+				return nil, err
+			}
+			total = comparison.Total
+			for _, commit := range comparison.Commits {
+				dates[commit.SHA] = commit.Commit.Committer.Date
+				for _, parent := range commit.Parents {
+					datesRunBack = datesRunBack || dates[parent.SHA] > commit.Commit.Committer.Date
+				}
+			}
+			return comparison.Commits, nil
 		})
+	list.Total, list.DatesRunBack = total, datesRunBack
+	return list, err
 }
 
 func (c *Client) readCommits(ctx context.Context, path, what string, maxPages int, limit int64, token func() (string, error), retry PageRetry, decode func([]byte) ([]listedCommit, error)) (CommitList, error) {

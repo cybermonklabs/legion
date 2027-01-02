@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  A Dispatch server that starts no longer pays GitHub again for each ready pull request's own `ci`.
+  The merge bot keeps the facts of finished run attempts in `merge_bot_own_ci_attempts`, and GitHub's last list of the runs at each head in `merge_bot_own_ci_lists`. It still asks GitHub for the list each time, and GitHub answers `304` where nothing changed.
+time: 2026-12-30T09:00:00Z
+custom:
+  Issue: merge-bot-own-ci-records
