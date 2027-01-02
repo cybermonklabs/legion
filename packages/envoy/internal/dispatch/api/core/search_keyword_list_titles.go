@@ -24,7 +24,7 @@ func searchKeywordListListedTitles(named []string, label, filters, nameQuery, li
 	}
 	return fmt.Sprintf(`(select s.kind, s.id, s.written_at, s.item, s.name, false as body, null::float8 as score
    from (select s.kind, s.id, s.written_at, s.ctid as item, s.name,
-                row_number() over (partition by s.kind order by case when %[1]s > %[2]d then case s.kind%[3]s end end, s.ctid) as place
+                row_number() over (partition by s.kind order by case when %[1]s > %[2]d then case s.kind%[3]s end end, s.written_at desc, s.id) as place
            from search_items s
           where s.ctid = any(array(select item from %[4]s))
             and %[5]s
