@@ -1,0 +1,11 @@
+INFRA-10519: join the change that stops Dispatch's delivery record with the claims of pull requests
+
+A trial for reading and tests. It goes into no group.
+
+The claims of a pull request no longer read delivery_pull_requests. A
+migration puts what each row names and cites into the marks of its
+item, and the trigger of the table does the same for each row that a
+server of the release before still writes.
+
+Omp-Session: 01a2cfc4-bd68-7cf8-9a3a-c2d063a5049b
+Legion-Role: implementer

@@ -1,0 +1,82 @@
+89853eb9e43c6e4e20a27c0cc938e6a73d2d0515
+100644 7b46f329caecf80c4ce441b9ba5f75fb0bb22460 1	.dispatch/architecture/dispatch-delivery.md
+100644 23a06c72f2b5edf2b55eb0385f689078a2fa0575 2	.dispatch/architecture/dispatch-delivery.md
+100644 b1dd9b0b47e20123e9b0d76e11a86efe49720236 3	.dispatch/architecture/dispatch-delivery.md
+100644 82b7c76154cd98cc5a9d3d8ae245f99088229223 1	docs/site/src/content/docs/dispatch/server/metrics.md
+100644 f202130cc34f9c8d92080d1c1e4f838947c9ef94 2	docs/site/src/content/docs/dispatch/server/metrics.md
+100644 40baaa40295aa60fadeaa87c9f7dbd96b925a1ab 3	docs/site/src/content/docs/dispatch/server/metrics.md
+100644 c52f4453d62a5792a2fbbbd2cd301db6e87dd833 1	packages/envoy/cmd/dispatch/startup_delivery.go
+100644 22035e016414ca2d91fcb97e7de9554a9644e2ba 2	packages/envoy/cmd/dispatch/startup_delivery.go
+100644 792f1a18812bdb4716c11a9c9e4c9bdfebe3d2fc 3	packages/envoy/cmd/dispatch/startup_delivery.go
+100644 851ac8b955823f58bc4ea6f48bba8c5348f92665 1	packages/envoy/cmd/dispatch/startup_state.go
+100644 1fc6bfd013f873773db3d3acc3bfbcf6ac4f4fea 2	packages/envoy/cmd/dispatch/startup_state.go
+100644 f09d192843ce41e6792d425bcd89f4fcb227f3de 3	packages/envoy/cmd/dispatch/startup_state.go
+100644 69db1e113b7f2ea9c43acec8a576afbe9c120a34 1	packages/envoy/internal/dispatch/delivery/event_kept_test.go
+100644 b61f0af4687983793c2e73661cddb9d3e61ae6c6 2	packages/envoy/internal/dispatch/delivery/event_kept_test.go
+100644 19fb661c008522fa944991ee7c16dd160b6b6feb 3	packages/envoy/internal/dispatch/delivery/event_kept_test.go
+100644 bc30886d01454db2eda76dc547a611fe580ca9f1 1	packages/envoy/internal/dispatch/delivery/event_outcome.go
+100644 12a9e7cba1228d3c626764e414eb101334fac736 2	packages/envoy/internal/dispatch/delivery/event_outcome.go
+100644 6e7027daf476b05cda037e999baef4d06599c388 3	packages/envoy/internal/dispatch/delivery/event_outcome.go
+100644 d0c791eb388aae284589ef047408a6350b3d7e4a 1	packages/envoy/internal/dispatch/delivery/event_outcome_test.go
+100644 cae11de91031b83645922881600ab6b846da989a 2	packages/envoy/internal/dispatch/delivery/event_outcome_test.go
+100644 ac7542411db14118da442df0699608d04cacc8c5 3	packages/envoy/internal/dispatch/delivery/event_outcome_test.go
+100644 e2c657b4e19e7ca3733fb0e6320aad2587deb7ca 1	packages/envoy/internal/dispatch/delivery/intake.go
+100644 cd2157cf1b40423442a9eb70017ccca6d28f5e20 2	packages/envoy/internal/dispatch/delivery/intake.go
+100644 2983ac6ea9c216925cd90cd931028c1ec3922375 3	packages/envoy/internal/dispatch/delivery/intake.go
+100644 f81d5111155d2b0293ead4ceca15b7e381172251 1	packages/envoy/internal/dispatch/delivery/intake_merge_group_cancel_test.go
+100644 0ce464d086f1081d21a4bcb6a7c3d577a194bc47 2	packages/envoy/internal/dispatch/delivery/intake_merge_group_cancel_test.go
+100644 9f919a0ce38d4069979b328aaf773b67c74d5123 1	packages/envoy/internal/dispatch/delivery/intakes.go
+100644 50d3e9f27d587eae41021d30c8eecc2d0ae453be 2	packages/envoy/internal/dispatch/delivery/intakes.go
+100644 da85dade121e6328831611e0d41d3baa2708b562 3	packages/envoy/internal/dispatch/delivery/intakes.go
+100644 c34d34d964ce1416d6da3be5f41c5a0857ff3e55 1	packages/envoy/internal/dispatch/delivery/takeover_replay_cost_test.go
+100644 0b90be9648ab39010ccb494e62dbf4071a576363 3	packages/envoy/internal/dispatch/delivery/takeover_replay_cost_test.go
+
+Auto-merging .dispatch/architecture/dispatch-delivery.md
+CONFLICT (content): Merge conflict in .dispatch/architecture/dispatch-delivery.md
+Auto-merging bazel/test-case-exceptions.tsv
+Auto-merging bazel/test-size-exceptions.tsv
+Auto-merging docs/site/src/content/docs/broker/operate.md
+Auto-merging docs/site/src/content/docs/dispatch/for-agents.md
+Auto-merging docs/site/src/content/docs/dispatch/running-dispatch.md
+Auto-merging docs/site/src/content/docs/dispatch/server/background-loops.md
+Auto-merging docs/site/src/content/docs/dispatch/server/metrics.md
+CONFLICT (content): Merge conflict in docs/site/src/content/docs/dispatch/server/metrics.md
+Auto-merging packages/contracts/src/dispatch-tools/shared.ts
+Auto-merging packages/envoy/ARCHITECTURE.md
+Auto-merging packages/envoy/checks/subject-order/depguard.yml
+Auto-merging packages/envoy/cmd/dispatch/ci_reads_at_boot_e2e_test.go
+Auto-merging packages/envoy/cmd/dispatch/github_callers_test.go
+Auto-merging packages/envoy/cmd/dispatch/roles_multiprocess_test.go
+Auto-merging packages/envoy/cmd/dispatch/shutdown_test.go
+Auto-merging packages/envoy/cmd/dispatch/startup_delivery.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/startup_delivery.go
+Auto-merging packages/envoy/cmd/dispatch/startup_state.go
+CONFLICT (content): Merge conflict in packages/envoy/cmd/dispatch/startup_state.go
+Auto-merging packages/envoy/cmd/dispatch/startup_wakes.go
+Auto-merging packages/envoy/internal/dispatch/api/issues/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/tests/delivery/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/api/usecases/request_key_sight.go
+Auto-merging packages/envoy/internal/dispatch/delivery/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/delivery/event_kept_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/delivery/event_kept_test.go
+Auto-merging packages/envoy/internal/dispatch/delivery/event_outcome.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/delivery/event_outcome.go
+Auto-merging packages/envoy/internal/dispatch/delivery/event_outcome_test.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/delivery/event_outcome_test.go
+Auto-merging packages/envoy/internal/dispatch/delivery/github_prs_test.go
+Auto-merging packages/envoy/internal/dispatch/delivery/intake.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/delivery/intake.go
+Auto-merging packages/envoy/internal/dispatch/delivery/intake_keyed_test.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/delivery/intake_merge_group_cancel_test.go deleted in refs/tip/rc1 and modified in a475a9e5fc14.  Version a475a9e5fc14 of packages/envoy/internal/dispatch/delivery/intake_merge_group_cancel_test.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/delivery/intakes.go
+CONFLICT (content): Merge conflict in packages/envoy/internal/dispatch/delivery/intakes.go
+CONFLICT (modify/delete): packages/envoy/internal/dispatch/delivery/takeover_replay_cost_test.go deleted in a475a9e5fc14 and modified in refs/tip/rc1.  Version refs/tip/rc1 of packages/envoy/internal/dispatch/delivery/takeover_replay_cost_test.go left in tree.
+Auto-merging packages/envoy/internal/dispatch/delivery/window_github_readiness_fence_test.go
+Auto-merging packages/envoy/internal/dispatch/delivery/window_verdicts_hooks_test.go
+Auto-merging packages/envoy/internal/dispatch/githubapp/client.go
+Auto-merging packages/envoy/internal/dispatch/githubapp/client_test.go
+Auto-merging packages/envoy/internal/dispatch/githubapp/pages.go
+Auto-merging packages/envoy/internal/dispatch/githubapp/pages_test.go
+Auto-merging packages/envoy/internal/dispatch/githubapp/ratereading_test.go
+Auto-merging packages/envoy/internal/dispatch/store/BUILD.bazel
+Auto-merging packages/envoy/internal/dispatch/store/table_statements.txt

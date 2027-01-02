@@ -1,0 +1,8 @@
+INFRA-10519: repair the tests of the join and the migration's header
+
+The tests of the claims read each stored row before and after the
+migration. The tests that changed a project's default repository for a
+row of the record go, because no item depends on that setting now.
+
+Omp-Session: 01a2cfc4-bd68-7cf8-9a3a-c2d063a5049b
+Legion-Role: implementer
