@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -201,7 +202,7 @@ func TestAskBacklinkCountStaysKeyedUnderStaleStatistics(t *testing.T) {
 			select 'block', node_id, 'mentions', to_kind, to_id, now(), '{"kind":"user","id":"alice"}', 0, true from stat_mentions`},
 		{"carry each mention", `
 			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
-			select 'artifact', artifact_id, block_id, 'mentions', to_kind, to_id, now(), 1 from stat_mentions`},
+			select 'artifact', artifact_id, block_id, 'mentions', ` + graphstore.StoredLinkKindSQL("to_kind") + `, to_id, now(), 1 from stat_mentions`},
 	})
 
 	var asks []string

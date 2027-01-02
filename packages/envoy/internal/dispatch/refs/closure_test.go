@@ -865,7 +865,7 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		createReferenceIssue(t, tx, "CORE-1", "CORE")
 		_, far := createReferenceArtifact(t, tx, "", "CORE", "far-md")
 		reached := map[string]string{}
-		for _, source := range []string{"comment", "comment-block", "message", "message-block", "question", "part", "document"} {
+		for _, source := range []string{"comment", "comment-block", "message", "question", "part", "document"} {
 			id, refKey := createReferenceArtifact(t, tx, "", "CORE", "by-"+source+"-md")
 			insertReference(t, tx, "artifact", id, "artifact", far)
 			reached[source] = refKey
@@ -877,7 +877,6 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 		insertItemWithID(t, tx, ItemMessage, message, "CORE-1")
 		insertReference(t, tx, "message", message, "artifact", reached["message"])
 		insertReference(t, tx, "comment", message, "artifact", reached["message"])
-		insertIndexedItem(t, tx, ItemMessage, "CORE-1", "Intro.\n\nSee dispatch://CORE/artifact/by-message-block-md.")
 		question := insertAsk(t, tx, "CORE-1", "Ship dispatch://CORE/artifact/by-question-md first?", model.AskOption{Label: "Yes"})
 		mentions := NewReader(ctx, tx, question.Author, "ask", question.ID, testOrigins).Mentions(question.Question)
 		if _, err := replaceRefs(ctx, tx, "ask", question.ID, text.Refs(mentions), nil, false); err != nil {

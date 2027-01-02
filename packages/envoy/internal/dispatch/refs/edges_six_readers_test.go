@@ -106,8 +106,8 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, node_kind, node_address)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now(), 'block', node_id from six_blocks`},
 		{"link each block and each comment to every target", `
-			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-			select text.kind, text.id, text.block_id, 'mentions', t.to_kind, t.to_id, now()
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select text.kind, text.id, text.block_id, 'mentions', t.to_kind, t.to_id, now(), case text.kind when 'artifact' then 1 end
 			from (
 				select 'artifact', artifact_id, block_id from six_blocks
 				union all values ('comment', md5('edges-six-reserved-comment')::uuid, ''), ('comment', md5('edges-six-hidden-comment')::uuid, '')

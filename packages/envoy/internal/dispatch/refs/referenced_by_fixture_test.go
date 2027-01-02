@@ -375,7 +375,8 @@ func (s *referencedBySeed) oldBlockLink(document, refKey, blockID, excerpt, issu
 func (s *referencedBySeed) mention(fromKind, fromID, issue string, at time.Time) {
 	s.t.Helper()
 	execFixture(s.t, s.tx, "cite "+issue+" from "+fromKind+" "+fromID, `
-		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ($1, $2, 'issue', $3, 'mentions', $4)`,
+		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at) values ($1, $2, 'issue', $3, 'mentions', $4)
+		on conflict do nothing`,
 		fromKind, fromID, issue, at)
 }
 

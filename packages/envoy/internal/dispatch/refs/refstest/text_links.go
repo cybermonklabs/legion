@@ -36,7 +36,8 @@ var TextLinksFromTheOldTables = `
 	where b.from_id is null and f.from_kind in ('artifact', 'ask', 'comment')`
 
 // CopyTextLinks makes text_links hold exactly the links a fixture wrote to refs and the block
-// tables, those of a large text or a slow commit included, which the follow leaves to its job.
+// tables, those of a large text or a slow commit included, which the follow leaves to its job. The old tables keep
+// their rows: under dispatch.copy_mirrors no trigger writes text_links back to them.
 func CopyTextLinks(t testing.TB, ctx context.Context, pool *store.Pool) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
@@ -44,7 +45,7 @@ func CopyTextLinks(t testing.TB, ctx context.Context, pool *store.Pool) {
 		t.Fatalf("begin the copy of the links: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	for _, statement := range []string{`delete from text_links`, TextLinksFromTheOldTables} {
+	for _, statement := range []string{`set local dispatch.copy_mirrors = 'on'`, `delete from text_links`, TextLinksFromTheOldTables} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("state the fixture's links in text_links: %v", err)
 		}

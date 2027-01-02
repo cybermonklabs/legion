@@ -93,7 +93,7 @@ func insertReference(t *testing.T, tx pgx.Tx, fromKind, fromID, toKind, toID str
 
 func stateTheLinks(t testing.TB, tx pgx.Tx) {
 	t.Helper()
-	if _, err := tx.Exec(context.Background(), `set constraints text_links_follow immediate`); err != nil {
+	if _, err := tx.Exec(context.Background(), `set constraints text_links_follow_insert, text_links_follow_update, text_links_follow_delete immediate`); err != nil {
 		t.Fatalf("state the fixture's links in text_links before the commit: %v", err)
 	}
 }
