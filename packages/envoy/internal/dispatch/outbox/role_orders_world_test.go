@@ -125,7 +125,7 @@ func newOrderWorld(t *testing.T) *orderWorld {
 	w.relayRig = newRelayRig(t, listener, func(input *api.DepsInput) { input.Clock = w.clock })
 	atService, relaysAtService := relayAPI(t, w.database, w.broker, listener.url, func(input *api.DepsInput) { input.Clock, input.RoleSender = w.clock, w })
 	deps := w.deps(t)
-	deps.Publisher = orderStream{w.published, w}
+	deps.Publisher, deps.ControllerDeliveryGate = orderStream{w.published, w}, true
 	deps.RoleClaims, deps.Sessions = orderHolders{roleresolution.Windows{Now: roleRigNow}, w}, orderHolders{roleresolution.Windows{Now: roleRigNow}, w}
 	w.atWay[false] = deps
 	deps.Intents, deps.Undelivered, deps.RoleSender = relaysAtService.RelayIntent, relaysAtService.Undelivered, w
@@ -213,6 +213,21 @@ func (s orderStream) PublishAsync(item contracts.Envelope) <-chan error {
 		return s.lanePublisher.PublishAsync(item)
 	}
 	return answered(s.world.publish(session, envoybustest.StoredMsgID(item), item))
+}
+
+// PublishAutomaticEnvelope stores a copy that the controller delivery gate admitted, as PublishAsync does.
+func (s orderStream) PublishAutomaticEnvelope(
+	ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep,
+) (envoybustest.StoredAck, error) {
+	return s.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+// PublishAutomaticEnvelopeUntil is PublishAutomaticEnvelope within the outbox's hold of its lease.
+func (s orderStream) PublishAutomaticEnvelopeUntil(
+	_ context.Context, _, subject string, item contracts.Envelope, _ string, _ envoybustest.Keep, deadline func() time.Time,
+) (envoybustest.StoredAck, error) {
+	item.Topic = subject
+	return envoybustest.StoredAck{}, <-s.WindowUntil(deadline).PublishAsync(item)
 }
 
 // Request forwards a role's copy to the role's holder, as the outbox does it at listener.

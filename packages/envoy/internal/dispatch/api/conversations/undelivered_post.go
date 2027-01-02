@@ -93,7 +93,13 @@ func readUndeliveredPost(ctx context.Context, tx pgx.Tx, end rolesend.End) (sent
 // intentFailure is the failure text to keep with intent once a try had outcome: a role's post keeps the
 // text of an earlier try that may have arrived.
 func intentFailure(intent model.DeliveryIntent, outcome SendOutcome) string {
-	if outcome.failure == "" || routeRole(intent.Target) == "" {
+	if outcome.failure == "" {
+		return ""
+	}
+	if previous := unconfirmedSearchDelivery(intent); previous != "" {
+		return previous
+	}
+	if routeRole(intent.Target) == "" {
 		return outcome.failure
 	}
 	return outcome.told(rolesend.EarlierCause(intent)).Failure

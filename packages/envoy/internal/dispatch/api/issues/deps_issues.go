@@ -1,6 +1,7 @@
 package issues
 
 import (
+	"context"
 	"fmt"
 	"time"
 
@@ -11,8 +12,11 @@ import (
 type IssuesDepsInput struct {
 	// NewIssueLabel and NewIssueSession are the two new-issue settings; see Deps. A label longer
 	// than one an issue may carry, or a session id that is no session id, refuses startup.
-	NewIssueLabel   string
-	NewIssueSession string
+	NewIssueLabel          string
+	NewIssueSession        string
+	ControllerHolders      func(context.Context) (map[string]struct{}, error)
+	ControllerFeedHolder   func(context.Context, string) (string, error)
+	ControllerDeliveryGate bool
 	// IssueCreateScope is DISPATCH_ISSUE_CREATE_SCOPE. See Deps.IssueCreateScope.
 	IssueCreateScope bool
 	// AllowOmittedArchitectSession is the compatibility phase of outside task takes.
@@ -41,5 +45,8 @@ func NewIssuesDeps(input IssuesDepsInput) (core.IssuesDeps, error) {
 		OutageIssueProjects:          input.OutageIssueProjects,
 		IssueStreamBound:             input.IssueStreamBound,
 		ParentStatusRule:             input.ParentStatusRule,
+		ControllerHolders:            input.ControllerHolders,
+		ControllerFeedHolder:         input.ControllerFeedHolder,
+		ControllerDeliveryGate:       input.ControllerDeliveryGate,
 	}, nil
 }

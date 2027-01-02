@@ -697,6 +697,16 @@ func TestAV2AnswerGivesAFailedDeliverysReasonOnlyToWhoMaySeeItsAgent(t *testing.
 			func(*testing.T) string { return "/api/v2/issues/" + r.SeenWaiting + "/notice-comments" }, map[string]any{
 				"body": "A notice.\n\n<!-- legion-outbox:7 -->", "actor": map[string]any{"kind": "session", "id": daemon.Session},
 			}, r.plantOnComment, reasonsOnComment)
+		r.create("POST /api/v2/issues/{key}/search-intake", people, func(t *testing.T) string {
+			apitest.SeedExec(t, r.Rig.Database, "configure the search intake session", `
+				insert into new_issue_settings (label, session, updated_by) values ('', $1, '{}')
+				on conflict (singleton) do update set session = excluded.session`, reasonOpenAgent)
+			apitest.SeedExec(t, r.Rig.Database, "hold the outbox as a relay that reads search intakes", `
+				insert into duty_holds (name, holder, token, expires_at) values ('dispatch-outbox', gen_random_uuid(), $1, now() + interval '1 day')
+				on conflict (name) do update set token = excluded.token, expires_at = excluded.expires_at`,
+				model.SearchIntakeRelayTokenPrefix+"reasons")
+			return "/api/v2/issues/" + r.SeenWaiting + "/search-intake"
+		}, map[string]any{"body": "A search the reasons capture.", "session": reasonOpenAgent}, r.plantOnMessage, reasonsOnMessage)
 	})
 }
 

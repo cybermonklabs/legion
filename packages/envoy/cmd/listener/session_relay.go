@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"hash/fnv"
@@ -877,10 +878,16 @@ type relayFrame struct {
 	gapOwed        bool
 	probed         bool
 	probeReply     string
+	probeFeedTaken bool
 	nakUntil       time.Time
+	architectID    string
+	architectTaken bool
+	architectHeld  bool
 	noticeReply    string
 	receipt        *relayRoleReceipt
 	data           []byte
+	feed           bus.ControllerFeedID
+	feedProof      controllerFeedProof
 	streamSeq      uint64
 	streamID       string
 	judgedBy       string
@@ -2714,7 +2721,7 @@ func (m *sessionRelays) settleProbe(ctx context.Context, run *relayRun, frame *r
 		return sent
 	}
 	if frame.write != nil && frame.recordedFirst {
-		if m.owesRoleReceipt(frame) {
+		if m.owesRoleReceipt(frame) && !frame.probeFeedTaken && !frame.architectTaken && !frame.architectHeld {
 			settled := false
 			m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) { settled = receiptSettled(ctx) })
 			if !settled {
@@ -2729,8 +2736,17 @@ func (m *sessionRelays) settleProbe(ctx context.Context, run *relayRun, frame *r
 		}
 	}
 	m.settleMatchingProbe(ctx, run, frame, func(ctx context.Context) {
-		if receiptSettled(ctx) {
-			m.acknowledgeAnswered(frame)
+		switch {
+		case frame.probeFeedTaken:
+			nakUntil = m.settleControllerFeedReceipt(ctx, frame)
+		case frame.architectTaken:
+			nakUntil = m.settleArchitectAcceptance(ctx, frame)
+		case frame.architectHeld:
+			nakUntil = m.settleArchitectWithheld(ctx, frame)
+		default:
+			if receiptSettled(ctx) {
+				m.acknowledgeAnswered(frame)
+			}
 		}
 	})
 	return probeSettlement{goesOn: true, nakUntil: nakUntil}
@@ -2887,7 +2903,7 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	if refusal == "" {
 		verdict, taken = m.judgeCheckedFrame(callCtx, run.sessionID, frame.streamID, msg, checked, verdict, func() bool {
 			return m.reserveProbeTakeover(run, frame)
-		})
+		}, run)
 	}
 	if taken.handled {
 		if taken.ended {
@@ -2928,6 +2944,9 @@ func (m *sessionRelays) probeNATS(ctx context.Context, run *relayRun, woken bool
 	case errors.Is(err, errRelayProbeAnswered):
 		return rewind(relayRewindReply)
 	case err != nil:
+		if errors.Is(err, errOversizeNoticeDeclined) {
+			m.retireOversizeFrame(frame, msg, true)
+		}
 		return rewind(relayRewindSendFailed)
 	}
 	unlock()
@@ -3143,7 +3162,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if lane := m.laneVerdict(ctx, sessionID, msg); lane.action != framePass {
 			rules = lane
 		}
-		verdict, taken := m.judgeCheckedFrame(ctx, sessionID, streamID, msg, checked, rules, nil)
+		verdict, taken := m.judgeCheckedFrame(ctx, sessionID, streamID, msg, checked, rules, nil, run)
 		if taken.handled {
 			if taken.ended {
 				m.acknowledged(held)
@@ -3245,6 +3264,18 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if errors.Is(err, bus.ErrSessionConsumerBound) || pullCtx.Err() != nil {
 				endedByPull = true
 				return m.pastTerm(ctx, sessionID, pull), true
+			}
+			if errors.Is(err, errOversizeNoticeDeclined) {
+				return relayEnded, false
+			}
+			if errors.Is(err, errOversizeNoticeDeferred) {
+				named, nakErr := m.giveBackUnresolvedCopy(run, frame.msg, err)
+				if named {
+					m.logger.Warn("session relay kept an oversized frame pending without a replacement notice",
+						slog.String("session_id", sessionID), slog.Uint64("stream_seq", frame.msg.StreamSeq),
+						slog.Any("error", errors.Join(err, nakErr)))
+				}
+				return relayEnded, false
 			}
 			if errors.Is(err, bus.ErrReconnecting) || errors.Is(err, nats.ErrConnectionClosed) {
 				endedByPull = true
@@ -3467,7 +3498,7 @@ func readByNoSession(subject string) bool {
 	return strings.HasPrefix(subject, native.SessionListPrefix) || strings.HasPrefix(subject, native.DeadLetterPrefix)
 }
 
-func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool) (frameVerdict, roleFrameResult) {
+func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame, rules frameVerdict, reserve func() bool, run *relayRun) (frameVerdict, roleFrameResult) {
 	if refusal := checked.Refusal(); refusal != "" {
 		return frameDrops(refusal), roleFrameResult{}
 	}
@@ -3478,6 +3509,15 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 	if underForm && formOf != sessionID {
 		return frameDrops(withheldAnotherSessionForm), roleFrameResult{}
 	}
+	var deliberateHistory bool
+	if addressed, direct := bus.HistoricalDirectMailboxSession(msg.Subject); direct && addressed == sessionID &&
+		judgeSource(m.cfg, msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin, msg.Data).reason == "" {
+		mail, historical, _ := bus.ReadHistoricalDispatchMail(msg.Subject, msg.Data, msg.Header)
+		if historical && !mail.Deliberate {
+			return m.holdHistoricalRelayMail(ctx, run, sessionID, streamID, msg), roleFrameResult{}
+		}
+		deliberateHistory = historical && mail.Deliberate
+	}
 	if rules.action != framePass {
 		return rules, roleFrameResult{}
 	}
@@ -3485,7 +3525,7 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 	verdict := framePasses()
 	if !afterTakeover {
 		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.action != framePass {
-			return verdict, roleFrameResult{}
+			return m.keepWithheldArchitect(ctx, sessionID, streamID, msg, verdict), roleFrameResult{}
 		}
 	}
 	if taken := m.takeOverCheckedFrame(ctx, sessionID, streamID, msg, checked, reserve); taken.handled {
@@ -3495,8 +3535,44 @@ func (m *sessionRelays) judgeCheckedFrame(ctx context.Context, sessionID, stream
 		if verdict = m.withholds(sessionID, streamID, msg, checked); verdict.unnamedRole {
 			verdict = frameGivesBack()
 		}
+		verdict = m.keepWithheldArchitect(ctx, sessionID, streamID, msg, verdict)
+	}
+	if verdict.action == framePass {
+		if deliberateHistory {
+			return markHistoricalRelayMail(verdict, msg.Data), roleFrameResult{}
+		}
+		if delivery := m.controllerDeliveryFrame(ctx, sessionID, streamID, msg); delivery.action != framePass {
+			return delivery, roleFrameResult{}
+		}
 	}
 	return verdict, roleFrameResult{}
+}
+
+func (m *sessionRelays) keepWithheldArchitect(ctx context.Context, sessionID, streamID string, msg bus.SessionMessage, verdict frameVerdict) frameVerdict {
+	if (verdict.action != frameDrop && verdict.action != frameAnswerUnknown) || !sessionCopySubject(msg.Subject, sessionID) {
+		return verdict
+	}
+	item, err := roleframe.DecodeEnvelope(msg.Data)
+	if err != nil || item.ControllerDelivery != bus.ControllerDeliveryArchitect {
+		return verdict
+	}
+	if _, valid := bus.ControllerArchitectEventID(msg.Subject, item); !valid || verdict.action != frameDrop {
+		return frameGivesBack()
+	}
+	ctx, cancel := context.WithTimeout(ctx, bus.PublishBound)
+	defer cancel()
+	if err := returnControllerArchitectCopy(ctx, m.cfg.client, m.machineID, m.cfg.edge != nil, bus.ControllerArchitectReturnRequest{
+		SessionID: sessionID, StreamID: streamID, Sequence: msg.StreamSeq, PrivacyDenied: true,
+	}); err != nil {
+		m.logger.Warn("could not return an architect notice withheld by the project scope check",
+			slog.String("session_id", sessionID), slog.Uint64("sequence", msg.StreamSeq), slog.Any("error", err))
+		return frameGivesBack()
+	}
+	return verdict
+}
+
+func sessionCopySubject(subject, sessionID string) bool {
+	return subject == contracts.LegacyAgentSubject(sessionID) || contracts.DispatchFormFor(subject, sessionID)
 }
 
 func (m *sessionRelays) withholds(sessionID, streamID string, msg bus.SessionMessage, checked copyrules.StoredFrame) frameVerdict {
@@ -3556,6 +3632,7 @@ func (m *sessionRelays) acknowledgeWithheld(sessionID, streamID string, msg bus.
 	switch {
 	case verdict.source != nil:
 		m.cfg.reportSourceRefusal(originCopyRelay, sessionID, "", msg.Subject, msg.Header.Get(nats.MsgIdHdr), streamID, msg.StreamSeq, *verdict.source)
+	case reason == withheldHistoricalMail:
 	case laneRefusal(reason):
 		m.cfg.laneRefused.Inc([2]string{"reason", reason}, [2]string{"path", laneRefusedRelay})
 	case m.repositories != nil:
@@ -3653,6 +3730,18 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 			frame.receipt = &relayRoleReceipt{owed: owed, item: roleReceiptItem(item), storedAt: msg.StoredAt, delivered: msg.Delivered}
 		}
 	}
+	if sessionCopySubject(msg.Subject, run.sessionID) && bytes.Contains(msg.Data, []byte(`"architect"`)) {
+		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
+			if _, valid := bus.ControllerArchitectEventID(msg.Subject, item); valid {
+				frame.architectID = msg.Header.Get(nats.MsgIdHdr)
+			}
+		}
+	}
+	if sessionCopySubject(msg.Subject, run.sessionID) && bytes.Contains(msg.Data, []byte(`\"controller.feed\"`)) {
+		if item, err := roleframe.DecodeEnvelope(msg.Data); err == nil {
+			frame.feed, _ = bus.ControllerFeedOf(item)
+		}
+	}
 	if proofReply != "" {
 		frame.proofReply, frame.proofEpoch = proofReply, publication.Epoch
 	}
@@ -3682,6 +3771,10 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	whole, err := m.sendFrame(ctx, run, msg, frame, bound)
 	if err != nil {
 		m.framePublishFailed(frame)
+		declined := errors.Is(err, errOversizeNoticeDeclined)
+		if declined || errors.Is(err, errOversizeNoticeDeferred) {
+			m.retireOversizeFrame(frame, msg, declined)
+		}
 		return false, err
 	}
 	frame.gapTold = !frame.gapLeftOut
@@ -3693,12 +3786,39 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	return frame.gapOwed, nil
 }
 
+func (m *sessionRelays) retireOversizeFrame(frame *relayFrame, msg bus.SessionMessage, declined bool) {
+	run := frame.run
+	_, token, _ := strings.Cut(strings.TrimPrefix(frame.reply, m.replyPrefix), ".")
+	m.framesMu.Lock()
+	if frame.answered {
+		m.framesMu.Unlock()
+		return
+	}
+	m.dropTokensLocked(token, frame)
+	delete(run.outstanding, token)
+	frame.answered = true
+	m.framesMu.Unlock()
+	held := m.messageHeld(run, frame.streamID, msg.StreamSeq)
+	settled := declined && m.acknowledgeWithheld(run.sessionID, frame.streamID, msg, frameDrops("oversize_notice_refused"))
+	m.refuse(run, frame.streamID, msg, frame.role, refusalTooLarge, settled, held)
+}
+
 func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, frame *relayFrame, bound bus.ConsumerBound) (bool, error) {
 	stored := msg
 	shown, scope := bus.RelayFrameSubjects(msg.Subject, bus.KeepOf(msg.Subject, msg.Header).Origin)
 	msg.Subject = shown
 	header := bus.RelayFrameHeader(shown, msg.StreamSeq, frame.streamID, msg.Delivered, msg.StoredAt, frame.gap, frame.gapReason)
 	bus.MarkRelayScope(header, scope)
+	if epoch := stored.Header.Get(bus.ControllerDeliveryEpochHeader); epoch != "" {
+		header.Set(bus.ControllerDeliveryEpochHeader, epoch)
+	}
+	if frame.feed.EventID != 0 {
+		version := "1"
+		if m.cfg.edge != nil {
+			version = "2:" + bus.ListenerSpelling(m.machineID)
+		}
+		header.Set(bus.ControllerFeedReceiptHeader, version)
+	}
 	if frame.gapKey != nil {
 		header.Set(bus.RelayHeaderGapStreamID, frame.gapKey.StreamID)
 		header.Set(bus.RelayHeaderGapStreamSeq, strconv.FormatUint(frame.gapKey.Sequence, 10))
@@ -3764,9 +3884,24 @@ func (m *sessionRelays) sendFrame(ctx context.Context, run *relayRun, msg bus.Se
 		putBack()
 		bus.MarkRelayGap(header, reason)
 	}
+	item, unread := roleframe.DecodeEnvelope(msg.Data)
+	if unread == nil {
+		manifest, feed, err := contracts.DispatchControllerFeedManifest(item)
+		if err != nil {
+			return false, err
+		}
+		if feed {
+			out.Data, err = json.Marshal(manifest)
+			if err != nil {
+				return false, fmt.Errorf("encode the relay manifest for %s: %w", item.EventID, err)
+			}
+			err = publish(ctx, out, bound)
+			return err == nil, err
+		}
+	}
 	noticeReply, fresh, wasPending := m.noticeReply(run, frame)
 	out.Reply = noticeReply
-	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, frame.streamID, frame.judgedBy, tooLarge, bound); err != nil {
+	if err := m.publishTooLargeNotice(ctx, run.sessionID, out, msg, item, frame.streamID, frame.judgedBy, tooLarge, bound); err != nil {
 		m.noticeUnsent(frame, fresh, wasPending)
 		return false, err
 	}
@@ -3995,6 +4130,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	feedProof, signedFeed := parseControllerFeedProof(msg.Data)
+	feedTaken := signedFeed || reply == bus.ControllerFeedAcceptedReply
+	if feedTaken {
+		reply = bus.RelayReplyDone
+	}
 	countedWithheld, withheld, reason := relayAnswerOf(msg, reply)
 	noticeNotCanonical := countedWithheld && reason == withheldNoticeNotCanonical
 	var (
@@ -4026,6 +4166,12 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		awaited, notice = frameToken, true
 	}
 	frame := m.frames[awaited]
+	if feedTaken {
+		if frame == nil || frame.feed.EventID == 0 || notice || withheld || signedFeed != (m.cfg.edge != nil) {
+			m.framesMu.Unlock()
+			return
+		}
+	}
 	live := frame != nil
 	var (
 		answered *relayToken
@@ -4098,6 +4244,9 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		}
 		return
 	}
+	architectWithheld := live && !notice && m.cfg.edge != nil && frame.architectID != "" &&
+		reply == bus.RelayReplyDone && countedWithheld && reason == withheldProjectNotHeld &&
+		msg.Header.Get(relayHeaderWithheld) == "true"
 	edge := countedWithheld || withheld
 	earlier := namesEarlierSending(msg, sent.number)
 	if withheld && (earlier || sent.heard) {
@@ -4137,13 +4286,15 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		word = &sent.delivery
 	}
 	var write *answerWrite
-	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !m.expiryAnsweredLocked(record, completed, word)
-	if countedWithheld && takenSince {
+	recordedFirst, takenSince := false, reply == bus.RelayReplyDone && !architectWithheld && !m.expiryAnsweredLocked(record, completed, word)
+	switch {
+	case architectWithheld:
+	case countedWithheld && takenSince:
 		m.edgeRefusedLocked(answered, record, identity, reply, countedWithheld, reason)
-	} else {
+	default:
 		m.replyCountedLocked(answered, record, identity, reply, live, edge, countedWithheld, reason)
 	}
-	if reply == bus.RelayReplyDone && !takenSince {
+	if reply == bus.RelayReplyDone && !takenSince && !architectWithheld {
 		if m.expiryAnswerCountsLocked(sessionID, completed) || m.markedElsewhere(sent) {
 			recordedFirst = live && m.reserveAnswerLocked(frame) != nil
 			write = m.writeAnswerLocked(sessionID, completed, word)
@@ -4188,6 +4339,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 				takenLine = false
 			}
 			frame.wholeDone = !notice && !withheld
+			frame.architectTaken = !notice && !withheld && frame.architectID != ""
+			frame.architectHeld = architectWithheld
+			if signedFeed {
+				frame.feedProof = feedProof
+			}
 			if !frame.probed {
 				owed = m.receiptInFrameLocked(frame)
 				m.lines.Add()
@@ -4206,6 +4362,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	probed, reMark := frame.probed, false
 	if probed {
 		frame.probeReply = reply
+		frame.probeFeedTaken = feedTaken
 		if reply == bus.RelayReplyNak {
 			frame.nakUntil = m.clk().Now().Add(relayNakDelayFor(m.nakDelay, frame.delivered))
 		}
@@ -4229,6 +4386,21 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		err = frame.acker.InProgress()
 	case reply == bus.RelayReplyDone:
 		switch {
+		case feedTaken:
+			go func() {
+				defer m.lines.Done()
+				m.settleControllerFeedReceipt(context.Background(), frame)
+			}()
+		case frame.architectTaken:
+			go func() {
+				defer m.lines.Done()
+				m.settleArchitectAcceptance(context.Background(), frame)
+			}()
+		case frame.architectHeld:
+			go func() {
+				defer m.lines.Done()
+				m.settleArchitectWithheld(context.Background(), frame)
+			}()
 		case owed != nil:
 			go func() {
 				defer m.lines.Done()
@@ -4259,6 +4431,28 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 			m.logRefusedFrameEnd(sessionID, takenKey, takenRefused, frame.delivered, bus.RelayReplyDone, takenAt)
 		}()
 	}
+}
+
+func (m *sessionRelays) settleArchitectAcceptance(parent context.Context, frame *relayFrame) time.Time {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
+	defer cancel()
+	request := bus.ControllerArchitectReturnRequest{
+		SessionID: frame.run.sessionID, StreamID: frame.streamID, Sequence: frame.streamSeq, MessageID: frame.architectID,
+	}
+	answer, err := callArchitectDelivery[bus.ControllerArchitectReturnAnswer](ctx, m.cfg.client, m.machineID, m.cfg.edge != nil,
+		bus.ControllerDeliveryAcceptArchitectOperation, request)
+	if err == nil && !answer.Recorded {
+		err = errors.New("Dispatch did not record architect acceptance")
+	}
+	if err != nil {
+		m.logger.Warn("could not record an architect notice accepted by its session",
+			slog.String("session_id", request.SessionID), slog.Uint64("sequence", request.Sequence), slog.Any("error", err))
+		delay := relayNakDelayFor(m.nakDelay, frame.delivered)
+		m.answerConsumer(frame, bus.RelayReplyNak, frame.acker.NakWithDelay(delay))
+		return m.clk().Now().Add(delay)
+	}
+	m.acknowledgeAnswered(frame)
+	return time.Time{}
 }
 
 func (m *sessionRelays) settleProofLocked(sessionID, token string) *relaySendProof {

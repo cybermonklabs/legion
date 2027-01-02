@@ -243,6 +243,9 @@
         "string"
       ]
     },
+    "search_route": {
+      "type": "string"
+    },
     "status": {
       "enum": [
         "triage",

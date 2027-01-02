@@ -65,6 +65,7 @@ type wakeRig struct {
 	clock    *clocktest.Fake
 	logged   *storetest.LockedLog
 	horizon  *Horizon
+	waker    *LogWaker
 	readers  []<-chan struct{}
 	queue    []<-chan struct{}
 
@@ -87,7 +88,7 @@ func newWakeRig(t *testing.T) *wakeRig {
 		queue:   []<-chan struct{}{hub.Wake(SearchQueueChannel), hub.Wake(SearchQueueChannel)},
 	}
 	waker := NewLogWaker(rig.reads)
-	rig.horizon = waker.horizon
+	rig.horizon, rig.waker = waker.horizon, waker
 	waker.horizon.clock, waker.horizon.logger = rig.clock, slog.New(slog.NewTextHandler(rig.logged, nil))
 	waker.Readers = func() { hub.Signal(EventsChannel) }
 	waker.QueueReaders = func() { hub.Signal(SearchQueueChannel) }
@@ -505,6 +506,38 @@ func TestARolledBackWriteWakesNoReader(t *testing.T) {
 	}
 	if events, queue := rig.bothWakesOver(t, 500*time.Millisecond); events != 0 || queue != 0 {
 		t.Fatalf("a write that was open and then rolled back woke the readers of the event log %d times and those of the search queue %d times", events, queue)
+	}
+}
+
+func TestAWakeOwedToTheReadersComesAtTheNextLookOnce(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	rig.nextLook(t)
+	rig.woken()
+	if events, queue := rig.bothWakesOver(t, 250*time.Millisecond); events != 0 || queue != 0 {
+		t.Fatalf("looks at a log that did not move woke the readers of the event log %d times and those of the search queue %d times", events, queue)
+	}
+
+	rig.waker.WakeReaders()
+	rig.nextLook(t)
+	if readers, queue := wokenOf(rig.readers), wokenOf(rig.queue); readers != len(rig.readers) || queue != len(rig.queue) {
+		t.Fatalf("the look after WakeReaders woke %d of %d readers of the event log and %d of %d of the search queue", readers, len(rig.readers), queue, len(rig.queue))
+	}
+	if events, queue := rig.bothWakesOver(t, 500*time.Millisecond); events != 0 || queue != 0 {
+		t.Fatalf("the looks after the one WakeReaders owed woke the readers of the event log %d times and those of the search queue %d times", events, queue)
+	}
+}
+
+func TestACommitWithAWakeOwedWakesTheReadersOnce(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRig(t)
+	ctx := testwait.Context(t)
+	rig.nextLook(t)
+	rig.woken()
+	commitHorizonEvent(ctx, t, rig.database)
+	rig.waker.WakeReaders()
+	if events, _ := rig.bothWakesOver(t, 500*time.Millisecond); events != 1 {
+		t.Fatalf("an event's commit with a wake owed woke the readers of the event log %d times, want once", events)
 	}
 }
 

@@ -91,8 +91,12 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
+			fields := maps.Clone(row.fields)
+			if row.dispatch {
+				fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
+			}
 			call := func(t *testing.T, text string) *httptest.ResponseRecorder {
-				fields := maps.Clone(row.fields)
+				fields := maps.Clone(fields)
 				fields["message"] = text
 				return inventoryMessageCall(t, rig.mux, row.path, fields, row.dispatch, principal)
 			}
@@ -102,7 +106,7 @@ func TestEachPathOfAWaitingSenderAnswersABandMessageByItsRule(t *testing.T) {
 			if answer.Code != row.status {
 				t.Fatalf("calibration: status %d, want %d; body %.400s", answer.Code, row.status, answer.Body.String())
 			}
-			sentBytes, sentHeaderBytes := inventoryEnvelopeBytes(t, row.path, row.fields, calibration)
+			sentBytes, sentHeaderBytes := inventoryEnvelopeBytes(t, row.path, fields, calibration)
 			overhead, headerBytes := sentBytes-len(calibration), sentHeaderBytes
 			storedMore, storedHeaderBytes, originBytes, keyedBytes, leaves := 0, 0, 0, 0, 0
 			if row.dispatch {
@@ -311,12 +315,14 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 		}
 		item = contracts.AgentSendEnvelope(request.TargetSession, "", listenerMessage(request.MessageBody, contracts.ExpectsReplyUnset))
 		item.Role = request.Role
+		item.ControllerDelivery = request.ControllerDelivery
 	} else {
 		var request listenerwire.PublishRequest
 		if err := json.Unmarshal(encoded, &request); err != nil {
 			t.Fatal(err)
 		}
 		item = contracts.MessageEnvelope(listenerMessage(request.MessageBody, contracts.ExpectsReplyUnset), request.Topic, bus.PublishDedupePrefix+id.New())
+		item.ControllerDelivery = request.ControllerDelivery
 		if request.DispatchPost != nil {
 			item.SourceEventID = bus.DispatchPostEventID(*request.DispatchPost)
 		}
@@ -326,7 +332,7 @@ func inventoryEnvelopeBytes(t *testing.T, path string, fields map[string]any, te
 		header := natsgo.Header{natsgo.MsgIdHdr: []string{bus.StoredMsgID(item)}}
 		headerBytes = inventoryMessageBytes(&natsgo.Msg{Header: header})
 	}
-	return len(marshalListenerEnvelope(t, item)), headerBytes
+	return len(marshalListenerEnvelope(t, item.ForBroker())), headerBytes
 }
 
 func inventoryFrame(t *testing.T, standIn *sessionStandIn, eventID string) relayedFrame {

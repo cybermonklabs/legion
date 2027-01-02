@@ -114,6 +114,20 @@ func (w refusingCopiesWindow) Request(subject string, item contracts.Envelope, o
 	return w.Sender.Request(subject, item, opts)
 }
 
+func (p refusingCopies) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	if strings.Contains(item.DedupeKey, p.key) {
+		return envoybustest.StoredAck{}, envoybustest.ErrRefused
+	}
+	return p.Client.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p refusingCopies) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if strings.Contains(item.DedupeKey, p.key) {
+		return envoybustest.StoredAck{}, envoybustest.ErrRefused
+	}
+	return p.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+}
+
 func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 	for _, held := range []bool{true, false} {
 		t.Run(fmt.Sprintf("held %v", held), func(t *testing.T) {
@@ -122,7 +136,8 @@ func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 			role := fmt.Sprintf("expiry-sibling-%v", held)
 			rig.silent(t, contracts.RoleTopicPrefix+role)
 			event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			deps := rig.guardedDeps(t, nil)
+			holding(t, deps).scan(ctx, unfenced{})
 			lane := keptLane(t, rig.client, role)
 			if len(lane) != 1 {
 				t.Fatalf("role %s's kept lane holds %d copies, want the scan's one", role, len(lane))
@@ -141,8 +156,8 @@ func TestARefusedCopyDoesNotEndAnEventItsSiblingDelivers(t *testing.T) {
 				t.Fatalf("give attempt 1's copy a key of its own: %v", err)
 			}
 
-			refusing := refusingCopies{Client: rig.client, key: refusedKey}
-			holding(t, rig.withIssueMessages(t, rig.publisherOn(refusing))).passKeptExpiries(ctx, unfenced{})
+			deps.Publisher = refusingCopies{Client: rig.client, key: refusedKey}
+			holding(t, rig.withIssueMessages(t, deps)).passKeptExpiries(ctx, unfenced{})
 
 			if comments := undeliveredCount(t, rig.database, event.ID); comments != 0 {
 				t.Fatalf("event %d has %d undelivered comments though its sibling copy carried it on, want none", event.ID, comments)
@@ -188,7 +203,7 @@ func TestALostKeepsCopyEndsNothingOnceTheRoleIsOwedTheEventNoMore(t *testing.T) 
 			} else {
 				event = rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 			}
-			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			outbox := holding(t, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 			outbox.scan(ctx, unfenced{})
 			expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, keep-2)
 
@@ -239,7 +254,7 @@ func TestATakeoversCopyIsRecordedThoughTheFormerHolderHadTheEvent(t *testing.T) 
 	ctx := context.Background()
 	rig := newRoleRig(t)
 	const role, holder = "expiry-taken-over", "ses_expiry_taken_over"
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.guardedDeps(t, nil))
 	event := expiredOnce(t, rig, outbox, role)
 	recv := rig.receiver(t, holder)
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})

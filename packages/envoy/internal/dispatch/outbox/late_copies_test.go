@@ -49,12 +49,22 @@ func copiedMessage(number int) model.Event {
 		Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("00000000-0000-0000-0010-%012d", number), IssueKey: new("T-1"), Body: "copied"}}}
 }
 
-func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, start func()) (written []model.Event, answer func()) {
+func messagesOfGuardedCopies(copies int, eachAlone bool) int {
+	const permit, witness, marker, effect = 1, 1, 1, 1
+	alone := permit + witness + marker + effect
+	if eachAlone {
+		return copies * alone
+	}
+	batched := permit + witness + (copies-1)*(marker+effect)
+	return alone + batched
+}
+
+func (s *laneScene) sendCopiesWithoutTheirAnswer(t *testing.T, count, copies int, eachAlone bool, start func()) (written []model.Event, answer func()) {
 	t.Helper()
 	s.routeToReader(t)
 	first := s.proxy.Withhold(laneReaderSubject(), "")
 	t.Cleanup(first.Drop)
-	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(count+copies))
+	covering := s.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(count+messagesOfGuardedCopies(copies, eachAlone)))
 	t.Cleanup(covering.Drop)
 	written = s.appendEach(t, count, copiedComment)
 	start()
@@ -186,7 +196,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 	}{
 		{"fenced: the next process publishes, then the held answer goes on", func(t *testing.T, scene *laneScene, _ *clocktest.Fake, _ bool) []model.Event {
 			var run *laneScan
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() { run = scene.scan(t) })
 			scene.takeTheRouteAway(t)
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
@@ -202,7 +212,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.serveAnEmptyLane(t)
 			stagePublisherHold(t, scene.database, scene.outbox.instance)
 			atRest("the first process to rest on the empty lane, listening")
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() {})
 			scene.takeTheRouteAway(t)
 			turn := scene.outbox.hold.Load()
 			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
@@ -235,7 +245,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.outbox.deps.LaneWindow = 4
 			var hold endingHold
 			run := &laneScan{done: make(chan struct{})}
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 6, 5, func() {
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 6, 5, false, func() {
 				go func() {
 					run.end = scene.outbox.scan(t.Context(), &hold)
 					close(run.done)
@@ -267,7 +277,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			scene.outbox = New(deps)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() {})
 			scene.takeTheRouteAway(t)
 			answer()
 			testwait.Receive(t, "the first process's record to fail", failing.failed)
@@ -282,7 +292,7 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			refused := scene.refuseTheFirstRecord(t)
 			scene.serveAnEmptyLane(t)
 			turn := scene.outbox.hold.Load()
-			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
+			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() {})
 			scene.takeTheRouteAway(t)
 			answer()
 			waitFor(t, "the database to refuse the first process's record", refused)
@@ -313,7 +323,7 @@ func TestALateCopyIsNotNamedWhileItsEventIsOpen(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	var run *laneScan
-	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() { run = scene.scan(t) })
 	lapseHold(t, scene.database, scene.outbox.instance)
 	answer()
 	scene.requireFenced(t, run)
@@ -344,7 +354,7 @@ func TestACopyOfAnEventThatAnEarlierHolderPublishedFirstNamesItsSession(t *testi
 	var pass batchResult
 	var failed error
 	done := make(chan struct{})
-	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, true, func() {
 		if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 			t.Fatalf("the read of the events before the take ended %q", end)
 		}
@@ -432,7 +442,7 @@ func requireListedPastTheCatchUpPass(t *testing.T, recorded bool) {
 		scene.broker.LeaveRecipients()
 	}
 	var run *laneScan
-	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() { run = scene.scan(t) })
+	written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, false, func() { run = scene.scan(t) })
 	var copied []string
 	for _, event := range written {
 		copied = append(copied, writeTheCommentOf(t, scene.database, event))

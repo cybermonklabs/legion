@@ -101,6 +101,7 @@ export function dispatchRemoval(
   const sessionID = host.context.sessionManager.getSessionId();
   const by = { kind: "user", id: "alice" };
   relay(host, label, seq, storedAt, {
+    controller_delivery: "deliberate",
     source: "dispatch",
     topic: `notifications.agent.${sessionID}`,
     dedupe_key: `dispatch-${label}`,

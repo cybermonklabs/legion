@@ -79,6 +79,7 @@ var (
 
 	TransactionTimeout = both("TRANSACTION_TIMEOUT", http.StatusServiceUnavailable, "The write ran past the bound of one server transaction and was stopped before its commit, so nothing was written and sending it again is safe.")
 	WebBuildRequired   = both("WEB_BUILD_REQUIRED", http.StatusBadRequest, "A signed-in page's upgrade to the live socket names no build in web_build.")
+	BuildRetired       = both("BUILD_RETIRED", http.StatusGone, "The request came from a page whose Dispatch build is retired, so nothing was written; reloading the page gives it the serving build.")
 )
 
 var (

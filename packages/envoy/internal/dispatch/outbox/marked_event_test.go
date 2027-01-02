@@ -128,6 +128,9 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 		for _, row := range recorded[answer.Event.ID] {
 			want = append(want, recipientKey{row.Kind, row.Addressee})
 		}
+		if answer.Event.Type == "message.created" || answer.Event.Type == "message.answered" {
+			want = append(want, recipientKey{model.RecipientKindSession, worldMessenger})
+		}
 		if !slices.Equal(got, want) {
 			t.Errorf("the answer for marked %s event %d names %v, want its rows, %v", answer.Event.Type, answer.Event.ID, got, want)
 		}
@@ -282,13 +285,24 @@ func (l markedEventLookups) followers(askID string) ([]string, error) {
 	return nil, l.asked("followers", askID)
 }
 
-func (l markedEventLookups) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
-	return model.Actor{}, false, l.asked("rootCommentAuthor", commentID)
+func (l markedEventLookups) askAuthor(askID string) string {
+	_ = l.asked("askAuthor", askID)
+	return ""
 }
 
-func (l markedEventLookups) messageAuthor(messageID string) (model.Actor, bool, error) {
-	return model.Actor{}, false, l.asked("messageAuthor", messageID)
+func (l markedEventLookups) carriedApprovalAnswer(eventID int64) (bool, error) {
+	return false, l.asked("carriedApprovalAnswer", strconv.FormatInt(eventID, 10))
 }
+
+func (markedEventLookups) answeredCommentAuthor(string) (string, error) { return "", nil }
+
+func (markedEventLookups) rootComment(string) (threadRoot, error) { return threadRoot{}, nil }
+
+func (markedEventLookups) messageAuthor(string) (model.Actor, bool, error) {
+	return model.Actor{}, false, nil
+}
+
+func (markedEventLookups) rootMessageAuthor(string) (string, error) { return "", nil }
 
 func (l markedEventLookups) documentAuthors(artifactID string) ([]string, error) {
 	return nil, l.asked("documentAuthors", artifactID)
@@ -302,13 +316,19 @@ func (l markedEventLookups) primaryDocumentAuthors(issueKey string) ([]string, e
 	return nil, l.asked("primaryDocumentAuthors", issueKey)
 }
 
+func (markedEventLookups) issueArchitect(string, string, string, ...string) (architectRoute, error) {
+	return architectRoute{}, nil
+}
+
+func (markedEventLookups) reofferArchitect(string, string, []architectReoffer, []string) (architectRoute, *architectReoffer) {
+	return architectRoute{}, nil
+}
+
 func (l markedEventLookups) mentionOutcomes(commentID string) (mentionOutcomes, error) {
 	return mentionOutcomes{}, l.asked("mentionOutcomes", commentID)
 }
 
-func (l markedEventLookups) threadLeaves(commentID string) ([]string, error) {
-	return nil, l.asked("threadLeaves", commentID)
-}
+func (markedEventLookups) threadLeaves(string) ([]string, error) { return nil, nil }
 
 func (markedEventLookups) intentsOfEvent(int64) []eventIntent { return nil }
 

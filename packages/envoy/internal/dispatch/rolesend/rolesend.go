@@ -332,10 +332,11 @@ func (e KeptEnd) Tell(kept string) Account {
 
 // EarlierCause is what is known of the tries before this one of intent, which is for a role. A tried one with no
 // last error means that a send may have begun and that nothing was recorded after it, and nothing else, so its
-// post may have arrived. Every other way to that row writes the cause with the try's time.
+// post may have arrived. Every other way to that row writes the cause with the try's time. The cause is
+// model.DeliveryIntent.LastRetryFailure, without the mark of a role that waits for its holder.
 func EarlierCause(intent model.DeliveryIntent) string {
-	if intent.LastError != nil && *intent.LastError != "" {
-		return *intent.LastError
+	if failure := intent.LastRetryFailure(); failure != "" {
+		return failure
 	}
 	if intent.FirstTriedAt != nil {
 		return UnconfirmedCause

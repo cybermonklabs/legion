@@ -176,7 +176,7 @@ func projectAgentMailThroughTheEdge(t *testing.T) {
 
 func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 	const text, calibration = "the private text", 300
-	rig := newSizedRig(t)
+	rig := newAdmittedSizedRig(t)
 	claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, copiesRole, nil)
 	store := func(previous string, length int) (contracts.Envelope, string) {
 		t.Helper()
@@ -217,12 +217,15 @@ func projectAgentMailTooLargeForItsOrigin(t *testing.T) {
 func dispatchCopiesReachTheEdgeSessionThatTakesTheRole(t *testing.T) {
 	const role = relaySocketProject + ".project-agent"
 	forward := func(t *testing.T, project string) contracts.Envelope {
-		return formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.RoleTopicPrefix+role, ""))
+		item := formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.RoleTopicPrefix+role, ""))
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		return item.ForBroker()
 	}
 	send := func(t *testing.T, project, topic string) contracts.Envelope {
 		item := formsEnvelope(t, sentComment(t, projectAgentPrevious, project+"-1", "Please look.", "role:"+role, id.New()))
 		item.Role, item.Topic = role, topic
-		return item
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		return item.ForBroker()
 	}
 	own := func(project string) string { return contracts.AgentSubject(project, projectAgentPrevious) }
 	form := func(t *testing.T, project string) string { return formSubject(t, project, projectAgentPrevious) }

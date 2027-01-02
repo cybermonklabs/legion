@@ -35,6 +35,7 @@ interface FakeSession {
 }
 
 interface SentMessage {
+  readonly route: string;
   readonly target_session: string;
   readonly source: string;
   readonly message: string;
@@ -43,6 +44,8 @@ interface SentMessage {
   readonly urgency: string;
   readonly expects_reply: ExpectsReply;
   readonly connected_only?: boolean;
+  readonly controller_delivery?: string;
+  readonly search_intake?: boolean;
 }
 
 interface BusFrame {
@@ -382,21 +385,43 @@ const server = Bun.serve({
       state.liveSessions.add(sessionID);
       return Response.json(answered);
     }
-    if (request.method === "POST" && url.pathname === "/v1/messages/send") {
-      const message = (await request.json()) as SentMessage;
+    const searchSend = url.pathname === "/v1/messages/send/search-v1";
+    if (searchSend || (request.method === "POST" && url.pathname === "/v1/messages/send")) {
+      const headers = new Headers(searchSend ? { "Envoy-Search-Send": "1" } : undefined);
+      const answer = (body: unknown, status = 200) => Response.json(body, { headers, status });
+      if (request.method !== "POST") return answer({ error: "method not allowed" }, 405);
+
+      const body = (await request.json()) as Omit<SentMessage, "route">;
+      const message = { ...body, route: url.pathname };
       state.sentMessages.push(message);
+      if (
+        searchSend &&
+        (message.source !== "dispatch" ||
+          message.controller_delivery !== "search" ||
+          message.search_intake !== true)
+      ) {
+        return answer(
+          {
+            error:
+              "the Search send route requires source dispatch, controller_delivery search, and search_intake true",
+          },
+          400
+        );
+      }
+
       const delay = state.sendDelays.get(message.target_session) ?? 0;
       if (delay > 0) await Bun.sleep(delay);
       const sendStatus = state.sendStatuses.get(message.target_session);
       if (sendStatus === 503) {
-        return Response.json({ error: "service starting" }, { status: 503 });
+        return answer({ error: "service starting" }, 503);
       }
       if (
+        !searchSend &&
         sendStatus !== 404 &&
         message.connected_only !== true &&
         handsOff(message.target_session)
       ) {
-        return Response.json({
+        return answer({
           event_id: `envelope-${state.sentMessages.length}`,
           recipient: message.target_session,
           recipient_state: "gone",
@@ -412,17 +437,14 @@ const server = Bun.serve({
         seeded === undefined ||
         (!known && !isLive(message.target_session))
       ) {
-        return Response.json(
-          { error: `${NO_LIVE_SESSION} ${message.target_session}` },
-          { status: 404 }
-        );
+        return answer({ error: `${NO_LIVE_SESSION} ${message.target_session}` }, 404);
       }
       const connection = sendConnection(message.target_session);
       if (connection === "stopped" && message.connected_only === true) {
-        return Response.json({ error: "the session is stopped" }, { status: 409 });
+        return answer({ error: "the session is stopped" }, 409);
       }
       const duplicate = streamDuplicate(message);
-      return Response.json({
+      return answer({
         event_id: `envelope-${state.sentMessages.length}`,
         recipient: message.target_session,
         recipient_state: known ? "gone" : stateOf(message.target_session),

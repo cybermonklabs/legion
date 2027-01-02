@@ -757,8 +757,8 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 				}
 				return item.EventID
 			}
-			dispatched := stored(dispatchComment(t, "PRIV", "private", own, ""))
-			person := stored(dispatchFrame(t, "a person's message in the session's own conversation"))
+			dispatched := stored(deliberateFrame(t, dispatchComment(t, "PRIV", "private", own, "")))
+			person := stored(deliberateFrame(t, dispatchFrame(t, "a person's message in the session's own conversation")))
 			marker, _ := rig.storeEvent(t, infraEvent)
 			want := []string{published.EventID, dispatched, person, marker.EventID}
 			if row.withheld {
@@ -1046,9 +1046,9 @@ func TestTheSessionsDispatchFormOfAPrivateProjectItsTokenDoesNotNameIsWithheld(t
 				return item.EventID
 			}
 			private := store("notifications.dispatch.agent.PRIV."+privIntruder,
-				dispatchComment(t, "PRIV", "private", contracts.AgentSubject("PRIV", privIntruder), ""))
-			person := store("notifications.dispatch.agent._."+privIntruder, withTopic(t, personsSend(t, payloadSession, privIntruder, "", "Look at the build.", "", "m-1:steer"),
-				contracts.AgentSubject(contracts.NoProject, privIntruder)))
+				deliberateFrame(t, dispatchComment(t, "PRIV", "private", contracts.AgentSubject("PRIV", privIntruder), "")))
+			person := store("notifications.dispatch.agent._."+privIntruder, deliberateFrame(t, withTopic(t, personsSend(t, payloadSession, privIntruder, "", "Look at the build.", "", "m-1:steer"),
+				contracts.AgentSubject(contracts.NoProject, privIntruder))))
 			marker, _ := rig.storeEvent(t, contracts.LegacyAgentSubject(privIntruder))
 			want := []string{private, person, marker.EventID}
 			if row.withheld {
@@ -1402,6 +1402,6 @@ func TestAStoredRoleMessageOnAWildcardSubjectLeavesNoKeptCopy(t *testing.T) {
 
 func judgedFrame(t *testing.T, relays *sessionRelays, session string, msg bus.SessionMessage) frameVerdict {
 	t.Helper()
-	verdict, _ := relays.judgeCheckedFrame(t.Context(), session, "", msg, checkedStoredFrame(t, msg.Subject, msg.Data), framePasses(), nil)
+	verdict, _ := relays.judgeCheckedFrame(t.Context(), session, "", msg, checkedStoredFrame(t, msg.Subject, msg.Data), framePasses(), nil, nil)
 	return verdict
 }

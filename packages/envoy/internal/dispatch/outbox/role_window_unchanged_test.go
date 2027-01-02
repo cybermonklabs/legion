@@ -31,6 +31,7 @@ func (r *roleRig) countingDepsJudgedBy(windows roleresolution.Windows) (Deps, *m
 		"Destinations of an outbox publish attempt that were not reached")
 	deps.RoleForwardsHeld = registry.NewCounter("envoy_dispatch_outbox_role_forwards_held_total",
 		"Role forwards a holder's resolution held pending with nothing sent")
+	deps.ControllerDeliveryGate = true
 	return deps, registry
 }
 
@@ -52,6 +53,7 @@ func awaitNoRelayResponder(t *testing.T, conn *natsgo.Conn, sessionID string) {
 func TestTheOutboxForwardsToARoleHolderInsideTheLiveWindow(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
+	rig.serveDeliveryAuthority(t, nil)
 	const role, holder = "window-holder", "ses_window_outbox_holder"
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	roleTopic, holderSubject := subjectnamestest.RoleTopic(role), contracts.LegacyAgentSubject(holder)

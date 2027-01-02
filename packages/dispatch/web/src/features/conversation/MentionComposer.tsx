@@ -94,8 +94,19 @@ import { textSourceOf } from "../refs/text-references";
 import { SEARCH_DEBOUNCE_MS } from "../refs/useRefPicker";
 import { useInHeldFoot } from "../threads/held-foot-context";
 import { useFieldTextarea, useQuoteIntake, useQuotePlacement } from "../threads/quote-reply";
-import { endedWithoutVerdict, retryEffect, SendInterruptedError } from "../writes/keyed-write";
-import { KEY_HOURS, lastAnswerText, type SEND_KIND_WORDS } from "../writes/write-words";
+import {
+  DiscardRefusedError,
+  EarlierTryKeptError,
+  endedWithoutVerdict,
+  retryEffect,
+  SendInterruptedError,
+} from "../writes/keyed-write";
+import {
+  KEY_HOURS,
+  lastAnswerText,
+  notDiscardedText,
+  SEND_KIND_WORDS,
+} from "../writes/write-words";
 import { type FollowedBlocks, followEdit } from "./block-spans";
 import type { AgentNames } from "./CachedAuthor";
 import { ComposerAskSettings } from "./ComposerAskSettings";
@@ -305,6 +316,7 @@ function refusalMessage(
     if (doubted !== undefined) return doubted;
   }
   return anchorMissing ||
+    refusal instanceof EarlierTryKeptError ||
     refusal instanceof SendMovedError ||
     isCapExceeded(refusal) ||
     isDecisionBlockInBody(refusal)
@@ -394,10 +406,13 @@ function outlineRefusalMessage(
   request: SentRequest | undefined,
   answers: OutlineAnswers
 ): string {
+  if (refusal instanceof EarlierTryKeptError) return refusal.message;
   if (refusal instanceof SendMovedError) {
     const { after, before } = answers.stopped.moved[sendKind(refusal.stopped)];
     return `${before}${addressWords(refusal.stopped, "to")}${after}`;
   }
+  if (request !== undefined && refusal instanceof DiscardRefusedError)
+    return notDiscardedText(SEND_KIND_WORDS[sendKind(request)].what);
   const doubtedEdit = request?.edit === undefined ? undefined : doubtedSendNote(refusal, request);
   if (doubtedEdit !== undefined) return doubtedEdit;
   if (request !== undefined && refusal instanceof SendInterruptedError)

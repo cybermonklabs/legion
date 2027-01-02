@@ -465,13 +465,13 @@ func (w *keptWalks) remember(walk *keptCopyWalk) {
 	if listed == nil {
 		listed = make(map[string][]uint64, len(walk.lanes))
 	}
-	for role, lanes := range walk.lanes {
-		for keepFor, copies := range lanes {
+	for _, lanes := range walk.lanes {
+		for lane, copies := range lanes {
 			sequences := make([]uint64, len(copies))
 			for i, listed := range copies {
 				sequences[i] = listed.Sequence
 			}
-			listed[keptLane{role: role, keepFor: keepFor}.subject()] = sequences
+			listed[lane.subject()] = sequences
 		}
 	}
 	w.loseLocked(bus.KeptGap{From: max(walk.began, 1), Through: walk.through}, listed)
@@ -1146,6 +1146,14 @@ func (r *keptLaneReader) resolve(ctx context.Context, gap bus.KeptGap) (bool, er
 	return true, nil
 }
 
+type keptCopyDeferred struct {
+	gap bus.KeptGap
+}
+
+func (e *keptCopyDeferred) Error() string {
+	return fmt.Sprintf("the kept copy at %d is deferred", e.gap.Through)
+}
+
 type keptLaneReader struct {
 	cfg      listenerDeliveryHandlerConfig
 	lane     keptLane
@@ -1190,6 +1198,10 @@ func (r *keptLaneReader) next(ctx context.Context, kept uint64) (bus.StoredMessa
 			}
 			continue
 		}
+		if gap.Deferred {
+			r.gaps, r.cursor.within = r.gaps[1:], 0
+			return bus.StoredMessage{}, r.cursor.cursor.Kept, &keptCopyDeferred{gap: gap}
+		}
 		if r.cursor.within != gap.Through {
 			r.cursor.within, kept = gap.Through, gap.From-1
 		}
@@ -1228,7 +1240,7 @@ func (r *keptLaneReader) nextAtEnd(ctx context.Context, kept uint64) (bus.Stored
 		case blocked:
 		case !newestKeptUnread(err, r.lane):
 			return stored, kept, err
-		case len(r.cursor.cursor.Gaps) != 0:
+		case slices.ContainsFunc(r.cursor.cursor.Gaps, func(gap bus.KeptGap) bool { return !gap.Deferred }):
 			return bus.StoredMessage{}, kept, nats.ErrMsgNotFound
 		default:
 			return stored, kept, err
@@ -1282,7 +1294,7 @@ func (r *keptLaneReader) goPast(ctx context.Context, kept uint64, ahead *keptUnr
 		walks.forgetUnread(ahead.leader)
 		walks.sweepAgain()
 		return kept, nil
-	case len(r.cursor.openGaps()) >= keptGapsMax:
+	case r.cursor.unreadGaps() >= keptGapsMax:
 		if r.cfg.roleKeepDrains.walks.stopsHere(r.lane) {
 			r.cfg.client.CountUnreadKept(1)
 			r.cfg.logger.Error(keptGapsFullLine, r.lane.logged(

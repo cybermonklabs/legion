@@ -1,6 +1,7 @@
 package core
 
 import (
+	"context"
 	"time"
 )
 
@@ -10,8 +11,11 @@ type IssuesDeps struct {
 	// (GET /api/v1/settings/new-issue and GET /api/v2/settings/new-issue; cmd/dispatch:
 	// DISPATCH_NEW_ISSUE_LABEL, DISPATCH_NEW_ISSUE_SESSION). NewIssueLabel empty is an issue that
 	// carries no label; NewIssueSession empty is an issue made with no conversation started on it.
-	NewIssueLabel   string
-	NewIssueSession string
+	NewIssueLabel          string
+	NewIssueSession        string
+	ControllerHolders      func(context.Context) (map[string]struct{}, error)
+	ControllerFeedHolder   func(context.Context, string) (string, error)
+	ControllerDeliveryGate bool
 	// IssueCreateScope requires person or issue-create before createIssueFrom writes anything
 	// (cmd/dispatch: DISPATCH_ISSUE_CREATE_SCOPE). False preserves existing create behavior.
 	IssueCreateScope bool

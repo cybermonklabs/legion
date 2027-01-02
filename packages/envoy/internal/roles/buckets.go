@@ -28,6 +28,13 @@ type KeyReads interface {
 	BoundKeyRead(ctx context.Context, read func() (nats.KeyValueEntry, error)) (nats.KeyValueEntry, bool, error)
 }
 
+type keyReader interface {
+	Current() bool
+	Get(string) (nats.KeyValueEntry, error)
+	GetFromLeader(context.Context, string) (nats.KeyValueEntry, error)
+	ReadKeySnapshot(context.Context, string, func(jetstream.KeyValueEntry) error) error
+}
+
 type Buckets struct {
 	Windows
 
@@ -35,15 +42,15 @@ type Buckets struct {
 	clock clock.Clock
 
 	mu       sync.Mutex
-	roles    *bus.KeyReader
-	sessions *bus.KeyReader
+	roles    keyReader
+	sessions keyReader
 }
 
 func NewBuckets(reads KeyReads, windows Windows) *Buckets {
 	return &Buckets{Windows: windows, reads: reads}
 }
 
-func (b *Buckets) bucket(ctx context.Context, name string) (*bus.KeyReader, error) {
+func (b *Buckets) bucket(ctx context.Context, name string) (keyReader, error) {
 	cached := &b.roles
 	if name == bus.SessionBucket {
 		cached = &b.sessions
@@ -51,7 +58,7 @@ func (b *Buckets) bucket(ctx context.Context, name string) (*bus.KeyReader, erro
 	b.mu.Lock()
 	reader := *cached
 	b.mu.Unlock()
-	if reader.Current() {
+	if reader != nil && reader.Current() {
 		return reader, nil
 	}
 	beforeOpenBucket()
@@ -67,7 +74,7 @@ func (b *Buckets) bucket(ctx context.Context, name string) (*bus.KeyReader, erro
 	return opened, nil
 }
 
-func (b *Buckets) read(ctx context.Context, what, bucket, key string) (nats.KeyValueEntry, error) {
+func (b *Buckets) read(ctx context.Context, what, bucket, key string, leader bool) (nats.KeyValueEntry, error) {
 	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
 	defer cancel()
 	for {
@@ -75,6 +82,9 @@ func (b *Buckets) read(ctx context.Context, what, bucket, key string) (nats.KeyV
 			reader, err := b.bucket(ctx, bucket)
 			if err != nil {
 				return nil, err
+			}
+			if leader {
+				return reader.GetFromLeader(ctx, key)
 			}
 			entry, err := reader.Get(key)
 			eventline.APIError("Buckets.read", "DIRECT.GET", err)
@@ -136,8 +146,56 @@ func WatchControllerClaims(ctx context.Context, client *bus.Client, wake func(pr
 	}
 }
 
+func (b *Buckets) ReadControllerHolders(ctx context.Context) (map[string]struct{}, error) {
+	ctx, cancel := b.timeouts().WithTimeout(ctx, readTimeout)
+	defer cancel()
+	reader, err := b.bucket(ctx, bus.RoleClaimBucket)
+	if errors.Is(err, nats.ErrBucketNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var holders map[string]struct{}
+	err = reader.ReadKeySnapshot(ctx, ">", func(entry jetstream.KeyValueEntry) error {
+		if _, controller := bus.ControllerNoticeLane(entry.Key()); !controller {
+			return nil
+		}
+		claim, err := store.DecodeRoleClaim(entry.Value())
+		if err != nil {
+			return fmt.Errorf("read claim of %s: %w", entry.Key(), err)
+		}
+		if claim.HolderSessionID != "" {
+			if holders == nil {
+				holders = make(map[string]struct{})
+			}
+			holders[claim.HolderSessionID] = struct{}{}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return holders, nil
+}
+
 func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
-	entry, err := b.read(ctx, "read role "+role+"'s claim", bus.RoleClaimBucket, role)
+	return b.readRoleClaim(ctx, role, false)
+}
+
+type leaderBucketClaims struct{ *Buckets }
+
+func (b leaderBucketClaims) RoleClaim(ctx context.Context, role string) (store.RoleClaim, error) {
+	return b.readRoleClaim(ctx, role, true)
+}
+
+// ResolveHolderFromLeader reads the current claim from its leader and checks the holder's session.
+func (b *Buckets) ResolveHolderFromLeader(ctx context.Context, role string) (Resolution, error) {
+	return ResolveHolder(ctx, leaderBucketClaims{b}, b, role)
+}
+
+func (b *Buckets) readRoleClaim(ctx context.Context, role string, leader bool) (store.RoleClaim, error) {
+	entry, err := b.read(ctx, "read role "+role+"'s claim", bus.RoleClaimBucket, role, leader)
 	if errors.Is(err, nats.ErrBucketNotFound) || errors.Is(err, nats.ErrKeyNotFound) {
 		return store.RoleClaim{}, nil
 	}
@@ -153,7 +211,7 @@ func (b *Buckets) RoleClaim(ctx context.Context, role string) (store.RoleClaim, 
 }
 
 func (b *Buckets) Holder(ctx context.Context, sessionID string) (session.SessionEntry, error) {
-	entry, err := b.read(ctx, "read session "+sessionID, bus.SessionBucket, sessionID)
+	entry, err := b.read(ctx, "read session "+sessionID, bus.SessionBucket, sessionID, false)
 	if errors.Is(err, bus.ErrRefused) {
 		return session.SessionEntry{}, fmt.Errorf("%w: %w", nats.ErrKeyNotFound, err)
 	}

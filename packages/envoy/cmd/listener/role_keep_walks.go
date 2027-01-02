@@ -69,7 +69,7 @@ type walkedKeptCopy struct {
 }
 
 type keptCopyWalk struct {
-	lanes   map[string]map[time.Duration][]walkedKeptCopy
+	lanes   map[string]map[keptLane][]walkedKeptCopy
 	cursors map[string][]uint64
 	copies  int
 	last    walkedKeptCopy
@@ -361,14 +361,14 @@ func (w *keptWalks) found(walk *keptCopyWalk, stored bus.StoredMessage) {
 	walk.last = walkedKeptCopy{KeptPosition: bus.KeptPosition{Sequence: stored.Sequence, Stored: stored.Time}, window: bus.KeptCopyWindow(stored, listenerRoleKeepWindow)}
 	walk.copies++
 	if walk.lanes == nil {
-		walk.lanes = make(map[string]map[time.Duration][]walkedKeptCopy)
+		walk.lanes = make(map[string]map[keptLane][]walkedKeptCopy)
 	}
 	lanes := walk.lanes[lane.role]
 	if lanes == nil {
-		lanes = make(map[time.Duration][]walkedKeptCopy)
+		lanes = make(map[keptLane][]walkedKeptCopy)
 		walk.lanes[lane.role] = lanes
 	}
-	lanes[lane.keepFor] = append(lanes[lane.keepFor], walk.last)
+	lanes[lane] = append(lanes[lane], walk.last)
 	if news := w.news[lane.role]; news != nil {
 		close(news)
 		delete(w.news, lane.role)
@@ -482,7 +482,7 @@ func (w *keptWalks) view(lane keptLane, after uint64) keptWalkView {
 	defer w.mu.Unlock()
 	view := keptWalkView{led: w.led, alone: w.failed && w.serving == 0, parts: make([]keptWalkPart, 0, len(w.walks))}
 	for _, walk := range w.walks {
-		copies, newestCursor := walk.lanes[lane.role][lane.keepFor], uint64(0)
+		copies, newestCursor := walk.lanes[lane.role][lane], uint64(0)
 		if cursors := walk.cursors[lane.cursorSubject()]; len(cursors) != 0 {
 			newestCursor = cursors[len(cursors)-1]
 		}

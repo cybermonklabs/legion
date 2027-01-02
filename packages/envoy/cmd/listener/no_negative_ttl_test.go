@@ -164,7 +164,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		}, false, http.StatusOK)
 		notificationsTTLEvent(t, client, "keyed live role publish", contracts.LegacyAgentSubject(old), keyedRole.EventID)
 		markedRole := post("send", map[string]any{
-			"target_session": old, "role": role, "source": "dispatch",
+			"target_session": old, "role": role, "source": "dispatch", "controller_delivery": contracts.ControllerDeliveryDeliberate,
 			"message": "live role-marked send", "idempotency_key": "ttl-live-marked",
 		}, true, http.StatusOK)
 		notificationsTTLEvent(t, client, "live role-marked send", contracts.LegacyAgentSubject(old), markedRole.EventID)
@@ -225,7 +225,10 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		tooLarge := listenerTestEnvelope(contracts.RoleTopicPrefix+"ttl-origin", "publish.ttl-origin")
 		tooLarge.Source, tooLarge.SourceSession = "agent", "ses_ttl_origin_sender"
 		ended := endedOriginCopy{path: originCopyLane, role: "ttl-origin", origin: tooLarge.Topic, sequence: 44, item: tooLarge, refusal: &bus.OriginTooLargeError{Origin: tooLarge.Topic}}
-		if err := ended.end(rig.ctx, cfg); err != nil {
+		enableRoleFixtureAtomicPublishing(t, client)
+		noticeCfg := cfg
+		enableOriginSizeNoticeAdmission(t, &noticeCfg, client)
+		if err := ended.end(rig.ctx, noticeCfg); err != nil {
 			t.Fatalf("the dead letter of a copy too large with its origin was not acknowledged: %v", err)
 		}
 		notificationsTTLStored(t, client, "too-large origin dead letter", noticeLane(tooLarge.SourceSession), func(raw *nats.RawStreamMsg) bool {
@@ -251,6 +254,7 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 			}
 			if row.keepFor != "" {
 				fields["source"], fields["keep_for"], fields["idempotency_key"] = "dispatch", row.keepFor, row.role
+				fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 			}
 			answer := post(row.path, fields, row.dispatch, http.StatusAccepted)
 			subject := bus.KeptRoleSubject(row.role)
@@ -339,7 +343,8 @@ func TestNoWriteIntoNotificationsCarriesANegativeTTL(t *testing.T) {
 		standIn := startSessionStandIn(t, rig.url, holder, nil)
 		rig.register(t, holder, deliveryModes(map[string]any{"delivery": map[string]any{"consumer": true, "epoch": epoch}}))
 		request := sendRequest(t, holder, map[string]any{
-			"source": "dispatch", "idempotency_key": "ttl-enrolled", "message": "an enrolled direct send",
+			"source": "dispatch", "controller_delivery": contracts.ControllerDeliveryDeliberate,
+			"idempotency_key": "ttl-enrolled", "message": "an enrolled direct send",
 			"direct_send": listenerwire.DirectSend{MessageID: message, Attempt: 1},
 		})
 		request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))

@@ -21,7 +21,7 @@ func TestARoleForwardIsStoredOncePerMessageAndTwoUnderOneChosenKeyTwice(t *testi
 		return item
 	}
 	dispatch := listenerTestEnvelope("", "dispatch-7")
-	dispatch.Source, dispatch.SourceEventID = "dispatch", "7"
+	dispatch.Source, dispatch.SourceEventID, dispatch.ControllerDelivery = "dispatch", "7", contracts.ControllerDeliveryDeliberate
 	webhook := listenerTestEnvelope("", "github.guid-1")
 	webhook.Source, webhook.SourceEventID = "github", "guid-1"
 	for _, tc := range []struct {

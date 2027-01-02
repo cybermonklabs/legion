@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -17,6 +18,43 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
+
+type sendWatch struct {
+	mu      sync.Mutex
+	before  func()
+	answers []watchedSend
+}
+
+type watchedSend struct {
+	status int
+	body   string
+}
+
+func (s *sendWatch) wrap(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != sendRoute && r.URL.Path != "/v1/messages/send/search-v1" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		s.mu.Lock()
+		before := s.before
+		s.before = nil
+		s.mu.Unlock()
+		if before != nil {
+			before()
+		}
+		recorder := httptest.NewRecorder()
+		next.ServeHTTP(recorder, r)
+		s.mu.Lock()
+		s.answers = append(s.answers, watchedSend{status: recorder.Code, body: recorder.Body.String()})
+		s.mu.Unlock()
+		for key, values := range recorder.Header() {
+			w.Header()[key] = values
+		}
+		w.WriteHeader(recorder.Code)
+		_, _ = w.Write(recorder.Body.Bytes())
+	})
+}
 
 func roleRouteListener(t *testing.T, rig *listenerRig) (http.Handler, clusterIssuer, *ciphertokentest.StubBroker, *ciphertokentest.Caller) {
 	t.Helper()

@@ -60,6 +60,7 @@ func TestDispatchsQueuedCopyForAStoppedLegionAgentIsHandedToItsDaemonAtTheGiveUp
 	item := contracts.AgentSendEnvelope(target, queued.IdempotencyKey, contracts.Message{
 		Source: queued.Source, Text: queued.Text, Payload: queued.Payload, Urgency: queued.Urgency, ExpectsReply: queued.ExpectsReply,
 	})
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	if err := item.Validate(); err != nil {
 		t.Fatalf("Dispatch's queued copy does not validate: %v", err)
 	}
@@ -134,7 +135,7 @@ func TestAnEventForwardedToARolesHolderThatThenWentIsNotHandedToItsDaemon(t *tes
 			const holder = "ses_forwarded_then_gone"
 			stoppedAgentWhoseDaemonAnswers(t, &harness, holder)
 			wakes := subscribeWakes(t, harness.client.Conn)
-			forward := row.item
+			forward := row.item.ForBroker()
 			forward.DedupeKey = contracts.RoleForwardDedupeKey(row.item, holder)
 			run := startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(harness.config), holder, contracts.LegacyAgentSubject(holder), forward, nil)
 			awaitDurableState(t, harness.client, run.consumer, 0, run.seq)

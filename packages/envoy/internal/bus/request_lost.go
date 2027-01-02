@@ -12,11 +12,13 @@ import (
 var ErrRequestLostWithConnection = errors.New("bus: the request was lost with its NATS connection")
 
 type connWatch struct {
-	client     *Client
-	conn       *nats.Conn
-	life       <-chan struct{}
-	reconnects uint64
-	changed    <-chan struct{}
+	client        *Client
+	conn          *nats.Conn
+	life          <-chan struct{}
+	reconnects    uint64
+	changed       <-chan struct{}
+	beforePublish func() error
+	onPublish     func(error)
 }
 
 func (c *Client) watchConnection() connWatch {

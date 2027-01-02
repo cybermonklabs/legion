@@ -311,7 +311,7 @@ func (r *expiryRig) storeRaw(t *testing.T, subject string, data []byte) uint64 {
 
 func (r *expiryRig) storeProjectMail(t *testing.T, project string) uint64 {
 	t.Helper()
-	return r.storeRaw(t, r.inbox(), dispatchComment(t, project, "a comment", r.inbox(), ""))
+	return r.storeRaw(t, r.inbox(), deliberateFrame(t, dispatchComment(t, project, "a comment", r.inbox(), "")))
 }
 
 func (r *expiryRig) storedAt(t *testing.T, sequence uint64) time.Time {

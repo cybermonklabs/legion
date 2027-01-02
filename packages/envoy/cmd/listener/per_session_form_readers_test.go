@@ -146,7 +146,7 @@ func formsEnvelope(t *testing.T, data []byte) contracts.Envelope {
 
 func dispatchFormCopy(t *testing.T, project, session string) formsCopy {
 	t.Helper()
-	item := formsEnvelope(t, dispatchComment(t, project, "The build is green.", contracts.AgentSubject(project, session), "dispatch-form-"+project))
+	item := formsEnvelope(t, deliberateFrame(t, dispatchComment(t, project, "The build is green.", contracts.AgentSubject(project, session), "dispatch-form-"+project)))
 	return newFormsCopy(t, formSubject(t, project, session), byDispatch, fixedIDs(item, "forms-dispatch-"+project), nil)
 }
 
@@ -163,8 +163,8 @@ func mergeStateFormCopy(t *testing.T, session string) formsCopy {
 
 func ownFormCopies(t *testing.T, session string) []formsCopy {
 	t.Helper()
-	direct := formsEnvelope(t, withTopic(t, personsSend(t, session, session, "", "Look at the build.", "", "m-1:steer"),
-		contracts.AgentSubject(contracts.NoProject, session)))
+	direct := formsEnvelope(t, deliberateFrame(t, withTopic(t, personsSend(t, session, session, "", "Look at the build.", "", "m-1:steer"),
+		contracts.AgentSubject(contracts.NoProject, session))))
 	direct.SourceEventID = "forms-direct-message"
 	secret := `{"type":"secret-request","request_id":"req-forms-1","state":"approved"}`
 	wake := contracts.AgentSendEnvelope(session, "secret-request-req-forms-1", contracts.Message{Source: "envoy", Text: "secret request approved", Payload: &secret})
@@ -196,6 +196,8 @@ func agentSubjectCopy(t *testing.T, session string) formsCopy {
 	t.Helper()
 	item := contracts.AgentSendEnvelope(session, "forms-agent", contracts.Message{Source: "dispatch", Text: "approved, go ahead"})
 	item.SourceEventID = "forms-agent"
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	return newFormsCopy(t, contracts.LegacyAgentSubject(session), byListener, fixedIDs(item, "forms-agent"), nil)
 }
 
@@ -466,10 +468,11 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		misnamed := formsEnvelope(t, mergeState.data)
 		misnamed.Topic = contracts.LegacyAgentSubject(formsB)
 		misnamed.DedupeKey += ".misnamed"
+		historical := newFormsCopy(t, formSubject(t, formsProject, formsA), byDispatch, fixedIDs(forward, "forms-dispatch-forward"), nil)
 		copies := []formsCopy{
 			agentSubjectCopy(t, formsA),
 			dispatchFormCopy(t, formsProject, formsA),
-			newFormsCopy(t, formSubject(t, formsProject, formsA), byDispatch, fixedIDs(forward, "forms-dispatch-forward"), nil),
+			historical,
 			mergeState,
 			newFormsCopy(t, mergeState.subject, byWebhook, fixedIDs(misnamed, "forms-merge-state-that-names-b"), nil),
 		}
@@ -493,12 +496,16 @@ func TestEachPerSessionFormReachesOnlyTheSessionItNames(t *testing.T) {
 		}
 		want := map[string]int{}
 		for _, c := range copies {
-			if c.eventID != "forms-dispatch-forward" {
+			if c.eventID != historical.eventID {
 				want[formsA+"/"+c.eventID] = 1
 			}
 		}
 		if !reflect.DeepEqual(handed, want) {
-			t.Errorf("A's daemon was handed %v, want each copy once but the event that A held a role for, which waits for A: %v", handed, want)
+			t.Errorf("A's daemon was handed %v, want each copy once but %s, a Dispatch copy with no class of the event that A held a role for, which the session's relay takes to custody: %v", handed, historical.eventID, want)
+		}
+		wake := agentWakeKeyOf(formsA, bus.MsgIDKey(formsEnvelope(t, historical.data)))
+		if woken := storedWakeCopies(t, client, wakeKindAgent, formsA)[bus.LegionWakeTopic]; len(woken) != 1 || woken[0].msgID != wake {
+			t.Errorf("the stream holds A's agent wakes %v on %s, want one, for %s, under %q", woken, bus.LegionWakeTopic, historical.eventID, wake)
 		}
 	})
 

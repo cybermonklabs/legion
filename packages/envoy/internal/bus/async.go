@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/synadia-io/orbit.go/jetstreamext"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -92,6 +93,7 @@ var ErrReplyPathShut = fmt.Errorf("%w: the reply path is not confirmed", ErrUnav
 type Sender interface {
 	BatchRefusals(items []BatchItem) (refusals []error, window error)
 	PublishBatchAsync(ctx context.Context, items []BatchItem) BatchSends
+	PublishAutomaticBatch(ctx context.Context, items []AutomaticDeliveryBatchItem) BatchSends
 	PublishAsync(item contracts.Envelope) <-chan error
 	PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *KeptCopyIdentity) <-chan error
 	Request(subject string, item contracts.Envelope, opts RequestOptions) <-chan error
@@ -377,7 +379,7 @@ func (c *Client) messageOn(subject string, item contracts.Envelope, msgID string
 	if !StreamCaptures(subject) {
 		return nil, fmt.Errorf("bus: %w: %q", ErrNotCaptured, subject)
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return nil, err
 	}
@@ -488,6 +490,24 @@ func (w *window) pinToSend() error {
 	return pinned
 }
 
+// PinIfConnected pins the window to its client's present connection, as its first send would,
+// when the client reads connected; otherwise it does nothing, and the first send waits for a
+// connection as before. It sends nothing. A window pinned before its sender's reads of NATS fails
+// its sends at once (ErrUnavailable) when the connection is lost during those reads.
+func (w *window) PinIfConnected() {
+	w.pinning.Lock()
+	pinned := w.life != nil
+	w.pinning.Unlock()
+	if pinned || !w.client.Connected() {
+		return
+	}
+	_ = w.pinToSend()
+}
+
+func (c *Client) windowTime() clock.Clock {
+	return cmp.Or(c.windowClock, clock.Real())
+}
+
 // ConnLockWait is how long a caller that holds a lock of its own, or that something holding one
 // waits for, waits for a call to NATS before it takes nats.go's connection lock as held by a
 // reconnect. nats.go holds that lock for microseconds to write or read a frame, and for a whole
@@ -596,7 +616,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 	if err := checkSubject(subject); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(item)
+	data, err := marshalDeliveryEnvelope(subject, item)
 	if err != nil {
 		return nil, err
 	}

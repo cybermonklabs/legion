@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/roleframe"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const relaySocketNoticeCheckWait = 2 * time.Second
@@ -120,6 +121,10 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 		}
 		basis = relayed.data(original.Data)
 	}
+	basis, err = historicalNoticeBasis(socket.session, msg.Data, original, basis)
+	if err != nil {
+		return noticeHold(withheldNoticeNotCanonical), err
+	}
 	verdict := socket.judge(original.Subject, original.Keep.Origin, basis)
 	if verdict.action != framePass {
 		return verdict, nil
@@ -148,6 +153,24 @@ func (socket *relaySocket) noticeVerdict(msg *nats.Msg, stored string) (frameVer
 	}
 	socket.endNoticeHolds()
 	return verdict, nil
+}
+
+func historicalNoticeBasis(sessionID string, notice []byte, original bus.StoredMessage, basis []byte) ([]byte, error) {
+	if recipient, direct := bus.HistoricalDirectMailboxSession(original.Subject); !direct || recipient != sessionID {
+		return basis, nil
+	}
+	item, err := listenerwire.DecodeDeliveryEnvelope(notice)
+	if err != nil || item.DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate {
+		return basis, nil
+	}
+	if mail, historical := historicalStoredDirectMail(original); !historical || !mail.Deliberate {
+		return basis, nil
+	}
+	marked := markHistoricalRelayMail(framePasses(), basis)
+	if marked.action != framePass {
+		return nil, fmt.Errorf("could not reconstruct the deliberate mail at stream sequence %d", original.Sequence)
+	}
+	return marked.data(basis), nil
 }
 
 func (socket *relaySocket) noticeOriginal(ctx context.Context, shown, stored string, seq uint64) (bus.StoredMessage, error) {
@@ -224,7 +247,7 @@ func (socket *relaySocket) readNotice(msg *nats.Msg, subject, streamID string, s
 	header := maps.Clone(msg.Header)
 	delete(header, bus.RelayHeaderProjects)
 	return claimedNotice{
-		data: msg.Data, event: bus.SessionMessage{StreamSeq: seq, Subject: subject}, streamID: streamID, limit: limit, issuedAt: issuedAt,
+		data: msg.Data, event: bus.SessionMessage{StreamSeq: seq, Subject: subject, Header: header}, streamID: streamID, limit: limit, issuedAt: issuedAt,
 		eventHeader: int64(bus.MessageBytes(&nats.Msg{Header: header})), noticeHeader: int64(bus.MessageBytes(msg) - len(msg.Data)),
 	}, nil
 }

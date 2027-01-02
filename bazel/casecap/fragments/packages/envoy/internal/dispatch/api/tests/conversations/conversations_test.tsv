@@ -42,6 +42,7 @@
 ["TestADeletedPostLeavesNoQuoteOfItsWords"]	300
 ["TestADeletedPostLeavesTheGraphAndTheReferencedByRead"]	300
 ["TestADeletesSettleHoldsEachPendingAttemptToWhatItsReadFound"]	300
+["TestADeliberateMentionDoesNotWaitBehindAnEarlierEventsRoutineCopyWhoseRouteMovedToItsSession"]	300
 ["TestADeliveredOnlyConversationIsListedAndCountsNothingUnread"]	300
 ["TestADeliveryCallbackReplyAnswersTheCommentItWasHanded"]	300
 ["TestADeliveryReplysQuoteRefusalComesWhereItsBlockRefusalComes"]	300
@@ -72,7 +73,6 @@
 ["TestAMalformedFrameIsAnErrorFrameNotAClose"]	300
 ["TestAMentionSendWhoseClaimADeleteSettledSendsNothing"]	300
 ["TestAMentionThePreviousBuildDeliveredIsDroppedAsARepeatAfterTheDeploy"]	300
-["TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession"]	300
 ["TestAMentionWhoseFrameLeftBeforeTheDeleteReadsEndedByThePostsDelete"]	300
 ["TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow"]	300
 ["TestAMessageAnAgentSentForItsPersonIsRecordedWithItsActAndRefusedByTheAccept"]	300

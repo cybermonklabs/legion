@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -27,7 +28,10 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-const crossedNoticeMargin = 30
+const (
+	crossedNoticeMargin = 30
+	crossedEpoch        = "1"
+)
 
 func crossedReferences(ids ...string) []map[string]string {
 	references := make([]map[string]string, len(ids))
@@ -44,7 +48,7 @@ func crossedEvent(t *testing.T, subject, title string, ids ...string) []byte {
 	if len(ids) > 0 {
 		payload["references_changed"] = crossedReferences(ids...)
 	}
-	return dispatchEventFrame(t, "PUB", "issue.updated", payload, subject, "")
+	return routineCopy(t, dispatchEventFrame(t, "PUB", "issue.updated", payload, subject, ""))
 }
 
 func alteredEvent(t *testing.T, data []byte, alter func(*contracts.Envelope)) []byte {
@@ -57,6 +61,41 @@ func alteredEvent(t *testing.T, data []byte, alter func(*contracts.Envelope)) []
 	return []byte(payloadJSON(t, item))
 }
 
+func routineCopy(t *testing.T, data []byte) []byte {
+	t.Helper()
+	return alteredEvent(t, data, func(item *contracts.Envelope) { item.ControllerDelivery = contracts.ControllerDeliveryRoutine })
+}
+
+func crossedStored(subject string, data []byte) *natsgo.Msg {
+	return &natsgo.Msg{Subject: subject, Data: data, Header: natsgo.Header{bus.ControllerDeliveryEpochHeader: {crossedEpoch}}}
+}
+
+func serveCrossedEpoch(t *testing.T, relay *relayRig, session string) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	gate := controllerdeliverytest.New()
+	if err := gate.Initialize(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	serveControllerAuthority(t, relay.harness.client, gate)
+	authority, err := bus.Connect([]string{relay.url})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(authority.Close)
+	claims, err := serveEdgeControllerClaims(ctx, authority, relay.harness.registry, relay.harness.sessions, relay.harness.config.logger.Slog())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = claims.Unsubscribe() })
+	if err := authority.Conn.FlushWithContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := relay.harness.client.ControllerDeliveryState(ctx, session); err != nil || strconv.FormatUint(state.Epoch, 10) != crossedEpoch || state.Controller || state.Pending {
+		t.Fatalf("UNKNOWN: %s's delivery state is %+v (%v), want an ordinary session at epoch %s", session, state, err, crossedEpoch)
+	}
+}
+
 func statusCommentEvent(t *testing.T, subject, filler, issue string, ids ...string) []byte {
 	t.Helper()
 	body := "Dispatch moved this issue: " + filler + "\n- " + issue
@@ -64,7 +103,7 @@ func statusCommentEvent(t *testing.T, subject, filler, issue string, ids ...stri
 		"id": "c-1", "body": body, "author": map[string]string{"kind": "system", "id": contracts.DispatchStatusCommentActor},
 		"references_changed": crossedReferences(ids...),
 	}, subject, ""), func(item *contracts.Envelope) {
-		item.PayloadSummary = contracts.DispatchPayloadSummary("PUB-1", "comment.created", body)
+		item.PayloadSummary, item.ControllerDelivery = contracts.DispatchPayloadSummary("PUB-1", "comment.created", body), contracts.ControllerDeliveryRoutine
 	})
 }
 
@@ -78,6 +117,12 @@ func crossedCut(t *testing.T, session, subject string, data []byte, projects ...
 }
 
 func crossedHeader(subject, streamID string, seq uint64, projects ...string) natsgo.Header {
+	header := ordinaryRelayHeader(subject, streamID, seq, projects...)
+	header.Set(bus.ControllerDeliveryEpochHeader, crossedEpoch)
+	return header
+}
+
+func ordinaryRelayHeader(subject, streamID string, seq uint64, projects ...string) natsgo.Header {
 	header := bus.RelayFrameHeader(subject, seq, streamID, 1, time.Unix(0, 1), false, bus.RelayGapRetention)
 	if len(projects) > 0 {
 		header[bus.RelayHeaderProjects] = projects
@@ -120,7 +165,7 @@ func requireFullNotice(t *testing.T, shown []byte, header natsgo.Header, subject
 		PayloadSummary: fmt.Sprintf("a message too large to deliver: dispatch-41 on %s, %d bytes", subject, len(event)),
 		Payload: fmt.Sprintf(`{"reason":"too_large","event_id":"dispatch-41","original_topic":%q,"stream_seq":%d,"size":%d,"frame_size":%d,"max_payload":%d,"source":"dispatch","payload_summary":"issue.updated"}`,
 			subject, seq, len(event), frameSize, limit),
-		TraceID: "dispatch-41",
+		TraceID: "dispatch-41", ControllerDelivery: contracts.ControllerDeliveryRoutine,
 	})
 	if string(shown) != want {
 		t.Errorf("the notice is %s, want the full one: %s", shown, want)
@@ -147,6 +192,7 @@ func newCrossedNoticeRig(t *testing.T, url string, limit int64, session string, 
 	capped := []bus.ConnectOption{bus.WithMaxPayloadCap(limit)}
 	relay := relayRigOver(t, newSessionConsumerRigWithConnections(t, relayRigClient(t, url), url, url, nil, capped),
 		url, relayPauseFirst, relayPauseMax, grant)
+	serveCrossedEpoch(t, relay, session)
 	edge := newEdgeRigServingOn(t, projects, relay, append(configure, shortenEdgeNakLadder)...)
 	socket := newRelaySocketReplica(t, url, relaySocketRigConfig{checkEvery: relaySocketTestCheck, connectOptions: capped})
 	token := "socket-token-of-" + session
@@ -172,7 +218,7 @@ func (rig *crossedNoticeRig) register(t *testing.T) {
 
 func (rig *crossedNoticeRig) store(t *testing.T, data []byte) uint64 {
 	t.Helper()
-	ack, err := rig.relay.harness.client.JS().Publish(contracts.LegacyAgentSubject(rig.session), data)
+	ack, err := rig.relay.harness.client.JS().PublishMsg(crossedStored(contracts.LegacyAgentSubject(rig.session), data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +339,7 @@ func newClaimedNoticeRig(t *testing.T, limit int, session string, admitted ...st
 
 func (rig *claimedNoticeRig) store(t *testing.T, subject string, data []byte) uint64 {
 	t.Helper()
-	ack, err := rig.client.JS().Publish(subject, data)
+	ack, err := rig.client.JS().PublishMsg(crossedStored(subject, data))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -549,6 +595,10 @@ func (rig *recoveredNoticeRig) header(projects ...string) natsgo.Header {
 	return crossedHeader(rig.subject, rig.streamID, rig.seq, projects...)
 }
 
+func (rig *recoveredNoticeRig) ordinaryHeader(projects ...string) natsgo.Header {
+	return ordinaryRelayHeader(rig.subject, rig.streamID, rig.seq, projects...)
+}
+
 func (rig *recoveredNoticeRig) frame(header natsgo.Header, data []byte) *natsgo.Msg {
 	return &natsgo.Msg{Subject: bus.DeliverSubject(rig.session), Reply: rig.reply, Header: header, Data: data}
 }
@@ -619,11 +669,11 @@ func TestASocketCountsAFrameAtTheLargerOfWhatItsSessionGetsAndWhatWasReceived(t 
 	t.Parallel()
 	rig := newRecoveredNoticeRig(t)
 	client, socket := rig.openSocket(t, relaySocketRigConfig{})
-	scoped := rig.header()
+	scoped := rig.ordinaryHeader()
 	bus.MarkRelayScope(scoped, native.NoticePrefix+"PUB."+rig.session)
 	ordinary := marshalListenerEnvelope(t, listenerTestEnvelope(rig.subject, "notice-budget-ordinary"))
-	event, shown := rig.eventFrame(), rig.frame(rig.header(), ordinary)
-	withScope, withProjects := rig.frame(scoped, ordinary), rig.frame(rig.header(strings.Repeat("P", 768<<10)), ordinary)
+	event, shown := rig.eventFrame(), rig.frame(rig.ordinaryHeader(), ordinary)
+	withScope, withProjects := rig.frame(scoped, ordinary), rig.frame(rig.ordinaryHeader(strings.Repeat("P", 768<<10)), ordinary)
 	for _, row := range []struct {
 		name                 string
 		sent, shown, counted *natsgo.Msg
@@ -711,7 +761,7 @@ func TestASocketCountsEveryRawHeaderByte(t *testing.T) {
 		{"a value with trailing padding", "Envoy-Test", []string{"v" + strings.Repeat(" ", 1<<10)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			header := rig.header()
+			header := rig.ordinaryHeader()
 			header[row.key] = row.values
 			sent := rig.frame(header, data)
 			size := len(sent.Subject) + len(sent.Reply) + len(rawHeaderBlock(header)) + len(sent.Data)

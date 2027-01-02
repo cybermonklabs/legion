@@ -55,7 +55,9 @@ func TestAForwardOfAKeptCopyOwesAReceiptOnlyToASenderThatAskedForOne(t *testing.
 	)
 	asked := rig.keepAsking(role, listenerCopy(role, receiptDaemon, "a daemon's copy a later holder takes"))
 	unasked := rig.keep(role, listenerCopy(role, agent, "an agent's copy a later holder takes"))
-	outbox := rig.keepAsking(role, outboxCopy(role, author, "an outbox copy that carries the ask"))
+	outboxItem := outboxCopy(role, author, "an outbox copy that carries the ask")
+	outboxItem.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	outbox := rig.keepAsking(role, outboxItem.ForBroker())
 	unnamed := rig.keepAsking(role, listenerCopy(role, "", "a copy that names no sender"))
 	startStandIn(t, rig.uri, holder)
 	rig.claim(rig.listeners[0], holder, role, liveRoleActEntry)

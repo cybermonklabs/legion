@@ -193,7 +193,7 @@ func TestSourceRuleRefusalLineNamesAKeyedCopyByItsPlaceInTheStream(t *testing.T)
 		standIn := startSessionStandIn(t, rig.url, sid, answerDone)
 		rig.register(t, sid, nil)
 		item := listenerTestEnvelope(contracts.LegacyAgentSubject(sid), logical)
-		item.Source = "dispatch"
+		item.Source, item.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
 		ack, err := client.PublishStoredAck(sourceRuleContext(t), item.Topic, item, logical)
 		if err != nil {
 			t.Fatal(err)

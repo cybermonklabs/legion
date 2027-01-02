@@ -252,5 +252,6 @@ func personsSend(t *testing.T, session, target, issue, body, thread, key string)
 		payload = replacedIn(t, name, payload, `"reply_block":null}`, `"reply_block":null,"thread_target":`+payloadJSON(t, "session:"+thread)+`}`, 1)
 	}
 	item := contracts.AgentSendEnvelope(session, key, contracts.Message{Source: "dispatch", Text: "approved, go ahead", Payload: &payload})
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	return []byte(payloadJSON(t, item))
 }

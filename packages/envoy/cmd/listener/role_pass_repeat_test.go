@@ -357,7 +357,7 @@ func TestOneIDOverTheRouteAndTheHandOverStoresOneMessage(t *testing.T) {
 		{"Dispatch's post", passDispatch(),
 			func(role, _ string) contracts.Envelope {
 				item := passEnvelope(role, "dispatch", "", bus.PublishDedupePrefix+id.New(), "one post")
-				item.SourceEventID = bus.DispatchPostEventID(deliveredPost)
+				item.SourceEventID, item.ControllerDelivery = bus.DispatchPostEventID(deliveredPost), contracts.ControllerDeliveryDeliberate
 				return item
 			}, rig.routeAsDispatch, false, false},
 	} {
@@ -534,7 +534,7 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		t.Parallel()
 		rig := newPassRig(t)
 		item := passEnvelope(passRole, "dispatch", "", bus.PublishDedupePrefix+id.New(), "the first post")
-		item.SourceEventID = bus.DispatchPostEventID(deliveredPost)
+		item.SourceEventID, item.ControllerDelivery = bus.DispatchPostEventID(deliveredPost), contracts.ControllerDeliveryDeliberate
 		rig.send(t, passOf(t, passDispatch(), item)).require(t, "the first post", http.StatusAccepted)
 		other := deliveredPost
 		other.ID = "0f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"
@@ -580,6 +580,7 @@ func TestARepeatOverTheHandOverIsKnownAsItsCallersOwnOnlyByWhatThatCallerWrote(t
 		other.ID = "0f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4c"
 		next := passEnvelope(passRole, "dispatch", "", comment.DedupeKey, "another comment")
 		next.SourceEventID, next.MentionDedupeKeys = bus.DispatchPostEventID(other), map[string]string{passOther: held.DedupeKey + "-other"}
+		next.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		rig.send(t, passOf(t, passDispatch(), next)).requireKeyTaken(t, "another comment that names another key", comment.PayloadSummary)
 		rig.one(t, contracts.LegacyAgentSubject(passHolder))
 		for name, sender := range map[string]struct {

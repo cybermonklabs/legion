@@ -1,14 +1,6 @@
 --- a/packages/envoy/cmd/listener/session_relay.go
 +++ b/packages/envoy/cmd/listener/session_relay.go
-@@ -4,6 +4,7 @@
- 	"bytes"
- 	"cmp"
- 	"context"
-+	"encoding/json"
- 	"errors"
- 	"fmt"
- 	"hash/fnv"
-@@ -3419,9 +3420,7 @@
+@@ -4598,9 +4598,7 @@
  }
  
  func decodeStoredEnvelope(data []byte, item *contracts.Envelope) error {

@@ -57,6 +57,10 @@ func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ envoybu
 	return answered(p.Publish(item))
 }
 
+func (p *countingPublisher) PublishAutomaticEnvelope(_ context.Context, _, _ string, item contracts.Envelope, _ string, _ envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return envoybustest.StoredAck{}, p.Publish(item)
+}
+
 func (p *countingPublisher) attempted() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -95,7 +99,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 				Payload: model.MessageEventPayload{Message: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Next"}},
 			})
 			publisher := &countingPublisher{fail: row.fail}
-			outbox := outboxOn(database, publisher, broker)
+			outbox := guardedOutboxOn(database, publisher, broker)
 			epoch := time.Time{}
 			timers := clocktest.New(epoch)
 			stop, atRest := runResting(t, outbox, timers)
@@ -108,11 +112,15 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 				t.Fatalf("the holder rests with timers armed for %v on a connection that answers its probe, want one for %s", armed, retryAt)
 			}
 			topics := publisher.attempted()
-			firstHeads := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-			for index, topic := range topics {
+			firstHeads := []string{"notifications.dispatch.issue.TT.T-1.comment.created", "notifications.agent.writer"}
+			plain := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return topic == roleTopic })
+			for index, topic := range plain {
 				if topic != firstHeads[index%len(firstHeads)] {
 					t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
 				}
+			}
+			if countOf(topics, roleTopic) != countOf(topics, firstHeads[0]) {
+				t.Fatalf("sent %v while NATS was unreachable, want the role route's forward once at each scan", topics)
 			}
 			for _, id := range []int64{event.ID, next.ID} {
 				destinations, attempts := publishedDestinations(t, database, id)
@@ -150,7 +158,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
 	registry, published := publishedCounter()
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published,
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published, ControllerDeliveryGate: true,
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
@@ -247,6 +255,57 @@ func TestAStaleBatchDoesNotLogAnAlreadyRecordedSessionRefusal(t *testing.T) {
 	}
 }
 
+func TestAFormerPublisherCannotSettleAReturnedArchitectFact(t *testing.T) {
+	t.Parallel()
+	for _, mode := range deliveryWriteModes() {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			formerPublisherCannotSettleAReturnedArchitectFact(t, mode)
+		})
+	}
+}
+
+// formerPublisherCannotSettleAReturnedArchitectFact writes the event's published copies through the
+// relation its delivery mode writes, so the return reopens the event's state and moves the version
+// that fences the former publisher's record.
+func formerPublisherCannotSettleAReturnedArchitectFact(t *testing.T, mode string) {
+	t.Helper()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	deliveryWriteActivate(t, database, mode)
+	event := seedRoutedCommentReply(t, database, events.NewBroker())
+	deps := Deps{Store: database, ControllerDeliveryGate: true}
+	const returned = "notifications.agent.old_architect"
+	const retained = "notifications.dispatch.issue.T-1"
+
+	if _, err := database.Pool.Exec(ctx, `update `+deliveryWriteRelation(mode)+` set published_destinations = $2 where id = $1`,
+		event.ID, []string{retained, returned}); err != nil {
+		t.Fatalf("record the event's published copies: %v", err)
+	}
+	version := deliveryVersion(t, database, event.ID)
+	former := holding(t, deps).instance
+	current := holding(t, deps)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject)
+		values ('stream', 6, $1, $2)
+	`, event.ID, returned); err != nil {
+		t.Fatal(err)
+	}
+	if count, held, err := current.reopenArchitectReturns(ctx, unfenced{}); count != 1 || !held || err != nil {
+		t.Fatalf("reopen the returned event under the next hold: count %d, held %t, error %v", count, held, err)
+	}
+	if reopened := deliveryVersion(t, database, event.ID); reopened == version {
+		t.Fatalf("the return left the event's delivery version at %s, so no record can be fenced on it", version)
+	}
+	stale := outcome{id: event.ID, rowVersion: version, state: published, reached: []string{returned}}
+	if held, _, err := recordBatch(ctx, deps, []outcome{stale}, former, graphWrite{}); held || err != nil {
+		t.Fatalf("write the old publisher's stored results: held %t, error %v", held, err)
+	}
+	if row := readDelivery(t, database, event.ID); row.publishedAt != nil || !slices.Equal(row.destinations, []string{retained}) {
+		t.Fatalf("after the late record: destinations %v, published at %v", row.destinations, row.publishedAt)
+	}
+}
+
 // A former holder's late record adds no recipient row to an event another holder has published
 // (recordBatch): the current holder publishes the event with one lookup-path row, then the former
 // holder records outcomes of the same event that carry others - one that reached every
@@ -295,7 +354,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 		t.Fatalf("decode payload: %v", err)
 	}
 	route := "role:reviewer"
-	return publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: &route}, map[string]struct{}{})
+	return publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}), event, "", routing{route: &route}, map[string]struct{}{})
 }
 
 func denial(subject string) error {

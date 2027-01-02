@@ -15,7 +15,7 @@ import { useBarScope } from "./useBarScope";
 function Scope(): ReactNode {
   const address = usePageAddress();
   const [openedAt] = useState(() => readOpening(address));
-  const scope = useBarScope("", openedAt);
+  const scope = useBarScope(openedAt);
   return (
     <>
       <div data-testid="label">{scope.header}</div>

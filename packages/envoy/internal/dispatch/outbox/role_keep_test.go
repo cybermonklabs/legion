@@ -97,6 +97,25 @@ func (w takenKeepsWindow) PublishStoredAsync(subject string, item contracts.Enve
 	return w.publisher.takers[nth-1](publish)
 }
 
+func (p *takenKeeps) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep) (envoybustest.StoredAck, error)
+	})
+	if !ok {
+		return envoybustest.StoredAck{}, fmt.Errorf("the wrapped publisher cannot reserve delivery for %s", holder)
+	}
+	return publisher.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p *takenKeeps) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
+	}); ok {
+		return publisher.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	}
+	return p.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
 // lostKeepAck is a publisher whose first kept publish is made and then answered as a lost
 // acknowledgement: the stream stores the copy and the outbox is told nothing came back, which is
 // what a connection lost between the publish and its acknowledgement leaves behind
@@ -525,7 +544,7 @@ func TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept(t *testing.T) {
 		t.Parallel()
 		database, broker, event := keptRoleEvent(t, "T-1", tooLong)
 		served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Delivered}}
-		deps := Deps{Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served}
+		deps := Deps{Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: unclaimedRoles, Sessions: unclaimedRoles, RoleSender: served, ControllerDeliveryGate: true}
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -547,7 +566,7 @@ func TestARoleTooLongToClaimIsServedWhileItsClaimStands(t *testing.T) {
 		rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 		event := rig.routedEvent(t, "T-1", role, alice)
 
-		holding(t, rig.deps()).scan(context.Background(), unfenced{})
+		holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 		if forward := handedNow(t, recv, "the event of a stored claim"); forward.SourceEventID != fmt.Sprint(event.ID) {
 			t.Fatalf("the holder took %+v, want event %d", forward, event.ID)
@@ -706,7 +725,8 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
-	deps := rig.publisherOn(publisher)
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
 	deps.clock = roleRigNow
 	deps.SendTimes = NewSendTimes(registry)
 	outbox := holding(t, deps)
@@ -796,7 +816,8 @@ func TestARoleWhoseReadsNeverEndLeavesNoOtherRolesCopyBehind(t *testing.T) {
 	kept := rig.routedEvent(t, key, role, alice)
 	ctx, claims, bounded := testwait.Context(t), make(chan error, 2), make(chan struct{})
 	clk := clocktest.New(time.Time{})
-	deps := rig.publisherOn(&takenKeeps{Publisher: rig.client, takers: []func(func() <-chan error) <-chan error{
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = &takenKeeps{Publisher: rig.client, takers: []func(func() <-chan error) <-chan error{
 		func(publish func() <-chan error) <-chan error {
 			claims <- rig.claimUnder(endless, "ses_kept_reads_never_end", roleresolution.SessionEntry{SelfSubscribed: true})
 			return publish()
@@ -814,7 +835,7 @@ func TestARoleWhoseReadsNeverEndLeavesNoOtherRolesCopyBehind(t *testing.T) {
 			}()
 			return acknowledged
 		},
-	}})
+	}}
 	deps.Clock = clk
 	deps.KeptLanes = endlessLane{KeptLaneReader: rig.client, subject: envoybustest.KeptRoleSubject(endless), began: sync.OnceFunc(func() {
 		clk.Advance(probeTimeout)
@@ -978,7 +999,9 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 		claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
-	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the first keep", claimed); err != nil {
 		t.Fatalf("the claim made under the first keep: %v", err)
@@ -1056,7 +1079,9 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 			claimed <- rig.claimUnder(role, secondHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 		})
 
-	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	for range 2 {
 		if err := testwait.Receive(t, "a claim made under one of the keeps", claimed); err != nil {

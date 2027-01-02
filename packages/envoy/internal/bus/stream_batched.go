@@ -10,6 +10,7 @@ import (
 
 type servedSettings struct {
 	allowBatched bool
+	allowAtomic  bool
 }
 
 type servedStream struct {
@@ -48,7 +49,7 @@ func readStreamServed(ctx context.Context, conn *nats.Conn, stream string) (serv
 	return served, nil
 }
 
-func updateStreamAllowingBatches(ctx context.Context, conn *nats.Conn, cfg *nats.StreamConfig) (*nats.StreamInfo, error) {
+func updateStreamWithServedSettings(ctx context.Context, conn *nats.Conn, cfg *nats.StreamConfig, settings servedSettings) (*nats.StreamInfo, error) {
 	body, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
@@ -57,7 +58,8 @@ func updateStreamAllowingBatches(ctx context.Context, conn *nats.Conn, cfg *nats
 	if err := json.Unmarshal(body, &update); err != nil {
 		return nil, err
 	}
-	update.AllowBatchPublish = true
+	update.AllowBatchPublish = settings.allowBatched
+	update.AllowAtomicPublish = settings.allowAtomic
 	served, err := requestServed(ctx, conn, func(ctx context.Context, js jetstream.JetStream) (jetstream.Stream, error) {
 		return js.UpdateStream(ctx, update)
 	})
@@ -82,5 +84,7 @@ func requestServed(ctx context.Context, conn *nats.Conn, send func(context.Conte
 	if err := json.Unmarshal(body, &legacy); err != nil {
 		return servedStream{}, err
 	}
-	return servedStream{info: &legacy, settings: servedSettings{allowBatched: info.Config.AllowBatchPublish}}, nil
+	return servedStream{info: &legacy, settings: servedSettings{
+		allowBatched: info.Config.AllowBatchPublish, allowAtomic: info.Config.AllowAtomicPublish,
+	}}, nil
 }

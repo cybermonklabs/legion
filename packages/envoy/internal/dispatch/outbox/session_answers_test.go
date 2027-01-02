@@ -62,10 +62,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 	commentID := seedComment(t, database, "T-1", alice, "Reviewers, please look.", nil)
 	roleComment := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{ID: commentID, Body: "Reviewers, please look."}}})
 
-	// One batch publishes every event of this owner (scanBatch, batchSize 100), sent through a
-	// window the publisher hold fences (holding, unfenced), and the issue's role route resolves to
-	// heldRoles' holder, which recordingPublisher's Request answers.
-	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
+	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, ControllerDeliveryGate: true})
 	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}

@@ -79,7 +79,6 @@ go_library(
         "milestone_issue_replay.go",
         "milestones.go",
         "new_issue_settings.go",
-        "new_issue_settings_nohooks.go",
         "new_issue_settings_testhooks.go",
         "node_state.go",
         "notice_comments.go",

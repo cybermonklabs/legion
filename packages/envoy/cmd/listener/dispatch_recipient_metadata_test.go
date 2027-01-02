@@ -20,6 +20,8 @@ func TestKeptRoleForwardsExposeOnlyTheReadersMentionKey(t *testing.T) {
 		t.Run(fmt.Sprintf("immediate=%t", immediate), func(t *testing.T) {
 			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
+			enableRoleFixtureAtomicPublishing(t, harness.client)
+			harness.config.controllerDeliveryGate = true
 			const role, reader, other = "recipient-metadata", "ses_recipient_metadata_reader", "ses_recipient_metadata_other"
 			lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
 			frames := takenForwards(t, harness, reader)

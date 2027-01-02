@@ -235,6 +235,10 @@ func decideStoppedAgentMessage(cfg listenerDeliveryHandlerConfig, message delive
 		reportNoRecordWake(cfg, message, item, sessionID, sessionID, legionEntryRead{}, attempt)
 		return
 	}
+	if owesHistoricalCustody(message, sessionID) {
+		reportNoRecordWake(cfg, message, item, sessionID, legionEntryRead{}, attempt)
+		return
+	}
 	offered, read := offerAgentDeliveryToLegion(cfg, message, item, sessionID, attempt)
 	if offered {
 		return

@@ -159,6 +159,16 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 	if err := sendRefusal(d, request.Envelope, request.Subject, msgID, nil); err != nil {
 		return "", nil, d.refusedSend(err)
 	}
+	classed := request.Envelope
+	classed.ControllerDelivery, classed.DispatchDeliberate = classed.DispatchDeliveryClass(), 0
+	class, err := d.classifySend(&classed, msgID, sendClassAsk{controllerDelivery: classed.ControllerDelivery})
+	if err != nil {
+		return "", nil, d.refusedSend(err)
+	}
+	if class.automatic {
+		request.Handoff = false
+		request.DirectSend = nil
+	}
 	ended, err := beginReports(d)
 	if err != nil {
 		return "", nil, err
@@ -218,6 +228,9 @@ func resolveSend(ctx context.Context, d *listenerDeps, logger *logging.Logger, r
 func (d *listenerDeps) refusedSend(err error) error {
 	var refused *errSendRefused
 	if errors.As(err, &refused) {
+		if refused.status == http.StatusServiceUnavailable {
+			return err
+		}
 		return errBadEndpointRequest(refused.text)
 	}
 	if leavesStoreUnsettled(err) || !errors.Is(err, bus.ErrRefused) && !errors.Is(err, bus.ErrTooLarge) {

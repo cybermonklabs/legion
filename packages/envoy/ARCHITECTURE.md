@@ -2623,6 +2623,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Neither an append nor an insert into the search queue notifies `dispatch_events`, so only that read, and each new connection of the process's listener hub, wakes those readers, the relay of the live feeds among them.
   So the relay nominally reads an event for the open pages within 125 ms of its commit.
   That is the period of the read, not a bound: a read that is slow, fails or is cancelled after a second leaves its wake to the next.
+  The process's listener hub listens on `dispatch_events` for one payload alone, `outbox_architect_returns`, which a commit that returns an architect copy to the outbox sends and which the read of the newest event id cannot see: it hands that payload to the read (`events.LogWaker.WakeReaders`), so the next read wakes each reader once, also where the same commit appended an event.
   The process looks at the search queue in a statement of its own, after it has woken the readers of the log, so that a slow or locked queue keeps none of them asleep.
   The read of the event log proves a safe horizon of its own, so its wake can come while a reader's horizon still stands below an event, and a transaction that then rolls back brings no other.
   A reader that must follow its horizon therefore asks for another pass itself while the horizon is held back: the keyword fill (`rereadFirst`) and the suggestion outcome sweep.
@@ -3044,7 +3045,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A feed waits in Dispatch's outbox for a live holder, without taking a copy on the role's expiring kept lane.
   Each project's feeds use an outbox owner key apart from its ordinary events, so a vacancy cannot hold up those events.
   A new claim wakes that project's pending feeds; the outbox's ordinary retries still run if the claim wake is missed.
-  An unread takeover copy that the listener reports expired waits in Dispatch under its takeover key, not a second expiring keep.
+  An unread takeover copy that the listener reports expired waits in Dispatch, not in a second expiring keep.
+  It goes to the next holder under the feed's own key, which custody's copy carries too, so that holder's subject stores the feed once.
 
 - Dispatch interprets the daemon's queued notices at a dedicated authenticated route, using the same source-party recognizer that the public `dispatchbody` package exposes to the daemon for acceptance.
   Raw input meets ordinary item and canonical request bounds before the receiver adds escapes and an optional bounded artifact-refusal sentence.
@@ -3288,11 +3290,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Only fan-out's storing login (`natsgrant.Fanout`) sets one of the 24 readers back or pulls from it.
   That grant holds no direct get, since a server that is behind can answer one, and no right on a reply prefix but its own.
 
-- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as it reads it right before each write, and keeps atomic batches off.
+- The listener's stream writer keeps the JetStream fast-batch setting (`allow_batched`) and the atomic batch setting (`allow_atomic`) of `ENVOY_NOTIFICATIONS` as it reads them right before each write.
+  A start with `DISPATCH_CONTROLLER_DELIVERY_GATE=on` turns `allow_atomic` on (`ensureControllerDeliveryStream`) and leaves the stream's generation stamp as it is: only the writer's own write stamps the generation, so a stream left to the retention durable stays left until that durable exists.
   An update that is sent again, after one that got no answer or that overlapped another start's, uses a read from before a pause of 25 ms.
   The writer makes that read itself and takes no setting from its caller, because a start can wait for the stream's leader, and a switch of retention reads its durables, between the caller's own read and the write.
   A stream update has no compare-and-swap, so a change that somebody makes between the writer's read and its write can still be undone.
-  nats.go's legacy stream configuration drops the setting, so the writer takes only a JetStream context that also has the two calls that keep it (`servedJetStream`), and a wrapper that lacks one of them does not compile there.
+  nats.go's legacy stream configuration drops both settings, so the writer takes only a JetStream context that also has the two calls that keep them (`servedJetStream`), and a wrapper that lacks one of them does not compile there.
   The same code updates a KV bucket's stream from its caller's read, with nats.go's plain calls, because Envoy's buckets hold no such setting.
   Fast batches go only where the setting is on.
 

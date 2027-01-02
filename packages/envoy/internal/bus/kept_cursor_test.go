@@ -107,6 +107,64 @@ func TestAListenerOfTheReleaseBeforeGapsReadsACursorThatNamesThem(t *testing.T) 
 	}
 }
 
+func TestACursorWithProgressFromAnOlderListenerStillOwesEachCopyItOwed(t *testing.T) {
+	t.Parallel()
+	notice := bus.KeptCopyExpiry{EventID: "dispatch-7", Role: "reviewer", Attempt: 1, DedupeKey: "dispatch-7", Sequence: 7, KeptAt: 1500, DroppedAt: 1700}
+	body, err := json.Marshal(map[string]any{
+		"kept": 4, "claiming": 0, "forward_unconfirmed": 12,
+		"progress": map[string]any{"through": 9, "owed": []map[string]any{
+			{"sequence": 5, "forward_unconfirmed": true},
+			{"sequence": 7, "expiry_claim": "expired", "dropped_at": 1700, "dropped_with_holder": true,
+				"expiry_notice": notice, "expiry_unconfirmed": true, "notice": bus.NoticeIdentity{Nonce: "nonce-7"}},
+			{"sequence": 8},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cursor bus.KeptRoleCursor
+	if err := json.Unmarshal(body, &cursor); err != nil {
+		t.Fatalf("decode the cursor an older listener wrote, %s: %v", body, err)
+	}
+	want := bus.KeptRoleCursor{Kept: 9, ForwardUnconfirmed: 12, Gaps: []bus.KeptGap{
+		{From: 5, Through: 5, Deferred: true, Unconfirmed: 5},
+		{From: 7, Through: 7, Deferred: true, Unconfirmed: 7, DeadLetter: "expired", Notice: bus.NoticeIdentity{Nonce: "nonce-7"},
+			DroppedAt: 1700, DroppedWithHolder: true, Expiry: notice, ExpiryUnconfirmed: true},
+		{From: 8, Through: 8, Deferred: true},
+	}}
+	if !reflect.DeepEqual(cursor, want) {
+		t.Fatalf("%s decoded as %+v, want %+v: each copy it owed is a deferred gap and the cursor is past what it read", body, cursor, want)
+	}
+	const owed, done = bus.KeptOwed, bus.KeptDone
+	for seq, standing := range map[uint64]bus.KeptStanding{4: done, 5: owed, 6: done, 7: owed, 8: owed, 9: done, 10: owed} {
+		if got := cursor.Standing(seq); got != standing {
+			t.Errorf("the message at %d stands as %d, want %d", seq, got, standing)
+		}
+	}
+	if deferred := cursor.Deferred(); len(deferred) != 3 || deferred[0].Through != 5 || deferred[2].Through != 8 || !cursor.Defers(7) || cursor.Defers(6) {
+		t.Errorf("the cursor defers %+v, want the copies at 5, 7 and 8 and not the one at 6", deferred)
+	}
+	again, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var back bus.KeptRoleCursor
+	if err := json.Unmarshal(again, &back); err != nil || !reflect.DeepEqual(back, want) {
+		t.Errorf("the cursor written again as %s decoded as %+v (%v), want %+v", again, back, err, want)
+	}
+	for _, broken := range []string{
+		`{"kept":4,"progress":{"through":9,"owed":[]}}`,
+		`{"kept":4,"progress":{"through":9,"owed":[{"sequence":8},{"sequence":5}]}}`,
+		`{"kept":4,"progress":{"through":9,"owed":[{"sequence":4}]}}`,
+		`{"kept":4,"progress":{"through":9,"owed":[{"sequence":10}]}}`,
+	} {
+		var read bus.KeptRoleCursor
+		if err := json.Unmarshal([]byte(broken), &read); err == nil {
+			t.Errorf("%s decoded as %+v, want an error: its owed copies are not in order within what it read", broken, read)
+		}
+	}
+}
+
 func TestAKeptRoleCursorsClaimIsOutstandingOnlyWhileItIsYoungerThanTheWindow(t *testing.T) {
 	t.Parallel()
 	stored := time.Now()

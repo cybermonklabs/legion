@@ -482,6 +482,10 @@ func (in *transcriptInput) copyOf(kind, topic, label string) contracts.Envelope 
 	case "unanswered":
 		item.Source = "dispatch"
 	}
+	if item.Source == "dispatch" {
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		item = item.ForBroker()
+	}
 	return item
 }
 

@@ -1064,7 +1064,7 @@ func TestADuplicateLegionHandoffReadNamesItsTargetSession(t *testing.T) {
 	holdDeliveryBounds(rig.deps.delivery)
 	rig.deps.delivery.handoff = rig.handoff
 	send := func(target, role, key string) *httptest.ResponseRecorder {
-		body := fmt.Sprintf(`{"target_session":%q,"role":%q,"source":"dispatch","message":"read the stored handoff","idempotency_key":%q}`, target, role, key)
+		body := fmt.Sprintf(`{"target_session":%q,"role":%q,"source":"dispatch","controller_delivery":"deliberate","message":"read the stored handoff","idempotency_key":%q}`, target, role, key)
 		request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(body))
 		request = request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
 		recorder := httptest.NewRecorder()

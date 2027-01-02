@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -393,9 +394,18 @@ func sampleOutboxPublisher(ctx context.Context, pair *dispatchPair, span time.Du
 	return func() []publisherSample { return <-done }
 }
 
+func startGatedOutboxPair(t *testing.T) (*dispatchPair, *sessionRig) {
+	t.Helper()
+	pair := newPair(t)
+	rig := newSessionRig(t, pair.nats)
+	allowAtomicPublish(t, rig.conn)
+	pair.start(t, map[string]string{envoybustest.ControllerDeliveryGateEnvVar: "on"})
+	return pair, rig
+}
+
 func startOutboxPair(t *testing.T) *dispatchPair {
 	t.Helper()
-	pair := startPair(t, nil)
+	pair, _ := startGatedOutboxPair(t)
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("A's output:\n%s\nB's output:\n%s", pair.a.Output.String(), pair.b.Output.String())

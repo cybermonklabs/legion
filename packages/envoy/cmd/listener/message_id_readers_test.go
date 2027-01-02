@@ -234,6 +234,7 @@ func TestARelayReceiptCannotOccupyAnotherPublicationsStoredIdentity(t *testing.T
 			awaitAcked(t, rig.consumers, holder, seq)
 
 			replay := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "the real replay"}, contracts.LegacyAgentSubject("ses_real_replay"), replayID)
+			replay.ControllerDelivery = contracts.ControllerDeliveryRoutine
 			ack, err := writer.PublishStoredAck(testwait.Context(t), replay.Topic, replay, replayID)
 			if err != nil || ack.Duplicate {
 				t.Fatalf("the receipt occupied the replay identity: %+v, %v", ack, err)

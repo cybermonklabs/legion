@@ -129,9 +129,10 @@ func proofOriginEntries(value string) ([]string, error) {
 var errBrokerTokensStarting = errors.New("the listener is still opening the store this credential needs")
 
 type brokerTokens struct {
-	config   listenerBrokerConfig
-	verifier atomic.Pointer[ciphertoken.Verifier]
-	logger   *slog.Logger
+	config       listenerBrokerConfig
+	verifier     atomic.Pointer[ciphertoken.Verifier]
+	feedVerifier *ciphertoken.Verifier
+	logger       *slog.Logger
 
 	untold     *metrics.Counter
 	saidUntold sync.Once
@@ -198,7 +199,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		httpClient = &http.Client{Transport: &http.Transport{}}
 	}
 	proofs := newSpentProofs(kv)
-	verifier, err := ciphertoken.New(ciphertoken.Options{
+	optionsForBroker := ciphertoken.Options{
 		BrokerURL:           b.config.BrokerURL,
 		Account:             b.config.account(),
 		Origins:             b.config.origins(),
@@ -213,10 +214,18 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		WaitArm:             arm,
 		Now:                 relayTokenNow(),
 		Logger:              b.logger,
-	})
+	}
+	verifier, err := ciphertoken.New(optionsForBroker)
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
 	}
+	optionsForBroker.Origins = []string{controllerFeedProofOrigin}
+	optionsForBroker.ServesDelegation = false
+	feedVerifier, err := ciphertoken.New(optionsForBroker)
+	if err != nil {
+		return fmt.Errorf("controller feed intake verifier: %w", err)
+	}
+	b.feedVerifier = feedVerifier
 	b.proofs, b.replicas, b.options = proofs, replicas, options
 	b.verifier.Store(verifier)
 	return nil

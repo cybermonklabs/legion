@@ -3,6 +3,7 @@ package events
 import (
 	"context"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -11,8 +12,9 @@ import (
 )
 
 // EventsChannel is the channel on which every process's readers of the event log are woken. No write
-// notifies it: the process's LogWaker signals it after a commit, and so does each new connection of
-// the process's listener hub.
+// of an event notifies it: the process's LogWaker signals it after a commit, and so does each new
+// connection of the process's listener hub. The trigger of outbox_architect_returns notifies it, with
+// the payload outbox_architect_returns, which the listener hub hands to LogWaker.WakeReaders.
 const EventsChannel = "dispatch_events"
 
 // SearchQueueChannel is the channel on which a process's LogWaker wakes the loops that read
@@ -83,6 +85,7 @@ type LogWaker struct {
 	proveUntil        time.Time
 	failingSince      time.Time
 	queueFailingSince time.Time
+	owed              atomic.Bool
 }
 
 type logStanding struct {
@@ -124,6 +127,10 @@ func (w *LogWaker) Run(ctx context.Context) {
 	}
 }
 
+// WakeReaders has the next read of the log that succeeds call Readers and QueueReaders, whether or not
+// the log moved, and once where it moved too. It may be called from any goroutine.
+func (w *LogWaker) WakeReaders() { w.owed.Store(true) }
+
 func (w *LogWaker) lookAtLog(ctx context.Context, at time.Time) (succeeded bool) {
 	standing := !at.Before(w.standingDue)
 	now, read, err := w.read(ctx, at, standing)
@@ -134,7 +141,7 @@ func (w *LogWaker) lookAtLog(ctx context.Context, at time.Time) (succeeded bool)
 	if !read {
 		return false
 	}
-	if !now.sameNewest(w.seen) || now.safe != w.seen.safe || standing && now.safe < now.newest {
+	if w.owed.Swap(false) || !now.sameNewest(w.seen) || now.safe != w.seen.safe || standing && now.safe < now.newest {
 		w.Readers()
 		w.QueueReaders()
 		w.queueDue = at.Add(wakeQueueEvery)

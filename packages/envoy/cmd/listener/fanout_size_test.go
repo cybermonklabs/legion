@@ -242,13 +242,13 @@ func TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody(t *testing.T) {
 	state.finishedBodyRefused = newFinishedBodyRefusedCounter(met)
 	widest := func(text string) contracts.Envelope {
 		item := contracts.AgentSendEnvelope(target, "", listenerMessage(listenerwire.MessageBody{Source: "dispatch", SourceSession: sender, Message: text}, contracts.ExpectsReplyUnset))
-		item.Role = role
+		item.Role, item.ControllerDelivery = role, contracts.ControllerDeliveryDeliberate
 		item.DedupeKey = roleForwardDedupePrefix + item.DedupeKey
 		epoch, keptAt := int64(math.MinInt64), int64(math.MinInt64)
 		item.HolderEpoch, item.KeptAt = &epoch, &keptAt
 		return item
 	}
-	text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, widest(text))) }, copyrules.MaxFinishedBody)
+	text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, widest(text).ForBroker())) }, copyrules.MaxFinishedBody)
 	for _, row := range []struct {
 		text   string
 		status int
@@ -256,6 +256,7 @@ func TestAKeptRoleMarkedSendIsHeldToItsWidestFinishedBody(t *testing.T) {
 		before := inventoryStoredCount(t, client, bus.KeptRoleSubject(role))
 		request := postJSON(sendRoute, sendBody(map[string]any{
 			"target_session": target, "role": role, "source": "dispatch", "source_session": sender, "message": row.text,
+			"controller_delivery": contracts.ControllerDeliveryDeliberate,
 		}))
 		answer, record := serveRecorded(t, func(logger *logging.Logger) http.HandlerFunc { return sendHandler(state, logger) },
 			request.WithContext(withVerifiedPrincipal(testwait.Context(t), principal)))
@@ -290,18 +291,21 @@ func TestAStampedHandOffOfASendPastTheBoundIsRefused(t *testing.T) {
 		}
 		build := func(text string, stamp *contracts.EnvelopeSender) contracts.Envelope {
 			item := contracts.AgentSendEnvelope(target, key, listenerMessage(listenerwire.MessageBody{Source: "dispatch", SourceSession: sender, Message: text}, contracts.ExpectsReplyUnset))
-			item.Role, item.Sender = role, stamp
+			item.Role, item.Sender, item.ControllerDelivery = role, stamp, contracts.ControllerDeliveryDeliberate
 			return item
 		}
-		text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp))) }, copyrules.MaxFinishedBody+1)
-		if bare := readersFormSize(t, marshalListenerEnvelope(t, build(text, nil))); bare > copyrules.MaxFinishedBody {
+		text := bandText(t, func(text string) int {
+			return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp).ForBroker()))
+		}, copyrules.MaxFinishedBody+1)
+		if bare := readersFormSize(t, marshalListenerEnvelope(t, build(text, nil).ForBroker())); bare > copyrules.MaxFinishedBody {
 			t.Fatalf("UNKNOWN: the send takes %d bytes before its stamp, so the hand-off's check is not the one that refuses it", bare)
 		}
 		return text
 	}
 	send := func(t *testing.T, d *listenerDeps, fields map[string]any) (*httptest.ResponseRecorder, map[string]any) {
 		t.Helper()
-		maps.Copy(fields, map[string]any{"source": "dispatch", "source_session": sender, "idempotency_key": key})
+		maps.Copy(fields, map[string]any{"source": "dispatch", "source_session": sender, "idempotency_key": key,
+			"controller_delivery": contracts.ControllerDeliveryDeliberate})
 		request := postJSON(sendRoute, sendBody(fields))
 		return serveRecorded(t, func(logger *logging.Logger) http.HandlerFunc { return sendHandler(d, logger) },
 			request.WithContext(withVerifiedPrincipal(testwait.Context(t), rigDispatchPrincipal)))

@@ -605,8 +605,8 @@ func TestPublicMailDoesNotReturnAnotherSessionsPrivateSenderMetadata(t *testing.
 func TestAnUnknownReplyQuoteWaitsForTheOriginalProjectCheck(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateRig(t)
-	data := dispatchEventFrame(t, "PUB", "comment.created", json.RawMessage(
-		`{"id":"c-1","body":"public reply","reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#quoted","block_id":"quoted","text":"private quote","quote":"private quote"}}`), contracts.LegacyAgentSubject(privOwner), "")
+	data := routineCopy(t, dispatchEventFrame(t, "PUB", "comment.created", json.RawMessage(
+		`{"id":"c-1","body":"public reply","reply_block":{"node":"comment/11111111-1111-4111-8111-111111111111#quoted","block_id":"quoted","text":"private quote","quote":"private quote"}}`), contracts.LegacyAgentSubject(privOwner), ""))
 	if strings.Contains(string(data), "reply_block_projects") {
 		t.Fatal("the legacy reply unexpectedly names its quote's projects")
 	}

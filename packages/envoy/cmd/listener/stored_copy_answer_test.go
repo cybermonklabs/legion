@@ -132,7 +132,7 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 		met := metrics.New()
 		d.sendsToUnresponsive = met.NewCounter("envoy_sends_unresponsive_total", "Sends accepted and stored for a recipient past the live window")
 		useDispatchPrincipal(d, rigDispatchPrincipal)
-		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
+		body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","controller_delivery":"deliberate","message":"sent once, maybe twice","idempotency_key":%q}`, target, uuid.NewString())
 		recorder := resendUnderClose(t, server, d.client.Connection(), func(recorder *httptest.ResponseRecorder) {
 			request := postJSON("/v1/messages/send", body)
 			sendHandler(d, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
@@ -142,8 +142,8 @@ func TestADuplicateVerdictOnTheRequestsOwnCopyAnswersNoDuplicate(t *testing.T) {
 			t.Fatalf("the resent send answered %d %s (%v), want 200", recorder.Code, recorder.Body.String(), err)
 		}
 		stored := heldCopy(t, d.client, contracts.LegacyAgentSubject(target))
-		if answer.Duplicate || !reflect.DeepEqual(answer.Envelope, stored) {
-			t.Fatalf("the resent send answered duplicate %t and %+v; want no duplicate and the one stored copy whole, %+v",
+		if answer.Duplicate || answer.ControllerDelivery != contracts.ControllerDeliveryDeliberate || !reflect.DeepEqual(answer.Envelope.ForBroker(), stored) {
+			t.Fatalf("the resent send answered duplicate %t and %+v; want no duplicate and the one stored copy whole, with the class deliberate, %+v",
 				answer.Duplicate, answer.Envelope, stored)
 		}
 		scrape := httptest.NewRecorder()

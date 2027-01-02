@@ -7,6 +7,8 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 const (
@@ -16,7 +18,8 @@ const (
 	MaxLaneWindow = bus.MaxBatchMessages
 	// A fast batch costs two round trips, its first message's answer and its commit's, so a shorter
 	// run goes one at a time.
-	minLaneBatch = 3
+	minLaneBatch        = 3
+	maxGuardedLaneBatch = 200
 )
 
 func (d Deps) laneWindow() int {
@@ -35,15 +38,40 @@ func (d Deps) laneWindow() int {
 // copy the stream has not committed yet, where a single publish answers that the message is still in
 // process.
 func (s *chainSend) batchable() bool {
-	return s.dest.forward == nil && s.dest.intent == nil && s.dest.postIntentComment == "" && s.dest.unjudged == nil &&
-		(s.after == nil || s.after.passed()) && !s.event.mayBeSent
+	if s.dest.forward != nil || s.dest.intent != nil || s.dest.postIntentComment != "" || s.dest.unjudged != nil ||
+		s.dest.messageReplyID != "" || s.dest.controllerReplySession != "" || s.dest.architectReoffer != nil ||
+		(s.after != nil && !s.after.passed()) || s.event.mayBeSent {
+		return false
+	}
+	item := s.envelope()
+	if !bus.RequiresControllerDeliveryClass(s.dest.subject, item) {
+		return true
+	}
+	switch classifyPlannedSessionCopy(s, item).ControllerDelivery {
+	case contracts.ControllerDeliveryDeliberate, contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch:
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *chainSend) batchNeedsReservation() bool {
+	item := s.envelope()
+	return bus.RequiresControllerDeliveryClass(s.dest.subject, item) && ordinaryOutboxDelivery(classifyPlannedSessionCopy(s, item))
 }
 
 // laneRun is the run of c's sends from its next that may go as one fast batch: up to window sends,
 // ending before the first that is not batchable.
 func laneRun(c *chain, window int) []*chainSend {
+	if c.next == len(c.sends) {
+		return nil
+	}
+	guarded := c.sends[c.next].batchNeedsReservation()
+	if guarded {
+		window = min(window, maxGuardedLaneBatch)
+	}
 	end := c.next
-	for end < len(c.sends) && end-c.next < window && c.sends[end].batchable() {
+	for end < len(c.sends) && end-c.next < window && c.sends[end].batchable() && c.sends[end].batchNeedsReservation() == guarded {
 		end++
 	}
 	return c.sends[c.next:end]
@@ -78,6 +106,10 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	}
 	run := laneRun(c, window)
 	if len(run) < minLaneBatch {
+		return false, nil
+	}
+	guarded := run[0].batchNeedsReservation()
+	if guarded && !deps.ControllerDeliveryGate {
 		return false, nil
 	}
 	items := make([]bus.BatchItem, len(run))
@@ -122,7 +154,20 @@ func issueRun(ctx context.Context, deps Deps, sender bus.Sender, c *chain, windo
 	if cut < minLaneBatch {
 		return false, nil
 	}
-	sends := sender.PublishBatchAsync(ctx, items[:cut])
+	var sends bus.BatchSends
+	if guarded {
+		batch := make([]bus.AutomaticDeliveryBatchItem, cut)
+		for i, item := range items[:cut] {
+			sessionID, ok := subjectnames.AgentSession(item.Subject)
+			if !ok {
+				return false, nil
+			}
+			batch[i] = bus.AutomaticDeliveryBatchItem{SessionID: sessionID, Subject: item.Subject, Envelope: item.Item, MessageID: item.MsgID}
+		}
+		sends = sender.PublishAutomaticBatch(ctx, batch)
+	} else {
+		sends = sender.PublishBatchAsync(ctx, items[:cut])
+	}
 	pending := sends.Outcome
 	select {
 	case completed := <-sends.Outcome:

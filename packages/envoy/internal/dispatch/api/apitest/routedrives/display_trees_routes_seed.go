@@ -654,13 +654,15 @@ func (w *DriveWorld) publishPersonWords(t *testing.T) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
+	publisher := AdmittedOutboxPublisher{Publisher: apitest.AcceptingPublisher{}, Admission: ControllerDeliveryAdmission(t, w.Raw)}
 	wake := hubtest.Wakes(t, w.Raw, events.EventsChannel)[0]
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: w.Raw, Publisher: apitest.AcceptingPublisher{}, Broker: events.NewBroker(),
+			Store: w.Raw, Publisher: publisher, Broker: events.NewBroker(),
 			Listen: w.Raw.Pool.Listener, Events: wake, RoleClaims: apitest.UnclaimedRoles{}, Sessions: apitest.UnclaimedRoles{},
-			Intents: api.ServerBackgroundForTest(w.Rig.Served).RelayIntent,
+			Intents:                api.ServerBackgroundForTest(w.Rig.Served).RelayIntent,
+			ControllerDeliveryGate: true,
 		}).Run(ctx)
 	}()
 	defer func() {

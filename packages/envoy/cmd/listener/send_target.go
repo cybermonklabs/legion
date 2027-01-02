@@ -21,12 +21,14 @@ import (
 )
 
 // errSendRefused is the send route's answer to a send that is refused before anything acts on it. The endpoint
-// sends_resolve answers bad_request with the same words.
+// sends_resolve answers bad_request with the same words, or unavailable where the route answers 503.
 type errSendRefused struct {
-	status  int
-	outcome requestOutcome
-	text    string
-	fields  []string
+	status     int
+	outcome    requestOutcome
+	text       string
+	fields     []string
+	code       string
+	retryAfter bool
 }
 
 func (e *errSendRefused) Error() string { return e.text }
@@ -76,6 +78,13 @@ func sendRefusal(d *listenerDeps, item contracts.Envelope, subject, msgID string
 func (rec *requestRecord) refuseSend(w http.ResponseWriter, err error) {
 	var refused *errSendRefused
 	if errors.As(err, &refused) {
+		if refused.retryAfter {
+			w.Header().Set("Retry-After", "1")
+		}
+		if refused.code != "" {
+			rec.refuseWith(w, refused.status, refused.outcome, listenerwire.APIError{Code: refused.code, Error: refused.text, Expected: refused.fields})
+			return
+		}
 		rec.refuse(w, refused.status, refused.outcome, refused.text, refused.fields...)
 		return
 	}

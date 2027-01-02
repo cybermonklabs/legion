@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/credentialform"
@@ -793,10 +794,16 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 	return audience, accounts, nil
 }
 
-const dispatchPrincipalShape = "ENVOY_DISPATCH_PRINCIPAL must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
+const dispatchPrincipalShape = "%s must be one system:serviceaccount:<namespace>:<name> subject or one Google service account address, got %q"
+
+const legacyDispatchPrincipalSetting = "ENVOY_LEGACY_DISPATCH_PRINCIPAL"
 
 func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
-	value := strings.TrimSpace(getenv("ENVOY_DISPATCH_PRINCIPAL"))
+	return resolveDispatchPrincipal("ENVOY_DISPATCH_PRINCIPAL", getenv, issuer, accounts, googleAccounts)
+}
+
+func resolveDispatchPrincipal(setting string, getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
+	value := strings.TrimSpace(getenv(setting))
 	if value == "" {
 		return "", nil
 	}
@@ -804,24 +811,38 @@ func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string,
 		namespace, name, found := strings.Cut(rest, ":")
 		switch {
 		case !found || namespace == "" || name == "" || strings.Contains(name, ":") || strings.ContainsFunc(value, unicode.IsSpace):
-			return "", fmt.Errorf(dispatchPrincipalShape, value)
+			return "", fmt.Errorf(dispatchPrincipalShape, setting, value)
 		case issuer == "":
-			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", value)
+			return "", fmt.Errorf("%s %q is a service-account subject, which only a projected token proves, and needs ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE", setting, value)
 		case len(accounts) > 0 && !slices.Contains(accounts, value):
-			return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", value)
+			return "", fmt.Errorf("%s %q is not one of the subjects ENVOY_OIDC_ACCOUNTS admits, so no token of it could be admitted", setting, value)
 		}
 		return value, nil
 	}
 	address := fold.ASCII(value)
 	switch {
 	case !oidc.EmailShape.MatchString(address):
-		return "", fmt.Errorf(dispatchPrincipalShape, value)
+		return "", fmt.Errorf(dispatchPrincipalShape, setting, value)
 	case len(googleAccounts) == 0:
-		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", value)
+		return "", fmt.Errorf("%s %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", setting, value)
 	case !slices.Contains(googleAccounts, address):
-		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", value)
+		return "", fmt.Errorf("%s %q is not one of the accounts ENVOY_OIDC_GOOGLE_ACCOUNTS admits, so no token of it could be admitted", setting, value)
 	}
 	return address, nil
+}
+
+func validateDispatchWriterFloor(current, legacy string, gate bool) error {
+	if legacy == "" {
+		return nil
+	}
+	if current == "" || current == legacy {
+		return errors.New(legacyDispatchPrincipalSetting + " requires a distinct ENVOY_DISPATCH_PRINCIPAL for classified writers")
+	}
+	if gate {
+		return fmt.Errorf("%s=on requires retiring the below-floor writer %s named by %s",
+			bus.ControllerDeliveryGateEnvVar, legacy, legacyDispatchPrincipalSetting)
+	}
+	return nil
 }
 
 func describeListenerDispatchPrincipal(principal string) string {

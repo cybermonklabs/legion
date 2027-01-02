@@ -69,6 +69,47 @@ func (cfg listenerDeliveryHandlerConfig) forwardAndWait(ctx context.Context, sub
 	return wait()
 }
 
+func ordinaryRoleDelivery(item contracts.Envelope) bool {
+	if item.Source != "dispatch" {
+		return false
+	}
+	switch item.DispatchDeliveryClass() {
+	case contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch, contracts.ControllerDeliveryArchitect:
+		return true
+	default:
+		return false
+	}
+}
+
+func validRoleForwardDelivery(subject string, item contracts.Envelope) bool {
+	class := item.DispatchDeliveryClass()
+	return item.ValidateDispatchDeliveryClass() == nil &&
+		(!bus.RequiresControllerDeliveryClass(subject, item) ||
+			contracts.IsDispatchDeliveryClass(class) || class == contracts.ControllerDeliveryArchitect)
+}
+
+func (cfg listenerDeliveryHandlerConfig) checkRoleForwardDelivery(subject string, item contracts.Envelope) error {
+	if !validRoleForwardDelivery(subject, item) {
+		return bus.ControllerDeliveryClassError(subject, item)
+	}
+	if ordinaryRoleDelivery(item) && !cfg.controllerDeliveryGate {
+		return fmt.Errorf("cannot forward %s Dispatch event %q to %q while %s is off",
+			item.DispatchDeliveryClass(), item.EventID, subject, bus.ControllerDeliveryGateEnvVar)
+	}
+	return nil
+}
+
+func (d *listenerDeps) roleFirstCopyTooLarge(ctx context.Context, holder string, item contracts.Envelope, msgID string, keep bus.Keep) error {
+	if !ordinaryRoleDelivery(item) || !d.delivery.controllerDeliveryGate {
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
+	}
+	state, err := d.client.ControllerDeliveryState(ctx, holder)
+	if err != nil || state.Controller || state.Pending || state.Epoch == 0 {
+		return d.client.FirstCopyTooLarge(item, msgID, keep)
+	}
+	return d.client.AutomaticFirstCopyTooLarge(item, msgID, keep, state.Epoch)
+}
+
 func forwardRefused(err error) bool {
 	return errors.Is(err, bus.ErrRefused) || errors.Is(err, bus.ErrPublishDenied)
 }
@@ -289,21 +330,8 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 	}
 	if keeps {
-		if err := s.d.keptForwardTooLarge(s.item); err != nil {
-			s.refused(err)
+		if !s.admitKeep() {
 			return
-		}
-		s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
-		if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
-			s.keepFailed(refusal)
-			return
-		}
-		if keepsNothing(*s.d.delivery, s.role) == nil {
-			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
-				s.record.charge.keepFailed(err)
-				s.refused(err)
-				return
-			}
 		}
 	} else {
 		reportRoleWake(s.d, s.d.delivery.logger, s.role, false)
@@ -313,33 +341,8 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if refuseNoSourceSession {
 		refuseRole = s.record.refuseRoleNoSourceSession
 	}
-	if keeps {
-		kept, err := s.keepForNextHolder()
-		if _, away := awayOf(err); away {
-			s.record.charge.keepFailed(err)
-			s.refused(err)
-			return
-		}
-		reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
-		if err == nil {
-			if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
-				s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
-					bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
-				return
-			}
-			s.kept(result, kept)
-			return
-		}
-		if errors.Is(err, bus.ErrTooLarge) {
-			s.record.charge.keepFailed(err)
-			s.refused(err)
-			return
-		}
-		if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
-			s.record.charge.keepFailed(err)
-			s.keepFailed(err)
-			return
-		}
+	if keeps && s.keepCopy(result) {
+		return
 	}
 	s.refuse(nil, func() {
 		shown := s.shownHolder(result)
@@ -355,6 +358,82 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		}
 		s.settle(outcome)
 	})
+}
+
+func (s *roleSend) admitKeep() bool {
+	if err := s.d.keptForwardTooLarge(s.item); err != nil {
+		s.refused(err)
+		return false
+	}
+	s.retention = keepForDirectController(s.role, s.item, s.sender, s.retention)
+	if refusal := keptLaneRefusal(s.ctx, *s.d.delivery, s.role, s.retention.For); refusal != nil {
+		s.keepFailed(refusal)
+		return false
+	}
+	if keepsNothing(*s.d.delivery, s.role) == nil {
+		if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
+			s.record.charge.keepFailed(err)
+			s.refused(err)
+			return false
+		}
+	}
+	return true
+}
+
+func (s *roleSend) keepCopy(result roles.Resolution) bool {
+	kept, err := s.keepForNextHolder()
+	if _, away := awayOf(err); away {
+		s.record.charge.keepFailed(err)
+		s.refused(err)
+		return true
+	}
+	reportRoleWake(s.d, s.d.delivery.logger, s.role, err == nil)
+	if err == nil {
+		if s.vouched != nil && !handOverKeptCopy(*s.d.delivery, keptLane{role: s.role, keepFor: s.retention.For}, kept.sequence) {
+			s.maybeStored(fmt.Errorf("%w: role %s: event %s is kept, and whether the role's holder has it was not settled within %s",
+				bus.ErrUnacknowledged, s.role, kept.item.EventID, keptHandOverWait))
+			return true
+		}
+		s.kept(result, kept)
+		return true
+	}
+	if errors.Is(err, bus.ErrTooLarge) {
+		s.record.charge.keepFailed(err)
+		s.refused(err)
+		return true
+	}
+	if keepUnanswered(err) || !keepStoredNothing(err) || s.vouched != nil && !errors.Is(err, errRoleNotKeepable) {
+		s.record.charge.keepFailed(err)
+		s.keepFailed(err)
+		return true
+	}
+	return false
+}
+
+func (s *roleSend) historicalControllerCopy() bool {
+	_, controller := bus.ControllerNoticeLane(s.role)
+	_, feed := bus.ControllerFeedOf(s.item)
+	return controller && !feed && !s.connectedOnly && s.vouched != nil && s.item.Source == "dispatch" && s.item.DispatchDeliveryClass() == ""
+}
+
+func ordinaryLaneRoleCopy(item contracts.Envelope, role string) contracts.Envelope {
+	_, controller := bus.ControllerNoticeLane(role)
+	_, feed := bus.ControllerFeedOf(item)
+	if controller || feed || item.Source != "dispatch" || item.DispatchDeliveryClass() != "" {
+		return item
+	}
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return item
+}
+
+func (s *roleSend) keepHistorical(result roles.Resolution) {
+	if !s.admitKeep() {
+		return
+	}
+	s.record.charge.woke()
+	if !s.keepCopy(result) {
+		s.keepFailed(fmt.Errorf("%w: role %s keeps no copy of Dispatch's unclassified event %s", errRoleNotKeepable, s.role, s.item.EventID))
+	}
 }
 
 // heldUnderProjects are the topics on which the roles of projects that have s's bare name are held, as this listener's
@@ -669,6 +748,10 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 		send.unresolved(err)
 		return
 	}
+	if send.historicalControllerCopy() {
+		send.keepHistorical(first)
+		return
+	}
 	if first.State != roles.Live {
 		send.noHolder(first)
 		return
@@ -737,7 +820,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				}
 			}
 			if past.msgID == "" && attempt.Source == "dispatch" {
-				if err := d.client.FirstCopyTooLarge(attempt, msgID, keep); err != nil {
+				if err := d.roleFirstCopyTooLarge(ctx, send.holder, attempt, msgID, keep); err != nil {
 					send.refused(err)
 					return
 				}
@@ -754,8 +837,28 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, r *http.Request, sco
 				send.refused(err)
 				return
 			}
+			if err := d.delivery.checkRoleForwardDelivery(subject, attempt); err != nil {
+				send.refused(err)
+				return
+			}
 			send.attempts++
-			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
+			var ack bus.StoredAck
+			var err error
+			if ordinaryRoleDelivery(attempt) {
+				bounded, cancel := clock.WithShownTimeout(d.clk(), ctx, window)
+				ack, err = d.delivery.publishAutomaticEnvelope(bounded, send.holder, subject, attempt, msgID, keep)
+				cancel()
+				if err != nil && !errors.Is(err, bus.ErrUnacknowledged) {
+					send.refused(err)
+					return
+				}
+				var another *bus.StoredAnotherEffectError
+				if errors.As(err, &another) {
+					ack, err = bus.StoredAck{Sequence: another.Sequence, Duplicate: true}, nil
+				}
+			} else {
+				ack, err = d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
+			}
 			if err == nil {
 				send.record.charge.stored()
 				if ack.Duplicate && send.planted(ctx, ack.Sequence) {

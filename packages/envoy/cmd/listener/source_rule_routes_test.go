@@ -55,7 +55,7 @@ func TestSourceRuleRoutesDeliverAgentAndRefusePublisherImpersonation(t *testing.
 					}
 					credential := callerKeyCredential{}
 					if sender.source == "dispatch" {
-						credential.principal = rigDispatchPrincipal
+						credential.principal, body["controller_delivery"] = rigDispatchPrincipal, contracts.ControllerDeliveryDeliberate
 						if route.name == "publish" && route.target != team {
 							body["keep_for"] = "1h"
 						}
@@ -232,7 +232,7 @@ func TestSourceRuleRequestsHandADaemonOnlyASourceTheirSubjectAllows(t *testing.T
 						request = callerKeyIdempotentBody(role, session, id.New())
 						request["source"] = sent.source
 						if sent.source == "dispatch" {
-							request["keep_for"] = "1h"
+							request["keep_for"], request["controller_delivery"] = "1h", contracts.ControllerDeliveryDeliberate
 						}
 					}
 					credential := callerKeyCredential{}
@@ -360,7 +360,7 @@ func TestSourceRuleChecksCopiesFromASessionWithPublicationGrants(t *testing.T) {
 			for _, row := range []struct{ source, subject, origin string }{{"dispatch", "notifications.agent.PP." + sid, "notifications.dispatch.agent.PP." + sid}, {"github", "notifications.role." + role, "notifications.github.owner.repo.pr.1"}} {
 				item := listenerTestEnvelope(row.subject, "granted-source-"+id.New())
 				item.Source = row.source
-				if err := conn.PublishMsg(&natsgo.Msg{Subject: row.subject, Data: marshalListenerEnvelope(t, item), Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}}}); err != nil {
+				if err := conn.PublishMsg(&natsgo.Msg{Subject: row.subject, Data: marshalListenerEnvelope(t, sourceRuleDispatchMail(row.subject, item)), Header: natsgo.Header{native.HeaderOriginSubject: {row.origin}}}); err != nil {
 					t.Fatal(err)
 				}
 				if err := conn.FlushWithContext(sourceRuleContext(t)); err != nil {

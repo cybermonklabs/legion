@@ -178,6 +178,8 @@ func storePRIVEvent(t *testing.T, rig *relayRig, sessionID, prefix string) contr
 	t.Helper()
 	own := contracts.LegacyAgentSubject(sessionID)
 	item := readdressed(t, "owner route: PRIV's issue event", sessionID)
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	item.EventID = prefix + id.New()
 	if _, err := rig.harness.client.JS().Publish(own, marshalListenerEnvelope(t, item)); err != nil {
 		t.Fatalf("store PRIV's event on %s: %v", own, err)
@@ -3280,10 +3282,10 @@ func edgeRefusalRow(reason string) func(t *testing.T) {
 			subject = own
 			switch reason {
 			case withheldProjectNotHeld:
-				data = ownerRouteFrame(t, "PUB", sessionID)
+				data = deliberateFrame(t, ownerRouteFrame(t, "PUB", sessionID))
 			case withheldDispatchProjectUnread:
-				data = []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
-					Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`}))
+				data = deliberateFrame(t, []byte(payloadJSON(t, contracts.Envelope{EventID: "dispatch-outcome", Source: "dispatch", Topic: own, DedupeKey: "dispatch-outcome",
+					Payload: `{"type":"comment.created","actor":{"kind":"user","id":"alice"},"issue_key":null,"payload":{"body":"unplaced"}}`})))
 			case withheldAmbiguousKey:
 				data = []byte(`{"source":"agent","Source":"dispatch","topic":"` + own + `"}`)
 			case withheldPrototypeKey:
@@ -3314,7 +3316,7 @@ func privateRefusalRow(reason string) func(t *testing.T) {
 		own := contracts.LegacyAgentSubject(sessionID)
 		data := []byte(`"for the session"`)
 		if reason == withheldPrivateProject {
-			data = ownerRouteFrame(t, "PRIV", sessionID)
+			data = deliberateFrame(t, ownerRouteFrame(t, "PRIV", sessionID))
 		}
 		if verdict := (&sessionRelays{sessions: rig.deps.sessions, private: rig.private}).privateWithholds(sessionID, bus.SessionMessage{Subject: own, Data: data}); verdict.action != frameDrop || verdict.reason != reason {
 			t.Fatalf("UNKNOWN: the row's frame is judged {action %d, reason %q}, want a drop under %s", verdict.action, verdict.reason, reason)
@@ -3398,7 +3400,7 @@ func socketRefusal(t *testing.T) (*outcomeRig, <-chan *natsgo.Msg) {
 	rig.register(t, sessionID)
 	rig.awaitStarted(t, sessionID)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := rig.harness.client.JS().Publish(own, ownerRouteFrame(t, "PUB", sessionID)); err != nil {
+	if _, err := rig.harness.client.JS().Publish(own, deliberateFrame(t, ownerRouteFrame(t, "PUB", sessionID))); err != nil {
 		t.Fatalf("store PUB's frame: %v", err)
 	}
 	return rig, frames
@@ -3633,7 +3635,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 
 	publisher := connectPublisher(t, uri)
 	own := contracts.LegacyAgentSubject(sessionID)
-	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "PRIV", sessionID)); err != nil {
+	if _, err := publisher.JS().Publish(own, deliberateFrame(t, ownerRouteFrame(t, "PRIV", sessionID))); err != nil {
 		t.Fatalf("store PRIV's frame: %v", err)
 	}
 	frame := client.next(20 * time.Second)
@@ -3644,7 +3646,7 @@ func TestASocketWithheldAnswerIsNotASessionReceipt(t *testing.T) {
 	client.pub(frame.Reply, bus.RelayReplyDone)
 	await(outcomeCounts{outcomeSeries(outcomeReceived): 1, outcomeSeries(outcomeDone): 1})
 
-	if _, err := publisher.JS().Publish(own, ownerRouteFrame(t, "INFRA", sessionID)); err != nil {
+	if _, err := publisher.JS().Publish(own, deliberateFrame(t, ownerRouteFrame(t, "INFRA", sessionID))); err != nil {
 		t.Fatalf("store INFRA's frame: %v", err)
 	}
 	if code, text := client.closeCode(20 * time.Second); code != relaySocketCloseExpired || text != relaySocketReasonExpired {

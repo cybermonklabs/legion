@@ -131,6 +131,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	}
 	forward := item
 	forward.DedupeKey = "envoy.role.forward.dispatch-42"
+	forward.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	subject := contracts.LegacyAgentSubject(holder)
 	logical := "envoy.role.forward.dispatch-42:" + subject
 	second, err := listener.PublishStoredAck(ctx, subject, forward, logical)
@@ -141,6 +142,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 		t.Fatal(err)
 	}
 	queued := contracts.AgentSendEnvelope(holder, "queued", contracts.Message{Source: "dispatch", Text: "direct"})
+	queued.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	third, err := listener.PublishAckWithin(ctx, queued)
 	if err != nil {
 		t.Fatal(err)
@@ -161,6 +163,7 @@ func TestMatchingSynchronousAndWindowProducersShareKeyedSequences(t *testing.T) 
 	}
 	setStreamAllowsBatches(t, listener.Conn, true)
 	batched := contracts.AgentSendEnvelope(holder, "batched", contracts.Message{Source: "dispatch", Text: "batched"})
+	batched.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	batch := testwait.Receive(t, "the fast batch that repeats the queued send", dispatch.WindowUntil(nil).PublishBatchAsync(ctx, AsPublished([]contracts.Envelope{queued, batched})).Outcome)
 	if batch.Err != nil || batch.Stored != 2 {
 		t.Fatalf("the fast batch that repeats the queued send = %+v, want both items covered", batch)
@@ -327,6 +330,7 @@ func TestCanonicalSessionAliasesShareOneStoredSequenceInBothModes(t *testing.T) 
 			const old = "notifications.agent.ses_alias"
 			const current = "notifications.agent.INFRA.ses_alias"
 			item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "same session copy"}, old, "dispatch-alias")
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 			logical := StoredMsgID(item)
 			first, err := client.PublishStoredAck(ctx, old, item, logical)
 			if err != nil {

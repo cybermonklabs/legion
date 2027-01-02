@@ -459,6 +459,7 @@ var passTakenFields = []string{"Source", "SourceSession", "Topic", "DedupeKey", 
 
 var passWrittenFields = []string{
 	"IgnoredFormat", "Format", "EventID", "SourceEventID", "SourceDedupeKey", "IssuedAt", "KeptAt", "HolderEpoch", "MentionDedupeKeys", "Role",
+	"IgnoredControllerDelivery", "ControllerDelivery", "IgnoredDispatchDeliberate", "DispatchDeliberate",
 	"PayloadRef", "TraceID", "Sender", "GithubEvent", "GithubBody", "GithubBodyOmitted",
 }
 
@@ -488,7 +489,7 @@ func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
 			t.Errorf("envelope field %s is taken %t and written new %t; sort it into one of passTakenFields and passWrittenFields", field.Name, taken, written)
 			continue
 		}
-		if field.Name == "IgnoredFormat" {
+		if strings.HasPrefix(field.Name, "Ignored") {
 			continue
 		}
 		changed := base
@@ -501,6 +502,8 @@ func TestEachEnvelopeFieldOfASessionsHandOverIsTakenOrWrittenNew(t *testing.T) {
 			}
 		case reflect.Int64:
 			value.SetInt(1)
+		case reflect.Uint8:
+			value.SetUint(1)
 		case reflect.Float64:
 			value.SetFloat(1)
 		case reflect.Map:

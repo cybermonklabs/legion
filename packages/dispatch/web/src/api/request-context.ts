@@ -10,7 +10,7 @@ import {
 } from "@legion/contracts/dispatch-api-limits";
 import { uuidV4 } from "@legion/contracts/ids";
 
-import { runningBuild } from "./build";
+import { runningBuild, runningEntry } from "./build";
 
 export type WebRead = (typeof DISPATCH_WEB_READS)[number];
 
@@ -39,7 +39,7 @@ function webTab(): string {
 }
 
 export function webRequestHeaders(read: WebRead): Record<string, string> {
-  const build = runningBuild();
+  const build = runningEntry();
   return {
     ...(build === "" ? {} : { [DISPATCH_WEB_BUILD_HEADER]: build }),
     [DISPATCH_WEB_BROWSER_HEADER]: webBrowser(),

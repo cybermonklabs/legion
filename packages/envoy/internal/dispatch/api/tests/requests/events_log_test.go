@@ -629,6 +629,7 @@ func TestEventLogReadsOnlyItsPage(t *testing.T) {
 func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	t.Parallel()
 	rig, readers := newEventLogRig(t, testserver.TestServerOptions{})
+	apitest.PublishControllers(t, rig.Database, apitest.PrivateTestProject, apitest.BrokerTestProject)
 	private := rig.Issue(t, apitest.PrivateTestProject, "A hidden issue", nil)
 	public := rig.Issue(t, apitest.BrokerTestProject, "A seen issue", nil)
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Seen notes", "# Seen notes\n")
@@ -688,6 +689,10 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	testserver.CreateProjectDocument(t, rig.Handler, apitest.BrokerTestProject, "Later notes", "# Later notes\n")
 	testserver.SettleServed(t, rig.Served)
 	head := apitest.EventHead(t, rig.Database)
+	var feedCopies int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from events where id <= $1 and type = 'controller.feed'`, head).Scan(&feedCopies); err != nil || feedCopies == 0 {
+		t.Fatalf("want a controller feed copy in the compared pages, got %d: %v", feedCopies, err)
+	}
 	cut := apitest.DatabaseCut(t, rig.Database)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
 	rig.Issue(t, apitest.BrokerTestProject, "An issue after the cut", nil)
@@ -761,7 +766,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 			}
 			visible = replaced
 		}
-		return joined(ctx, who, prefix, visible, arguments...)
+		return joined(ctx, who, prefix, visible+` and e.type <> 'controller.feed'`, arguments...)
 	}
 	pages := func(check func(after, through int64, limit int)) {
 		for _, after := range []int64{0, first - 1, first, first + 7, head - 1, head, head + 1} {
@@ -793,6 +798,9 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		}
 		var visible []typedEvent
 		for _, event := range logged {
+			if event.Type == model.ControllerFeedEventType {
+				continue // no reader's log holds a controller feed (TestTheEventLogLeavesOutEveryControllerFeed)
+			}
 			eventReaders := everyProjectReaders
 			switch {
 			case event.Type == model.StepRecordedEventType || event.Type == model.PlanRecordedEventType:

@@ -10,6 +10,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
+// LegionLabel is the label that hands an issue's status to the Legion daemon, and LegionLabelSQL
+// the match of one label, named label in the statement that splices it, with LegionLabel in any
+// ASCII case: lower(label) in the "C" collation, which folds only A-Z and so agrees with
+// strings.EqualFold for this label. They live here, the lowest package, because the packages that
+// read "Legion runs this tree" stand on either side of the legion package: api and prclose above
+// it read legion.Label and legion.LabelSQL, which are these two, and refs below it splices
+// LegionLabelSQL into LegionManagedIssueSQL, which the outbox reads. The daemon holds its own
+// copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two are
+// separate constants in separate Go modules that have to be changed together.
+const LegionLabel = "legion"
+
+const LegionLabelSQL = `lower(label collate "C") = '` + LegionLabel + `'`
+
 // HandoffSummary is one phase handoff without its body: what GET /api/v1/issues/{key}/handoffs
 // lists, newest first, and what POST /api/v1/issues/{key}/handoffs/{phase} answers; GET
 // /api/v2/issues/{key}/handoffs lists it as each row's handoff (api.handoffV2), and POST

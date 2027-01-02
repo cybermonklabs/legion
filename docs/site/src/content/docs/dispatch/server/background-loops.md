@@ -10,7 +10,8 @@ The goroutine that runs them also reads and pings the listener's connection, so 
 Each process reads every 125 ms how far the event log has come, and wakes its own readers of the log.
 A notification can be lost, and every transaction that sends one takes the same lock at its commit, so a reader of the log must not depend on one.
 Register a new reader of the log on the process's shared listener for `events.EventsChannel`, which that wake signals, instead of giving it a listener of its own.
-The shared listener sends no `LISTEN` for that channel, because no write notifies it.
+The shared listener passes no notification on that channel to its readers, because no write of an event notifies it.
+It listens on the channel for one payload alone, `outbox_architect_returns`, which a commit that returns an architect copy to the outbox sends and which the read cannot see: it hands that payload to the read (`events.LogWaker.WakeReaders`), so the next read wakes each reader once, also where the same commit appended an event.
 A loop that reads `search_items_queue` registers for `events.SearchQueueChannel`, which that wake also signals while the queue holds a row, so a row that waits wakes no other reader.
 The builders of the missing search words of document versions ([backfills](/legion/dispatch/server/backfills/#the-search-words-of-document-versions)) register for it too, because every save of a document adds a row to that queue.
 That wake follows a safe horizon that only the wake reads, so a loop that stores a cursor also asks for another pass itself while `Horizon.HeldBack` says that its own horizon is held back.

@@ -4,9 +4,11 @@ import (
 	"cmp"
 	"context"
 	"log/slog"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -14,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pglisten"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -35,9 +38,21 @@ func (startup *startupState) buildAppContext() bool {
 		built.CheckStatesCurrentHeadExpiry = !ciPollingAvailable
 	}
 	built.ParentStatusRule = parentStatusRule
+	built.ControllerDeliveryGate = boot.ControllerDeliveryGate
 	built.StagedCI = true
 	processIDTestHook(startup, &built)
 	recipientDeps := startup.roleHolderDeps(database)
+	if reader, ok := recipientDeps.RoleClaims.(*roles.Buckets); ok {
+		built.ControllerHolders = reader.ReadControllerHolders
+		built.ControllerFeedHolder = func(ctx context.Context, project string) (string, error) {
+			role := contracts.ControllerRoleToken(strings.ToLower(project))
+			resolution, err := reader.ResolveHolderFromLeader(ctx, role)
+			if err != nil || resolution.State != roles.Live {
+				return "", err
+			}
+			return resolution.Holder, nil
+		}
+	}
 	built.ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, recipientDeps, ids)
 	}

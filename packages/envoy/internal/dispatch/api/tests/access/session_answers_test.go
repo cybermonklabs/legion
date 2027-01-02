@@ -1215,7 +1215,7 @@ var askReplyRecipientsFixture = filepath.Join("../../..", "..", "..", "..", "con
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
 	published := &refusingOutboxPublisher{RecordingOutboxPublisher: &apitest.RecordingOutboxPublisher{}, refusedPast: 4096}
-	f := testserver.NewAnswersFixtureThrough(t, published)
+	f := testserver.NewAnswersFixtureStoringUpTo(t, published, published.refusedPast)
 	f.Credit(t, apitest.AnswersActor(askSessionB))
 	const question = "Which database backs the queue?"
 	askID := f.Ask(t, askSessionA, question)

@@ -62,7 +62,13 @@ import {
 import { partyMention } from "../refs/party-mention";
 import { commentQuery } from "../refs/reference-target";
 import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
-import { doubtedNote, retryCanHelp, retryEffect, unseenOf } from "../writes/keyed-write";
+import {
+  doubtedNote,
+  EarlierTryKeptError,
+  retryCanHelp,
+  retryEffect,
+  unseenOf,
+} from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";
 import { useWriteSelection, useWrites } from "../writes/useWrites";
 import {
@@ -124,6 +130,7 @@ function recipientsRefusal(
 }
 
 function refusalWords(refusal: Error, kind: keyof typeof SEND_KIND_WORDS): string {
+  if (refusal instanceof EarlierTryKeptError) return refusal.message;
   const { made, what } = SEND_KIND_WORDS[kind];
   const again = retryCanHelp(refusal) ? sentAgainNote(made, retryEffect(refusal)) : undefined;
   return (

@@ -194,8 +194,11 @@ func TestNoSessionAnswersForTheStreamOnDispatchsOutboxInbox(t *testing.T) {
 
 	t.Run("the outbox's role forward and reads are answered on its connection", func(t *testing.T) {
 		agent := contracts.LegacyAgentSubject("s1")
-		forward := contracts.Envelope{EventID: "outbox-inbox-forward", DedupeKey: "outbox-inbox-forward", Source: "dispatch",
-			SourceEventID: "outbox-inbox-forward", Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`}
+		forward := contracts.Envelope{
+			EventID: "outbox-inbox-forward", DedupeKey: "outbox-inbox-forward", Source: "dispatch",
+			SourceEventID: "outbox-inbox-forward", Topic: contracts.RoleTopicPrefix + "reviewer", Payload: `{}`,
+			ControllerDelivery: contracts.ControllerDeliveryDeliberate,
+		}
 		id := bus.ForwardMsgID(forward.DedupeKey, agent)
 		require.NoError(t, testwait.Receive(t, "the role forward's answer",
 			client.WindowUntil(nil).Request(agent, forward, bus.RequestOptions{MsgID: id, Timeout: 5 * time.Second})))

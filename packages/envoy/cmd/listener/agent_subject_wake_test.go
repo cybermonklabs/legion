@@ -388,6 +388,8 @@ func (r *aloneRig) listeners() []*aloneListener { return []*aloneListener{r.a, r
 func (r *processRig) store(t *testing.T, sessionID string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := newEnvelope("dispatch", contracts.LegacyAgentSubject(sessionID), "a comment for "+sessionID)
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatalf("encode the message for %s: %v", sessionID, err)

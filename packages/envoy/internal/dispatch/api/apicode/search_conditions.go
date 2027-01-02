@@ -53,6 +53,14 @@ var (
 )
 
 var (
+	// SearchIntakeReaderUnavailable is a Search capture's first message while the outbox holder is a
+	// relay that cannot read the search-intake reason.
+	SearchIntakeReaderUnavailable     = Condition{"the outbox holder cannot relay search intake messages"}
+	SearchRouteDestinationUnavailable = Condition{"the configured Search route changed, the session holds a controller role, or a controller claim involving it is changing"}
+	SearchRouteClaimUnreadable        = Condition{"the controller claim authority is unavailable for the Search route"}
+)
+
+var (
 	// ReaderUnnamed is a read of a reader's words that names no reader (GET /api/v2/words with
 	// no reader).
 	ReaderUnnamed = Condition{"reader unnamed"}

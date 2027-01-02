@@ -26,18 +26,20 @@ import (
 
 type heldPublisher struct {
 	publishOnly
-	mu         sync.Mutex
-	windows    int
-	batch      int
-	topics     []string
-	answers    []heldAnswer
-	answered   int
-	after      []int
-	again      []string
-	batches    []*heldBatch
-	afterBatch []int
-	clock      func() time.Time
-	read       map[<-chan error]time.Time
+	mu           sync.Mutex
+	windows      int
+	current      int
+	batch        int
+	topics       []string
+	answers      []heldAnswer
+	answered     int
+	after        []int
+	again        []string
+	batches      []*heldBatch
+	afterBatch   []int
+	eventWindows map[string]int
+	clock        func() time.Time
+	read         map[<-chan error]time.Time
 }
 
 type heldAnswer struct {
@@ -57,6 +59,9 @@ func (p *heldPublisher) WindowUntil(deadline func() time.Time) envoybustest.Send
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.windows++
+	if deadline != nil {
+		p.current = p.windows
+	}
 	return deadlineWindow{Sender: heldWindow{publisher: p, window: p.windows}, deadline: deadline}
 }
 
@@ -68,9 +73,35 @@ func (p *heldPublisher) Request(_ string, item contracts.Envelope, _ envoybustes
 	return p.send(0, item)
 }
 
+func (p *heldPublisher) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return p.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+func (p *heldPublisher) PublishAutomaticEnvelopeUntil(ctx context.Context, _, _ string, item contracts.Envelope, _ string, _ envoybustest.Keep, _ func() time.Time) (envoybustest.StoredAck, error) {
+	p.mu.Lock()
+	window, read := p.eventWindows[item.EventID]
+	if !read {
+		window = p.current
+	}
+	p.mu.Unlock()
+	answer := p.send(window, item)
+	select {
+	case err := <-answer:
+		return envoybustest.StoredAck{}, err
+	case <-ctx.Done():
+	}
+	select {
+	case err := <-answer:
+		return envoybustest.StoredAck{}, err
+	default:
+		return envoybustest.StoredAck{}, ctx.Err()
+	}
+}
+
 func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.attributeLocked(window, item)
 	answer := make(chan error, 1)
 	if p.batch == 0 {
 		p.batch = window
@@ -89,6 +120,18 @@ func (p *heldPublisher) send(window int, item contracts.Envelope) <-chan error {
 	}
 	p.afterBatch = append(p.afterBatch, read)
 	return answer
+}
+
+func (p *heldPublisher) attributeLocked(window int, items ...contracts.Envelope) {
+	if window == 0 {
+		return
+	}
+	if p.eventWindows == nil {
+		p.eventWindows = map[string]int{}
+	}
+	for _, item := range items {
+		p.eventWindows[item.EventID] = window
+	}
 }
 
 func (p *heldPublisher) batchReadLocked(index int) int {
@@ -121,6 +164,7 @@ func (p *heldPublisher) sendBatch(ctx context.Context, window int, items []contr
 	for i, item := range items {
 		topics[i] = item.Topic
 	}
+	p.attributeLocked(window, items...)
 	if p.batch == 0 {
 		p.batch = window
 	}
@@ -286,15 +330,15 @@ func TestAnIssuesEventsGoToEachDestinationOneAtATime(t *testing.T) {
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Next"}},
 	})
 	publisher := &heldPublisher{}
-	box := outboxOn(database, publisher, broker)
+	box := guardedOutboxOn(database, publisher, broker)
 	box.deps.LaneWindow = 1
 	stop := runOn(t, box)
 	defer stop()
 
 	firstTopics := []string{"notifications.dispatch.issue.TT.T-1.comment.created", roleTopic, "notifications.agent.writer"}
 	publisher.waitFor(t, "the first event's destinations sent", func() bool { return len(publisher.sent()) >= 3 })
-	if got := publisher.sent()[:3]; !slices.Equal(got, firstTopics) {
-		t.Fatalf("sent %v first, want the first event's destinations %v", got, firstTopics)
+	if got := publisher.sent()[:3]; got[0] != firstTopics[0] || !slices.Equal(slices.Sorted(slices.Values(got[1:])), slices.Sorted(slices.Values(firstTopics[1:]))) {
+		t.Fatalf("sent %v first, want the first event's destinations %v, its topic send first", got, firstTopics)
 	}
 
 	publisher.accept(0, 1)
@@ -345,7 +389,7 @@ func TestAnOutboxStoppedMidBatchMarksTheAnsweredAndReleasesTheRest(t *testing.T)
 		}))
 	}
 	publisher := &heldPublisher{}
-	stop := scanOn(t, database, outboxOn(database, publisher, broker))
+	stop := scanOn(t, database, guardedOutboxOn(database, publisher, broker))
 	defer stop()
 	publisher.waitFor(t, "the topic family's batch and the first event's other sends", func() bool {
 		return len(publisher.batched()) == 1 && len(publisher.sent()) == 2

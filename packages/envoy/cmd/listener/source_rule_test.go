@@ -56,7 +56,7 @@ func judgeRelayedFrame(t *testing.T, relays *sessionRelays, session string, msg 
 	if refusal != "" {
 		return rules, roleFrameResult{}
 	}
-	return relays.judgeCheckedFrame(sourceRuleContext(t), session, bus.Stream, msg, checked, rules, nil)
+	return relays.judgeCheckedFrame(sourceRuleContext(t), session, bus.Stream, msg, checked, rules, nil, nil)
 }
 
 func sourceRuleStore(t *testing.T, client *bus.Client, subject string, item contracts.Envelope, origin string) uint64 {
@@ -129,6 +129,14 @@ func sourceRuleClaim(t *testing.T, harness listenerDeliveryHarness, sid, role st
 	}
 }
 
+func sourceRuleDispatchMail(subject string, item contracts.Envelope) contracts.Envelope {
+	if _, direct := bus.HistoricalDirectMailboxSession(subject); item.Source != "dispatch" || !direct && !bus.RequiresControllerDeliveryClass(subject, item) {
+		return item
+	}
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return item.ForBroker()
+}
+
 func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 	t.Parallel()
 	for _, on := range []bool{false, true} {
@@ -154,7 +162,7 @@ func TestSourceRuleRefusesForgedSourcesBeforeTheHost(t *testing.T) {
 				if row.topic != "" {
 					item.Topic = row.topic
 				}
-				sourceRuleStore(t, rig.harness.client, row.subject, item, row.origin)
+				sourceRuleStore(t, rig.harness.client, row.subject, sourceRuleDispatchMail(row.subject, item), row.origin)
 				if !on && row.topic == "" {
 					requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
 				}
@@ -337,7 +345,7 @@ func TestSourceRuleGenuinePublisherCopiesReachTheHost(t *testing.T) {
 				if strings.HasPrefix(row.subject, contracts.AgentTopicPrefix) {
 					origin = "envoy.roles.v1.send.dispatch.caller"
 				}
-				sourceRuleStore(t, rig.harness.client, row.subject, item, origin)
+				sourceRuleStore(t, rig.harness.client, row.subject, sourceRuleDispatchMail(row.subject, item), origin)
 				requireFrames(t, standIn.collect(t, 1, 10*time.Second), item)
 			}
 			sourceRuleMarker(t, rig, standIn, sid)

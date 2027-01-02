@@ -8,6 +8,7 @@ import (
 
 	"strings"
 
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -62,7 +63,7 @@ func (s *Server) listReferencesV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	positions, err := core.IntegerPositions(query.After, query.Before, sourceSeqPosition.Field, s.HighestEventID(r.Context()))
+	positions, err := core.IntegerPositions(query.After, query.Before, sourceSeqPosition.Field, (&apiaccess.Server{Server: s.Server}).HighestPublicEventID(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

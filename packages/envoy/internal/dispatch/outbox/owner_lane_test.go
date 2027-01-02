@@ -60,7 +60,7 @@ func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.
 	held := rig.routedEvent(t, "T-1", stalledRole, alice)
 	first := rig.routedEvent(t, "T-2", liveRole, alice)
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	stop := runDeps(t, deps)
 	defer stop()
@@ -91,7 +91,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.*.message.created")
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	stop := runDeps(t, deps)
 	defer stop()
@@ -156,7 +156,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	backOffIn(t, rig.database, first.ID, attempts, stagedAhead)
 	backOffIn(t, rig.database, other.ID, attempts, 2*stagedAhead)
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
@@ -301,7 +301,42 @@ func (p *answeringTopics) PublishAsync(item contracts.Envelope) <-chan error {
 	return answered(p.Publish(item))
 }
 
+// PublishAutomaticEnvelope answers a gated automatic copy as Publish answers its subject.
+func (p *answeringTopics) PublishAutomaticEnvelope(_ context.Context, _, subject string, _ contracts.Envelope, _ string, _ envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return envoybustest.StoredAck{}, p.answers[subject]
+}
+
 func (p *answeringTopics) WindowUntil(deadline func() time.Time) envoybustest.Sender {
+	return deadlineWindow{Sender: p, deadline: deadline}
+}
+
+// answeredAfterCount is answeringTopics whose answer to the send to held comes only once counted
+// reports true. The gate answers a routine copy to a session's subject from a goroutine of its own
+// (publishAutomaticCopy), so that answer is not yet in when the synchronous answers beside it are,
+// and the batch would read those first. counted reports that the batch has read a send that met
+// NATS unreachable, so the batch reads the lost connection before it reads held's answer.
+type answeredAfterCount struct {
+	*answeringTopics
+	held    string
+	counted func() bool
+}
+
+func (p *answeredAfterCount) PublishAsync(item contracts.Envelope) <-chan error {
+	if item.Topic != p.held {
+		return p.answeringTopics.PublishAsync(item)
+	}
+	answer := make(chan error, 1)
+	go func() {
+		if err := testwait.InHelper("answeredAfterCount", "the batch counting the send that met NATS unreachable", p.counted); err != nil {
+			answer <- err
+			return
+		}
+		answer <- p.answers[item.Topic]
+	}()
+	return answer
+}
+
+func (p *answeredAfterCount) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return deadlineWindow{Sender: p, deadline: deadline}
 }
 
@@ -341,7 +376,19 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 		contracts.LegacyAgentSubject("router"): fmt.Errorf("bus: %w", envoybustest.ErrUnavailable),
 		contracts.LegacyAgentSubject("writer"): fmt.Errorf("bus: %w", envoybustest.ErrPublishDenied),
 	}}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps, _ := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}))
+	// The route's copy goes through the delivery gate, whose answer comes from a goroutine. The
+	// denied event's issue copy is answered only once the batch has counted the route's lost
+	// connection, so the batch stops before it makes the next event's issue copy.
+	failures := deps.PublishFailures
+	deps.Publisher = &answeredAfterCount{answeringTopics: publisher, held: contracts.DispatchIssueSubject("TT", "T-2", denied.Type), counted: func() bool {
+		for _, sample := range failures.Samples() {
+			if slices.Equal(sample.Labels, [][2]string{{"reason", "failed"}}) && sample.Value > 0 {
+				return true
+			}
+		}
+		return false
+	}}
 	holder := holding(t, deps).instance
 	statesBefore, eventRowsBefore := deliveryUpdates(t, database)
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {

@@ -51,6 +51,22 @@ func retainedIdentityClient(t *testing.T, uri string, keyed bool) *bus.Client {
 	return setupPublishTestClientOn(t, uri, bus.WithEnvironment(env))
 }
 
+func retainedIdentityGateOnClient(t *testing.T, uri string, keyed bool) *bus.Client {
+	t.Helper()
+	provisionOriginSizeNoticeStream(t, uri)
+	env := func(string) (string, bool) { return "", false }
+	if keyed {
+		env = keyedProofEnvironment(t)
+	}
+	gated := func(key string) (string, bool) {
+		if key == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return env(key)
+	}
+	return setupPublishTestClientOn(t, uri, append(originSizeAdmissionOptions(), bus.WithEnvironment(gated))...)
+}
+
 func retainedIdentityFrame(t *testing.T, sender string, change func(map[string]any)) (contracts.Envelope, []byte) {
 	t.Helper()
 	item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "retained frame"}, contracts.RoleTopicPrefix+retainedIdentityRole, "publish.retained")
@@ -169,14 +185,15 @@ func TestRetainedIdentityRefusalReportsBeforeTakeoverAdvances(t *testing.T) {
 		for _, source := range []string{"agent", "dispatch", "no sender"} {
 			t.Run(fmt.Sprintf("keyed=%t/%s", keyed, source), func(t *testing.T) {
 				t.Parallel()
-				client := retainedIdentityClient(t, testnats.URL(t), keyed)
+				client := retainedIdentityGateOnClient(t, testnats.URL(t), keyed)
 				harness := newListenerDeliveryHarnessOn(t, client)
 				cfg := harness.config
+				enableOriginSizeNoticeAdmission(t, &cfg, client)
 				ctx := testwait.Context(t)
 				const previous, holder, sender = "ses_identity_previous", "ses_identity_holder", "ses_identity_sender"
 				item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "refused coordinates"}, contracts.RoleTopicPrefix+retainedIdentityRole, "publish.refused")
 				if source == "dispatch" {
-					item.Source = source
+					item.Source, item.ControllerDelivery = source, contracts.ControllerDeliveryDeliberate
 				}
 				if source == "no sender" {
 					item.SourceSession = ""
@@ -211,6 +228,13 @@ func TestRetainedIdentityRefusalReportsBeforeTakeoverAdvances(t *testing.T) {
 				}
 				reportFailure := errors.New("sender report unavailable")
 				cfg.publishDeadLetter = func(context.Context, string, contracts.Envelope, string) error { return reportFailure }
+				automatic := cfg.publishAutomaticEnvelope
+				cfg.publishAutomatic = func(ctx context.Context, session, subject string, notice contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+					if notice.Source == "envoy" && notice.SourceEventID == first.EventID {
+						return bus.StoredAck{}, reportFailure
+					}
+					return automatic(ctx, session, subject, notice, msgID, keep)
+				}
 				result, err := runTakeoverPass(ctx, cfg, records[0])
 				if source == "agent" {
 					if !errors.Is(err, reportFailure) {
@@ -221,6 +245,7 @@ func TestRetainedIdentityRefusalReportsBeforeTakeoverAdvances(t *testing.T) {
 						t.Fatalf("failed reporting advanced the cursor: %+v, %v", records, err)
 					}
 					cfg.publishDeadLetter = client.PublishOwnNotice
+					cfg.publishAutomatic = nil
 					result, err = runTakeoverPass(ctx, cfg, records[0])
 				}
 				if err != nil || result.record.Record.Next <= last.Sequence {
@@ -256,8 +281,9 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 		t.Run(fmt.Sprintf("keyed=%t", keyed), func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			client := retainedIdentityClient(t, uri, keyed)
+			client := retainedIdentityGateOnClient(t, uri, keyed)
 			harness := newListenerDeliveryHarnessOn(t, client)
+			enableOriginSizeNoticeAdmission(t, &harness.config, client)
 			const previous, holder, sender = "ses_identity_relay_previous", "ses_identity_relay_holder", "ses_identity_relay_sender"
 			item := contracts.MessageEnvelope(contracts.Message{Source: "agent", SourceSession: sender, Text: "identity refusal"}, contracts.RoleTopicPrefix+retainedIdentityRole, "publish.relay-refused")
 			failed := make(chan struct{}, 1)
@@ -269,17 +295,20 @@ func TestRetainedIdentityRefusalKeepsRelayAckUntilSenderReportStores(t *testing.
 					close(releaseReport)
 				}
 			})
-			publish := harness.config.publishDeadLetter
-			harness.config.publishDeadLetter = func(ctx context.Context, subject string, letter contracts.Envelope, msgID string) error {
+			automatic := harness.config.publishAutomaticEnvelope
+			harness.config.publishAutomatic = func(ctx context.Context, session, subject string, notice contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+				if notice.Source != "envoy" || notice.SourceEventID != item.EventID {
+					return automatic(ctx, session, subject, notice, msgID, keep)
+				}
 				if reports.Add(1) == 1 {
 					failed <- struct{}{}
-					return context.DeadlineExceeded
+					return bus.StoredAck{}, context.DeadlineExceeded
 				}
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return bus.StoredAck{}, ctx.Err()
 				case <-releaseReport:
-					return publish(ctx, subject, letter, msgID)
+					return automatic(ctx, session, subject, notice, msgID, keep)
 				}
 			}
 			keepPublish := harness.config.keepPublish

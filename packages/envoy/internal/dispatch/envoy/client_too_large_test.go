@@ -39,13 +39,13 @@ func TestAMessageTheListenerRefusesForItsSizeGoesOutOnceMoreWithoutItsPayload(t 
 		send       func(*Client) (string, error)
 	}{
 		{"a send", sendRoute, func(c *Client) (string, error) {
-			sent, err := c.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", Payload: frame, IdempotencyKey: key})
+			sent, err := c.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", Payload: frame, IdempotencyKey: key, ControllerDelivery: testDeliberateDelivery})
 			return sent.EnvelopeID, err
 		}},
 		{"a role publish", publishRoute, func(c *Client) (string, error) {
 			published, err := c.PublishToRole(context.Background(), RolePublishInput{
 				Role: "planner", Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "m1"},
-				Message: "hello", Payload: frame, IdempotencyKey: key,
+				Message: "hello", Payload: frame, IdempotencyKey: key, ControllerDelivery: testDeliberateDelivery,
 			})
 			return published.EnvelopeID, err
 		}},
@@ -135,7 +135,7 @@ func TestASendAppliesSessionCopyFormToItsProject(t *testing.T) {
 			token := filepath.Join(t.TempDir(), "listener-account-token")
 			writeAccountToken(t, token, accountToken(t, "system:serviceaccount:dispatch:example-dispatch", time.Now().Add(time.Hour)))
 			client := New(listener.URL, WithAccountTokenFile(token), WithSessionCopyForm(tc.form), WithCallDeadline(clock.DeadlineAt(testwait.GiveUpAt(t))))
-			if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", IdempotencyKey: "k", Project: tc.project}); err != nil {
+			if _, err := client.Send(context.Background(), SendInput{TargetSession: "s1", Message: "hello", IdempotencyKey: "k", Project: tc.project, ControllerDelivery: testDeliberateDelivery}); err != nil {
 				t.Fatalf("Send: %v", err)
 			}
 			got, named := body["project"]

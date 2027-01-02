@@ -200,6 +200,12 @@ func listenerResponseError(refusal *listenerclient.Refusal) error {
 	if refusal.Status == http.StatusNotFound && body.Code == listenerwire.CodeRoleNotKept && body.Error != "" {
 		return roleRefusalError{kind: ErrRoleNotKept, reason: body.Error}
 	}
+	if refusal.Status == http.StatusConflict && body.Code == listenerwire.CodeSearchIntakeController {
+		return ErrSearchIntakeController
+	}
+	if refusal.Status == http.StatusServiceUnavailable && body.Code == listenerwire.CodeControllerDeliveryUnavailable {
+		return controllerDeliveryUnavailableError{listenerRefusal(refusal, body.Error)}
+	}
 	return listenerRefusal(refusal, body.Error)
 }
 
@@ -210,6 +216,20 @@ func listenerResponseError(refusal *listenerclient.Refusal) error {
 // Unlike ErrReceiptTimeout, the listener did answer. It is ErrUnavailable and ErrUnreachable too,
 // as every 503 is.
 var ErrStoreUnconfirmed = errors.New("envoy listener could not confirm the send was stored")
+
+// ErrSearchIntakeController means the broker guard refused a Search intake send before storage.
+var ErrSearchIntakeController = errors.New("the recipient holds or is taking a controller role")
+
+// ErrControllerDeliveryUnavailable reports that the listener refused an automatic send before publication.
+var ErrControllerDeliveryUnavailable = errors.New("controller delivery authority is unavailable")
+
+type controllerDeliveryUnavailableError struct{ error }
+
+func (controllerDeliveryUnavailableError) Is(target error) bool {
+	return target == ErrControllerDeliveryUnavailable
+}
+
+func (e controllerDeliveryUnavailableError) Unwrap() error { return e.error }
 
 func listenerRefusal(refusal *listenerclient.Refusal, reason string) error {
 	code := refusal.Status

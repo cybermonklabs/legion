@@ -15,5 +15,6 @@ func TestDelivery(target conversations.ResolvedMention, route string) conversati
 	return *conversations.NewPreparedDeliveryForTest(*conversations.NewResolvedDeliveryForTest(conversations.ResolvedDeliveryFieldsForTest{
 		Target: target, Route: route, Post: testDeliveredPost, Body: "body", IdempotencyKey: "m1:steer",
 		Wanted: contracts.ExpectsReplyOptional, Frame: []byte(`{}`),
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}))
 }

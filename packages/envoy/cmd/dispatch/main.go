@@ -97,6 +97,13 @@ func runDispatch(startup *startupState) {
 	}
 	startup.startIssuers()
 	outboxPool := startup.openOutboxPools()
+	stopControllerDelivery, err := startup.startControllerDeliveryService(startup.documentService.ProcessID(), startup.envoyConfig.Envoy.NatsURLs)
+	if err != nil {
+		slog.Error("dispatch: start the controller delivery service", "error", err)
+		startup.exitBoot()
+		return
+	}
+	defer stopControllerDelivery()
 	startup.configureWakes()
 	startup.startStoreLoops()
 	closePrivateProjects := startup.startPrivateProjects()

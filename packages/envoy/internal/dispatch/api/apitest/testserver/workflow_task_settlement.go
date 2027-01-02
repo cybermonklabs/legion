@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -245,12 +246,16 @@ func (f TaskSettlementFixture) SelectSettlementAttestationPlan(t *testing.T, bui
 	}
 }
 
+// ExpireFindingTakeover moves intent past the listener take-over window in the state the relay
+// leaves it there: its first try an hour ago, and the retry the relay recorded for that try's "no
+// live session" answer inside the window (recordIntentRetry), so the stamp is not an unconfirmed send.
 func ExpireFindingTakeover(t *testing.T, f TaskSettlementFixture, intent string) {
 	t.Helper()
 	var expired bool
-	if err := f.Database.Pool.QueryRow(t.Context(), `update delivery_intents set first_tried_at = now() - interval '1 hour'
+	if err := f.Database.Pool.QueryRow(t.Context(), `update delivery_intents set first_tried_at = now() - interval '1 hour',
+			attempt_count = attempt_count + 1, last_error = $2 || ' ' || regexp_replace(target, '^session:', '')
 		where id = $1 and state = 'pending' and first_tried_at is null returning first_tried_at < now() - interval '1 minute'`,
-		intent).Scan(&expired); err != nil || !expired {
+		intent, contracts.NoLiveSession).Scan(&expired); err != nil || !expired {
 		t.Fatalf("UNKNOWN: the exact intent did not move past the listener takeover window: %t (%v)", expired, err)
 	}
 }

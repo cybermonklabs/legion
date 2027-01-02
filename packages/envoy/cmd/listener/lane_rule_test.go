@@ -161,7 +161,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 			met := metrics.New()
 			m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader, laneRefused: newLaneRefusedCounter(met)}, logger: logging.New("test")}
 			ctx := testwait.Context(t)
-			verdict, taken := m.judgeCheckedFrame(ctx, session, "", frame, checkedStoredFrame(t, frame.Subject, frame.Data), m.laneVerdict(ctx, session, frame), nil)
+			verdict, taken := m.judgeCheckedFrame(ctx, session, "", frame, checkedStoredFrame(t, frame.Subject, frame.Data), m.laneVerdict(ctx, session, frame), nil, nil)
 			if taken.handled || verdict.action != frameGiveBack {
 				t.Fatalf("the relay's verdict on a frame whose re-read failed = {action %d, reason %q}, handled %t; want it given back (frameGivesBack)", verdict.action, verdict.reason, taken.handled)
 			}
@@ -240,7 +240,7 @@ func TestALaneReReadThatFailsHoldsTheMessage(t *testing.T) {
 		reader := &laneReReadStandIn{answer: writers}
 		m := &sessionRelays{cfg: listenerDeliveryHandlerConfig{storedReader: reader}, logger: logging.New("test")}
 		ctx := testwait.Context(t)
-		if verdict, taken := m.judgeCheckedFrame(ctx, session, "", frame, checkedStoredFrame(t, frame.Subject, frame.Data), m.laneVerdict(ctx, session, frame), nil); taken.handled || verdict.action != framePass {
+		if verdict, taken := m.judgeCheckedFrame(ctx, session, "", frame, checkedStoredFrame(t, frame.Subject, frame.Data), m.laneVerdict(ctx, session, frame), nil, nil); taken.handled || verdict.action != framePass {
 			t.Fatalf("the relay's verdict on the writer's message = {action %d, reason %q}, handled %t; want it passed", verdict.action, verdict.reason, taken.handled)
 		}
 	})

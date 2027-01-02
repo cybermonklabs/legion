@@ -206,6 +206,8 @@ func TestReleasedAgentsThreadReplyIsHandedToItsDaemonAndRaisesNoWake(t *testing.
 			t.Fatalf("record the interest row %s left: %v", sessionID, err)
 		}
 		item := envelopeFor(contracts.AgentTopicPrefix+sessionID, "dispatch-thread-reply-"+sessionID, "dispatch")
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		item = item.ForBroker()
 		probe, err := harness.client.Conn.SubscribeSync("notifications.envoy.exceptions." + item.Topic)
 		if err != nil {
 			t.Fatalf("subscribe the exception probe: %v", err)

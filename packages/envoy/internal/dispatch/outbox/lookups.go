@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 // lookup answers the reads an event's destinations depend on: an ask's followers in the order they
@@ -27,11 +28,17 @@ import (
 // A comment or message that does not exist answers no author, found false.
 type lookup interface {
 	followers(askID string) ([]string, error)
-	rootCommentAuthor(commentID string) (model.Actor, bool, error)
+	askAuthor(askID string) string
+	carriedApprovalAnswer(eventID int64) (bool, error)
+	answeredCommentAuthor(commentID string) (string, error)
+	rootComment(commentID string) (threadRoot, error)
 	messageAuthor(messageID string) (model.Actor, bool, error)
+	rootMessageAuthor(messageID string) (string, error)
 	documentAuthors(artifactID string) ([]string, error)
 	commentRecipients(commentID string) ([]threadRecipient, error)
 	primaryDocumentAuthors(issueKey string) ([]string, error)
+	issueArchitect(issueKey, childProject, routeSession string, excludedSubjects ...string) (architectRoute, error)
+	reofferArchitect(issueKey, childProject string, reoffers []architectReoffer, handovers []string) (architectRoute, *architectReoffer)
 	// mentionOutcomes answers the sessions that an attempt of a mention of the comment failed to reach
 	// or has not reached yet (loadMentionOutcomes), which is all a comment's edit asks of its mentions:
 	// whether a session a rule would leave out was named by the comment and not reached by that
@@ -52,6 +59,12 @@ type lookup interface {
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, leaves map[string]struct{}
 	events                                                                 map[int64]struct{}
+	approvalAnswers                                                        []int64
+	architects                                                             map[string]struct{}
+	childArchitects                                                        map[childArchitectScope]string
+	reofferScopes                                                          map[childArchitectScope]bool
+	answeredComments, messageRoots, copyRoles                              map[string]struct{}
+	copyPolicy                                                             bool
 }
 
 func newWanted() *wanted {
@@ -69,14 +82,37 @@ func (w *wanted) followers(askID string) ([]string, error) {
 	return nil, nil
 }
 
-func (w *wanted) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
+func (w *wanted) askAuthor(string) string { return "" }
+
+func (w *wanted) carriedApprovalAnswer(eventID int64) (bool, error) {
+	w.approvalAnswers = append(w.approvalAnswers, eventID)
+	return false, nil
+}
+
+func (w *wanted) answeredCommentAuthor(commentID string) (string, error) {
+	if w.answeredComments == nil {
+		w.answeredComments = make(map[string]struct{})
+	}
+	w.answeredComments[commentID] = struct{}{}
+	return "", nil
+}
+
+func (w *wanted) rootComment(commentID string) (threadRoot, error) {
 	w.comments[commentID] = struct{}{}
-	return model.Actor{}, false, nil
+	return threadRoot{}, nil
 }
 
 func (w *wanted) messageAuthor(messageID string) (model.Actor, bool, error) {
 	w.messages[messageID] = struct{}{}
 	return model.Actor{}, false, nil
+}
+
+func (w *wanted) rootMessageAuthor(messageID string) (string, error) {
+	if w.messageRoots == nil {
+		w.messageRoots = make(map[string]struct{})
+	}
+	w.messageRoots[messageID] = struct{}{}
+	return "", nil
 }
 
 func (w *wanted) documentAuthors(artifactID string) ([]string, error) {
@@ -92,6 +128,38 @@ func (w *wanted) commentRecipients(commentID string) ([]threadRecipient, error) 
 func (w *wanted) primaryDocumentAuthors(issueKey string) ([]string, error) {
 	w.issues[issueKey] = struct{}{}
 	return nil, nil
+}
+
+func (w *wanted) issueArchitect(issueKey, childProject, routeSession string, _ ...string) (architectRoute, error) {
+	if w.architects == nil {
+		w.architects = make(map[string]struct{})
+	}
+	w.architects[issueKey] = struct{}{}
+	if childProject != "" {
+		if w.childArchitects == nil {
+			w.childArchitects = make(map[childArchitectScope]string)
+		}
+		scope := childArchitectScope{issueKey, childProject}
+		if _, seen := w.childArchitects[scope]; !seen || routeSession != "" {
+			w.childArchitects[scope] = routeSession
+		}
+	}
+	return architectRoute{}, nil
+}
+
+func (w *wanted) reofferArchitect(issueKey, childProject string, _ []architectReoffer, _ []string) (architectRoute, *architectReoffer) {
+	scope := childArchitectScope{issueKey, childProject}
+	if w.reofferScopes == nil {
+		w.reofferScopes = make(map[childArchitectScope]bool)
+	}
+	w.reofferScopes[scope] = true
+	if w.childArchitects == nil {
+		w.childArchitects = make(map[childArchitectScope]string)
+	}
+	if _, present := w.childArchitects[scope]; !present {
+		w.childArchitects[scope] = ""
+	}
+	return architectRoute{}, nil
 }
 
 func (w *wanted) mentionOutcomes(commentID string) (mentionOutcomes, error) {
@@ -121,6 +189,10 @@ func (e *unansweredRecipients) Error() string { return e.err.Error() }
 
 func (e *unansweredRecipients) Unwrap() error { return e.err }
 
+type threadRoot struct {
+	author json.RawMessage
+}
+
 // lookups is what a batch read for the ids its events asked for (loadLookups). Each map of a uuid
 // kind is keyed by the id's canonical form (canonicalID), as every read keys its rows, and
 // primaries by the issue's key. failed holds each id no read answers - an id that is no uuid,
@@ -128,16 +200,26 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report.
 type lookups struct {
-	asks         map[string][]string
-	roots        map[string]json.RawMessage
-	messages     map[string]json.RawMessage
-	documents    map[string][]string
-	threads      map[string][]threadRecipient
-	primaries    map[string][]string
-	mentions     map[string]mentionOutcomes
-	leaves       map[string][]string
-	eventIntents map[int64][]eventIntent
-	failed       map[string]error
+	asks                                            map[string][]string
+	roots                                           map[string]threadRoot
+	messages                                        map[string]json.RawMessage
+	documents                                       map[string][]string
+	threads                                         map[string][]threadRecipient
+	primaries                                       map[string][]string
+	architects                                      map[string]architectRoute
+	mentions                                        map[string]mentionOutcomes
+	leaves                                          map[string][]string
+	eventIntents                                    map[int64][]eventIntent
+	carriedAnswers                                  map[int64]struct{}
+	carriedAnswerErr                                error
+	askAuthors, answeredAuthors, messageRootAuthors map[string]string
+	controllerRecipients
+	failed map[string]error
+
+	privateArchitectProjects map[string]bool
+	privateArchitectErr      error
+	childFactReaders         map[childArchitectScope]childFactReaders
+	reofferScopes            map[childArchitectScope]bool
 }
 
 func (l *lookups) followers(askID string) ([]string, error) {
@@ -148,16 +230,26 @@ func (l *lookups) followers(askID string) ([]string, error) {
 	return l.asks[id], nil
 }
 
-func (l *lookups) rootCommentAuthor(commentID string) (model.Actor, bool, error) {
+func (l *lookups) askAuthor(askID string) string {
+	return l.askAuthors[canonicalID(askID)]
+}
+
+func (l *lookups) carriedApprovalAnswer(eventID int64) (bool, error) {
+	_, carried := l.carriedAnswers[eventID]
+	return carried, l.carriedAnswerErr
+}
+
+func (l *lookups) answeredCommentAuthor(commentID string) (string, error) {
+	id := canonicalID(commentID)
+	return l.answeredAuthors[id], l.failed["answer-comment:"+id]
+}
+
+func (l *lookups) rootComment(commentID string) (threadRoot, error) {
 	id := canonicalID(commentID)
 	if err := l.failed["comment:"+id]; err != nil {
-		return model.Actor{}, false, err
+		return threadRoot{}, err
 	}
-	root, ok := l.roots[id]
-	if !ok {
-		return model.Actor{}, false, nil
-	}
-	return decodeAuthor(root, "comment", commentID)
+	return l.roots[id], nil
 }
 
 func (l *lookups) messageAuthor(messageID string) (model.Actor, bool, error) {
@@ -170,6 +262,11 @@ func (l *lookups) messageAuthor(messageID string) (model.Actor, bool, error) {
 		return model.Actor{}, false, nil
 	}
 	return decodeAuthor(author, "message", messageID)
+}
+
+func (l *lookups) rootMessageAuthor(messageID string) (string, error) {
+	id := canonicalID(messageID)
+	return l.messageRootAuthors[id], l.failed["message:"+id]
 }
 
 func (l *lookups) documentAuthors(artifactID string) ([]string, error) {
@@ -193,6 +290,61 @@ func (l *lookups) primaryDocumentAuthors(issueKey string) ([]string, error) {
 		return nil, err
 	}
 	return l.primaries[issueKey], nil
+}
+
+func (l *lookups) issueArchitect(issueKey, childProject, _ string, excludedSubjects ...string) (architectRoute, error) {
+	scope := childArchitectScope{issueKey, childProject}
+	if (childProject != "" || l.reofferScopes[scope]) && l.privateArchitectErr != nil {
+		return architectRoute{}, l.privateArchitectErr
+	}
+	route := l.architects[issueKey]
+	readers := l.childFactReaders[scope]
+	if namesSession(excludedSubjects, route.session) {
+		route.session = ""
+	}
+	_, controller := l.holders[route.session]
+	if route.session == "" || controller || readers.outsideScope[route.session] {
+		for _, candidate := range route.alternates {
+			if namesSession(excludedSubjects, candidate) {
+				continue
+			}
+			if route.session == "" {
+				route.session = candidate
+			}
+			if _, controller := l.holders[candidate]; !controller && !readers.outsideScope[candidate] {
+				route.session = candidate
+				break
+			}
+		}
+	}
+	route.scopePending = readers.outsideScope[route.session]
+	route.routeOutsideScope = readers.routeOutsideScope
+	return route, l.failed["architect:"+issueKey]
+}
+
+func (l *lookups) reofferArchitect(issueKey, childProject string, reoffers []architectReoffer, handovers []string) (architectRoute, *architectReoffer) {
+	route := l.architects[issueKey]
+	readers := l.childFactReaders[childArchitectScope{issueKey, childProject}]
+	for _, candidate := range append([]string{route.session}, route.alternates...) {
+		_, controller := l.holders[candidate]
+		if controller || !readers.reofferAllowed[candidate] || namesSession(handovers, candidate) {
+			continue
+		}
+		for _, reoffer := range reoffers {
+			if namesSession([]string{reoffer.Subject}, candidate) && reoffer.Due {
+				route.session, route.routeOutsideScope = candidate, readers.routeOutsideScope
+				return route, &reoffer
+			}
+		}
+	}
+	return architectRoute{}, nil
+}
+
+func namesSession(subjects []string, session string) bool {
+	return slices.ContainsFunc(subjects, func(subject string) bool {
+		named, ok := subjectnames.AgentSession(subject)
+		return ok && named == session
+	})
 }
 
 func (l *lookups) mentionOutcomes(commentID string) (mentionOutcomes, error) {
@@ -223,18 +375,6 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 	return author, true, nil
 }
 
-// loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most nine reads however many events it holds: ask followers, thread root authors, message
-// authors, document credits (loadDocumentSessionAuthors), the outcomes of an edited comment's mentions
-// (loadMentionOutcomes), comment recipients (loadCommentRecipients), primary document authors
-// (loadPrimaryDocumentAuthors), the leaves of the batch's threads (loadThreadLeaves) and the
-// delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343). Each read is
-// the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
-// each id. Every kind but the issues' is a uuid, read and answered in its canonical form (validIDs,
-// canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the whole
-// statement over it, and is recorded failed, as the per-id read failed on it before - but a reply's
-// reply_to, which then names no thread, has no recipients and fails nothing.
-//
 // A read of ask followers, thread root authors, message authors, mention outcomes or the
 // delivery intents of the batch's events (loadEventIntents, dispatch://INFRA-7343) that fails
 // fails the batch, which is then left unrecorded and read again. A recipient read - document
@@ -251,16 +391,18 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 // or for the connection fails every event that asked it, as each run alone would.
 func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntents, want *wanted) (*lookups, error) {
 	found := &lookups{
-		asks: map[string][]string{}, roots: map[string]json.RawMessage{},
+		asks: map[string][]string{}, roots: map[string]threadRoot{},
 		messages: map[string]json.RawMessage{}, documents: map[string][]string{},
 		threads: map[string][]threadRecipient{}, primaries: map[string][]string{},
-		leaves:       map[string][]string{},
-		eventIntents: map[int64][]eventIntent{},
-		failed:       map[string]error{},
+		leaves:        map[string][]string{},
+		eventIntents:  map[int64][]eventIntent{},
+		failed:        map[string]error{},
+		reofferScopes: want.reofferScopes,
 	}
 	asks := validIDs(want.asks, "ask", "load followers of ask %q", found.failed)
-	comments := validIDs(want.comments, "comment", "load root comment author %q", found.failed)
+	comments := validIDs(want.comments, "comment", "load comment root %q", found.failed)
 	messages := validIDs(want.messages, "message", "load message author %q", found.failed)
+	messageRoots := validIDs(want.messageRoots, "message", "load message root author %q", found.failed)
 	documents := validIDs(want.documents, "document", "load document %q session authors", found.failed)
 	mentions := validIDs(want.mentions, "mention", "load the mention outcomes of comment %q", found.failed)
 	threads := validIDs(want.threads, "thread", "", found.failed)
@@ -269,10 +411,15 @@ func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntent
 	if err := loadFollowers(ctx, db, asks, found); err != nil {
 		return nil, err
 	}
-	if err := loadRootCommentAuthors(ctx, db, comments, found); err != nil {
-		return nil, err
+	if err := loadCarriedApprovalAnswers(ctx, db, want.approvalAnswers, found); err != nil {
+		found.carriedAnswerErr = &unansweredRecipients{err: err}
 	}
-	if err := loadMessageAuthors(ctx, db, messages, found); err != nil {
+	_ = loadRecipients(ctx, db, loadRootComments, comments, "comment", found.roots, found.failed)
+	if ids := validIDs(want.answeredComments, "answer-comment", "load answered comment %q", found.failed); len(ids) > 0 {
+		found.answeredAuthors = make(map[string]string, len(ids))
+		_ = loadRecipients(ctx, db, loadAnsweredCommentAuthors, ids, "answer-comment", found.answeredAuthors, found.failed)
+	}
+	if err := loadMessageAuthors(ctx, db, messages, messageRoots, found); err != nil {
 		return nil, err
 	}
 	_ = loadRecipients(ctx, db, loadDocumentSessionAuthors, documents, "document", found.documents, found.failed)
@@ -283,10 +430,54 @@ func loadLookups(ctx context.Context, db store.Queryer, relaying *relayingIntent
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
+	if len(want.architects) != 0 {
+		found.architects = make(map[string]architectRoute, len(want.architects))
+		_ = loadRecipients(ctx, db, loadIssueArchitects, slices.Sorted(maps.Keys(want.architects)), "architect", found.architects, found.failed)
+	}
+	if len(want.childArchitects) != 0 {
+		private, err := loadPrivateArchitectProjects(ctx, db, want.childArchitects)
+		if err != nil {
+			found.privateArchitectErr = &unansweredRecipients{err: err}
+		}
+		found.privateArchitectProjects = private
+	}
 	if err := loadEventIntents(ctx, db, relaying, slices.Sorted(maps.Keys(want.events)), found); err != nil {
 		return nil, err
 	}
 	return found, nil
+}
+
+const carriedApprovalAnswersQuery = `
+	select answer.id
+	from events answer
+	where answer.id = any($1::bigint[]) and exists (
+		select 1 from events review
+		where review.created_at = answer.created_at and review.id > answer.id
+		  and review.type = 'artifact.approved' and review.payload->>'carries_version' is not null
+		  and review.payload->>'ask_id' = answer.payload->>'id'
+		  and review.actor = answer.actor
+		  and review.payload->>'reason' is not distinct from answer.payload #>> '{answer,text}'
+	)
+`
+
+func loadCarriedApprovalAnswers(ctx context.Context, db store.Queryer, ids []int64, found *lookups) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	rows, err := db.Query(ctx, carriedApprovalAnswersQuery, ids)
+	if err != nil {
+		return fmt.Errorf("read carried approval answers: %w", err)
+	}
+	defer rows.Close()
+	found.carriedAnswers = make(map[int64]struct{})
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		found.carriedAnswers[id] = struct{}{}
+	}
+	return rows.Err()
 }
 
 // validIDs returns the canonical form (canonicalID) of every id of set that is a uuid, sorted and
@@ -320,7 +511,7 @@ func canonicalID(id string) string {
 	return id
 }
 
-type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string][]T, error)
+type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []string) (map[string]T, error)
 
 // loadRecipients runs read over ids in one statement and adds each id's sessions to into. A
 // statement Postgres refuses (refusedStatement) - over a row of one id no read can take, a credit
@@ -335,7 +526,7 @@ type recipientRead[T any] func(ctx context.Context, db store.Queryer, ids []stri
 // yet run failed too and returns it in turn: every id not yet run is recorded failed, which
 // releases the events when the error is the stop (batchEvent.resolveLost). The error the outermost
 // run returns leaves nothing to record, and loadLookups drops it.
-func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string][]T, failed map[string]error) error {
+func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipientRead[T], ids []string, kind string, into map[string]T, failed map[string]error) error {
 	recipients, err := read(ctx, db, ids)
 	switch {
 	case err == nil:
@@ -391,6 +582,12 @@ var (
 	documentSessionAuthorsQuery = recipients.DocumentSessionAuthors("$1::uuid[]")
 )
 
+var askSessionAuthorsSQL = `
+		select a.id::text, coalesce(a.author->>'id', '')
+		from ` + askrows.Unchecked(askrows.ID, askrows.Author) + ` a
+		where a.id = any($1::text[]::uuid[]) and a.author->>'kind' = 'session'
+	`
+
 func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
 	if len(ids) == 0 {
 		return nil
@@ -407,32 +604,64 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	return nil
-}
-
-// loadRootCommentAuthors reads, for every comment in ids, its thread root's author: the walk up its
-// reply_to chain to the comment humans reply under (recipients.RootCommentAuthors), which stops at
-// recipients.MaxDepth, so a cycle reports no root rather than spinning.
-func loadRootCommentAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
-	if len(ids) == 0 {
-		return nil
-	}
-	rows, err := db.Query(ctx, rootCommentAuthorsQuery, ids)
+	rows, err = db.Query(ctx, askSessionAuthorsSQL, ids)
 	if err != nil {
-		return fmt.Errorf("load the batch's root comment authors: %w", err)
+		return fmt.Errorf("load the batch's ask authors: %w", err)
 	}
-	var start string
-	var author []byte
-	_, err = pgx.ForEachRow(rows, []any{&start, &author}, func() error {
-		if _, ok := found.roots[start]; !ok {
-			found.roots[start] = json.RawMessage(slices.Clone(author))
+	found.askAuthors = make(map[string]string)
+	var author string
+	_, err = pgx.ForEachRow(rows, []any{&askID, &author}, func() error {
+		if author != "" {
+			found.askAuthors[askID] = author
 		}
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("load the batch's root comment authors: %w", err)
+		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
 	return nil
+}
+
+const answeredCommentAuthorsQuery = `
+	select id::text, coalesce(author->>'id', '')
+	from comments where id = any($1::text[]::uuid[]) and author->>'kind' = 'session'
+`
+
+func loadAnsweredCommentAuthors(ctx context.Context, db store.Queryer, ids []string) (map[string]string, error) {
+	rows, err := db.Query(ctx, answeredCommentAuthorsQuery, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load answered comment authors: %w", err)
+	}
+	authors := make(map[string]string, len(ids))
+	var id, author string
+	_, err = pgx.ForEachRow(rows, []any{&id, &author}, func() error {
+		authors[id] = author
+		return nil
+	})
+	return authors, err
+}
+
+func loadRootComments(ctx context.Context, db store.Queryer, ids []string) (map[string]threadRoot, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := db.Query(ctx, rootCommentAuthorsQuery, ids)
+	if err != nil {
+		return nil, fmt.Errorf("load the batch's comment roots: %w", err)
+	}
+	roots := make(map[string]threadRoot, len(ids))
+	var start string
+	var author []byte
+	_, err = pgx.ForEachRow(rows, []any{&start, &author}, func() error {
+		if _, ok := roots[start]; !ok {
+			roots[start] = threadRoot{author: slices.Clone(author)}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("load the batch's comment roots: %w", err)
+	}
+	return roots, nil
 }
 
 // loadThreadLeaves reads, in one statement for a whole batch (or for half of a refused one's ids,
@@ -448,18 +677,41 @@ func loadThreadLeaves(ctx context.Context, db store.Queryer, ids []string) (map[
 	return loadKeyedSessions(ctx, db, "load the batch's thread leaves", threadLeavesQuery, ids)
 }
 
-func loadMessageAuthors(ctx context.Context, db store.Queryer, ids []string, found *lookups) error {
-	if len(ids) == 0 {
+func loadMessageAuthors(ctx context.Context, db store.Queryer, ids, rootIDs []string, found *lookups) error {
+	if len(ids) == 0 && len(rootIDs) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, messageAuthorsQuery, ids)
+	rows, err := db.Query(ctx, `
+		with recursive chain as (
+			select id as start, id, in_reply_to, author
+			from messages where id = any($2::text[]::uuid[])
+			union
+			select c.start, m.id, m.in_reply_to, m.author
+			from messages m join chain c on m.id = c.in_reply_to
+		)
+		select m.id, m.author, false from (`+messageAuthorsQuery+`) m
+		union all
+		select start::text, author, true from chain where in_reply_to is null and author->>'kind' = 'session'
+	`, ids, rootIDs)
 	if err != nil {
 		return fmt.Errorf("load the batch's message authors: %w", err)
 	}
 	var id string
 	var author []byte
-	_, err = pgx.ForEachRow(rows, []any{&id, &author}, func() error {
-		found.messages[id] = json.RawMessage(slices.Clone(author))
+	var root bool
+	if len(rootIDs) > 0 {
+		found.messageRootAuthors = make(map[string]string, len(rootIDs))
+	}
+	_, err = pgx.ForEachRow(rows, []any{&id, &author, &root}, func() error {
+		if !root {
+			found.messages[id] = json.RawMessage(slices.Clone(author))
+			return nil
+		}
+		actor, _, err := decodeAuthor(author, "message thread root", id)
+		if err != nil {
+			return err
+		}
+		found.messageRootAuthors[id] = actor.ID
 		return nil
 	})
 	if err != nil {

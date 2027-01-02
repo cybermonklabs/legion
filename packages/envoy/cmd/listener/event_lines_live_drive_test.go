@@ -356,11 +356,13 @@ func (r *linesRun) roleRecipients(t *testing.T) {
 	forward("role on the core lane")
 	r.must(t, projectedToken(r.dispatch), http.MethodPost, "/v1/messages/send", map[string]any{
 		"target_session": "ses_lines_not_the_holder", "role": linesRole, "source": "dispatch", "message": linesBody + "role marked send",
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}, http.StatusAccepted)
 	r.roleSent(linesRoleSend{"send", linesRole, "dispatch", linesDispatch})
 	forward("role marked send")
 	r.must(t, projectedToken(r.dispatch), http.MethodPost, "/v1/messages/send", map[string]any{
 		"target_session": holder, "role": linesRole, "source": "dispatch", "message": linesBody + "role marked send to its holder",
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}, http.StatusOK)
 	forward("role marked send to its holder")
 	for _, refused := range []struct {

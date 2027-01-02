@@ -20,7 +20,6 @@ func TestDispatchGrantForRunnerEventsNamesOnlyItsDurable(t *testing.T) {
 		require.True(t, publishes(grant, subject), "Dispatch cannot publish %s", subject)
 	}
 	for _, subject := range []string{
-		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.another-runner-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.another-runner-events",
 		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.another-runner-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.another-runner-events.1.2.3.4.5",

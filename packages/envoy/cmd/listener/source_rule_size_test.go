@@ -20,7 +20,7 @@ func sourceRuleTakenPayload(t *testing.T, role, origin string) int {
 	harness := newListenerDeliveryHarnessOn(t, sourceRuleClient(t, url, false, bus.WithMaxPayloadCap(sizedCap)))
 	rig := &sizedRig{harness: harness, cfg: harness.config, writer: setupPublishTestClientOn(t, url)}
 	item := listenerTestEnvelope("notifications.role."+role, "forged-pass-"+id.New())
-	item.Source, item.SourceSession, item.Payload = "dispatch", "", sizedPayload(300)
+	item.Source, item.SourceSession, item.Payload, item.ControllerDelivery = "dispatch", "", sizedPayload(300), contracts.ControllerDeliveryDeliberate
 	stored := rig.store(t, contracts.LegacyAgentSubject("ses_calibration"), item, item.DedupeKey, origin)
 	if _, err := relayCopyFrame(sourceRuleContext(t), rig.cfg, role, item, stored.Sequence, takenFrameKeep(stored.Keep, item, stored.Time)); err != nil {
 		t.Fatal(err)
@@ -42,7 +42,7 @@ func TestSourceRuleNeverDropsAPublishersOriginToFitItsForward(t *testing.T) {
 			const origin = "envoy.roles.v1.send.dispatch.caller"
 			claimRoleFor(t, harness.registry, harness.sessions, holder, role, nil)
 			item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
-			item.Source, item.SourceSession, item.Payload = "dispatch", "", sizedPayload(300)
+			item.Source, item.SourceSession, item.Payload, item.ControllerDelivery = "dispatch", "", sizedPayload(300), contracts.ControllerDeliveryDeliberate
 			first := rig.store(t, bus.KeptRoleSubject(role), item, item.DedupeKey, origin)
 			if err := drainKeptRole(sourceRuleContext(t), rig.cfg, role, time.Now); err != nil {
 				t.Fatal(err)
@@ -116,7 +116,7 @@ func TestSourceRuleTakeoverKeepsPublisherOriginOrEndsTheCopy(t *testing.T) {
 					}
 				}
 				first := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
-				first.Source, first.SourceSession, first.Payload = "dispatch", "", sizedPayload(300)
+				first.Source, first.SourceSession, first.Payload, first.ControllerDelivery = "dispatch", "", sizedPayload(300), contracts.ControllerDeliveryDeliberate
 				deliver(first)
 				raw := rawCopy(t, harness.client, bus.KeptRoleSubject(role), first.EventID)
 				large := first
@@ -157,6 +157,7 @@ func TestSourceRuleKeepsAPublishersOriginInTheRoomThatAKeyedAdmissionReserves(t 
 	const role = "source-admission"
 	item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
 	item.Source, item.SourceSession, item.KeptAt = "dispatch", "", new(int64(1_800_000_000_000))
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	keep := bus.Keep{Origin: item.Topic, For: bus.KeptRoleWindowMax - time.Minute, Key: item.DedupeKey}
 	widest := buildTakenRoleCopy(role, item, math.MaxUint64, keep)
 	writer := setupPublishTestClientOn(t, url, bus.WithEnvironment(withKey))

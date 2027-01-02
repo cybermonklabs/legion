@@ -21,6 +21,7 @@ type Hub struct {
 	channels  []string
 	signalled []string
 	handlers  map[string][]func(payload string)
+	payloads  map[string]map[string][]func()
 	wakes     map[string][]chan struct{}
 	connected []func()
 	testHooks hubTestHooks
@@ -52,13 +53,29 @@ func (h *Hub) Wake(channel string) <-chan struct{} {
 }
 
 // SignalOnly has no notification wake what is registered on channel, for a channel whose changes the
-// process finds itself: Run sends no LISTEN for it. Signal wakes it, and so does each new connection
-// of Run. Call it before Run, before or after the registrations.
+// process finds itself: Run sends no LISTEN for it unless OnPayload names it. Signal wakes it, and so
+// does each new connection of Run. Call it before Run, before or after the registrations.
 func (h *Hub) SignalOnly(channel string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.refuseStarted("SignalOnly")
 	h.signalled = append(h.signalled, channel)
+}
+
+// OnPayload runs on for each notification on channel whose payload is payload, also where channel is
+// SignalOnly: Run then listens on channel, and no other notification on it reaches anyone. Neither
+// Signal nor a new connection of Run runs on. Call it before Run.
+func (h *Hub) OnPayload(channel, payload string, on func()) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.register("OnPayload", channel)
+	if h.payloads == nil {
+		h.payloads = map[string]map[string][]func(){}
+	}
+	if h.payloads[channel] == nil {
+		h.payloads[channel] = map[string][]func(){}
+	}
+	h.payloads[channel][payload] = append(h.payloads[channel][payload], on)
 }
 
 func (h *Hub) OnConnected(callback func()) {
@@ -90,7 +107,9 @@ func (h *Hub) Run(ctx context.Context) {
 	}
 	h.started = true
 	h.mu.Unlock()
-	channels := slices.DeleteFunc(slices.Clone(h.channels), func(channel string) bool { return slices.Contains(h.signalled, channel) })
+	channels := slices.DeleteFunc(slices.Clone(h.channels), func(channel string) bool {
+		return slices.Contains(h.signalled, channel) && len(h.payloads[channel]) == 0
+	})
 	if len(channels) == 0 {
 		<-ctx.Done()
 		return
@@ -104,7 +123,7 @@ func (h *Hub) Run(ctx context.Context) {
 		PingTimeout: h.pingTimeout,
 		Clock:       h.Clock,
 		OnConnected: h.onConnected,
-		OnNotify:    h.onNotify,
+		OnNotify:    h.notified,
 		Backoff:     h.backoff,
 	}
 	h.testHooks.beforeRun(listener)
@@ -127,6 +146,18 @@ func (h *Hub) onConnected() {
 // with an empty payload does, whether or not the hub has a connection. It may be called at any time
 // and from any goroutine, so a handler of a channel it is called for runs beside the hub's own.
 func (h *Hub) Signal(channel string) { h.onNotify(channel, "") }
+
+func (h *Hub) notified(channel, payload string) {
+	h.mu.Lock()
+	passed, signalled := h.payloads[channel][payload], slices.Contains(h.signalled, channel)
+	h.mu.Unlock()
+	for _, on := range passed {
+		on()
+	}
+	if !signalled {
+		h.onNotify(channel, payload)
+	}
+}
 
 func (h *Hub) onNotify(channel, payload string) {
 	h.mu.Lock()

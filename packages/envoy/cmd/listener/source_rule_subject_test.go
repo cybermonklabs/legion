@@ -144,6 +144,7 @@ func TestSourceRuleDurableAcknowledgesBeforeAnyStoppedAgentEffect(t *testing.T) 
 			wakes := agentWakeProbe(t, harness)
 			item := listenerTestEnvelope("notifications.agent.PP."+target, "durable-source-"+id.New())
 			item.Source = "dispatch"
+			item = sourceRuleDispatchMail(item.Topic, item)
 			acks := watchHarnessAcks(t)
 			run := startStoredDeliveryThrough(t, harness, jetStreamDeliveryHandler(cfg), target, item.Topic, item, natsgo.Header{})
 			delivered := uint64(1)

@@ -16,6 +16,8 @@ import (
 
 const owedCopiesTimeout = 5 * time.Second
 
+const workerOutboxHoldSetting = "DISPATCH_WORKER_OUTBOX_HOLD"
+
 func (startup *startupState) openOutboxPools() *store.Pool {
 	if !startup.runner.allows(jobOutboxPublisher) {
 		return nil
@@ -63,6 +65,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 	deps.RunRankOrders = startup.background.RunRankOrders
 	deps.Intents, deps.IntentStore = startup.background.RelayIntent, database
 	deps.SendTimes, deps.RoundTrips = outboxSendTimes, startup.outboxRoundTrips
+	deps.ControllerDeliveryGate = startup.boot.ControllerDeliveryGate
 	if replyPath != nil {
 		deps.UnsentReads = database.Pool
 		holders := roleresolution.NewBuckets(replyPath, startup.boot.RoleHolderWindows)
@@ -71,6 +74,7 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		deps.WatchControllerClaims = func(ctx context.Context, wake func(project string)) error {
 			return roleresolution.WatchControllerClaims(ctx, startup.natsClient, wake)
 		}
+		deps.ReadMarkedExpiries = startup.natsClient.ReadMarkedExpiries
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeysOfSources
 		deps.PostIssueMessage = startup.background.PostSystemMessage
@@ -86,11 +90,22 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		startup.outboxPublisher = running
 	}
 	serving := startup.serving
+	release := startup.outboxRelease
 	startup.outboxStopped = runner.startTrackedJob(jobOutboxPublisher, func() {
 		select {
 		case <-ctx.Done():
 			return
 		case <-serving:
+		}
+		if release != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-release:
+			}
+			if ctx.Err() != nil {
+				return
+			}
 		}
 		running.Run(ctx)
 	})

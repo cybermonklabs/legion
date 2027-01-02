@@ -40,17 +40,19 @@ const (
 // LimitPassed, when non-nil, is asked after identity acquisition before each request starts;
 // the caller judges the limit on its own clock, without cancelling a request already started.
 type SendInput struct {
-	TargetSession  string
-	Message        string
-	Payload        json.RawMessage
-	IdempotencyKey string
-	Urgency        string
-	ExpectsReply   contracts.ExpectsReply
-	ConnectedOnly  bool
-	DirectSend     *listenerwire.DirectSend
-	Role           string
-	Project        string
-	LimitPassed    func() bool
+	TargetSession          string
+	Message                string
+	Payload                json.RawMessage
+	IdempotencyKey         string
+	Urgency                string
+	ExpectsReply           contracts.ExpectsReply
+	ConnectedOnly          bool
+	DirectSend             *listenerwire.DirectSend
+	Role                   string
+	Project                string
+	ControllerDelivery     string
+	GuardAutomaticDelivery bool
+	LimitPassed            func() bool
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -96,8 +98,10 @@ func deliveryBody(source, text string, payload *string, key, urgency string, exp
 }
 
 const (
-	sendRoute    = "/v1/messages/send"
-	publishRoute = "/v1/messages/publish"
+	sendRoute                  = "/v1/messages/send"
+	searchSendRoute            = "/v1/messages/send/search-v1"
+	publishRoute               = "/v1/messages/publish"
+	searchSendCapabilityHeader = "Envoy-Search-Send"
 )
 
 const sendSource = "dispatch"
@@ -171,24 +175,45 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 			"target_session", input.TargetSession, "role", input.Role, "error", err.Error())
 		return SendResult{}, err
 	}
+	if !contracts.IsDispatchDeliveryClass(input.ControllerDelivery) {
+		return SendResult{}, fmt.Errorf("Dispatch send to %s with key %q has invalid controller_delivery %q",
+			input.TargetSession, input.IdempotencyKey, input.ControllerDelivery)
+	}
+	search := input.ControllerDelivery == contracts.ControllerDeliverySearch
+	automatic := search || input.ControllerDelivery == contracts.ControllerDeliveryRoutine
+	if automatic {
+		body.Handoff = new(false)
+	}
+	guarded := automatic && input.GuardAutomaticDelivery
+	route := sendRoute
+	if search {
+		route = searchSendRoute
+	}
 	var answered json.RawMessage
-	status, refusal, err := c.post(ctx, sendRoute, input.LimitPassed, listenerwire.SendRequest{
-		MessageBody:   body,
-		TargetSession: input.TargetSession,
-		ConnectedOnly: input.ConnectedOnly,
-		DirectSend:    input.DirectSend,
-		Role:          input.Role,
-		Project:       c.sessionCopyForm.SendProject(input.Project),
+	status, refusal, err := c.post(ctx, route, input.LimitPassed, listenerwire.SendRequest{
+		MessageBody:            body,
+		TargetSession:          input.TargetSession,
+		ConnectedOnly:          input.ConnectedOnly,
+		DirectSend:             input.DirectSend,
+		Role:                   input.Role,
+		Project:                c.sessionCopyForm.SendProject(input.Project),
+		ControllerDelivery:     input.ControllerDelivery,
+		GuardAutomaticDelivery: guarded,
+		SearchIntake:           search,
 	}, &answered)
 	if err != nil {
 		return SendResult{}, err
+	}
+	if search && unsupportedSearchSend(refusal) {
+		return SendResult{}, controllerDeliveryUnavailableError{unreachable(fmt.Errorf(
+			"%w: POST %s returned %d without serving the guarded Search send", ErrUnavailable, route, refusal.Status))}
 	}
 	if refusal != nil {
 		err := listenerResponseError(refusal)
 		switch {
 		case refusal.Status == http.StatusUnauthorized:
 			return SendResult{}, fmt.Errorf("%w: POST %s (%s): the listener refused Dispatch's identity token (ENVOY_ACCOUNT_TOKEN_FILE or ENVOY_ACCOUNT_GOOGLE_AUDIENCE) on two tries, and every send is made on that identity alone; the listener verifies it with its ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE or ENVOY_OIDC_GOOGLE_AUDIENCE/ENVOY_OIDC_GOOGLE_ACCOUNTS and takes the source dispatch and the role mark from ENVOY_DISPATCH_PRINCIPAL alone: %w",
-				ErrUnavailable, sendRoute, input.described(), err)
+				ErrUnavailable, route, input.described(), err)
 		case refusal.Status == http.StatusNotFound && !errors.Is(err, ErrUnavailable) && !errors.Is(err, ErrRoleNotKept):
 			return SendResult{}, noSessionError{text: err.Error()}
 		}
@@ -199,12 +224,24 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 	}
 	var answer listenerwire.SendResponse
 	if err := json.Unmarshal(answered, &answer); err != nil {
-		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, sendRoute, err)
+		return SendResult{}, fmt.Errorf("%w: decode POST %s response: %v", ErrUnavailable, route, err)
 	}
 	return SendResult{
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
 		State: answer.State,
 	}, nil
+}
+
+func unsupportedSearchSend(refusal *listenerclient.Refusal) bool {
+	if refusal == nil {
+		return false
+	}
+	switch refusal.Status {
+	case http.StatusNotFound, http.StatusMethodNotAllowed:
+		return refusal.Header.Get(searchSendCapabilityHeader) != "1"
+	default:
+		return refusal.Status >= 300 && refusal.Status < 400
+	}
 }
 
 // RolePublishInput is a targeted Dispatch delivery published to a role's topic through the
@@ -214,14 +251,15 @@ func (c *Client) send(ctx context.Context, input SendInput) (SendResult, error) 
 // into the copy it keeps and names back to Dispatch when the copy's hour ends.
 // Its optional LimitPassed has SendInput's request-start semantics.
 type RolePublishInput struct {
-	Role           string
-	Post           listenerwire.DispatchPost
-	Message        string
-	Payload        json.RawMessage
-	IdempotencyKey string
-	Urgency        string
-	ExpectsReply   contracts.ExpectsReply
-	LimitPassed    func() bool
+	Role               string
+	Post               listenerwire.DispatchPost
+	Message            string
+	Payload            json.RawMessage
+	IdempotencyKey     string
+	Urgency            string
+	ExpectsReply       contracts.ExpectsReply
+	ControllerDelivery string
+	LimitPassed        func() bool
 }
 
 func (input RolePublishInput) described() string {
@@ -306,14 +344,21 @@ func (c *Client) publishToRole(ctx context.Context, input RolePublishInput) (Rol
 			"role", input.Role, "post_kind", input.Post.Kind, "post_id", input.Post.ID, "error", err.Error())
 		return RolePublishResult{}, err
 	}
+	if !contracts.IsDispatchDeliveryClass(input.ControllerDelivery) {
+		return RolePublishResult{}, fmt.Errorf("Dispatch %s has invalid controller_delivery %q", input.described(), input.ControllerDelivery)
+	}
+	if input.ControllerDelivery == contracts.ControllerDeliveryRoutine {
+		body.Handoff = new(false)
+	}
 	keep := true
 	post := input.Post
 	var answer listenerwire.PublishResponse
 	status, refusal, err := c.post(ctx, publishRoute, input.LimitPassed, listenerwire.PublishRequest{
-		MessageBody:  body,
-		Topic:        subjectnames.RoleTopic(input.Role),
-		Keep:         &keep,
-		DispatchPost: &post,
+		MessageBody:        body,
+		Topic:              subjectnames.RoleTopic(input.Role),
+		Keep:               &keep,
+		DispatchPost:       &post,
+		ControllerDelivery: input.ControllerDelivery,
 	}, &answer)
 	if err != nil {
 		return RolePublishResult{}, err

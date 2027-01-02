@@ -143,7 +143,7 @@ func TestALookupThatNamesNoDaemonGetsMainsAnswerAndNothingIsSentOrPublished(t *t
 			listener := apitest.NewStoppedAgentListener(t)
 			listener.NotAnswering.Store(tc.notAnswering)
 			listener.WritesFalse.Store(tc.writesFalse)
-			handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clocktest.Held())
+			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clocktest.Held(), ControllerDeliveryGate: true})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Unanswered", "before")
 
 			queued := func(name string, message model.Message) {

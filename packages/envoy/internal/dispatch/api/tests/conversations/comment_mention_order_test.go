@@ -103,6 +103,18 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 	return taken, own
 }
 
+func (v *sessionView) copiesOf(id int64, channel string) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	n := 0
+	for _, copied := range v.copies {
+		if copied.eventID == id && copied.channel == channel {
+			n++
+		}
+	}
+	return n
+}
+
 func eventAttempts(t *testing.T, database *store.Store, id int64) (attempts int, published bool) {
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `

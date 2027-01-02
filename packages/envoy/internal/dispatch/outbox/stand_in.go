@@ -32,7 +32,7 @@ func routedEnvelope(send *chainSend) contracts.Envelope {
 		protected = protected.OnTopic(send.dest.wakes)
 	}
 	routed.Payload = protected.AddTo(routed.Payload)
-	return routed
+	return classifyPlannedSessionCopy(send, routed)
 }
 
 func (d Deps) replaceRefused(send *chainSend, err error) {
@@ -43,6 +43,9 @@ func (d Deps) replaceRefused(send *chainSend, err error) {
 }
 
 func standInEnvelope(item contracts.Envelope) contracts.Envelope {
+	if manifest, feed, _ := contracts.DispatchControllerFeedManifest(item); feed {
+		return manifest
+	}
 	item.Payload = model.StandInFrame(item.Payload)
 	return item
 }

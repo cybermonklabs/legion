@@ -250,8 +250,7 @@ const (
 func TestTheOutboxPublishesEachEventOnceAcrossBothProcesses(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
-	rig := newSessionRig(t, pair.nats)
+	pair, rig := startGatedOutboxPair(t)
 	conn := rig.conn
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {

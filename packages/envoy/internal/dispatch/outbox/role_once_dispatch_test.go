@@ -66,6 +66,60 @@ func (p *oncePrograms) openDatabase(t *testing.T) *onceDatabase {
 	return d
 }
 
+func (p *oncePrograms) admitControllerDelivery(t *testing.T) {
+	t.Helper()
+	gate := store.NewControllerDeliveryGate(storetest.Open(t).Pool)
+	noError(t, "initialize the controller delivery gate", gate.Initialize(testwait.Context(t), nil))
+	sub, err := p.stream.ServeControllerDelivery(context.Background(), func(ctx context.Context, operation string, data []byte) envoybustest.ControllerDeliveryAnswer {
+		switch operation {
+		case envoybustest.ControllerDeliveryStateOperation:
+			return onceAdmission(data, func(req envoybustest.ControllerDeliveryStateRequest) (any, error) {
+				return gate.State(ctx, req.SessionID)
+			})
+		case envoybustest.ControllerDeliveryReserveOperation:
+			return onceAdmission(data, func(req envoybustest.ControllerDeliveryReserveRequest) (any, error) {
+				return struct{}{}, gate.Reserve(ctx, req.SessionID, req.Epoch, req.Permit)
+			})
+		case envoybustest.ControllerDeliveryFinishOperation:
+			return onceAdmission(data, func(req envoybustest.ControllerDeliveryFinishRequest) (any, error) {
+				return struct{}{}, gate.FinishReservation(ctx, req.Permit, req.Result)
+			})
+		case envoybustest.ControllerDeliveryBatchReserveOperation:
+			return onceAdmission(data, func(req envoybustest.ControllerDeliveryBatchReserveRequest) (any, error) {
+				return gate.ReserveBatch(ctx, req.Reservations)
+			})
+		case envoybustest.ControllerDeliveryBatchFinishOperation:
+			return onceAdmission(data, func(req envoybustest.ControllerDeliveryBatchFinishRequest) (any, error) {
+				return struct{}{}, gate.FinishBatch(ctx, req.Results)
+			})
+		}
+		return envoybustest.ControllerDeliveryAnswer{Error: "unknown controller delivery operation"}
+	})
+	noError(t, "serve the controller delivery admission", err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	noError(t, "flush the controller delivery admission's subscription", p.stream.Connection().FlushWithContext(testwait.Context(t)))
+}
+
+func onceAdmission[Request any](data []byte, run func(Request) (any, error)) envoybustest.ControllerDeliveryAnswer {
+	var req Request
+	if err := json.Unmarshal(data, &req); err != nil {
+		return envoybustest.ControllerDeliveryAnswer{Error: "invalid controller delivery request"}
+	}
+	value, err := run(req)
+	if err != nil {
+		answer := envoybustest.ControllerDeliveryAnswer{Error: err.Error()}
+		if errors.Is(err, store.ErrControllerDeliveryMember) {
+			answer.Code = "ineligible"
+		}
+		return answer
+	}
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return envoybustest.ControllerDeliveryAnswer{Error: "cannot encode controller delivery result"}
+	}
+	return envoybustest.ControllerDeliveryAnswer{Value: encoded}
+}
+
 func (d *onceDatabase) exec(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	if _, err := d.store.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -164,7 +218,7 @@ func startDispatch(t *testing.T, d *onceDatabase, service bool) *onceDispatch {
 		Store: d.store, Publisher: cutPublisher{client, dispatch.losing}, Broker: dispatch.broker,
 		RoleClaims: holders, Sessions: holders, KeptLanes: client,
 		Intents: background.RelayIntent, Undelivered: background.Undelivered, RoleSender: sender,
-		Logger: logger,
+		Logger: logger, ControllerDeliveryGate: true,
 	})
 	return dispatch
 }

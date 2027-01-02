@@ -373,6 +373,7 @@ describe("a start keeps what the session follows", () => {
 const personRemoves = (topics: readonly string[]): string => {
   const by = { kind: "user", id: "alice" };
   return sessionMail("removal", {
+    controller_delivery: "deliberate",
     source: "dispatch",
     payload: JSON.stringify({
       issue_key: "LEGION-1",

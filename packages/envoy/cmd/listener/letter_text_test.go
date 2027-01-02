@@ -173,7 +173,7 @@ func TestASecondHandOversLetterNamesTheSessionTheSenderAddressed(t *testing.T) {
 
 func testASecondHandOversLetterNamesTheSessionTheSenderAddressed(t *testing.T, options ...bus.ConnectOption) {
 	const role, first, second, third, sender = "letter-hops", "ses_letter_first", "ses_letter_second", "ses_letter_third", "ses_letter_hop_sender"
-	rig := newSizedRig(t, options...)
+	rig := newAdmittedSizedRig(t, options...)
 	subject := formSubject(t, "INFRA", first)
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(first), "letter-hops-"+id.New())
 	item.SourceSession, item.Payload = sender, "the message of two hops"
@@ -219,7 +219,7 @@ func testTheLetterOfACopyThatLostItsAddresseeNamesNoSession(t *testing.T, option
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newSizedRig(t, options...)
+			rig := newAdmittedSizedRig(t, options...)
 			keyed := rig.harness.client.UsesKeyedMessageIDs()
 			own, first := contracts.LegacyAgentSubject(addressed), contracts.LegacyAgentSubject(row.hops[0])
 			item := listenerTestEnvelope(own, "letter-lost-"+id.New())
@@ -284,7 +284,7 @@ func testTheLetterOfACopyThatLostItsAddresseeNamesNoSession(t *testing.T, option
 func TestARepeatedRoleMessageWhoseSubjectAloneNamesItsProjectIsRefusedEachTime(t *testing.T) {
 	t.Parallel()
 	const role, holder, sender = "letter-repeat", "ses_repeat_holder", "ses_letter_repeat_sender"
-	rig := newSizedRig(t)
+	rig := newAdmittedSizedRig(t)
 	subject := contracts.RoleTopicPrefix + "PRIV." + role
 	item := listenerCopy(role, sender, "the message")
 	item.DedupeKey += strings.Repeat("k", 200)
@@ -348,7 +348,7 @@ func TestTheLetterOfAMessagesFirstHandOverNamesTheSessionItWasSentTo(t *testing.
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				t.Parallel()
-				rig := newSizedRig(t, options...)
+				rig := newAdmittedSizedRig(t, options...)
 				keyed, summary := rig.harness.client.UsesKeyedMessageIDs(), row.clear
 				if keyed {
 					summary = row.keyed

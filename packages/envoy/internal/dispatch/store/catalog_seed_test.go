@@ -101,6 +101,9 @@ var catalogSeedValues = map[string]catalogSeedEntry{
 	"going_runs.mode":           {literal: "'ask'"},
 	"going_runs.state":          {literal: "'queued'"},
 	"handoffs.phase":            {literal: "'implement'"},
+	"historical_dispatch_mail": {
+		rows: []map[string]string{{"delivered_sequence": "2"}},
+	},
 	"issue_links": {
 		rows: []map[string]string{
 			{"target_key": "(select max(key) from issues)"},

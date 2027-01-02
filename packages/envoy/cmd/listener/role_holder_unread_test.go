@@ -33,6 +33,7 @@ func TestAnAnswerWhoseReadOfTheRolesHolderFailedNamesTheRoleAlone(t *testing.T) 
 		return string(encoded)
 	}
 	marked := func(fields map[string]any) *http.Request {
+		fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 		request := postJSON("/v1/messages/send", body(fields))
 		return request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))
 	}

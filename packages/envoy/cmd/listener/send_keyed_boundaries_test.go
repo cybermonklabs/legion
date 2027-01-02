@@ -30,10 +30,11 @@ import (
 
 func keyedBoundaryDispatchRequest(ctx context.Context, target, role, key, keepFor string) *http.Request {
 	fields := map[string]any{
-		"target_session":  target,
-		"source":          "dispatch",
-		"message":         "for the role's recipient",
-		"idempotency_key": key,
+		"target_session":      target,
+		"source":              "dispatch",
+		"message":             "for the role's recipient",
+		"idempotency_key":     key,
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}
 	if role != "" {
 		fields["role"] = role

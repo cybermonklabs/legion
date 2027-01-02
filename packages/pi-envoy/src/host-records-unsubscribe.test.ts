@@ -53,6 +53,7 @@ const requestNow = (): UnsubscribeRequest => ({
 const by = { kind: "user", id: "alice" };
 const removalNotice = (askedAt = Date.now()) =>
   sessionMail("removal", {
+    controller_delivery: "deliberate",
     event_id: EVENT,
     source: "dispatch",
     payload: JSON.stringify({

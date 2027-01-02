@@ -66,7 +66,7 @@ func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject str
 	if p.msgID == "" {
 		return forwarded, bus.KeyedMsgID(forwarded, subject), p.keep
 	}
-	frame, keep := sentAgain(p.frame, p.keep, resolvedAt)
+	frame, keep := sentAgain(classifyLegacyRoleCopy(p.frame, roleframe.RoleOf(p.frame)), p.keep, resolvedAt)
 	if holder == p.holder {
 		return frame, p.msgID, keep
 	}
@@ -190,6 +190,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	if role = roleframe.RoleOf(frame); role == "" {
 		return false, nil
 	}
+	frame = classifyLegacyRoleCopy(frame, role)
 	if cfg.edge != nil {
 		return false, fmt.Errorf("%w: the frame at sequence %d was stored late, and an edge listener stores no copy on role %s's kept lane to ask the stream whether it was withdrawn",
 			errLateFrameUnsettled, seq, role)

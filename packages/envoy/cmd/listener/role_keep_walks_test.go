@@ -831,9 +831,9 @@ func TestAFarClaimIsServedBetweenTwoReadsOfASweepsWalk(t *testing.T) {
 	testwait.Eventually(t, "the sweep's wake report of role "+ahead, func() bool {
 		return len(sweptRoleWakes(t, harness.client, ahead)) == 1
 	})
-	if walk := endedKeptWalk(t, walking); walk.through != walk.end.Sequence || len(walk.lanes[ahead][0]) != 1 || len(walk.lanes[claimed][0]) != 3 {
+	if walk := endedKeptWalk(t, walking); walk.through != walk.end.Sequence || len(walk.lanes[ahead][keptLane{role: ahead}]) != 1 || len(walk.lanes[claimed][keptLane{role: claimed}]) != 3 {
 		t.Errorf("the sweep's walk ended at %d of %d with %d copies of role %s and %d of role %s, want the whole stretch with 1 and 3: a claim served in between takes none of them away",
-			walk.through, walk.end.Sequence, len(walk.lanes[ahead][0]), ahead, len(walk.lanes[claimed][0]), claimed)
+			walk.through, walk.end.Sequence, len(walk.lanes[ahead][keptLane{role: ahead}]), ahead, len(walk.lanes[claimed][keptLane{role: claimed}]), claimed)
 	}
 }
 

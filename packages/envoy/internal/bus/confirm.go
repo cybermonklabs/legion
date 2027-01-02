@@ -75,9 +75,17 @@ func (c *Client) publishConfirmedOn(ctx, requestCtx context.Context, watch connW
 
 func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch connWatch, msg *nats.Msg) (wentOut bool, err error) {
 	c.beforeConfirmedPublishForTest(requestCtx)
+	publish := func(msg *nats.Msg) error {
+		return publishUnder(requestCtx, watch.conn, msg)
+	}
+	if watch.beforePublish != nil || watch.onPublish != nil {
+		publish = func(msg *nats.Msg) error {
+			return publishWatchedMessage(requestCtx, watch, msg)
+		}
+	}
 	sent, watched := ctx.Value(requestSentKey{}).(*atomic.Bool)
 	err = c.publishConfirmedWith(requestCtx, c.lockHeld(requestCtx), watch.conn, msg, func(msg *nats.Msg) error {
-		err := publishUnder(requestCtx, watch.conn, msg)
+		err := publish(msg)
 		wentOut = err == nil || mayHaveGoneOut(err)
 		if watched && wentOut {
 			sent.Store(true)
@@ -110,6 +118,23 @@ func (c *Client) publishConfirmedNoting(ctx, requestCtx context.Context, watch c
 		return wentOut, err
 	}
 	return wentOut, fmt.Errorf("bus: request to %q: %w", msg.Subject, c.lostOrClosed(err, !flushed))
+}
+
+func publishWatchedMessage(ctx context.Context, watch connWatch, msg *nats.Msg) error {
+	if watch.beforePublish != nil {
+		if err := watch.beforePublish(); err != nil {
+			return unsentBy(err)
+		}
+	}
+	deadline, _ := ctx.Deadline()
+	if err := windowSpent(ctx, deadline); err != nil {
+		return unsentBy(windowEndedBeforePublish{err})
+	}
+	err := watch.conn.PublishMsg(msg)
+	if watch.onPublish != nil {
+		watch.onPublish(err)
+	}
+	return err
 }
 
 func windowSpent(ctx context.Context, deadline time.Time) error {

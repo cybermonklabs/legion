@@ -260,7 +260,7 @@ func TestTheRelayTakesNoRoleFromAnAgentSubjectsEnvelope(t *testing.T) {
 		msg := bus.SessionMessage{Subject: subject, Data: marshalListenerEnvelope(t, item),
 			StreamSeq: seq, Delivered: 1, StoredAt: time.Now(), SessionAcker: &failingAcker{}}
 		frame, _ := copyrules.ReadStoredFrame(msg.Subject, msg.Data)
-		return relays.judgeCheckedFrame(ctx, reader, "stream-1", msg, frame, framePasses(), nil)
+		return relays.judgeCheckedFrame(ctx, reader, "stream-1", msg, frame, framePasses(), nil, nil)
 	}
 	byTopic := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "named-relay-topic-"+id.New())
 	byMark := listenerTestEnvelope(own, "named-relay-mark-"+id.New())

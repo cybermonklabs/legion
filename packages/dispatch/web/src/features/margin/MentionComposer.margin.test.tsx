@@ -8,6 +8,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import {
@@ -20,6 +21,7 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import type { RecordMarkPlacement } from "../doc/editor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import { Margin } from "./Margin";
 import {
   BRIDGE_BIND_WAIT_MS,
@@ -734,6 +736,40 @@ test("the composer never shows the server's words between the re-mark and the re
     await waitFor(() => expect(createComment).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByText(REANCHOR_IN_PROGRESS("comment"))).toBeNull());
   } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("a re-anchor whose earlier try cannot be retired says the earlier try is kept, and sends nothing more", async () => {
+  const user = userEvent.setup();
+  let restore = () => {};
+  const bridge = stubDocumentBridge(specArtifact.id, {
+    remarkMark: (_markId, _kind, quote, placement) => ({
+      markId: "m-2",
+      placement: placement ?? null,
+      quote,
+    }),
+    whenSent: async () => {
+      restore = installRefusingCloses();
+    },
+  });
+  const createComment = spyOn(api, "createComment").mockRejectedValue(ANCHOR_MISSING);
+  const view = renderMarginCompose(bridge);
+
+  try {
+    const composer = await sendMarginComment(user, "Please revise.");
+    await waitFor(() => expect(within(composer).getByText(EARLIER_TRY_KEPT_TEXT)).toBeTruthy());
+    await act(async () => {
+      await new Promise((done) => setTimeout(done, 0));
+    });
+    expect(within(composer).queryByText(REANCHOR_IN_PROGRESS("comment"))).toBeNull();
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(within(composer).getByLabelText<HTMLTextAreaElement>("Comment").value).toBe(
+      "Please revise."
+    );
+  } finally {
+    restore();
     view.unmount();
     createComment.mockRestore();
   }

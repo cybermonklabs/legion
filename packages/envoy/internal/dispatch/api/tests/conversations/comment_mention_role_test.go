@@ -15,75 +15,99 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// The route moves through the API between an earlier event's record and a later mention, and the
-// mention still comes after the earlier event. The issue is routed to s2, a person's comment is
-// sent to the topic family but its route send to s2 is refused, so the outbox records it owing
-// s2's subject and backs it off. A person then moves the route to s1 (PATCH, the one write of
-// issues.route, which appends issue.updated in the same transaction) and writes a comment that
-// mentions s1. s1 follows no topic family, so it takes the earlier event only when the outbox
-// sends it to s1 as the route on its retry; the mention's send waits until then.
+// The route moves through the API between an earlier event's record and a later comment. The issue
+// is routed to s2, a person's comment is sent to the topic family but its route send to s2 is
+// refused, so the outbox records it owing s2's subject as routine debt and backs it off. A person
+// then moves the route to s1 (PATCH, the one write of issues.route, which appends issue.updated in
+// the same transaction) and writes a later comment. s1 follows no topic family, so it takes the
+// earlier event only when the outbox sends it to s1 as the route on its retry. A comment that
+// mentions s1 addresses s1 deliberately, and routine debt does not hold a deliberate copy
+// (copyrule.DeliberateHolder): the mention reaches s1 first, and the earlier event's routine copy
+// still reaches s1 once, after it. The control's later comment mentions no one, so its copy to s1 is
+// a routine route copy, and it waits behind the earlier event.
 // Only unmarked events follow a route that changes after commit.
-func TestAMentionWaitsBehindAnEarlierEventWhoseRouteMovedToItsSession(t *testing.T) {
+func TestADeliberateMentionDoesNotWaitBehindAnEarlierEventsRoutineCopyWhoseRouteMovedToItsSession(t *testing.T) {
 	t.Parallel()
-	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
-	listener, state := apitest.NewMentionListener(t)
-	handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		EnvoyURL: listener.URL, EnvoyTimeout: 30 * time.Second,
-	})
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A route that moves", "before")
-	route := func(to string) {
-		t.Helper()
-		if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
-			"route": to,
-		}, "alice"); patched.Code != http.StatusOK {
-			t.Fatalf("route %s: status=%d body=%s", to, patched.Code, patched.Body.String())
-		}
-	}
-	route("session:s2")
-	view := &sessionView{}
-	state.Mu.Lock()
-	state.Landed = view.mentionLanded
-	state.Mu.Unlock()
-	testserver.RunOutboxBeside(t, deps, view)
-	apitest.WaitUntil(t, "the issue's first events published", func() bool {
-		return apitest.UnpublishedEvents(t, database, issue.Key) == 0
-	})
+	for _, tc := range []struct {
+		name    string
+		mention bool
+	}{
+		{name: "a comment that mentions s1 reaches s1 before the earlier event", mention: true},
+		{name: "control: a comment that mentions no one reaches s1 after the earlier event"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
+			listener, state := apitest.NewMentionListener(t)
+			handler, database, deps, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+				EnvoyURL: listener.URL, EnvoyTimeout: 30 * time.Second, ControllerDeliveryGate: true,
+			})
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A route that moves", "before")
+			route := func(to string) {
+				t.Helper()
+				if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
+					"route": to,
+				}, "alice"); patched.Code != http.StatusOK {
+					t.Fatalf("route %s: status=%d body=%s", to, patched.Code, patched.Body.String())
+				}
+			}
+			route("session:s2")
+			view := &sessionView{}
+			state.Mu.Lock()
+			state.Landed = view.mentionLanded
+			state.Mu.Unlock()
+			testserver.RunAdmittedOutboxBeside(t, deps, view)
+			apitest.WaitUntil(t, "the issue's first events published", func() bool {
+				return apitest.UnpublishedEvents(t, database, issue.Key) == 0
+			})
 
-	view.mu.Lock()
-	view.refused = contracts.LegacyAgentSubject("s2")
-	view.mu.Unlock()
-	earlierComment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": "the earlier event, by a person",
-	}))
-	earlier := apitest.CommentEventID(t, database, earlierComment.ID)
-	apitest.Unmark(t, database, earlier)
-	apitest.WaitUntil(t, "the earlier event's route send backed off", func() bool {
-		attempts, _ := eventAttempts(t, database, earlier)
-		return attempts > 0
-	})
+			view.mu.Lock()
+			view.refused = contracts.LegacyAgentSubject("s2")
+			view.mu.Unlock()
+			earlierComment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
+				"body": "the earlier event, by a person",
+			}))
+			earlier := apitest.CommentEventID(t, database, earlierComment.ID)
+			apitest.Unmark(t, database, earlier)
+			apitest.WaitUntil(t, "the earlier event's route send backed off", func() bool {
+				attempts, _ := eventAttempts(t, database, earlier)
+				return attempts > 0
+			})
 
-	route("session:s1")
-	const body = "the comment that mentions s1"
-	mention := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, map[string]any{
-		"body": body, "mentions": []map[string]any{{"target": "session:s1"}},
-	}))
-	comment := apitest.CommentEventID(t, database, mention.ID)
-	apitest.WaitUntil(t, "every event of the issue published and the mention settled", func() bool {
-		settled := true
-		for _, attempt := range testserver.WaitForCommentDeliveries(t, database, mention.ID, "the mention's attempts", func([]model.CommentDelivery) bool { return true }) {
-			settled = settled && attempt.State != "pending"
-		}
-		return settled && apitest.UnpublishedEvents(t, database, issue.Key) == 0
-	})
+			route("session:s1")
+			body := "the comment that mentions no one"
+			input, wantOwn := map[string]any{"body": body}, []string{contracts.LegacyAgentSubject("s1")}
+			if tc.mention {
+				body = "the comment that mentions s1"
+				input, wantOwn = map[string]any{"body": body, "mentions": []map[string]any{{"target": "session:s1"}}}, []string{mentionChannel}
+			}
+			later := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue.Key, input))
+			comment := apitest.CommentEventID(t, database, later.ID)
+			want := []int64{earlier, comment}
+			if tc.mention {
+				want = []int64{comment, earlier}
+			}
+			apitest.WaitUntil(t, "every event of the issue published and the mention settled", func() bool {
+				settled := true
+				for _, attempt := range testserver.WaitForCommentDeliveries(t, database, later.ID, "the mention's attempts", func([]model.CommentDelivery) bool { return true }) {
+					settled = settled && attempt.State != "pending"
+				}
+				return settled && apitest.UnpublishedEvents(t, database, issue.Key) == 0
+			})
 
-	taken, own := view.Order([]int64{earlier, comment}, map[string]int64{body: comment}, comment)
-	t.Logf("s1 takes %v (want %v), the comment's copies on s1's own channels: %v", taken, []int64{earlier, comment}, own)
-	t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
-	if !slices.Equal(taken, []int64{earlier, comment}) {
-		t.Fatalf("s1 took %v, want the earlier event, whose route moved to s1, before the mention %v", taken, []int64{earlier, comment})
-	}
-	if !slices.Equal(own, []string{mentionChannel}) {
-		t.Fatalf("the comment reached s1 on its own channels as %v, want once, by the mention", own)
+			taken, own := view.Order([]int64{earlier, comment}, map[string]int64{body: comment}, comment)
+			t.Logf("s1 takes %v (want %v), the comment's copies on s1's own channels: %v", taken, want, own)
+			t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
+			if !slices.Equal(taken, want) {
+				t.Fatalf("s1 took %v, want %v: the earlier event's route moved to s1, and the later comment's copy waits behind it only when it is routine", taken, want)
+			}
+			if copies := view.copiesOf(earlier, contracts.LegacyAgentSubject("s1")); copies != 1 {
+				t.Fatalf("the earlier event reached s1 %d times, want once, by its route on its retry", copies)
+			}
+			if !slices.Equal(own, wantOwn) {
+				t.Fatalf("the comment reached s1 on its own channels as %v, want once, as %v", own, wantOwn)
+			}
+		})
 	}
 }
 

@@ -13,8 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
-
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -23,29 +21,9 @@ const ParentDepthCap = refs.IssueDepthCap
 
 var ParentDepthCapSQL = strconv.Itoa(ParentDepthCap)
 
-var LegionManagedStatusSQL = legionWalkSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
+var LegionManagedStatusSQL = refs.LegionManagedIssueSQL(`select i.key, i.parent_key, i.labels, i.project_key, 0 as depth from issues i where i.key = $1`)
 
-var LegionManagedStatusOfRowSQL = legionWalkSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
-
-func IssueChainSQL(start string) string {
-	return `chain as (
-		select s.key, s.parent_key, s.labels collate "C" as labels, s.project_key, s.depth from (
-			` + start + `
-		) s
-		union
-		select p.key, p.parent_key, p.labels collate "C", c.project_key, c.depth + 1
-		from issues p join chain c on p.key = c.parent_key and p.project_key = c.project_key
-		where c.depth < ` + ParentDepthCapSQL + `
-	)`
-}
-
-func legionWalkSQL(start string) string {
-	return `with recursive ` + IssueChainSQL(start) + ` select ` + legionOnChainSQL
-}
-
-const legionOnChainSQL = `exists (
-		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
-	)`
+var LegionManagedStatusOfRowSQL = refs.LegionManagedIssueSQL(`select null::text as key, $1::text as parent_key, $2::text[] as labels, $3::text as project_key, 0 as depth`)
 
 func LegionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	return LegionManagedStatusBy(ctx, tx, LegionManagedStatusSQL, key)

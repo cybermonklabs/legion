@@ -67,7 +67,7 @@ func TestASessionCopyLeavesRoomWhenItsConnectionLearnsASmallerLimit(t *testing.T
 				}
 			}
 			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
-			item := sizeEnvelope(subject, sizedPayload(t, subject, smaller-native.OriginHeaderRoomBytes-header+1))
+			item := forwardSizeEnvelope(subject, sizedPayloadOf(t, forwardSizeEnvelope, subject, smaller-native.OriginHeaderRoomBytes-header+1))
 			result := make(chan error, 1)
 			go func() {
 				_, err := client.PublishSessionCopy(testnats.Context(t), subject, item, msgID)

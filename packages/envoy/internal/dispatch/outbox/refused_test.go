@@ -71,6 +71,10 @@ func (p *refusingPublisher) Request(_ string, item contracts.Envelope, _ envoybu
 	return answered(p.Publish(item))
 }
 
+func (p *refusingPublisher) PublishAutomaticEnvelope(_ context.Context, _, _ string, item contracts.Envelope, _ string, _ envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return envoybustest.StoredAck{}, p.Publish(item)
+}
+
 func (p *refusingPublisher) allow() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,7 +167,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		seedIssue(t, database, "T-1", &route)
 		event := message(t, database, broker)
 		publisher := &refusingPublisher{refuse: issueTopic, attempts: map[string]int{}}
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker}))
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -216,7 +220,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 			attempts: map[string]int{},
 		}
 		shifted, _ := frozenDatabaseClock(t, database)
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 
@@ -265,7 +269,7 @@ func TestARefusedDestinationIsRecordedAsFailed(t *testing.T) {
 		event := message(t, database, broker)
 		publisher := &refusingPublisher{fail: issueTopic, failure: envoybustest.ErrStreamFull, attempts: map[string]int{}}
 		shifted, _ := frozenDatabaseClock(t, database)
-		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker}))
+		deps, registry := countingRefusals(withHeldRoles(Deps{Store: shifted, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}))
 
 		holding(t, deps).scan(context.Background(), unfenced{})
 

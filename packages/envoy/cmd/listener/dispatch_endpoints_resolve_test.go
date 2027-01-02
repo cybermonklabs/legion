@@ -36,7 +36,9 @@ import (
 const steerPayload = `{"event":{"id":0,"issue_key":"CORE-1"},"delivery":{"attempt":1,"mode":"steer"}}`
 
 func dispatchItem(sessionID string) contracts.Envelope {
-	return contracts.AgentSendEnvelope(sessionID, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
+	item := contracts.AgentSendEnvelope(sessionID, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return item
 }
 
 func resolveRequest(item contracts.Envelope, sessionID string, changes ...map[string]any) map[string]any {
@@ -332,7 +334,8 @@ func TestTheSendRouteAndTheResolveDecideOneSendAlike(t *testing.T) {
 				item.Topic = topic
 				rig.requireOutcome(t, "the resolve", resolveRequest(item, row.sessionID, map[string]any{"subject": subject}), row.outcome)
 
-				request := sendRequest(t, row.sessionID, map[string]any{"source": "dispatch", "source_session": "", "payload": steerPayload, "project": project})
+				request := sendRequest(t, row.sessionID, map[string]any{"source": "dispatch", "source_session": "", "payload": steerPayload, "project": project,
+					"controller_delivery": contracts.ControllerDeliveryDeliberate})
 				recorder := httptest.NewRecorder()
 				rig.mux.ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), testDispatchPrincipal)))
 				if recorder.Code != row.status {
@@ -349,7 +352,7 @@ func TestTheSendRouteAndTheResolveDecideOneSendAlike(t *testing.T) {
 
 func (rig *endpointsRig) sendAsDispatch(t *testing.T, sessionID string, fields map[string]any) sendAnswer {
 	t.Helper()
-	body := map[string]any{"source": "dispatch", "source_session": "", "project": ""}
+	body := map[string]any{"source": "dispatch", "source_session": "", "project": "", "controller_delivery": contracts.ControllerDeliveryDeliberate}
 	maps.Copy(body, fields)
 	request := sendRequest(t, sessionID, body)
 	recorder := httptest.NewRecorder()
@@ -627,6 +630,9 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 	const limit, project = sizedCap + native.OriginHeaderRoomBytes, "INFRA"
 	item := func(t *testing.T, sessionID, source, sourceSession, text string) contracts.Envelope {
 		sent := contracts.AgentSendEnvelope(sessionID, uuid.NewString(), contracts.Message{Source: source, SourceSession: sourceSession, Text: text})
+		if source == "dispatch" {
+			sent.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+		}
 		_, topic, err := contracts.DispatchSessionCopyNames(project, sessionID)
 		if err != nil && !isTaskSubagentAddress(sessionID) {
 			t.Fatalf("name the topic of %s in %s: %v", sessionID, project, err)
@@ -638,14 +644,16 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
 			text := bandText(t, func(text string) int {
 				sent := item(t, sessionID, "dispatch", "", text)
-				return storedBytes(nats.Header{nats.MsgIdHdr: {bus.KeyedMsgID(sent, contracts.LegacyAgentSubject(sessionID))}}, marshalListenerEnvelope(t, sent))
+				return storedBytes(nats.Header{nats.MsgIdHdr: {bus.KeyedMsgID(sent, contracts.LegacyAgentSubject(sessionID))}}, marshalListenerEnvelope(t, sent.ForBroker()))
 			}, limit-free)
-			return item(t, sessionID, "dispatch", "", text), map[string]any{"message": text, "source": "dispatch", "project": project}
+			return item(t, sessionID, "dispatch", "", text), map[string]any{"message": text, "source": "dispatch", "project": project,
+				"controller_delivery": contracts.ControllerDeliveryDeliberate}
 		}
 	}
 	from := func(sourceSession string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
 		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
-			return item(t, sessionID, "dispatch", sourceSession, "a message"), map[string]any{"message": "a message", "source": "dispatch", "project": project, "source_session": sourceSession}
+			return item(t, sessionID, "dispatch", sourceSession, "a message"), map[string]any{"message": "a message", "source": "dispatch", "project": project,
+				"source_session": sourceSession, "controller_delivery": contracts.ControllerDeliveryDeliberate}
 		}
 	}
 	by := func(source string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
@@ -664,6 +672,13 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
 			sent, fields := send(t, sessionID)
 			fields["project"] = named
+			return sent, fields
+		}
+	}
+	classed := func(send func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any), class string) func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+		return func(t *testing.T, sessionID string) (contracts.Envelope, map[string]any) {
+			sent, fields := send(t, sessionID)
+			sent.ControllerDelivery, fields["controller_delivery"] = class, class
 			return sent, fields
 		}
 	}
@@ -714,6 +729,8 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 			refused: from(strings.Repeat("\t", 350<<10) + "github"), taken: from("")},
 		{name: "a role that no claim can name", status: http.StatusBadRequest, words: noRole,
 			refused: marked("no.role"), taken: from("")},
+		{name: "a controller class on a message of an agent", status: http.StatusForbidden,
+			refused: classed(by("agent"), contracts.ControllerDeliveryDeliberate), taken: by("agent")},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -774,6 +791,61 @@ func TestTheSendRouteAndTheResolveRefuseOneSendAlikeBeforeTheyAct(t *testing.T) 
 	}
 }
 
+func TestTheResolveTakesADispatchCopyOnlyAsTheSendRouteTakesIt(t *testing.T) {
+	t.Parallel()
+	const agent, control = "ses_class_agent", "ses_class_control"
+	const unavailable, refused = listenerwire.DispatchOutcomeUnavailable, listenerwire.DispatchOutcomeBadRequest
+	for _, gate := range []bool{false, true} {
+		t.Run(fmt.Sprintf("controller_delivery_gate_%t", gate), func(t *testing.T) {
+			t.Parallel()
+			rig := newEndpointsRig(t)
+			rig.deps.delivery.controllerDeliveryGate = gate
+			agents := withLegionAgent(t, rig.deps, legionAgentEntry(agent, "INFRA-204", "implementer"))
+			putLegionAgent(t, agents, legionAgentEntry(control, "INFRA-205", "implementer"))
+			rig.serve(t)
+			automatic, automaticStatus := unavailable, http.StatusServiceUnavailable
+			if gate {
+				automatic, automaticStatus = "", 0
+			}
+			for _, row := range []struct {
+				name, class, outcome string
+				status               int
+			}{
+				{"no class", "", unavailable, http.StatusServiceUnavailable},
+				{"an architect's class", contracts.ControllerDeliveryArchitect, refused, http.StatusBadRequest},
+				{"a routine copy", contracts.ControllerDeliveryRoutine, automatic, automaticStatus},
+				{"a copy of a search", contracts.ControllerDeliverySearch, automatic, automaticStatus},
+			} {
+				item := dispatchItem(agent)
+				item.ControllerDelivery = row.class
+				got := rig.resolve(t, resolveRequest(item, agent))
+				switch row.outcome {
+				case unavailable:
+					requireRefusal(t, "the resolve of "+row.name, got, unavailable, listenerwire.DispatchUnavailableFailed)
+				case refused:
+					requireRefusal(t, "the resolve of "+row.name, got, refused, "")
+				default:
+					if outcome := got["outcome"]; outcome == listenerwire.DispatchOutcomeHandedOff || outcome == unavailable || outcome == refused {
+						t.Errorf("the resolve of %s is answered %v, want an answer that hands nothing to Legion and refuses nothing", row.name, got)
+					}
+				}
+				if row.status != 0 {
+					fields := map[string]any{"target_session": agent, "idempotency_key": uuid.NewString(), "message": "a message", "source": "dispatch"}
+					if row.class != "" {
+						fields["controller_delivery"] = row.class
+					}
+					if answer := inventoryMessageCall(t, rig.mux, "send", fields, true, testDispatchPrincipal); answer.Code != row.status {
+						t.Errorf("the route answers a send of %s %d %.300s, want %d", row.name, answer.Code, answer.Body, row.status)
+					}
+				}
+				rig.requireHandoffs(t, agent, 0)
+			}
+			rig.requireOutcome(t, "control: a deliberate copy", resolveRequest(dispatchItem(control), control), listenerwire.DispatchOutcomeHandedOff)
+			rig.requireHandoffs(t, control, 1)
+		})
+	}
+}
+
 func TestTheResolveRefusesTheSendersThatTheSendRouteRefuses(t *testing.T) {
 	t.Parallel()
 	const agent = "ses_refused_sender_agent"
@@ -797,6 +869,9 @@ func TestTheResolveRefusesTheSendersThatTheSendRouteRefuses(t *testing.T) {
 			} {
 				what := fmt.Sprintf("a send of %+v", row)
 				item := contracts.AgentSendEnvelope(agent, "", contracts.Message{Source: row.source, SourceSession: row.session, Text: "the words of this message"})
+				if row.source == "dispatch" {
+					item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+				}
 				subject, topic, err := contracts.DispatchSessionCopyNames(row.project, agent)
 				if err != nil {
 					t.Fatalf("name the subject of %s: %v", what, err)
@@ -970,6 +1045,7 @@ func TestResolveAnswersTheReceiversEpochForADirectSend(t *testing.T) {
 	const agreed, unresponsive, oldForm, replaced = "ses_epoch_agreed", "ses_epoch_unresponsive", "ses_epoch_old_form", "ses_epoch_replaced"
 	epochs := map[string]string{agreed: receiver(), unresponsive: receiver(), oldForm: "epoch-1", replaced: receiver()}
 	rig := newEndpointsRig(t)
+	rig.deps.delivery.controllerDeliveryGate = true
 	for sessionID, epoch := range epochs {
 		rig.register(t, sessionID, deliveryModes(map[string]any{"delivery": map[string]any{"consumer": true, "epoch": epoch}}))
 		rig.standIn(t, sessionID)
@@ -998,6 +1074,8 @@ func TestResolveAnswersTheReceiversEpochForADirectSend(t *testing.T) {
 	rig.serve(t)
 
 	direct := map[string]any{"direct_send": listenerwire.DirectSend{MessageID: uuid.NewString(), Attempt: 1}}
+	routine := dispatchItem(agreed)
+	routine.ControllerDelivery = contracts.ControllerDeliveryRoutine
 	for _, row := range []struct {
 		name, sessionID string
 		changed         map[string]any
@@ -1009,6 +1087,7 @@ func TestResolveAnswersTheReceiversEpochForADirectSend(t *testing.T) {
 		{"an unresponsive session", unresponsive, direct, nil},
 		{"an epoch of the old form", oldForm, direct, nil},
 		{"a copy behind a new registration", replaced, direct, nil},
+		{"a routine copy", agreed, map[string]any{"direct_send": direct["direct_send"], "envelope": routine}, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := map[string]any{"outcome": listenerwire.DispatchOutcomeConnected}
@@ -1353,12 +1432,14 @@ func TestAResolvedHandOffPastTheFinishedBodyIsRefusedOnlyWhileThatLimitIsOn(t *t
 			}
 			build := func(text string, stamp *contracts.EnvelopeSender) contracts.Envelope {
 				item := contracts.AgentSendEnvelope(agent, "", contracts.Message{Source: "dispatch", SourceSession: sender, Text: text})
-				item.Sender = stamp
+				item.Sender, item.ControllerDelivery = stamp, contracts.ControllerDeliveryDeliberate
 				return item
 			}
-			text := bandText(t, func(text string) int { return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp))) }, copyrules.MaxFinishedBody+1)
+			text := bandText(t, func(text string) int {
+				return readersFormSize(t, marshalListenerEnvelope(t, build(text, stamp).ForBroker()))
+			}, copyrules.MaxFinishedBody+1)
 			item := build(text, nil)
-			if bare := readersFormSize(t, marshalListenerEnvelope(t, item)); bare > copyrules.MaxFinishedBody {
+			if bare := readersFormSize(t, marshalListenerEnvelope(t, item.ForBroker())); bare > copyrules.MaxFinishedBody {
 				t.Fatalf("UNKNOWN: the item takes %d bytes before its stamp, so the hand-off's check is not the one that refuses it", bare)
 			}
 			if !limit {

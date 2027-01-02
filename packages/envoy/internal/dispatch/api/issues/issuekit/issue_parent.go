@@ -221,7 +221,7 @@ var authorityLockChainRead = `select i.parent_key, i.closed_at is not null,
 	from issues i where i.key = $1`
 
 func sameProjectAncestorsTerm(parent, project string) string {
-	return `(with recursive ` + core.IssueChainSQL(`
+	return `(with recursive ` + refs.SameProjectIssueChainSQL(`
 			select p.key, p.parent_key, p.labels, p.project_key, 1 as depth
 			from issues p where p.key = `+parent+` and p.project_key = `+project+`
 		`) + `

@@ -7,6 +7,7 @@
       "topic": "notifications.role._.kept-for-the-mentioned-session",
       "dedupe_key": "dispatch-1",
       "issued_at": 0,
+      "controller_delivery": "routine",
       "mention_dedupe_keys": {
         "ses_mentioned_by_the_held_comment": "agent.ses_mentioned_by_the_held_comment.00000000-0000-4000-8000-000000000001:session:ses_mentioned_by_the_held_comment:steer"
       },

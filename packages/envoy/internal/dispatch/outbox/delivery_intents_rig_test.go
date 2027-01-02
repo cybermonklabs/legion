@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
@@ -147,6 +148,13 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 		Store: rig.database, Publisher: rig.published, Broker: rig.broker, Listen: rig.database.Pool.Listener,
 		RoleClaims: holders, Sessions: holders, Intents: rig.relay, Undelivered: rig.background.Undelivered,
 	}
+}
+
+func (rig *relayRig) admittedDeps(t *testing.T) Deps {
+	t.Helper()
+	deps := rig.deps(t)
+	deps.Publisher, deps.ControllerDeliveryGate = admittedLanes{rig.published}, true
+	return deps
 }
 
 // runRelay runs the rig's outbox until the test ends, its timers on timers where it is set (the
@@ -706,6 +714,21 @@ func (p *lanePublisher) tookOn(topic string, event int64) bool {
 	})
 }
 
+type admittedLanes struct{ *lanePublisher }
+
+func (p admittedLanes) PublishAutomaticEnvelope(
+	ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep,
+) (envoybustest.StoredAck, error) {
+	return p.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+func (p admittedLanes) PublishAutomaticEnvelopeUntil(
+	_ context.Context, _, subject string, item contracts.Envelope, _ string, _ envoybustest.Keep, deadline func() time.Time,
+) (envoybustest.StoredAck, error) {
+	item.Topic = subject
+	return envoybustest.StoredAck{}, <-deadlineWindow{Sender: p.lanePublisher, deadline: deadline}.PublishAsync(item)
+}
+
 // How the stand-in listener answers a send to a session (standInListener.answers).
 const (
 	// answersStored is 200, the session connected, the message stored on its subject once per
@@ -717,6 +740,8 @@ const (
 	// answersOutage is 503 "service starting", a listener that is not up: a transport failure.
 	answersOutage      = "outage"
 	answersMaybeStored = "maybe stored"
+	answersRoleNotKept = "role not kept"
+	answersBtwOnly     = "registered with btw alone"
 )
 
 // standInLastSeen is the last registration the stand-in listener names for every session.
@@ -742,9 +767,10 @@ type standInListener struct {
 	roleOutages map[string]bool
 	// held is the gate of each idempotency key whose sends the stand-in holds (hold), closed
 	// when the test releases it.
-	held      map[string]chan struct{}
-	sends     []standInSend
-	envelopes int
+	held       map[string]chan struct{}
+	refuseSend func(listenerwire.SendRequest) bool
+	sends      []standInSend
+	envelopes  int
 
 	// took, where set, runs on each send once it is recorded. faultOf, where set, is what a read of a
 	// role or a session meets in place of its answer (standInNobody, standInNoAnswer), and lacksMode
@@ -807,6 +833,7 @@ const (
 	sendModeRefused = "refused"
 	sendOutage      = "outage"
 	sendMaybeStored = "maybe stored"
+	sendRoleNotKept = "role not kept"
 	sendKeptPrefix  = "kept for "
 	// sendHeld is a send that arrived under a key the test holds (hold) and is not answered yet.
 	sendHeld = "held"
@@ -820,9 +847,16 @@ func (s standInSend) String() string {
 // as answers says, and the roles holders names, each held by its session.
 func newStandInListener(t *testing.T, answers, holders map[string]string) *standInListener {
 	t.Helper()
+	return newStandInListenerWithRefusal(t, answers, holders, nil)
+}
+
+func newStandInListenerWithRefusal(
+	t *testing.T, answers, holders map[string]string, refuse func(listenerwire.SendRequest) bool,
+) *standInListener {
+	t.Helper()
 	l := &standInListener{
 		lanes: newAgentLanes(), answers: map[string]string{}, holders: map[string]string{}, moves: map[string]uint64{},
-		roleOutages: map[string]bool{}, held: map[string]chan struct{}{},
+		roleOutages: map[string]bool{}, held: map[string]chan struct{}{}, refuseSend: refuse,
 	}
 	maps.Copy(l.answers, answers)
 	maps.Copy(l.holders, holders)
@@ -842,6 +876,9 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 			l.writeRole(w, strings.TrimPrefix(r.URL.Path, "/v1/roles/"))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			l.writeSend(t, w, r)
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send/search-v1":
+			w.Header().Set("Envoy-Search-Send", "1")
+			l.writeSend(t, w, r)
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
 			l.writePublish(t, w, r)
 		default:
@@ -852,6 +889,54 @@ func newStandInListener(t *testing.T, answers, holders map[string]string) *stand
 	t.Cleanup(server.Close)
 	l.url = server.URL
 	return l
+}
+
+// oldHoldListener substitutes only the listener's HTTP/registry. Each send is published to the
+// real stream with the message ID used by AgentSendEnvelope and PublishAckByKeyOn; its response
+// reflects JetStream's actual duplicate acknowledgement. Neither branch decides copies itself.
+func oldHoldListener(t *testing.T, listener *standInListener, js natsgo.JetStreamContext) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+			listener.writeRegistry(w, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			return
+		}
+		if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/send" {
+			http.NotFound(w, r)
+			return
+		}
+		var send listenerwire.SendRequest
+		if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		item := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{
+			Source: send.Source, SourceSession: send.SourceSession, Text: send.Message, Payload: send.Payload,
+		})
+		data, err := json.Marshal(item)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		key := envoybustest.ForwardMsgID(item.DedupeKey, item.Topic)
+		ack, err := js.Publish(item.Topic, data, natsgo.MsgId(key), natsgo.Context(r.Context()))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		answer := sendStored
+		if ack.Duplicate {
+			answer = sendDuplicate
+		}
+		listener.record(standInSend{session: send.TargetSession, key: send.IdempotencyKey, answered: answer})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"event_id": fmt.Sprintf("stored-%d", ack.Sequence), "recipient": send.TargetSession,
+			"recipient_state": dispatchenvoy.StateLive, "state": dispatchenvoy.SendStateConnected,
+			"duplicate": ack.Duplicate,
+		})
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
 }
 
 // standInSessionRow is a running session's registry entry, as GET /v1/sessions and GET
@@ -871,7 +956,7 @@ func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 		return
 	}
 	l.mu.Lock()
-	_, known := l.answers[id]
+	answer, known := l.answers[id]
 	l.mu.Unlock()
 	if !known {
 		w.WriteHeader(http.StatusNotFound)
@@ -880,6 +965,9 @@ func (l *standInListener) writeRegistry(w http.ResponseWriter, id string) {
 	}
 	row := standInSessionRow(id)
 	row["capabilities"] = l.modesOf(id)
+	if answer == answersBtwOnly {
+		row["capabilities"] = []string{"btw"}
+	}
 	_ = json.NewEncoder(w).Encode(row)
 }
 
@@ -930,6 +1018,12 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
+	if r.URL.Path == "/v1/messages/send/search-v1" &&
+		(!send.SearchIntake || send.ControllerDelivery != contracts.ControllerDeliverySearch) {
+		t.Errorf("the versioned Search route received a send with a different class")
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
 	taken := standInSend{session: send.TargetSession, role: send.Role, key: send.IdempotencyKey}
 	if send.Payload != nil {
 		var frame struct {
@@ -958,6 +1052,14 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 	envelope := fmt.Sprintf("envelope-%s-%d", send.TargetSession, l.envelopes)
 	l.mu.Unlock()
 	switch {
+	case l.refuseSend != nil && l.refuseSend(send):
+		taken.answered = sendOutage
+		record(taken)
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(listenerwire.APIError{
+			Code: listenerwire.CodeControllerDeliveryUnavailable, Error: "controller delivery authority is unavailable",
+		})
+		return
 	case answer == answersModeRefused:
 		taken.answered = sendModeRefused
 		record(taken)
@@ -976,6 +1078,19 @@ func (l *standInListener) writeSend(t *testing.T, w http.ResponseWriter, r *http
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"error": "the stream did not acknowledge the publish", "code": listenerwire.CodeMaybeStored,
+		})
+		return
+	case answer == answersRoleNotKept && send.Role != "" && (!held || holder == send.TargetSession):
+		l.mu.Lock()
+		delete(l.holders, send.Role)
+		l.mu.Unlock()
+		taken.answered = sendRoleNotKept
+		record(taken)
+		w.WriteHeader(http.StatusNotFound)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code": listenerwire.CodeRoleNotKept, "reason": "unclaimed",
+			"error": "no holder for role " + send.Role + "; nothing was kept, because the send names no source_session: " +
+				"a kept copy that no session took within its hour would expire with no notice to its sender",
 		})
 		return
 	case send.Role != "" && held && holder != send.TargetSession:

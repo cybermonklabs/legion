@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dedupe"
 	"github.com/sjawhar/envoy/internal/id"
@@ -40,11 +41,12 @@ const (
 
 type passRig struct {
 	*privateRig
-	pass     *rolePass
-	service  *natsgo.Conn
-	token    string
-	logsRead int
-	sends    *clocktest.Fake
+	pass      *rolePass
+	service   *natsgo.Conn
+	token     string
+	logsRead  int
+	sends     *clocktest.Fake
+	authority *controllerdeliverytest.Authority
 }
 
 func newPassRig(t *testing.T, options ...bus.ConnectOption) *passRig {
@@ -61,6 +63,7 @@ func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig
 	t.Helper()
 	rig := &passRig{privateRig: newPrivateRigWith(t, options)}
 	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	rig.authority = rig.admitRoutineForwards(t)
 	rig.token = rig.namedToken(passSender, "INFRA")
 	rig.deps.delivery.logger = rig.harness.config.logger
 	rig.pass = newRolePass(rig.deps, newRolePassGauge(rig.met), newListenerRequests(rig.met), rig.harness.config.logger)
@@ -75,6 +78,31 @@ func newPassRigWith(t *testing.T, slots int, options privateRigOptions) *passRig
 	rig.service = testnats.Connect(t, rig.url, natsgo.CustomInboxPrefix(natsgrant.RoleServiceInbox))
 	t.Cleanup(rig.service.Close)
 	return rig
+}
+
+func (r *privateRig) admitRoutineForwards(t *testing.T) *controllerdeliverytest.Authority {
+	t.Helper()
+	enableRoleFixtureAtomicPublishing(t, r.harness.client)
+	gate := controllerdeliverytest.New()
+	if err := gate.Initialize(testwait.Context(t), nil); err != nil {
+		t.Fatalf("initialize the role delivery gate: %v", err)
+	}
+	serveControllerAuthority(t, r.harness.client, gate)
+	r.deps.delivery.controllerDeliveryGate = true
+	return gate
+}
+
+func (r *passRig) advanceDeliveryEpoch(t *testing.T, session string) {
+	t.Helper()
+	r.authority.AdvanceEpoch(session)
+}
+
+func (r *passRig) publishCopy(ctx context.Context, session, subject string, item contracts.Envelope, msgID string) error {
+	if item.ControllerDelivery != contracts.ControllerDeliveryRoutine || !bus.RequiresControllerDeliveryClass(subject, item) {
+		return r.harness.client.PublishStoredAs(ctx, subject, item, msgID)
+	}
+	_, err := r.harness.client.PublishAutomaticEnvelope(ctx, session, subject, item, msgID, bus.Keep{})
+	return err
 }
 
 func passSession(sessionID string, projects ...string) native.VerifiedDelegatedCaller {
@@ -213,6 +241,9 @@ func routedBody(t *testing.T, item contracts.Envelope, fields map[string]any) st
 	if item.Payload != "" {
 		body["payload"] = item.Payload
 	}
+	if item.ControllerDelivery != "" {
+		body["controller_delivery"] = item.ControllerDelivery
+	}
 	if key, minted := strings.CutPrefix(item.DedupeKey, bus.PublishDedupePrefix); minted {
 		body["idempotency_key"] = key
 	} else {
@@ -332,13 +363,20 @@ func (r *passRig) holdForwards(t *testing.T, matches func(contracts.Envelope) bo
 	waiting, gate := make(chan struct{}), make(chan struct{})
 	var heldOnce, releaseOnce sync.Once
 	delivery := *r.deps.delivery
-	forward := delivery.forwardRole
-	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	forward, publish := delivery.forwardRole, delivery.publishAutomaticEnvelope
+	hold := func(item contracts.Envelope) {
 		if matches(item) {
 			heldOnce.Do(func() { close(waiting) })
 			<-gate
 		}
+	}
+	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+		hold(item)
 		return forward(ctx, subject, item, msgID, timeout, keep)
+	}
+	delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		hold(item)
+		return publish(ctx, session, subject, item, msgID, keep)
 	}
 	r.deps.delivery = &delivery
 	release = func() { releaseOnce.Do(func() { close(gate) }) }
@@ -404,7 +442,12 @@ func (r *passRig) loseAForwardsAck(t *testing.T) (stored <-chan struct{}, releas
 	var lost atomic.Bool
 	holds, gate := make(chan struct{}), make(chan struct{})
 	delivery := *r.deps.delivery
-	forward := delivery.forwardRole
+	forward, publish := delivery.forwardRole, delivery.publishAutomaticEnvelope
+	lose := func() (bus.StoredAck, error) {
+		close(holds)
+		<-gate
+		return bus.StoredAck{}, errPassAckLost
+	}
 	delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		wait, err := forward(ctx, subject, item, msgID, timeout, keep)
 		if err != nil || lost.Swap(true) {
@@ -414,10 +457,15 @@ func (r *passRig) loseAForwardsAck(t *testing.T) (stored <-chan struct{}, releas
 			if ack, err := wait(); err != nil {
 				return ack, err
 			}
-			close(holds)
-			<-gate
-			return bus.StoredAck{}, errPassAckLost
+			return lose()
 		}, nil
+	}
+	delivery.publishAutomatic = func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		ack, err := publish(ctx, session, subject, item, msgID, keep)
+		if err != nil || lost.Swap(true) {
+			return ack, err
+		}
+		return lose()
 	}
 	r.deps.delivery = &delivery
 	release = sync.OnceFunc(func() { close(gate) })

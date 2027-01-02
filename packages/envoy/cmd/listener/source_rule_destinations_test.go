@@ -7,6 +7,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -113,6 +114,7 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 	url := testnats.URL(t)
 	client := sourceRuleClient(t, url, true)
 	rig := newPrivateRigWith(t, privateRigOptions{nakDelay: 20 * time.Millisecond, relay: newRelayRigUnownedOn(t, client, url, relayPauseFirst, relayPauseMax)})
+	rig.admitRoutineForwards(t)
 	owner := startSessionStandIn(t, rig.url, privOwner, answerDone)
 	other := startSessionStandIn(t, rig.url, privIntruder, answerDone)
 	for sid, project := range map[string]string{privOwner: "PRIV", privIntruder: "INFRA"} {
@@ -120,6 +122,7 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 	}
 	rig.makePrivate(t, "PRIV")
 	bustest.CarryPrivateRecords(t, client.JS())
+	enableRoleFixtureAtomicPublishing(t, client)
 	public := contracts.DispatchRecordSubject("PRIV", "PRIV-1", "plan.recorded")
 	private := contracts.PrivateSubject("PRIV", public)
 	record := func(source, topic string) contracts.Envelope {
@@ -133,10 +136,15 @@ func TestSourceRulePrivateRecordsComeFromDispatchAlone(t *testing.T) {
 		for _, source := range []string{"github", "dispatch"} {
 			stored, copied := record(source, topic), record(source, topic)
 			sourceRuleStore(t, client, private, stored, "")
-			sourceRuleStore(t, client, contracts.LegacyAgentSubject(privOwner), copied, private)
-			if source == "dispatch" {
-				genuine = append(genuine, stored, copied)
+			if source != "dispatch" {
+				sourceRuleStore(t, client, contracts.LegacyAgentSubject(privOwner), copied, private)
+				continue
 			}
+			copied.ControllerDelivery = contracts.ControllerDeliveryRoutine
+			if _, err := client.PublishAutomaticEnvelope(sourceRuleContext(t), privOwner, contracts.LegacyAgentSubject(privOwner), copied, "source-rule-"+copied.EventID, bus.Keep{Origin: private}); err != nil {
+				t.Fatal(err)
+			}
+			genuine = append(genuine, stored, copied)
 		}
 	}
 	update := contracts.PrivateSubject("PRIV", "notifications.dispatch.issue.PRIV.PRIV-1.updated")

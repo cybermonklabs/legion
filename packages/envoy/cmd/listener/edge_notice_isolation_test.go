@@ -165,6 +165,10 @@ func (rig *noticeIsolationRig) register(t *testing.T, session string, topics ...
 
 func (rig *noticeIsolationRig) store(t *testing.T, subject, shown string, item contracts.Envelope, lane func(nonce string) (string, error)) (contracts.Envelope, []byte, uint64) {
 	t.Helper()
+	if item.Source == "dispatch" && item.DispatchDeliveryClass() == "" {
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	}
+	item = item.ForBroker()
 	item.EventID = strings.Repeat("<", relayNoticeFieldRunes)
 	item.PayloadSummary = strings.Repeat("s", int(rig.limit)+1024)
 	data := marshalListenerEnvelope(t, item)

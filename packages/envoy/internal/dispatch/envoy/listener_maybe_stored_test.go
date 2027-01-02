@@ -64,6 +64,7 @@ func TestASendWhosePublishWasNeverAcknowledgedIsReadAsMaybeStored(t *testing.T) 
 		tokenFile, _ := identityTokenFile(t)
 		_, err = New(listener.URL, WithClock(clocktest.Held()), WithAccountTokenFile(tokenFile)).Send(t.Context(), SendInput{
 			TargetSession: "ses_maybe_stored", Message: "may be stored", Payload: json.RawMessage(`{}`), IdempotencyKey: "maybe-stored",
+			ControllerDelivery: testDeliberateDelivery,
 		})
 		if served.Load() == 0 {
 			t.Fatalf("the listener served its 503 to no request on %s, and Dispatch's client answered %v", sendRoute, err)

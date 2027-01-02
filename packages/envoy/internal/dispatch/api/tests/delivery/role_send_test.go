@@ -17,9 +17,11 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -507,6 +509,73 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 		}
 	})
 
+	t.Run("a definite no-send preserves the first try past the commit-age bound", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(kind, func(t *testing.T) {
+				post := rig.seed(t, kind)
+				rig.sender.tell(rolesend.Answer{Outcome: rolesend.NotSent},
+					rolesend.Answer{Outcome: rolesend.Delivered, Holder: holder})
+				intent := testserver.IntentOfPost(t, rig.database, post.ID)
+				if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
+					t.Fatalf("UNKNOWN: the definite no-send answered %v, want %v", err, model.ErrFencePassed)
+				}
+				untried := testserver.IntentOfPost(t, rig.database, post.ID)
+				if untried.State != model.IntentPending || untried.AttemptCount != 0 || len(rig.sender.requests()) != 1 {
+					t.Fatalf("UNKNOWN: after the definite no-send, the intent is %+v and the sender got %+v",
+						untried, rig.sender.requests())
+				}
+				if untried.FirstTriedAt != nil {
+					t.Errorf("the definite no-send left a first try at %v", untried.FirstTriedAt)
+				}
+				if _, err := rig.database.Pool.Exec(t.Context(), `
+					update delivery_intents set created_at = now() - interval '25 hours' where id = $1
+				`, intent.ID); err != nil {
+					t.Fatal(err)
+				}
+				requireRelayed(t, rig.server, post.ID)
+				got := testserver.IntentOfPost(t, rig.database, post.ID)
+				if requests := rig.sender.requests(); got.State != model.IntentSent || got.FirstTriedAt == nil || len(requests) != 2 {
+					t.Fatalf("past the old bound, the intent is %+v and the sender got %d requests, want the first acknowledged send", got, len(requests))
+				}
+				key := "publish." + intent.DedupeID
+				requireKeys(t, rig.sender.requests(), post, key, key)
+			})
+		}
+	})
+
+	t.Run("an unrecognized outcome preserves its first try", func(t *testing.T) {
+		t.Parallel()
+		rig := newRoleSendRig(t)
+		rig.reads.set(held)
+		for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
+			t.Run(kind, func(t *testing.T) {
+				post := rig.seed(t, kind)
+				rig.sender.tell(rolesend.Answer{Outcome: "future_outcome"}, rolesend.Answer{Outcome: rolesend.NotSent})
+				intent := testserver.IntentOfPost(t, rig.database, post.ID)
+				if outcome, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), intent, nil, model.Fence{}); err != nil || !outcome.Retry {
+					t.Fatalf("UNKNOWN: the unrecognized outcome answered %+v, %v; want a retry", outcome, err)
+				}
+				first := testserver.IntentOfPost(t, rig.database, post.ID)
+				if first.FirstTriedAt == nil || first.AttemptCount != 1 || len(rig.sender.requests()) != 1 {
+					t.Fatalf("the unrecognized outcome left %+v and %d requests, want a recorded first try", first, len(rig.sender.requests()))
+				}
+				if _, err := api.ServerBackgroundForTest(rig.server).RelayIntent(t.Context(), first, nil, model.Fence{}); !errors.Is(err, model.ErrFencePassed) {
+					t.Fatalf("UNKNOWN: the later definite no-send answered %v, want %v", err, model.ErrFencePassed)
+				}
+				got := testserver.IntentOfPost(t, rig.database, post.ID)
+				if got.FirstTriedAt == nil || !got.FirstTriedAt.Equal(*first.FirstTriedAt) ||
+					got.State != model.IntentPending || got.AttemptCount != 1 {
+					t.Fatalf("after the later no-send, the intent is %+v, want the original first try at %v", got, *first.FirstTriedAt)
+				}
+				key := "publish." + intent.DedupeID
+				requireKeys(t, rig.sender.requests(), post, key, key)
+			})
+		}
+	})
+
 	t.Run("a message for a running session alone", func(t *testing.T) {
 		t.Parallel()
 		rig := newRoleSendRig(t)
@@ -672,6 +741,157 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestReleasedRoleRetryUsesTheRoleAfterAClasslessRefusal(t *testing.T) {
+	t.Parallel()
+	const (
+		gone      = "s-former-gone"
+		noMode    = "s-former-no-steer"
+		successor = "s-current-holder"
+		envelope  = "kept-for-the-current-holder"
+	)
+	classless := func(pin string) string {
+		return `envoy listener: listener returned 503: controller delivery classification "" refused from source "dispatch" session "" event "old-event" to "notifications.agent.` + pin + `"`
+	}
+	for _, row := range []struct {
+		name, pin, lastError string
+		tries                int
+		mention              bool
+		connectedOnly        bool
+		checked              bool
+		recoverRole          bool
+	}{
+		{name: "message_former_holder_gone", pin: gone, lastError: classless(gone), tries: 1, recoverRole: true},
+		{name: "message_former_holder_lost_mode", pin: noMode, lastError: classless(noMode), tries: 1, recoverRole: true},
+		{name: "mention_former_holder_gone", pin: gone, lastError: classless(gone), tries: 1, mention: true, recoverRole: true},
+		{name: "mention_former_holder_lost_mode", pin: noMode, lastError: classless(noMode), tries: 1, mention: true, recoverRole: true},
+		{name: "classless_refusal_for_another_session", pin: noMode, lastError: classless(gone), tries: 1},
+		{name: "another_503", pin: noMode, lastError: "envoy listener: listener returned 503: service starting", tries: 1},
+		{name: "store_unconfirmed", pin: noMode, lastError: conversations.StoreUnconfirmedTextForTest, tries: 1},
+		{name: "earlier_attempt_unaccounted_for", pin: noMode, lastError: classless(noMode), tries: 2},
+		{name: "first_try_unconfirmed", pin: gone},
+		{name: "connected_only", pin: noMode, lastError: classless(noMode), tries: 1, connectedOnly: true},
+		{name: "checked", pin: noMode, lastError: classless(noMode), tries: 1, checked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			registry := &readAsBeforeListener{
+				sessions: map[string]readAsBeforeSession{
+					noMode:    {title: "Former holder", capabilities: []string{"aside"}},
+					successor: {title: "Successor", capabilities: []string{"steer"}},
+				},
+				roles: map[string]string{controllerRole: successor},
+			}
+			var mu sync.Mutex
+			var sends []listenerwire.SendRequest
+			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+row.pin:
+					registry.writeRegistry(w, r)
+				case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+controllerRole:
+					registry.writeRole(w, controllerRole)
+				case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
+					var send listenerwire.SendRequest
+					if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
+						t.Errorf("decode the relay send: %v", err)
+						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					mu.Lock()
+					sends = append(sends, send)
+					mu.Unlock()
+					if send.Role != controllerRole || send.TargetSession != row.pin || send.ConnectedOnly ||
+						send.ControllerDelivery != contracts.ControllerDeliveryDeliberate {
+						w.WriteHeader(http.StatusConflict)
+						_, _ = w.Write([]byte(`{"error":"the send does not let the role's successor take it"}`))
+						return
+					}
+					w.WriteHeader(http.StatusAccepted)
+					_, _ = w.Write([]byte(`{"event_id":"` + envelope + `","recipient":"` + row.pin +
+						`","holder":"` + registry.roles[send.Role] + `","kept":true}`))
+				default:
+					t.Errorf("unexpected listener request %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			testcleanup.Add(t, listener.Close)
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyTimeout: apitest.PastAnyRun})
+			relay := testserver.DirectServer(deps)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A released role delivery", "before").Key
+			target := "role:" + controllerRole
+			kind, keySuffix := listenerwire.DispatchPostMessage, ":steer"
+			pin := `update message_deliveries set session_id = $2, connected_only = $3 where message_id = $1 and attempt = 1`
+			var pinPolicy any = model.ConnectedOnlyColumn(row.connectedOnly)
+			if row.mention {
+				kind, keySuffix = listenerwire.DispatchPostComment, ":"+target+":steer"
+				pin = `update comment_deliveries set session_id = $2 where comment_id = $1 and attempt = 1 and target = $3`
+				pinPolicy = target
+			}
+			post := testserver.SeedKeptAttempt(t, relay, database, issue, kind, target).Post
+			key := post.ID + keySuffix
+			if row.checked {
+				key = legionkit.TaskFixFindingIntentPrefix + "TEST-1:deadbeef:fix:1"
+			}
+			ctx := t.Context()
+			if _, err := database.Pool.Exec(ctx, pin, post.ID, row.pin, pinPolicy); err != nil {
+				t.Fatalf("record the released relay's holder: %v", err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				update delivery_intents set addressee = $2, dedupe_id = $3, attempt_count = $4,
+				    last_error = nullif($5, ''), first_tried_at = now(), created_at = claimed_at,
+				    next_attempt_at = now()
+				where post_id = $1
+			`, post.ID, controllerRole, key, row.tries, row.lastError); err != nil {
+				t.Fatalf("record the released relay's retry state: %v", err)
+			}
+			before := testserver.IntentOfPost(t, database, post.ID)
+			outcome, err := api.ServerBackgroundForTest(relay).RelayIntent(ctx, before, nil, model.Fence{})
+			if err != nil {
+				t.Fatalf("relay the persisted intent: %v", err)
+			}
+			mu.Lock()
+			sent := slices.Clone(sends)
+			mu.Unlock()
+			intents := testserver.IntentsOf(t, database, post.ID)
+			if len(intents) != 1 {
+				t.Fatalf("the message has %d intents, want the original intent alone", len(intents))
+			}
+			after := intents[0]
+			if after.ID != before.ID || after.DedupeID != key || after.Attempt != 1 ||
+				after.FirstTriedAt == nil || !after.FirstTriedAt.Equal(*before.FirstTriedAt) {
+				t.Errorf("the relay changed the intent's identity or first try: before %+v, after %+v", before, after)
+			}
+			attempt := attemptOfPost(t, database, post, 1)
+			if !row.recoverRole {
+				if len(sent) != 0 || attempt.session != row.pin || attempt.envelope != "" {
+					t.Fatalf("the pinned attempt is %+v and the listener received %d sends, want the original pin and no send", attempt, len(sent))
+				}
+				if row.tries == 0 && (after.State != model.IntentPending || after.AttemptCount != 0 || after.LastError != nil) {
+					t.Errorf("reconciling the unanswered first try left %+v, want it pending with no new failure", after)
+				}
+				if row.lastError == conversations.StoreUnconfirmedTextForTest && attempt.failure != conversations.StoreUnconfirmedTextForTest {
+					t.Errorf("the attempt failed as %q, want the earlier unconfirmed store retained", attempt.failure)
+				}
+				if row.checked && after.State != model.IntentFailed {
+					t.Errorf("the checked intent ended %s, want the pinned session's mode refusal", after.State)
+				}
+				return
+			}
+			if len(sent) != 1 {
+				t.Fatalf("the listener received %d sends, want one marked for the role under %q, relay outcome %+v", len(sent), key, outcome)
+			}
+			if send := sent[0]; send.TargetSession != row.pin || send.Role != controllerRole || send.IdempotencyKey != key ||
+				send.ControllerDelivery != contracts.ControllerDeliveryDeliberate || send.ConnectedOnly {
+				t.Errorf("the retry sent to %q for role %q with key %q and class %q, connected only %t",
+					send.TargetSession, send.Role, send.IdempotencyKey, send.ControllerDelivery, send.ConnectedOnly)
+			}
+			if !outcome.Settled || after.State != model.IntentKept || after.AttemptCount != before.AttemptCount ||
+				attempt.state != model.DeliveryStateSent || attempt.session != row.pin || attempt.envelope != envelope {
+				t.Errorf("the original retry ended as %+v, intent %+v and attempt %+v, want a kept copy under the original pin and count",
+					outcome, after, attempt)
+			}
+		})
+	}
 }
 
 func requireKeys(t *testing.T, requests []rolesend.Request, post listenerwire.DispatchPost, keys ...string) {

@@ -41,6 +41,8 @@ var subcommands = []subcommand{
 	{name: "ci-purge", writesLines: true, run: ciPurge},
 	{name: "ci-backfill", writesLines: true, run: ciBackfill},
 	{name: "ci-lane", writesLines: true, run: ciLane},
+	{name: "deliver-historical-mail", writesLines: true, run: deliverHistoricalMail},
+	{name: "serve-historical-mail-custody", run: serveHistoricalMailCustody},
 	{name: "backfill-graph-store", run: func(ctx context.Context, _ []string, env settingValues, stdout, _ io.Writer) int {
 		return backfillGraphStore(ctx, env.get("DATABASE_URL"), stdout)
 	}},

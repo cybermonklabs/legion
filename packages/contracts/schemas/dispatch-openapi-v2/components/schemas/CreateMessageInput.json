@@ -31,6 +31,9 @@
         "string"
       ]
     },
+    "inherit_target": {
+      "type": "boolean"
+    },
     "occurrence": {
       "type": [
         "null",

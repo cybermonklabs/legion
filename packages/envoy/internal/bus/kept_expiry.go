@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -59,29 +60,31 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
 type Keep struct {
-	For         time.Duration
-	Key         string
-	Since       time.Time
-	Receipts    bool
-	Keyed       bool
-	Receipt     KeptReceipt
-	Origin      string
-	Copy        *KeptCopyIdentity
-	CopyInvalid bool
-	WriterCopy  *KeptCopyIdentity
+	For                time.Duration
+	Key                string
+	Since              time.Time
+	Receipts           bool
+	Keyed              bool
+	Receipt            KeptReceipt
+	Origin             string
+	Copy               *KeptCopyIdentity
+	CopyInvalid        bool
+	WriterCopy         *KeptCopyIdentity
+	ForwardUnconfirmed bool
 	// OriginDropped runs before each send of a copy that goes out without Origin, since only that
 	// header took it past the server's max payload, and is given that copy. No header carries it.
 	OriginDropped func(contracts.Envelope)
 }
 
 const (
-	KeptSinceHeader          = "Envoy-Keep-Since"
-	KeptReceiptsHeader       = "Envoy-Keep-Receipts"
-	KeptKeyedHeader          = "Envoy-Keep-Keyed"
-	KeptReceiptIDHeader      = "Envoy-Receipt-Id"
-	KeptReceiptKeyHeader     = "Envoy-Receipt-Key"
-	KeptReceiptRoleHeader    = "Envoy-Receipt-Role"
-	KeptReceiptProjectHeader = "Envoy-Receipt-Project"
+	KeptSinceHeader              = "Envoy-Keep-Since"
+	KeptReceiptsHeader           = "Envoy-Keep-Receipts"
+	KeptKeyedHeader              = "Envoy-Keep-Keyed"
+	KeptReceiptIDHeader          = "Envoy-Receipt-Id"
+	KeptReceiptKeyHeader         = "Envoy-Receipt-Key"
+	KeptReceiptRoleHeader        = "Envoy-Receipt-Role"
+	KeptReceiptProjectHeader     = "Envoy-Receipt-Project"
+	KeptForwardUnconfirmedHeader = "Envoy-Kept-Forward-Unconfirmed"
 )
 
 type KeptReceipt struct {
@@ -110,6 +113,9 @@ func KeepOf(subject string, header nats.Header) Keep {
 	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", Origin: subject}
 	if _, _, kept := ParseKeptRoleSubject(subject); kept {
 		keep.Keyed = header.Get(KeptKeyedHeader) == "true"
+	}
+	if strings.HasPrefix(subject, KeptRoleOrdinaryPrefix+"role.") {
+		keep.ForwardUnconfirmed = header.Get(KeptForwardUnconfirmedHeader) == "true"
 	}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
@@ -150,7 +156,7 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" {
+	if k.Receipts || k.Keyed || k.Receipt.ID != "" || !k.Since.IsZero() || k.Origin != "" || k.ForwardUnconfirmed {
 		if header == nil {
 			header = make(nats.Header, 7)
 		}
@@ -162,6 +168,9 @@ func (k Keep) header() nats.Header {
 		}
 		if k.Keyed {
 			header.Set(KeptKeyedHeader, "true")
+		}
+		if k.ForwardUnconfirmed {
+			header.Set(KeptForwardUnconfirmedHeader, "true")
 		}
 		if k.Receipt.ID != "" {
 			header.Set(KeptReceiptIDHeader, k.Receipt.ID)
@@ -227,6 +236,37 @@ func ClassifyKeptCopy(item contracts.Envelope) KeptCopyKind {
 		return KeptCopySession
 	}
 	return KeptCopyUnanswered
+}
+
+// IsRoutineDispatchRoleCopy identifies the issue route's copies, including
+// copies kept before the outbox checked whether the holder is a controller.
+func IsRoutineDispatchRoleCopy(item contracts.Envelope, role string) bool {
+	if item.Source != "dispatch" || item.SourceEventID == "" {
+		return false
+	}
+	if _, explicit := ParseDispatchPostEventID(item.SourceEventID); explicit {
+		return false
+	}
+	_, numericErr := strconv.ParseUint(item.SourceEventID, 10, 64)
+	if numericErr == nil && item.EventID != "dispatch-"+item.SourceEventID {
+		return false
+	}
+	var event struct {
+		Type     string `json:"type"`
+		IssueKey string `json:"issue_key"`
+		Payload  struct {
+			NamedTargets []string `json:"named_targets"`
+			Restored     bool     `json:"restored"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal([]byte(item.Payload), &event); err != nil {
+		return numericErr == nil
+	}
+	if numericErr != nil && (event.IssueKey == "" || event.Type == "") {
+		return false
+	}
+	return event.Type != "controller.feed" &&
+		(event.Type != "ask.answered" || event.Payload.Restored || !slices.Contains(event.Payload.NamedTargets, "role:"+role))
 }
 
 func ClassifyKeptCopyFor(item contracts.Envelope, keepFor time.Duration) KeptCopyKind {
@@ -343,6 +383,9 @@ type KeptCopyExpiry struct {
 	DroppedAt          int64  `json:"dropped_at"`
 	ForwardUnconfirmed bool   `json:"forward_unconfirmed,omitempty"`
 	KeepFor            string `json:"keep_for,omitempty"`
+
+	DeferredForOrdinaryHolder bool   `json:"deferred_for_ordinary_holder,omitempty"`
+	SourceStreamID            string `json:"source_stream_id,omitempty"`
 }
 
 func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
@@ -354,6 +397,9 @@ func (n KeptCopyExpiry) CopyKind() KeptCopyKind {
 }
 
 func (c *Client) PublishKeptCopyExpiry(ctx context.Context, notice KeptCopyExpiry) error {
+	if notice.DeferredForOrdinaryHolder {
+		return c.publishMarkedExpiry(ctx, notice)
+	}
 	data, err := json.Marshal(notice)
 	if err != nil {
 		return fmt.Errorf("encode the expiry notice of role %s's copy %d: %w", notice.Role, notice.Sequence, err)

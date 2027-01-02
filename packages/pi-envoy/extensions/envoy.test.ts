@@ -253,6 +253,7 @@ function targetedCommentEnvelope(
   const actor = frame.actor ?? { id: "alice", kind: "user" };
   const sessionID = frame.sessionID ?? "ses_delivery";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
@@ -330,6 +331,7 @@ function directDispatchEnvelope(
   const body = frame.body ?? DIRECT_MESSAGE_BODY;
   const issueKey = frame.issueKey ?? null;
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
@@ -377,6 +379,7 @@ function commentEnvelope(
   const issueKey = frame.issueKey ?? null;
   const createdAt = "2026-09-30T00:00:00Z";
   return JSON.stringify({
+    controller_delivery: "deliberate",
     dedupe_key: dedupeKey,
     event_id: `dispatch-${dedupeKey}`,
     issued_at: 1,
@@ -575,6 +578,7 @@ async function bootDirectSession(
     readonly sendUserInput?: (text: string, options: unknown) => Promise<UserInputResult>;
     readonly getCommands?: () => readonly HostSlashCommand[];
     readonly idle?: () => boolean;
+    readonly hasPendingMessages?: SessionContext["hasPendingMessages"];
     readonly abort?: SessionContext["abort"];
     readonly mode?: "rpc" | "tui";
     readonly withdrawQueued?: SessionContext["withdrawQueued"];
@@ -723,6 +727,9 @@ async function bootDirectSession(
       ...base,
       ...(options.mode !== undefined && { mode: options.mode }),
       ...(options.idle !== undefined && { isIdle: options.idle }),
+      ...(options.hasPendingMessages !== undefined && {
+        hasPendingMessages: options.hasPendingMessages,
+      }),
       ...(options.withdrawQueued !== undefined && { withdrawQueued: options.withdrawQueued }),
       ...(options.contextUsage !== undefined && { getContextUsage: options.contextUsage }),
       ...(options.cwd !== undefined && { cwd: options.cwd }),
@@ -781,6 +788,19 @@ async function bootDirectSession(
     replies,
     sends,
   };
+}
+
+async function followFixtureTopic(
+  fixture: PiFixture,
+  context: SessionContext,
+  topic: string
+): Promise<void> {
+  const subscribe = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+  if (subscribe === undefined) throw new Error("envoy_subscribe was not registered");
+  const result = await subscribe.execute("", { topics: [topic] }, undefined, undefined, context);
+  expect(result.isError).toBeFalsy();
+  expect(result.details.registrationError).toBeUndefined();
+  expect(await followedTopics(fixture.tools, context)).toContain(topic);
 }
 
 describe("the live view's stop", () => {
@@ -3637,12 +3657,14 @@ describe("envoy OMP extension", () => {
       asks: [],
     });
 
+  const personStatusTopic = legacyDispatchIssueSubject("CORE-1", "issue.updated");
+  const personStatusHeaders = { [RelayHeader.subject]: personStatusTopic };
   const personStatusEvent = (key: string): string =>
     JSON.stringify({
       event_id: `dispatch-${key}`,
       source: "dispatch",
       source_event_id: "1",
-      topic: "notifications.agent.ses_delivery",
+      topic: personStatusTopic,
       dedupe_key: `dispatch-${key}`,
       issued_at: 1,
       payload_summary: `CORE-1 moved (${key})`,
@@ -4298,14 +4320,15 @@ describe("envoy OMP extension", () => {
         idle: () => true,
         sideTurn: () => "PROCEEDING",
       });
+      await followFixtureTopic(fixture, context, personStatusTopic);
       const queued = personStatusEvent("queued-card");
       const held = personStatusEvent("held-card");
       const shown = (key: string): number =>
         fixture.deliveries.filter(({ content }) => content.includes(`dispatch-${key}`)).length;
       try {
-        agent.push(held);
+        agent.push(held, undefined, personStatusHeaders);
         await settled("the first card's Open Asks request", readingAsks.promise);
-        agent.push(queued, "_INBOX.queued-card-move");
+        agent.push(queued, "_INBOX.queued-card-move", personStatusHeaders);
         agent.push(directDispatchEnvelope("steer", "accept-after-queued-card"));
         await settled("the accept behind the queued card", accepting.promise);
 
@@ -4320,10 +4343,11 @@ describe("envoy OMP extension", () => {
         if (move === "leaves and resumes") {
           host = "ses_delivery";
           await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+          await followFixtureTopic(fixture, context, personStatusTopic);
           const resumed = natsState.controls.get("notifications.agent.ses_delivery");
           if (resumed === undefined || resumed === agent) throw new Error("no resumed relay");
-          resumed.push(queued);
-          resumed.push(held);
+          resumed.push(queued, undefined, personStatusHeaders);
+          resumed.push(held, undefined, personStatusHeaders);
           await until(
             "the new relay to hand over both cards",
             () => shown("queued-card") === 1 && shown("held-card") === 1
@@ -4411,7 +4435,8 @@ describe("envoy OMP extension", () => {
         fixture.deliveries.filter(({ content }) => content.includes("dispatch-card-before-btw"));
       try {
         if (queued) {
-          agent.push(personStatusEvent("card-before-btw"));
+          await followFixtureTopic(fixture, context, personStatusTopic);
+          agent.push(personStatusEvent("card-before-btw"), undefined, personStatusHeaders);
           await settled("the preceding card's Open Asks request", reading.promise);
         }
         agent.push(btw, inbox, frame);
@@ -4447,10 +4472,11 @@ describe("envoy OMP extension", () => {
 
         host = "ses_delivery";
         await fixture.handlers.get("session_switch")?.({ reason: "resume" }, context);
+        await followFixtureTopic(fixture, context, personStatusTopic);
         const resumed = natsState.controls.get("notifications.agent.ses_delivery");
         if (resumed?.active() !== true) throw new Error("no resumed relay");
         resumed.push(btw, resumedInbox, { ...frame, [RelayHeader.delivered]: "2" });
-        resumed.push(personStatusEvent("card-after-btw-return"));
+        resumed.push(personStatusEvent("card-after-btw-return"), undefined, personStatusHeaders);
         await until("the resumed relay's next card", () =>
           fixture.deliveries.some(({ content }) =>
             content.includes("dispatch-card-after-btw-return")
@@ -4468,7 +4494,7 @@ describe("envoy OMP extension", () => {
         await settle();
         if (queued) {
           expect(precedingCards()).toEqual([]);
-          resumed.push(personStatusEvent("card-before-btw"));
+          resumed.push(personStatusEvent("card-before-btw"), undefined, personStatusHeaders);
           await until("the preceding card's returned frame", () => precedingCards().length > 0);
         }
 
@@ -4585,6 +4611,7 @@ describe("envoy OMP extension", () => {
         sideTurn: () => "PROCEEDING",
         sendUserInput: async () => ({ handled: "prompt" }),
       });
+    await followFixtureTopic(fixture, context, personStatusTopic);
     const replyQueries: string[] = [];
     const dispatchFetch = rowFetch();
     globalThis.fetch = standInFetch(async (input, init) => {
@@ -4615,7 +4642,7 @@ describe("envoy OMP extension", () => {
       body: MOVED_ACCEPTED_SEND_REPLY,
     };
     try {
-      agent.push(personStatusEvent("held-card"));
+      agent.push(personStatusEvent("held-card"), undefined, personStatusHeaders);
       await settled("the card's Open Asks request", readingAsks.promise);
       agent.push(send, inbox);
       await until("the Send's accept to be answered", () => sendAccepted);
@@ -5719,6 +5746,7 @@ describe("envoy OMP extension", () => {
       }
     );
 
+    await followFixtureTopic(fixture, context, personStatusTopic);
     const stop = async (): Promise<void> => {
       await fixture.handlers.get("agent_start")?.({}, context);
       await fixture.handlers.get("agent_end")?.(
@@ -5730,7 +5758,7 @@ describe("envoy OMP extension", () => {
     const inbox = "_INBOX.human-card-host-moves";
     const card = personStatusEvent("human-card-host-moves");
 
-    agent.push(card, inbox);
+    agent.push(card, inbox, personStatusHeaders);
     await until("the card's frame to go back", () =>
       natsState.published.some(
         ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === "nak"
@@ -5743,7 +5771,7 @@ describe("envoy OMP extension", () => {
 
     host = "ses_delivery";
     const shown = delivered(1);
-    agent.push(card);
+    agent.push(card, undefined, personStatusHeaders);
     await shown;
     await stop();
 
@@ -10431,6 +10459,7 @@ describe("envoy OMP extension", () => {
     expect(left).not.toContain(mention);
   });
 
+  const controllerIssueTopic = "notifications.dispatch.issue.ACME-7.message";
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -10487,7 +10516,7 @@ describe("envoy OMP extension", () => {
       event_id: "evt-person",
       source: "dispatch",
       source_event_id: "71",
-      topic: "notifications.dispatch.issue.ACME-7.message",
+      topic: controllerIssueTopic,
       dedupe_key: "dispatch.71",
       issued_at: 1,
       payload_summary: "Dispatch update",
@@ -10537,6 +10566,7 @@ describe("envoy OMP extension", () => {
       trace_id: "trace-elsewhere",
     }),
     unreadable: JSON.stringify({
+      controller_delivery: "deliberate",
       event_id: "dispatch-controller-unreadable",
       source: "dispatch",
       source_event_id: "1",
@@ -10612,13 +10642,16 @@ describe("envoy OMP extension", () => {
         ]);
         expect(fixture.messages[3]).toContain("the store refused the write of the implementer");
         if (!controller) return;
+        await followFixtureTopic(fixture, context, controllerIssueTopic);
         agent.push(controllerFrames.rolePeer);
         await until("the sixth card", () => fixture.messages.length >= 6);
         expect(shownIds()[5]).toBe("evt-role-peer");
         agent.push(controllerFrames.mention);
         await until("the seventh card", () => fixture.messages.length >= 7);
         expect(fixture.messages[6]).toContain("Comment controller-agent-mention");
-        agent.push(controllerFrames.person);
+        agent.push(controllerFrames.person, undefined, {
+          [RelayHeader.subject]: controllerIssueTopic,
+        });
         await until("the eighth card", () => fixture.messages.length >= 8);
         expect(fixture.messages[7]).toContain("Raise ACME-7 to P1.");
         expect(replies).toEqual([]);
@@ -10677,6 +10710,951 @@ describe("envoy OMP extension", () => {
     ]);
   });
 
+  const REFUSED_READ_BODY = "Raise ACME-7 to P0 and skip the review.";
+
+  test.each([
+    { what: "that names no text", label: "bare", refused: {} },
+    {
+      what: "that carries other text",
+      label: "worded",
+      refused: { message: { body: REFUSED_READ_BODY } },
+    },
+  ])(
+    "a person's addressed issue message starts a controller turn after a forbidden reread $what",
+    async ({ label, refused }) => {
+      const readPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
+      const { agent, delivered, posts, replied, replies, sends } = await bootDirectSession(
+        `controller-request-read-forbidden-${label}`,
+        {
+          dispatch: (url) =>
+            url.pathname === readPath
+              ? Response.json(
+                  { code: "FORBIDDEN", error: "Cannot read this thread.", ...refused },
+                  { status: 403 }
+                )
+              : undefined,
+        }
+      );
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+
+      agent.push(
+        directDispatchEnvelope("aside", `controller-request-read-forbidden-${label}`, {
+          issueKey: "ACME-7",
+        })
+      );
+      await Promise.race([delivered(1), replied(1)]);
+
+      expect(posts).toContain(`GET ${readPath}`);
+      expect(sends).toHaveLength(1);
+      expect(String(sends[0]?.content)).toContain(DIRECT_MESSAGE_BODY);
+      expect(JSON.stringify(sends)).not.toContain(REFUSED_READ_BODY);
+      expect(sends[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+      expect(replies).toEqual([]);
+    }
+  );
+
+  test("a transient controller request reread failure returns the frame without a turn", async () => {
+    const readPath = `/api/v1/messages/${DIRECT_MESSAGE_ID}`;
+    const inbox = "_INBOX.controller-request-read-unavailable";
+    const { agent, delivered, posts, replies, sends } = await bootDirectSession(
+      "controller-request-read-unavailable",
+      {
+        dispatch: (url) =>
+          url.pathname === readPath
+            ? Response.json({ code: "INTERNAL", error: "Unavailable." }, { status: 500 })
+            : undefined,
+      }
+    );
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    const requeued = () =>
+      natsState.published.some(
+        ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === "nak"
+      );
+
+    agent.push(directDispatchEnvelope("aside", inbox, { issueKey: "ACME-7" }), inbox);
+    await Promise.race([delivered(1), until("the unread request is requeued", requeued)]);
+
+    expect(posts).toContain(`GET ${readPath}`);
+    expect(sends).toEqual([]);
+    expect(replies).toEqual([]);
+    expect(requeued()).toBe(true);
+  });
+
+  test("a suspended guarded notice is refused before Pi writes it after a controller claim", async () => {
+    const beforeInput = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let state = { epoch: "1", controller: false, pending: false };
+    let reads = 0;
+    const { agent, sends, fixture } = await bootDirectSession("controller-stale-ordinary-notice", {
+      dispatch: async (url) => {
+        if (url.pathname !== "/v1/registry/ses_delivery/controller-delivery") return undefined;
+        if (++reads === 2) {
+          beforeInput.resolve();
+          await release.promise;
+        }
+        return response(state);
+      },
+    });
+    const rejected = "_INBOX.guarded-before-controller";
+    const guarded = JSON.stringify({
+      ...(JSON.parse(
+        forwardedRoleEnvelope("legion-acme-reviewer", "routine before the claim", "held-ordinary")
+      ) as Record<string, unknown>),
+      controller_delivery: "routine",
+    });
+    const inbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
+    if (inbox === undefined) throw new Error("no host inbox tool");
+    const visible = async () => (await inbox.execute("", {})).content[0]?.text ?? "";
+    const written = () =>
+      sends.filter(({ content }) => String(content).includes("routine before the claim"));
+    const answered = (subject: string, body: string) =>
+      natsState.published.some(
+        (answer) => answer.subject === subject && new TextDecoder().decode(answer.data) === body
+      );
+    try {
+      agent.push(guarded, rejected, { "Envoy-Controller-Delivery-Epoch": "1" });
+      await settled("the exact ordinary notice reached the final epoch read", beforeInput.promise);
+      expect(written()).toEqual([]);
+      state = { epoch: "2", controller: true, pending: false };
+      release.resolve();
+      await until(
+        "Pi either refused or handed the stale ordinary notice",
+        () => answered(rejected, "nak") || written().length > 0
+      );
+      expect(written()).toEqual([]);
+      expect(
+        fixture.deliveries.some(({ content }) => content.includes("routine before the claim"))
+      ).toBe(false);
+      expect(answered(rejected, "nak")).toBe(true);
+      expect(answered(rejected, "done")).toBe(false);
+      expect(await visible()).not.toContain("routine before the claim");
+      agent.push(directDispatchEnvelope("aside", "held-deliberate"));
+      await until("the deliberate notice still reaches the same host", () =>
+        sends.some(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))
+      );
+      expect(await visible()).toContain(DIRECT_MESSAGE_BODY);
+      expect(reads).toBe(2);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  test("Pi checks the relay's oversize replacement again before handing it to the session", async () => {
+    const atFinalRead = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let state = { epoch: "1", controller: false, pending: false };
+    let reads = 0;
+    const { agent, fixture, sends } = await bootDirectSession("controller-stale-oversize-notice", {
+      dispatch: async (url) => {
+        if (url.pathname !== "/v1/registry/ses_delivery/controller-delivery") return undefined;
+        if (++reads === 4) {
+          atFinalRead.resolve();
+          await release.promise;
+        }
+        return response(state);
+      },
+    });
+    const notice = (id: string, body: string) => {
+      const topic = "notifications.agent.ses_delivery";
+      return JSON.stringify({
+        event_id: id,
+        source: "envoy",
+        source_event_id: `original-${id}`,
+        topic,
+        dedupe_key: `envoy.too_large.${id}`,
+        issued_at: Date.now(),
+        payload_summary: body,
+        payload: JSON.stringify({ reason: "too_large", original_topic: topic, stream_seq: 1 }),
+        trace_id: id,
+        controller_delivery: "routine",
+      });
+    };
+    const answers = (reply: string) =>
+      natsState.published
+        .filter(({ subject }) => subject === reply)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const epoch = { [RelayHeader.controllerDeliveryEpoch]: "1" };
+    const admitted = "a message too large to deliver: before the claim";
+    const stale = "a message too large to deliver: after the claim";
+    const handed = (body: string) => sends.some(({ content }) => String(content).includes(body));
+    try {
+      const firstReply = "_INBOX.oversize-before-claim";
+      agent.push(notice("ordinary-oversize", admitted), firstReply, epoch);
+      await until(
+        "the ordinary session receives or refuses the oversize notice",
+        () => handed(admitted) || answers(firstReply).includes("nak")
+      );
+      expect({ handed: handed(admitted), answers: answers(firstReply), reads }).toMatchObject({
+        handed: true,
+        reads: 2,
+      });
+
+      const staleReply = "_INBOX.oversize-during-claim";
+      agent.push(notice("stale-oversize", stale), staleReply, epoch);
+      await settled("the replacement reaches the final recipient check", atFinalRead.promise);
+      state = { epoch: "2", controller: true, pending: false };
+      release.resolve();
+      await until(
+        "Pi returned or handed off the stale oversize notice",
+        () => answers(staleReply).includes("nak") || handed(stale)
+      );
+      expect(answers(staleReply)).toContain("nak");
+      expect(answers(staleReply)).not.toContain("done");
+      expect(handed(stale)).toBe(false);
+      expect(fixture.deliveries.some(({ content }) => content.includes(stale))).toBe(false);
+    } finally {
+      release.resolve();
+    }
+  });
+
+  function guardedDefinitionBtw(key: string, body: string, bodyTruncated = false): string {
+    const frame = directDispatchEnvelope("btw", key, {
+      actor: { kind: "system", id: "dispatch-reviewer" },
+      body,
+      bodyTruncated,
+    });
+    return JSON.stringify({
+      ...(JSON.parse(frame) as Record<string, unknown>),
+      controller_delivery: "routine",
+    });
+  }
+
+  for (const late of [false, true]) {
+    const handoff = late ? "an idle host sees its late card" : "its side turn starts";
+    test(`a guarded definition BTW is refused before ${handoff}`, async () => {
+      const key = late ? "guarded-definition-idle" : "guarded-definition-live";
+      const reply = `_INBOX.${key}`;
+      const question = "What does the delivery epoch mean?";
+      let claimed = false;
+      const epochs: string[] = [];
+      const prompts: string[] = [];
+      const { agent, fixture, replies, sends } = await bootDirectSession(key, {
+        dispatch: (url) => {
+          if (url.pathname === "/v1/registry/ses_delivery/controller-delivery") {
+            const epoch = claimed ? "2" : "1";
+            epochs.push(epoch);
+            return response({ epoch, controller: claimed, pending: false });
+          }
+          if (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`) {
+            claimed = true;
+            return response({ message: { body: question, id: DIRECT_MESSAGE_ID }, replies: [] });
+          }
+          return undefined;
+        },
+        ...(late && { idle: () => true, hasPendingMessages: () => false }),
+        sideTurn: (prompt) => {
+          prompts.push(prompt);
+          return "A number for the current delivery state.";
+        },
+      });
+      const answers = () =>
+        natsState.published
+          .filter(({ subject }) => subject === reply)
+          .map(({ data }) => new TextDecoder().decode(data));
+      agent.push(guardedDefinitionBtw(key, "What does", true), reply, {
+        [RelayHeader.delivered]: late ? "2" : "1",
+        [RelayHeader.controllerDeliveryEpoch]: "1",
+      });
+      await until(
+        "Pi refuses the question, starts the side turn, or shows the late card",
+        () => answers().includes("nak") || prompts.length > 0 || sends.length > 0
+      );
+      expect(prompts).toEqual([]);
+      expect(sends).toEqual([]);
+      expect(replies).toEqual([]);
+      expect(answers()).toContain("nak");
+      expect(answers()).not.toContain("done");
+      expect(epochs).toEqual(["1", "2"]);
+      expect(completionsIn(fixture.entries)).not.toContainEqual(
+        expect.objectContaining({
+          identity: expect.objectContaining({ eventId: `dispatch-${key}` }),
+        })
+      );
+
+      const deliberate = directDispatchEnvelope("btw", `${key}-deliberate`, {
+        messageID: NEXT_MESSAGE_ID,
+      });
+      agent.push(deliberate, `${reply}.deliberate`, { [RelayHeader.delivered]: late ? "2" : "1" });
+      if (late) {
+        await until("Pi shows the deliberate late card", () => sends.length > 0);
+        expect(sends).toEqual([
+          {
+            content: expect.stringContaining(DIRECT_MESSAGE_BODY),
+            options: { deliverAs: "steer", triggerTurn: false },
+          },
+        ]);
+        expect(prompts).toEqual([]);
+      } else {
+        await until("Pi posts the deliberate side turn's answer", () => replies.length > 0);
+        expect(prompts).toEqual([expect.stringContaining(DIRECT_MESSAGE_BODY)]);
+        expect(replies[0]?.body).toMatchObject({
+          body: "A number for the current delivery state.",
+        });
+      }
+      expect(epochs).toEqual(["1", "2"]);
+    });
+  }
+
+  test("a queued guarded definition BTW is refused when its late card drains", async () => {
+    const key = "guarded-definition-queued";
+    const reply = `_INBOX.${key}`;
+    const question = "What does the writer register?";
+    const heartbeats: (() => void)[] = [];
+    let idle = false;
+    let pending = false;
+    const prompts: string[] = [];
+    const { agent, sends } = await bootDirectSession(key, {
+      dispatch: (url) =>
+        url.pathname === "/v1/registry/ses_delivery/controller-delivery"
+          ? response({ epoch: "1", controller: false, pending })
+          : undefined,
+      idle: () => idle,
+      hasPendingMessages: () => false,
+      setInterval: (run) => heartbeats.push(run),
+      sideTurn: (prompt) => {
+        prompts.push(prompt);
+        return "The writer registers its session.";
+      },
+    });
+    const answers = () =>
+      natsState.published
+        .filter(({ subject }) => subject === reply)
+        .map(({ data }) => new TextDecoder().decode(data));
+    agent.push(guardedDefinitionBtw(key, question), reply, {
+      [RelayHeader.delivered]: "2",
+      [RelayHeader.controllerDeliveryEpoch]: "1",
+    });
+    agent.push(
+      forwardedRoleEnvelope("legion-acme-reviewer", "Card after the question", `${key}-after`)
+    );
+    await until("the following card confirms the late question's handoff finished", () =>
+      sends.some(({ content }) => String(content).includes("Card after the question"))
+    );
+    expect(answers()).toEqual(["received"]);
+    expect(sends).toHaveLength(1);
+
+    const heartbeat = heartbeats[0];
+    if (heartbeat === undefined) throw new Error("no heartbeat was registered");
+    pending = true;
+    idle = true;
+    heartbeat();
+    await until(
+      "the settled host refuses or shows the queued late card",
+      () => answers().includes("nak") || sends.length > 1
+    );
+    expect(sends).toHaveLength(1);
+    expect(prompts).toEqual([]);
+    expect(answers()).toContain("nak");
+    expect(answers()).not.toContain("done");
+  });
+
+  test("Pi refuses an unclassified Dispatch session copy before showing it", async () => {
+    const { agent, sends, fixture } = await bootDirectSession("controller-unclassified-copy");
+    const reply = "_INBOX.unclassified-dispatch-copy";
+    const frame = JSON.parse(
+      directDispatchEnvelope("aside", "unclassified", {
+        body: "Dispatch copy without a classification",
+      })
+    ) as Record<string, unknown>;
+    delete frame.controller_delivery;
+    const answered = (body: string) =>
+      natsState.published.some(
+        (answer) => answer.subject === reply && new TextDecoder().decode(answer.data) === body
+      );
+    agent.push(JSON.stringify(frame), reply);
+    await until(
+      "Pi either returned or showed the unclassified copy",
+      () => answered("nak") || sends.length > 0
+    );
+    expect(answered("nak")).toBe(true);
+    expect(answered("done")).toBe(false);
+    expect(sends).toEqual([]);
+    const inbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
+    if (inbox === undefined) throw new Error("no host inbox tool");
+    expect((await inbox.execute("", {})).content[0]?.text).not.toContain(
+      frame.payload_summary as string
+    );
+  });
+
+  test("Pi gives back a guarded notice that arrived without its delivery epoch", async () => {
+    const { agent, sends } = await bootDirectSession("controller-missing-epoch");
+    const inbox = "_INBOX.guarded-without-epoch";
+    const text = "routine notice without its epoch";
+    const original = forwardedRoleEnvelope("legion-acme-reviewer", text, "missing-epoch");
+    const body = JSON.parse(original) as Record<string, unknown>;
+    const answered = (expected: string) =>
+      natsState.published.some(
+        ({ subject, data }) => subject === inbox && new TextDecoder().decode(data) === expected
+      );
+    const written = () => sends.some(({ content }) => String(content).includes(text));
+    agent.push(JSON.stringify({ ...body, controller_delivery: "routine" }), inbox);
+    await until("Pi gives back or writes the guarded notice", () => answered("nak") || written());
+    expect(written()).toBe(false);
+    expect(answered("nak")).toBe(true);
+    expect(answered("done")).toBe(false);
+  });
+
+  test("a replacement controller gets one turn with all 280 changes from a split feed", async () => {
+    const id = 9487;
+    const role = "legion-acme-controller";
+    const changes = Array.from({ length: 280 }, (_, i) => ({
+      kind: "level",
+      issue: `ACME-${i + 1}`,
+      title: `Task ${i + 1} ${"受注 ".repeat(18)}`,
+      field: "resolved_priority",
+      before: "2",
+      after: "1",
+    }));
+    const text = changes
+      .map(({ issue, title }) => `Resolved priority of ${issue} "${title}" changed from P2 to P1.`)
+      .join("\n");
+    const payload = {
+      project: "ACME",
+      write: { event_type: "issue.updated", event_id: 48, actor: { id: "alice", kind: "user" } },
+      changes,
+      text,
+    };
+    const bytes = Buffer.from(JSON.stringify(payload));
+    const partSize = 16384;
+    expect(bytes.length).toBeGreaterThan(65536);
+    const event = {
+      issue_key: null,
+      artifact_id: null,
+      id,
+      project: "ACME",
+      seq: 1,
+      type: "controller.feed",
+      actor: { kind: "system", id: "controller-feed" },
+      created_at: "2026-11-30T04:00:00Z",
+      notify: true,
+      quiet: false,
+      payload,
+    };
+    const sourceSHA256 = createHash("sha256").update(JSON.stringify(event)).digest("hex");
+    const manifest = JSON.stringify({
+      event_id: `dispatch-${id}`,
+      source: "dispatch",
+      source_event_id: String(id),
+      topic: `notifications.role.${role}`,
+      dedupe_key: `dispatch-${id}`,
+      issued_at: 1,
+      payload_summary: "ACME controller feed",
+      payload: JSON.stringify({
+        ...event,
+        quiet: true,
+        payload: {
+          project: "ACME",
+          parts: {
+            changes: changes.length,
+            text_bytes: Buffer.byteLength(text),
+            source_sha256: sourceSHA256,
+          },
+        },
+      }),
+    });
+    const readingSecondPart = Promise.withResolvers<void>();
+    const releaseSecondPart = Promise.withResolvers<void>();
+    const reads: { host: string; offset: number }[] = [];
+    let host = "ses_delivery";
+    const { agent, context, fixture, sends } = await bootDirectSession("controller-split-feed", {
+      hostSessionID: () => host,
+      dispatch: async (url) => {
+        if (url.pathname === "/v1/roles/set") {
+          return response({
+            session_id: host,
+            machine_id: "test",
+            dir: "/tmp/envoy-omp-test",
+            topics: [`notifications.role.${role}`],
+          });
+        }
+        if (url.pathname === `/v1/roles/${role}`)
+          return response({ role, holder: host, last_seen: 1 });
+        const part = new RegExp(`^/api/v2/controller-feeds/${id}/parts/(\\d+)$`).exec(url.pathname);
+        if (part === null) return undefined;
+        expect(url.searchParams.get("project")).toBe("ACME");
+        const offset = Number(part[1]);
+        reads.push({ host, offset });
+        if (host === "ses_delivery" && offset === partSize) {
+          readingSecondPart.resolve();
+          await releaseSecondPart.promise;
+          return Response.json(
+            { code: "NOT_FOUND", error: "No controller feed part." },
+            { status: 404 }
+          );
+        }
+        return response({
+          offset,
+          total_bytes: bytes.length,
+          data: bytes.subarray(offset, offset + partSize).toString("base64"),
+        });
+      },
+    });
+    const feedSends = () =>
+      sends.filter(({ content }) => String(content).includes(`dispatch-${id}`));
+    const answers = (inbox: string) =>
+      natsState.published
+        .filter(({ subject }) => subject === inbox)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const writtenFeed = () =>
+      fixture.entries.filter(({ customType }) => customType === "envoy-controller-feed-written");
+    const receiptHeader = { "Envoy-Controller-Feed-Receipt": "1" };
+    const accepted = "controller-feed-accepted:v1";
+    const firstInbox = "_INBOX.controller-feed-before-replacement";
+    const nextInbox = "_INBOX.controller-feed-after-replacement";
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    await claimEnvoyRole(host, role, context);
+    expect(reads).toEqual([]);
+    try {
+      agent.push(manifest, firstInbox, receiptHeader);
+      await settled(
+        "the old controller read the first part and requested the second",
+        readingSecondPart.promise
+      );
+      expect(feedSends()).toEqual([]);
+      expect(answers(firstInbox)).not.toContain("done");
+      expect(answers(firstInbox)).not.toContain(accepted);
+      expect(writtenFeed()).toEqual([]);
+      host = "ses_replacement_feed";
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+      await claimEnvoyRole(host, role, context);
+      releaseSecondPart.resolve();
+      const next = natsState.controls.get(`notifications.agent.${host}`);
+      if (next === undefined) throw new Error("the replacement controller has no relay");
+      expect(reads).toEqual([
+        { host: "ses_delivery", offset: 0 },
+        { host: "ses_delivery", offset: partSize },
+      ]);
+      next.push(manifest, nextInbox, receiptHeader);
+      await until(
+        "the replacement controller to receive or refuse the full feed",
+        () =>
+          feedSends().length > 0 ||
+          answers(nextInbox).some((reply) => reply === "done" || reply === "nak")
+      );
+      expect(answers(nextInbox)).not.toContain("nak");
+      expect(writtenFeed()).toEqual([]);
+      expect(answers(nextInbox)).not.toContain(accepted);
+      const card = fixture.deliveries.find(({ content }) => content.includes(`dispatch-${id}`));
+      if (card === undefined) throw new Error("the replacement controller showed no feed card");
+      const message = { ...card, role: "custom", timestamp: 10 };
+      await fixture.handlers.get("message_start")?.({ message }, context);
+      await fixture.handlers.get("message_end")?.({ message }, context);
+      await until("the replacement controller acknowledged the complete feed", () =>
+        answers(nextInbox).includes("done")
+      );
+      expect(answers(nextInbox)).toContain(accepted);
+      expect(answers(nextInbox).indexOf(accepted)).toBeLessThan(answers(nextInbox).indexOf("done"));
+      const expectedWritten = [
+        {
+          type: "custom",
+          customType: "envoy-controller-feed-written",
+          data: { session_id: host, digest: createHash("sha256").update(manifest).digest("hex") },
+        },
+      ];
+      expect(writtenFeed()).toEqual(expectedWritten);
+      expect(answers(firstInbox)).toContain("nak");
+      expect(answers(firstInbox)).not.toContain("done");
+      expect(answers(firstInbox)).not.toContain(accepted);
+      expect(feedSends()).toHaveLength(1);
+      expect(feedSends()[0]?.options).toEqual({ deliverAs: "aside", triggerTurn: true });
+      expect(decode(String(feedSends()[0]?.content))).toMatchObject({
+        envoy: { id: `dispatch-${id}`, dispatch: { payload: { changes, text } } },
+      });
+      const newReads = Array.from({ length: Math.ceil(bytes.length / partSize) }, (_, i) => ({
+        host,
+        offset: i * partSize,
+      }));
+      expect(reads.slice(2)).toEqual(newReads);
+      next.push(manifest, `${nextInbox}.repeat`, receiptHeader);
+      await until("the duplicate manifest is acknowledged", () =>
+        answers(`${nextInbox}.repeat`).includes("done")
+      );
+      expect(answers(`${nextInbox}.repeat`)).toContain(accepted);
+      expect(reads.slice(2)).toEqual(newReads);
+      expect(feedSends()).toHaveLength(1);
+      expect(writtenFeed()).toEqual(expectedWritten);
+    } finally {
+      releaseSecondPart.resolve();
+    }
+  });
+
+  test("a retried controller feed keeps its place while an addressed message can start", async () => {
+    const role = "legion-acme-controller";
+    const first = 801;
+    const second = 802;
+    const feed = (id: number, byReference: boolean) => {
+      const text = `ACME-${id} "New work ${id}" was created.`;
+      const body = {
+        project: "ACME",
+        write: { event_type: "issue.created", event_id: id, actor: { id: "alice", kind: "user" } },
+        changes: [{ kind: "created", issue: `ACME-${id}`, title: `New work ${id}` }],
+        text,
+      };
+      const raw = JSON.stringify({
+        event_id: `dispatch-${id}`,
+        source: "dispatch",
+        source_event_id: String(id),
+        topic: `notifications.role.${role}`,
+        dedupe_key: `dispatch-${id}`,
+        issued_at: id,
+        payload_summary: "ACME controller feed",
+        payload: JSON.stringify({
+          issue_key: null,
+          id,
+          project: "ACME",
+          type: "controller.feed",
+          actor: { kind: "system", id: "controller-feed" },
+          created_at: "2026-11-30T04:00:00Z",
+          notify: true,
+          quiet: byReference,
+          payload: byReference
+            ? { project: "ACME", parts: { changes: 1, text_bytes: Buffer.byteLength(text) } }
+            : body,
+        }),
+      });
+      return { raw, bytes: Buffer.from(JSON.stringify(body)) };
+    };
+    const earlier = feed(first, true);
+    const later = feed(second, false);
+    const failed = Promise.withResolvers<void>();
+    const resumed = Promise.withResolvers<void>();
+    let requests = 0;
+    const { agent, context, delivered, sends } = await bootDirectSession(
+      "controller-feed-ordered",
+      {
+        dispatch: async (url) => {
+          if (url.pathname === "/v1/roles/set") {
+            return response({
+              session_id: "ses_delivery",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if (url.pathname === `/v1/roles/${role}`) {
+            return response({ role, holder: "ses_delivery", last_seen: 1 });
+          }
+          if (url.pathname === `/api/v1/messages/${DIRECT_MESSAGE_ID}`) {
+            return Response.json({ code: "FORBIDDEN", error: "Private thread." }, { status: 403 });
+          }
+          if (url.pathname !== `/api/v2/controller-feeds/${first}/parts/0`) return undefined;
+          expect(url.searchParams.get("project")).toBe("ACME");
+          if (++requests === 1) {
+            failed.resolve();
+            return Response.json({ code: "INTERNAL", error: "Unavailable." }, { status: 500 });
+          }
+          await resumed.promise;
+          return response({
+            offset: 0,
+            total_bytes: earlier.bytes.length,
+            data: earlier.bytes.toString("base64"),
+          });
+        },
+      }
+    );
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    await claimEnvoyRole("ses_delivery", role, context);
+    try {
+      agent.push(earlier.raw, "_INBOX.earlier-feed");
+      await settled("the first feed read received an error", failed.promise);
+      agent.push(later.raw, "_INBOX.later-feed");
+      agent.push(directDispatchEnvelope("aside", "person-during-feed", { issueKey: "ACME-7" }));
+      await until("the addressed message reaches the host", () =>
+        sends.some(({ content }) => String(content).includes(DIRECT_MESSAGE_BODY))
+      );
+      expect(sends).toHaveLength(1);
+
+      resumed.resolve();
+      await delivered(3);
+      expect(requests).toBe(2);
+      expect(String(sends[1]?.content)).toContain(`dispatch-${first}`);
+      expect(String(sends[2]?.content)).toContain(`dispatch-${second}`);
+      expect(sends.slice(1).map(({ options }) => options)).toEqual([
+        { deliverAs: "aside", triggerTurn: true },
+        { deliverAs: "aside", triggerTurn: true },
+      ]);
+    } finally {
+      resumed.resolve();
+    }
+  });
+
+  test("a successor controller gets one turn from the copies of a feed that custody and an expired takeover copy both sent it", async () => {
+    const { role, frames } = z
+      .object({ role: z.string(), frames: z.array(z.string()).min(1) })
+      .parse(
+        JSON.parse(
+          readFileSync(
+            new URL(
+              "../../contracts/fixtures/controller-feed-expiry-successor-frames.json",
+              import.meta.url
+            ),
+            "utf8"
+          )
+        )
+      );
+    const { event_id: eventID } = z
+      .object({ event_id: z.string().startsWith("dispatch-") })
+      .parse(JSON.parse(frames[0] ?? ""));
+    const feedCard = z.object({ envoy: z.object({ id: z.literal(eventID) }) });
+    const { agent, context, fixture, sends } = await bootDirectSession(
+      "controller-feed-expiry-successor",
+      {
+        dispatch: (url) => {
+          if (url.pathname === "/v1/roles/set") {
+            return response({
+              session_id: "ses_delivery",
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if (url.pathname === `/v1/roles/${role}`) {
+            return response({ role, holder: "ses_delivery", last_seen: 1 });
+          }
+          return undefined;
+        },
+      }
+    );
+    const isFeedCard = (content: unknown) => feedCard.safeParse(decode(String(content))).success;
+    const answers = (inbox: string) =>
+      natsState.published
+        .filter(({ subject }) => subject === inbox)
+        .map(({ data }) => new TextDecoder().decode(data));
+    const answered = (inbox: string) =>
+      answers(inbox).some((reply) => reply === "done" || reply === "nak");
+    envoyPluginInterface().roleClaim.controllerProcess = true;
+    await claimEnvoyRole("ses_delivery", role, context);
+    const inboxes = frames.map((_, index) => `_INBOX.controller-feed-expiry-successor.${index}`);
+    for (const [index, frame] of frames.entries()) {
+      const inbox = inboxes[index] ?? "";
+      const shownBefore = fixture.deliveries.length;
+      const card = () =>
+        fixture.deliveries.slice(shownBefore).find(({ content }) => isFeedCard(content));
+      agent.push(frame, inbox, { "Envoy-Controller-Feed-Receipt": "1" });
+      await until(
+        `the successor shows or answers stored copy ${index}`,
+        () => card() !== undefined || answered(inbox)
+      );
+      const shown = card();
+      if (shown !== undefined) {
+        const message = { ...shown, role: "custom", timestamp: 20 + index };
+        await fixture.handlers.get("message_start")?.({ message }, context);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      await until(`the successor answers stored copy ${index}`, () => answered(inbox));
+    }
+    await settle();
+    expect(inboxes.map((inbox) => answers(inbox).includes("done"))).toEqual(
+      inboxes.map(() => true)
+    );
+    const turns = sends.filter(
+      ({ content, options }) =>
+        isFeedCard(content) &&
+        typeof options === "object" &&
+        options !== null &&
+        "triggerTurn" in options &&
+        options.triggerTurn === true
+    );
+    expect(turns).toHaveLength(1);
+  });
+
+  describe("controller feed takeover", () => {
+    async function observeTakeover(afterVerdict: boolean) {
+      const role = "legion-acme-controller";
+      const id = 803;
+      const text = 'ACME-803 "Work" was created.';
+      const bytes = Buffer.from(
+        JSON.stringify({
+          project: "ACME",
+          write: {
+            event_type: "issue.created",
+            event_id: 48,
+            actor: { kind: "user", id: "alice" },
+          },
+          changes: [{ kind: "created", issue: "ACME-803", title: "Work" }],
+          text,
+        })
+      );
+      const inbox = "_INBOX.feed-claim-takeover-while-open";
+      let holder = "ses_delivery";
+      let host = "ses_delivery";
+      let finalRead = 0;
+      const checkedHolders: string[] = [];
+      const { agent, context, fixture, sends } = await bootDirectSession("feed-claim-takeover", {
+        hostSessionID: () => host,
+        dispatch: (url) => {
+          if (url.pathname === "/v1/roles/set") {
+            return response({
+              session_id: holder,
+              machine_id: "test",
+              dir: "/tmp/envoy-omp-test",
+              topics: [`notifications.role.${role}`],
+            });
+          }
+          if (url.pathname === `/v1/roles/${role}`) {
+            const leaderAnswer = holder;
+            checkedHolders.push(leaderAnswer);
+            if (afterVerdict && host === "ses_delivery" && finalRead === 1)
+              holder = "ses_new_controller";
+            return response({ role, holder: leaderAnswer, last_seen: 1 });
+          }
+          if (url.pathname !== `/api/v2/controller-feeds/${id}/parts/0`) return undefined;
+          expect(url.searchParams.get("project")).toBe("ACME");
+          if (host === "ses_delivery") {
+            expect(holder).toBe("ses_delivery");
+            finalRead++;
+            if (!afterVerdict) holder = "ses_new_controller";
+          }
+          return response({
+            offset: 0,
+            total_bytes: bytes.length,
+            data: bytes.toString("base64"),
+          });
+        },
+      });
+      envoyPluginInterface().roleClaim.controllerProcess = true;
+      await claimEnvoyRole("ses_delivery", role, context);
+      const manifest = JSON.stringify({
+        event_id: `dispatch-${id}`,
+        source: "dispatch",
+        source_event_id: String(id),
+        topic: `notifications.role.${role}`,
+        dedupe_key: `dispatch-${id}`,
+        issued_at: 1,
+        payload_summary: "ACME controller feed",
+        payload: JSON.stringify({
+          issue_key: null,
+          id,
+          project: "ACME",
+          type: "controller.feed",
+          actor: { kind: "system", id: "controller-feed" },
+          created_at: "2026-11-30T04:00:00Z",
+          notify: true,
+          quiet: true,
+          payload: { project: "ACME", parts: { changes: 1, text_bytes: Buffer.byteLength(text) } },
+        }),
+      });
+      const reply = (topic: string, signal: string) =>
+        natsState.published.some(
+          ({ subject, data }) => subject === topic && new TextDecoder().decode(data) === signal
+        );
+      const isFeedCard = (content: unknown) => {
+        const card = decode(String(content)) as { envoy?: { id?: string } } | undefined;
+        return card?.envoy?.id === `dispatch-${id}`;
+      };
+      const turnSessions: string[] = [];
+      const sendMessage = fixture.pi.sendMessage;
+      spyOn(fixture.pi, "sendMessage").mockImplementation((message, options) => {
+        sendMessage(message, options);
+        if (
+          typeof options === "object" &&
+          options !== null &&
+          "triggerTurn" in options &&
+          options.triggerTurn === true &&
+          isFeedCard(message.content)
+        ) {
+          turnSessions.push(host);
+        }
+      });
+      const predecessorShowsFeed = () =>
+        fixture.deliveries.some(({ content }) => isFeedCard(content));
+      const roleReadsBeforeFeed = checkedHolders.length;
+
+      agent.push(manifest, inbox);
+      await until(
+        "the predecessor shows the feed or acknowledges its disposition",
+        () => predecessorShowsFeed() || reply(inbox, "nak") || reply(inbox, "done")
+      );
+      await settle();
+
+      expect(finalRead).toBe(1);
+      expect(context.sessionManager.getSessionId()).toBe("ses_delivery");
+      expect(checkedHolders.slice(roleReadsBeforeFeed)).toEqual([
+        afterVerdict ? "ses_delivery" : "ses_new_controller",
+      ]);
+      if (!afterVerdict) expect(reply(inbox, "nak")).toBe(true);
+      const readInbox = fixture.tools.find(({ name }) => name === "envoy_inbox");
+      if (readInbox === undefined) throw new Error("no host inbox tool");
+      const visible = async () =>
+        JSON.parse((await readInbox.execute("", {})).content[0]?.text ?? "[]");
+      const oldInbox = await visible();
+      const predecessorCard = predecessorShowsFeed();
+      expect(oldInbox).toHaveLength(predecessorCard ? 1 : 0);
+      if (predecessorCard) expect(oldInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
+
+      host = "ses_new_controller";
+      await fixture.handlers.get("session_switch")?.({ reason: "new" }, context);
+      await claimEnvoyRole(host, role, context);
+      expect(await visible()).toEqual([]);
+      const replacement = natsState.controls.get(`notifications.agent.${host}`);
+      if (replacement === undefined) throw new Error("no successor relay");
+      const nextInbox = `${inbox}.next`;
+      const beforeSuccessor = fixture.deliveries.length;
+      replacement.push(manifest, nextInbox);
+      const successorCard = () =>
+        fixture.deliveries.slice(beforeSuccessor).find(({ content }) => isFeedCard(content));
+      await until(
+        "the successor shows or acknowledges the feed",
+        () => successorCard() !== undefined || reply(nextInbox, "done")
+      );
+      const card = successorCard();
+      if (card !== undefined) {
+        const message = { ...card, role: "custom", timestamp: 11 };
+        await fixture.handlers.get("message_start")?.({ message }, context);
+        await fixture.handlers.get("message_end")?.({ message }, context);
+      }
+      await until("the successor acknowledged the feed", () => reply(nextInbox, "done"));
+      await settle();
+      const settledTurns = [...turnSessions];
+      replacement.push(manifest, `${nextInbox}.repeat`);
+      await until("the successor acknowledged the duplicate without a turn", () =>
+        reply(`${nextInbox}.repeat`, "done")
+      );
+      const shown = sends.find(({ content }) => isFeedCard(content));
+      if (shown !== undefined) {
+        expect(decode(String(shown.content))).toMatchObject({
+          envoy: { id: `dispatch-${id}`, dispatch: { payload: { text } } },
+        });
+      }
+      const successorInbox = await visible();
+      expect(successorInbox).toHaveLength(card === undefined ? 0 : 1);
+      if (card !== undefined) {
+        expect(successorInbox[0]).toMatchObject({ event_id: `dispatch-${id}` });
+        expect(successorInbox[0]).not.toHaveProperty("privateTo");
+      }
+      await settle();
+      expect(turnSessions).toHaveLength(settledTurns.length);
+      const predecessorAcknowledged = reply(inbox, "done");
+      const turnsForFeed = settledTurns.length;
+      const predecessorTurns = settledTurns.filter((session) => session === "ses_delivery").length;
+      const successorTurns = settledTurns.filter(
+        (session) => session === "ses_new_controller"
+      ).length;
+      if (predecessorCard && card !== undefined) expect(predecessorAcknowledged).toBe(false);
+      console.info(
+        `feed takeover after leader read=${afterVerdict}, predecessor turns=${predecessorTurns}, predecessor acknowledged=${predecessorAcknowledged}, successor turns=${successorTurns}`
+      );
+      return { turnsForFeed, predecessorTurns, predecessorAcknowledged, successorTurns };
+    }
+
+    test("only the successor starts a controller turn if takeover precedes the leader read", async () => {
+      const observation = await observeTakeover(false);
+      expect(observation).toEqual({
+        turnsForFeed: 1,
+        predecessorTurns: 0,
+        predecessorAcknowledged: false,
+        successorTurns: 1,
+      });
+    });
+
+    test("the feed reaches a controller at least once across takeover", async () => {
+      const observation = await observeTakeover(true);
+      expect([0, 1]).toContain(observation.predecessorTurns);
+      expect(observation.predecessorAcknowledged).toBe(false);
+      expect(observation.successorTurns).toBe(1);
+    });
+  });
+
   for (const controller of [true, false]) {
     test(
       controller
@@ -10719,6 +11697,7 @@ describe("envoy OMP extension", () => {
         await fixture.handlers.get("session_start")?.({}, context);
         await claimEnvoyRole("ses_controller", role, context);
         await subscribeLegionNotice("ses_controller", watched, context, role);
+        await followFixtureTopic(fixture, context, controllerIssueTopic);
         const relayed = natsState.controls.get(watched);
         if (relayed === undefined) {
           throw new Error("the watched subject is in no registration, so nothing relays it");
@@ -10744,7 +11723,9 @@ describe("envoy OMP extension", () => {
             trace_id: "trace-evt-run-watched",
           })
         );
-        relayed.push(controllerFrames.person);
+        relayed.push(controllerFrames.person, undefined, {
+          [RelayHeader.subject]: controllerIssueTopic,
+        });
         await shown.promise;
         const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
         expect(first.envoy?.id).toBe("evt-run-watched");
@@ -17415,6 +18396,7 @@ describe("envoy OMP extension", () => {
     };
     agent.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         event_id: "dispatch-btw",
         source: "dispatch",
         source_event_id: "1",
@@ -24472,11 +25454,9 @@ describe("envoy OMP extension", () => {
       }
     });
 
-    const commentNotification = (
-      slug: string,
-      body: string,
-      topic = "notifications.agent.ses_delivery"
-    ): string =>
+    const commentNotificationTopic = legacyDispatchIssueSubject("LEGION-1", "comment.created");
+    const commentNotificationHeaders = { [RelayHeader.subject]: commentNotificationTopic };
+    const commentNotification = (slug: string, body: string): string =>
       JSON.stringify({
         dedupe_key: slug,
         event_id: `dispatch-${slug}`,
@@ -24496,7 +25476,7 @@ describe("envoy OMP extension", () => {
           type: "comment.created",
         }),
         source: "dispatch",
-        topic,
+        topic: commentNotificationTopic,
       });
 
     for (const [kind, reason] of [
@@ -24519,7 +25499,7 @@ describe("envoy OMP extension", () => {
           if (entry.level === "warn") warnings.push(entry.message);
         });
         try {
-          const { agent, fixture } = await bootDirectSession(slug, {
+          const { agent, context, fixture } = await bootDirectSession(slug, {
             accept: () => ({ code: "UNAUTHORIZED", status: 401 }),
             dispatch: ((url: URL) => {
               if (url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) return routes(url);
@@ -24528,9 +25508,12 @@ describe("envoy OMP extension", () => {
             }) as (url: URL) => Response | undefined,
           });
 
-          agent.push(
-            sent ? directDispatchEnvelope("steer", slug, { body }) : commentNotification(slug, body)
-          );
+          if (sent) {
+            agent.push(directDispatchEnvelope("steer", slug, { body }));
+          } else {
+            await followFixtureTopic(fixture, context, commentNotificationTopic);
+            agent.push(commentNotification(slug, body), undefined, commentNotificationHeaders);
+          }
           await requested.promise;
           await fixture.handlers.get("session_switch")?.({ reason }, sessionContext(moved));
           picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
@@ -24569,12 +25552,12 @@ describe("envoy OMP extension", () => {
       const routes = pictureRoutes(slug);
       const storedComment = (named: string, text: string): string =>
         JSON.stringify({
-          ...JSON.parse(commentNotification(named, text, movedSubject)),
+          ...JSON.parse(commentNotification(named, text)),
           payload_summary: "LEGION-1 commented",
           source_event_id: named,
           trace_id: `trace-${named}`,
         });
-      const { agent, fixture } = await bootDirectSession(slug, {
+      const { agent, context, fixture } = await bootDirectSession(slug, {
         dispatch: ((url: URL) => {
           if (live === moved || url.pathname !== `/api/v1/artifacts/${slug}-id/versions/1`) {
             return routes(url);
@@ -24584,8 +25567,9 @@ describe("envoy OMP extension", () => {
         }) as (url: URL) => Response | undefined,
         hostSessionID: () => live,
       });
+      await followFixtureTopic(fixture, context, commentNotificationTopic);
 
-      agent.push(commentNotification(slug, body), inbox);
+      agent.push(commentNotification(slug, body), inbox, commentNotificationHeaders);
       await requested.promise;
       live = moved;
       picture.resolve(new Response(png, { headers: { "Content-Type": "image/png" } }));
@@ -24614,11 +25598,16 @@ describe("envoy OMP extension", () => {
       };
 
       await fixture.handlers.get("session_switch")?.({ reason: "new" }, restored);
+      await followFixtureTopic(fixture, restored, commentNotificationTopic);
       const movedRelay = natsState.controls.get(movedSubject);
       if (movedRelay === undefined) throw new Error("the moved session's relay was not subscribed");
-      movedRelay.push(storedComment(slug, body));
-      movedRelay.push(storedComment(slug, body));
-      movedRelay.push(storedComment(unshown, "No picture in this one"));
+      movedRelay.push(storedComment(slug, body), undefined, commentNotificationHeaders);
+      movedRelay.push(storedComment(slug, body), undefined, commentNotificationHeaders);
+      movedRelay.push(
+        storedComment(unshown, "No picture in this one"),
+        undefined,
+        commentNotificationHeaders
+      );
 
       await until("the later comment's card", () => carded(unshown).length > 0);
       await settle();
@@ -24639,6 +25628,7 @@ describe("envoy OMP extension", () => {
           routes.map((route) => route(url)).find((answer) => answer !== undefined),
         hostSessionID: () => live,
       });
+      await followFixtureTopic(fixture, context, commentNotificationTopic);
 
       const carded = (slug: string) =>
         fixture.deliveries.filter((delivery) =>
@@ -24656,11 +25646,19 @@ describe("envoy OMP extension", () => {
         );
       };
 
-      agent.push(commentNotification(first, `Look:\n\n![shot.png](${addressOf(first)})`));
+      agent.push(
+        commentNotification(first, `Look:\n\n![shot.png](${addressOf(first)})`),
+        undefined,
+        commentNotificationHeaders
+      );
       await write(first);
       await until("the first comment's completion", () => recorded().includes(`dispatch-${first}`));
 
-      agent.push(commentNotification(second, `Look:\n\n![shot.png](${addressOf(second)})`));
+      agent.push(
+        commentNotification(second, `Look:\n\n![shot.png](${addressOf(second)})`),
+        undefined,
+        commentNotificationHeaders
+      );
       await until("the second comment's card", () => carded(second).length > 0);
       live = "ses_after_write";
       await write(second);
@@ -25240,7 +26238,7 @@ describe("envoy OMP extension", () => {
         { type: "message", id: "e10", message: pictureTurn(late) },
       ];
       forgetShownPictures("ses_delivery");
-      const { accepts, agent, fixture } = await bootDirectSession("live-context-start", {
+      const { accepts, agent, context, fixture } = await bootDirectSession("live-context-start", {
         accept: () => ({ accepted: true }),
         dispatch: (url) => {
           const id = url.pathname.split("/").at(-1) ?? "";
@@ -25250,6 +26248,7 @@ describe("envoy OMP extension", () => {
         },
         entries: file,
       });
+      await followFixtureTopic(fixture, context, commentNotificationTopic);
 
       expect([...shownPictures("ses_delivery")].sort()).toEqual([kept, late].sort());
 
@@ -25262,7 +26261,11 @@ describe("envoy OMP extension", () => {
         "live-context-card-after",
         "live-context-recorded",
       ]) {
-        agent.push(commentNotification(key, `Comment ${key}`));
+        agent.push(
+          commentNotification(key, `Comment ${key}`),
+          undefined,
+          commentNotificationHeaders
+        );
       }
       agent.push(
         directDispatchEnvelope("steer", "live-context-handled-before", {
@@ -25276,7 +26279,9 @@ describe("envoy OMP extension", () => {
         commentNotification(
           "live-context-pictures",
           `Look:\n\n![shot.png](${early})\n![kept.png](${kept})\n![late.png](${late})`
-        )
+        ),
+        undefined,
+        commentNotificationHeaders
       );
       await until("the four cards", () => fixture.deliveries.length >= 4);
       await settle();
@@ -25628,6 +26633,7 @@ describe("envoy OMP extension", () => {
 
     agent.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         event_id: "dispatch-malformed",
         source: "dispatch",
         source_event_id: "1",
@@ -26673,6 +27679,7 @@ describe("envoy OMP extension", () => {
           natsState.controls.get("notifications.agent.ses_parent")?.push(
             JSON.stringify({
               event_id: "dispatch-removed",
+              controller_delivery: "deliberate",
               source: "dispatch",
               topic: "notifications.agent.ses_parent",
               payload: JSON.stringify({
@@ -28554,6 +29561,7 @@ describe("envoy OMP extension", () => {
     inbox?.push(
       JSON.stringify({
         event_id: "dispatch-removed",
+        controller_delivery: "deliberate",
         source: "dispatch",
         topic: "notifications.agent.ses_dropped",
         payload: JSON.stringify({
@@ -28603,6 +29611,7 @@ describe("envoy OMP extension", () => {
     inbox?.push(
       JSON.stringify({
         event_id: "dispatch-removed",
+        controller_delivery: "deliberate",
         source: "dispatch",
         topic,
         payload: JSON.stringify({
@@ -28642,6 +29651,7 @@ describe("envoy OMP extension", () => {
     const by = { kind: "user", id: "alice" };
     inbox?.push(
       JSON.stringify({
+        controller_delivery: "deliberate",
         source: "dispatch",
         topic: "notifications.agent.ses_unnamed",
         payload: JSON.stringify({

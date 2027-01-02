@@ -205,6 +205,7 @@ func TestEachListenerForwardNamesTheSubjectItsMessageWasFirstPublishedOn(t *test
 			request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
 				"target_session": target, "source": "dispatch", "message": "a send that the role's holder does not take now",
 				"idempotency_key": uuid.NewString(), "role": role,
+				"controller_delivery": contracts.ControllerDeliveryDeliberate,
 			}, fields))
 			request = request.WithContext(withVerifiedPrincipal(request.Context(), originPrincipal))
 			answer := postWithCallersOrigin(t, rig.mux, request, http.StatusAccepted)

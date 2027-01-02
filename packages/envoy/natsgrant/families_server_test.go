@@ -60,6 +60,16 @@ func earlyFamilySubjects() map[string][]string {
 		"private.*.notifications.legion.wake":                  {"private.INFRA.notifications.legion.wake"},
 		"notifications.envoy.kept.fence.>":                     {"notifications.envoy.kept.fence.r"},
 		"notifications.envoy.notice.>":                         {"notifications.envoy.notice._.s"},
+		"envoy.dispatch.marked-expiry.v1":                      {"envoy.dispatch.marked-expiry.v1"},
+		"envoy.controller-feed.receipt.>":                      {"envoy.controller-feed.receipt.fixture-controller.1.2.digest"},
+		"notifications.envoy.kept.delivery-permit.*":           {"notifications.envoy.kept.delivery-permit.p"},
+		"notifications.envoy.kept.delivery-duplicate.*":        {"notifications.envoy.kept.delivery-duplicate.p"},
+		"envoy.dispatch.controller-delivery.*":                 {"envoy.dispatch.controller-delivery.reserve"},
+		"envoy.dispatch.controller-delivery-reply.*":           {"envoy.dispatch.controller-delivery-reply.answer"},
+		"envoy.dispatch.edge-controller-claim.*.*":             {"envoy.dispatch.edge-controller-claim.FIXTURE.fixture"},
+		"envoy.dispatch.edge-controller-claim-reply.>":         {"envoy.dispatch.edge-controller-claim-reply.fixture.answer"},
+		"envoy.controller-feed.intake.*.*":                     {"envoy.controller-feed.intake.FIXTURE.fixture"},
+		"envoy.controller-feed.intake-answers.>":               {"envoy.controller-feed.intake-answers.fixture.answer"},
 		"$KV.envoy_presence.>":                                 {"$KV.envoy_presence.example.ses_a"},
 		"$KV.envoy_presence._listeners":                        {"$KV.envoy_presence._listeners"},
 		"$KV.envoy_presence._read_service":                     {"$KV.envoy_presence._read_service"},
@@ -220,7 +230,24 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch))
 	add("DispatchListener", natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
+	add("Host without family denies", natsgrant.Host(machine))
 	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
+	listeners, dispatchAndListeners := built[:4], built[:5]
+	controllerSamples := []struct {
+		pattern string
+		writers []string
+	}{
+		{"envoy.dispatch.marked-expiry.v1", dispatchAndListeners},
+		{"envoy.controller-feed.receipt.>", listeners},
+		{"notifications.envoy.kept.delivery-permit.*", dispatchAndListeners},
+		{"notifications.envoy.kept.delivery-duplicate.*", dispatchAndListeners},
+		{"envoy.dispatch.controller-delivery.*", dispatchAndListeners},
+		{"envoy.dispatch.controller-delivery-reply.*", []string{"Dispatch"}},
+		{"envoy.dispatch.edge-controller-claim.*.*", []string{"Edge"}},
+		{"envoy.dispatch.edge-controller-claim-reply.>", listeners},
+		{"envoy.controller-feed.intake.*.*", []string{"Edge"}},
+		{"envoy.controller-feed.intake-answers.>", listeners},
+	}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
@@ -245,7 +272,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	_, err = js.AddStream(&nats.StreamConfig{Name: earlyFamilyStream, Storage: nats.MemoryStorage,
-		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "$KV.>"}})
+		Subjects: []string{"notifications.envoy.>", "notifications.legion.>", "private.>", "envoy.dispatch.>", "envoy.controller-feed.>", "$KV.>"}})
 	require.NoError(t, err)
 	stored := func(subject string) bool {
 		_, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
@@ -254,12 +281,16 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 		return err == nil
 	}
-	publish := func(conn *nats.Conn, errs <-chan error, name, subject string) {
+	requireStored := func(name, subject string) {
 		t.Helper()
-		require.NotNil(t, publishAnswer(t, conn, errs, subject, name), "%s is refused %s", name, subject)
 		last, err := js.GetLastMsg(earlyFamilyStream, subject, nats.Context(testnats.Context(t)))
 		require.NoError(t, err)
 		require.Equal(t, name, string(last.Data), "%s", subject)
+	}
+	publish := func(conn *nats.Conn, errs <-chan error, name, subject string) {
+		t.Helper()
+		require.NotNil(t, publishAnswer(t, conn, errs, subject, name), "%s is refused %s", name, subject)
+		requireStored(name, subject)
 	}
 
 	refused := func(name string, conn *nats.Conn, errs <-chan error) {
@@ -303,6 +334,14 @@ func TestEarlyFamilyServer(t *testing.T) {
 		}
 	}
 
+	host, hostErrs := intakeSeedConnection(t, server.URL(), seeds["Host"])
+	hostControl, hostControlErrs := intakeSeedConnection(t, server.URL(), seeds["Host without family denies"])
+	for _, pattern := range []string{"notifications.envoy.kept.delivery-permit.*", "notifications.envoy.kept.delivery-duplicate.*"} {
+		subject := subjects[pattern][0]
+		publish(hostControl, hostControlErrs, "Host without family denies", subject)
+		require.Nil(t, publishAnswer(t, host, hostErrs, subject, "Host"), "Host publishes %s", subject)
+		requireStored("Host without family denies", subject)
+	}
 	published := make(map[string]bool)
 	for _, row := range earlyFamilyRows() {
 		candidates := subjects[row.deny]
@@ -325,6 +364,12 @@ func TestEarlyFamilyServer(t *testing.T) {
 			conn, errs := connected(name)
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
+		}
+	}
+	for _, name := range append(slices.Clone(dispatchAndListeners), "Edge") {
+		for _, sample := range controllerSamples {
+			require.Equal(t, slices.Contains(sample.writers, name), published[name+" "+subjects[sample.pattern][0]],
+				"%s publishing %s", name, sample.pattern)
 		}
 	}
 	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {

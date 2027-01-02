@@ -297,8 +297,34 @@ func TestTheSendRouteTakesDispatchsSourceFromDispatchAlone(t *testing.T) {
 			awaitWake(t, rig.wakes, wakeKindAgent, control)
 		})
 
+		t.Run("Dispatch's own principal must classify a send before the listener resolves its target", func(t *testing.T) {
+			for _, row := range []struct {
+				fields map[string]any
+				status int
+			}{
+				{nil, http.StatusServiceUnavailable},
+				{map[string]any{"search_intake": false}, http.StatusServiceUnavailable},
+				{map[string]any{"controller_delivery": "unknown"}, http.StatusBadRequest},
+				{map[string]any{"controller_delivery": contracts.ControllerDeliveryDeliberate, "search_intake": true}, http.StatusBadRequest},
+				{map[string]any{"controller_delivery": contracts.ControllerDeliveryDeliberate, "guard_automatic_delivery": true}, http.StatusBadRequest},
+			} {
+				refused := send(t, bearerPost("/v1/messages/send", dispatch, body(t, unknown, "dispatch", row.fields)))
+				answer := requireRefusalNaming(t, "a Dispatch send with invalid classification", refused.status, refused.raw,
+					row.status, "controller_delivery")
+				eventID, _ := refused.line["event_id"].(string)
+				if eventID == "" || !strings.Contains(answer.Error, eventID) || refused.line["source"] != "dispatch" {
+					t.Errorf("classification refusal = %q, log %+v, want the producer and event", answer.Error, refused.line)
+				}
+			}
+			requireNoWake(t, rig.deps.wakes, rig.wakes, wakeKindAgent, unknown)
+			if held := rig.storedOn(t, contracts.LegacyAgentSubject(unknown)); held != 0 {
+				t.Fatalf("the stream holds %d copies for the refused target %s", held, unknown)
+			}
+		})
+
 		t.Run("Dispatch's own principal sends source dispatch", func(t *testing.T) {
-			taken := send(t, bearerPost("/v1/messages/send", dispatch, body(t, target, "dispatch", nil)))
+			taken := send(t, bearerPost("/v1/messages/send", dispatch, body(t, target, "dispatch",
+				map[string]any{"controller_delivery": contracts.ControllerDeliveryDeliberate})))
 			taken.requireStatus(t, "a send as source dispatch from Dispatch's own principal", http.StatusOK)
 			if held := rig.storedOn(t, contracts.LegacyAgentSubject(target)); held != 1 {
 				t.Fatalf("the stream holds %d messages for %s, want Dispatch's one", held, target)

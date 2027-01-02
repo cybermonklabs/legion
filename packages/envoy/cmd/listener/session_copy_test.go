@@ -104,6 +104,7 @@ func (rig *senderLimitRig) sendAs(t *testing.T, principal, target string, fields
 	t.Helper()
 	request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
 		"target_session": target, "source": "dispatch", "message": countedMessage, "idempotency_key": uuid.NewString(),
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}, fields))
 	if principal != "" {
 		request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))

@@ -149,7 +149,8 @@ func sendAsDispatch(t *testing.T, d *listenerDeps, mux http.Handler, target stri
 		MessageBody: listenerwire.MessageBody{
 			Source: "dispatch", Message: "may be stored", Payload: &payload, IdempotencyKey: "maybe-stored-" + target,
 		},
-		TargetSession: target,
+		TargetSession:      target,
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	})
 	if err != nil {
 		t.Fatalf("encode the send to %s: %v", target, err)

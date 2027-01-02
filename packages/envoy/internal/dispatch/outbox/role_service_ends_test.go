@@ -123,7 +123,7 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 		input.RoleSender = sends
 	})
 	rig.handler = handler
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Intents, deps.Undelivered = background.RelayIntent, background.Undelivered
 	deps.Logger = slog.New(slog.NewTextHandler(rig.logs, nil))
 	deps.RoleSender = sends
@@ -1040,5 +1040,82 @@ func TestAnUnsentPostsWindowIsNotAWaitForTheRoleService(t *testing.T) {
 	stored := intentsOfPost(t, rig.database, post)[0]
 	if stored.State != model.IntentPending || stored.FirstTriedAt != nil || stored.AttemptCount != 0 || stored.LastError != nil {
 		t.Errorf("the unsent post is %+v, want it pending with no first try or retry counted", stored)
+	}
+}
+
+func TestAMarkedExpiryTellsOfAnEarlierTryOnlyFromItsEventOrItsOrdinaryExpiries(t *testing.T) {
+	t.Parallel()
+	eventTried := func(t *testing.T, rig *servedRig, event model.Event) {
+		rig.exec(t, `update events set attempt_count = 1 where id = $1`, event.ID)
+	}
+	roleRow := func(tryReason string) func(*testing.T, *servedRig, model.Event) {
+		return func(t *testing.T, rig *servedRig, event model.Event) {
+			rig.exec(t, `
+				insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at,
+					first_try_unknown, first_tried_at, last_try_reason)
+				select id, 'role', $2::text, 'route', 1, false, true, created_at, false, now() - interval '3 hours', nullif($3::text, '')
+				from events where id = $1
+			`, event.ID, rig.route, tryReason)
+		}
+	}
+	ordinaryExpiry := func(attempts int, tryReason string) func(*testing.T, *servedRig, model.Event) {
+		return func(t *testing.T, rig *servedRig, event model.Event) {
+			rig.exec(t, `
+				insert into outbox_role_copy_expiries (event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count,
+					settled_at, outcome, last_try_reason)
+				values ($1, $2, 1, 7, $3, now() - interval '3 hours', now() - interval '2 hours', $4, now(), 'kept', nullif($5::text, ''))
+			`, event.ID, rig.route, envelopeKey(event.ID), attempts, tryReason)
+		}
+	}
+	for _, row := range []struct {
+		name    string
+		tried   func(t *testing.T, rig *servedRig, event model.Event)
+		arrival rolesend.Arrival
+	}{
+		{"the marked row's own attempts alone", nil, rolesend.NotDelivered},
+		{"its event was tried and its role has no row", eventTried, rolesend.MayHaveArrived},
+		{"its event was tried but its role row tells of no doubt", func(t *testing.T, rig *servedRig, event model.Event) {
+			eventTried(t, rig, event)
+			roleRow("")(t, rig, event)
+		}, rolesend.NotDelivered},
+		{"its role row tells of a try that may have stored the copy", roleRow(rolesend.MaybeStored), rolesend.MayHaveArrived},
+		{"an ordinary expiry of its role may have stored the copy", ordinaryExpiry(0, rolesend.MaybeStored), rolesend.MayHaveArrived},
+		{"an ordinary expiry of its role was tried and stored nothing", ordinaryExpiry(1, ""), rolesend.NotDelivered},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var ends *[]rolesend.End
+			rig := newRigSending(t, func(rig *servedRig) rolesend.Sender { return rig.told }, func(deps *Deps) { ends = capturedEnds(deps) })
+			rig.claim(t, rig.route, "s-marked-holder", roleresolution.SessionEntry{SelfSubscribed: true})
+			event := rig.event(t)
+			rig.exec(t, `
+				insert into outbox_marked_role_copy_expiries
+					(source_stream_id, event_id, role, keep_attempt, copy_sequence, dedupe_key, kept_at, dropped_at, attempt_count)
+				values ('marked-try-stream', $1, $2, 1, 1, $3, now() - interval '2 hours', now() - interval '1 hour', 2)
+			`, event.ID, rig.route, envelopeKey(event.ID))
+			if row.tried != nil {
+				row.tried(t, rig, event)
+			}
+			rig.told.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode})
+			rig.outbox.keepExpiredCopiesAgain(t.Context(), unfenced{}, true)
+			if asked := rig.asked(fmt.Sprint(event.ID)); len(asked) != 1 || !asked[0].ConnectedOnly {
+				t.Fatalf("the marked copy was sent by %+v, want one request to a running holder through the role service", asked)
+			}
+			if len(*ends) != 1 || (*ends)[0].EventID != event.ID || (*ends)[0].Role != rig.route {
+				t.Fatalf("the outbox ended %+v, want event %d ended once on role %s", *ends, event.ID, rig.route)
+			}
+			why := rolesend.Words(rolesend.ForbiddenMode)
+			if row.arrival == rolesend.MayHaveArrived {
+				why += ", and Envoy did not confirm whether a copy arrived"
+			}
+			if known := (*ends)[0].Known; known.Arrival != row.arrival || known.Why != why || known.Failure != "" {
+				t.Errorf("the end of the marked copy is told as %q because %q with the failure %q, want %q because %q with no failure",
+					known.Arrival, known.Why, known.Failure, row.arrival, why)
+			}
+			if rows := markedExpiryRows(t, rig.database, event.ID, rig.route); len(rows) != 1 || !rows[0].settled ||
+				rows[0].outcome == nil || *rows[0].outcome != expiryUndelivered || rows[0].failures != 2 {
+				t.Errorf("the marked expiries are %+v, want the one row settled undelivered with its own 2 attempts", rows)
+			}
+		})
 	}
 }

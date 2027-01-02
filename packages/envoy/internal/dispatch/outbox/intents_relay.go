@@ -60,7 +60,7 @@ func relayIntentDestination(
 			answer <- err
 			return
 		}
-		if outcome.Settled {
+		if outcome.Settled || outcome.SendWindowClosed {
 			if outcome.Unsent {
 				answer <- errIntentSettledUnsent
 				return
@@ -109,12 +109,14 @@ func relayWithTurn(
 		return model.IntentOutcome{Unsent: true}, nil
 	}
 	defer deps.relaying.release(intent.ID)
+	intent.OrderTurn = turn
 	outcome, err := deps.Intents(poolguard.ForConcurrentWorker(ctx), intent, turn, intentFence(deps, holder, intent))
 	if errors.Is(err, model.ErrFencePassed) {
 		err = errIntentFenced
 	}
 	settled := err == nil && outcome.Settled
-	turn.Release(settled)
+	_, orderChanged := errors.AsType[*model.IntentOrderChanged](err)
+	turn.Release(settled || (err == nil && outcome.SendWindowClosed) || orderChanged)
 	deps.runAfterIntentSettle(settled, intent)
 	return outcome, err
 }

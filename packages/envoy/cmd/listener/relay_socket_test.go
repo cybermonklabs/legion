@@ -1630,7 +1630,7 @@ func TestTheRelaySocketPassesTheSessionsOwnFormsShownUnderItsAgentSubject(t *tes
 	}{
 		{"Dispatch's direct message on its Dispatch form of no project", "notifications.dispatch.agent._." + session, directTo(session)},
 		{"Dispatch's copy of PRIV's event on its Dispatch form of PRIV", "notifications.dispatch.agent." + relaySocketProject + "." + session,
-			dispatchComment(t, relaySocketProject, "a comment", contracts.AgentSubject(relaySocketProject, session), "")},
+			deliberateFrame(t, dispatchComment(t, relaySocketProject, "a comment", contracts.AgentSubject(relaySocketProject, session), ""))},
 		{"a merge-state copy", "notifications.github._._.merge_state." + session + ".acme.pub.1", marshalListenerEnvelope(t, mergeState)},
 	} {
 		ack, err := rig.owner.harness.client.JS().Publish(row.subject, row.data)

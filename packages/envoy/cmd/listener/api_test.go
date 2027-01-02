@@ -3437,7 +3437,7 @@ func TestSendHandler_KeysASendByAgentSendDedupeKey(t *testing.T) {
 	useDispatchPrincipal(state, rigDispatchPrincipal)
 	const idempotencyKey = "00000000-0000-0000-0000-000000000001:role:reviewer:steer"
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(
-		`{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"`+idempotencyKey+`"}`,
+		`{"target_session":"ses_target","source":"dispatch","controller_delivery":"deliberate","message":"ship it","idempotency_key":"`+idempotencyKey+`"}`,
 	))
 	recorder := httptest.NewRecorder()
 	sendHandler(state, logging.New("test")).ServeHTTP(recorder, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal)))
@@ -3510,7 +3510,7 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		return sendAs(t, rigDispatchPrincipal, body)
 	}
 
-	const dispatchSend = `{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"message-dup:steer"}`
+	const dispatchSend = `{"target_session":"ses_target","source":"dispatch","controller_delivery":"deliberate","message":"ship it","idempotency_key":"message-dup:steer"}`
 	first := dispatchSends(t, dispatchSend)
 	if first.Duplicate {
 		t.Fatalf("first send reported a duplicate; the stream held nothing")
@@ -3523,7 +3523,7 @@ func TestSendHandler_ReportsAJetStreamDuplicate(t *testing.T) {
 		t.Fatalf("a duplicate names event %s, want the copy the stream holds, the first send's %s: %+v", second.EventID, first.EventID, second)
 	}
 
-	fresh := dispatchSends(t, `{"target_session":"ses_target","source":"dispatch","message":"ship it","idempotency_key":"message-dup:btw"}`)
+	fresh := dispatchSends(t, `{"target_session":"ses_target","source":"dispatch","controller_delivery":"deliberate","message":"ship it","idempotency_key":"message-dup:btw"}`)
 	if fresh.Duplicate {
 		t.Fatalf("a different idempotency key must not answer duplicate: %+v", fresh)
 	}
@@ -4603,7 +4603,7 @@ func TestSendsToAnUnresponsiveRecipientAreCountedOnlyWhenStored(t *testing.T) {
 		return "0"
 	}
 	useDispatchPrincipal(d, rigDispatchPrincipal)
-	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","source_session":"ses_sender","message":"stored for you","idempotency_key":"counted-1"}`, target)
+	body := fmt.Sprintf(`{"target_session":%q,"source":"dispatch","controller_delivery":"deliberate","source_session":"ses_sender","message":"stored for you","idempotency_key":"counted-1"}`, target)
 	send := func(through *listenerDeps) *httptest.ResponseRecorder {
 		t.Helper()
 		recorder := httptest.NewRecorder()

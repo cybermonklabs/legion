@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -29,9 +30,12 @@ func TestAHandOverEndsAMessageItCannotCopyAndMovesTheNext(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			const role, previous, successor, sender = "form-large", "ses_form_large_old", "ses_form_large_new", "ses_form_large_sender"
-			harness := newListenerDeliveryHarness(t)
+			url := testnats.URL(t)
+			provisionOriginSizeNoticeStream(t, url)
+			harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, originSizeAdmissionOptions()...))
 			ctx := testwait.Context(t)
 			cfg := harness.config
+			enableOriginSizeNoticeAdmission(t, &cfg, harness.client)
 			cfg.outcomes = newDeliveryOutcomes(harness.metrics)
 			cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
 			registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
@@ -131,7 +135,10 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 		letters, notices, unspoken          int
 	}{
 		{name: "from a session", from: func(item *contracts.Envelope) { item.SourceSession = sender }, letters: 1},
-		{name: "from Dispatch", from: func(item *contracts.Envelope) { item.Source = "dispatch" }, notices: 1},
+		{name: "from Dispatch", from: func(item *contracts.Envelope) {
+			item.Source, item.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+			*item = item.ForBroker()
+		}, notices: 1},
 		{name: "from no session", from: func(*contracts.Envelope) {}, unspoken: 1},
 		{name: "whose dead letter failed once", from: func(item *contracts.Envelope) { item.SourceSession = sender }, letterFails: true, letters: 1},
 		{name: "whose metadata report failed once after a late copy", from: func(item *contracts.Envelope) { item.SourceSession = sender }, late: true, metadata: true, letterFails: true, letters: 1},
@@ -286,7 +293,11 @@ func requireOriginCopiesEnded(t *testing.T, harness listenerDeliveryHarness, lev
 func TestTheRelayEndsAFormsRoleMessageItCannotCopy(t *testing.T) {
 	lines := eventlinetest.Install(t, eventline.Listener, "relay-ends-a-form", time.Hour)
 	const role, reader, holder, sender = "form-relay", "ses_form_relay_old", "ses_form_relay_new", "ses_form_relay_sender"
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	url := testnats.URL(t)
+	provisionOriginSizeNoticeStream(t, url)
+	harness := newListenerDeliveryHarnessOn(t, relayRigClient(t, url, originSizeAdmissionOptions()...))
+	enableOriginSizeNoticeAdmission(t, &harness.config, harness.client)
+	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, url, nil, nil), url, relayPauseFirst, relayPauseMax, nil)
 	met := countOutcomes(rig)
 	rig.relays.cfg.outcomes = rig.deps.consumers.outcomes
 	rig.relays.setOwned(endlessTerm())

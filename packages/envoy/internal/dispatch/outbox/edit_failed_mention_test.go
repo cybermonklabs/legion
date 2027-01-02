@@ -89,7 +89,7 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 					}
 				}
 				if !reading.pending {
-					stop := runOn(t, New(rig.deps(t)))
+					stop := runOn(t, New(rig.admittedDeps(t)))
 					awaitMentions()
 					stop()
 				}
@@ -100,7 +100,7 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 					t.Fatalf("edit the comment: status=%d body=%s", edit.Code, edit.Body.String())
 				}
 				edited := eventOfPost(t, rig.database, "comment.edited", comment)
-				t.Cleanup(runOn(t, New(rig.deps(t))))
+				t.Cleanup(runOn(t, New(rig.admittedDeps(t))))
 				awaitMentions()
 				waitFor(t, "the comment's edit published", func() bool { return publishedAt(t, rig.database, edited) != nil })
 

@@ -317,13 +317,19 @@ var sessionLabels = []string{
 	"publish unsubscribe request to",
 }
 
+var controllerSessionLabels = []string{
+	"publish addressed ask reply to",
+	"publish addressed reply to",
+	"publish issue architect notice to",
+}
+
 func statedKind(dest destination) (kind string, stated bool) {
 	switch {
 	case dest.label == ownerTopicLabel:
 		return sendOwnerTopic, true
 	case dest.label == taskWakeLabel:
 		return sendTaskDependency, true
-	case slices.Contains(sessionLabels, dest.label):
+	case slices.Contains(sessionLabels, dest.label), slices.Contains(controllerSessionLabels, dest.label):
 		return sendSession, true
 	}
 	return "", false
@@ -333,12 +339,24 @@ type distinctLookup struct{}
 
 func (distinctLookup) followers(string) ([]string, error) { return []string{"probe-follower"}, nil }
 
-func (distinctLookup) rootCommentAuthor(string) (model.Actor, bool, error) {
-	return model.Actor{Kind: "session", ID: "probe-root-author"}, true, nil
+func (distinctLookup) askAuthor(string) string { return "probe-ask-author" }
+
+func (distinctLookup) carriedApprovalAnswer(int64) (bool, error) { return false, nil }
+
+func (distinctLookup) answeredCommentAuthor(string) (string, error) {
+	return "probe-answered-author", nil
+}
+
+func (distinctLookup) rootComment(string) (threadRoot, error) {
+	return threadRoot{author: json.RawMessage(`{"kind":"session","id":"probe-root-author"}`)}, nil
 }
 
 func (distinctLookup) messageAuthor(string) (model.Actor, bool, error) {
 	return model.Actor{Kind: "session", ID: "probe-message-author"}, true, nil
+}
+
+func (distinctLookup) rootMessageAuthor(string) (string, error) {
+	return "probe-message-root-author", nil
 }
 
 func (distinctLookup) documentAuthors(string) ([]string, error) {
@@ -351,6 +369,14 @@ func (distinctLookup) commentRecipients(string) ([]threadRecipient, error) {
 
 func (distinctLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
+}
+
+func (distinctLookup) issueArchitect(string, string, string, ...string) (architectRoute, error) {
+	return architectRoute{}, nil
+}
+
+func (distinctLookup) reofferArchitect(string, string, []architectReoffer, []string) (architectRoute, *architectReoffer) {
+	return architectRoute{}, nil
 }
 
 func (distinctLookup) mentionOutcomes(string) (mentionOutcomes, error) {
@@ -540,7 +566,7 @@ func timeAPassOverStoredEvents(t *testing.T) {
 		}},
 	)
 
-	rig.deps.Store, rig.deps.Publisher = database, &recordingPublisher{}
+	rig.deps.Store, rig.deps.Publisher, rig.deps.ControllerDeliveryGate = database, &recordingPublisher{}, true
 	outbox := holding(t, rig.deps)
 	pending, stopped, _, err := readBatch(ctx, rig.deps, outbox.instance)
 	if err != nil || stopped || len(pending) != len(written) {

@@ -14,15 +14,21 @@ export interface SessionInbox {
   note(
     envelope: InboundEnvelope,
     from: string,
-    once?: { readonly identity: HandledIdentity; readonly now: number }
+    once?: { readonly identity: HandledIdentity; readonly now: number },
+    privateTo?: string
   ): boolean;
-  deliveries(): readonly InboxEntry[];
+  /** Entries noted for every session, and the entries noted privately to viewer. */
+  deliveries(viewer?: string): readonly InboxEntry[];
 }
 
 export function createSessionInbox(): SessionInbox {
-  const noted: { readonly entry: InboxEntry; readonly held: Held | undefined }[] = [];
+  const noted: {
+    readonly entry: InboxEntry;
+    readonly held: Held | undefined;
+    readonly privateTo: string | undefined;
+  }[] = [];
   return {
-    note(envelope, from, once) {
+    note(envelope, from, once, privateTo) {
       const isRepeat = noted.some(
         ({ held }) =>
           held !== undefined && once !== undefined && repeats(held, once.identity, once.now)
@@ -34,10 +40,13 @@ export function createSessionInbox(): SessionInbox {
         from,
         summary: envelope.payload_summary ?? "unknown",
       };
-      noted.unshift({ entry, held: once && heldAs(once.identity, once.now) });
+      noted.unshift({ entry, held: once && heldAs(once.identity, once.now), privateTo });
       if (noted.length > INBOX_LIMIT) noted.pop();
       return true;
     },
-    deliveries: () => noted.map(({ entry }) => entry),
+    deliveries: (viewer) =>
+      noted.flatMap(({ entry, privateTo }) =>
+        privateTo === undefined || privateTo === viewer ? [entry] : []
+      ),
   };
 }

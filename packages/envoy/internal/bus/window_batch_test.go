@@ -99,7 +99,9 @@ func TestAFastBatchStoresEachItemOnItsSubjectUnderItsID(t *testing.T) {
 			}
 			items := make([]bus.BatchItem, 20)
 			for i := range items {
-				items[i] = bus.BatchItem{Subject: subject, Item: numberedEnvelope(topic, i)}
+				item := numberedEnvelope(topic, i)
+				item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+				items[i] = bus.BatchItem{Subject: subject, Item: item}
 				items[i].MsgID = bus.StoredMsgID(numberedEnvelope(contracts.LegacyAgentSubject("ses-reader"), i))
 			}
 			w := client.WindowUntil(nil)
@@ -108,7 +110,9 @@ func TestAFastBatchStoresEachItemOnItsSubjectUnderItsID(t *testing.T) {
 				if err := testwait.Receive(t, "a copy sent again alone", w.PublishStoredAsync(item.Subject, item.Item, item.MsgID, nil)); err != nil {
 					t.Fatalf("copy %d sent again alone answered %v", i, err)
 				}
-				if err := testwait.Receive(t, "a copy sent again on the agent subject", w.PublishAsync(numberedEnvelope(contracts.LegacyAgentSubject("ses-reader"), i))); err != nil {
+				again := numberedEnvelope(contracts.LegacyAgentSubject("ses-reader"), i)
+				again.ControllerDelivery = contracts.ControllerDeliveryRoutine
+				if err := testwait.Receive(t, "a copy sent again on the agent subject", w.PublishAsync(again)); err != nil {
 					t.Fatalf("copy %d sent again on the session's agent subject answered %v", i, err)
 				}
 			}

@@ -1099,6 +1099,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 		status, body := beside.post(t, nil, "/v1/messages/send", listenerwire.SendRequest{
 			MessageBody:   listenerwire.MessageBody{Source: "dispatch", Message: words, Payload: &payload, IdempotencyKey: id.New()},
 			TargetSession: agent.identity, DirectSend: &listenerwire.DirectSend{MessageID: message, Attempt: 1},
+			ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 		})
 		require.Equal(t, http.StatusOK, status, "%s", body)
 		p.receivesOnce(t, agent, words)
@@ -1118,6 +1119,7 @@ func (p *programs) besideDispatch(t *testing.T) {
 	t.Run("each-request-of-dispatch", func(t *testing.T) {
 		agent, topic := p.register(t, receipts), "notifications.team.deploy"
 		direct := contracts.AgentSendEnvelope(agent.identity, "", contracts.Message{Source: "dispatch", Text: "the words of this message"})
+		direct.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		conn, err := nats.Connect(p.hub, p.serviceCredential(t, dispatchAccount), nats.CustomInboxPrefix(natsgrant.DispatchEndpointsReplyPrefix(dispatchIdentity)), nats.NoReconnect())
 		require.NoError(t, err)
 		t.Cleanup(conn.Close)

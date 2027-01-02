@@ -154,7 +154,7 @@ func TestAFollowersCopyLeavesOnlyWhileItsPersonMaySeeTheProject(t *testing.T) {
 			execAll(t, database, test.states...)
 
 			questions, publisher := &copiesQuestions{}, &recordingPublisher{}
-			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher}
+			deps := Deps{Store: tracedStore(t, database, questions), Publisher: publisher, ControllerDeliveryGate: true}
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
 			}
@@ -216,7 +216,7 @@ func TestEachPlaceThatNamesASessionForAnEventAsksForItsPerson(t *testing.T) {
 			execAll(t, database, test.states...)
 
 			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher}
+			deps := Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}
 			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the batch: %v", err)
 			}
@@ -256,7 +256,7 @@ func TestAQuestionThatFailsHoldsTheCopiesItWasAskedForAlone(t *testing.T) {
 	other := appendIssueCommentEvent(t, database, broker, "OTHER-1", "comment.created", alice, model.Comment{ID: seedThreadComment(t, database, "OTHER-1", "", alice, nil)})
 
 	questions, publisher := &copiesQuestions{fail: true}, &recordingPublisher{}
-	deps := withHeldRoles(Deps{Store: tracedStore(t, database, questions), Publisher: publisher})
+	deps := withHeldRoles(Deps{Store: tracedStore(t, database, questions), Publisher: publisher, ControllerDeliveryGate: true})
 	holder := holding(t, deps).instance
 	scan := func() {
 		t.Helper()

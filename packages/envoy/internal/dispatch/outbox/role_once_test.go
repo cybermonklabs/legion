@@ -322,7 +322,7 @@ func (p *oncePrograms) olderBuild(t *testing.T) {
 		EventID string `json:"event_id"`
 	}
 	noError(t, "decode the listener's answer to main's comment", json.Unmarshal(p.post(t, nil, "/v1/messages/publish", map[string]any{
-		"source": "dispatch", "message": "Work for the role.", "payload": frame, "idempotency_key": comment + ":" + target + ":steer",
+		"source": "dispatch", "controller_delivery": contracts.ControllerDeliveryDeliberate, "message": "Work for the role.", "payload": frame, "idempotency_key": comment + ":" + target + ":steer",
 		"topic": "notifications.role." + issue.role, "keep": true, "dispatch_post": map[string]any{"kind": "comment", "id": comment},
 	}), &stored))
 	lane := "notifications.envoy.kept.role." + issue.role

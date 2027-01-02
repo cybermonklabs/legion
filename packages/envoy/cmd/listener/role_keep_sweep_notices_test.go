@@ -82,18 +82,18 @@ func TestTheListenerSweepSkipsTheKeptDaemonLane(t *testing.T) {
 	if walk.through != through {
 		t.Errorf("the walk ended at %d, want the last notice at %d", walk.through, through)
 	}
-	lanes := map[string]map[time.Duration][]uint64{}
-	for laneRole, byKeep := range walk.lanes {
-		lanes[laneRole] = map[time.Duration][]uint64{}
-		for keepFor, copies := range byKeep {
+	lanes := map[string]map[keptLane][]uint64{}
+	for laneRole, copiesByLane := range walk.lanes {
+		lanes[laneRole] = map[keptLane][]uint64{}
+		for lane, copies := range copiesByLane {
 			for _, copied := range copies {
-				lanes[laneRole][keepFor] = append(lanes[laneRole][keepFor], copied.Sequence)
+				lanes[laneRole][lane] = append(lanes[laneRole][lane], copied.Sequence)
 			}
 		}
 	}
-	want := map[string]map[time.Duration][]uint64{
-		role:  {0: {defaultCopy}, 30 * time.Minute: {keepTimeCopy}},
-		other: {0: {otherCopy}},
+	want := map[string]map[keptLane][]uint64{
+		role:  {{role: role}: {defaultCopy}, {role: role, keepFor: 30 * time.Minute}: {keepTimeCopy}},
+		other: {{role: other}: {otherCopy}},
 	}
 	if walk.copies != 3 || walk.last.Sequence != otherCopy || walk.last.window != roleKeepWindow || !reflect.DeepEqual(lanes, want) {
 		t.Errorf("the walk read %d copies, the newest at %d with window %s, on the lanes %v; want the three role copies, the newest at %d with window %s, on the lanes %v, and no notice of %v",

@@ -210,6 +210,7 @@ func TestDispatchQueuesATargetedMessageForASessionNoStoreHolds(t *testing.T) {
 		item := contracts.AgentSendEnvelope(tc.session, key, contracts.Message{
 			Source: "dispatch", Text: body, Payload: &payload, ExpectsReply: contracts.ExpectsReplyOptional,
 		})
+		item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 		if _, err := rig.warm.client.PublishReportingDuplicateWithin(testwait.Context(t), item); err != nil {
 			t.Fatalf("publish Dispatch's queued copy for %s: %v", tc.session, err)
 		}

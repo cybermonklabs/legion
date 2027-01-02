@@ -376,7 +376,7 @@ func TestTheRelayRefusesAnUncheckedStoredFrame(t *testing.T) {
 	t.Parallel()
 	relays := &sessionRelays{}
 	verdict, taken := relays.judgeCheckedFrame(t.Context(), "ses_unchecked", "stream-1", bus.SessionMessage{},
-		copyrules.StoredFrame{}, framePasses(), nil)
+		copyrules.StoredFrame{}, framePasses(), nil, nil)
 	if verdict.action != frameDrop || verdict.reason != copyrules.ForgedTopic || taken.handled {
 		t.Fatalf("unchecked stored frame: action %d, reason %q, handled %t; want forged_topic refusal", verdict.action, verdict.reason, taken.handled)
 	}

@@ -49,7 +49,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			calls.On(clock)
 			listener, state := countedMentionListener(t, &calls)
 			_ = state.HoldLookups("/v1/registry/s1")
-			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock})
+			handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Clock: clock, ControllerDeliveryGate: true})
 			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A silent listener", "before")
 			if tc.route != "" {
 				if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -112,9 +112,10 @@ func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func())
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: deps.Store, Publisher: apitest.AcceptingPublisher{}, Broker: deps.Events,
-			Listen: deps.Store.Pool.Listener, Clock: timers, Intents: testserver.RelayOf(deps),
+			Store: deps.Store, Broker: deps.Events, Listen: deps.Store.Pool.Listener, Clock: timers, Intents: testserver.RelayOf(deps),
 			RoleClaims: roles, Sessions: roles,
+			Publisher:              testserver.AdmittedOutboxPublisher{Publisher: apitest.AcceptingPublisher{}, Admission: testserver.ControllerDeliveryAdmission(t, deps.Store)},
+			ControllerDeliveryGate: true,
 		}).Run(ctx)
 	}()
 	return func() {

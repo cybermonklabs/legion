@@ -37,6 +37,9 @@ func testSourceRuleDrainEndsMissingHeadersBeforeForwarding(t *testing.T, options
 			} {
 				item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
 				item.Source, item.SourceSession = row.source, ""
+				if row.source == "dispatch" {
+					item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+				}
 				sourceRuleKeep(t, rig.harness.client, role, item, row.origin)
 				if row.origin != "" || !on {
 					if err := drainKeptRole(sourceRuleContext(t), rig.harness.config, role, time.Now); err != nil {
@@ -94,7 +97,7 @@ func TestSourceRuleAForgedCopyUnderAForwardsIDIsNoDelivery(t *testing.T) {
 			rig.register(t, holder, nil)
 			sourceRuleClaim(t, rig.harness, holder, role)
 			item := listenerTestEnvelope("notifications.role."+role, "dispatch-"+id.New())
-			item.Source, item.SourceSession = "dispatch", ""
+			item.Source, item.SourceSession, item.ControllerDelivery = "dispatch", "", contracts.ControllerDeliveryDeliberate
 			agent := contracts.LegacyAgentSubject(holder)
 			handed := roleForward{item: item, sessionID: holder}
 			forged, err := rig.harness.client.JS().PublishMsg(&natsgo.Msg{Subject: agent, Data: marshalListenerEnvelope(t, handed.forwarded()), Header: natsgo.Header{natsgo.MsgIdHdr: {handed.msgID(agent)}}}, natsgo.Context(sourceRuleContext(t)))
@@ -205,7 +208,7 @@ func TestSourceRulePassesRefuseBeforeCopyAndSizeChecks(t *testing.T) {
 				for subject, size := range map[string]int{written: 20, contracts.LegacyAgentSubject(previous): sourceRuleTakenPayload(t, role, written)} {
 					item := listenerTestEnvelope("notifications.role."+role, "forged-pass-"+id.New())
 					item.SourceSession = ""
-					item.Source, item.Payload = "dispatch", strings.Repeat("x", size)
+					item.Source, item.Payload, item.ControllerDelivery = "dispatch", strings.Repeat("x", size), contracts.ControllerDeliveryDeliberate
 					rig.store(t, subject, item, item.DedupeKey, written)
 				}
 				ordinary := listenerTestEnvelope("notifications.role."+role, "ordinary-pass-"+id.New())
@@ -250,6 +253,7 @@ func TestSourceRuleUnsetKeepsExistingOutcomesOnEveryReader(t *testing.T) {
 				subject := "notifications.agent.PP." + sid
 				item := listenerTestEnvelope(subject, "unset-"+path+"-"+id.New())
 				item.Source = source
+				item = sourceRuleDispatchMail(subject, item)
 				if path == "durable" {
 					cfg := callerKeyDurableConfig(t, rig.harness, sid)
 					if _, err := rig.harness.registry.Upsert(store.Interest{SessionID: sid, MachineID: cfg.machineID, Dir: "/work/source-unset"}, nil); err != nil {

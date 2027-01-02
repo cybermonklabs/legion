@@ -96,6 +96,7 @@ func TestEveryDispatchSubjectParsesUnderAContractsRow(t *testing.T) {
 		build("the destination of route "+dest.id, routeProjects[dest.id], dest.subject)
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopicPrefix+role, "dispatch-1")
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
 	(&roleForward{holder: session, resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
 	for _, attempt := range []int{1, 2} {
@@ -162,7 +163,7 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	}
 	for _, row := range []struct{ route, want string }{
 		{"session:s-subjects", "notifications.agent.s-subjects"},
-		{"role:legion-acme-controller", "notifications.role.ACME.legion-acme-controller"},
+		{"role:legion-acme-planner", "notifications.role.ACME.legion-acme-planner"},
 	} {
 		d := &destinations{seen: map[string]struct{}{}}
 		if err := addRoute(d, &row.route); err != nil {
@@ -180,11 +181,12 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 		{"role:legion-acme-controller", "s-subjects", "notifications.agent.s-subjects"},
 		{"session:s-subjects", "", "notifications.agent.s-subjects"},
 	} {
-		if got := intentKey(model.DeliveryIntent{Target: row.target, Addressee: "s-subjects"}, row.holder); got != row.want {
+		if got := intentKey(model.DeliveryIntent{Target: row.target, Addressee: "s-subjects", ControllerDelivery: contracts.ControllerDeliveryDeliberate}, row.holder); got != row.want {
 			t.Errorf("%s intent key with holder %q = %q, recorded %q", row.target, row.holder, got, row.want)
 		}
 	}
 	item := contracts.MessageEnvelope(contracts.Message{Source: "dispatch", Text: "m"}, contracts.RoleTopic("legion-acme-controller"), "dispatch-1")
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	forwarded, kept := &subjectsSent{}, &subjectsSent{}
 	(&roleForward{holder: "s-subjects", resolvedAt: Deps{}.now()}).forward(Deps{}, forwarded, item)
 	(&roleForward{keptFor: "legion-acme-controller", keepAttempt: 1}).keep(context.Background(), Deps{}, kept, item, newKeptHandovers())
@@ -254,20 +256,25 @@ func publishedRoleTopic(t *testing.T, role string) string {
 	if _, err := dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(identity)).PublishToRole(context.Background(), dispatchenvoy.RolePublishInput{
 		Role: role, Post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: "00000000-0000-0000-0000-000000000030"},
 		Message: "m", IdempotencyKey: "k",
+		ControllerDelivery: contracts.ControllerDeliveryDeliberate,
 	}); err != nil {
 		t.Fatalf("publish for role %s: %v", role, err)
 	}
 	return <-topics
 }
 
+// TestEveryRoleTopicDispatchWritesSaysTheRolesProject holds that each role topic Dispatch writes names
+// the role's project. A controller feed whose stand-in the stream refuses too stays owed, to be sent
+// again, rather than recorded refused, so a complete feed stays available by reference.
 func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 	t.Parallel()
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	const feed = "the controller feed"
 	type recordedWay struct {
 		name, topic string
 		write       func(t *testing.T, rig *roleRig) model.Event
 	}
-	recorded := []recordedWay{{"the controller feed", "notifications.role.TT.legion-tt-controller", func(t *testing.T, rig *roleRig) model.Event {
+	recorded := []recordedWay{{feed, "notifications.role.TT.legion-tt-controller", func(t *testing.T, rig *roleRig) model.Event {
 		seedProject(t, rig.database)
 		return appendFeedCopy(t, rig, alice)
 	}}}
@@ -332,8 +339,12 @@ func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 					publisher.refuse = way.topic
 					wantReached, wantRefused = wantRefused, wantReached
 				}
+				keptOwed := refused && way.name == feed
+				if keptOwed {
+					wantRefused = []string{}
+				}
 
-				holding(t, withHeldRoles(Deps{Store: rig.database, Publisher: publisher, Broker: rig.broker})).scan(context.Background(), unfenced{})
+				holding(t, withHeldRoles(Deps{Store: rig.database, Publisher: publisher, Broker: rig.broker, ControllerDeliveryGate: true})).scan(context.Background(), unfenced{})
 
 				attempts, _ := publisher.snapshot()
 				if got := roleTopicsAmong(maps.Keys(attempts)); !slices.Equal(got, []string{way.topic}) {
@@ -345,6 +356,9 @@ func TestEveryRoleTopicDispatchWritesSaysTheRolesProject(t *testing.T) {
 				}
 				if got := roleTopicsAmong(maps.Keys(row.refused)); !slices.Equal(got, wantRefused) {
 					t.Errorf("refused_destinations hold the role topics %v, want %v", got, wantRefused)
+				}
+				if published := publishedAt(t, rig.database, event.ID); keptOwed != (published == nil) {
+					t.Errorf("the event's published_at reads %v, want it owed %t", published, keptOwed)
 				}
 			})
 		}

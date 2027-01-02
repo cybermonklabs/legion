@@ -51,7 +51,7 @@ func TestACopyAtItsRoomNamesItsFirstSubjectAfterEachOfTwoReplacements(t *testing
 			rig.register(t, a, nil)
 
 			event := func(eventID, body string) contracts.Envelope {
-				return fixedIDs(formsEnvelope(t, dispatchComment(t, "ROOM", body, row.topic, eventID)), eventID)
+				return fixedIDs(formsEnvelope(t, deliberateFrame(t, dispatchComment(t, "ROOM", body, row.topic, eventID))), eventID)
 			}
 			sentBytes := func(item contracts.Envelope) int {
 				return storedBytes(natsgo.Header{natsgo.ExpectedStreamHdr: {bus.Stream}, natsgo.MsgIdHdr: {row.msgID(item)}}, marshalListenerEnvelope(t, item))
@@ -145,7 +145,7 @@ func TestASendForARoleLeavesItsKeepRoomForTheOriginHeader(t *testing.T) {
 	useDispatchPrincipal(rig.deps, sizedPrincipal)
 	rig.live(t, target, nil)
 	client, to := rig.harness.client, contracts.LegacyAgentSubject(target)
-	fields := map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h"}
+	fields := map[string]any{"target_session": target, "source": "dispatch", "role": role, "keep_for": "2h", "controller_delivery": contracts.ControllerDeliveryDeliberate}
 	send := func(length int) *httptest.ResponseRecorder {
 		sent := maps.Clone(fields)
 		sent["message"] = sizedPayload(length)
@@ -204,7 +204,7 @@ func testAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T, opt
 	rig.live(t, target, nil)
 	client := rig.harness.client
 	agent, on := contracts.LegacyAgentSubject(target), formSubject(t, project, target)
-	fields := map[string]any{"target_session": target, "source": "dispatch", "project": project, "idempotency_key": key}
+	fields := map[string]any{"target_session": target, "source": "dispatch", "project": project, "idempotency_key": key, "controller_delivery": contracts.ControllerDeliveryDeliberate}
 	send := func(length int) *httptest.ResponseRecorder {
 		sent := maps.Clone(fields)
 		sent["message"] = sizedPayload(length)
@@ -212,8 +212,8 @@ func testAKeyedSendWithAProjectLeavesItsRoomForTheOriginHeader(t *testing.T, opt
 	}
 	const calibration = 300
 	sample := contracts.AgentSendEnvelope(target, key, listenerMessage(listenerwire.MessageBody{Source: "dispatch", Message: sizedPayload(calibration)}, contracts.ExpectsReplyUnset))
-	sample.Topic = contracts.AgentSubject(project, target)
-	data := len(marshalListenerEnvelope(t, sample))
+	sample.Topic, sample.ControllerDelivery = contracts.AgentSubject(project, target), contracts.ControllerDeliveryDeliberate
+	data := len(marshalListenerEnvelope(t, sample.ForBroker()))
 	header := inventoryMessageBytes(&natsgo.Msg{Header: natsgo.Header{natsgo.MsgIdHdr: []string{storedIDOf(client, bus.KeyedMsgID(sample, agent))}}})
 	atRoom := calibration + limit - native.OriginHeaderRoomBytes - data - header
 
@@ -280,7 +280,7 @@ func testARoleHoldersCopyLeavesRoomAfterWhatTheRouteAdds(t *testing.T, options .
 			if err != nil || held != target || epoch == 0 {
 				t.Fatalf("the role's claim names %q at epoch %d (%v), want %s at an epoch", held, epoch, err, target)
 			}
-			fields := map[string]any{"source": "dispatch"}
+			fields := map[string]any{"source": "dispatch", "controller_delivery": contracts.ControllerDeliveryDeliberate}
 			if row.route == "send" {
 				fields["target_session"], fields["role"] = target, role
 			} else {
@@ -369,7 +369,7 @@ func TestASendsRoomCountsTheEpochItsHolderGainsWhileTheRouteReads(t *testing.T) 
 		})
 		defer swapRegistryRoleHandle(t, registry, func(bus.KeyValue) bus.KeyValue { return base })
 		answer := inventoryMessageCall(t, rig.mux, "send", map[string]any{
-			"source": "dispatch", "target_session": target, "role": role, "keep_for": "1h",
+			"source": "dispatch", "target_session": target, "role": role, "keep_for": "1h", "controller_delivery": contracts.ControllerDeliveryDeliberate,
 			"message": sizedPayload(length), "idempotency_key": "gained-epoch-key-" + name,
 		}, true, sizedPrincipal)
 		if reads.Load() < 2 {

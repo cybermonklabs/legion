@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -47,9 +48,20 @@ func keptItem(role, event string) contracts.Envelope {
 	return contracts.Envelope{EventID: event, Source: "dispatch", Topic: contracts.RoleTopicPrefix + role, DedupeKey: "dispatch-" + event}
 }
 
+func routineKeptItem(role, event string) contracts.Envelope {
+	item := keptItem(role, event)
+	item.ControllerDelivery = contracts.ControllerDeliveryRoutine
+	return item
+}
+
 func (l keptLanes) keep(t *testing.T, role, event string) uint64 {
 	t.Helper()
-	data, err := json.Marshal(keptItem(role, event))
+	return l.keepItem(t, role, keptItem(role, event))
+}
+
+func (l keptLanes) keepItem(t *testing.T, role string, item contracts.Envelope) uint64 {
+	t.Helper()
+	data, err := json.Marshal(item)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -100,13 +112,27 @@ func (s *sentForwards) Request(subject string, item contracts.Envelope, _ envoyb
 	return failedAnswer(nil)
 }
 
-type heldForwards struct {
-	envoybustest.Sender
+type automaticForwards struct {
+	Publisher
 	answers map[string]chan error
+	mu      sync.Mutex
+	sent    []string
 }
 
-func (s heldForwards) Request(_ string, item contracts.Envelope, _ envoybustest.RequestOptions) <-chan error {
-	return s.answers[item.EventID]
+func (f *automaticForwards) PublishAutomaticEnvelope(_ context.Context, _, subject string, item contracts.Envelope, _ string, _ envoybustest.Keep) (envoybustest.StoredAck, error) {
+	f.mu.Lock()
+	f.sent = append(f.sent, subject+" "+item.EventID)
+	f.mu.Unlock()
+	if answer, held := f.answers[item.EventID]; held {
+		return envoybustest.StoredAck{}, <-answer
+	}
+	return envoybustest.StoredAck{}, nil
+}
+
+func (f *automaticForwards) forwarded() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.sent)
 }
 
 type slicedWalk struct {
@@ -182,7 +208,9 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			lanes.end(t, "first", lanes.keep(t, "first", "1"), 0)
 			s.cursor = lanes.end(t, role, lanes.keep(t, role, "2"), 0)
 			lanes.endedOnOtherRoles(t, "other", between)
-			s.kept = lanes.keep(t, role, "3")
+			item := keptItem(role, "3")
+			item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+			s.kept = lanes.keepItem(t, role, item)
 			walk := &slicedWalk{KeptLaneReader: lanes.client, reads: lanes.reads, crosses: crosses}
 			if row.after != nil {
 				walk.after = func(slice int) { row.after(t, s, slice) }
@@ -190,7 +218,7 @@ func TestAHandoverWalksAFarLaneInSlices(t *testing.T) {
 			sender := &sentForwards{}
 			before := len(lanes.reads.Reads())
 
-			_, err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, keptItem(role, "3"), time.Now(), newKeptHandovers())
+			_, err := handOverKeptCopy(testwait.Context(t), Deps{KeptLanes: walk, RoleClaims: s.holder, Sessions: s.holder}, sender, &roleForward{keptFor: role}, item, time.Now(), newKeptHandovers())
 
 			if err != nil || !slices.Equal(sender.sent, row.want) {
 				t.Fatalf("the handover sent %v in %d slices of its walk (%v), want %v", sender.sent, walk.slices, err, row.want)
@@ -323,13 +351,14 @@ func TestAHandoverWhoseSearchNeedsMoreThanOneReadHandsItsCopyOver(t *testing.T) 
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: session}
 		walk := &farWalk{copied: storedKeep(t, role, "1", 7), left: 2*probeTimeout + probeTimeout/4}
 		var wall timerClock = clock.Real()
-		deps := Deps{KeptLanes: boundedKeptLanes{reader: walk, clock: &wall}, RoleClaims: holder, Sessions: holder}
+		forwards := &automaticForwards{}
+		deps := Deps{KeptLanes: boundedKeptLanes{reader: walk, clock: &wall}, RoleClaims: holder, Sessions: holder, ControllerDeliveryGate: true, Publisher: forwards}
 		sender := &sentForwards{}
 
-		_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, "1"), time.Now(), newKeptHandovers())
+		_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, routineKeptItem(role, "1"), time.Now(), newKeptHandovers())
 
-		if want := []string{contracts.LegacyAgentSubject(session) + " 1"}; err != nil || !slices.Equal(sender.sent, want) {
-			t.Errorf("the handover whose search takes 4.5 s sent %v (%v), want %v", sender.sent, err, want)
+		if want := []string{contracts.LegacyAgentSubject(session) + " 1"}; err != nil || !slices.Equal(forwards.forwarded(), want) || len(sender.sent) != 0 {
+			t.Errorf("the handover whose search takes 4.5 s stored %v and requested %v (%v), want %v stored and nothing requested", forwards.forwarded(), sender.sent, err, want)
 		}
 		if want := []uint64{0, 1, 2}; !slices.Equal(walk.from, want) {
 			t.Errorf("the reads of the search began past %v, want %v: each goes on where the one before stopped", walk.from, want)
@@ -464,7 +493,7 @@ func TestAKeepPastItsRolesReadingTimeIsLeftToTheSweepWithOneWarningARole(t *test
 
 func storedKeep(t *testing.T, role, event string, seq uint64) envoybustest.StoredMessage {
 	t.Helper()
-	data, err := json.Marshal(keptItem(role, event))
+	data, err := json.Marshal(routineKeptItem(role, event))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -492,26 +521,26 @@ func TestAHandoverThatEndsLastMovesItsRolesRecordNoFurtherBack(t *testing.T) {
 		const role, session = "kept-record", "ses_kept_record"
 		const earlier, later = 3, 5
 		lane := &leadingCopies{next: []envoybustest.StoredMessage{storedKeep(t, role, "1", earlier), storedKeep(t, role, "2", later)}}
-		sender := heldForwards{answers: map[string]chan error{"1": make(chan error, 1), "2": make(chan error, 1)}}
+		forwards := &automaticForwards{answers: map[string]chan error{"1": make(chan error, 1), "2": make(chan error, 1)}}
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: session}
-		deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder}
+		deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder, ControllerDeliveryGate: true, Publisher: forwards}
 		handed, first := newKeptHandovers(), make(chan error, 1)
 		keep := func(event string) error {
-			_, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed)
+			_, err := handOverKeptCopy(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, routineKeptItem(role, event), time.Now(), handed)
 			return err
 		}
 
 		go func() { first <- keep("1") }()
 		synctest.Wait()
-		sender.answers["2"] <- nil
-		if err := keep("2"); err != nil || handed.handedTo(role, session) != later {
-			t.Fatalf("the handover of the copy at %d left the record at %d (%v), want it there", later, handed.handedTo(role, session), err)
+		forwards.answers["2"] <- nil
+		if err := keep("2"); err != nil || handed.handedTo(role, session).sequence != later {
+			t.Fatalf("the handover of the copy at %d left the record at %d (%v), want it there", later, handed.handedTo(role, session).sequence, err)
 		}
-		sender.answers["1"] <- nil
+		forwards.answers["1"] <- nil
 		if err := <-first; err != nil {
 			t.Fatalf("the handover of the copy at %d failed: %v", earlier, err)
 		}
-		if got := handed.handedTo(role, session); got != later {
+		if got := handed.handedTo(role, session).sequence; got != later {
 			t.Errorf("the handover of the copy at %d, which ended last, left the record at %d, want it still at %d", earlier, got, later)
 		}
 	})
@@ -522,20 +551,20 @@ func TestAWaitForAnAcknowledgementTakesNoneOfItsRolesReadingTime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const role, session = "kept-slow-acknowledgement", "ses_kept_slow_acknowledgement"
 		lane := &leadingCopies{next: []envoybustest.StoredMessage{storedKeep(t, role, "1", 3), storedKeep(t, role, "2", 5)}}
-		sender := heldForwards{answers: map[string]chan error{"1": make(chan error, 1), "2": make(chan error, 1)}}
-		sender.answers["2"] <- nil
-		time.AfterFunc(keptHandoverBound, func() { sender.answers["1"] <- nil })
+		forwards := &automaticForwards{answers: map[string]chan error{"1": make(chan error, 1), "2": make(chan error, 1)}}
+		forwards.answers["2"] <- nil
+		time.AfterFunc(keptHandoverBound, func() { forwards.answers["1"] <- nil })
 		holder := &movingHolder{heldRoles: heldRoles{Windows: roleresolution.Windows{Now: time.Now}}, session: session}
-		deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder}
+		deps := Deps{KeptLanes: lane, RoleClaims: holder, Sessions: holder, ControllerDeliveryGate: true, Publisher: forwards}
 		handed := newKeptHandovers()
 
 		for _, event := range []string{"1", "2"} {
-			if _, err := handOverKeptCopy(t.Context(), deps, sender, &roleForward{keptFor: role}, keptItem(role, event), time.Now(), handed); err != nil {
+			if _, err := handOverKeptCopy(t.Context(), deps, &sentForwards{}, &roleForward{keptFor: role}, routineKeptItem(role, event), time.Now(), handed); err != nil {
 				t.Fatalf("the handover of copy %s failed: %v", event, err)
 			}
 		}
 
-		if got := handed.handedTo(role, session); got != 5 {
+		if got := handed.handedTo(role, session).sequence; got != 5 {
 			t.Errorf("behind a forward acknowledged after %s, the role's next copy at 5 was not handed over: the last one handed over is at %d", keptHandoverBound, got)
 		}
 	})

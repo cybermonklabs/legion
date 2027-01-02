@@ -94,6 +94,7 @@ func startOncePrograms(t *testing.T) *oncePrograms {
 	p.startAuthService(t, keys)
 	p.listPrivateProjects(t)
 	p.startRoleService(t)
+	p.admitControllerDelivery(t)
 	p.startListener(t)
 	return p
 }
@@ -208,6 +209,7 @@ func (p *oncePrograms) startListener(t *testing.T) {
 			"ENVOY_OIDC_AUDIENCE=" + listenerAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + dispatchAccount,
 			"ENVOY_DISPATCH_PRINCIPAL=" + dispatchAccount,
+			envoybustest.ControllerDeliveryGateEnvVar + "=on",
 		},
 	})
 	showWhenFailed(t, "the listener", p.listener.Process)

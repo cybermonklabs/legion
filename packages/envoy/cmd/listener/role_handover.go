@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const handoverRecordLife = contracts.DeliveryDuplicateWindow
@@ -92,6 +93,9 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
 	}
+	if _, controller := bus.ControllerNoticeLane(role); controller {
+		return nil
+	}
 	path, err := chooseSessionNoticePath(ctx, cfg, successor)
 	if err != nil {
 		return err
@@ -106,12 +110,12 @@ func tellHandoverPending(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	if err != nil {
 		return err
 	}
-	notice, msgID, err := identifyNotice(handoverPendingNotice(previous, successor, at, endsAt), identity)
+	notice, msgID, err := identifyNotice(handoverPendingNoticeBody(previous, successor, at, endsAt), identity)
 	if err != nil {
 		return err
 	}
 	notice.SourceEventID = notice.EventID
-	if err := path.publish(ctx, cfg, notice, msgID); err != nil {
+	if err := publishNoticeToOrdinarySession(ctx, cfg, path, notice, msgID); err != nil && !errors.Is(err, bus.ErrAutomaticDeliveryIneligible) {
 		return fmt.Errorf("tell %s that the handover of %s's messages is pending: %w", successor, previous, err)
 	}
 	return nil
@@ -422,10 +426,13 @@ func scanHoldsUnread(ctx context.Context, cfg listenerDeliveryHandlerConfig, sca
 	}
 }
 
-func handoverPendingNotice(previous, successor string, at, endsAt time.Time) contracts.Envelope {
+const handoverPendingNoticePrefix = "envoy.handover-pending."
+const handoverPendingSummaryPrefix = "The handover to you of the messages of session "
+
+func handoverPendingNoticeBody(previous, successor string, at, endsAt time.Time) contracts.Envelope {
 	previous = rolenotice.ShownValue(previous)
 	text := strings.Join([]string{
-		"The handover to you of the messages of session " + previous + " is pending.",
+		handoverPendingSummaryPrefix + previous + " is pending.",
 		"Envoy has no record of the principal that " + previous + " registered as, so Envoy cannot confirm that you and " + previous + " are the same principal.",
 		"Any message that " + previous + " did not read waits. Envoy hands such messages to you only when a record of " + previous + " shows that you and " + previous + " are the same principal.",
 		"The record of this handover ends at " + endsAt.UTC().Format(time.RFC3339) + ". After it ends, Envoy hands you no message of " + previous + ".",
@@ -434,10 +441,53 @@ func handoverPendingNotice(previous, successor string, at, endsAt time.Time) con
 		Source:         "envoy",
 		Topic:          contracts.LegacyAgentSubject(successor),
 		IssuedAt:       at.UnixMilli(),
-		PayloadSummary: "The handover to you of the messages of session " + previous + " is pending.",
+		PayloadSummary: handoverPendingSummaryPrefix + previous + " is pending.",
 		Payload:        text,
 		TraceID:        id.New(),
 	}
+}
+
+func identifiedSessionNotice(sessionID, subject, messageID string, item contracts.Envelope) bool {
+	agent := contracts.LegacyAgentSubject(sessionID)
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" || item.Topic != agent {
+		return false
+	}
+	if subject != agent {
+		lane, err := native.NoticeSubject(contracts.NoProject, sessionID)
+		if err != nil || subject != lane {
+			return false
+		}
+	}
+	form, _, ok := native.ParseLaneMessageID(messageID)
+	key, keyed := strings.CutPrefix(item.DedupeKey, bus.PublishDedupePrefix)
+	return ok && form == native.LaneMessageIDNoticeKept && keyed && isOriginSizeDigest(key) && isOriginSizeDigest(item.EventID)
+}
+
+func isHandoverPendingNotice(sessionID, subject, messageID string, item contracts.Envelope) bool {
+	if identifiedSessionNotice(sessionID, subject, messageID, item) {
+		return item.SourceEventID == item.EventID && handoverPendingText(item)
+	}
+	if item.Source != "envoy" || item.SourceSession != "" || item.Role != "" ||
+		subject != contracts.LegacyAgentSubject(sessionID) || item.Topic != subject || item.SourceEventID != item.EventID {
+		return false
+	}
+	if strings.HasPrefix(item.DedupeKey, handoverPendingNoticePrefix) {
+		return strings.HasSuffix(item.DedupeKey, "."+sessionID) && messageID == item.DedupeKey &&
+			item.EventID == id.Keyed(item.DedupeKey)
+	}
+	digest, handed := strings.CutPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix)
+	if !handed || !isOriginSizeDigest(digest) || !isOriginSizeDigest(item.EventID) ||
+		messageID != handedOverMsgID(sessionID, item.EventID) {
+		return false
+	}
+	return handoverPendingText(item)
+}
+
+func handoverPendingText(item contracts.Envelope) bool {
+	lines := strings.SplitN(item.Payload, "\n", 5)
+	return len(lines) == 4 && lines[0] == item.PayloadSummary &&
+		strings.HasPrefix(lines[0], handoverPendingSummaryPrefix) && strings.HasSuffix(lines[0], " is pending.") &&
+		strings.HasPrefix(lines[3], "The record of this handover ends at ")
 }
 
 type principalRecord uint8
@@ -491,12 +541,74 @@ func messageToSession(frame copyrules.StoredFrame, session string) bool {
 	return err == nil && raw.TopicText != "" && slices.Contains(contracts.TopicForms(raw.TopicText), contracts.LegacyAgentSubject(session))
 }
 
+func directHandoverClass(item contracts.Envelope, message bus.StoredMessage) (string, error) {
+	if item.ValidateDispatchDeliveryClass() != nil {
+		return "", bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	class := item.DispatchDeliveryClass()
+	switch class {
+	case contracts.ControllerDeliveryArchitect:
+		return class, nil
+	case "", contracts.ControllerDeliveryDeliberate, contracts.ControllerDeliveryRoutine, contracts.ControllerDeliverySearch:
+	default:
+		return "", bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	if class == "" && item.Source == "dispatch" {
+		if mail, historical := historicalStoredDirectMail(message); historical && mail.Deliberate {
+			return contracts.ControllerDeliveryDeliberate, nil
+		}
+		return "", bus.ControllerDeliveryClassError(message.Subject, item)
+	}
+	if len(message.HeaderBlock) != 0 {
+		header, err := nats.DecodeHeadersMsg(message.HeaderBlock)
+		if err != nil {
+			return "", fmt.Errorf("read delivery admission for handover of sequence %d: %w", message.Sequence, err)
+		}
+		if !automaticHandoverClass(class) && header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+			return "", bus.ControllerDeliveryClassError(message.Subject, item)
+		}
+	}
+	return class, nil
+}
+
+func automaticHandoverClass(class string) bool {
+	return class == contracts.ControllerDeliveryRoutine || class == contracts.ControllerDeliverySearch
+}
+
+func directHandoverRetry(item contracts.Envelope, message bus.StoredMessage) (automatic bool, refused error) {
+	class, err := directHandoverClass(item, message)
+	if err != nil && item.Source == "dispatch" {
+		return false, err
+	}
+	return automaticHandoverClass(class) || class == contracts.ControllerDeliveryArchitect, nil
+}
+
 func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, previous, successor string, frame copyrules.StoredFrame, message bus.StoredMessage) error {
 	if refusal := frame.Refusal(); refusal != "" {
 		return fmt.Errorf("handover frame: %s", refusal)
 	}
 	item := frame.Envelope()
+	class, err := directHandoverClass(item, message)
+	if err != nil {
+		return err
+	}
+	if class == contracts.ControllerDeliveryArchitect {
+		capped, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardBound())
+		defer cancel()
+		ctx = capped
+		streamID, err := cfg.client.StreamID(ctx)
+		if err != nil {
+			return err
+		}
+		return returnControllerArchitectCopy(ctx, cfg.client, "", false, bus.ControllerArchitectReturnRequest{
+			SessionID: previous, StreamID: streamID, Sequence: message.Sequence, Handover: true, MessageID: message.MsgID,
+		})
+	}
 	handed := item
+	if class == contracts.ControllerDeliveryDeliberate && item.DispatchDeliveryClass() == "" {
+		handed.ControllerDelivery = class
+		handed = handed.ForBroker()
+	}
 	if item.Sender != nil {
 		var entry session.SessionEntry
 		hold := cfg.private.storageHold(nil)
@@ -508,13 +620,25 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 		handed.Sender = reduceSenderStamp(item.Sender, hold, cfg.sessions, cfg.known, entry)
 	}
 	handed.Topic = contracts.LegacyAgentSubject(successor)
+	guarded := automaticHandoverClass(class)
+	if guarded {
+		if err := cfg.checkRoleForwardDelivery(handed.Topic, handed); err != nil {
+			return err
+		}
+		capped, cancel := clock.WithShownTimeout(cfg.clk(), ctx, roleForwardBound())
+		defer cancel()
+		ctx = capped
+	}
 	handed.DedupeKey = takenFrameDedupeKey(item.DedupeKey, item.Source, message.Sequence)
 	if handed.EventID == "" {
 		handed.EventID = handedOverEventID(previous, message.Sequence)
 	}
 	msgID, keep := handedOverMsgID(successor, handed.EventID), bus.ForwardKeep(message.Keep.Origin, bus.Keep{})
 	keep.OriginDropped = originDropReport(cfg, originCopyHandover, keep.Origin)
-	_, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+	_, err = publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
+		if guarded {
+			return cfg.publishAutomaticEnvelope(ctx, successor, handed.Topic, handed, msgID, keep)
+		}
 		return cfg.keepPublish(ctx, handed.Topic, handed, msgID, keep)
 	})
 	if err != nil {

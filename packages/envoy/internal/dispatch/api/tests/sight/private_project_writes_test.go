@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -31,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -657,7 +659,7 @@ func privateRow(written string) string {
 
 func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{IssuesTestOptions: apitest.IssuesTestOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}}})
 	type family struct{ parent, child, title string }
 	newFamily := func(title string) family {
 		parent := rig.Issue(t, apitest.BrokerTestProject, title+", the parent", nil)
@@ -787,6 +789,382 @@ func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 				t.Errorf("the refusal's message %q does not name the child %s", refusal.Error, child)
 			}
 		})
+	}
+}
+
+func committedIssueWriteSelections(ctx context.Context, q core.Queryer, ids []int64) ([]model.WriteEventDestinations, error) {
+	rows, err := q.Query(ctx, `
+		select e.id, e.issue_key, i.project_key, e.type, e.payload
+		from events e join issues i on i.key = e.issue_key
+		where e.id = any($1) order by e.id`, ids)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.WriteEventDestinations, error) {
+		var event model.Event
+		var payload []byte
+		if err := row.Scan(&event.ID, &event.IssueKey, &event.Project, &event.Type, &payload); err != nil {
+			return model.WriteEventDestinations{}, err
+		}
+		decoded, err := model.DecodeEventPayload(event.Type, payload)
+		event.Payload = decoded
+		return model.WriteEventDestinations{Event: event}, err
+	})
+}
+
+func writeAudienceSession(id string) model.WriteRecipient {
+	return model.WriteRecipient{Kind: "session", ID: id, State: "routed"}
+}
+
+func audienceNamesRecipient(answer *model.WriteRecipients, kind, id string) bool {
+	return slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == kind && item.ID == id
+	})
+}
+
+func TestWriteAudienceHidesChildFactsOutsideTheWritersProjects(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Settle:            time.Hour,
+		IssuesTestOptions: apitest.IssuesTestOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}},
+	})
+	const architect = "ses_parent_architect"
+	const ordinaryRecipient = "ses_parent_ordinary_route"
+	const privateObserver = "ses_private_child_observer"
+	const childArchitect = "ses_private_child_architect"
+	const restrictedPerson = "bob@example.com"
+	apitest.SeedExec(t, rig.Database, "add a person who can write public issues",
+		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
+	for session, project := range map[string]string{
+		architect: apitest.BrokerTestProject, ordinaryRecipient: apitest.BrokerTestProject,
+		privateObserver: apitest.PrivateTestProject, childArchitect: apitest.PrivateTestProject,
+	} {
+		apitest.SeedExec(t, rig.Database, "record the project that the recipient session works in",
+			`insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
+	}
+	for _, row := range []struct {
+		name                                         string
+		privateParent, seesBoth, architectLacksScope bool
+		resolver                                     string
+	}{
+		{name: "restricted writer, private parent", privateParent: true},
+		{name: "authorized writer, private parent", privateParent: true, seesBoth: true},
+		{name: "restricted writer, private child"},
+		{name: "authorized writer, private child", seesBoth: true},
+		{name: "authorized writer, parent architect cannot read child", seesBoth: true, architectLacksScope: true},
+		{name: "restricted writer, resolver unavailable", resolver: "unavailable"},
+		{name: "restricted writer, partial resolution", resolver: "partial"},
+		{name: "authorized writer, partial resolution", seesBoth: true, resolver: "partial"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			parentProject, childProject := apitest.BrokerTestProject, apitest.PrivateTestProject
+			if row.privateParent {
+				parentProject, childProject = childProject, parentProject
+			}
+			parent := rig.Issue(t, parentProject, row.name+" parent", nil)
+			child := rig.Issue(t, childProject, row.name+" child", map[string]any{"parent": parent})
+			written := child
+			if !row.privateParent {
+				written = rig.Issue(t, apitest.BrokerTestProject, row.name+" public grandchild", map[string]any{"parent": child})
+				apitest.SeedExec(t, rig.Database, "close the child and grandchild before reopening the grandchild",
+					`update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
+			}
+			rig.MakePrivate(t)
+			api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, _ func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				if row.resolver == "unavailable" {
+					return nil, errors.New("recipient resolution unavailable")
+				}
+				selected, err := committedIssueWriteSelections(ctx, rig.Database.Pool, ids)
+				if err != nil {
+					return nil, err
+				}
+				for i := range selected {
+					selection := &selected[i]
+					switch {
+					case selection.Event.Type == "child.status" && *selection.Event.IssueKey == parent:
+						selection.Items = []model.WriteRecipient{writeAudienceSession(ordinaryRecipient)}
+						selection.AwaitingArchitect = row.architectLacksScope
+						if !selection.AwaitingArchitect {
+							selection.Items = append(selection.Items, writeAudienceSession(architect))
+						}
+					case !row.privateParent && *selection.Event.IssueKey == child:
+						selection.Items = []model.WriteRecipient{writeAudienceSession(privateObserver), writeAudienceSession(childArchitect)}
+					}
+				}
+				if row.resolver == "partial" {
+					err = errors.New("recipient resolution incomplete")
+				}
+				return selected, err
+			}
+			from := apitest.LastEventID(t, rig.Database)
+			path := "/api/v1/issues/" + written
+			payload := map[string]any{"status": "in_progress"}
+			var response *httptest.ResponseRecorder
+			if row.seesBoth {
+				response = rig.AsPerson(t, http.MethodPatch, path, payload)
+			} else {
+				response = rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, path, payload, "", ""), restrictedPerson))
+			}
+			apitest.RequireTaken(t, "move the public issue into work", response, http.StatusOK)
+
+			var visibleID, childFactID int64
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'
+			`, from, written).Scan(&visibleID); err != nil {
+				t.Fatalf("committed public status event: %v", err)
+			}
+			if err := rig.Database.Pool.QueryRow(t.Context(), `
+				select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+				and payload->>'child_key' = $3
+			`, from, parent, child).Scan(&childFactID); err != nil {
+				t.Fatalf("committed child fact for %s about %s: %v", parent, child, err)
+			}
+			answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
+			if answer == nil {
+				t.Fatalf("write returned no audience: %s", response.Body.String())
+			}
+			if !slices.Contains(answer.EventIDs, visibleID) {
+				t.Errorf("write answer misses visible status event %d: %+v", visibleID, answer)
+			}
+			if got := slices.Contains(answer.EventIDs, childFactID); got != row.seesBoth {
+				t.Errorf("write answer names child fact %d = %v, want %v: %+v", childFactID, got, row.seesBoth, answer)
+			}
+			wantArchitect := row.seesBoth && !row.architectLacksScope
+			for _, recipient := range []struct {
+				session string
+				want    bool
+			}{{architect, wantArchitect}, {ordinaryRecipient, row.seesBoth}} {
+				if got := audienceNamesRecipient(answer, "session", recipient.session); got != recipient.want {
+					t.Errorf("write answer names %s = %v, want %v: %+v", recipient.session, got, recipient.want, answer)
+				}
+			}
+			if !row.privateParent {
+				for _, kind := range []string{"issue.updated", "comment.created"} {
+					var privateIDs []int64
+					if err := rig.Database.Pool.QueryRow(t.Context(), `
+						select array_agg(id order by id) from events
+						where id > $1 and issue_key = $2 and type = $3
+					`, from, child, kind).Scan(&privateIDs); err != nil || len(privateIDs) == 0 {
+						t.Fatalf("no committed %s events on the private child %s: %v", kind, child, err)
+					}
+					for _, id := range privateIDs {
+						if got := slices.Contains(answer.EventIDs, id); got != row.seesBoth {
+							t.Errorf("write answer names private child %s event %d = %v, want %v: %+v", kind, id, got, row.seesBoth, answer)
+						}
+					}
+				}
+				for _, session := range []string{privateObserver, childArchitect} {
+					if got := audienceNamesRecipient(answer, "session", session); got != row.seesBoth {
+						t.Errorf("write answer names the private child's recipient %s = %v, want %v: %+v", session, got, row.seesBoth, answer)
+					}
+				}
+			}
+			if want := row.seesBoth && row.resolver == "" && !row.architectLacksScope; answer.Known != want {
+				t.Errorf("write answer complete = %v, want %v: %+v", answer.Known, want, answer)
+			}
+		})
+	}
+}
+
+func TestAKeptWriteAnswerLeavesOutAChildFactOnceItsChildIsHidden(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Settle:            time.Hour,
+		IssuesTestOptions: apitest.IssuesTestOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}},
+	})
+	const restrictedPerson = "bob@example.com"
+	apitest.SeedExec(t, rig.Database, "add a person who can write public issues",
+		`insert into people (email, member_kind) values ($1, 'full')`, restrictedPerson)
+	parent := rig.Issue(t, apitest.BrokerTestProject, "kept answer parent", nil)
+	child := rig.Issue(t, apitest.PrivateTestProject, "kept answer child", map[string]any{"parent": parent})
+	written := rig.Issue(t, apitest.BrokerTestProject, "kept answer public grandchild", map[string]any{"parent": child})
+	apitest.SeedExec(t, rig.Database, "close the child and grandchild before reopening the grandchild",
+		`update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
+	from := apitest.LastEventID(t, rig.Database)
+	key := uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+written, map[string]any{"status": "in_progress"}, "", ""), restrictedPerson)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	first := send()
+	apitest.RequireTaken(t, "move the public issue into work while no project is private", first, http.StatusOK)
+	var childFactID int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+		and payload->>'child_key' = $3
+	`, from, parent, child).Scan(&childFactID); err != nil {
+		t.Fatalf("committed child fact for %s about %s: %v", parent, child, err)
+	}
+	named := func(response *httptest.ResponseRecorder) bool {
+		t.Helper()
+		answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
+		if answer == nil {
+			t.Fatalf("write returned no audience: %s", response.Body.String())
+		}
+		return slices.Contains(answer.EventIDs, childFactID)
+	}
+	if !named(first) {
+		t.Fatalf("while no project is private, the write answer lacks child fact %d: %s", childFactID, first.Body.String())
+	}
+	rig.MakePrivate(t)
+	again := send()
+	if again.Code != http.StatusOK || !apitest.Replayed(again) {
+		t.Fatalf("the repeat once %s is private: %d %s, want the kept answer", apitest.PrivateTestProject, again.Code, again.Body.String())
+	}
+	if named(again) {
+		t.Errorf("once %s is private, the kept answer still names child fact %d about %s: %s", apitest.PrivateTestProject, childFactID, child, again.Body.String())
+	}
+}
+
+func TestWriteAudienceIsUnknownWhileAChildFactWaitsForItsArchitect(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	root := rig.Issue(t, apitest.BrokerTestProject, "Legion workflow root", map[string]any{"labels": []string{"legion"}})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent awaiting an architect", map[string]any{"parent": root})
+	child := rig.Issue(t, apitest.BrokerTestProject, "Child that changes status", map[string]any{"parent": parent})
+	const architect = "ses_waiting_parents_next_architect"
+	for _, row := range []struct {
+		status string
+		holder bool
+	}{{status: "in_progress"}, {status: "testing", holder: true}} {
+		api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, _ func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+			selected, err := committedIssueWriteSelections(ctx, rig.Database.Pool, ids)
+			for i := range selected {
+				selection := &selected[i]
+				if selection.Event.Type == "child.status" && *selection.Event.IssueKey == parent {
+					selection.AwaitingArchitect = !row.holder
+					if row.holder {
+						selection.Items = []model.WriteRecipient{writeAudienceSession(architect)}
+					}
+				}
+			}
+			return selected, err
+		}
+		from := apitest.LastEventID(t, rig.Database)
+		response := rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": row.status})
+		apitest.RequireTaken(t, "change the child's status", response, http.StatusOK)
+		var fact int64
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+			and payload->>'child_key' = $3
+		`, from, parent, child).Scan(&fact); err != nil {
+			t.Fatalf("committed child status fact: %v", err)
+		}
+		answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
+		if answer == nil || !slices.Contains(answer.EventIDs, fact) {
+			t.Fatalf("no write audience for the committed child fact %d: %s", fact, response.Body.String())
+		}
+		if answer.Known != row.holder {
+			t.Errorf("write audience complete with architect present=%v: got %v for event %d", row.holder, answer.Known, fact)
+		}
+		if got := audienceNamesRecipient(answer, "session", architect); got != row.holder {
+			t.Errorf("write answer names the receiving architect = %v, want %v: %+v", got, row.holder, answer)
+		}
+	}
+}
+
+func TestAnOrdinaryIssueCommentHasACompleteAudienceWithoutAnArchitect(t *testing.T) {
+	t.Parallel()
+	const recipient = "ses_ordinary_issue_subscriber"
+	listenerURL, listener := testserver.NewFakeListener(t, nil, nil)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour, EnvoyURL: listenerURL})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "A discussion not handed to Legion", nil)
+	listener.Mu.Lock()
+	listener.Interests[recipient] = []string{"notifications.dispatch.issue." + issue + ".comment.>"}
+	listener.Mu.Unlock()
+	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database}, ids)
+	}
+	from := apitest.LastEventID(t, rig.Database)
+	response := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "Please check the wording."})
+	apitest.RequireTaken(t, "write a comment on the ordinary issue", response, http.StatusCreated)
+	var event int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select id from events where id > $1 and issue_key = $2 and type = 'comment.created'
+	`, from, issue).Scan(&event); err != nil {
+		t.Fatalf("read the committed comment on %s: %v", issue, err)
+	}
+	answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
+	if answer == nil || !slices.Contains(answer.EventIDs, event) {
+		t.Fatalf("no write audience for committed event %d: %s", event, response.Body.String())
+	}
+	if len(answer.Items) != 1 || answer.Items[0].Kind != "session" || answer.Items[0].ID != recipient || !answer.Known {
+		t.Errorf("write audience for the ordinary issue's comment: %+v; want only %s, known", answer, recipient)
+	}
+}
+
+func TestWriteAudienceFiltersHiddenChildEventsAndUnnamedPeopleTogether(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
+		Settle:            time.Hour,
+		IssuesTestOptions: apitest.IssuesTestOptions{ParentStatusRuleProjects: []string{apitest.BrokerTestProject, apitest.PrivateTestProject}},
+	})
+	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible parent", nil)
+	child := rig.Issue(t, apitest.PrivateTestProject, "Hidden child", map[string]any{"parent": parent})
+	written := rig.Issue(t, apitest.BrokerTestProject, "Visible grandchild", map[string]any{"parent": child})
+	apitest.SeedExec(t, rig.Database, "close the child and grandchild", `
+		update issues set status = 'done', closed_at = now() where key = any($1)`, []string{child, written})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessRestricted, "restricted", apitest.BrokerTestProject)
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.AccessFull, "full", "")
+	rig.MakePrivate(t)
+
+	var visibleID, childFactID, unresolvedID int64
+	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, _ func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		selected, err := committedIssueWriteSelections(ctx, rig.Database.Pool, ids)
+		if err != nil {
+			return nil, err
+		}
+		for i := range selected {
+			selection := &selected[i]
+			event := selection.Event
+			switch {
+			case event.Type == "issue.updated" && *event.IssueKey == written:
+				visibleID = event.ID
+				selection.Items = []model.WriteRecipient{
+					{Kind: "person", ID: apitest.AccessRestricted, State: "inbox"},
+					{Kind: "person", ID: apitest.AccessFull, State: "inbox"},
+				}
+			case event.Type == "child.status" && *event.IssueKey == parent:
+				childFactID = event.ID
+			case event.Type == "issue.updated" && *event.IssueKey == child:
+				unresolvedID = event.ID
+			}
+		}
+		selected = slices.DeleteFunc(selected, func(selection model.WriteEventDestinations) bool {
+			return selection.Event.ID == unresolvedID
+		})
+		return selected, errors.New("recipient resolution incomplete")
+	}
+	from := apitest.LastEventID(t, rig.Database)
+	request := apitest.BrokerRequest(t, http.MethodPatch, "/api/v1/issues/"+written, map[string]any{"status": "in_progress"}, "", "")
+	response := rig.Serve(apitest.WithPerson(request, apitest.AccessRestricted))
+	apitest.RequireTaken(t, "reopen the visible grandchild", response, http.StatusOK)
+	if unresolvedID == 0 {
+		if err := rig.Database.Pool.QueryRow(t.Context(), `
+			select id from events where id > $1 and issue_key = $2 and type = 'issue.updated'
+		`, from, child).Scan(&unresolvedID); err != nil {
+			t.Fatalf("committed update of the private child %s: %v", child, err)
+		}
+	}
+	if visibleID == 0 || childFactID == 0 {
+		t.Fatalf("expected the visible event and the child fact to reach the resolver: visible=%d hidden child fact=%d", visibleID, childFactID)
+	}
+	answer := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, response).Recipients
+	if answer == nil {
+		t.Fatalf("write returned no audience: %s", response.Body.String())
+	}
+	if !slices.Contains(answer.EventIDs, visibleID) || slices.Contains(answer.EventIDs, childFactID) {
+		t.Errorf("event IDs %v, want visible event %d present and child fact %d absent", answer.EventIDs, visibleID, childFactID)
+	}
+	if slices.Contains(answer.EventIDs, unresolvedID) {
+		t.Errorf("event IDs %v expose unresolved private update %d", answer.EventIDs, unresolvedID)
+	}
+	if answer.Known {
+		t.Errorf("write audience complete despite hidden events: %+v", answer)
+	}
+	if !audienceNamesRecipient(answer, "person", apitest.AccessRestricted) || audienceNamesRecipient(answer, "person", apitest.AccessFull) {
+		t.Errorf("recipients %v, want %s named and %s absent", answer.Items, apitest.AccessRestricted, apitest.AccessFull)
 	}
 }
 

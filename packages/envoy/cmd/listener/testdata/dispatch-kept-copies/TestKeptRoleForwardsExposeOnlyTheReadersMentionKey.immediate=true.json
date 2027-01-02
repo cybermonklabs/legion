@@ -8,6 +8,7 @@
       "dedupe_key": "agent.ses_recipient_metadata_reader.00000000-0000-4000-8000-000000000001:role:reviewer:steer",
       "issued_at": 0,
       "kept_at": 1767225600000,
+      "controller_delivery": "routine",
       "mention_dedupe_keys": {
         "ses_recipient_metadata_other": "agent.ses_recipient_metadata_other.00000000-0000-4000-8000-000000000001:role:tester:steer",
         "ses_recipient_metadata_reader": "agent.ses_recipient_metadata_reader.00000000-0000-4000-8000-000000000001:role:reviewer:steer"

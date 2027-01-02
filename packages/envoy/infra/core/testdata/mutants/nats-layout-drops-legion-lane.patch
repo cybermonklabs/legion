@@ -3,8 +3,9 @@
 # must fail: TestEveryClosedListFamilyAndLegionLaneStillLands/legion-lane
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -390,7 +390,6 @@
- 			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
+@@ -486,8 +486,7 @@
+ 			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">",
+ 				bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">", bus.UnseenSessionSubject)
  		case contracts.LegionNoticeTopicPrefix + ">":
  			families = append(families,
 -				bus.LegionWakeTopic,

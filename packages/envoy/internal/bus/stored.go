@@ -978,13 +978,25 @@ const KeptRoleClaimWindow = 60 * time.Second
 // with no DeadLetter it was a forward that got no answer, so its holder can have it already, and with one
 // it ends for that reason and under that identity. There is never a second one: a walk takes the messages
 // of a gap in their order and stops at one that it cannot see through.
+//
+// A Deferred gap is one message, From and Through the same, that a walk read and could not yet hand over or
+// end: it could not keep the copy for the role's ordinary holder, or could not store the notice that ends
+// it. The cursor goes on past it, and it stays owed until a later walk settles it. Unconfirmed, DeadLetter
+// and Notice say for it what they say for any gap. DroppedAt and DroppedWithHolder are when its end was
+// decided and whether the role had a holder then; Expiry, where set, is the notice to Dispatch that it
+// ended, which ExpiryUnconfirmed says can be stored already.
 type KeptGap struct {
-	From        uint64         `json:"from,omitempty"`
-	Through     uint64         `json:"through"`
-	Cursor      uint64         `json:"cursor,omitempty"`
-	Unconfirmed uint64         `json:"unconfirmed,omitempty"`
-	DeadLetter  string         `json:"dead_letter,omitempty"`
-	Notice      NoticeIdentity `json:"notice,omitzero"`
+	From              uint64         `json:"from,omitempty"`
+	Through           uint64         `json:"through"`
+	Cursor            uint64         `json:"cursor,omitempty"`
+	Unconfirmed       uint64         `json:"unconfirmed,omitempty"`
+	DeadLetter        string         `json:"dead_letter,omitempty"`
+	Notice            NoticeIdentity `json:"notice,omitzero"`
+	Deferred          bool           `json:"deferred,omitempty"`
+	DroppedAt         int64          `json:"dropped_at,omitempty"`
+	DroppedWithHolder bool           `json:"dropped_with_holder,omitempty"`
+	Expiry            KeptCopyExpiry `json:"expiry,omitzero"`
+	ExpiryUnconfirmed bool           `json:"expiry_unconfirmed,omitempty"`
 }
 
 // Holds reports whether seq lies in the gap, or, where nobody knows its start, at or before its end.
@@ -999,7 +1011,93 @@ type KeptRoleCursor struct {
 	ForwardUnconfirmed uint64         `json:"forward_unconfirmed,omitempty"`
 	EndID              string         `json:"end_id,omitempty"`
 	Notice             NoticeIdentity `json:"notice,omitzero"`
+	ClaimedAt          int64          `json:"claimed_at,omitempty"`
+	ClaimedWithHolder  bool           `json:"claimed_with_holder,omitempty"`
 	Gaps               []KeptGap      `json:"gaps,omitempty"`
+}
+
+type keptRoleProgress struct {
+	Through uint64         `json:"through"`
+	Owed    []keptRoleOwed `json:"owed"`
+}
+
+type keptRoleOwed struct {
+	Sequence           uint64          `json:"sequence"`
+	ExpiryClaim        string          `json:"expiry_claim"`
+	DroppedAt          int64           `json:"dropped_at"`
+	DroppedWithHolder  bool            `json:"dropped_with_holder"`
+	ForwardUnconfirmed bool            `json:"forward_unconfirmed"`
+	ExpiryNotice       *KeptCopyExpiry `json:"expiry_notice"`
+	Notice             NoticeIdentity  `json:"notice"`
+	ExpiryUnconfirmed  bool            `json:"expiry_unconfirmed"`
+}
+
+// UnmarshalJSON reads a cursor record. A record that an older listener wrote with "progress" (how far past
+// Kept it had read, and which of those copies it still owed) reads as one whose Kept is the end of what it
+// read, with a Deferred gap for each copy it owed: no owed copy is lost, and none that it was done with
+// goes out again.
+func (c *KeptRoleCursor) UnmarshalJSON(data []byte) error {
+	type record KeptRoleCursor
+	var read struct {
+		record
+		Progress *keptRoleProgress `json:"progress"`
+	}
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*c = KeptRoleCursor(read.record)
+	progress := read.Progress
+	if progress == nil {
+		return nil
+	}
+	if len(progress.Owed) == 0 {
+		return fmt.Errorf("the kept-lane cursor records progress through %d without any owed copies", progress.Through)
+	}
+	previous := c.Kept
+	for _, owed := range progress.Owed {
+		if owed.Sequence <= previous || owed.Sequence > progress.Through {
+			return fmt.Errorf("the kept-lane cursor records an out-of-order owed copy at %d", owed.Sequence)
+		}
+		previous = owed.Sequence
+		gap := KeptGap{
+			From: owed.Sequence, Through: owed.Sequence, Deferred: true, Notice: owed.Notice,
+			DroppedAt: owed.DroppedAt, DroppedWithHolder: owed.DroppedWithHolder, ExpiryUnconfirmed: owed.ExpiryUnconfirmed,
+		}
+		switch {
+		case owed.ExpiryClaim != "":
+			gap.Unconfirmed, gap.DeadLetter = owed.Sequence, owed.ExpiryClaim
+		case owed.ForwardUnconfirmed:
+			gap.Unconfirmed = owed.Sequence
+		}
+		if owed.ExpiryNotice != nil {
+			gap.Expiry = *owed.ExpiryNotice
+		}
+		c.Gaps = append(c.Gaps, gap)
+	}
+	c.Kept = max(c.Kept, progress.Through)
+	return nil
+}
+
+// Deferred lists the cursor's Deferred gaps in the order of their messages.
+func (c KeptRoleCursor) Deferred() []KeptGap {
+	var deferred []KeptGap
+	for _, gap := range c.Gaps {
+		if gap.Deferred {
+			deferred = append(deferred, gap)
+		}
+	}
+	slices.SortFunc(deferred, func(a, b KeptGap) int { return cmp.Compare(a.Through, b.Through) })
+	return deferred
+}
+
+// Defers reports whether a Deferred gap of the cursor holds the message at seq.
+func (c KeptRoleCursor) Defers(seq uint64) bool {
+	return slices.ContainsFunc(c.Gaps, func(gap KeptGap) bool { return gap.Deferred && gap.Holds(seq) })
+}
+
+// Finished reports whether a cursor ended a copy, including one it ended after a copy that it deferred.
+func (c KeptRoleCursor) Finished(sequence uint64) bool {
+	return c.Standing(sequence) == KeptDone
 }
 
 // KeptStanding is what a lane's cursor says of one message on the lane.
@@ -1066,6 +1164,21 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 	read := StoredKeptRoleCursor{Sequence: stored.Sequence, Written: stored.Time}
 	if err := json.Unmarshal(stored.Data, &read.Cursor); err != nil {
 		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor stored at %d: %w", role, stored.Sequence, err)
+	}
+	for _, gap := range read.Cursor.Gaps {
+		switch {
+		case !gap.Deferred:
+		case gap.Cursor != 0 || gap.From != gap.Through || gap.Through > read.Cursor.Kept:
+			return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d records a deferred copy from %d through %d past its kept %d",
+				role, stored.Sequence, gap.From, gap.Through, read.Cursor.Kept)
+		case gap.Expiry != (KeptCopyExpiry{}) &&
+			(gap.DeadLetter == "" || gap.Expiry.Role != role || gap.Expiry.Sequence != gap.Through || gap.Expiry.DroppedAt != gap.DroppedAt):
+			return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d records a mismatched expiry notice for copy %d",
+				role, stored.Sequence, gap.Through)
+		case gap.ExpiryUnconfirmed && gap.Expiry == (KeptCopyExpiry{}):
+			return StoredKeptRoleCursor{}, fmt.Errorf("role %s's kept-lane cursor at %d has no payload for the unconfirmed expiry of copy %d",
+				role, stored.Sequence, gap.Through)
+		}
 	}
 	return read, nil
 }
@@ -1303,7 +1416,11 @@ func watchUnowned(conn *nats.Conn) connWatch {
 	return watch
 }
 
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (reply *nats.Msg, err error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again time.Duration) (*nats.Msg, error) {
+	return c.requestConfirmedOnReply(ctx, watch, msg, gated, again, 0, "")
+}
+
+func (c *Client) requestConfirmedOnReply(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool, again, most time.Duration, inbox string) (reply *nats.Msg, err error) {
 	conn, life := watch.conn, watch.life
 	published := false
 	defer func() {
@@ -1324,7 +1441,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	inbox := conn.NewInbox()
+	if inbox == "" {
+		inbox = conn.NewInbox()
+	}
 	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
@@ -1335,11 +1454,11 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	replied := false
 	defer func() { endReplies(replies, replied && lifeCurrent(life)) }()
 	request := &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}
-	for wait := again; ; wait *= 2 {
+	for wait, first := again, true; ; wait, first = resendAfter(wait, most), false {
 		var wentOut bool
 		wentOut, err = c.publishConfirmedNoting(ctx, requestCtx, watch, request)
 		published = published || wentOut
-		if wait != again || errors.Is(err, ErrRequestLostWithConnection) {
+		if !first || errors.Is(err, ErrRequestLostWithConnection) {
 			if reply, refused := readyReply(replies); reply != nil || refused != nil {
 				return reply, refused
 			}
@@ -1377,6 +1496,13 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 		replied = true
 		return reply, nil
 	}
+}
+
+func resendAfter(wait, most time.Duration) time.Duration {
+	if most > 0 {
+		return min(2*wait, most)
+	}
+	return 2 * wait
 }
 
 func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait time.Duration) (reply *nats.Msg, unanswered bool, err error) {

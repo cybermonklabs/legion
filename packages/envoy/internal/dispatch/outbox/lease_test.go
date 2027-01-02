@@ -1815,3 +1815,8 @@ func TestAConnectionChangeBeforeTheWatchersFirstWaitWakesTheOutbox(t *testing.T)
 	change()
 	testwait.Receive(t, "a wake for the change that came before the watcher's first wait", outbox.wake)
 }
+
+func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
+	end, _ := o.scanNotingWake(ctx, hold)
+	return end
+}

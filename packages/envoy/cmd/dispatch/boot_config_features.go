@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
+	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -52,6 +53,13 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot.RecipientsByLookup, err = recipientsByLookup(env)
 	problems.invalid(recipientsAtCommitSetting, err)
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
+	boot.ControllerDeliveryGate, err = settingOn(env, bus.ControllerDeliveryGateEnvVar)
+	problems.invalid(bus.ControllerDeliveryGateEnvVar, err)
+	boot.WorkerOutboxHold, err = settingOn(env, workerOutboxHoldSetting)
+	problems.invalid(workerOutboxHoldSetting, err)
+	if boot.WorkerOutboxHold && (!boot.ControllerDeliveryGate || !boot.Roles.Has(dispatchroles.Worker)) && !problems.has(bus.ControllerDeliveryGateEnvVar) {
+		problems.add(workerOutboxHoldSetting, "conflict", fmt.Errorf("%s=on requires the worker role and %s=on", workerOutboxHoldSetting, bus.ControllerDeliveryGateEnvVar))
+	}
 	identityMode := strings.TrimSpace(env.get("DISPATCH_IDENTITY"))
 	boot, devSignIn := collectBootIdentityMode(env, boot, identityMode, problems)
 	envoyURL := strings.TrimSpace(env.get("ENVOY_URL"))

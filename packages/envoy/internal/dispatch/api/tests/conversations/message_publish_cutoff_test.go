@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -49,13 +50,14 @@ func (p agentPublisherFunc) PublishSessionCopy(ctx context.Context, _ string, en
 }
 
 type listenerSendBody struct {
-	TargetSession  string          `json:"target_session"`
-	Source         string          `json:"source"`
-	Message        string          `json:"message"`
-	Payload        *string         `json:"payload"`
-	IdempotencyKey string          `json:"idempotency_key"`
-	Urgency        string          `json:"urgency"`
-	ExpectsReply   json.RawMessage `json:"expects_reply"`
+	TargetSession      string          `json:"target_session"`
+	Source             string          `json:"source"`
+	Message            string          `json:"message"`
+	Payload            *string         `json:"payload"`
+	IdempotencyKey     string          `json:"idempotency_key"`
+	Urgency            string          `json:"urgency"`
+	ExpectsReply       json.RawMessage `json:"expects_reply"`
+	ControllerDelivery string          `json:"controller_delivery"`
 }
 
 func (body listenerSendBody) envelope() (contracts.Envelope, error) {
@@ -63,9 +65,11 @@ func (body listenerSendBody) envelope() (contracts.Envelope, error) {
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("the send's expects_reply %s: %w", body.ExpectsReply, err)
 	}
-	return contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
+	item := contracts.AgentSendEnvelope(body.TargetSession, body.IdempotencyKey, contracts.Message{
 		Source: body.Source, Text: body.Message, Payload: body.Payload, Urgency: body.Urgency, ExpectsReply: expectsReply,
-	}), nil
+	})
+	item.ControllerDelivery = body.ControllerDelivery
+	return item, nil
 }
 
 func (body listenerSendBody) storedBy(t *testing.T, got contracts.Envelope) contracts.Envelope {
@@ -215,7 +219,7 @@ func TestAnExitThatCutsAQueuedPublishLeavesItsAttemptPending(t *testing.T) {
 			if !errors.Is(err, row.cut) || errors.Is(err, model.ErrRelayUnsent) != row.noSend {
 				t.Fatalf("the relay answered %v; want the publish's %v as its own error, saying it made no send: %t", err, row.cut, row.noSend)
 			}
-			rig.requirePending(t, 0, "")
+			rig.requirePending(t, 0, contracts.NoLiveSession+" ghost")
 			rig.requireLastTryEnds(t, model.DeliveryStateQueued, "", false, 2)
 		})
 	}
@@ -426,6 +430,58 @@ func TestTwoRelaysOfOneAnsweredDirectMessageLeaveOneDeliveryLine(t *testing.T) {
 				t.Fatalf("delivery receipts = %#v, want %#v", receipts, want)
 			}
 		})
+	}
+}
+
+// An exit that stops a try before its listener send leaves no answer to record, so a first-try
+// stamp that an earlier process left with no answer stays an unconfirmed send: the try at the exit
+// records no failure, no retry and no next try, and the next try's "no live session" answer defers
+// it again with nothing recorded and nothing queued.
+func TestAnExitCutoffBeforeTheListenerAnswersLeavesTheFirstTryUnconfirmed(t *testing.T) {
+	t.Parallel()
+	listener, sends := sendFindsNoSessionListener(t)
+	var publishes atomic.Int32
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		EnvoyURL: listener.URL, Clock: clocktest.Held(), TakeoverWindow: shortTakeoverWindow,
+		AgentPublisher: agentPublisherFunc(func(context.Context, contracts.Envelope) (bool, error) {
+			publishes.Add(1)
+			return false, nil
+		}),
+	})
+	message := requireCreatedMessage(t, apitest.PostAgentMessage(t, handler, "s1", map[string]any{
+		"body": "Can you pick up the deploy?", "delivery": "steer",
+	}, "alice"))
+	apitest.SeedExec(t, database, "leave the first-try stamp of a process that ended before any answer", `
+		update delivery_intents set first_tried_at = now() - interval '1 second'
+		where post_kind = 'message' and post_id = $1 and first_tried_at is null`, message.ID)
+	intent := testserver.IntentOfPost(t, database, message.ID)
+	if intent.FirstTriedAt == nil || intent.AttemptCount != 0 || intent.LastError != nil {
+		t.Fatalf("UNKNOWN: the seeded intent is %+v, want a first-try stamp with no failure", intent)
+	}
+	_, err := api.ServerBackgroundForTest(served).RelayIntent(t.Context(), intent, nil, model.Fence{
+		Deadline: func() time.Time { return time.Now().Add(-time.Second) },
+	})
+	if !errors.Is(err, model.ErrFencePassed) {
+		t.Fatalf("the try at the exit answered %v, want %v", err, model.ErrFencePassed)
+	}
+	if sent := len(sends()); sent != 0 || publishes.Load() != 0 {
+		t.Fatalf("the try at the exit made %d sends and %d publishes, want none", sent, publishes.Load())
+	}
+	stored := testserver.IntentOfPost(t, database, message.ID)
+	if stored.State != model.IntentPending || stored.FirstTriedAt == nil || !stored.FirstTriedAt.Equal(*intent.FirstTriedAt) ||
+		stored.AttemptCount != 0 || stored.LastError != nil || stored.NextAttemptAt != nil {
+		t.Fatalf("the try at the exit left %+v, want the earlier stamp kept with no failure, retry or next try", stored)
+	}
+
+	if err := testserver.RelayOnce(t, served, database, message.ID); err != nil {
+		t.Fatalf("the next try: %v", err)
+	}
+	if sent := len(sends()); sent != 1 || publishes.Load() != 0 {
+		t.Fatalf("the next try made %d sends and %d publishes, want one send and no publish", sent, publishes.Load())
+	}
+	stored = testserver.IntentOfPost(t, database, message.ID)
+	if stored.State != model.IntentPending || stored.AttemptCount != 0 || stored.LastError != nil || stored.NextAttemptAt == nil {
+		t.Fatalf("the next try left %+v, want it deferred with nothing recorded, as an unconfirmed send", stored)
 	}
 }
 

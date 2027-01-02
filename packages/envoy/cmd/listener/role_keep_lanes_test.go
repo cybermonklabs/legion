@@ -122,6 +122,7 @@ func TestCopiesOfDifferentKeepTimesEndEachAtItsOwnEnd(t *testing.T) {
 		t.Helper()
 		fields := roleMessage(role, "", keepFor)
 		fields["source"], fields["keep_for"], fields["idempotency_key"] = "dispatch", keepFor, "different-ends-"+keepFor
+		fields["controller_delivery"] = contracts.ControllerDeliveryDeliberate
 		response := postMessage(mux, "publish", token, mustJSON(t, fields))
 		var answer hourAnswer
 		if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusAccepted || !answer.Kept {
@@ -286,7 +287,8 @@ func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor
 	t.Helper()
 	item := listenerCopy(role, "", label)
 	if keepFor != "" {
-		item.Source = "dispatch"
+		item.Source, item.ControllerDelivery = "dispatch", contracts.ControllerDeliveryDeliberate
+		item = item.ForBroker()
 	}
 	msg := natsgo.NewMsg(subject)
 	msg.Data = mustJSON(t, item)

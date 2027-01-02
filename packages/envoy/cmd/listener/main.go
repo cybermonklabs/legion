@@ -82,6 +82,7 @@ type listenerDeps struct {
 	wakesWithoutProject          *metrics.Counter
 	senderLimit                  *senderLimit
 	dispatchPrincipal            string
+	legacyDispatchPrincipal      string
 	relaySockets                 *relaySockets
 	repositories                 *edgeRepositories
 	privateProjects              *privateProjects
@@ -721,6 +722,9 @@ var processStart = time.Now()
 
 func main() {
 	log.SetOutput(logging.MaskText(os.Stderr))
+	if len(os.Args) > 1 && os.Args[1] == historicalMailInventoryCommand {
+		exitListener(runHistoricalMailInventory(os.Args[2:], os.Stdout, log.Writer()))
+	}
 	instance, err := listenerInstance()
 	if err != nil {
 		log.Fatal(err)
@@ -736,6 +740,14 @@ func main() {
 	cfg, err := config.Load(9020)
 	if err != nil {
 		fatalListener(err)
+	}
+	var controllerDeliveryGate bool
+	switch value := os.Getenv(bus.ControllerDeliveryGateEnvVar); value {
+	case "", "off":
+	case "on":
+		controllerDeliveryGate = true
+	default:
+		log.Fatalf("%s=%q (expected on or off)", bus.ControllerDeliveryGateEnvVar, value)
 	}
 	if err := validateEdgeMode(cfg.EdgeProjects, os.Environ()); err != nil {
 		fatalListener(err)
@@ -778,6 +790,13 @@ func main() {
 	dispatchPrincipal, err := resolveListenerDispatchPrincipal(os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
 		fatalListener(err)
+	}
+	legacyDispatchPrincipal, err := resolveDispatchPrincipal(legacyDispatchPrincipalSetting, os.Getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := validateDispatchWriterFloor(dispatchPrincipal, legacyDispatchPrincipal, controllerDeliveryGate); err != nil {
+		log.Fatal(err)
 	}
 	var apiVerifier *oidc.LazyVerifier
 	if oidcIssuer != "" {
@@ -824,7 +843,12 @@ func main() {
 	logger.Info("listener API auth: " + describeListenerAPIAuth(apiAuthConfig, oidcIssuer))
 	logger.Info("listener API hosts: " + describeListenerAPIHosts(apiAuthConfig))
 	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(apiAuthConfig))
-	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	if legacyDispatchPrincipal == "" {
+		logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	} else {
+		logger.Info("listener admits a below-floor Dispatch writer while controller delivery reservations are off",
+			slog.String("legacy_principal", legacyDispatchPrincipal), slog.String("classified_principal", dispatchPrincipal))
+	}
 	senderMessageLimit, err := parseSenderLimit(os.Getenv)
 	if err != nil {
 		fatalListener(err)
@@ -1151,6 +1175,12 @@ func main() {
 			}
 			return time.Time{}
 		})}
+	if controllerDeliveryGate {
+		registryOptions = append(registryOptions, store.WithControllerDeliveryClaims(client))
+		if edge != nil {
+			registryOptions = append(registryOptions, store.WithEdgeControllerClaimAuthority(cfg.MachineID))
+		}
+	}
 	if deliveryLease != nil {
 		registryOptions = append(registryOptions, store.WithSharedRenewalFailures(consumer))
 	}
@@ -1215,6 +1245,15 @@ func main() {
 	})
 	if sides != nil {
 		sides.sessions = sessions
+	}
+	if controllerDeliveryGate && edge == nil {
+		authorityCtx, stopAuthority := context.WithCancel(starting)
+		defer stopAuthority()
+		subscription, err := serveEdgeControllerClaims(authorityCtx, client, registry, sessions, logger.Slog())
+		if err != nil {
+			fatalListener(fmt.Errorf("serve edge controller claims: %w", err))
+		}
+		defer subscription.Unsubscribe()
 	}
 
 	logger.Info("session record lifetime resolved; a session record is dropped this long after its last write",
@@ -1316,37 +1355,38 @@ func main() {
 		leaseNow = podLease.Load
 	}
 	deliveryConfig := listenerDeliveryHandlerConfig{
-		client:                client,
-		edge:                  edge,
-		private:               private,
-		besideDispatch:        cfg.NoSessionConsumerGrant,
-		repositoryRenames:     renames,
-		forwardRole:           startRoleForward(client, clock.Real(), sides.serves),
-		registry:              registry,
-		sessions:              sessions,
-		known:                 known,
-		machineID:             cfg.MachineID,
-		ledger:                ledger,
-		ledgerReconnected:     ledgerConnected(leaseNow),
-		logger:                logger,
-		messagesReceived:      messagesReceived,
-		messagesDelivered:     messagesDelivered,
-		messagesNAKed:         messagesNAKed,
-		deliveryDuration:      deliveryDuration,
-		roleKeptExpired:       roleKeptExpired,
-		outcomes:              deliverySeries.outcomes,
-		roleDeadLetters:       roleDeadLetters,
-		roleReceipts:          roleReceipts,
-		roleKeptExpiryNotices: roleKeptExpiryNotices,
-		roleKeptUndecodable:   roleKeptUndecodable,
-		handoversPending:      handoversPending,
-		roleKeptSweepWalked:   roleKeptSweepWalked,
-		roleKeptSweepPasses:   roleKeptSweepPasses,
-		roleKeptSweepHoldAge:  roleKeptSweepHoldAge,
-		publishDeadLetter:     client.PublishOwnNotice,
-		publishExpiryNotice:   client.PublishKeptCopyExpiry,
-		keepPublish:           client.PublishStoredAckKeptFor,
-		sides:                 sides,
+		client:                 client,
+		controllerDeliveryGate: controllerDeliveryGate,
+		edge:                   edge,
+		private:                private,
+		besideDispatch:         cfg.NoSessionConsumerGrant,
+		repositoryRenames:      renames,
+		forwardRole:            startRoleForward(client, clock.Real(), sides.serves),
+		registry:               registry,
+		sessions:               sessions,
+		known:                  known,
+		machineID:              cfg.MachineID,
+		ledger:                 ledger,
+		ledgerReconnected:      ledgerConnected(leaseNow),
+		logger:                 logger,
+		messagesReceived:       messagesReceived,
+		messagesDelivered:      messagesDelivered,
+		messagesNAKed:          messagesNAKed,
+		deliveryDuration:       deliveryDuration,
+		roleKeptExpired:        roleKeptExpired,
+		outcomes:               deliverySeries.outcomes,
+		roleDeadLetters:        roleDeadLetters,
+		roleReceipts:           roleReceipts,
+		roleKeptExpiryNotices:  roleKeptExpiryNotices,
+		roleKeptUndecodable:    roleKeptUndecodable,
+		handoversPending:       handoversPending,
+		roleKeptSweepWalked:    roleKeptSweepWalked,
+		roleKeptSweepPasses:    roleKeptSweepPasses,
+		roleKeptSweepHoldAge:   roleKeptSweepHoldAge,
+		publishDeadLetter:      client.PublishOwnNotice,
+		publishExpiryNotice:    client.PublishKeptCopyExpiry,
+		keepPublish:            client.PublishStoredAckKeptFor,
+		sides:                  sides,
 		roleLaneElsewhere: met.NewCounter("envoy_listener_role_lane_messages_elsewhere_total",
 			"Messages that a program wrote straight into the stream for a role that this listener does not serve, by side: each is kept for its hour and handed to nobody"),
 		laneRefused:          laneRefused,
@@ -1432,6 +1472,15 @@ func main() {
 	asked, unread := ensureClickHouseDurable(context.Background(), logger.Slog(), edge, cfg.HostListener, delivery.holdsConsumerGrant, client)
 	if asked || unread {
 		client.HoldRetention()
+	}
+	if edge == nil && !cfg.HostListener && !cfg.NoSessionConsumerGrant && brokerTokenAuth != nil {
+		if _, err := serveControllerFeedIntake(passesCtx, client, brokerTokenAuth.feedVerifier, registry, sessions); err != nil {
+			logger.Error("controller feed intake subscription failed", slog.Any("error", err))
+			relays.stop(context.Background())
+			delivery.close()
+			client.Connection().Close()
+			exitListener(1)
+		}
 	}
 	var sockets *relaySockets
 	if edge != nil {
@@ -1552,20 +1601,21 @@ func main() {
 		delivery:      &deliveryConfig,
 		confirmed:     dedupe.New[bus.MsgKey](10 * time.Minute),
 
-		sendsToUnresponsive:  sendsToUnresponsive,
-		registrationRefusals: registrationRefusals,
-		records:              records,
-		wakesWithoutProject:  wakesWithoutProject,
-		senderLimit:          senderMessageLimit,
-		dispatchPrincipal:    dispatchPrincipal,
-		relaySockets:         sockets,
-		repositories:         repositories,
-		privateProjects:      private,
-		presence:             &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
-		repositoryWarnings:   &repositoryWarningCache{},
-		lookupLaneWarnings:   &lookupLaneWarnings{},
-		registrationBudget:   storeRequestWait(),
-		checkWaitShutdown:    checkWaitShutdown,
+		sendsToUnresponsive:     sendsToUnresponsive,
+		registrationRefusals:    registrationRefusals,
+		records:                 records,
+		wakesWithoutProject:     wakesWithoutProject,
+		senderLimit:             senderMessageLimit,
+		dispatchPrincipal:       dispatchPrincipal,
+		legacyDispatchPrincipal: legacyDispatchPrincipal,
+		relaySockets:            sockets,
+		repositories:            repositories,
+		privateProjects:         private,
+		presence:                &presenceWriter{client: client, clock: clock.Real(), logger: logger, writes: presenceWrites},
+		repositoryWarnings:      &repositoryWarningCache{},
+		lookupLaneWarnings:      &lookupLaneWarnings{},
+		registrationBudget:      storeRequestWait(),
+		checkWaitShutdown:       checkWaitShutdown,
 
 		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 		finishedBodyLimit:            finishedBodyLimit,
@@ -1597,6 +1647,9 @@ func main() {
 	}
 	if ciStore != nil {
 		kvLoopsDone = append(kvLoopsDone, startCIRepairs(passesCtx, client, ciStore, webhookCfg.GitHub.VerdictAppID, logger.Slog()))
+	}
+	if controllerDeliveryGate && edge == nil {
+		kvLoopsDone = append(kvLoopsDone, startControllerClaimRecovery(passesCtx, registry, logger.Slog()))
 	}
 	kvLoopsDone = append(kvLoopsDone, startSweep(passesCtx, clock.Real(), interestRowRecheckInterval,
 		sweepPhase(sweepPhaseSeed("interest row recheck"), interestRowRecheckInterval),

@@ -1,5 +1,6 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
+import { keyMintedAt } from "../../lib/send-key";
 import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
 import {
   answerDraftsSignedIn,
@@ -81,6 +82,19 @@ function sameAway(away: AwayDraft, at: AwayAddress): boolean {
   return sameTarget(away, at) && sameAnchor(away.anchor, at.anchor);
 }
 
+export interface SearchSendDraft {
+  readonly draftPressedAt?: number;
+  readonly key: string;
+  readonly text: string;
+}
+
+export function searchDraftTime(
+  { draftPressedAt, key }: Pick<SearchSendDraft, "draftPressedAt" | "key">,
+  fallback = 0
+): number {
+  return draftPressedAt ?? keyMintedAt(key) ?? fallback;
+}
+
 export interface UnsentDrafts {
   read(name: string): SentDraft | undefined;
   useKept(name: string): boolean;
@@ -97,6 +111,9 @@ export interface UnsentDrafts {
   useAway(name: string): readonly AwayDraft[];
   keepAway(name: string, away: AwayDraft): void;
   forgetAway(name: string, at: AwayAddress): void;
+  useSearchSend(issue: string | undefined): SearchSendDraft | undefined;
+  keepSearchSend(issue: string, draft: SearchSendDraft): boolean;
+  forgetSearchSend(issue: string, key: string): void;
 }
 
 type KeptAway = Omit<AwayDraft, "draft"> & { readonly draft: KeptDraft };
@@ -134,6 +151,19 @@ function parseSent(kept: string): SentDraft | undefined {
   return keptDraft(draft) ? restoredDraft(draft) : undefined;
 }
 
+const searchSendDrafts = shape.array(
+  shape.record({
+    draftPressedAt: shape.optional(shape.number),
+    key: shape.string,
+    text: shape.string,
+  })
+);
+
+function parseSearchSends(kept: string): readonly SearchSendDraft[] {
+  const drafts = parsed(kept);
+  return searchSendDrafts(drafts) ? drafts : [];
+}
+
 const drafts = new WeakMap<QueryClient, UnsentDrafts>();
 
 export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
@@ -158,9 +188,17 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
         const next = away === undefined ? others : [...others, away];
         return next.length === 0 ? "" : JSON.stringify(next);
       });
+    const writeSearchSend = (issue: string, key: string, draft: SearchSendDraft | undefined) =>
+      store.setIfKept(`search-agent-send:${issue}`, (kept) => {
+        const others = parseSearchSends(kept).filter((other) => other.key !== key);
+        const next = draft === undefined ? others : [...others, draft];
+        return next.length === 0 ? "" : JSON.stringify(next);
+      });
     unsent = {
       forgetAway: (name, at) => writeAway(name, at, undefined),
+      forgetSearchSend: (issue, key) => writeSearchSend(issue, key, undefined),
       keepAway: (name, away) => writeAway(name, awayAddressOf(away), away),
+      keepSearchSend: (issue, draft) => writeSearchSend(issue, draft.key, draft),
       read: (name) => parseSent(store.read(name)),
       readAway: (name, replyTo, anchor, statement) =>
         parseAway(awayStore.read(name)).find((away) =>
@@ -176,6 +214,16 @@ export function unsentDraftsOf(client: QueryClient): UnsentDrafts {
       },
       useAway,
       useKept,
+      useSearchSend(issue) {
+        const [kept] = store.useDraft(`search-agent-send:${issue ?? ""}`);
+        return useMemo(
+          () =>
+            [...parseSearchSends(kept)]
+              .sort((a, b) => searchDraftTime(a) - searchDraftTime(b))
+              .at(-1),
+          [kept]
+        );
+      },
       useUnsent,
       write: (name, draft) => store.set(name, draft === undefined ? "" : JSON.stringify(draft)),
     };

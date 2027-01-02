@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func PersonOrStatusRepair(writer IssueWriter) bool {
@@ -25,7 +26,7 @@ func CarriesLegion(labels []string) bool {
 
 const childStatusHolderEligibleSQL = `(not $6::boolean or h.daemon_proven)`
 
-var childStatusScopeSQL = `with recursive ` + IssueChainSQL(`
+var childStatusScopeSQL = `with recursive ` + refs.SameProjectIssueChainSQL(`
 	select i.key, $2::text as parent_key, coalesce($3::text[], i.labels) as labels, i.project_key, 0 as depth
 	from issues i where i.key = $1
 `) + `, root as (
@@ -68,7 +69,7 @@ func provesManagingCloseSession(writer IssueWriter, project string) bool {
 // which this guard never reads.
 const closeGuardProvenSessions = false
 
-var treeCloseBoundsSQL = `with recursive ` + IssueChainSQL(`
+var treeCloseBoundsSQL = `with recursive ` + refs.SameProjectIssueChainSQL(`
 	select i.key, $2::text as parent_key, i.labels, i.project_key, 0 as depth
 	from issues i where i.key = $1
 `) + `, reported as (

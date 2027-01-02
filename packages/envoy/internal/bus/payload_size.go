@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"strconv"
 	"strings"
 
+	"github.com/google/uuid"
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -94,6 +96,45 @@ func (c *Client) FirstCopyTooLarge(item contracts.Envelope, msgID string, keep K
 	return c.sessionCopyTooLarge(item, msgID, keep.header())
 }
 
+// AutomaticFirstCopyTooLarge is FirstCopyTooLarge for a first copy that PublishAutomaticEnvelope stores
+// for a recipient at epoch. It also counts the headers that the automatic publish adds to the copy: the
+// recipient's epoch, the expected stream and the three headers of its batch.
+func (c *Client) AutomaticFirstCopyTooLarge(item contracts.Envelope, msgID string, keep Keep, epoch uint64) error {
+	if !needsOriginRoom(item) {
+		return c.FirstCopyTooLarge(item, msgID, keep)
+	}
+	size, maxPayload, measured := c.measured(item)
+	if !measured {
+		return nil
+	}
+	keep.Origin = ""
+	header, err := c.envelopeHeader(item.Topic, item, msgID, nil, keep.header())
+	if err != nil {
+		return err
+	}
+	return copyTooLargeLeaving(native.OriginHeaderRoomBytes, size, automaticCopyHeader(header, item, epoch), maxPayload)
+}
+
+func automaticCopyHeader(header nats.Header, item contracts.Envelope, epoch uint64) nats.Header {
+	if header == nil {
+		header = nats.Header{}
+	}
+	text := strconv.FormatUint(epoch, 10)
+	header.Set(ControllerDeliveryEpochHeader, text)
+	staged := "2"
+	if messageID := header.Get(nats.MsgIdHdr); messageID != "" {
+		staged = "3"
+		if item.ControllerDelivery == ControllerDeliveryArchitect {
+			header.Set(nats.MsgIdHdr, messageID+":epoch:"+text)
+		}
+	}
+	header.Set(nats.ExpectedStreamHdr, Stream)
+	header.Set(batchID, uuid.Nil.String())
+	header.Set(batchSequence, staged)
+	header.Set(batchCommit, "1")
+	return header
+}
+
 func needsOriginRoom(item contracts.Envelope) bool {
 	return item.Source == "dispatch" || item.Role != ""
 }
@@ -150,7 +191,7 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 	if maxPayload <= 0 {
 		return 0, 0, false
 	}
-	size, err := copyrules.EncodedBytes(item)
+	size, err := copyrules.EncodedBytes(item.ForBroker())
 	return size, maxPayload, err == nil
 }
 

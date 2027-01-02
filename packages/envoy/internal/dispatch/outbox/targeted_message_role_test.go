@@ -101,7 +101,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 		routedFirst := routeEvent(t, database, broker, alice, first)
 		routedSecond := routeEvent(t, database, broker, alice, second)
 
-		holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})).
+		holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, ControllerDeliveryGate: true})).
 			scan(context.Background(), unfenced{})
 		requirePublished(t, database, routedFirst, true)
 		requirePublished(t, database, routedSecond, true)
@@ -192,7 +192,7 @@ func TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute(t *testing.T) {
 			}},
 		})
 
-		holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker})).
+		holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker, ControllerDeliveryGate: true})).
 			scan(context.Background(), unfenced{})
 		requirePublished(t, database, targeted, true)
 		requirePublished(t, database, untargeted, true)

@@ -409,30 +409,94 @@ func testRecordedNoticesKeepTheirIdentityWhenTheLaneStartsStoring(t *testing.T, 
 	}
 }
 
-func TestAnUnkeptOriginLetterUsesAFreshWriterID(t *testing.T) {
-	t.Parallel()
-	rig := newHourRig(t)
-	addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
-	item := listenerCopy("notice-origin", "ses_notice_origin", "not quoted")
-	ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
-	for range 2 {
-		if err := ended.end(t.Context(), rig.listeners[0].cfg); err != nil {
-			t.Fatal(err)
+func newNoticeGateRig(t *testing.T, gateOn bool) (*hourRig, listenerDeliveryHandlerConfig) {
+	t.Helper()
+	if !gateOn {
+		rig := newHourRig(t)
+		return rig, rig.listeners[0].cfg
+	}
+	url := testnats.URL(t)
+	provisionOriginSizeNoticeStream(t, url)
+	rig := newHourRigOn(t, url, originSizeGateOnOptions()...)
+	cfg := rig.listeners[0].cfg
+	enableOriginSizeNoticeAdmission(t, &cfg, rig.client())
+	return rig, cfg
+}
+
+func noticeGateName(gateOn bool) string {
+	if gateOn {
+		return "gate on"
+	}
+	return "gate off"
+}
+
+func requirePermittedNotice(t *testing.T, stored bus.StoredMessage) {
+	t.Helper()
+	header, err := nats.DecodeHeadersMsg(stored.HeaderBlock)
+	if err != nil || header.Get(bus.ControllerDeliveryEpochHeader) == "" {
+		t.Fatalf("the notice at %d on %s carries no delivery epoch, so no permit admitted it: %v", stored.Sequence, stored.Subject, err)
+	}
+}
+
+func requireGateOffNoticeRefused(t *testing.T, client *bus.Client, logs string, item contracts.Envelope, subjects ...string) {
+	t.Helper()
+	for _, subject := range subjects {
+		if _, err := client.LastStoredMessage(t.Context(), subject); !errors.Is(err, nats.ErrMsgNotFound) {
+			t.Fatalf("with the gate off, %s holds a notice or could not be read: %v", subject, err)
 		}
 	}
-	lane := "notifications.envoy.notice._." + item.SourceSession
-	first, err := rig.client().NextStoredMessage(t.Context(), lane, 0)
-	if err != nil {
-		t.Fatal(err)
+	lines := linesIn(logs, originCopyTooLargeLine, map[string]any{"event_id": item.EventID, "source_session": item.SourceSession})
+	if len(lines) != 1 {
+		t.Fatalf("with the gate off, the ending logged %d lines, want 1:\n%s", len(lines), logs)
 	}
-	a := requireNoticeIdentity(t, first)
-	second, err := rig.client().NextStoredMessage(t.Context(), lane, first.Sequence+1)
-	if err != nil {
-		t.Fatal(err)
+	refusal, _ := lines[0]["dead_letter_refused"].(string)
+	messageID, _ := lines[0]["dead_letter_message_id"].(string)
+	if lines[0]["level"] != "ERROR" || !strings.Contains(refusal, "requires controller delivery admission") || messageID == "" {
+		t.Fatalf("with the gate off, the ending is %v, want ERROR with the admission refusal and the notice's message id", lines[0])
 	}
-	b := requireNoticeIdentity(t, second)
-	if a.EventID == b.EventID || a.DedupeKey == b.DedupeKey || first.MsgID == second.MsgID {
-		t.Fatal("two unkept letters reused ids")
+}
+
+func TestAnUnkeptOriginLetterUsesAFreshWriterID(t *testing.T) {
+	t.Parallel()
+	for _, gateOn := range []bool{true, false} {
+		t.Run(noticeGateName(gateOn), func(t *testing.T) {
+			t.Parallel()
+			rig, cfg := newNoticeGateRig(t, gateOn)
+			addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
+			item := listenerCopy("notice-origin", "ses_notice_origin", "not quoted")
+			ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
+			lane := "notifications.envoy.notice._." + item.SourceSession
+			if !gateOn {
+				if err := ended.end(t.Context(), cfg); err != nil {
+					t.Fatal(err)
+				}
+				requireGateOffNoticeRefused(t, rig.client(), rig.listeners[0].harness.logs.String(), item, lane, contracts.LegacyAgentSubject(item.SourceSession))
+				return
+			}
+			for range 2 {
+				if err := ended.end(t.Context(), cfg); err != nil {
+					t.Fatal(err)
+				}
+			}
+			first, err := rig.client().NextStoredMessage(t.Context(), lane, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a := requireNoticeIdentity(t, first)
+			second, err := rig.client().NextStoredMessage(t.Context(), lane, first.Sequence+1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b := requireNoticeIdentity(t, second)
+			if a.EventID == b.EventID || a.DedupeKey == b.DedupeKey || first.MsgID == second.MsgID {
+				t.Fatal("two unkept letters reused ids")
+			}
+			requirePermittedNotice(t, first)
+			requirePermittedNotice(t, second)
+			if extra, err := rig.client().NextStoredMessage(t.Context(), lane, second.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
+				t.Fatalf("two endings stored more than two notices: %+v, %v", extra, err)
+			}
+		})
 	}
 }
 
@@ -448,40 +512,53 @@ func TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newHourRig(t)
-			if row.storesLane {
-				addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
-			}
-			item := listenerCopy("notice-origin", row.sender, "not quoted")
-			ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
-			for range 2 {
-				if err := ended.end(t.Context(), rig.listeners[0].cfg); err != nil {
-					t.Fatal(err)
-				}
-			}
-			stored, err := rig.client().LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(row.sender))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var letter contracts.Envelope
-			if err := json.Unmarshal(stored.Data, &letter); err != nil {
-				t.Fatal(err)
-			}
-			want := "envoy.dead-letter.origin." + id.Keyed("role notice-origin\x00"+item.EventID)
-			if stored.MsgID != want || letter.DedupeKey != want || letter.EventID != id.Keyed(want) {
-				t.Fatalf("agent fallback changed the old identity: %q %+v, want %s", stored.MsgID, letter, want)
-			}
-			if _, err := rig.client().NextStoredMessage(t.Context(), stored.Subject, stored.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
-				t.Fatalf("unkept fallback repeat stored another letter: %v", err)
-			}
-			lines := linesIn(rig.listeners[0].harness.logs.String(), agentSubjectNoticeLine, map[string]any{"event_id": letter.EventID, "session_id": row.sender})
-			if len(lines) != 2 {
-				t.Fatalf("two fallback sends logged %d lines, want 2", len(lines))
-			}
-			for _, line := range lines {
-				if row.warn && (line["level"] != "WARN" || line["reason"] == nil) || !row.warn && line["level"] != "INFO" {
-					t.Fatalf("fallback log omits its level or reason: %+v", line)
-				}
+			for _, gateOn := range []bool{true, false} {
+				t.Run(noticeGateName(gateOn), func(t *testing.T) {
+					t.Parallel()
+					rig, cfg := newNoticeGateRig(t, gateOn)
+					if row.storesLane {
+						addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
+					}
+					item := listenerCopy("notice-origin", row.sender, "not quoted")
+					ended := endedOriginCopy{path: originCopyLane, role: "notice-origin", origin: item.Topic, item: item, refusal: errors.New("too large")}
+					if !gateOn {
+						if err := ended.end(t.Context(), cfg); err != nil {
+							t.Fatal(err)
+						}
+						requireGateOffNoticeRefused(t, rig.client(), rig.listeners[0].harness.logs.String(), item, contracts.LegacyAgentSubject(row.sender))
+						return
+					}
+					for range 2 {
+						if err := ended.end(t.Context(), cfg); err != nil {
+							t.Fatal(err)
+						}
+					}
+					stored, err := rig.client().LastStoredMessage(t.Context(), contracts.LegacyAgentSubject(row.sender))
+					if err != nil {
+						t.Fatal(err)
+					}
+					var letter contracts.Envelope
+					if err := json.Unmarshal(stored.Data, &letter); err != nil {
+						t.Fatal(err)
+					}
+					want := "envoy.dead-letter.origin." + id.Keyed("role notice-origin\x00"+item.EventID)
+					if stored.MsgID != want || letter.DedupeKey != want || letter.EventID != id.Keyed(want) {
+						t.Fatalf("agent fallback changed the old identity: %q %+v, want %s", stored.MsgID, letter, want)
+					}
+					if _, err := rig.client().NextStoredMessage(t.Context(), stored.Subject, stored.Sequence+1); !errors.Is(err, nats.ErrMsgNotFound) {
+						t.Fatalf("unkept fallback repeat stored another letter: %v", err)
+					}
+					requirePermittedNotice(t, stored)
+					lines := linesIn(rig.listeners[0].harness.logs.String(), agentSubjectNoticeLine, map[string]any{"event_id": letter.EventID, "session_id": row.sender})
+					if len(lines) != 2 {
+						t.Fatalf("two fallback sends logged %d lines, want 2", len(lines))
+					}
+					for _, line := range lines {
+						if row.warn && (line["level"] != "WARN" || line["reason"] == nil) || !row.warn && line["level"] != "INFO" {
+							t.Fatalf("fallback log omits its level or reason: %+v", line)
+						}
+					}
+				})
 			}
 		})
 	}

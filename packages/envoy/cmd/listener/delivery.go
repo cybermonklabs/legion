@@ -67,6 +67,7 @@ func shouldNAKFanoutDelivery(sessionLive bool, err error) bool {
 
 type listenerDeliveryHandlerConfig struct {
 	client                     *bus.Client
+	controllerDeliveryGate     bool
 	probeRequest               coreRequest
 	storedReader               storedReader
 	laneRefused                *metrics.Counter
@@ -112,6 +113,7 @@ type listenerDeliveryHandlerConfig struct {
 	takeoverTerm               termFence
 	consumerGrant              *consumerGrantAnswer
 	keepPublish                keptRolePublish
+	publishAutomatic           func(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error)
 	sides                      *roleSides
 	roleLaneElsewhere          *metrics.Counter
 	publishDeadLetter          func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error
@@ -139,6 +141,13 @@ func (cfg listenerDeliveryHandlerConfig) clk() clock.Clock {
 		return clock.Real()
 	}
 	return cfg.clock
+}
+
+func (cfg listenerDeliveryHandlerConfig) publishAutomaticEnvelope(ctx context.Context, session, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+	if cfg.publishAutomatic != nil {
+		return cfg.publishAutomatic(ctx, session, subject, item, msgID, keep)
+	}
+	return cfg.client.PublishAutomaticEnvelope(ctx, session, subject, item, msgID, keep)
 }
 
 func (cfg listenerDeliveryHandlerConfig) keptScanBound() int {
@@ -889,6 +898,16 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 		}})
 		message.finalize(false)
 		return
+	}
+	if item.DispatchDeliveryClass() == contracts.ControllerDeliveryDeliberate {
+		_, err := listenerwire.DecodeDeliveryEnvelope(message.frame.Data())
+		if err != nil || message.msg != nil && message.msg.Header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+			cfg.logger.Warn("listener role lane refused a delivery classification",
+				slog.String("topic", item.Topic), slog.String("event_id", item.EventID),
+				slog.Any("error", errors.Join(bus.ControllerDeliveryClassError(message.subject, item), err)))
+			message.finalize(false)
+			return
+		}
 	}
 	if lane, ok := strings.CutPrefix(item.Topic, contracts.RoleTopicPrefix); ok {
 		cfg.registry.ReadRole(lane, roles.Valid)

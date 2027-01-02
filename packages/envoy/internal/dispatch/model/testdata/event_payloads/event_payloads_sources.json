@@ -3095,6 +3095,20 @@
       "source_symbol": "server.acceptDeliveryLocked"
     },
     {
+      "file": "message.answered-writer-inherited-target.json",
+      "event_type": "message.answered",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/core/conversationkit/messages.go",
+      "source_symbol": "Server.PrepareStoredMessage",
+      "notes": "message.answered-writer.json as the writer stores a reply that takes its thread's target: target equals thread_target, so inherited_target is true.",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/api/core/conversationkit/messages.go",
+          "symbol": "MessageReplyThread.Payload"
+        }
+      ]
+    },
+    {
       "file": "message.answered-writer-truncated.json",
       "event_type": "message.answered",
       "construction": "manually_constructed_from_writer",
@@ -4164,6 +4178,7 @@
         "ask.answered-583.json",
         "ask.answered-612.json",
         "ask.answered-7060.json",
+        "ask.answered-struct-read-members.json",
         "ask.answered-writer-restored.json",
         "ask.answered-writer.json"
       ],
@@ -4262,6 +4277,7 @@
         "ask.edited-446450.json",
         "ask.edited-548.json",
         "ask.edited-7164.json",
+        "ask.edited-struct-read-members.json",
         "ask.edited-writer.json"
       ],
       "payload_members": [
@@ -4366,6 +4382,7 @@
         "ask.opened-574.json",
         "ask.opened-630415.json",
         "ask.opened-987.json",
+        "ask.opened-struct-read-members.json",
         "ask.opened-writer-restored.json",
         "ask.opened-writer-under.json",
         "ask.opened-writer.json"
@@ -4726,6 +4743,7 @@
         "comment.created-778.json",
         "comment.created-78700.json",
         "comment.created-79508.json",
+        "comment.created-struct-read-members.json",
         "comment.created-writer-under.json",
         "comment.created-writer.json"
       ],
@@ -5389,6 +5407,7 @@
         "message.answered-327099.json",
         "message.answered-7539.json",
         "message.answered-81810.json",
+        "message.answered-writer-inherited-target.json",
         "message.answered-writer-truncated.json",
         "message.answered-writer.json"
       ],
@@ -5404,6 +5423,7 @@
         "edited_at",
         "id",
         "in_reply_to",
+        "inherited_target",
         "issue_key",
         "references_changed",
         "references_changed_truncated",
@@ -5668,7 +5688,11 @@
     },
     {
       "event_type": "role.undelivered",
-      "files": ["role.undelivered-writer-copy-gone.json", "role.undelivered-writer.json"],
+      "files": [
+        "role.undelivered-struct-read-members.json",
+        "role.undelivered-writer-copy-gone.json",
+        "role.undelivered-writer.json"
+      ],
       "payload_members": [
         "dropped_at",
         "event_id",

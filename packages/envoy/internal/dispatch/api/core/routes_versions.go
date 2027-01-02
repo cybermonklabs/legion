@@ -68,6 +68,7 @@ type RouteRow struct {
 	DeploysScope            bool
 	TargetsPathIssue        bool
 	OutsideTeam             routing.OutsideTeam
+	AllowRetiredComposer    bool
 
 	CLI        []routing.CLIBinding
 	NoCommand  string

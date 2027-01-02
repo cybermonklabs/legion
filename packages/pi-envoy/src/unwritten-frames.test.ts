@@ -434,6 +434,32 @@ describe("a card the host withdrew unwritten", () => {
     expect(handed).toHaveLength(2);
   });
 
+  test("a withdrawn guarded card is handed only after a fresh recipient check", async () => {
+    for (const eligible of [false, true]) {
+      const { frames, handed, written } = harness();
+      const frame = frameOf(1);
+      const { claim, became } = notingClaim();
+      const checked = Promise.withResolvers<boolean>();
+      let reads = 0;
+      frames.sendCard("s1", "guarded", "card", frame, claim, undefined, false, undefined, () => {
+        reads++;
+        return checked.promise;
+      });
+      frames.runAborted();
+      frames.handBackWithdrawn();
+      expect(handed).toHaveLength(1);
+      expect(reads).toBe(1);
+      checked.resolve(eligible);
+      await checked.promise;
+      expect(handed).toHaveLength(eligible ? 2 : 1);
+      expect(written).toEqual([]);
+      expect(became).toEqual(eligible ? [] : ["released"]);
+      await frames.written({ card: frame });
+      expect(written).toEqual(eligible ? [frame] : []);
+      expect(became).toEqual(eligible ? ["conversation"] : ["released"]);
+    }
+  });
+
   test("is handed again after a run that ended aborted", () => {
     const { frames, handed } = harness();
     frames.sendCard("s1", "card", "card", frameOf(1), notingClaim().claim);

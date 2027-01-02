@@ -1,6 +1,7 @@
 package access
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 
@@ -23,9 +24,21 @@ type eventLogV2Query struct {
 	Sort           routing.QuerySort `query:"sort" enum:"id" default:"id"`
 }
 
+// HighestPublicEventID reads the highest event id that the event log shows, which leaves out
+// controller feed events.
+func (s *Server) HighestPublicEventID(ctx context.Context) func() (int64, error) {
+	return func() (int64, error) {
+		var highest int64
+		if err := s.Deps.Store.Pool.QueryRow(ctx, lastPublicEventIDSQL).Scan(&highest); err != nil {
+			return 0, fmt.Errorf("read the highest public event id: %w", err)
+		}
+		return highest, nil
+	}
+}
+
 func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[eventLogV2Query](r)
-	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, s.HighestEventID(r.Context()))
+	positions, err := core.IntegerPositions(query.After, query.Before, eventIDPosition.Field, s.HighestPublicEventID(r.Context()))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -41,7 +54,7 @@ func (s *Server) listEventLogV2(w http.ResponseWriter, r *http.Request) {
 		after = *positions.After
 	}
 	arguments := []any{after, through}
-	statement := core.EventLogSelect + ` where e.id > $1 and e.id <= $2`
+	statement := core.EventLogSelect + ` where e.id > $1 and e.id <= $2` + publicEventCondition
 	if positions.Before != nil {
 		arguments = append(arguments, *positions.Before)
 		statement += ` and e.id < $3`

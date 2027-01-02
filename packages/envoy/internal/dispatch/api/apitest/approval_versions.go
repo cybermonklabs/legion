@@ -19,12 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-type eventDelivery struct {
+// EventDelivery is one published event's notify flag and the destinations the outbox recorded.
+type EventDelivery struct {
 	Notify       bool
 	Destinations []string
 }
 
-func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) []eventDelivery {
+func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) []EventDelivery {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
@@ -42,6 +43,13 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 		cancel()
 		testwait.Receive(t, "the outbox to stop", stopped)
 	}()
+	return PublishedEventDeliveries(t, database, eventType, id)
+}
+
+// PublishedEventDeliveries waits for an outbox already running on database to publish every
+// eventType event about id, and reads each one's notify and destinations, in order.
+func PublishedEventDeliveries(t *testing.T, database *store.Store, eventType, id string) []EventDelivery {
+	t.Helper()
 	const about = `from event_delivery where type = $1 and payload->>'id' = $2`
 	testwait.Until(t, fmt.Sprintf("the outbox to publish every %s event for %s (the count unpublished of the count in all)", eventType, id), func() (string, bool) {
 		var unpublished, total int
@@ -55,8 +63,8 @@ func EventDeliveries(t *testing.T, database *store.Store, eventType, id string) 
 	if err != nil {
 		t.Fatalf("read %s deliveries for %s: %v", eventType, id, err)
 	}
-	deliveries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (eventDelivery, error) {
-		var delivery eventDelivery
+	deliveries, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (EventDelivery, error) {
+		var delivery EventDelivery
 		return delivery, row.Scan(&delivery.Notify, &delivery.Destinations)
 	})
 	if err != nil {

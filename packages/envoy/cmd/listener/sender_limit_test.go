@@ -1425,6 +1425,7 @@ func TestSenderLimitSenders(t *testing.T) {
 		for range 2 {
 			request := postJSON("/v1/messages/send", messageJSON(t, map[string]any{
 				"target_session": target, "source": "dispatch", "source_session": sender, "message": countedMessage,
+				"controller_delivery": contracts.ControllerDeliveryDeliberate,
 			}, nil))
 			messages = append(messages, serveLimited(t, rig.mux, rig.harness.logs.String, request.WithContext(withVerifiedPrincipal(request.Context(), rigDispatchPrincipal))))
 		}

@@ -229,7 +229,21 @@ type TestServerOptions struct {
 	ListenerRosterUncached bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
+	ControllerDeliveryGate bool
+	AdmissionMaxPayload    int
 	PrepareOpenAPI         bool
+
+	NewIssueLabel            string
+	NewIssueSession          string
+	DuplicateBound           time.Duration
+	IssueMapWalkLimit        int
+	ClaimWalkStatement       string
+	ClaimWalkBound           time.Duration
+	AfterIssueLoad           func(context.Context, string)
+	IssueCreateScope         bool
+	OutageIssueProjects      []string
+	ParentStatusRuleProjects []string
+
 	apitest.IssuesTestOptions
 	DeploysTestOptions
 	apitest.DocumentsTestOptions
@@ -310,6 +324,7 @@ func NewStoppableTestServer(t testing.TB, options TestServerOptions) (handler ht
 
 func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())) (http.Handler, *store.Store, core.Deps, *api.ServerForTest) {
 	t.Helper()
+	options.IssuesTestOptions = issueTestOptions(options)
 	if options.DocumentClock != nil && options.Settle != 0 {
 		t.Fatalf("testServerOptions: settle (%v) and documentClock are both set: a document service on documentClock runs production's settle (docs.DefaultSettle), so leave settle zero", options.Settle)
 	}
@@ -430,6 +445,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
+	deps.ControllerDeliveryGate = options.ControllerDeliveryGate
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
 	deps.LiveSocketPingClock = options.LiveSocketPingClock
@@ -492,6 +508,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		publisher := options.OutboxPublisher
 		if publisher == nil {
 			publisher = &apitest.RecordingOutboxPublisher{}
+		}
+		if options.ControllerDeliveryGate {
+			publisher = AdmittedOutboxPublisher{Publisher: publisher, Admission: ControllerDeliveryAdmissionUpTo(t, database, options.AdmissionMaxPayload)}
 		}
 		runRelayOnWake(served, publisher, relayWake, atEnd)
 	}
@@ -789,7 +808,11 @@ func EnsureRelayBeside(t *testing.T, database *store.Store) {
 	beside := servers[len(servers)-1]
 	beside.Relaying.Store(true)
 	quietServers.Unlock()
-	RunRelayBesideUntil(t, beside.Served, &apitest.RecordingOutboxPublisher{}, func(stop func()) {
+	var publisher outbox.Publisher = &apitest.RecordingOutboxPublisher{}
+	if deps := api.ServerDepsForTest(beside.Served); deps.ControllerDeliveryGate {
+		publisher = AdmittedOutboxPublisher{Publisher: publisher, Admission: ControllerDeliveryAdmission(t, deps.Store)}
+	}
+	RunRelayBesideUntil(t, beside.Served, publisher, func(stop func()) {
 		testcleanup.Add(t, func() {
 			stop()
 			beside.Relaying.Store(false)

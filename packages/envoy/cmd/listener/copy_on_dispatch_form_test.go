@@ -44,6 +44,8 @@ func storeOnForm(t *testing.T, client *bus.Client, holder string, item contracts
 func (rig *crashRig) dispatchKeeps(role, message string) contracts.Envelope {
 	rig.t.Helper()
 	item := outboxCopy(role, crashSender, message)
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	item = item.ForBroker()
 	if err := rig.harness.client.PublishStoredAs(rig.ctx, bus.KeptRoleSubject(role), item, bus.KeptAttemptMsgID(item.DedupeKey, role, 1)); err != nil {
 		rig.t.Fatalf("keep %q for role %s: %v", message, role, err)
 	}

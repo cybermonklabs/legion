@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -307,6 +308,9 @@ func streamMessages(t *testing.T, conn *natsgo.Conn) []*natsgo.RawStreamMsg {
 		if meta.Sequence.Stream != sequence {
 			t.Fatalf("stream sequence = %d, want %d", meta.Sequence.Stream, sequence)
 		}
+		if strings.HasPrefix(msg.Subject, bus.ControllerDeliveryPermits) || strings.HasPrefix(msg.Subject, bus.ControllerDeliveryDuplicates) {
+			continue
+		}
 		messages = append(messages, &natsgo.RawStreamMsg{
 			Subject: msg.Subject, Sequence: sequence, Header: msg.Header, Data: msg.Data, Time: meta.Timestamp,
 		})
@@ -404,6 +408,23 @@ func (c *outstandingSends) peakOutstanding() int {
 	return c.peak
 }
 
+func (c *outstandingSends) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return c.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+func (c *outstandingSends) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	c.began()
+	ack, err := c.Publisher.(*envoybustest.Client).PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	select {
+	case <-c.ready:
+	case <-c.stop:
+		<-ctx.Done()
+		return envoybustest.StoredAck{}, ctx.Err()
+	}
+	c.answered()
+	return ack, err
+}
+
 type outstandingWindow struct {
 	envoybustest.Sender
 	sends *outstandingSends
@@ -413,6 +434,10 @@ type outstandingWindow struct {
 // at a time.
 func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	return (publishOnly{}).PublishBatchAsync(ctx, items)
+}
+
+func (s outstandingWindow) PublishAutomaticBatch(ctx context.Context, items []bus.AutomaticDeliveryBatchItem) envoybustest.BatchSends {
+	return (publishOnly{}).PublishAutomaticBatch(ctx, items)
 }
 
 func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
@@ -510,7 +535,9 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	reader := direct.Connection()
-	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
+	database := storetest.Open(t)
+	serveClientDeliveryAuthority(t, direct, database)
+	rig := &throughputRig{database: database, client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
 		if rig.marks.took(message) {
 			return
@@ -621,6 +648,7 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 						close(sends.ready)
 					}
 					outbox := wiredOutboxJudgedBy(t, outboxStore, rig.client, sends, rig.broker, roleresolution.Windows{Now: func() time.Time { return fixtureTime }})
+					outbox.deps.ControllerDeliveryGate = true
 					stop := runOn(t, outbox)
 					defer stop()
 					defer close(stopRelaying)
@@ -722,11 +750,16 @@ func wiredOutbox(t *testing.T, database *store.Store, client *envoybustest.Clien
 
 func wiredOutboxJudgedBy(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker, windows roleresolution.Windows) *Outbox {
 	t.Helper()
+	return New(wiredOutboxDeps(t, database, client, publisher, broker, windows))
+}
+
+func wiredOutboxDeps(t *testing.T, database *store.Store, client *envoybustest.Client, publisher Publisher, broker *events.Broker, windows roleresolution.Windows) Deps {
+	t.Helper()
 	pool, err := database.Pool.Outbox()
 	if err != nil {
 		t.Fatalf("open the outbox's pool: %v", err)
 	}
 	holders := roleresolution.NewBuckets(client, windows)
-	return New(Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
-		RoleClaims: holders, Sessions: holders})
+	return Deps{Store: &store.Store{Pool: pool}, Publisher: publisher, Broker: broker, Listen: database.Pool.Listener,
+		RoleClaims: holders, Sessions: holders}
 }

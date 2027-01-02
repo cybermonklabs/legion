@@ -273,6 +273,15 @@ func (s *Server) SettleSideQuestion(claim SideQuestionClaim, sent bool) error {
 	return err
 }
 
+func (s *Server) leaveSideQuestionOwed(claim SideQuestionClaim) error {
+	ctx, cancel := context.WithTimeout(conversationkit.Of(s.Server).PostContext(), dispatchenvoy.CallWindow)
+	defer cancel()
+	_, err := s.Deps.Store.Pool.Exec(ctx, `
+		update definitions set question_owed = true, side_question_claimed_at = null
+		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
+	return err
+}
+
 func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) error {
 	send, cancel := context.WithTimeout(sending, dispatchenvoy.CallWindow)
 	defer cancel()
@@ -291,6 +300,12 @@ func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) err
 	err = s.sendSystemFrame(send, frame)
 	if err != nil {
 		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
+	}
+	if errors.Is(err, dispatchenvoy.ErrControllerDeliveryUnavailable) {
+		if err := s.leaveSideQuestionOwed(claim); err != nil {
+			return core.OwnTime(fmt.Errorf("keep definition %s's side question owed: %w", id, err))
+		}
+		return nil
 	}
 	if err := s.SettleSideQuestion(claim, err == nil); err != nil {
 		return core.OwnTime(fmt.Errorf("settle definition %s's side question: %w", id, err))
@@ -326,7 +341,8 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
-		ExpectsReply: frame.expects,
+		ExpectsReply: frame.expects, ControllerDelivery: contracts.ControllerDeliveryRoutine,
+		GuardAutomaticDelivery: s.Deps.ControllerDeliveryGate,
 	})
 	return err
 }

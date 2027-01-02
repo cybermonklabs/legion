@@ -39,6 +39,100 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
+func TestTheGlobalReadsLeaveControllerCopiesOnTheirRoleRoute(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
+	apitest.RequireTaken(t, "Bob's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "OTHER", "name": "Bob's project"}, "bob"), http.StatusCreated)
+	apitest.RequireTaken(t, "Alice's project", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/projects",
+		map[string]string{"key": "FEED", "name": "Alice's project"}, "alice"), http.StatusCreated)
+	apitest.PublishControllers(t, rig.Database, "FEED")
+	client := rig.DialBuild(t, "dev", apitest.AsUser("bob"))
+	since := testserver.SubscribeEvents(t, client, "live", nil)
+
+	created := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+		map[string]string{"project": "FEED", "title": "Work for the FEED controller"}, "alice")
+	apitest.RequireTaken(t, "create the issue whose copy we protect", created, http.StatusCreated)
+	issue := apitest.DecodeBody[model.Issue](t, created)
+	const directSession = "ses_alices_private_conversation"
+	apitest.SeedExec(t, rig.Database, "record the owner of Alice's session",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, directSession)
+	direct := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/agents/"+directSession+"/messages",
+		map[string]string{"body": "For Alice's session", "delivery": "btw"}, "alice")
+	apitest.RequireTaken(t, "send a direct message to Alice's session", direct, http.StatusCreated)
+	message := apitest.DecodeBody[model.Message](t, direct)
+	apitest.RenameIssue(t, rig.Handler, issue.Key, "Visible project event after the copy")
+	var copyID, directID, controlID int64
+	if err := rig.Database.Pool.QueryRow(t.Context(), `
+		select (select id from events where id > $1 and project_key = 'FEED' and type = 'controller.feed'),
+		       (select id from events where issue_key is null and type = 'message.created' and payload->>'id' = $3),
+		       (select id from events where id > $1 and issue_key = $2 and type = 'issue.updated')
+	`, since, issue.Key, message.ID).Scan(&copyID, &directID, &controlID); err != nil {
+		t.Fatalf("read the committed controller copy, direct message and ordinary event: %v", err)
+	}
+	if copyID >= directID || directID >= controlID {
+		t.Fatalf("want controller copy %d before direct message %d before ordinary event %d", copyID, directID, controlID)
+	}
+	checkSocket := func(client *testserver.SocketClient, sub string) {
+		t.Helper()
+		for range access.MaxLiveReplayForTest {
+			_, event := testserver.NextEvent(t, client, sub)
+			if event.ID == controlID {
+				return
+			}
+			if event.ID == copyID || event.Type == "controller.feed" {
+				t.Errorf("%s sent Bob the FEED controller copy: %+v", sub, event)
+			}
+		}
+		t.Fatalf("%s did not send the ordinary event %d from the same project as the copy", sub, controlID)
+	}
+	checkSocket(client, "live")
+	replay := rig.DialBuild(t, "dev", apitest.AsUser("bob"))
+	if start := testserver.SubscribeEventsStart(t, replay, "replay", &since); !start.ReplayComplete {
+		t.Fatalf("replay starting at %d did not cover the log: %+v", since, start)
+	}
+	checkSocket(replay, "replay")
+
+	checkLog := func(path string, events []apitest.FeedEvent) {
+		t.Helper()
+		if !slices.ContainsFunc(events, func(e apitest.FeedEvent) bool { return e.ID == controlID }) {
+			t.Errorf("%s omitted the ordinary event %d from the same project as the copy", path, controlID)
+		}
+		for _, event := range events {
+			if event.ID == copyID || event.Type == "controller.feed" {
+				t.Errorf("%s returned Bob the FEED controller copy: %+v", path, event)
+			}
+		}
+	}
+	v1 := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/events/log", nil, "bob")
+	apitest.RequireTaken(t, "read the v1 global log", v1, http.StatusOK)
+	checkLog("v1 global log", apitest.DecodeBody[[]apitest.FeedEvent](t, v1))
+	v2 := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/events", nil, "bob")
+	apitest.RequireTaken(t, "read the v2 global log", v2, http.StatusOK)
+	checkLog("v2 global log", apitest.DecodeBody[core.LogPage[apitest.FeedEvent]](t, v2).Items)
+
+	query := "?after=" + strconv.FormatInt(copyID-1, 10) + "&limit=1"
+	for _, reader := range []struct {
+		login string
+		want  int64
+	}{{"bob", controlID}, {"alice", directID}} {
+		token := apitest.MintPersonalToken(t, rig.Handler, reader.login, "event page", []string{}).Token
+		for _, route := range []string{"/api/v1/events/log", "/api/v2/events"} {
+			response := apitest.AgentRequest(t, rig.Handler, http.MethodGet, route+query, nil, token)
+			apitest.RequireTaken(t, reader.login+"'s first event on "+route, response, http.StatusOK)
+			var page []apitest.FeedEvent
+			if route == "/api/v1/events/log" {
+				page = apitest.DecodeBody[[]apitest.FeedEvent](t, response)
+			} else {
+				page = apitest.DecodeBody[core.LogPage[apitest.FeedEvent]](t, response).Items
+			}
+			if len(page) != 1 || page[0].ID != reader.want {
+				t.Errorf("%s as %s returned %+v, want only event %d", route+query, reader.login, page, reader.want)
+			}
+		}
+	}
+}
+
 // A person's socket and a bearer's are both served the feed.
 func TestTheEventFeedServesAPersonAndABearer(t *testing.T) {
 	t.Parallel()

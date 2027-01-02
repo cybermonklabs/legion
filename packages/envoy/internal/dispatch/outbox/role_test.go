@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -331,6 +332,15 @@ func routedEvents(t *testing.T, database *store.Store, broker *events.Broker, ke
 	return appendEvents(t, database, broker, written...)
 }
 
+func (r *roleRig) answerNamingRole(t *testing.T, key, role string) model.Event {
+	t.Helper()
+	seedIssue(t, r.database, key, new("role:"+role))
+	return appendEvent(t, r.database, r.broker, model.Event{
+		IssueKey: new(key), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: answeredPayload(model.Ask{ID: "3f0c9a52-7d1e-4b8a-9c64-2e5b8d1f0a37"}, "role:"+role),
+	})
+}
+
 // silent fails t when anything arrives on either form of subject before the test ends.
 func (r *roleRig) silent(t *testing.T, subject string) {
 	t.Helper()
@@ -559,7 +569,7 @@ func TestARoleRouteIsForwardedToASelfSubscribedHolderAndPublishedOnTheStreamsAck
 	recv := rig.receiver(t, holder)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 	forward := testwait.Receive(t, "the holder's forward", recv.arrived)
 	if forward.Topic != subjectnamestest.RoleTopic(role) || forward.DedupeKey != contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID) ||
@@ -594,7 +604,7 @@ func TestARoleRouteToAHolderWithAServingPortIsPublishedOnTheStreamsAcknowledgeme
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 	if publishedAt(t, rig.database, event.ID) == nil {
 		attempts, failure, _ := eventState(t, rig.database, event.ID)
@@ -621,7 +631,7 @@ func TestARoleRouteToAHolderWithNoServingPortIsPublishedOnTheStreamsAcknowledgem
 	first := rig.routedEvent(t, "T-1", role, alice)
 	second := rig.laterEvent(t, "T-1", alice)
 
-	holding(t, rig.deps()).scan(context.Background(), unfenced{})
+	holding(t, rig.guardedDeps(t, nil)).scan(context.Background(), unfenced{})
 
 	for _, event := range []model.Event{first, second} {
 		attempts, failure, destinations := eventState(t, rig.database, event.ID)
@@ -673,6 +683,304 @@ func TestABatchWhoseOnlyRouteLeftIsAnUnclaimedRoleKeepsItForTheNextHolder(t *tes
 	}
 	if second.sent != 1 || second.firstID != event.ID || second.lastID != event.ID || second.published != 1 {
 		t.Fatalf("the second batch = %+v, want it to keep the event for the role's next holder and publish it", second)
+	}
+}
+
+func TestAnOutboxHandoverSkipsARoutineCopyWhenAControllerClaimsTheRole(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	const role = "reviewer"
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	rig.silent(t, contracts.RoleTopicPrefix+role)
+	recv := rig.receiver(t, feedHolder)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	claimed := make(chan error, 1)
+	publisher := claimedUnderTheKeep(rig.client, func() {
+		claimed <- rig.claimUnder(role, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	})
+	holding(t, rig.publisherOn(publisher)).scan(t.Context(), unfenced{})
+
+	if err := testwait.Receive(t, "the controller's claim made under the keep", claimed); err != nil {
+		t.Fatal(err)
+	}
+	kept := keptCopies(t, rig.client, role)
+	if len(kept) != 1 || kept[0].EventID != envelopeKey(event.ID) || publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatalf("role received %v in its kept lane, want the routine copy of event %d", kept, event.ID)
+	}
+	if got := recv.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("Dispatch handed the controller %v, want no routine copy", got)
+	}
+}
+
+type roleClaimsWithControllerJoin struct {
+	*roleresolution.Buckets
+	role string
+	join func()
+	once sync.Once
+}
+
+func (r *roleClaimsWithControllerJoin) RoleClaim(ctx context.Context, role string) (roleresolution.RoleClaim, error) {
+	if role == r.role {
+		r.once.Do(r.join)
+	}
+	return r.Buckets.RoleClaim(ctx, role)
+}
+
+func TestALiveRoleForwardSkipsAControllerClaimedDuringResolution(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const role = "reviewer"
+	const ordinaryRole, ordinaryHolder = "other-reviewer", "ses_other_review"
+	const otherController = "ses_other_controller"
+	entry := roleresolution.SessionEntry{SelfSubscribed: true}
+	rig.claim(t, role, feedHolder, entry)
+	rig.claim(t, "legion-other-controller", otherController, entry)
+	rig.claim(t, ordinaryRole, ordinaryHolder, entry)
+	gate := rig.serveDeliveryAuthority(t, map[string]string{"legion-other-controller": otherController})
+	receiver := rig.receiver(t, feedHolder)
+	ordinaryReceiver := rig.receiver(t, ordinaryHolder)
+	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	ordinary := rig.routedEvent(t, "T-2", ordinaryRole, model.Actor{Kind: "user", ID: "alice"})
+	deps := rig.deps()
+	deps.ControllerDeliveryGate = true
+	buckets := deps.RoleClaims.(*roleresolution.Buckets)
+	initial, err := buckets.ReadControllerHolders(ctx)
+	if err != nil || len(initial) != 1 {
+		t.Fatalf("read the initial controller holders, want the existing other controller: %v, %v", initial, err)
+	}
+	if _, becameController := initial[feedHolder]; becameController {
+		t.Fatalf("the ordinary holder was already a controller: %v", initial)
+	}
+	claimed := make(chan error, 1)
+	deps.RoleClaims = &roleClaimsWithControllerJoin{
+		Buckets: buckets,
+		role:    role,
+		join:    func() { claimed <- rig.claimWithDeliveryAuthority(ctx, gate, feedRole, feedHolder, entry) },
+	}
+	holding(t, deps).scan(ctx, unfenced{})
+
+	if err := testwait.Receive(t, "the ordinary role holder's new controller claim", claimed); err != nil {
+		t.Fatal(err)
+	}
+	if got := ordinaryReceiver.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(ordinary.ID) {
+		t.Fatalf("ordinary holder received %v, want the control event %d", got, ordinary.ID)
+	}
+	if got := receiver.receivedNow(t, rig.client); len(got) != 0 {
+		t.Fatalf("Dispatch forwarded %d copies of event %d after the holder became a controller, want none", len(got), event.ID)
+	}
+	if publishedAt(t, rig.database, event.ID) == nil {
+		t.Fatal("the event did not settle after the routine role copy was skipped")
+	}
+	_, _, destinations := eventState(t, rig.database, event.ID)
+	if slices.Contains(destinations, contracts.RoleTopicPrefix+role) {
+		t.Fatalf("published destinations %v claim delivery to the skipped role", destinations)
+	}
+}
+
+func TestGateOffLeavesARoutineRoleCopyPendingAndDeliversADeliberateCopy(t *testing.T) {
+	t.Parallel()
+	rig := newRoleRig(t)
+	ctx := t.Context()
+	const role, ordinaryHolder, addressed = "reviewer", "ses_gate_off_reviewer", "ses_gate_off_addressee"
+	rig.claim(t, role, ordinaryHolder, roleresolution.SessionEntry{SelfSubscribed: true})
+	ordinaryReceiver := rig.receiver(t, ordinaryHolder)
+	addressedReceiver := rig.receiver(t, addressed)
+	author := model.Actor{Kind: "user", ID: "alice"}
+	routine := rig.routedEvent(t, "TT-1", role, author)
+	seedSecondIssue(t, rig.database, "TT-2")
+	deliberate := appendEvent(t, rig.database, rig.broker, model.Event{
+		IssueKey: new("TT-2"), Type: "subscription.remove_requested", Actor: author, Notify: true,
+		Payload: model.SubscriptionRemovedEventPayload{SessionID: addressed, Topics: []string{"notifications.dispatch.issue.TT-2.>"}},
+	})
+
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+	if got := ordinaryReceiver.receivedNow(t, rig.client); len(got) != 0 {
+		t.Errorf("ordinary holder got %v, want no unreserved copy while the gate is off", got)
+	}
+	owed, next, _, _ := eventRecord(t, rig.database, routine.ID)
+	if next == nil || !slices.Contains(owed, model.OwedRoutineTargetPrefix+contracts.RoleTopicPrefix+role) || publishedAt(t, rig.database, routine.ID) != nil {
+		t.Errorf("routine role copy owes %v with next attempt %v, want an unpublished retry for role %s", owed, next, role)
+	}
+	got := addressedReceiver.receivedNow(t, rig.client)
+	if len(got) != 1 || got[0].EventID != envelopeKey(deliberate.ID) ||
+		got[0].DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate || publishedAt(t, rig.database, deliberate.ID) == nil {
+		t.Errorf("addressee got %v, want deliberate event %d exactly once and settled", got, deliberate.ID)
+	}
+}
+
+func TestGateOffRoutineDebtDoesNotHoldDeliberateMail(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		routineFirst bool
+	}{
+		{name: "routine first", routineFirst: true},
+		{name: "deliberate first"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newRoleRig(t)
+			ctx := t.Context()
+			const issue, role, holder = "TT-1", "reviewer", "ses_gate_off_same_recipient"
+			rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			recv := rig.receiver(t, holder)
+			seedIssue(t, rig.database, issue, new("role:"+role))
+			author := model.Actor{Kind: "user", ID: "alice"}
+			routine := model.Event{
+				IssueKey: new(issue), Type: "message.created", Actor: author,
+				Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new(issue), Body: "for the role"}},
+			}
+			deliberate := model.Event{
+				IssueKey: new(issue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
+				Payload: model.SubscriptionRemovedEventPayload{SessionID: holder, Topics: []string{"notifications.dispatch.issue.TT-1.>"}},
+			}
+			first, second := deliberate, routine
+			if tc.routineFirst {
+				first, second = routine, deliberate
+			}
+			events := appendEvents(t, rig.database, rig.broker, first, second, deliberate)
+			routineEvent, firstDeliberate := events[1], events[0]
+			if tc.routineFirst {
+				routineEvent, firstDeliberate = events[0], events[1]
+			}
+			outbox := holding(t, rig.deps())
+			requireDelivered := func(want ...model.Event) {
+				t.Helper()
+				copies := recv.receivedNow(t, rig.client)
+				var got []string
+				for _, copy := range copies {
+					got = append(got, copy.EventID)
+					if copy.DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate {
+						t.Errorf("event %s carried class %q, want deliberate", copy.EventID, copy.DispatchDeliveryClass())
+					}
+				}
+				var ids []string
+				for _, event := range want {
+					ids = append(ids, envelopeKey(event.ID))
+					if publishedAt(t, rig.database, event.ID) == nil {
+						t.Errorf("deliberate event %d did not settle", event.ID)
+					}
+				}
+				if !slices.Equal(got, ids) {
+					t.Errorf("holder received %v, want %v in order without the unreserved routine copy", got, ids)
+				}
+			}
+
+			outbox.scan(ctx, unfenced{})
+			requireDelivered(firstDeliberate, events[2])
+			owed, retry, attempts, _ := eventRecord(t, rig.database, routineEvent.ID)
+			if retry == nil || attempts != 1 || len(owed) == 0 || publishedAt(t, rig.database, routineEvent.ID) != nil {
+				t.Errorf("routine event %d has debt %v, retry %v, attempts %d, want one unsettled attempt", routineEvent.ID, owed, retry, attempts)
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `
+				update events set next_attempt_at = now() + interval '1 hour' where id = $1
+			`, routineEvent.ID); err != nil {
+				t.Fatalf("keep the routine event in backoff for the next scan: %v", err)
+			}
+			later := appendEvent(t, rig.database, rig.broker, deliberate)
+			outbox.scan(ctx, unfenced{})
+			requireDelivered(firstDeliberate, events[2], later)
+			_, _, attempts, _ = eventRecord(t, rig.database, routineEvent.ID)
+			if attempts != 1 {
+				t.Errorf("routine event has %d attempts, want 1 while it is in backoff", attempts)
+			}
+			subject := contracts.LegacyAgentSubject(holder)
+			holds := sessionHoldsRole(rig.deps(), subject)
+			by, err := copyrule.Holder(ctx, rig.database.Pool, later.ID, subject, holds)
+			if err != nil || by != nil {
+				t.Errorf("adopting a deliberate intent reads blocker %v, error %v, want no blocker", by, err)
+			}
+			by, err = copyrule.Holder(ctx, rig.database.Pool, later.ID, "routine-target:"+subject, holds)
+			if err != nil || by == nil || by.EventID != routineEvent.ID {
+				t.Errorf("adopting a routine intent reads blocker %v, error %v, want event %d", by, err, routineEvent.ID)
+			}
+		})
+	}
+}
+
+func TestUnreadableControllerClaimsDoNotHoldDeliberateMail(t *testing.T) {
+	t.Parallel()
+	for _, corrupt := range []bool{false, true} {
+		name := "healthy_claims"
+		if corrupt {
+			name = "unrelated_corrupt_claim"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			const holder = "ses_unreadable_claim_route"
+			subject := contracts.LegacyAgentSubject(holder)
+			target := "session:" + holder
+			rig := newRoleRig(t)
+			seedIssue(t, rig.database, relayIssue, &target)
+			receiver := rig.receiver(t, holder)
+			deps := rig.deps()
+			claims := deps.RoleClaims.(*roleresolution.Buckets)
+			controller := contracts.ControllerRoleToken("unrelated")
+			if corrupt {
+				js, err := rig.conn.JetStream(testnats.MaxWait(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				kv, err := js.KeyValue(envoybustest.RoleClaimBucket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := kv.Put(controller, []byte(`{"holder_session_id":7}`)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if holders, err := claims.ReadControllerHolders(ctx); corrupt {
+				if err == nil || !strings.Contains(err.Error(), "read claim of "+controller) {
+					t.Fatalf("controller scan = %v, %v, want error from unrelated claim %s", holders, err, controller)
+				}
+			} else if err != nil || len(holders) != 0 {
+				t.Fatalf("controller scan = %v, %v, want a healthy scan with no controller holders", holders, err)
+			}
+			listener := newStandInListener(t, map[string]string{holder: answersStored}, nil)
+			handler, background := relayAPI(t, rig.database, rig.broker, listener.url)
+			deps.Intents = background.RelayIntent
+			actor := model.Actor{Kind: "user", ID: "alice"}
+			routine := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(relayIssue), Type: "issue.updated", Actor: actor, Notify: true,
+				Payload: model.IssueEventPayload{Issue: model.Issue{Title: "A routine issue update."}, Changed: []string{"title"}},
+			})
+			batched := appendEvent(t, rig.database, rig.broker, model.Event{
+				IssueKey: new(relayIssue), Type: "subscription.remove_requested", Actor: model.Actor{Kind: "session", ID: holder},
+				Payload: model.SubscriptionRemovedEventPayload{SessionID: holder, Topics: []string{"notifications.dispatch.issue.T-1.>"}},
+			})
+
+			post := createdID(t, "a later deliberate message", dispatchAs(t, handler, http.MethodPost,
+				"/api/v1/issues/"+relayIssue+"/messages", map[string]any{
+					"body": "A deliberate message for the dedicated relay pass.", "target": target, "delivery": "steer",
+				}))
+			intent := requireCommittedIntents(t, rig.database, post, 1)[0]
+			if intent.EventID == nil {
+				t.Fatal("the deliberate intent did not record its issue event")
+			}
+			if _, err := rig.database.Pool.Exec(ctx, `update events set published_at = now() where id = $1`, *intent.EventID); err != nil {
+				t.Fatalf("make the deliberate event eligible for the dedicated pass: %v", err)
+			}
+			box := holding(t, deps)
+			if end, err := scanBatch(ctx, box.deps, unfenced{}, box.instance); err != nil || end.fenced || end.natsLost {
+				t.Fatalf("scan batch = %+v, %v", end, err)
+			}
+			if got := receiver.receivedNow(t, rig.client); len(got) != 1 || got[0].EventID != envelopeKey(batched.ID) ||
+				got[0].DispatchDeliveryClass() != contracts.ControllerDeliveryDeliberate {
+				t.Errorf("session received %v, want the deliberate batch event %d once and no routine copy", got, batched.ID)
+			}
+			owed, retry, attempts, _ := eventRecord(t, rig.database, routine.ID)
+			if retry == nil || attempts != 1 || !slices.Equal(owed, []string{"routine-target:" + subject}) {
+				t.Errorf("routine event recorded keys %v, retry %v, attempts %d, want only its known routine recipient owed", owed, retry, attempts)
+			}
+			_, failed, fenced, _ := box.relayDueIntents(ctx, unfenced{}, false)
+			if failed || fenced {
+				t.Fatalf("dedicated intent pass failed=%t fenced=%t", failed, fenced)
+			}
+			if got := intentByID(t, rig.database, intent.ID); got.State != model.IntentSent || len(listener.sendsUnder(intent.DedupeID)) != 1 {
+				t.Errorf("dedicated pass left the deliberate intent %s with sends %v, want one sent copy",
+					got.State, listener.sendsUnder(intent.DedupeID))
+			}
+		})
 	}
 }
 
@@ -960,8 +1268,8 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	seeded := appendEvents(t, rig.database, rig.broker, written...)
 
 	counter := &sendCounter{}
-	deps := rig.deps()
-	deps.Publisher = countingClient{Client: client, counter: counter}
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = countingAdmissions{countingClient{Client: client, counter: counter}}
 	holding(t, deps).scan(context.Background(), unfenced{})
 
 	for index, event := range seeded {
@@ -981,6 +1289,13 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 				index, holderOf(index), publishedAt(t, rig.database, event.ID) != nil, attempts, failure)
 		}
 	}
+}
+
+type countingAdmissions struct{ countingClient }
+
+func (c countingAdmissions) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	c.counter.add(item)
+	return c.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
 }
 
 // A role forward its holder's resolution held pending is a wait, not a failure: it is counted on
@@ -1028,7 +1343,10 @@ func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 // unanswered, not failed: the flush confirmed the publish, so what is missing is the
 // acknowledgement and not the bus. The holder here is registered and live, as a session plugin
 // registers it, and the stream captures no agent subject while the batch runs, so nothing
-// acknowledges the forward - and no session answers one.
+// acknowledges the forward - and no session answers one. The forward is of an answer that names
+// the role, a deliberate copy, which goes to the holder by a Request: an ordinary forward goes
+// through the controller delivery gate's admission (publishAutomaticCopy), whose commit settles
+// an unacknowledged write itself.
 func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	t.Parallel()
 	ack := clocktest.New(time.Time{})
@@ -1036,9 +1354,11 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	const role, holder = "reviewer", "ses_unacknowledged"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
+	rig.serveDeliveryAuthority(t, nil)
 	rig.narrowAgentCapture(t)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.answerNamingRole(t, "T-1", role)
 	deps, registry := rig.countingDeps(t)
+	deps.ControllerDeliveryGate = true
 	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
 
@@ -1081,6 +1401,25 @@ type topicAnswer struct {
 
 func (p reportTopicAck) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return reportedTopicWindow{Sender: p.Publisher.WindowUntil(deadline), result: p.result}
+}
+
+func (p reportTopicAck) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep) (envoybustest.StoredAck, error)
+	})
+	if !ok {
+		return envoybustest.StoredAck{}, fmt.Errorf("the wrapped publisher cannot reserve delivery for %s", holder)
+	}
+	return publisher.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p reportTopicAck) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
+	}); ok {
+		return publisher.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	}
+	return p.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
 }
 
 type reportedTopicWindow struct {
@@ -1150,6 +1489,8 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
+	rig.serveDeliveryAuthority(t, nil)
+	deps.ControllerDeliveryGate = true
 	envoybustest.FillStream(t, client)
 
 	holding(t, deps).scan(context.Background(), unfenced{})
@@ -1194,15 +1535,18 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 
 // The outbox owes a role forward to the notification stream, not to any stream that captures
 // the holder's subject. The expected-stream header must prevent the wrong stream from storing
-// the request, not just keep its acknowledgement from settling the event.
+// the request, not just keep its acknowledgement from settling the event. The forward is of an
+// answer that names the role, a deliberate copy, which goes to the holder by a Request: an
+// ordinary forward goes through the controller delivery gate's admission (publishAutomaticCopy),
+// which stores nothing for the holder before the notification stream stores its permit.
 func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
 	const role, holder = "reviewer", "ses_wrong_stream"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	const topic = "notifications.dispatch.issue.TT.T-1.message.created"
+	event := rig.answerNamingRole(t, "T-1", role)
+	topic := contracts.DispatchIssueSubject("TT", "T-1", event.Type)
 	if _, err := rig.database.Pool.Exec(ctx,
 		`update event_delivery_state set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
 	); err != nil {
@@ -1211,11 +1555,11 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 
 	js := rig.client.JS()
 	subject := contracts.LegacyAgentSubject(holder)
+	deps := rig.guardedDeps(t, nil)
 	envoybustest.RemoveStream(t, js)
 	const other = "OTHER_ROLE_FORWARDS"
 	envoybustest.TakeSubjectsInto(t, rig.client.Connection(), other, []string{subject})
 
-	deps := rig.deps()
 	instance := holding(t, deps).instance
 	scan := func() batchResult {
 		t.Helper()
@@ -1276,7 +1620,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	route := "role:" + role
 	seedIssue(t, deps.Store, "T-1", &route)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1361,7 +1705,9 @@ func TestAKeptCopyHandedToTheSecondMentionedHolderCarriesItsOwnMentionsKey(t *te
 		claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
-	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(ctx, unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
@@ -1439,7 +1785,9 @@ func TestAKeptCopyHandedToAHolderWhoseMentionLandedCarriesItsOwnMentionsKey(t *t
 		claimed <- rig.claimUnder(role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
-	holding(t, rig.publisherOn(publisher)).scan(ctx, unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(ctx, unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the keep", claimed); err != nil {
 		t.Fatalf("the claim made under the keep: %v", err)
@@ -1556,8 +1904,9 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 			comment.Notify)
 	}
 
+	deps := rig.guardedDeps(t, nil)
 	before := databaseNow(t, rig.database)
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, deps).scan(ctx, unfenced{})
 	after := databaseNow(t, rig.database)
 
 	// The defect's own signature: an event held by a blocker carrying itself reads an outcome
@@ -1623,7 +1972,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 		dueNow(t, rig.database, event.ID)
 	}
 
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, deps).scan(ctx, unfenced{})
 
 	for _, event := range append([]model.Event{comment}, later...) {
 		if publishedAt(t, rig.database, event.ID) == nil {
@@ -1763,7 +2112,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, pinned, other, commentID, comment, apart := staged(t, "sent")
 
-		holding(t, rig.deps()).scan(ctx, unfenced{})
+		holding(t, rig.guardedDeps(t, nil)).scan(ctx, unfenced{})
 
 		if at := publishedAt(t, rig.database, comment.ID); at == nil {
 			attempts, failure, reached := eventState(t, rig.database, comment.ID)
@@ -1786,7 +2135,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, pinned, other, commentID, comment, apart := staged(t, "failed")
 
-		holding(t, rig.deps()).scan(ctx, unfenced{})
+		holding(t, rig.guardedDeps(t, nil)).scan(ctx, unfenced{})
 
 		if at := publishedAt(t, rig.database, comment.ID); at == nil {
 			attempts, failure, reached := eventState(t, rig.database, comment.ID)

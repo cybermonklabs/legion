@@ -80,7 +80,7 @@ func NewPressTimeForTest(f PressTimeFieldsForTest) *PressTime {
 }
 
 func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelivery {
-	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
+	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted, controllerDelivery: f.ControllerDelivery}
 }
 
 func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention {
@@ -110,13 +110,14 @@ type RecordedCopyForTest struct {
 func ResolvedDeliveryConnectedOnlyForTest(v *resolvedDelivery) *bool { return &v.connectedOnly }
 
 type ResolvedDeliveryFieldsForTest struct {
-	Body           string
-	Frame          []byte
-	IdempotencyKey string
-	Post           listenerwire.DispatchPost
-	Route          string
-	Target         ResolvedMention
-	Wanted         contracts.ExpectsReply
+	Body               string
+	Frame              []byte
+	IdempotencyKey     string
+	Post               listenerwire.DispatchPost
+	Route              string
+	Target             ResolvedMention
+	Wanted             contracts.ExpectsReply
+	ControllerDelivery string
 }
 
 func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }

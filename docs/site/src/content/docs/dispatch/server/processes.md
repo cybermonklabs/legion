@@ -64,8 +64,14 @@ What several processes share, and what each keeps of its own:
   Up to four concurrent batches let unrelated owners proceed while a role forward waits for acknowledgement.
   Once every `worker` process's NATS client has reported itself disconnected for 3 seconds, a Retry answers `pending`, as a direct post's create does from the start of the loss; nothing is lost, and the intents go out once a `worker` process reconnects, each within its own bound (`model.DeliveryIntent.RetryDeadline`).
   A tried intent for a role ends 72 hours after its first try, and no try starts in the last 30 seconds of them (`model.RoleMaxTryAge`).
-  For other intents, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
+  Routine delivery and messages meant only for a running session stop at the earlier of 24 hours from commit and the end of the original key window.
+  After a confirmed vacancy, deliberate mail to the role can retry under the original key until its window ends.
+  A deliberate delivery first tried after its first day can also retry temporary refusals until that window ends.
+  Other recorded retries and attempts adopted from an earlier release keep the 24-hour cutoff.
+  For an intent with no delivery class, a first try within `model.IntentMaxRetryAge` of the commit keeps the end of that first day or the window bound, whichever comes first.
   One that nobody tried by then, including a post to a role, can still go out until the stream's duplicate window ends, counted from the earlier of its commit and its attempt's creation (`model.IntentSendWindow`).
+  When the only record is a first try with no confirmed outcome, the worker can reconcile under the same key within that window.
+  After the window, the unconfirmed delivery stays pending and later sends can proceed.
   A message meant only for a running session still ends after its first day.
   A send can wait untried while a process of the release before holds the outbox, or after a rollback to that release, so these bounds must agree.
   No retry may pass the stream's duplicate window from its first try, after which the stream stores a repeat as a new message.

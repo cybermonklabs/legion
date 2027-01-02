@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // v2CreatesBesidePosts names the /api/v2 writes that are no POST and can still create a row, apart
@@ -51,4 +52,20 @@ func (c createCall) sendAs(t *testing.T, rig *locksteps.StoreWriterRig, fixture 
 	return apitest.DispatchRequest(t, rig.Handler, method, path, body, "alice")
 }
 
-var v2CreateCalls = map[string]createCall{}
+var v2CreateCalls = map[string]createCall{
+	"POST /api/v2/issues/{key}/search-intake": {
+		postCall: postCall{succeeds: true},
+		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+			t.Helper()
+			apitest.SeedExec(t, rig.Database, "configure the search intake session", `
+				insert into new_issue_settings (label, session, updated_by) values ('', 's1', '{}')
+				on conflict (singleton) do update set session = excluded.session`)
+			apitest.SeedExec(t, rig.Database, "hold the outbox as a relay that reads search intakes", `
+				insert into duty_holds (name, holder, token, expires_at) values ('dispatch-outbox', gen_random_uuid(), $1, now() + interval '1 day')
+				on conflict (name) do update set token = excluded.token, expires_at = excluded.expires_at`,
+				model.SearchIntakeRelayTokenPrefix+"every-create")
+			return apitest.DispatchRequest(t, rig.Handler, method, fixture.Path(pattern),
+				map[string]any{"body": "A search whose message names its project.", "session": "s1"}, "alice")
+		},
+	},
+}

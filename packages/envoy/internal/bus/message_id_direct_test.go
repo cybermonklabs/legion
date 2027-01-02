@@ -37,6 +37,7 @@ func TestAKeylessReaderConfirmsAKeyedDirectSendAndPreservesItsFirstHandling(t *t
 	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "direct body"})
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	ack, err := writer.PublishEnrolledDirectSend(ctx, item.Topic, item, KeyedMsgID(item, item.Topic), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil {
 		t.Fatal(err)

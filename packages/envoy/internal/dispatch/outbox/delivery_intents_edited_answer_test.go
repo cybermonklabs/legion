@@ -68,20 +68,26 @@ func requireOnlySent(t *testing.T, rig *relayRig, session string, intent model.D
 }
 
 // The answer route appends a comment.answered and no comment.created. The relay sends the mention
-// that an edit adds to such a comment, also where its event is backed off, or ends it where it is
-// past its window, and the later mention of the session follows in both cases.
+// that an edit adds to such a comment, even after its first day. An older adopted attempt
+// past its original window expires instead. The later mention follows in all cases.
 func TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention(t *testing.T) {
 	t.Parallel()
 	const answerer, named = "s-answers", "s-named"
 	for _, onDocument := range []bool{false, true} {
-		for _, pastItsWindow := range []bool{false, true} {
+		for _, row := range []struct {
+			name    string
+			age     time.Duration
+			adopted bool
+		}{
+			{name: "fresh"},
+			{name: "native past its first day", age: model.IntentMaxRetryAge},
+			{name: "adopted past its original window", adopted: true},
+		} {
 			name := "on an issue"
 			if onDocument {
 				name = "on a project's document"
 			}
-			if pastItsWindow {
-				name += ", past its window"
-			}
+			name += ", " + row.name
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				rig := newRelayRig(t, newStandInListener(t, map[string]string{answerer: answersStored, named: answersStored}, nil))
@@ -100,8 +106,14 @@ func TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention(t *testing.T) {
 				`, *added.EventID); err != nil {
 					t.Fatalf("back the edit's event off as a build that could not send it left it: %v", err)
 				}
-				if pastItsWindow {
-					ageIntent(t, rig.database, added.ID, model.IntentSendWindow)
+				if row.age != 0 {
+					ageIntent(t, rig.database, added.ID, row.age)
+				}
+				if row.adopted {
+					execOne(t, rig, "date the older attempt outside its original window", `
+						update comment_deliveries set created_at = now() - make_interval(secs => $3)
+						where comment_id = $1 and target = $2 and attempt = 1
+					`, answer, "session:"+named, model.IntentSendWindow.Seconds())
 				}
 
 				rig.runRelay(t, nil)
@@ -112,12 +124,15 @@ func TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention(t *testing.T) {
 				if receipts := commentReceipts(t, rig.database, answer, "session:"+named, 1); receipts != 1 {
 					t.Errorf("the log holds %d receipts of the added mention's attempt, want 1", receipts)
 				}
-				if !pastItsWindow {
+				if !row.adopted {
+					if settled.State != model.IntentSent || settled.FirstTriedAt == nil {
+						t.Errorf("the added mention settled as %+v, want its first send recorded", settled)
+					}
 					rig.requireSentInOrder(t, named, []model.DeliveryIntent{added, next})
 					return
 				}
 				if settled.State != model.IntentFailed {
-					t.Errorf("the added mention past its window settled as %+v, want failed", settled)
+					t.Errorf("the added mention past its original window settled as %+v, want failed", settled)
 				}
 				requireOnlySent(t, rig, named, next)
 			})
@@ -126,8 +141,8 @@ func TestAMentionAnEditAddsToAnAnswerHoldsNoLaterMention(t *testing.T) {
 }
 
 // A comment.created whose actor no build can decode stands for whatever a frame needs and never
-// gets. Its attempt is tried until its day ends, then fails with its receipt, and the later
-// mention that waited is sent.
+// gets. Once its day ends the relay records a refusal and a receipt. The later readable
+// mention still sends at that age.
 func TestAMentionWhoseFrameCannotBeBuiltEndsWithItsDay(t *testing.T) {
 	t.Parallel()
 	const named = "s-named"
@@ -147,33 +162,45 @@ func TestAMentionWhoseFrameCannotBeBuiltEndsWithItsDay(t *testing.T) {
 	added := intentsOfPost(t, rig.database, comment)[0]
 	later := mentionOn(t, rig, comments, "And this one?", named)
 	waitFor(t, "the edit's event to be backed off", func() bool {
-		var tries int
-		if err := rig.database.Pool.QueryRow(context.Background(), `select attempt_count from event_delivery where id = $1`, *added.EventID).Scan(&tries); err != nil {
-			t.Fatalf("read the tries of the edit's event: %v", err)
+		var failure *string
+		if err := rig.database.Pool.QueryRow(t.Context(), `select publish_error from event_delivery where id = $1`, *added.EventID).Scan(&failure); err != nil {
+			t.Fatalf("read the failure of the edit's event: %v", err)
 		}
-		return tries > 0
+		return strings.Contains(columnText(failure), "cannot unmarshal number")
 	})
 	if sends := rig.listener.allSends(); len(sends) > 0 {
 		t.Fatalf("the listener took %v while the first mention's frame could not be built, want nothing", sends)
 	}
 
+	if read := intentByID(t, rig.database, added.ID); read.FirstTriedAt != nil || read.AttemptCount != 0 {
+		t.Fatalf("the damaged frame was never sent, want its earlier decode failure without a first try: %+v", read)
+	}
+	next := intentsOfPost(t, rig.database, later)[0]
 	ageIntent(t, rig.database, added.ID, model.IntentMaxRetryAge)
-	outbox.signalIntents()
-
-	if settled := awaitIntentSettled(t, rig.database, added.ID); settled.State != model.IntentFailed {
-		t.Fatalf("the mention whose frame cannot be built settled as %+v once its day ended, want failed", settled)
+	ageIntent(t, rig.database, next.ID, model.IntentMaxRetryAge)
+	if outcome, err := rig.relay(t.Context(), intentByID(t, rig.database, added.ID), nil, model.Fence{}); err != nil ||
+		!outcome.Settled || outcome.State != model.IntentRefused {
+		t.Fatalf("the old unreadable first attempt returned %+v, %v, want an explicit refusal without a send", outcome, err)
+	}
+	if settled := awaitIntentSettled(t, rig.database, added.ID); settled.State != model.IntentRefused ||
+		settled.FirstTriedAt != nil || !strings.Contains(columnText(settled.LastError), "cannot unmarshal number") ||
+		!strings.Contains(columnText(settled.LastError), comment) {
+		t.Fatalf("the unreadable mention settled as %+v, want a refusal naming the copy and its decode error with no first try", settled)
 	}
 	if receipts := commentReceipts(t, rig.database, comment, "session:"+named, 1); receipts != 1 {
 		t.Fatalf("the log holds %d receipts of its attempt, want 1", receipts)
 	}
-	next := intentsOfPost(t, rig.database, later)[0]
-	awaitIntentSettled(t, rig.database, next.ID)
+	dueNow(t, rig.database, *added.EventID)
+	outbox.signal()
+	if sent := awaitIntentSettled(t, rig.database, next.ID); sent.State != model.IntentSent || sent.FirstTriedAt == nil {
+		t.Fatalf("the readable deliberate mention at the same age settled as %+v, want its first send", sent)
+	}
 	requireOnlySent(t, rig, named, next)
 }
 
 // A comment whose comment.created no build decodes can itself be read, so its end has a receipt.
-// Such a mention, where no relay tried it within its first day, ends at the first try after that
-// day, and the later mention of the session, which waits behind it, is sent.
+// A first relay after its day records a refusal without stamping a first send. The later
+// readable mention still sends.
 func TestAMentionFirstTriedAfterItsDayWhoseFrameCannotBeBuiltEndsWithItsReceipt(t *testing.T) {
 	t.Parallel()
 	const named = "s-named"
@@ -190,9 +217,9 @@ func TestAMentionFirstTriedAfterItsDayWhoseFrameCannotBeBuiltEndsWithItsReceipt(
 	rig.runRelay(t, nil)
 
 	settled := awaitIntentSettled(t, rig.database, first.ID)
-	if failure := columnText(settled.LastError); settled.State != model.IntentFailed || !strings.Contains(failure, "cannot unmarshal number") {
-		t.Errorf("the mention first tried 30 hours after its commit settled %s with %q, want failed with the error of its event",
-			settled.State, failure)
+	if failure := columnText(settled.LastError); settled.State != model.IntentRefused || settled.FirstTriedAt != nil ||
+		!strings.Contains(failure, "cannot unmarshal number") || !strings.Contains(failure, comment) {
+		t.Errorf("the unreadable mention first selected after 30 hours settled as %+v with %q, want an explicit refusal and no first try", settled, failure)
 	}
 	if receipts := commentReceipts(t, rig.database, comment, "session:"+named, 1); receipts != 1 {
 		t.Errorf("the log holds %d receipts of its attempt, want 1", receipts)
@@ -267,7 +294,7 @@ func TestAnIntentPastItsDayWhoseRowsCannotBeReadEndsWithNoReceipt(t *testing.T) 
 			next := requireCommittedIntents(t, rig.database, later, 1)[0]
 			execOne(t, rig, "leave a value that no build decodes", row.spoil, first)
 			execOne(t, rig, "leave the failure of an earlier send",
-				`update delivery_intents set last_error = 'listener unavailable' where id = $1`, unreadable.ID)
+				`update delivery_intents set first_tried_at = now(), last_error = 'listener unavailable' where id = $1`, unreadable.ID)
 			ageIntent(t, rig.database, unreadable.ID, model.IntentMaxRetryAge)
 
 			rig.runRelay(t, nil)
@@ -320,11 +347,21 @@ func TestAnUnreadableMentionPastItsDayFreesTheSessionsOwnCopy(t *testing.T) {
 	unreadable := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	next := requireCommittedIntents(t, rig.database, later, 1)[0]
 	execOne(t, rig, "leave a resolver that no build decodes", unreadableResolver, comment)
+	execOne(t, rig, "record a prior unconfirmed try", `update delivery_intents set first_tried_at = now() where id = $1`, unreadable.ID)
 	ageIntent(t, rig.database, unreadable.ID, model.IntentMaxRetryAge)
 
 	rig.runRelay(t, nil)
 
-	awaitIntentSettled(t, rig.database, unreadable.ID)
+	refused := awaitIntentSettled(t, rig.database, unreadable.ID)
+	attempt := commentAttempt(t, rig.database, comment, "session:"+named, 1)
+	namedRefusal := "earlier delivery unconfirmed: Dispatch could not decode comment " + comment + " attempt 1 for session:" + named
+	if refused.State != model.IntentRefused || refused.LastError == nil || !strings.HasPrefix(*refused.LastError, namedRefusal) ||
+		attempt.state != model.DeliveryStateFailed || attempt.failure == nil || *attempt.failure != *refused.LastError {
+		t.Fatalf("unreadable intent %s and attempt: %+v, %+v, want the same named refusal", unreadable.ID, refused, attempt)
+	}
+	if sends := rig.listener.sendsUnder(unreadable.DedupeID); len(sends) != 0 {
+		t.Fatalf("unreadable copy %s made requests: %v", unreadable.DedupeID, sends)
+	}
 	waitFor(t, "the edit's event to be published", func() bool { return publishedAt(t, rig.database, *unreadable.EventID) != nil })
 	awaitIntentSettled(t, rig.database, next.ID)
 	lane := rig.listener.lanes.of(named)
@@ -366,13 +403,20 @@ func TestAnUnreadableAttemptAnotherSenderHoldsEndsOnceItsClaimLapses(t *testing.
 	execOne(t, rig, "let the claim lapse",
 		`update comment_deliveries set claimed_at = claimed_at - interval '1 hour' where comment_id = $1`, comment)
 	dueIntent(t, rig.database, intent.ID)
-	outbox.signalIntents()
+	outbox.signal()
 
-	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentFailed {
-		t.Fatalf("the intent settled as %+v once the claim had lapsed, want failed", settled)
+	if settled := awaitIntentSettled(t, rig.database, intent.ID); settled.State != model.IntentRefused ||
+		settled.FirstTriedAt != nil || !strings.Contains(columnText(settled.LastError), comment) {
+		t.Fatalf("the intent settled as %+v once the claim lapsed, want the unreadable-copy refusal and no first try", settled)
 	}
 	if ended := commentAttempt(t, rig.database, comment, "session:"+named, 1); ended.state != model.DeliveryStateFailed {
 		t.Fatalf("the attempt reads %+v once the claim had lapsed, want failed", ended)
+	}
+	if receipts := commentReceipts(t, rig.database, comment, "session:"+named, 1); receipts != 0 {
+		t.Fatalf("the unreadable post produced %d receipts, want none besides its recorded refusal", receipts)
+	}
+	if sends := rig.listener.sendsUnder(intent.DedupeID); len(sends) != 0 {
+		t.Fatalf("the unreadable post reached the listener: %v", sends)
 	}
 }
 
@@ -399,7 +443,10 @@ func TestAnIntentPastItsWindowTriesAgainAfterTheDatabaseFailedOnce(t *testing.T)
 			t.Fatalf("make the first settle fail on the database: %v", err)
 		}
 	}
-	ageIntent(t, rig.database, intent.ID, model.IntentSendWindow)
+	execOne(t, rig, "date the older attempt outside its original window", `
+		update comment_deliveries set created_at = now() - make_interval(secs => $3)
+		where comment_id = $1 and target = $2 and attempt = 1
+	`, comment, "session:"+named, model.IntentSendWindow.Seconds())
 
 	rig.runRelay(t, nil)
 

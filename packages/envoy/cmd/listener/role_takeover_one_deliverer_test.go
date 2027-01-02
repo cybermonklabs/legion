@@ -129,6 +129,7 @@ func (rig *delivererRig) storeDispatchMessage(t *testing.T, sessionID, role stri
 	item := listenerTestEnvelope(contracts.LegacyAgentSubject(sessionID), "dispatch-"+id.New())
 	item.Source = "dispatch"
 	item.Role = role
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	rig.storeOn(t, sessionID, item)
 	return item.EventID
 }

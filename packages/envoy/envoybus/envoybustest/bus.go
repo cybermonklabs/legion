@@ -73,6 +73,7 @@ const (
 	KeptKeepForHeader             = bus.KeptKeepForHeader
 	KeptKeepKeyHeader             = bus.KeptKeepKeyHeader
 	MessageIDKeyFileEnvVar        = bus.MessageIDKeyFileEnvVar
+	ControllerDeliveryGateEnvVar  = bus.ControllerDeliveryGateEnvVar
 	NotificationTopicPrefix       = bus.NotificationTopicPrefix
 	ReplyConfirmed                = bus.ReplyConfirmed
 	ReplyNotSubscribed            = bus.ReplyNotSubscribed
@@ -84,6 +85,34 @@ const (
 	RelayReplyDone                = bus.RelayReplyDone
 	Stream                        = bus.Stream
 	RepairBucketsCreate           = bus.RepairBucketsCreate
+)
+
+// The controller delivery authority's request and answer types, each the same type as internal/bus's.
+type (
+	ControllerDeliveryAnswer              = bus.ControllerDeliveryAnswer
+	ControllerDeliveryStateRequest        = bus.ControllerDeliveryStateRequest
+	ControllerDeliveryReserveRequest      = bus.ControllerDeliveryReserveRequest
+	ControllerDeliveryFinishRequest       = bus.ControllerDeliveryFinishRequest
+	ControllerDeliveryBatchReserveRequest = bus.ControllerDeliveryBatchReserveRequest
+	ControllerDeliveryBatchFinishRequest  = bus.ControllerDeliveryBatchFinishRequest
+	ControllerArchitectReturnRequest      = bus.ControllerArchitectReturnRequest
+	ControllerArchitectReturnAnswer       = bus.ControllerArchitectReturnAnswer
+)
+
+// The controller delivery authority's operations, its epoch header, its permit and duplicate prefixes and a committed permit's result.
+const (
+	ControllerDeliveryEpochHeader                   = bus.ControllerDeliveryEpochHeader
+	ControllerDeliveryStateOperation                = bus.ControllerDeliveryStateOperation
+	ControllerDeliveryReserveOperation              = bus.ControllerDeliveryReserveOperation
+	ControllerDeliveryFinishOperation               = bus.ControllerDeliveryFinishOperation
+	ControllerDeliveryBatchReserveOperation         = bus.ControllerDeliveryBatchReserveOperation
+	ControllerDeliveryBatchFinishOperation          = bus.ControllerDeliveryBatchFinishOperation
+	ControllerDeliveryReturnArchitectOperation      = bus.ControllerDeliveryReturnArchitectOperation
+	ControllerDeliveryAcceptArchitectOperation      = bus.ControllerDeliveryAcceptArchitectOperation
+	ControllerDeliveryArchitectDispositionOperation = bus.ControllerDeliveryArchitectDispositionOperation
+	ControllerDeliveryPermits                       = bus.ControllerDeliveryPermits
+	ControllerDeliveryDuplicates                    = bus.ControllerDeliveryDuplicates
+	DeliveryPermitCommitted                         = bus.DeliveryPermitCommitted
 )
 
 const SequenceUnknown = bus.SequenceUnknown

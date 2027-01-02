@@ -86,14 +86,28 @@ func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome
 }
 
 func rolePostEnvelope(d resolvedDelivery, role string) contracts.Envelope {
-	message := listenerSendInput("", d.target.Delivery, d.body, "", d.urgency, d.wanted, d.frame, false).EnvelopeMessage()
+	message := listenerSendInput("", d.target.Delivery, d.body, "", d.urgency, d.wanted, d.frame, false, d.controllerDelivery).EnvelopeMessage()
 	envelope := contracts.MessageEnvelope(message, subjectnames.RoleTopic(role), envoybus.PublishDedupePrefix+d.idempotencyKey)
 	envelope.SourceEventID = envoybus.DispatchPostEventID(d.post)
+	envelope.ControllerDelivery = d.controllerDelivery
 	return envelope
 }
 
 func (m ResolvedMention) lacksMode() bool {
 	return m.ResolveError == modeRefusalText(m.attemptSessionID, m.title, m.Delivery)
+}
+
+func (m ResolvedMention) markedRoleRetryTarget() ResolvedMention {
+	if m.attemptSessionID == "" {
+		return m
+	}
+	missing := contracts.NoLiveSession + " " + m.attemptSessionID
+	if m.lacksMode() || m.ResolveError == missing || (m.redirect != nil && m.redirect.listenerAnswer.ResolveError == missing) {
+		m.SessionID = new(m.attemptSessionID)
+		m.ResolveError = ""
+		m.redirect = nil
+	}
+	return m
 }
 
 // answerLost says that the role service may have taken this try. The attempt then names the holder that

@@ -44,7 +44,7 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 				sweep := newKeptRoleSweep()
 				sweepAgain(t, rig.cfg, sweep)
 				walk := endedKeptWalk(t, rig.cfg)
-				if len(walk.lanes[role][0]) != 2 {
+				if len(walk.lanes[role][keptLane{role: role}]) != 2 {
 					t.Fatalf("the sweep left the drains the walk %+v, want one with both messages of role %s", walk, role)
 				}
 				sweepAgain(t, rig.cfg, sweep)
@@ -68,7 +68,7 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newSizedRig(t)
+			rig := newAdmittedSizedRig(t)
 			claimRoleFor(t, rig.harness.registry, rig.harness.sessions, sizedHolder, row.role, nil)
 			from, to, origin := row.on(row.role)
 			store := func(length int) (contracts.Envelope, error) {
@@ -130,7 +130,7 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 func TestATakeoversLetterForAnOutgrownCopyHidesAFormerHolder(t *testing.T) {
 	t.Parallel()
 	const role, former, person = "outgrown-hidden", "ses_outgrown_hidden", "person:ada@example.com"
-	rig := newSizedRig(t)
+	rig := newAdmittedSizedRig(t)
 	registerScoped(t, rig.cfg.known, person, []string{"PRIV"}, former)
 	registerScoped(t, rig.cfg.known, person, nil, sizedHolder)
 	sender := &privateHold{allowed: []string{"INFRA"}, source: listedCopy("PRIV")}

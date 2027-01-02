@@ -48,6 +48,7 @@ func TestDispatchDirectSendHandlingRequiresAuthenticatedOrigin(t *testing.T) {
 	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	item := contracts.AgentSendEnvelope(session, message+":steer", contracts.Message{Source: "dispatch", Text: "A person's Send."})
 	item.Topic = "notifications.dispatch.agent.PRIV." + session
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
 	ack, err := client.PublishEnrolledDirectSend(ctx, item.Topic, item, bus.KeyedMsgID(item, item.Topic), listenerwire.DirectSend{MessageID: message, Attempt: 1}, epoch)
 	if err != nil || ack.Duplicate || ack.Sequence == 0 {
 		t.Fatalf("store the publication with enrollment headers: %+v, %v", ack, err)

@@ -245,7 +245,13 @@ func (c *Client) listenerDialer() *net.Dialer {
 func (c *Client) roundTrip(request *http.Request) (*http.Response, error) {
 	parent := request.Context()
 	ctx, cancel := c.callDeadline.WithTimeout(c.clock, parent, c.window)
-	response, err := c.httpClient.Do(request.WithContext(ctx))
+	client := c.httpClient
+	if strings.HasSuffix(request.URL.Path, searchSendRoute) {
+		searchClient := *client
+		searchClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		client = &searchClient
+	}
+	response, err := client.Do(request.WithContext(ctx))
 	if err != nil {
 		err = c.windowEnded(err, ctx, parent)
 		cancel()

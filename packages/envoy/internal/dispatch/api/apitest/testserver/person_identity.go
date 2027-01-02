@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -27,6 +28,7 @@ import (
 
 type IdentityRig struct {
 	BrokerTokenRig
+	admission *envoybustest.Client
 }
 
 func NewIdentityListener(t *testing.T) string {
@@ -68,7 +70,7 @@ func NewIdentityRigOn(t *testing.T, envoyURL string) *IdentityRig {
 			return verifier
 		},
 	})
-	return &IdentityRig{BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker}}
+	return &IdentityRig{BrokerTokenRig: BrokerTokenRig{Handler: handler, Deps: deps, Database: database, Broker: broker}}
 }
 
 func (r *IdentityRig) SeedRoutedIssue(t *testing.T) string {
@@ -157,13 +159,18 @@ func (r *IdentityRig) Publish(t *testing.T, issue string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	holder := apitest.ProvedSessionHoldsTheRole{}
+	if r.admission == nil {
+		r.admission = ControllerDeliveryAdmission(t, r.Database)
+	}
+	publisher := AdmittedOutboxPublisher{Publisher: apitest.AcceptingPublisher{}, Admission: r.admission}
 	go func() {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
-			Store: r.Database, Publisher: apitest.AcceptingPublisher{}, Broker: r.Deps.Events,
+			Store: r.Database, Publisher: publisher, Broker: r.Deps.Events,
 			Listen:     r.Database.Pool.Listener,
 			Intents:    RelayOf(r.Deps),
 			RoleClaims: holder, Sessions: holder,
+			ControllerDeliveryGate: true,
 		}).Run(ctx)
 	}()
 	defer func() {

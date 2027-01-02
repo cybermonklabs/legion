@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -85,7 +86,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 	}{
 		{fix: held, sends: 1, state: model.DeliveryStateSent},
 		{fix: ended, state: model.DeliveryStateFailed, failure: conversations.ErrStaleFixFindingForTest.Error()},
-		{fix: checkedPastTheBound, state: model.DeliveryStateFailed, failure: fmt.Sprintf(conversations.IntentPastBoundFormatForTest, 72)},
+		{fix: checkedPastTheBound, state: model.DeliveryStateFailed, failure: fmt.Sprintf(conversations.IntentPastBoundFormatForTest, int(model.IntentMaxRetryAge/time.Hour))},
 		{fix: held, gone: true, published: 1, state: model.DeliveryStateQueued},
 		{fix: ended, gone: true, state: model.DeliveryStateFailed, failure: conversations.ErrStaleFixFindingForTest.Error()},
 		{fix: checkedPastTheBound, gone: true, state: model.DeliveryStateFailed, failure: contracts.NoLiveSession},
@@ -116,13 +117,12 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 				}
 			}))
 			t.Cleanup(listener.Close)
-			publisher := conversations.NewAgentPublishRecorder()
+			publisher := testserver.AdmittedAgentPublisher{AgentPublishRecorder: conversations.NewAgentPublishRecorder(), Admission: testserver.ControllerDeliveryAdmission(t, f.Database)}
 			(*api.ServerDepsForTest(f.Served)).Envoy = dispatchenvoy.New(listener.URL, dispatchenvoy.WithAccountTokenFile(apitest.TestEnvoyAccountTokenFile(t, listener.URL)))
 			(*api.ServerDepsForTest(f.Served)).AgentPublisher = publisher
-			bound := model.IntentSendWindow
+			(*api.ServerDepsForTest(f.Served)).ControllerDeliveryGate = true
 			if row.gone {
 				testserver.ExpireFindingTakeover(t, f.TaskSettlementFixture, f.Intent.ID)
-				bound = model.IntentMaxRetryAge
 			}
 			switch row.fix {
 			case ended:
@@ -131,7 +131,7 @@ func TestAFindingGoesOutOnlyWhileItsFixIsHeldAndItsBoundHasNotPassed(t *testing.
 			case held:
 				testserver.RelaySeededIntents(t, f.Served, f.Database, f.Intent.PostID)
 			case checkedPastTheBound:
-				f.RelayCheckedPast(t, bound)
+				f.RelayCheckedPast(t, model.IntentMaxRetryAge)
 			}
 
 			mu.Lock()

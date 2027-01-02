@@ -80,6 +80,10 @@ func staticAddressee(dest destination) (kind, addressee string, ok bool) {
 	return model.RecipientKindSession, session, ok
 }
 
+func addressedAtPublish(dest destination) bool {
+	return dest.label == "publish addressed reply to"
+}
+
 var labelArms = map[string][]string{
 	"publish route":                            {"1"},
 	"publish claimant route to":                {"2"},
@@ -117,12 +121,24 @@ type probeLookup struct{}
 
 func (probeLookup) followers(string) ([]string, error) { return []string{"probe-follower"}, nil }
 
-func (probeLookup) rootCommentAuthor(string) (model.Actor, bool, error) {
-	return model.Actor{Kind: "session", ID: "probe-root-author"}, true, nil
+func (probeLookup) askAuthor(string) string { return "probe-ask-author" }
+
+func (probeLookup) carriedApprovalAnswer(int64) (bool, error) { return false, nil }
+
+func (probeLookup) answeredCommentAuthor(string) (string, error) {
+	return "probe-answered-author", nil
+}
+
+func (probeLookup) rootComment(string) (threadRoot, error) {
+	return threadRoot{author: json.RawMessage(`{"kind":"session","id":"probe-root-author"}`)}, nil
 }
 
 func (probeLookup) messageAuthor(string) (model.Actor, bool, error) {
 	return model.Actor{Kind: "session", ID: "probe-message-author"}, true, nil
+}
+
+func (probeLookup) rootMessageAuthor(string) (string, error) {
+	return "probe-message-root-author", nil
 }
 
 func (probeLookup) documentAuthors(string) ([]string, error) {
@@ -135,6 +151,14 @@ func (probeLookup) commentRecipients(string) ([]threadRecipient, error) {
 
 func (probeLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
+}
+
+func (probeLookup) issueArchitect(string, string, string, ...string) (architectRoute, error) {
+	return architectRoute{}, nil
+}
+
+func (probeLookup) reofferArchitect(string, string, []architectReoffer, []string) (architectRoute, *architectReoffer) {
+	return architectRoute{}, nil
 }
 
 func (probeLookup) mentionOutcomes(string) (mentionOutcomes, error) {
@@ -243,7 +267,7 @@ func walkThePairs(t *testing.T) {
 					}
 					for _, dest := range selected.list {
 						kind, addressee, ok := staticAddressee(dest)
-						if !ok {
+						if !ok || addressedAtPublish(dest) {
 							continue
 						}
 						arm, ok := armOf(dest, admitted)
@@ -325,7 +349,7 @@ func walkTheArms(t *testing.T) {
 						t.Fatalf("%s, %s: select its destinations: %v", walked, routed.name, err)
 					}
 					for _, dest := range selected.list {
-						if _, _, ok := staticAddressee(dest); !ok {
+						if _, _, ok := staticAddressee(dest); !ok || addressedAtPublish(dest) {
 							continue
 						}
 						arm, ok := armOf(dest, admitted)
@@ -608,13 +632,19 @@ func walkTheWholeSet(t *testing.T) {
 		for _, recipient := range answered[item.event.ID].Items {
 			named[recipientKey{recipient.Kind, recipient.ID}] = true
 		}
+		atPublish := map[recipientKey]bool{}
+		for _, dest := range chosen[item.event.ID] {
+			if kind, addressee, ok := staticAddressee(dest); ok && addressedAtPublish(dest) {
+				atPublish[recipientKey{kind, addressee}] = true
+			}
+		}
 		for _, key := range sortedRecipients(rows) {
 			if !named[key] {
 				t.Errorf("%s: its write recorded the %s, which the lookup path does not name", item.walked, key)
 			}
 		}
 		for _, key := range sortedRecipients(named) {
-			if _, ok := rows[key]; !ok {
+			if _, ok := rows[key]; !ok && !atPublish[key] {
 				t.Errorf("%s: the lookup path names the %s, which its write did not record", item.walked, key)
 			}
 		}
@@ -622,7 +652,7 @@ func walkTheWholeSet(t *testing.T) {
 		var inList []recipientKey
 		for _, dest := range chosen[item.event.ID] {
 			kind, addressee, ok := staticAddressee(dest)
-			if !ok {
+			if !ok || addressedAtPublish(dest) {
 				continue
 			}
 			key := recipientKey{kind, addressee}
@@ -840,7 +870,7 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 		}
 	}
 
-	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(),
+	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(), ControllerDeliveryGate: true,
 		Intents: func(ctx context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
 			if _, err := database.Pool.Exec(ctx, `update delivery_intents set state = $2, settled_at = now() where id = $1`,
 				intent.ID, model.IntentFailed); err != nil {

@@ -1,0 +1,8 @@
+{
+  "status": 409,
+  "retry_after": "",
+  "body": {
+    "code": "search_intake_controller",
+    "error": "the recipient holds a controller role"
+  }
+}

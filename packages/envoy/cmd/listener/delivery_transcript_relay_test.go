@@ -97,11 +97,11 @@ func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 		}},
 		{"a Dispatch event of the session's project naming an issue of a private project", func(t *testing.T, in *transcriptInput) {
 			in.label("dispatch-41", "the input")
-			transcriptPrivateFrames(t, in, own, withTopic(t, dispatchFrame(t, "issue.updated on INFRA-1, naming its parent PRIV-2"), own))
+			transcriptPrivateFrames(t, in, own, deliberateFrame(t, withTopic(t, dispatchFrame(t, "issue.updated on INFRA-1, naming its parent PRIV-2"), own)))
 		}},
 		{"a Dispatch event of a private project the session's token does not name", func(t *testing.T, in *transcriptInput) {
 			in.label("dispatch-41", "the input")
-			transcriptPrivateFrames(t, in, own, dispatchComment(t, "PRIV", "PRIV's comment", own, ""))
+			transcriptPrivateFrames(t, in, own, deliberateFrame(t, dispatchComment(t, "PRIV", "PRIV's comment", own, "")))
 		}},
 		{"a message too large to relay", func(t *testing.T, in *transcriptInput) {
 			rig, _ := newTooLargeRig(t, "ses_corpus_too_large")
@@ -123,6 +123,16 @@ func TestDeliveryTranscriptRelayFrames(t *testing.T) {
 			awaitAcked(t, rig.consumers, rig.sessionID, seq)
 		}},
 	})
+}
+
+func deliberateFrame(t *testing.T, frame []byte) []byte {
+	t.Helper()
+	var item contracts.Envelope
+	if err := json.Unmarshal(frame, &item); err != nil {
+		t.Fatalf("read the Dispatch frame: %v", err)
+	}
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return []byte(payloadJSON(t, item.ForBroker()))
 }
 
 func transcriptPrivateFrames(t *testing.T, in *transcriptInput, subject string, data []byte) {
@@ -428,13 +438,13 @@ func TestDeliveryTranscriptRelaySocketFrames(t *testing.T) {
 		{"a Dispatch event of a project the socket's token does not hold", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
 			in.label("dispatch-41", "the input")
-			socket.store(t, own, dispatchComment(t, relaySocketOtherProject, "a comment", own, ""))
+			socket.store(t, own, deliberateFrame(t, dispatchComment(t, relaySocketOtherProject, "a comment", own, "")))
 			socket.outcome(t, in, true)
 		}},
 		{"a Dispatch event of the token's project naming another project's issue", func(t *testing.T, in *transcriptInput) {
 			socket := newTranscriptSocket(t, session)
 			in.label("dispatch-41", "the input")
-			socket.store(t, own, withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+relaySocketOtherProject+"-2"), own))
+			socket.store(t, own, deliberateFrame(t, withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+relaySocketOtherProject+"-2"), own)))
 			socket.outcome(t, in, true)
 		}},
 	})
@@ -456,7 +466,7 @@ func TestDeliveryTranscriptRelaySocketNotices(t *testing.T) {
 			in.label("dispatch-41", "the input")
 			limit := int(socket.rig.owner.harness.client.Conn.MaxPayload())
 			event := func(body string) []byte {
-				return dispatchComment(t, relaySocketOtherProject, body, own, "")
+				return deliberateFrame(t, dispatchComment(t, relaySocketOtherProject, body, own, ""))
 			}
 			socket.store(t, own, event(strings.Repeat("x", limit-len(event("")))))
 			socket.outcome(t, in, false)

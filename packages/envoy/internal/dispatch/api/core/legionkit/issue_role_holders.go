@@ -68,8 +68,6 @@ func UnprovenRoleHolderNotice(issue, role, session string) string {
 	return fmt.Sprintf("Dispatch has no proof that the daemon published session %s as %s of %s. The daemon must republish %s's role holders with its own credential.", session, role, issue, issue)
 }
 
-const roleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
-
 type IssueActorRole struct {
 	Role, Project, UnprovenRole string `json:"-" dispatch:"private"`
 	Unproven                    bool   `json:"-" dispatch:"private"`
@@ -84,7 +82,7 @@ func ReadIssueActorRole(ctx context.Context, q core.Queryer, issueKey string, ac
 	var held IssueActorRole
 	var provenSessions, holderEligible bool
 	err := q.QueryRow(ctx, `
-		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+roleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
+		select p.key, p.proven_sessions, coalesce(h.role, ''), coalesce(`+model.IssueRoleHolderEligibleSQL+`, false), coalesce(h.daemon_proven, false)
 		from issues i
 		join projects p on p.key = i.project_key
 		left join issue_role_session_holders h on h.issue_key = i.key and h.session = $2

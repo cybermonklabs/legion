@@ -121,6 +121,11 @@ commit_pull_reads duty | when GitHub may next be asked which pull requests hold 
 component_depends link | which component of the architecture uses which other one
 component_facts duty | when each component of the architecture was made and last changed, with the digest that shows a change | until components holds its values, then INFRA-10507 deletes it | into components
 components node | the components of the architecture, with their text, their paths and the component above them
+controller_delivery_claim_changes duty | each change of a controller role's holder that waits until its claim is seen, with the claim's key, value and headers | nearest project_controllers: it holds the session that controls a project, not a change of a role's holder that is still unseen
+controller_delivery_epochs duty | the epoch of each session's controller delivery permits | nearest controller_delivery_reservations: a permit names its epoch, and a session keeps one epoch whether or not it holds a permit
+controller_delivery_memberships link | which session holds each controller role, as the delivery gate last saw it | nearest project_controllers: it holds the controller of a project for the daemon, not the holder of a role that the delivery gate follows
+controller_delivery_projection duty | whether the delivery gate has read the controller roles once since it started | nearest controller_delivery_memberships: it has one row for each role, and an empty table does not say that the roles were read
+controller_delivery_reservations delivery | each delivery permit of a controller session, with its epoch and how it ended | nearest delivery_intents: it holds the sending of a post, not the permit under which a session may receive
 core_outage_effects event | each report of the Legion daemon that a piece of undelivered work joined an outage, or that the outage ended
 core_outage_items node | each outage that the Legion daemon of a project reported, with the issue that was opened for it
 dashboard_assets text | the files of the web app
@@ -220,6 +225,7 @@ graph_copies_run duty | how far the one run came that took the stored project an
 graph_nodes node | every thing that has a name and a state in the graph, such as a comment, a question, a decision or a session
 graph_tuples link | every link from a thing of the graph to another, and every value that a thing was given, with who set it, when, and its history
 handoffs text | each version of what one phase of an issue's work hands to the next
+historical_dispatch_mail delivery | the Dispatch mail from before its classification, with its words, issue, author and session, its quarantine and the one release that an operator authorized | nearest kept_delivery_expiries: it holds copies that Envoy kept for a role, not mail that the broker no longer keeps
 index_build_declarations duty | each index that was given to a build in the background, also when it is built, and since when it was owed
 issue_close_requests event | each request to close an issue and the answer that a repeat of it gets
 issue_component_members link | which components an issue is about | until graph_tuples holds its rows, then INFRA-10511 deletes it | into graph_tuples
@@ -324,7 +330,11 @@ messages text | the messages to sessions and on issues, written before they beco
 moved_posts_copy duty | how far the copying of the messages into comments is | until the message tables are gone and no build asks for it, then INFRA-187 deletes it | nearest release_pass_receipts: it says only that a pass is done, not where one stopped
 near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
+outbox_architect_acceptances event | each copy of an event that an issue's architect accepted, before the outbox acknowledges it to the stream | nearest event_delivery_state: it holds where an event is sent and owed, not which copy an architect accepted
+outbox_architect_returns delivery | each copy of an event that an issue's architect gave back, until the outbox offers the event again | nearest event_delivery_state: each try changes that row, and a return must stay until the event is offered again
+outbox_controller_feeds delivery | each controller feed event that the outbox sent to a project's controller session, until that session accepts it | nearest event_delivery_state: it does not hold the holder that must accept the feed, or since when it waits
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
+outbox_marked_role_copy_expiries delivery | each copy of an event that Envoy kept for a role and that waits for an ordinary holder, until its time ran out | nearest outbox_role_copy_expiries: a marked copy waits for a holder, and that table settles each copy when its time runs out
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
 outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10507 deletes it
 people actor | the people who have signed in: address, name, last sign-in and membership

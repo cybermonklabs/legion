@@ -24,13 +24,15 @@ type SessionAcker interface {
 }
 
 type SessionMessage struct {
-	Subject     string
-	Header      nats.Header
-	Data        []byte
-	StreamSeq   uint64
-	ConsumerSeq uint64
-	Delivered   uint64
-	StoredAt    time.Time
+	Subject          string
+	Header           nats.Header
+	Data             []byte
+	StreamSeq        uint64
+	ConsumerSeq      uint64
+	ConsumerName     string
+	BrokerDeliveries uint64
+	Delivered        uint64
+	StoredAt         time.Time
 	SessionAcker
 }
 
@@ -681,14 +683,16 @@ func sessionMessageOf(msg *nats.Msg) (SessionMessage, error) {
 		return SessionMessage{}, err
 	}
 	return SessionMessage{
-		Subject:      msg.Subject,
-		Header:       msg.Header,
-		Data:         msg.Data,
-		StreamSeq:    meta.Sequence.Stream,
-		ConsumerSeq:  meta.Sequence.Consumer,
-		Delivered:    meta.NumDelivered,
-		StoredAt:     meta.Timestamp,
-		SessionAcker: sessionAck{msg},
+		Subject:          msg.Subject,
+		Header:           msg.Header,
+		Data:             msg.Data,
+		StreamSeq:        meta.Sequence.Stream,
+		ConsumerSeq:      meta.Sequence.Consumer,
+		ConsumerName:     meta.Consumer,
+		BrokerDeliveries: meta.NumDelivered,
+		Delivered:        meta.NumDelivered,
+		StoredAt:         meta.Timestamp,
+		SessionAcker:     sessionAck{msg},
 	}, nil
 }
 

@@ -77,11 +77,12 @@ func TestDispatchClientSendUsesListenerWireContract(t *testing.T) {
 	payload := string(readTargetedDelivery(t))
 
 	result, err := New(listener, WithAccountTokenFile(server.AccountTokenFile(t))).Send(context.Background(), SendInput{
-		TargetSession:  "ses_target",
-		Message:        "Can this ship?",
-		Payload:        json.RawMessage(payload),
-		IdempotencyKey: "message-1:1",
-		ExpectsReply:   "required",
+		TargetSession:      "ses_target",
+		Message:            "Can this ship?",
+		Payload:            json.RawMessage(payload),
+		IdempotencyKey:     "message-1:1",
+		ExpectsReply:       "required",
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if err != nil {
 		t.Fatalf("Dispatch send through listener: %v", err)
@@ -110,9 +111,10 @@ func TestDispatchClientSendFrameModeIsGuardedEndToEnd(t *testing.T) {
 	server.Register(t, "ses_target", "planner", "aside")
 
 	result, sendErr := New(server.URL, WithAccountTokenFile(server.AccountTokenFile(t))).Send(context.Background(), SendInput{
-		TargetSession: "ses_target",
-		Message:       "Can this ship?",
-		Payload:       readTargetedDelivery(t),
+		TargetSession:      "ses_target",
+		Message:            "Can this ship?",
+		Payload:            readTargetedDelivery(t),
+		ControllerDelivery: testDeliberateDelivery,
 	})
 	if sendErr == nil {
 		t.Fatalf("Dispatch send through listener = %#v, want a refusal: the fixture's mode is btw and ses_target only advertises aside", result)

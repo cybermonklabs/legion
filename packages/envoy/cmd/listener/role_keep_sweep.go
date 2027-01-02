@@ -85,12 +85,12 @@ func sweepWalkedRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sw
 	walks := &cfg.roleKeepDrains.walks
 	lanes := make(map[string][]keptLane, len(walk.lanes)+len(taken))
 	for role, walkedLanes := range walk.lanes {
-		for keepFor := range walkedLanes {
-			lanes[role] = append(lanes[role], keptLane{role: role, keepFor: keepFor})
+		for lane := range walkedLanes {
+			lanes[role] = append(lanes[role], lane)
 		}
 	}
 	for _, lane := range walks.lanesThatLack() {
-		if _, listed := walk.lanes[lane.role][lane.keepFor]; !listed {
+		if _, listed := walk.lanes[lane.role][lane]; !listed {
 			lanes[lane.role] = append(lanes[lane.role], lane)
 		}
 	}
@@ -112,10 +112,11 @@ func sweepWalkedRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sw
 		slices.SortFunc(lanes[role], func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
 		var left []keptLane
 		for _, lane := range lanes[role] {
-			if laneHasCopiesLeft(ctx, cfg, lane, walk.lanes[role][lane.keepFor], &hold) {
+			if laneHasCopiesLeft(ctx, cfg, lane, walk.lanes[role][lane], &hold) {
 				left = append(left, lane)
 			}
 		}
+		slices.SortFunc(left, func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
 		records, takenRole := taken[role]
 		if !takenRole && len(left) == 0 {
 			<-sweep.slots
@@ -129,7 +130,7 @@ func sweepWalkedRoles(ctx context.Context, cfg listenerDeliveryHandlerConfig, sw
 		admitted := cfg.roleKeepDrains.run(func(context.Context) {
 			if waiting := handOverSweptRole(ctx, cfg, role, records, left, release); len(waiting) != 0 {
 				for i := range waiting {
-					waiting[i].walked = walk.lanes[role][waiting[i].lane.keepFor]
+					waiting[i].walked = walk.lanes[role][waiting[i].lane]
 				}
 				raiseKeptRoleWake(ctx, cfg, role, waiting)
 			}
@@ -501,6 +502,9 @@ func keptLaneWakesItsRole(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return false, fmt.Errorf("read role %s's kept lane from %d: %w", wait.lane.role, after+1, err)
 		}
 		after = stored.Sequence
+		if wait.cursor.Finished(stored.Sequence) {
+			continue
+		}
 		if keptCopyWakesItsRole(cfg, wait, stored, now) {
 			return true, nil
 		}
@@ -531,5 +535,5 @@ func keptCopyWakesItsRole(cfg listenerDeliveryHandlerConfig, wait keptLaneWait, 
 	}
 	judged := judgeKeptRoleCopy(cfg, wait.lane.role, "", session.SessionEntry{}, stored,
 		keptCopyClaimOf(wait.cursor, stored.Sequence), func() time.Time { return now }, nil)
-	return judged.step == keptCopyWait && bus.ClassifyKeptCopyFor(judged.item, stored.Keep.For) != bus.KeptCopyOutbox
+	return judged.step == keptCopyWait && classifyStoredKeptCopy(judged.item, stored) != bus.KeptCopyOutbox
 }

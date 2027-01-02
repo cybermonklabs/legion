@@ -53,11 +53,12 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 				update event_delivery_state set published_destinations = $2, owed_keys = array[$3],
 				       owed_seq = (select last_seq from issues where key = 'T-1'), attempt_count = 1
 				where id = $1
-			`, earlier.ID, []string{"notifications.dispatch.issue.TT.T-1.message.created"}, contracts.RoleTopicPrefix+"reviewer"); err != nil {
-				t.Fatalf("record the earlier event owing the role's topic: %v", err)
+			`, earlier.ID, []string{"notifications.dispatch.issue.TT.T-1.message.created"},
+				model.OwedRoutineTargetPrefix+contracts.RoleTopicPrefix+"reviewer"); err != nil {
+				t.Fatalf("record the earlier event owing the routine role copy: %v", err)
 			}
 			holds := func(_ context.Context, role string) bool { return role == "reviewer" }
-			key := destination{subject: row.sent(t)}.key()
+			key := model.OwedRoutineTargetPrefix + destinationKey(row.sent(t))
 
 			before, err := copyrule.Holder(ctx, database.Pool, comment.ID, key, holds)
 			if err != nil || before == nil || before.EventID != earlier.ID {
@@ -95,8 +96,8 @@ func TestTheCopyRuleReadsAnEarlierEventsRecordInOneSnapshot(t *testing.T) {
 			owed, _, _, _ := eventRecord(t, database, earlier.ID)
 			t.Logf("the route moved and a batch ran after the rule's first statement: %t; K now owes %v; S's copy, keyed %s, waits behind %s",
 				wrote, owed, key, describeHolder(by))
-			if !wrote || !slices.Equal(owed, []string{subject}) {
-				t.Fatalf("the write after the rule's first statement ran %t and left K owing %v, want it run and K owing %s alone", wrote, owed, subject)
+			if !wrote || !slices.Equal(owed, []string{key}) {
+				t.Fatalf("the write after the rule's first statement ran %t and left K owing %v, want it run and K owing %s alone", wrote, owed, key)
 			}
 			if by == nil || by.EventID != earlier.ID {
 				t.Fatalf("S's copy waits behind %s, want event %d: K owed S a send through the role S holds before the write, and to S's own subject after it",

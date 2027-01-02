@@ -277,6 +277,12 @@ func sizeEnvelope(topic, payload string) contracts.Envelope {
 	}
 }
 
+func forwardSizeEnvelope(topic, payload string) contracts.Envelope {
+	item := sizeEnvelope(topic, payload)
+	item.ControllerDelivery = contracts.ControllerDeliveryDeliberate
+	return item.ForBroker()
+}
+
 func encodedSize(t *testing.T, item contracts.Envelope) int {
 	t.Helper()
 	encoded, err := json.Marshal(item)
@@ -288,7 +294,12 @@ func encodedSize(t *testing.T, item contracts.Envelope) int {
 
 func sizedPayload(t *testing.T, topic string, size int) string {
 	t.Helper()
-	fixed := encodedSize(t, sizeEnvelope(topic, "p")) - 1
+	return sizedPayloadOf(t, sizeEnvelope, topic, size)
+}
+
+func sizedPayloadOf(t *testing.T, envelope func(topic, payload string) contracts.Envelope, topic string, size int) string {
+	t.Helper()
+	fixed := encodedSize(t, envelope(topic, "p")) - 1
 	if size <= fixed {
 		t.Fatalf("UNKNOWN: an envelope of %d bytes is smaller than its fixed fields, %d bytes", size, fixed)
 	}
@@ -578,7 +589,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		t.Fatalf("connect the session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
-	const stored, core = "notifications.team.spent-time", contracts.RoleTopicPrefix + "spent-time"
+	const stored, core, forwarded = "notifications.team.spent-time", contracts.RoleTopicPrefix + "spent-time", contracts.RoleTopicPrefix + "spent-time-forward"
 	holder := contracts.LegacyAgentSubject("ses_spent_time")
 	storedID, forwardID := StoredMsgID(sizeEnvelope(stored, "")), ForwardMsgID("dispatch-size", holder)
 	frame := nats.Header{"Envoy-Test-Frame": []string{"1"}}
@@ -607,8 +618,8 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			_, err := rig.client.PublishCursorAt(ended, stored+"-cursor", []byte(data), 0)
 			return err
 		}, refusedFor(context.Canceled), nil},
-		{"a role forward", "its window of no time", core, msgIDHeader(physicalMessageID(forwardID)), func(payload string) error {
-			forward, err := rig.client.StartRequestStoredTo(holder, sizeEnvelope(core, payload), forwardID, 0, Keep{})
+		{"a role forward", "its window of no time", forwarded, msgIDHeader(physicalMessageID(forwardID)), func(payload string) error {
+			forward, err := rig.client.StartRequestStoredTo(holder, forwardSizeEnvelope(forwarded, payload), forwardID, 0, Keep{})
 			if err == nil {
 				_, err = forward.Wait()
 			}
@@ -643,9 +654,9 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			}
 			return outcome.Err
 		}, sent, pinned},
-		{"a publish window's request", "its deadline live", core, withMsgID(windowHeader(), physicalMessageID(forwardID)), func(payload string) error {
+		{"a publish window's request", "its deadline live", forwarded, withMsgID(windowHeader(), physicalMessageID(forwardID)), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
+			return <-lastWindow.Request(holder, forwardSizeEnvelope(forwarded, payload), RequestOptions{MsgID: forwardID})
 		}, sent, pinned},
 		{"a relay frame", "its connection up", "", frame, func(data string) error {
 			return consumers.Publish(ended, &nats.Msg{Subject: DeliverSubject("ses_spent_time"), Header: frame, Data: []byte(data)}, nil)
@@ -653,8 +664,11 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 	} {
 		header := MessageBytes(&nats.Msg{Header: path.header})
 		body := func(size int) string {
-			if path.topic == "" {
+			switch path.topic {
+			case "":
 				return strings.Repeat("p", size)
+			case forwarded:
+				return sizedPayloadOf(t, forwardSizeEnvelope, forwarded, size)
 			}
 			return sizedPayload(t, path.topic, size)
 		}
@@ -697,7 +711,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
 		}},
 		{"a publish window's request", func(payload string) error {
-			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
+			return <-spentWindow.Request(holder, forwardSizeEnvelope(forwarded, payload), RequestOptions{MsgID: forwardID})
 		}},
 	} {
 		err := past.send(sizedPayload(t, stored, rig.maxPayload+1))
@@ -714,7 +728,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	holder := contracts.LegacyAgentSubject("ses_size_unread")
 	msgID := ForwardMsgID("dispatch-size", holder)
 	header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(msgID))})
-	item := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload+1-header))
+	item := forwardSizeEnvelope(topic, sizedPayloadOf(t, forwardSizeEnvelope, topic, rig.maxPayload+1-header))
 	says := sizeText(rig.maxPayload+1, rig.maxPayload)
 
 	data, err := json.Marshal(item)
@@ -871,10 +885,10 @@ func testAPublishersCopyLeavesRoomForLaterHeaders(t *testing.T, storedID func(st
 			t.Parallel()
 			id := msgID + ":" + path.name
 			bound := rig.maxPayload - path.room - MessageBytes(&nats.Msg{Header: path.header(id)})
-			if err := path.send(sizeEnvelope(path.topic, sizedPayload(t, path.topic, bound)), id); err != nil {
+			if err := path.send(forwardSizeEnvelope(path.topic, sizedPayloadOf(t, forwardSizeEnvelope, path.topic, bound)), id); err != nil {
 				t.Fatalf("a copy that leaves exactly %d bytes free: %v, want it taken", path.room, err)
 			}
-			err := path.send(sizeEnvelope(path.topic, sizedPayload(t, path.topic, bound+1)), strings.ToUpper(id))
+			err := path.send(forwardSizeEnvelope(path.topic, sizedPayloadOf(t, forwardSizeEnvelope, path.topic, bound+1)), strings.ToUpper(id))
 			var large *MessageTooLargeError
 			if !errors.Is(err, ErrTooLarge) || !errors.As(err, &large) || int(large.Room) != path.room {
 				t.Fatalf("a copy that leaves one byte less than %d free: %v, want ErrTooLarge that names that room", path.room, err)
@@ -893,7 +907,7 @@ func TestASessionsCopyPastTheServersProtocolLineIsRefusedOnALiveConnection(t *te
 	const longest = 4020
 	publish := func(size int) error {
 		subject := contracts.LegacyAgentSubject(strings.Repeat("s", size-len(contracts.AgentTopicPrefix)))
-		_, err := client.PublishSessionCopy(testnats.Context(t), subject, sizeEnvelope(subject, "p"), "m")
+		_, err := client.PublishSessionCopy(testnats.Context(t), subject, forwardSizeEnvelope(subject, "p"), "m")
 		return err
 	}
 	if err := publish(longest + 1); !errors.Is(err, ErrTooLarge) {

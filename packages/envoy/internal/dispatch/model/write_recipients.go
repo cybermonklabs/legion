@@ -27,9 +27,10 @@ type WriteRecipientAttempt struct {
 }
 
 type WriteEventDestinations struct {
-	Event    Event
-	Subjects []string
-	Items    []WriteRecipient
+	Event             Event
+	Subjects          []string
+	Items             []WriteRecipient
+	AwaitingArchitect bool
 	// Login is the event's access.ProtectedProjects.LoginEntry.
 	Login native.LoginEntry
 	// MissedProject is the event's project while some person may not see it (access.SomebodyMissesSQL), and

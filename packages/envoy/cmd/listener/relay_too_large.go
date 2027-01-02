@@ -47,14 +47,30 @@ type relayTooLargePayload struct {
 	Cut            []string `json:"cut,omitempty"`
 }
 
-func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID, judgedBy string, refusal *bus.MessageTooLargeError, bound bus.ConsumerBound) error {
-	frameSize := refusal.Size
-	if judgedBy != "" {
-		unnamed := bus.MessageBytes(frame)
-		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
-		frameSize += int64(bus.MessageBytes(frame) - unnamed)
+var errOversizeNoticeDeferred = errors.New("the oversized frame remains pending without a replacement notice")
+var errOversizeNoticeDeclined = errors.New("the oversized automatic frame is declined")
+
+func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, item contracts.Envelope, streamID, judgedBy string, refusal *bus.MessageTooLargeError, bound bus.ConsumerBound) error {
+	class := item.DispatchDeliveryClass()
+	if class != contracts.ControllerDeliveryDeliberate && (class != "" || item.Source != "agent" && item.Source != "human") {
+		epoch, verdict := m.ordinaryNoticeAdmission(ctx, sessionID, frame.Header.Get(bus.ControllerDeliveryEpochHeader), "oversize_notice_refused")
+		switch verdict.action {
+		case frameDrop:
+			return errors.Join(errOversizeNoticeDeclined, refusal)
+		case framePass:
+		default:
+			return errors.Join(errOversizeNoticeDeferred, refusal)
+		}
+		if epoch != 0 {
+			frame.Header.Set(bus.ControllerDeliveryEpochHeader, strconv.FormatUint(epoch, 10))
+		}
 	}
+	if judgedBy != "" {
+		frame.Header.Set(bus.RelayHeaderProjects, judgedBy)
+	}
+	frameSize := int64(bus.MessageBytes(frame))
 	room := refusal.MaxPayload - (frameSize - int64(len(frame.Data)))
+	msg.Header = frame.Header
 	message := newTooLargeMessage(msg, streamID, frameSize, refusal.MaxPayload, contracts.NowMillis())
 	if m.edgeRefusedNotice(sessionID, streamID, msg.StreamSeq) {
 		message = message.beforeHolderEpoch()
@@ -108,14 +124,19 @@ type tooLargeMessage struct {
 	held                            noticeTexts
 	seq, noticeID                   string
 	frameSize, maxPayload, issuedAt int64
+	controllerDelivery              string
 }
 
 func newTooLargeMessage(msg bus.SessionMessage, streamID string, frameSize, maxPayload, issuedAt int64) tooLargeMessage {
 	original, _ := roleframe.DecodeEnvelope(msg.Data)
+	class := original.DispatchDeliveryClass()
+	if class == "" && msg.Header.Get(bus.ControllerDeliveryEpochHeader) != "" {
+		class = contracts.ControllerDeliveryRoutine
+	}
 	seq := strconv.FormatUint(msg.StreamSeq, 10)
 	return tooLargeMessage{msg: msg, held: heldNoticeTexts(original, msg.Subject, msg.Data), seq: seq,
 		noticeID:  id.Keyed(relayTooLargeReason + "\x00" + streamID + "\x00" + seq),
-		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt}
+		frameSize: frameSize, maxPayload: maxPayload, issuedAt: issuedAt, controllerDelivery: class}
 }
 
 func (m tooLargeMessage) beforeHolderEpoch() tooLargeMessage {
@@ -155,22 +176,23 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 		named = "the message at stream sequence " + m.seq
 	}
 	notice := contracts.Envelope{
-		EventID:        m.noticeID,
-		Source:         "envoy",
-		SourceEventID:  cmp.Or(payload.EventID, m.noticeID),
-		Topic:          payload.OriginalTopic,
-		DedupeKey:      relayNoticeDedupePrefix + m.noticeID,
-		IssuedAt:       m.issuedAt,
-		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
-		Payload:        string(encoded),
-		TraceID:        cmp.Or(carried.traceID, m.noticeID),
-		HolderEpoch:    carried.holderEpoch,
-		Role:           carried.role,
+		EventID:            m.noticeID,
+		Source:             "envoy",
+		SourceEventID:      cmp.Or(payload.EventID, m.noticeID),
+		Topic:              payload.OriginalTopic,
+		DedupeKey:          relayNoticeDedupePrefix + m.noticeID,
+		IssuedAt:           m.issuedAt,
+		PayloadSummary:     fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
+		Payload:            string(encoded),
+		TraceID:            cmp.Or(carried.traceID, m.noticeID),
+		HolderEpoch:        carried.holderEpoch,
+		Role:               carried.role,
+		ControllerDelivery: m.controllerDelivery,
 	}
 	if err := notice.Validate(); err != nil {
 		return relayNoticeForm{payload: payload}, fmt.Errorf("validate the too-large notice: %w", err)
 	}
-	data, err := json.Marshal(notice)
+	data, err := json.Marshal(notice.ForBroker())
 	if err != nil {
 		return relayNoticeForm{payload: payload}, fmt.Errorf("encode the too-large notice: %w", err)
 	}

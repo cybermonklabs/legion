@@ -1,0 +1,837 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"strconv"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/controllerdeliverytest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+func TestAStaleArchitectCopyReturnsToTheNextEligibleArchitect(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const first, next = "ses_return_first_architect", "ses_return_next_architect"
+	const controller = "legion-tt-controller"
+	firstSubject, nextSubject := contracts.LegacyAgentSubject(first), contracts.LegacyAgentSubject(next)
+	kept := dispatchKeptCopiesOf(t, 3)
+	initial, reply, successor := kept.Copies[0], kept.Copies[1], kept.Copies[2]
+	require.Equal(t, firstSubject, initial.Topic)
+	require.Equal(t, firstSubject, reply.Topic)
+	require.Equal(t, nextSubject, successor.Topic)
+
+	custody, rig, proxy := newArchitectReturnListenerFixture(t)
+	harness := rig.harness
+	client := harness.client
+	custody.refuseReturn.Store(true)
+	firstReceiver := startSessionStandIn(t, rig.url, first, nil)
+	registration := rig.subscribe(t, consumerRegistration(first, "epoch-1"))
+	require.NotNil(t, registration.Delivery)
+	require.Equal(t, rig.streamID(t), registration.Delivery.StreamID)
+
+	readCopies := func(subject string) []bus.StoredMessage {
+		t.Helper()
+		copies, err := readStored(ctx, client, subject)
+		require.NoError(t, err)
+		return copies
+	}
+	before, err := client.ControllerDeliveryState(ctx, first)
+	require.NoError(t, err)
+	require.False(t, before.Controller)
+	require.False(t, before.Pending)
+	require.NotZero(t, before.Epoch)
+	_, err = client.PublishAutomaticEnvelope(ctx, first, initial.Topic, initial, bus.StoredMsgID(initial), bus.Keep{})
+	require.NoError(t, err)
+	copies := readCopies(firstSubject)
+	require.Len(t, copies, 1)
+	require.Empty(t, readCopies(nextSubject))
+	original := copies[0]
+	require.NotZero(t, original.Sequence)
+	require.NotEmpty(t, original.MsgID)
+	header, err := natsgo.DecodeHeadersMsg(original.HeaderBlock)
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatUint(before.Epoch, 10), header.Get(bus.ControllerDeliveryEpochHeader))
+
+	info, err := rig.consumers.Info(ctx, first)
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), info.NumPending)
+	require.Zero(t, info.NumAckPending)
+	require.Less(t, info.Delivered.Stream, original.Sequence)
+	_, claim, err := harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+		Role: controller, SessionID: first, MachineID: harness.config.machineID,
+	})
+	require.NoError(t, err)
+	require.Equal(t, first, claim.HolderSessionID)
+	after, err := client.ControllerDeliveryState(ctx, first)
+	require.NoError(t, err)
+	require.True(t, after.Controller)
+	require.False(t, after.Pending)
+	require.Greater(t, after.Epoch, before.Epoch)
+
+	_, err = client.PublishStoredAckKeptFor(ctx, reply.Topic, reply, bus.StoredMsgID(reply), bus.Keep{})
+	require.NoError(t, err)
+	copies = readCopies(firstSubject)
+	require.Len(t, copies, 2)
+	addressed := copies[1]
+	addressedHeader, err := natsgo.DecodeHeadersMsg(addressed.HeaderBlock)
+	require.NoError(t, err)
+	require.Empty(t, addressedHeader.Get(bus.ControllerDeliveryEpochHeader))
+
+	ack := proxy.Withhold("", "+ACK")
+	giveBack := proxy.Withhold("", "-NAK")
+	t.Cleanup(ack.Release)
+	t.Cleanup(giveBack.Release)
+	rig.relays.setOwned(endlessTerm())
+	frame := firstReceiver.receive(t, 1)[0]
+	require.Equal(t, addressed.Sequence, frame.seq)
+	require.Equal(t, registration.Delivery.StreamID, frame.msg.Header.Get(bus.RelayHeaderStreamID))
+	require.Equal(t, reply.SourceEventID, frame.item.SourceEventID)
+	require.NotEmpty(t, reply.InReplyTo)
+	require.Equal(t, reply.InReplyTo, frame.item.InReplyTo)
+	testwait.Eventually(t, "listener intake to answer the first return attempt at the broker", func() bool {
+		return ack.Requests() != 0 || giveBack.Requests() != 0
+	})
+	require.Equal(t, 1, giveBack.Requests(), "the refused return must give the stale frame back")
+	require.Zero(t, ack.Requests(), "the returned refusal must leave the stale frame unacknowledged")
+	wantReturn := bus.ControllerArchitectReturnRequest{
+		SessionID: first, StreamID: registration.Delivery.StreamID, Sequence: original.Sequence,
+	}
+	readReturn := func(attempt string) bus.ControllerArchitectReturnRequest {
+		t.Helper()
+		return testwait.Next(t, "listener intake's "+attempt+" typed return request", &custody.returns, func(bus.ControllerArchitectReturnRequest) bool {
+			return true
+		})
+	}
+	require.Equal(t, wantReturn, readReturn("first"))
+	info, err = rig.consumers.Info(ctx, first)
+	require.NoError(t, err)
+	require.Equal(t, addressed.Sequence, info.Delivered.Stream)
+	require.Equal(t, 2, info.NumAckPending, "both the stale frame and the reply still await settlement")
+	require.Less(t, info.AckFloor.Stream, original.Sequence)
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{}, custody.disposition(wantReturn), "a refused return must leave Dispatch no custody")
+	require.Empty(t, readCopies(nextSubject))
+
+	firstReceiver.reply(frame, bus.RelayReplyReceived)
+	custody.refuseReturn.Store(false)
+	giveBack.Release()
+	require.Equal(t, wantReturn, readReturn("retry"))
+	testwait.Receive(t, "the relay to acknowledge the stale frame after the retry", ack.Held())
+	info, err = rig.consumers.Info(ctx, first)
+	require.NoError(t, err)
+	require.Positive(t, info.NumRedelivered, "JetStream must deliver the refused frame again")
+	require.Equal(t, 2, info.NumAckPending)
+	require.Less(t, info.AckFloor.Stream, original.Sequence)
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Returned: true}, custody.disposition(wantReturn))
+	require.Empty(t, readCopies(nextSubject))
+
+	ack.Release()
+	awaitAckState(t, rig.consumers, first, 1, original.Sequence)
+
+	_, err = client.PublishAutomaticEnvelope(ctx, next, successor.Topic, successor,
+		fmt.Sprintf("%s:returned:%s:%d", bus.StoredMsgID(successor), registration.Delivery.StreamID, original.Sequence), bus.Keep{})
+	require.NoError(t, err)
+	reissued := readCopies(nextSubject)
+	require.Len(t, reissued, 1)
+	require.Greater(t, reissued[0].Sequence, original.Sequence)
+	require.NotEqual(t, original.MsgID, reissued[0].MsgID)
+	nextState, err := client.ControllerDeliveryState(ctx, next)
+	require.NoError(t, err)
+	require.False(t, nextState.Controller)
+	require.False(t, nextState.Pending)
+	successorHeader, err := natsgo.DecodeHeadersMsg(reissued[0].HeaderBlock)
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatUint(nextState.Epoch, 10), successorHeader.Get(bus.ControllerDeliveryEpochHeader))
+
+	firstReceiver.reply(frame, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, first, addressed.Sequence)
+	remaining := readCopies(firstSubject)
+	require.Equal(t, []bus.StoredMessage{original, addressed}, remaining, "the controller's subject holds only the original frame and addressed reply")
+
+	const mailboxSuccessor = "ses_return_mailbox_successor"
+	require.NoError(t, handOverDirectFrame(ctx, harness.config, next, mailboxSuccessor, checkedStoredFrame(t, reissued[0].Subject, reissued[0].Data), reissued[0]))
+	handover := bus.ControllerArchitectReturnRequest{
+		SessionID: next, StreamID: registration.Delivery.StreamID, Sequence: reissued[0].Sequence,
+		Handover: true, MessageID: reissued[0].MsgID,
+	}
+	require.Equal(t, handover, readReturn("handover"))
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Returned: true}, custody.disposition(handover))
+	require.Equal(t, reissued, readCopies(nextSubject))
+	require.Empty(t, readCopies(contracts.LegacyAgentSubject(mailboxSuccessor)))
+}
+
+func TestAWithheldArchitectCopyReturnsBeforeItsBrokerAcknowledgement(t *testing.T) {
+	t.Parallel()
+	const previous = "ses_return_withheld"
+	const controller = "legion-tt-controller"
+	for _, tc := range []struct {
+		name      string
+		loseScope bool
+		omitEpoch bool
+	}{
+		{name: "the recipient lost read scope", loseScope: true},
+		{name: "the committed copy has no epoch header", omitEpoch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := testwait.Context(t)
+			database, gate, rig, proxy := newArchitectReturnRelayFixture(t)
+			client := rig.harness.client
+			receiver := startSessionStandIn(t, rig.url, previous, nil)
+			registration := rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
+			require.NotNil(t, registration.Delivery)
+			streamID := registration.Delivery.StreamID
+
+			if tc.loseScope {
+				rig.relays.private = listedCopy("TT")
+				rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
+				entry, err := rig.harness.sessions.Get(previous)
+				require.NoError(t, err)
+				entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
+				require.NoError(t, rig.harness.sessions.Put(previous, entry))
+			}
+			fact, item := appendArchitectReturnFact(t, database, previous, "Work for the issue architect")
+			var seq uint64
+			if tc.omitEpoch {
+				seq = storeArchitectFixtureWithoutEpoch(t, client, gate, previous, item)
+			} else {
+				result, err := client.PublishAutomaticEnvelope(ctx, previous, item.Topic, item, item.EventID, bus.Keep{})
+				require.NoError(t, err)
+				seq = result.Sequence
+			}
+			markArchitectFixturePublished(t, database, fact, item.Topic)
+			stored, err := client.LastStoredMessage(ctx, item.Topic)
+			require.NoError(t, err)
+			require.Equal(t, seq, stored.Sequence)
+			header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)
+			require.NoError(t, err)
+			state, err := gate.State(ctx, previous)
+			require.NoError(t, err)
+			if tc.omitEpoch {
+				require.Empty(t, header.Get(bus.ControllerDeliveryEpochHeader))
+				_, _, err := rig.harness.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
+					Role: controller, SessionID: previous, MachineID: rig.harness.config.machineID,
+				})
+				require.NoError(t, err)
+				now, err := gate.State(ctx, previous)
+				require.NoError(t, err)
+				require.True(t, now.Controller)
+				require.Greater(t, now.Epoch, state.Epoch)
+			}
+			if tc.loseScope {
+				require.Equal(t, strconv.FormatUint(state.Epoch, 10), header.Get(bus.ControllerDeliveryEpochHeader))
+				msg := bus.SessionMessage{Subject: stored.Subject, Header: header, Data: stored.Data, StreamSeq: seq}
+				require.Equal(t, framePasses(), rig.relays.privateWithholds(previous, msg))
+				entry, err := rig.harness.sessions.Get(previous)
+				require.NoError(t, err)
+				entry.Projects = []string{"PUB"}
+				require.NoError(t, rig.harness.sessions.Put(previous, entry))
+				require.Equal(t, frameDrops(withheldPrivateProject), rig.relays.privateWithholds(previous, msg))
+				now, err := gate.State(ctx, previous)
+				require.NoError(t, err)
+				require.Equal(t, state, now, "read scope changed while the same ordinary delivery epoch remained current")
+			}
+
+			marker := contracts.Envelope{Topic: item.Topic, Source: "agent", EventID: "deliberate", DedupeKey: "deliberate", Payload: "A deliberately addressed message"}
+			visible, err := client.PublishStoredAckKeptFor(ctx, marker.Topic, marker, marker.EventID, bus.Keep{})
+			require.NoError(t, err)
+			ack, nak := proxy.Withhold("", "+ACK"), proxy.Withhold("", "-NAK")
+			t.Cleanup(ack.Release)
+			t.Cleanup(nak.Release)
+			rig.relays.setOwned(endlessTerm())
+			require.Equal(t, visible.Sequence, receiver.noneBefore(t, marker).seq)
+
+			testwait.Eventually(t, "the relay to answer for the withheld architect copy", func() bool {
+				return ack.Requests() > 0 || nak.Requests() > 0
+			})
+			var returned int
+			require.NoError(t, database.Pool.QueryRow(ctx, `
+				select count(*) from outbox_architect_returns
+				where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4
+			`, streamID, seq, fact, item.Topic).Scan(&returned))
+			require.Equal(t, 1, returned, "Dispatch must own the exact withheld copy before acknowledgement (ACKs %d, NAKs %d)", ack.Requests(), nak.Requests())
+			testwait.Receive(t, "the architect return's broker acknowledgement", ack.Held())
+			ack.Release()
+			awaitAckState(t, rig.consumers, previous, 1, seq)
+		})
+	}
+}
+
+func TestASoleArchitectReceivesAReturnedCopyAfterRegainingScope(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const architect = "ses_return_sole_architect"
+	kept := dispatchKeptCopiesOf(t, 2)
+	originalItem, freshItem := kept.Copies[0], kept.Copies[1]
+	require.Equal(t, contracts.LegacyAgentSubject(architect), originalItem.Topic)
+	require.Equal(t, originalItem.Topic, freshItem.Topic)
+	custody, rig, proxy := newArchitectReturnListenerFixture(t)
+	client := rig.harness.client
+	rig.relays.private = listedCopy("TT")
+	rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
+	receiver := startSessionStandIn(t, rig.url, architect, nil)
+	registration := rig.subscribe(t, consumerRegistration(architect, "epoch-1"))
+	require.NotNil(t, registration.Delivery)
+	streamID := registration.Delivery.StreamID
+
+	entry, err := rig.harness.sessions.Get(architect)
+	require.NoError(t, err)
+	entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
+	require.NoError(t, rig.harness.sessions.Put(architect, entry))
+	ordinary, err := client.ControllerDeliveryState(ctx, architect)
+	require.NoError(t, err)
+	require.False(t, ordinary.Controller)
+	require.False(t, ordinary.Pending)
+
+	_, err = client.PublishAutomaticEnvelope(ctx, architect, originalItem.Topic, originalItem, bus.StoredMsgID(originalItem), bus.Keep{})
+	require.NoError(t, err)
+	original, err := client.LastStoredMessage(ctx, originalItem.Topic)
+	require.NoError(t, err)
+	var stored contracts.Envelope
+	require.NoError(t, json.Unmarshal(original.Data, &stored))
+	require.Equal(t, originalItem.EventID, stored.EventID)
+	require.Equal(t, bus.ControllerDeliveryArchitect, stored.ControllerDelivery)
+	require.NotEmpty(t, original.MsgID)
+	header, err := natsgo.DecodeHeadersMsg(original.HeaderBlock)
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatUint(ordinary.Epoch, 10), header.Get(bus.ControllerDeliveryEpochHeader))
+	msg := bus.SessionMessage{Subject: original.Subject, Header: header, Data: original.Data, StreamSeq: original.Sequence}
+	entry.Projects = []string{"PUB"}
+	require.NoError(t, rig.harness.sessions.Put(architect, entry))
+	require.Equal(t, frameDrops(withheldPrivateProject), rig.relays.privateWithholds(architect, msg))
+	ack := proxy.Withhold("", "+ACK")
+	t.Cleanup(ack.Release)
+	rig.relays.setOwned(endlessTerm())
+	testwait.Receive(t, "the ACK for the architect copy refused by project scope", ack.Held())
+	withheld := bus.ControllerArchitectReturnRequest{SessionID: architect, StreamID: streamID, Sequence: original.Sequence, PrivacyDenied: true}
+	require.Equal(t, withheld, testwait.Next(t, "the relay's return of the copy refused by project scope", &custody.returns, func(bus.ControllerArchitectReturnRequest) bool {
+		return true
+	}))
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Returned: true}, custody.disposition(withheld))
+	ack.Release()
+	awaitAcked(t, rig.consumers, architect, original.Sequence)
+
+	entry.Projects = []string{"TT"}
+	require.NoError(t, rig.harness.sessions.Put(architect, entry))
+	require.Equal(t, framePasses(), rig.relays.privateWithholds(architect, msg))
+	restored, err := client.ControllerDeliveryState(ctx, architect)
+	require.NoError(t, err)
+	require.Equal(t, ordinary, restored)
+
+	_, err = client.PublishAutomaticEnvelope(ctx, architect, freshItem.Topic, freshItem,
+		fmt.Sprintf("%s:returned:%s:%d", bus.StoredMsgID(freshItem), streamID, original.Sequence), bus.Keep{})
+	require.NoError(t, err)
+	fresh, err := client.LastStoredMessage(ctx, freshItem.Topic)
+	require.NoError(t, err)
+	require.Greater(t, fresh.Sequence, original.Sequence)
+	require.NotEmpty(t, fresh.MsgID)
+	require.NotEqual(t, original.MsgID, fresh.MsgID)
+	frame := receiver.receive(t, 1)[0]
+	require.Equal(t, fresh.Sequence, frame.seq)
+	require.Equal(t, originalItem.EventID, frame.item.EventID)
+	require.Equal(t, originalItem.DedupeKey, frame.item.DedupeKey)
+	require.Equal(t, originalItem.SourceEventID, frame.item.SourceEventID)
+	require.JSONEq(t, originalItem.Payload, frame.item.Payload)
+	require.Equal(t, strconv.FormatUint(ordinary.Epoch, 10), frame.msg.Header.Get(bus.ControllerDeliveryEpochHeader))
+	receiver.reply(frame, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, architect, fresh.Sequence)
+	accepted := bus.ControllerArchitectReturnRequest{SessionID: architect, StreamID: streamID, Sequence: fresh.Sequence, MessageID: fresh.MsgID}
+	require.Equal(t, accepted, testwait.Next(t, "the relay's acceptance of the fresh copy", &custody.accepts, func(bus.ControllerArchitectReturnRequest) bool {
+		return true
+	}))
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Accepted: true}, custody.disposition(accepted))
+}
+
+func TestAReturnedArchitectCopyStaysWithheldWhenOldScopeReturns(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const previous = "ses_return_scope_restored"
+	item := dispatchKeptCopiesOf(t, 1).Copies[0]
+	require.Equal(t, contracts.LegacyAgentSubject(previous), item.Topic)
+	custody, rig, proxy := newArchitectReturnListenerFixture(t)
+	client := rig.harness.client
+	rig.relays.delivery.consumers.SetAckWait(3 * time.Second)
+	rig.relays.private = listedCopy("TT")
+	rig.relays.privateWithheld = newPrivateWithheldCounter(rig.harness.metrics)
+	receiver := startSessionStandIn(t, rig.url, previous, nil)
+	registration := rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
+	require.NotNil(t, registration.Delivery)
+
+	entry, err := rig.harness.sessions.Get(previous)
+	require.NoError(t, err)
+	entry.BrokerToken, entry.Projects, entry.ProjectsCheckedAt = true, []string{"TT"}, rig.relays.private.now().UnixMilli()
+	require.NoError(t, rig.harness.sessions.Put(previous, entry))
+	ordinary, err := client.ControllerDeliveryState(ctx, previous)
+	require.NoError(t, err)
+	require.False(t, ordinary.Controller)
+	require.False(t, ordinary.Pending)
+
+	original, err := client.PublishAutomaticEnvelope(ctx, previous, item.Topic, item, bus.StoredMsgID(item), bus.Keep{})
+	require.NoError(t, err)
+	stored, err := client.LastStoredMessage(ctx, item.Topic)
+	require.NoError(t, err)
+	require.Equal(t, original.Sequence, stored.Sequence)
+	header, err := natsgo.DecodeHeadersMsg(stored.HeaderBlock)
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatUint(ordinary.Epoch, 10), header.Get(bus.ControllerDeliveryEpochHeader))
+	msg := bus.SessionMessage{Subject: stored.Subject, Header: header, Data: stored.Data, StreamSeq: stored.Sequence}
+	require.Equal(t, framePasses(), rig.relays.privateWithholds(previous, msg))
+	entry.Projects = []string{"PUB"}
+	require.NoError(t, rig.harness.sessions.Put(previous, entry))
+	require.Equal(t, frameDrops(withheldPrivateProject), rig.relays.privateWithholds(previous, msg))
+
+	firstAck := proxy.Withhold("", "+ACK")
+	t.Cleanup(firstAck.Release)
+	rig.relays.setOwned(endlessTerm())
+	testwait.Receive(t, "the first ACK to be held after the exact privacy return", firstAck.Held())
+	proxy.FreezeServerReplies()
+	t.Cleanup(proxy.Restore)
+	firstAck.Drop()
+	pending, err := rig.consumers.Info(ctx, previous)
+	require.NoError(t, err)
+	require.Equal(t, stored.Sequence, pending.Delivered.Stream)
+	require.Equal(t, 1, pending.NumAckPending)
+	require.Zero(t, pending.NumRedelivered, "freeze the delivery connection before the broker first redelivers the copy")
+
+	request := bus.ControllerArchitectReturnRequest{
+		SessionID: previous, StreamID: registration.Delivery.StreamID, Sequence: stored.Sequence, MessageID: stored.MsgID,
+	}
+	require.Equal(t, bus.ControllerArchitectReturnRequest{
+		SessionID: previous, StreamID: registration.Delivery.StreamID, Sequence: stored.Sequence, PrivacyDenied: true,
+	}, testwait.Next(t, "the relay's return of the copy withheld by project scope", &custody.returns, func(bus.ControllerArchitectReturnRequest) bool {
+		return true
+	}))
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Returned: true}, custody.disposition(request))
+
+	entry.Projects = []string{"TT"}
+	require.NoError(t, rig.harness.sessions.Put(previous, entry))
+	require.Equal(t, framePasses(), rig.relays.privateWithholds(previous, msg))
+	restored, err := client.ControllerDeliveryState(ctx, previous)
+	require.NoError(t, err)
+	require.Equal(t, ordinary, restored, "scope restoration leaves the previous architect at the original delivery epoch")
+
+	retryAck := proxy.Withhold("", "+ACK")
+	t.Cleanup(retryAck.Release)
+	proxy.Restore()
+	testwait.Eventually(t, "the original broker redelivery to settle without reaching the predecessor", func() bool {
+		select {
+		case frame := <-receiver.frames:
+			t.Fatalf("the predecessor was offered %s at broker sequence %d after the return and scope restoration", frame.item.EventID, frame.seq)
+			return false
+		default:
+			return retryAck.Requests() > 0
+		}
+	})
+	retry, err := rig.consumers.Info(ctx, previous)
+	require.NoError(t, err)
+	require.Equal(t, stored.Sequence, retry.Delivered.Stream)
+	require.Positive(t, retry.NumRedelivered, "the second ACK must follow an actual broker redelivery")
+	require.Equal(t, 1, retry.NumAckPending)
+	retryAck.Release()
+	awaitAcked(t, rig.consumers, previous, stored.Sequence)
+
+	marker := contracts.Envelope{Topic: item.Topic, Source: "agent", EventID: "after-return", DedupeKey: "after-return", Payload: "A deliberately addressed message"}
+	visible, err := client.PublishStoredAckKeptFor(ctx, marker.Topic, marker, marker.EventID, bus.Keep{})
+	require.NoError(t, err)
+	require.Equal(t, visible.Sequence, receiver.noneBefore(t, marker).seq)
+}
+
+type architectCustodyStandIn struct {
+	client       *bus.Client
+	authority    *controllerdeliverytest.Authority
+	refuseReturn atomic.Bool
+	returns      testwait.Stream[bus.ControllerArchitectReturnRequest]
+	accepts      testwait.Stream[bus.ControllerArchitectReturnRequest]
+	mu           sync.Mutex
+	returned     map[string]bool
+	accepted     map[string]bool
+}
+
+func architectCopyKey(request bus.ControllerArchitectReturnRequest) string {
+	return request.StreamID + "/" + strconv.FormatUint(request.Sequence, 10)
+}
+
+func (s *architectCustodyStandIn) disposition(request bus.ControllerArchitectReturnRequest) bus.ControllerArchitectDispositionAnswer {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := architectCopyKey(request)
+	return bus.ControllerArchitectDispositionAnswer{Returned: s.returned[key], Accepted: s.accepted[key]}
+}
+
+func (s *architectCustodyStandIn) answer(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+	switch operation {
+	case bus.ControllerDeliveryReturnArchitectOperation:
+		return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+			s.returns.Add(req)
+			if s.refuseReturn.Load() {
+				return nil, errors.New("the stand-in refuses this architect return")
+			}
+			stored, err := s.client.ReadControllerArchitectCopy(ctx, req)
+			if err != nil {
+				return nil, err
+			}
+			if !req.Handover && !req.PrivacyDenied && !stored.EpochMissing {
+				state, err := s.authority.State(ctx, req.SessionID)
+				if err != nil {
+					return nil, err
+				}
+				if state.Pending {
+					return nil, controllerdeliverytest.ErrPending
+				}
+				if !state.Controller && state.Epoch == stored.Epoch {
+					return nil, errors.New("the architect copy is still eligible for its recipient")
+				}
+			}
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if key := architectCopyKey(req); !s.accepted[key] {
+				s.returned[key] = true
+			}
+			return bus.ControllerArchitectReturnAnswer{Recorded: true}, nil
+		})
+	case bus.ControllerDeliveryAcceptArchitectOperation:
+		return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+			if req.Handover || req.PrivacyDenied || req.MessageID == "" {
+				return nil, errors.New("invalid architect acceptance coordinates")
+			}
+			if _, err := s.client.ReadControllerArchitectCopy(ctx, req); err != nil {
+				return nil, err
+			}
+			s.accepts.Add(req)
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			key := architectCopyKey(req)
+			if s.returned[key] {
+				return nil, errors.New("the architect copy was already returned to Dispatch")
+			}
+			s.accepted[key] = true
+			return bus.ControllerArchitectReturnAnswer{Recorded: true}, nil
+		})
+	case bus.ControllerDeliveryArchitectDispositionOperation:
+		return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+			if req.Handover || req.PrivacyDenied || req.MessageID == "" {
+				return nil, errors.New("invalid architect disposition coordinates")
+			}
+			if _, err := s.client.ReadControllerArchitectCopy(ctx, req); err != nil {
+				return nil, err
+			}
+			return s.disposition(req), nil
+		})
+	default:
+		return s.authority.Answer(ctx, operation, data)
+	}
+}
+
+func newArchitectReturnListenerFixture(t *testing.T) (*architectCustodyStandIn, *relayRig, *testnats.Proxy) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	url := testnats.URL(t)
+	client := relayRigClient(t, url, bus.WithEnvironment(func(key string) (string, bool) {
+		if key == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))
+	custody := &architectCustodyStandIn{
+		client: client, authority: controllerdeliverytest.New(), returned: map[string]bool{}, accepted: map[string]bool{},
+	}
+	require.NoError(t, custody.authority.Initialize(ctx, nil))
+	sub, err := client.ServeControllerDelivery(ctx, custody.answer)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, client.Conn.FlushWithContext(ctx))
+	harness := newListenerDeliveryHarnessWith(t, client, []store.OpenOption{store.WithControllerDeliveryClaims(client)})
+	harness.config.controllerDeliveryGate = true
+	proxy := testnats.StartProxy(t, url)
+	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
+	rig.relays.receiptWait = time.Hour
+	rig.relays.delivery.consumers.SetAckWait(time.Hour)
+	return custody, rig, proxy
+}
+
+func TestArchitectHandoverSkipsTheCopyAcceptedAboveAnAckGap(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const previous, successor = "ses_return_ack_gap", "ses_return_ack_gap_successor"
+	const role = "ack-gap-mailbox"
+	database, _, rig, proxy := newArchitectReturnRelayFixture(t)
+	client := rig.harness.client
+	receiver := startSessionStandIn(t, rig.url, previous, nil)
+	registration := rig.subscribe(t, consumerRegistration(previous, "epoch-1"))
+	require.NotNil(t, registration.Delivery)
+	streamID := registration.Delivery.StreamID
+	cfg := rig.harness.config
+	cfg.known = openKnownSessionsOn(t, client.Conn, time.Now)
+	registerScoped(t, cfg.known, "person:ada@example.com", nil, previous, successor)
+
+	publish := func(body string) (int64, uint64) {
+		t.Helper()
+		fact, item := appendArchitectReturnFact(t, database, previous, body)
+		ack, err := client.PublishAutomaticEnvelope(ctx, previous, item.Topic, item, item.EventID, bus.Keep{})
+		require.NoError(t, err)
+		markArchitectFixturePublished(t, database, fact, item.Topic)
+		return fact, ack.Sequence
+	}
+	marker := contracts.Envelope{Topic: contracts.LegacyAgentSubject(previous), Source: "agent", EventID: "before-gap", DedupeKey: "before-gap", Payload: "A deliberately addressed message"}
+	_, err := client.PublishStoredAckKeptFor(ctx, marker.Topic, marker, marker.EventID, bus.Keep{})
+	require.NoError(t, err)
+	rig.relays.setOwned(endlessTerm())
+	answered := receiver.noneBefore(t, marker)
+	receiver.reply(answered, bus.RelayReplyDone)
+	awaitAcked(t, rig.consumers, previous, answered.seq)
+	unreadEvent, unread := publish("Still waiting for the architect")
+	acceptedEvent, accepted := publish("Already accepted by the architect")
+	frames := receiver.receive(t, 2)
+	require.Equal(t, unread, frames[0].seq)
+	require.Equal(t, accepted, frames[1].seq)
+	require.Equal(t, streamID, frames[1].msg.Header.Get(bus.RelayHeaderStreamID))
+	before, err := rig.consumers.Info(ctx, previous)
+	require.NoError(t, err)
+	require.Equal(t, 2, before.NumAckPending)
+	require.Equal(t, accepted, before.Delivered.Stream)
+	ack := proxy.Withhold("", "+ACK")
+	t.Cleanup(ack.Release)
+	receiver.reply(frames[1], bus.RelayReplyDone)
+	testwait.Receive(t, "the individually accepted copy's acknowledgement", ack.Held())
+	retained, err := client.LastStoredMessage(ctx, contracts.LegacyAgentSubject(previous))
+	require.NoError(t, err)
+	require.Equal(t, accepted, retained.Sequence)
+	var witnessed int
+	require.NoError(t, database.Pool.QueryRow(ctx, `
+		select count(*) from outbox_architect_acceptances
+		where stream_id = $1 and stream_sequence = $2 and event_id = $3 and subject = $4 and message_id = $5
+	`, streamID, accepted, acceptedEvent, retained.Subject, retained.MsgID).Scan(&witnessed))
+	require.Equal(t, 1, witnessed, "the exact acceptance must be durable before sending the broker acknowledgement")
+	disposition, err := bus.ControllerDeliveryRequest[bus.ControllerArchitectDispositionAnswer](ctx, client, bus.ControllerDeliveryArchitectDispositionOperation,
+		bus.ControllerArchitectReturnRequest{SessionID: previous, StreamID: streamID, Sequence: accepted, MessageID: retained.MsgID})
+	require.NoError(t, err)
+	require.Equal(t, bus.ControllerArchitectDispositionAnswer{Accepted: true}, disposition)
+	ack.Release()
+	awaitAckState(t, rig.consumers, previous, 1, 0)
+	rig.relays.stop(ctx)
+	newEvent, undelivered := publish("Published after the predecessor stopped taking deliveries")
+	require.NoError(t, rig.harness.sessions.Delete(ctx, previous))
+	floor, known, err := client.SessionReadFloor(ctx, previous)
+	require.NoError(t, err)
+	require.True(t, known)
+	require.Less(t, floor, unread, "the accepted copy must be beyond the earlier unacknowledged copy")
+	pending, err := rig.consumers.Info(ctx, previous)
+	require.NoError(t, err)
+	require.Equal(t, 1, pending.NumAckPending, "the earlier delivered copy is still in predecessor custody")
+	require.Equal(t, uint64(1), pending.NumPending, "the last copy has never been delivered")
+	require.Equal(t, accepted, pending.Delivered.Stream)
+
+	_, _, err = rig.harness.registry.SetRole(successor, cfg.machineID, role, false)
+	require.NoError(t, err)
+	require.NoError(t, publishHandover(ctx, cfg, role, previous, successor))
+	records, err := client.TakeoverRecords(ctx, role)
+	require.NoError(t, err)
+	require.Len(t, records, 1)
+	result, err := runTakeoverPass(ctx, cfg, records[0])
+	require.NoError(t, err)
+	require.True(t, result.done)
+	require.Greater(t, result.record.Record.Next, undelivered)
+
+	rows, err := database.Pool.Query(ctx, `
+		select event_id, stream_sequence from outbox_architect_returns
+		where stream_id = $1 and subject = $2 and handover order by stream_sequence
+	`, streamID, contracts.LegacyAgentSubject(previous))
+	require.NoError(t, err)
+	defer rows.Close()
+	var returnedEvents []int64
+	var returnedSequences []uint64
+	for rows.Next() {
+		var eventID int64
+		var seq uint64
+		require.NoError(t, rows.Scan(&eventID, &seq))
+		returnedEvents = append(returnedEvents, eventID)
+		returnedSequences = append(returnedSequences, seq)
+	}
+	require.NoError(t, rows.Err())
+	require.Equal(t, []uint64{unread, undelivered}, returnedSequences, "a dead predecessor's unaccepted copies must return, skipping the exact acceptance at %d", accepted)
+	require.Equal(t, []int64{unreadEvent, newEvent}, returnedEvents, "handover must recover both forms of unread custody without reopening %d", acceptedEvent)
+}
+
+func newArchitectReturnRelayFixture(t *testing.T) (*dispatchstore.Store, *dispatchstore.ControllerDeliveryGate, *relayRig, *testnats.Proxy) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	database := migratedDispatchDatabase(t)
+	gate := dispatchstore.NewControllerDeliveryGate(database.Pool)
+	require.NoError(t, gate.Initialize(ctx, nil))
+	_, err := database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('TT', 'Test', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('TT-1', 'TT', 1, 'An issue with an architect', '{"kind":"user","id":"alice"}', 'U');
+	`)
+	require.NoError(t, err)
+	url := testnats.URL(t)
+	client := relayRigClient(t, url, bus.WithEnvironment(func(key string) (string, bool) {
+		if key == bus.ControllerDeliveryGateEnvVar {
+			return "on", true
+		}
+		return "", false
+	}))
+	serveArchitectReturnControllerDelivery(t, client, gate, func(ctx context.Context, request bus.ControllerArchitectReturnRequest) error {
+		return gate.ReturnArchitectDelivery(ctx, client, request)
+	})
+	harness := newListenerDeliveryHarnessWith(t, client, []store.OpenOption{store.WithControllerDeliveryClaims(client)})
+	harness.config.controllerDeliveryGate = true
+	proxy := testnats.StartProxy(t, url)
+	rig := relayRigOver(t, newSessionConsumerRigOnHarness(t, harness, url, proxy.URL(), nil, nil), url, relayPauseFirst, relayPauseMax, nil)
+	rig.relays.receiptWait = time.Hour
+	rig.relays.delivery.consumers.SetAckWait(time.Hour)
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+	rig.relays.entries.mu.Lock()
+	rig.relays.entries.through = storedMessagePlace{streamID: streamID, seq: math.MaxUint64}
+	rig.relays.entries.mu.Unlock()
+	return database, gate, rig, proxy
+}
+
+func appendArchitectReturnFact(t *testing.T, database *dispatchstore.Store, recipient, body string) (int64, contracts.Envelope) {
+	t.Helper()
+	const issue = "TT-1"
+	person := model.Actor{Kind: "user", ID: "alice"}
+	comment := model.Comment{IssueKey: new(issue), Author: person, Body: body}
+	authorJSON, err := json.Marshal(person)
+	require.NoError(t, err)
+	require.NoError(t, database.Pool.QueryRow(testwait.Context(t), `
+		insert into comments (issue_key, author, body) values ($1, $2, $3)
+		returning id::text, created_at
+	`, issue, authorJSON, body).Scan(&comment.ID, &comment.CreatedAt))
+	event := outboxEvent(t, database, events.NewBroker(), model.Event{
+		IssueKey: new(issue), Type: "comment.created", Actor: person, Notify: true,
+		Payload: model.CommentEventPayload{Comment: comment},
+	})
+	payload, err := json.Marshal(event)
+	require.NoError(t, err)
+	sourceID := strconv.FormatInt(event.ID, 10)
+	return event.ID, contracts.Envelope{
+		Topic: contracts.LegacyAgentSubject(recipient), Source: "dispatch", SourceEventID: sourceID,
+		EventID: "dispatch-" + sourceID, DedupeKey: "dispatch-" + sourceID, Payload: string(payload),
+		ControllerDelivery: bus.ControllerDeliveryArchitect,
+	}
+}
+
+func markArchitectFixturePublished(t *testing.T, database *dispatchstore.Store, id int64, subject string) {
+	t.Helper()
+	_, err := database.Pool.Exec(testwait.Context(t),
+		`update events set published_at = now(), published_destinations = array[$2::text] where id = $1`, id, subject)
+	require.NoError(t, err)
+}
+
+func storeArchitectFixtureWithoutEpoch(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate, recipient string, item contracts.Envelope) uint64 {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), bus.PublishBound)
+	defer cancel()
+	state, err := gate.State(ctx, recipient)
+	require.NoError(t, err)
+	permit, err := client.PrepareDeliveryPermit(ctx, "headerless-architect-commit")
+	require.NoError(t, err)
+	require.NoError(t, gate.Reserve(ctx, recipient, state.Epoch, permit))
+	epoch := strconv.FormatUint(state.Epoch, 10)
+	msgID := item.EventID + ":epoch:" + epoch
+	key, err := json.Marshal([]string{recipient, item.Topic, epoch, msgID})
+	require.NoError(t, err)
+	duplicate := fmt.Sprintf("%s%x", bus.ControllerDeliveryDuplicates, sha256.Sum256(key))
+	body, err := json.Marshal(item)
+	require.NoError(t, err)
+	commit := []*natsgo.Msg{
+		{Subject: bus.ControllerDeliveryPermits + permit.ID, Data: []byte(bus.DeliveryPermitCommitted), Header: natsgo.Header{
+			natsgo.ExpectedLastSubjSeqHdr: {strconv.FormatUint(permit.Sequence, 10)},
+		}},
+		{Subject: duplicate, Data: []byte(permit.ID), Header: natsgo.Header{natsgo.ExpectedLastSubjSeqHdr: {"0"}}},
+		{Subject: item.Topic, Data: body, Header: natsgo.Header{natsgo.MsgIdHdr: {msgID}, "Nats-Batch-Commit": {"1"}}},
+	}
+	var ack natsgo.PubAck
+	for i, msg := range commit {
+		msg.Header.Set(natsgo.ExpectedStreamHdr, bus.Stream)
+		msg.Header.Set("Nats-Batch-Id", permit.ID)
+		msg.Header.Set("Nats-Batch-Sequence", strconv.Itoa(i+1))
+		answer, err := client.Conn.RequestMsgWithContext(ctx, msg)
+		require.NoError(t, err)
+		if i < len(commit)-1 {
+			require.Empty(t, answer.Data, "JetStream must stage this witness without settling the batch")
+		} else {
+			require.NoError(t, json.Unmarshal(answer.Data, &ack))
+			require.Equal(t, bus.Stream, ack.Stream, "raw broker acknowledgement: %s", answer.Data)
+			require.Greater(t, ack.Sequence, permit.Sequence)
+		}
+	}
+	require.NoError(t, gate.FinishReservation(ctx, permit, bus.DeliveryPermitCommitted))
+	return ack.Sequence
+}
+
+func serveArchitectReturnControllerDelivery(t *testing.T, client *bus.Client, gate *dispatchstore.ControllerDeliveryGate,
+	returnArchitect func(context.Context, bus.ControllerArchitectReturnRequest) error,
+) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	sub, err := client.ServeControllerDelivery(ctx, func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+		switch operation {
+		case bus.ControllerDeliveryStateOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryStateRequest) (any, error) {
+				return gate.State(ctx, req.SessionID)
+			})
+		case bus.ControllerDeliveryReserveOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryReserveRequest) (any, error) {
+				return struct{}{}, gate.Reserve(ctx, req.SessionID, req.Epoch, req.Permit)
+			})
+		case bus.ControllerDeliveryFinishOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryFinishRequest) (any, error) {
+				return struct{}{}, gate.FinishReservation(ctx, req.Permit, req.Result)
+			})
+		case bus.ControllerDeliveryBeginClaimOperation:
+			return keptDeliveryTestReply(data, func(req listenerwire.ControllerClaimChange) (any, error) {
+				return gate.BeginClaimChange(ctx, req)
+			})
+		case bus.ControllerDeliveryPendingClaimsOperation:
+			return keptDeliveryTestReply(data, func(struct{}) (any, error) {
+				return gate.PendingClaimChanges(ctx)
+			})
+		case bus.ControllerDeliveryCompleteOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerDeliveryCompleteRequest) (any, error) {
+				return struct{}{}, gate.CompleteClaimChange(ctx, req.Role, req.OperationID, req.ObservedHolder)
+			})
+		case bus.ControllerDeliveryAcceptArchitectOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+				err := gate.AcceptArchitectDelivery(ctx, client, req)
+				return bus.ControllerArchitectReturnAnswer{Recorded: err == nil}, err
+			})
+		case bus.ControllerDeliveryArchitectDispositionOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+				return gate.ArchitectDeliveryDisposition(ctx, client, req)
+			})
+		case bus.ControllerDeliveryReturnArchitectOperation:
+			return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
+				if err := returnArchitect(ctx, req); err != nil {
+					return nil, err
+				}
+				return bus.ControllerArchitectReturnAnswer{Recorded: true}, nil
+			})
+		default:
+			return bus.ControllerDeliveryAnswer{Error: fmt.Sprintf("unexpected test operation %s", operation)}
+		}
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	require.NoError(t, client.Conn.FlushWithContext(ctx))
+}

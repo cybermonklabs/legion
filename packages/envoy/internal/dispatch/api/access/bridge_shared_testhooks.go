@@ -5,6 +5,8 @@ package access
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -71,7 +73,7 @@ const SelectNowQueryForTest = SelectNowQuery
 type UnsubscribeRequestForTest = unsubscribeRequest
 
 func ReplayThroughForTest(s *Server, ctx context.Context, from, published int64, publishedAt time.Time, complete bool, behind int) (ids []int64, start int64, replayComplete bool, err error) {
-	replay, err := s.replayThrough(ctx, from, published, publishedAt, complete, behind)
+	replay, err := s.replayThrough(ctx, from, events.RelaySubscription{Head: published, HeadAt: publishedAt}, published, complete, behind)
 	for _, event := range replay.events {
 		ids = append(ids, event.Event.ID)
 	}

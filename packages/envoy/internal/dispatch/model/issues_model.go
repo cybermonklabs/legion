@@ -4,6 +4,14 @@ import (
 	"time"
 )
 
+// IssueRoleHolderEligibleSQL is whether the row h of issue_role_session_holders may act as its
+// role, with p the row of projects of the issue's own project: a project that does not require
+// proven sessions takes every published holder, and one that does takes only a holder the daemon
+// published with its own credential. The api's status and role checks and the outbox's choice of
+// an issue's architect (outbox.selectIssueArchitect) read this one predicate, so the session a
+// notice goes to is one Dispatch also lets act as the architect.
+const IssueRoleHolderEligibleSQL = `(not p.proven_sessions or h.daemon_proven)`
+
 // IssueClaim is the session or human currently working an issue: the actor that claimed it
 // and when. At most one issue claim exists at a time. It is not the issue's Route (where
 // messages on the issue are delivered, which may be a role) and not its Assignee (the human

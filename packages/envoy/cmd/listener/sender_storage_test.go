@@ -219,7 +219,7 @@ func TestASendersRoleOutsideItsReadersProjectsIsLeftOut(t *testing.T) {
 func resolveHandOff(t *testing.T, d *listenerDeps, sessionID, words string) {
 	t.Helper()
 	item := contracts.AgentSendEnvelope(sessionID, "", contracts.Message{Source: "dispatch", SourceSession: privOwner, Text: words})
-	item.Payload = messageTo(t, "PUB-7", sessionID, words)
+	item.Payload, item.ControllerDelivery = messageTo(t, "PUB-7", sessionID, words), contracts.ControllerDeliveryDeliberate
 	request := endpointRequest(t, id.New(), resolveRequest(item, sessionID))
 	answer := serveDispatchEndpoint(testwait.Context(t), d, logging.New("test"), newEndpointCall(native.DispatchEndpointSendsResolve, request), request)
 	if answer.outcome != listenerwire.DispatchOutcomeHandedOff {

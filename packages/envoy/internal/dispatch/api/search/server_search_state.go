@@ -21,4 +21,9 @@ func RegisterSearchState(s *core.Server, deps core.Deps) {
 func RegisterSearchMetrics(s *core.Server, deps core.Deps) {
 	s.SearchRecordFailures = RegisterSearchRecordFailures(deps.Metrics)
 	s.SearchDegraded = RegisterSearchDegraded(deps.Metrics)
+	if deps.Metrics != nil {
+		s.SearchIntakeRelayRefusals = deps.Metrics.NewFixedCounter(
+			"envoy_dispatch_search_intake_relay_refusals_total",
+			"Search intake requests refused because no compatible Dispatch outbox publisher held a live lease.")
+	}
 }

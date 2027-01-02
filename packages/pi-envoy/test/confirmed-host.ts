@@ -262,6 +262,7 @@ export function personMail(mail: PersonMail = {}): string {
       }
     : { in_reply_to: null, target };
   return JSON.stringify({
+    controller_delivery: "deliberate",
     event_id: mail.event ?? `dispatch-send-${attempt}`,
     source: "dispatch",
     source_event_id: String(attempt),

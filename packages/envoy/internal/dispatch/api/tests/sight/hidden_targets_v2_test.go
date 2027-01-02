@@ -356,6 +356,7 @@ var tellsNoReader = []string{
 	"GET /api/v2/asks: a source's question map",
 	"GET /api/v2/priorities",
 	"GET /api/v2/related-check-stats",
+	"GET /api/v2/controller-feeds/{id}/parts/{offset}: a caller that proves no controller session",
 	"GET /api/v2/search-records: the newest page below a position",
 	"PUT /api/v2/projects/{key}/privacy-state/acks/{store}",
 }
@@ -366,6 +367,7 @@ var refusesEveryDaemon = []string{
 	"GET /api/v2/access/projects/{key}/repositories",
 	"GET /api/v2/agents/{session_id}/check-ins",
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests",
+	"GET /api/v2/controller-feeds/{id}/parts/{offset}: a caller that proves no controller session",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
 	"GET /api/v2/issues: a later page by its page_token",
 	"GET /api/v2/legion/admission-blocks",

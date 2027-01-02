@@ -36,7 +36,7 @@ func TestAnEdgeSessionGetsTheDispatchEventItsOwningRelayProjects(t *testing.T) {
 	client.subscribeOwn(session)
 
 	hidden := relaySocketOtherProject + "-2"
-	data := withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), own)
+	data := deliberateFrame(t, withTopic(t, dispatchFrame(t, "issue.updated on "+relaySocketProject+"-1, naming its parent "+hidden), own))
 	ack, err := rig.owner.harness.client.JS().Publish(own, data)
 	if err != nil {
 		t.Fatalf("store the event on %s: %v", own, err)

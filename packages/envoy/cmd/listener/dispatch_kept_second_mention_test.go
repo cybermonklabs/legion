@@ -12,15 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// The kept copy is a routine role copy of a person's comment, which stays routine for a holder
+// its own mention key names (see TestAKeptCopyOfAFailedMentionReachesThatSessionUnderTheMentionsKey),
+// so the drain's forward goes through admission and is read from the holder's stored copy.
 func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
+	enableRoleFixtureAtomicPublishing(t, harness.client)
+	harness.config.controllerDeliveryGate = true
 	const (
 		role   = "kept-for-two-mentioned-sessions"
 		first  = "ses_a_mentioned_first"
 		second = "ses_b_mentioned_second"
 	)
 	lane := newKeptLaneUnderClaim(t, harness, func(int, string, contracts.Envelope) error { return nil })
+	gate, reservations := keptRoleAdmission(t, harness.client, second)
 	kept := dispatchKeptCopiesOf(t, 1)
 	item, firstKey, secondKey := kept.Copies[0], kept.Keys["first"], kept.Keys["second"]
 	if !strings.Contains(firstKey, first) || !strings.Contains(secondKey, second) ||
@@ -38,23 +44,25 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 
 	lane.register(t, second)
 	lane.claim(t, second, role)
-	handed := lane.await(t, 1)
+	subject := contracts.LegacyAgentSubject(second)
+	handed := awaitStoredForward(t, harness.client, subject, "the second mentioned session's broker subject to store the kept copy the drain hands over")
 
-	if handed[0].holder != second {
-		t.Fatalf("the copy reached %s, want the role's next holder %s", handed[0].holder, second)
+	if handed.stored.Subject != subject {
+		t.Fatalf("the copy reached %s, want the role's next holder's subject %s", handed.stored.Subject, subject)
 	}
-	if handed[0].key != secondKey {
+	if handed.item.DedupeKey != secondKey {
 		t.Fatalf("the copy forwarded to %s, whose own mention's send landed before its attempt failed, is keyed %q, want that mention's own key %q, which its host drops; the kept copy is stored under %q",
-			second, handed[0].key, secondKey, stored.DedupeKey)
+			second, handed.item.DedupeKey, secondKey, stored.DedupeKey)
 	}
-	if strings.HasPrefix(handed[0].key, roleForwardDedupePrefix) {
+	if strings.HasPrefix(handed.item.DedupeKey, roleForwardDedupePrefix) {
 		t.Fatalf("the copy forwarded to the session whose own mention it repeats carries %q, want no role forward's prefix: a key no host has claimed shows the comment a second time",
-			handed[0].key)
+			handed.item.DedupeKey)
 	}
-	if want := bus.ForwardMsgID(secondKey, contracts.LegacyAgentSubject(second)); handed[0].msgID != want {
-		t.Fatalf("the forward was made under %q, want %q, so that the outbox's own handover of this copy and the drain's name one message",
-			handed[0].msgID, want)
+	if want := bus.ForwardMsgID(secondKey, subject); handed.msgID != want {
+		t.Fatalf("the forward was stored under %q, want %q, so that the outbox's own handover of this copy and the drain's name one message",
+			handed.msgID, want)
 	}
+	requireOneAdmittedForward(t, harness, lane.deps.delivery, gate, role, second, handed, reservations)
 	ctx := testwait.Context(t)
 	testwait.Until(t, "the drain to write role "+role+"'s cursor past the copy it handed over", func() (bus.StoredKeptRoleCursor, bool) {
 		drained, err := harness.client.ReadKeptRoleCursor(ctx, role)
@@ -63,7 +71,6 @@ func TestAKeptCopyReachingASecondMentionedHolderCarriesItsOwnMentionsKey(t *test
 		}
 		return drained, drained.Cursor.Kept > 0 && drained.Cursor.Claiming == 0
 	})
-	subject := contracts.LegacyAgentSubject(second)
 	marker := listenerTestEnvelope(subject, "second-holder-marker-"+id.New())
 	if err := harness.client.Conn.Publish(subject, marshalListenerEnvelope(t, marker)); err != nil {
 		t.Fatalf("publish the marker to %s: %v", subject, err)
@@ -90,6 +97,7 @@ func TestAKeptCopyPassesItsMentionStoredLate(t *testing.T) {
 	const role, holder = "kept-late-mention", "ses_kept_late_mention"
 	agent := contracts.LegacyAgentSubject(holder)
 	kept, next := outboxCopy(role, "", "a comment that mentions the holder"), outboxCopy(role, "", "the role's next message")
+	kept.ControllerDelivery, next.ControllerDelivery = contracts.ControllerDeliveryDeliberate, contracts.ControllerDeliveryDeliberate
 	mention := kept
 	mention.EventID, mention.Topic, mention.DedupeKey = id.New(), agent, contracts.AgentSendDedupeKey(holder, "comment:steer")
 	mention.PayloadSummary, mention.IssuedAt = "the mention", time.Now().Add(-2*lateFrameAge).UnixMilli()

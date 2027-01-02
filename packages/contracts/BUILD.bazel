@@ -328,6 +328,7 @@ filegroup(
     name = "reads_pi_envoy",
     srcs = [
         "fixtures/command-reply-outcomes.json",
+        "fixtures/controller-feed-expiry-successor-frames.json",
         "fixtures/daemon-notice/controller-alert.json",
         "fixtures/daemon-notice/controller-wake.json",
         "fixtures/dispatch-targeted-delivery.json",
@@ -427,6 +428,12 @@ exports_files(
         "//packages/envoy/internal/dispatch/outbox:__pkg__",
         "//packages/envoy/internal/dispatch/telemetry:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/controller-feed-expiry-successor-frames.json"],
+    visibility = ["//packages/envoy/internal/dispatch/outbox:__pkg__"],
 )
 
 # keep

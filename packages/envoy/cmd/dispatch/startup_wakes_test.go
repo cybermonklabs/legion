@@ -262,6 +262,81 @@ func TestTheNotificationOfACommitWakesNoReaderASecondTime(t *testing.T) {
 	receiveEach(t, readers.all(), "the process's read of the log")
 }
 
+func TestAReturnedArchitectCopyWakesTheOutboxThroughTheProcesssReadOfTheLog(t *testing.T) {
+	t.Parallel()
+	const marker = "dispatch_wakes_test_marker"
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	meter := testwait.StartStallMeter(t)
+	commitUnownedEvent(ctx, t, database)
+	hub := &pglisten.Hub{Owner: "dispatch wakes test", Dial: database.Pool.Listener}
+	marked := hub.Wake(marker)
+	readers, runLogWaker := wakesOn(t, storetest.SecondProcess(t, database), hub)
+	outboxWake := readers.events["the outbox"]
+	runInBackground(t, "the listener hub", hub.Run)
+	testwait.Receive(t, "the hub's LISTEN", marked)
+	receiveEach(t, readers.all(), "the hub's LISTEN")
+	runLogWaker()
+	testwait.Receive(t, "the outbox's wake for the event that the process's first read of the log finds", outboxWake)
+	testwait.Quiet(t, "the outbox's wake", outboxWake, 500*time.Millisecond,
+		"the process's read of the log runs on the real clock, and no state shows that it woke the outbox for the event it found first and will not wake it again")
+
+	if _, err := database.Pool.Exec(ctx, `
+		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, returned_at)
+		select 'stream', 1, max(id), 'notifications.agent.old_architect', now() from events`); err != nil {
+		t.Fatalf("return an architect copy: %v", err)
+	}
+	returned := time.Now()
+	testwait.EndsByItsDeadline(t, meter, "the outbox's wake after a commit that returns an architect copy and appends no event", returned, time.Second, outboxWake)
+}
+
+func TestACommitThatAppendsAnEventAndReturnsAnArchitectCopyWakesTheOutboxOnce(t *testing.T) {
+	t.Parallel()
+	const marker = "dispatch_wakes_test_marker"
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	hub := &pglisten.Hub{Owner: "dispatch wakes test", Dial: database.Pool.Listener}
+	marked := hub.Wake(marker)
+	readers, runLogWaker := wakesOn(t, storetest.SecondProcess(t, database), hub)
+	runInBackground(t, "the listener hub", hub.Run)
+	testwait.Receive(t, "the hub's LISTEN", marked)
+	receiveEach(t, readers.all(), "the hub's LISTEN")
+
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the write: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, `select pg_current_xact_id()`); err != nil {
+		t.Fatalf("take the write's transaction id: %v", err)
+	}
+	var event int64
+	if err := tx.QueryRow(ctx, `
+		insert into events (seq, type, actor, payload, notify)
+		values (0, 'wakes.test', '{"kind":"user","id":"alice"}', '{}', false)
+		returning id`).Scan(&event); err != nil {
+		t.Fatalf("insert an event: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into outbox_architect_returns (stream_id, stream_sequence, event_id, subject, returned_at)
+		values ('stream', 1, $1, 'notifications.agent.old_architect', now())`, event); err != nil {
+		t.Fatalf("return an architect copy in the event's transaction: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the event and the return: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `select pg_notify($1, '')`, marker); err != nil {
+		t.Fatalf("notify %s: %v", marker, err)
+	}
+	testwait.Receive(t, "a notification sent after those of the commit", marked)
+	requireAsleep(t, readers.all(), "the commit's notifications, whose wake the process's read of the log gives")
+
+	runLogWaker()
+	receiveEach(t, readers.events, "the process's read of the log")
+	testwait.Quiet(t, "the outbox's second wake", readers.events["the outbox"], 500*time.Millisecond,
+		"a second wake would come from a later read of the log, which runs on the real clock and marks no state")
+}
+
 func TestAWakeWaitsForNoConnectionOfARequest(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

@@ -888,7 +888,7 @@ func TestAKeepAgainEndsAfterTheLimit(t *testing.T) {
 		rig.exec(t, `update outbox_role_copy_expiries set next_attempt_at = now() where settled_at is null`)
 		go func() {
 			defer close(done)
-			rig.outbox.keepExpiredCopiesAgain(t.Context(), unfenced{})
+			rig.outbox.keepExpiredCopiesAgain(t.Context(), unfenced{}, false)
 		}()
 		t.Cleanup(func() {
 			select {

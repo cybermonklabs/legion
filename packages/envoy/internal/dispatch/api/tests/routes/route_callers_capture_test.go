@@ -348,7 +348,9 @@ func callerOwed(mounts []callerfixture.CallerMount) callerAnswers {
 	return owed
 }
 
-var callerUnadmitted = map[string]string{}
+var callerUnadmitted = map[string]string{
+	"GET /api/v2/controller-feeds/{id}/parts/{offset}": "this caller tour holds no feed or controller role claim; the part reader has a live-role test of its own",
+}
 
 func callerUnadmittedOf(rows []callerAnswer, mounts []callerfixture.CallerMount) []string {
 	admitted := map[string]bool{}

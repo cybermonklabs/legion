@@ -83,6 +83,10 @@ var entries = map[string]entry{
 		sends: []string{"stamps"}, form: `\[\[[0-9]+,[0-9]+,[0-9]+\](?:,\[[0-9]+,[0-9]+,[0-9]+\])*\]`,
 		why: "of each event just committed, its number in the one log of all projects and the moments it was written and committed",
 	},
+	"dispatch_events": {
+		sends: []string{"'outbox_architect_returns'"}, form: `(?:outbox_architect_returns)?`,
+		why: "one fixed word, or nothing",
+	},
 	"dispatch_github_read_attempts": {
 		sends: []string{"new.read"}, form: `webhook_redelivery|architecture_import|delivery_reconcile|ci_reconcile`,
 		why: "one of four fixed words",
@@ -117,7 +121,6 @@ var entries = map[string]entry{
 
 // unsent holds the channels that a constant names and nothing in the server notifies, with the reason.
 var unsent = map[string]string{
-	"dispatch_events":             "a process wakes its own readers of the event log on it (events.LogWaker), and no connection of the server listens on it",
 	"dispatch_search_items_queue": "a process wakes its own loops on it (events.LogWaker), and no connection listens on it",
 	"dispatch_test_block_index":   "only a test build listens on it",
 }

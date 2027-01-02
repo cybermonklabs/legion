@@ -278,7 +278,7 @@ func TestAResentRoleMentionKeepsTheCreateTimeHolder(t *testing.T) {
 	registry := &roleMentionRegistry{holder: "s1", s1Live: true}
 	registry.calls.On(fake)
 	listener := roleMentionListener(t, registry)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, fake)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: fake, ControllerDeliveryGate: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Pending role mention", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {
@@ -426,7 +426,7 @@ func TestStrandedRoleAttemptResentDuringAnOutageKeepsThePinAndTheFirstReply(t *t
 	registry := &roleMentionRegistry{holder: "s1", s1Live: true}
 	registry.calls.On(clock)
 	listener := roleMentionListener(t, registry)
-	handler, database := testserver.NewTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true, Clock: clock, ControllerDeliveryGate: true})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Role mention outlives a listener outage", "before")
 	patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "role:reviewer"}, "alice")
 	if patched.Code != http.StatusOK {

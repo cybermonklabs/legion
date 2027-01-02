@@ -27,7 +27,7 @@ func (f *roleForward) failedTry(err error) *roleTry {
 	lost := &roleTry{reason: rolesend.MaybeStored}
 	switch {
 	case errors.Is(err, bus.ErrWindowDeadline), errors.Is(err, errNoRunningController), errors.Is(err, errKeepHeldBack),
-		errors.Is(err, errPastRoleLimit):
+		errors.Is(err, errPastRoleLimit), errors.Is(err, bus.ErrAutomaticDeliveryIneligible), errors.Is(err, bus.ErrDeliveryPermitLost):
 		return nil
 	case f.err != nil:
 		if f.heldState != heldStateUnresolved && f.heldState != heldStateUndated {

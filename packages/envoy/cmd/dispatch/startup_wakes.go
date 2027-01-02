@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -176,6 +177,7 @@ func (state *startupState) configureLogWaker() {
 	waker := events.NewLogWaker(pool)
 	state.listenerHub.SignalOnly(events.EventsChannel)
 	state.listenerHub.SignalOnly(events.SearchQueueChannel)
+	state.listenerHub.OnPayload(events.EventsChannel, outbox.ArchitectReturnsPayload, waker.WakeReaders)
 	waker.Readers = func() { state.listenerHub.Signal(events.EventsChannel) }
 	waker.QueueReaders = func() { state.listenerHub.Signal(events.SearchQueueChannel) }
 	waker.Failed = func() { failures.Inc() }

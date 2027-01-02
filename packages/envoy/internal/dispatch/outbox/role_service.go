@@ -42,6 +42,12 @@ func throughRoleService(event model.Event, role string, forward *roleForward) *r
 func (f *roleForward) sendThroughRoleService(ctx context.Context, deps Deps, item contracts.Envelope) <-chan error {
 	send := f.service
 	send.answered.Store(nil)
+	if err := validateOutboxRoleDelivery(item); err != nil {
+		return failedAnswer(err)
+	}
+	if ordinaryOutboxDelivery(item) && !deps.ControllerDeliveryGate {
+		return failedAnswer(controllerDeliveryGateUnavailable(item, item.Topic))
+	}
 	item.MentionDedupeKeys = f.settledKeys
 	publicationID := item.DedupeKey
 	if f.keepAttempt > 1 {

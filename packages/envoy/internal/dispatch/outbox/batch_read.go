@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
 type pendingEvent struct {
@@ -47,7 +49,20 @@ type pendingEvent struct {
 	earlierTrace   bool
 	protected      access.ProtectedProjects
 	// replacesLimited says that the event's answer took the place of a limited member's, which the event carries too.
-	replacesLimited bool
+	replacesLimited             bool
+	architectOnly               bool
+	architectCustodyUnavailable bool
+	rowVersion                  string
+
+	architectHandoverSubjects []string
+	architectReoffers         []architectReoffer
+}
+
+type architectReoffer struct {
+	Subject  string `json:"subject"`
+	StreamID string `json:"stream_id"`
+	Sequence uint64 `json:"sequence"`
+	Due      bool   `json:"due"`
 }
 
 func (e *pendingEvent) project() string {
@@ -69,6 +84,46 @@ const controllerFeedOwnerPrefix = "controller-feed:"
 type routing struct {
 	route    *string
 	claimant string
+}
+
+const architectFactOnly = `array['` + model.OwedIssueArchitect + `']`
+
+// architectOnlyEvent finds the event that e stands for when the event is owed to the issue's
+// architect alone. The partial index events_owed_issue_architect_only (migration 20270102021635)
+// holds those rows and no others, so for any other event the claim pays a probe that finds no
+// entry and reads no row of events. It reads events by id, not event_delivery: a join of the
+// outstanding rows to event_delivery made the claim read events whole
+// (TestTheClaimSkipsPendingCommandsAndBackedOffRows). Until the background job has built the
+// index, the probe reads the event by events_pkey and checks owed_keys on the row.
+const architectOnlyEvent = `select from events a where a.id = e.id and a.owed_keys = ` + architectFactOnly
+const architectFactEligibility = `not exists (` + architectOnlyEvent + `
+	and not exists (` + selectIssueArchitect + `a.issue_key` + eligibleIssueArchitect
+const architectFactReady = architectFactEligibility + `))`
+const architectFactNotOwed = `not exists (` + architectOnlyEvent + `)`
+const architectHandoverSubjectsSQL = `select r.subject from public.outbox_architect_returns r
+	where r.event_id = e.id and r.handover and r.processed_at is not null`
+
+var architectHandoverFactReady = architectFactEligibility + `
+	and not exists (` + architectHandoverSubjectsSQL + ` and ` + subjectnames.AgentSessionSQL("r.subject") + ` = h.session)))`
+
+const architectReoffersSQL = `
+	select jsonb_agg(jsonb_build_object('subject', latest.subject, 'stream_id', latest.stream_id,
+		'sequence', latest.stream_sequence, 'due', latest.returned_at <= now() - interval '1 minute'))
+	from (
+		select distinct on (r.subject) r.subject, r.stream_id, r.stream_sequence, r.returned_at
+		from public.outbox_architect_returns r
+		where r.event_id = e.id and r.retry_reason is not null and r.processed_at is not null
+		order by r.subject, r.returned_at desc, r.stream_id desc, r.stream_sequence desc
+	) latest`
+
+var readBatchSQL = readBatchQuery(architectFactReady, "null::text[]", "null::jsonb")
+var readBatchWithArchitectHandoversSQL = readBatchQuery(architectHandoverFactReady,
+	"case when e.issue_key is not null and e.notify then array("+architectHandoverSubjectsSQL+") end",
+	"case when e.issue_key is not null and e.notify then ("+architectReoffersSQL+") end")
+var readBatchBeforeArchitectCustodySQL = readBatchQuery(architectFactNotOwed, "null::text[]", "null::jsonb")
+
+func readBatchQuery(architectReady, handovers, reoffers string) string {
+	return strings.NewReplacer("%[1]s", architectReady, "%[2]s", handovers, "%[3]s", reoffers).Replace(readBatchTemplate)
 }
 
 // protectionUnread stands for the columns of access.ProtectedProjectsSQL and access.LoginsSQL, and for replacesLimited, in a
@@ -104,7 +159,7 @@ func eventRowsWithPayloadSQL(from, recordTypes, columns, payload, recordKey, pro
 `
 }
 
-var readBatchSQL = `
+var readBatchTemplate = `
 	with held as materialized (
 		select exists (
 			select from duty_holds
@@ -112,19 +167,21 @@ var readBatchSQL = `
 		) as mine
 	), fresh as (
 		select id, owner, next_attempt_at, feed
-		from event_delivery_outstanding
+		from event_delivery_outstanding e
 		where (select mine from held) and next_attempt_at is null
 		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
+		  and %[1]s
 		order by id
 		limit $1
 	), retried as (
 		select id, owner, next_attempt_at, feed
-		from event_delivery_outstanding
+		from event_delivery_outstanding e
 		where (select mine from held) and next_attempt_at is not null
 		  and (case when feed then $5 else '' end || coalesce(owner, '')) <> all($2::text[])
 		  and ($4 || id::text) <> all($2::text[])
 		  and next_attempt_at <= now()
+		  and %[1]s
 		order by next_attempt_at, id
 		limit $1
 	), due as (
@@ -145,6 +202,7 @@ var readBatchSQL = `
 			select e.id, e.next_attempt_at
 			from event_delivery_outstanding e
 			where e.owner = o.owner and e.feed = o.feed
+			  and %[1]s
 			order by e.id
 			limit $1
 		) w
@@ -162,7 +220,9 @@ var readBatchSQL = `
 	), ` + access.HiddenProjectsCTE + `, ` + access.LimitedPeopleCTE + eventRowsSQL("ranked", "$3",
 	access.ProtectedProjectsSQL("item.subject_project", "item.owner", "item.target_project_keys", "item.copied_project_keys")+`,
 	       `+eventLoginsSQL("coalesce(e.project_key, i.project_key, ar.project_key, ri.project_key)")+`,
-	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`)`) + `
+	       exists (select from limited_people replaced where replaced.email = `+replacedAnswererSQL+`),
+	       coalesce(e.owed_keys = `+architectFactOnly+`, false), %[2]s, %[3]s,
+	       coalesce((select s.xmin::text from event_delivery_state s where s.id = e.id), '')`) + `
 	cross join lateral (
 		select subject_project, owner, target_project_keys, copied_project_keys from events where id = r.id limit 1
 	) item
@@ -215,16 +275,36 @@ func readBatch(ctx context.Context, deps Deps, holder uuid.UUID) (pending []pend
 func readRows(ctx context.Context, deps Deps, holder uuid.UUID, inFlight []string) (pending []pendingEvent, stopped bool, err error) {
 	deps.lanes.lock()
 	defer deps.lanes.unlock()
+	query := readBatchSQL
+	var architectCustodyUnavailable bool
+	if deps.ControllerDeliveryGate {
+		ready, err := architectCustodyReady(ctx, deps.Store.Pool)
+		if err != nil {
+			return nil, false, fmt.Errorf("read whether architect custody is available: %w", err)
+		}
+		if ready {
+			query = readBatchWithArchitectHandoversSQL
+		} else {
+			query = readBatchBeforeArchitectCustodySQL
+			architectCustodyUnavailable = true
+		}
+	}
 	readAt := deps.now()
-	rows, err := deps.Store.Pool.Query(ctx, readBatchSQL, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
+	rows, err := deps.Store.Pool.Query(ctx, query, batchSize, inFlight, model.RecordEventTypes, recordLanePrefix, controllerFeedOwnerPrefix,
 		publisherHold, holder, deps.take)
 	if err != nil {
 		return nil, false, fmt.Errorf("read the outbox's batch: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		item, scanned := scanEvent(rows)
+		var architectOnly bool
+		var handovers []string
+		var reoffers []architectReoffer
+		var rowVersion string
+		item, scanned := scanEvent(rows, &architectOnly, &handovers, &reoffers, &rowVersion)
 		item.readAt = readAt
+		item.architectOnly, item.architectHandoverSubjects, item.architectReoffers = architectOnly, handovers, reoffers
+		item.rowVersion, item.architectCustodyUnavailable = rowVersion, architectCustodyUnavailable
 		if scanned {
 			item.mayBeSent = deps.prior.mayInclude(item.event.ID)
 			if item.undecoded != nil && item.due {
@@ -261,11 +341,11 @@ func decodeStoredPayload(kind string, raw []byte) (any, error) {
 	return payload, nil
 }
 
-func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
+func scanEvent(rows pgx.Rows, extra ...any) (item pendingEvent, scanned bool) {
 	var actor, payload, refused, recorded []byte
 	var destinations []pgtype.Text
 	var owner, recordKey, recordProject *string
-	if err := rows.Scan(
+	if err := rows.Scan(append([]any{
 		&item.event.ID,
 		&item.ownerSeq,
 		&item.event.IssueKey,
@@ -301,7 +381,7 @@ func scanEvent(rows pgx.Rows) (item pendingEvent, scanned bool) {
 		&item.protected.Login,
 		&item.protected.Own,
 		&item.replacesLimited,
-	); err != nil {
+	}, extra...)...); err != nil {
 		item.failure = fmt.Errorf("read event: %w", err)
 		item.failureLog = "dispatch outbox: read event"
 		item.due = true
