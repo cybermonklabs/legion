@@ -339,9 +339,9 @@ test("a page's links take the names of the whole read, and a page that holds one
       link("replies_to", "comment"),
     ]).map(({ kind }) => kind)
   ).toEqual(["blocked_by", "depends_on", "attached_to", "replies_to"]);
-  expect(() => asTheWholeReadNames([link("mentions", "issue"), link("blocked_by", "issue")])).toThrow(
-    "blocked_by"
-  );
+  expect(() =>
+    asTheWholeReadNames([link("mentions", "issue"), link("blocked_by", "issue")])
+  ).toThrow("blocked_by");
 });
 
 describe("the reading's timing verdict", () => {
