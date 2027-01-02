@@ -222,9 +222,9 @@ func DecisionWords(decision *pmdoc.Node) (string, error) {
 
 // ReadingWords is a reading's own words. whole is the stored text of the reading's block, with the
 // prefix of the containers it stands in taken off each line after its first; its words are the lines
-// between its opening fence and the fence that closes it, without the blank lines at either end. A
-// text whose first line opens no typed block is its own words, and one whose last line closes no
-// fence keeps each line after its opening fence.
+// between its opening fence and the fence that closes it, without the blank lines at either end,
+// joined by line feeds alone. A text whose first line opens no typed block is its own words, and
+// one whose last line closes no fence keeps each line after its opening fence.
 func ReadingWords(whole string) string {
 	opening, rest, found := strings.Cut(whole, "\n")
 	opening = strings.TrimLeft(strings.TrimSuffix(opening, "\r"), " ")
@@ -234,29 +234,29 @@ func ReadingWords(whole string) string {
 	if !found {
 		return ""
 	}
-	end := strings.LastIndexByte(rest, '\n')
-	if text.ClosingColons(strings.TrimSuffix(rest[end+1:], "\r")) >= text.ColonRun(opening) {
-		rest = rest[:max(end, 0)]
+	lines := strings.Split(rest, "\n")
+	for at, line := range lines {
+		lines[at] = strings.TrimSuffix(line, "\r")
 	}
-	for {
-		line, after, more := strings.Cut(rest, "\n")
-		if !more || !blankLine(line) {
-			break
-		}
-		rest = after
+	lines = withoutBlankLast(lines)
+	if last := len(lines) - 1; last >= 0 && text.ClosingColons(lines[last]) >= text.ColonRun(opening) {
+		lines = withoutBlankLast(lines[:last])
 	}
-	for rest != "" {
-		end := strings.LastIndexByte(rest, '\n')
-		if !blankLine(rest[end+1:]) {
-			break
-		}
-		rest = rest[:max(end, 0)]
+	for len(lines) > 0 && blankLine(lines[0]) {
+		lines = lines[1:]
 	}
-	return strings.TrimSuffix(rest, "\r")
+	return strings.Join(lines, "\n")
+}
+
+func withoutBlankLast(lines []string) []string {
+	for len(lines) > 0 && blankLine(lines[len(lines)-1]) {
+		lines = lines[:len(lines)-1]
+	}
+	return lines
 }
 
 func blankLine(line string) bool {
-	return strings.Trim(line, " \t\r") == ""
+	return strings.Trim(line, " \t") == ""
 }
 
 func TypedBlockID(node *pmdoc.Node) string {
