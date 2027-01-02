@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The `Link` header of each `/api/v1` route that reads or writes a person's marks names `/api/v2/me/marks` as its successor: the read state of a document, a thread, an issue and an agent, the agreement with an answer, and the Inbox writes by type.
+time: 2027-01-01T01:02:00Z
+custom:
+  Issue: INFRA-10469

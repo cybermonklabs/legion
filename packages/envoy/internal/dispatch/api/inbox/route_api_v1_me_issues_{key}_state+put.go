@@ -19,7 +19,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		(&Server{Server: s}).putUserState(arg0, arg1)
 	},
 	GoingExempt: core.GoingWriteNoToolYet,
-	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks/{kind}/{id}", "kind=issue", "id={key}"),
+	Successor:   core.SuccessorIs(http.MethodPatch, "/me/marks"),
 	WriteClass:  routing.ScopeSession,
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: model.UserIssueState{}, Request: userIssueStateInput{},

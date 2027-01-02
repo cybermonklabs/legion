@@ -1,0 +1,177 @@
+package inbox
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strconv"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
+
+func threadsHeld(match string) string {
+	return `
+		select a.id::text from ` + askrows.Judged(askrows.ID) + ` a where a.id ` + match + `
+		union all
+		select id::text from comments where id ` + match + ` and ask_id is null and reply_to is null`
+}
+
+func threadsSeen(match string) string {
+	return `
+		select a.id::text from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id ` + match + `
+		union all
+		select c.id::text from comments c where c.id ` + match + ` and c.ask_id is null and c.reply_to is null
+		  and ` + access.ConversationClause("c", "$2")
+}
+
+const (
+	anyMarkedID     = `= any($1::uuid[])`
+	markedIssues    = `select i.key from issues i where i.key = any($1::text[])`
+	markedMessages  = `select c.id::text from comments c where c.id ` + anyMarkedID
+	markedDocuments = `select a.id::text from artifacts a where a.id ` + anyMarkedID + `
+		and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)`
+)
+
+var markTargetsOf = map[string]struct{ held, seen string }{
+	"issue":    {markedIssues, markedIssues + ` and ` + access.IssueProjectClause("i.key", "$2")},
+	"artifact": {markedDocuments, markedDocuments + ` and ` + access.DocumentClause("a", "$2")},
+	"thread":   {threadsHeld(anyMarkedID), threadsSeen(anyMarkedID)},
+	"message":  {markedMessages, markedMessages + ` and ` + core.MarkedMessageSeen("c", "$2")},
+	"ask": {
+		`select a.id::text from ` + askrows.Judged(askrows.ID) + ` a where a.id ` + anyMarkedID,
+		`select a.id::text from ` + askrows.Seen("$2", askrows.ID) + ` a where a.id ` + anyMarkedID,
+	},
+}
+
+func seenMarkTargets(ctx context.Context, q core.Queryer, kind string, ids []string) ([]string, error) {
+	if kind != "issue" {
+		ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return uuid.Validate(id) != nil })
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	statement, args := core.HeldStatement(ctx, markTargetsOf[kind].held, markTargetsOf[kind].seen, ids)
+	rows, err := q.Query(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read which %s targets of the marks are there: %w", kind, err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which %s targets of the marks are there: %w", kind, err)
+	}
+	return seen, nil
+}
+
+func (s *Server) namedAnswers(r *http.Request, ids []string) (map[int64]asks.NamedAnswer, error) {
+	events := answerEventIDs(ids)
+	if len(events) == 0 {
+		return nil, nil
+	}
+	r, viewer, _, err := s.RequestViewerOf(r)
+	if err != nil {
+		return nil, err
+	}
+	defer core.AuthTimeOf(r.Context()).Span()()
+	return asks.NamedAnswers(r.Context(), s.Database(), viewer, events)
+}
+
+type namedMarkTargets struct {
+	ids     []string
+	place   map[string]int
+	answers map[string]asks.NamedAnswer
+}
+
+func (s *Server) markTargetsNamed(r *http.Request, kind string, named []string) (namedMarkTargets, error) {
+	targets := namedMarkTargets{ids: []string{}, place: map[string]int{}, answers: map[string]asks.NamedAnswer{}}
+	var answers map[int64]asks.NamedAnswer
+	if kind == "answer" {
+		var err error
+		if answers, err = s.namedAnswers(r, named); err != nil {
+			return targets, err
+		}
+	}
+	for _, id := range named {
+		if kind == "agent" {
+			if _, err := model.ParseRoute("session:" + id); err != nil {
+				continue
+			}
+		}
+		target := markTargetID(kind, id)
+		if event, isEvent := answerEventID(id); isEvent {
+			if answer, found := answers[event]; found {
+				target = strconv.FormatInt(answer.Event, 10)
+				targets.answers[target] = answer
+			}
+		}
+		if _, again := targets.place[target]; !again {
+			targets.place[target] = len(targets.ids)
+			targets.ids = append(targets.ids, target)
+		}
+	}
+	return targets, nil
+}
+
+func (s *Server) marksOfTargets(ctx context.Context, actor model.Actor, kind string, targets namedMarkTargets, has []string) ([]MarkV2, error) {
+	marks, _, err := s.marksPage(ctx, actor, kind, targets.ids, has, len(targets.ids), 0)
+	if err != nil {
+		return nil, err
+	}
+	if len(has) == 0 {
+		unmarked := maps.Clone(targets.place)
+		for _, mark := range marks {
+			delete(unmarked, mark.ID)
+		}
+		defaults, err := s.defaultMarks(ctx, kind, slices.Collect(maps.Keys(unmarked)), targets.answers)
+		if err != nil {
+			return nil, err
+		}
+		marks = append(marks, defaults...)
+	}
+	slices.SortFunc(marks, func(a, b MarkV2) int { return cmp.Compare(targets.place[a.ID], targets.place[b.ID]) })
+	return marks, nil
+}
+
+func (s *Server) defaultMarks(ctx context.Context, kind string, ids []string, recorded map[string]asks.NamedAnswer) ([]MarkV2, error) {
+	var marks []MarkV2
+	switch kind {
+	case "answer":
+		for _, id := range ids {
+			if answer, found := recorded[id]; found {
+				marks = append(marks, unagreedMark(answer))
+			}
+		}
+		return marks, nil
+	case "agent":
+		states := UserAgentStates{}
+		for _, id := range ids {
+			states[id] = UserAgentState{}
+		}
+		states, err := s.LeaveOutUnseenAgents(ctx, states)
+		if err != nil {
+			return nil, err
+		}
+		for id := range states {
+			marks = append(marks, defaultMark(kind, id))
+		}
+		return marks, nil
+	}
+	seen, err := seenMarkTargets(ctx, s.Database(), kind, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range seen {
+		marks = append(marks, defaultMark(kind, id))
+	}
+	return marks, nil
+}

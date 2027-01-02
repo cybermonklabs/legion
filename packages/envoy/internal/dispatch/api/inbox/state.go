@@ -143,7 +143,7 @@ func (s *Server) writeUserIssueState(ctx context.Context, actor model.Actor, key
 		return model.UserIssueState{}, err
 	}
 	defer tx.Rollback(ctx)
-	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input)
+	value, event, err := s.writeUserIssueStateIn(ctx, tx, actor, key, input, nil)
 	if err != nil {
 		return model.UserIssueState{}, err
 	}
@@ -169,7 +169,7 @@ func markedIssueProject(ctx context.Context, tx pgx.Tx, key string) (string, err
 	return project, err
 }
 
-func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput) (model.UserIssueState, model.Event, error) {
+func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor model.Actor, key string, input userIssueStateInput, pinned *[]pinnedItemV2) (model.UserIssueState, model.Event, error) {
 	project, err := markedIssueProject(ctx, tx, key)
 	if err != nil {
 		return model.UserIssueState{}, model.Event{}, err
@@ -201,6 +201,9 @@ func (s *Server) writeUserIssueStateIn(ctx context.Context, tx pgx.Tx, actor mod
 	}
 	if input.Dismissed != nil {
 		value.Dismissed = *input.Dismissed
+	}
+	if pinned != nil {
+		value.Dismissed = storedPins(previous.Dismissed, *pinned)
 	}
 	if input.Seq != nil {
 		value.Seq = *input.Seq

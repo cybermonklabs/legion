@@ -59,12 +59,13 @@ type TourStep struct {
 }
 
 type TourRequest struct {
-	Path   map[string]string
-	Query  url.Values
-	Body   any
-	As     TourCaller
-	Key    string
-	Header http.Header
+	Path     map[string]string
+	Query    url.Values
+	Body     any
+	As       TourCaller
+	Key      string
+	Header   http.Header
+	AnswerID string
 }
 
 type TourMissing struct {

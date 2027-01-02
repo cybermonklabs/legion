@@ -1,8 +1,23 @@
 {
   "additionalProperties": false,
   "properties": {
+    "agreed": {
+      "type": "boolean"
+    },
+    "agreed_at": {
+      "type": "string"
+    },
+    "answer_at": {
+      "type": "string"
+    },
+    "ask_id": {
+      "type": "string"
+    },
     "cleared_before": {
       "type": "string"
+    },
+    "current": {
+      "type": "boolean"
     },
     "dismissed": {
       "type": "boolean"
@@ -17,10 +32,11 @@
       "enum": [
         "issue",
         "agent",
-        "document",
+        "artifact",
         "thread",
         "message",
-        "ask"
+        "ask",
+        "answer"
       ],
       "type": "string"
     },
@@ -35,7 +51,7 @@
     },
     "pinned_items": {
       "items": {
-        "type": "string"
+        "$ref": "#/components/schemas/PinnedItemV2"
       },
       "type": "array"
     },
@@ -53,6 +69,9 @@
     },
     "snoozed_until": {
       "type": "string"
+    },
+    "through_token": {
+      "$ref": "#/components/schemas/MyAgreementToken"
     },
     "unread_replies": {
       "type": "integer"

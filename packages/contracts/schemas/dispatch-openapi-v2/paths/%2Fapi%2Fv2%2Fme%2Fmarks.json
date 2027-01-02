@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names none), by kind in that order and then by id. A mark is the caller's own state on one object, a field that is null left out: issue (id an issue key), pinned_items the markers of the issue's pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; document (id a document); thread (id an ask, or the root of a comment or an issue message thread), a row only for a thread the caller wrote in or was mentioned in; message (id the root of a direct conversation); ask snoozed_until. An agent mark is listed for the sessions the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the caller wrote in or was mentioned in; a mark of any other kind once the caller has written it. It leaves out a mark on a thread, issue, document, message or ask that the caller can no longer read. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
+    "description": "The caller's stored marks, of the kind kind= names (issue, agent, artifact, thread, message, ask or answer; every kind where it names none), by kind in that order and then by id, the answers by the newest agreement. kind= with ids=\u003cid\u003e,\u003cid\u003e... answers one row for each target that ids= names, in that order: its stored mark, or its default state where the caller has written none, so one request reads the state of every row a page draws. A target that is missing, one that the caller cannot read and an id of the wrong form are left out of the items and of total, also where ids= names nothing else; the person's own sign-in gets a row for every agent session it names, known or not. ids= without kind= answers the stored marks on those ids alone. has=pinned,unread_replies, or one of the two, keeps the marks that are pinned or hold an unread reply, any value named being enough, and total counts those alone: a page that starts reads the sessions of its sidebar with kind=agent\u0026has=pinned,unread_replies. A mark is the caller's own state on one object, a field that is null left out: issue (id an issue key), pinned_items the issue's pinned items, each the kind and the id of an ask, a comment, an event or a handoff, a message under the kind comment; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; artifact (id an artifact); thread (id an ask, or the root of a comment or an issue message thread), a row only for a thread the caller wrote in or was mentioned in; message (id the root of a direct conversation); ask snoozed_until; answer (id the answer_event_id that GET /api/v2/me/answers carries on the answer) {agreed, agreed_at, answer_at, ask_id, current, through_token}, current whether the ask still holds the answer that the caller agreed with, left out where agreed is false, and through_token the token or the session through which an agent agreed, left out where the person did it in the browser. An answer that was recorded more than once is one mark: each of its ids names it, and its row carries the first. An agent mark is listed for the sessions the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the caller wrote in or was mentioned in; a mark of any other kind once the caller has written it. It leaves out a mark on a thread, issue, artifact, message or ask that the caller can no longer read, and one on an answer of such an ask. Needs the person scope. limit 1 to 200 (default 50) and offset; {items, total, limit, offset}.",
     "operationId": "getApiV2MeMarks",
     "parameters": [
       {
@@ -29,23 +29,40 @@
           "enum": [
             "issue",
             "agent",
-            "document",
+            "artifact",
             "thread",
             "message",
-            "ask"
+            "ask",
+            "answer"
           ],
           "type": "string"
         }
       },
       {
-        "name": "id",
+        "name": "ids",
         "in": "query",
         "schema": {
           "items": {
             "type": "string"
           },
           "type": "array"
-        }
+        },
+        "x-comma-list": true
+      },
+      {
+        "name": "has",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "pinned",
+              "unread_replies"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
       },
       {
         "name": "session",
@@ -179,9 +196,29 @@
     }
   },
   "patch": {
-    "description": "Write several of the caller's marks at once, answering updated, how many marks it wrote: an issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, every target held to exist before anything is written, and every item written in one transaction, so a refusal of any item writes none of them; or the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched against the priority the thread's issue resolves to: its own, else that of the nearest issue above it that has one, as the row's resolved_priority says), urgency (low, med, high, blocking, none), project (a key, none), issue or artifact}, each absent list meaning every value - with set read_through, marking read the unread threads it narrows to whose newest reply is at or before read_through, an agent reply marked read by id; dismissed_through, taking out of the Inbox the threads it narrows to whose newest reply is at or before it; or {dismissed: false, dismissed_through?}, putting back the dismissed threads it narrows to, dismissed at or before dismissed_through where it is given. Each time is RFC3339 and no more than a minute ahead of the server. Both forms at once, neither, a malformed filter, and items naming one mark twice are 400 INVALID_QUERY. issue: each field replaces the stored one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the stored one is 409 STATE_STALE with the stored mark as state; every write appends user_state.updated. agent, at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the caller's sidebar or unpins it. While a project is private, only the person's own sign-in writes the mark of an agent session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the session exists. document read_version: replaces, from 0 to 2147483647 (the largest version number the store holds). thread, at least one of read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. message: dismissed true, which takes the newest session reply and the unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person or a Legion daemon's, 403 ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT. Needs the person scope, which a project-scoped session's token does not hold. A credential that proved a session, a token the secrets broker issued, writes through items the agent marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is written. The filter form names no session, so with kind agent it marks the agent replies of each session whose conversation the caller may read, as POST /api/v1/me/inbox/read does.",
+    "description": "Write several of the caller's marks at once, answering updated, how many marks it wrote: an issue item counts 1 and appends user_state.updated even where it moves no field. The body is either items, a named set, each item {kind, id, ...fields} of one mark written as PATCH /api/v2/me/marks/{kind}/{id} writes it, or of an answer, every target held to exist before anything is written, and every item written in one transaction, so a refusal of any item writes none of them; or the Inbox's own narrowing of its threads - filter {kind (reply, agent; both by default), priority (P0, P1, P2, P3, none, each matched against the priority the thread's issue resolves to: its own, else that of the nearest issue above it that has one, as the row's resolved_priority says), urgency (low, med, high, blocking, none), project (a key, none), issue or artifact}, each absent list meaning every value - with set read_through, marking read the unread threads it narrows to whose newest reply is at or before read_through, an agent reply marked read by id; dismissed_through, taking out of the Inbox the threads it narrows to whose newest reply is at or before it; or {dismissed: false, dismissed_through?}, putting back the dismissed threads it narrows to, dismissed at or before dismissed_through where it is given. Each time is RFC3339 and no more than a minute ahead of the server. type in the query, beside a set and in place of filter.kind, takes one or more, separated by commas, of the types the Inbox's Type filter draws a thread row as: question, decision and approval for the thread of an ask of that type (the row's ask_type, as GET /api/v2/me/threads answers it), comment for a comment thread with no check-in, the thread of a message on an issue among them, check-in for a comment thread with a check-in that is not removed, message for no thread, since every message is a comment, and agent for an Agent row, so type=comment takes no ask's thread and no thread with a check-in. The rest of the filter narrows beside it. A server that does not know the key refuses it 400 QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. An empty type or one outside those seven is 400 INVALID_QUERY. Both forms at once, neither, an items that is empty or null, a malformed filter, a set of none of its forms or of two, type beside items or beside filter.kind, an item of an unknown kind, with id left out or empty or with a field of the wrong JSON type, and items naming one mark twice are 400 INVALID_INPUT. An item that is no object, or whose kind or id is no string, is 400 INVALID_JSON. The refusal of an item whose target is missing or deleted names the target by its kind and by the id as the item sent it, and says no more of it, also where it is 410 ARTIFACT_DELETED. issue: each field replaces the stored one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the stored one is 409 PRECONDITION_FAILED with the stored mark as state; every write appends user_state.updated. agent, at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the caller's sidebar or unpins it. While a project is private, only the person's own sign-in writes the mark of an agent session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the session exists. artifact read_version: replaces, from 0 to 2147483647 (the largest version number the store holds). thread, at least one of read_through and dismissed: read_through moves forward only, and dismissed true, which takes the version GET /api/v2/me/threads answered for the thread, takes it out of the Inbox and marks it read only while that version is still the thread's, so a dismissal buries no write nobody has read; dismissed false puts it back. message: dismissed true, which takes the newest session reply and the unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; dismissed false puts it back. A dismissed true without the version, the newest reply or the unread replies that its kind takes is 428 PRECONDITION_REQUIRED, and the text names the field that is missing. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null un-snoozes. A field that only the marks of other kinds take is 400 INVALID_INPUT, which names it and those kinds, and so is a pinned item of an unknown kind or without an id. A field that no kind takes is ignored. A value its field refuses is 400 INVALID_STATE, but an issue mark's actor naming a session other than the one the credential proved, or, where it proved none, one that now acts for another person or a Legion daemon's, 403 ACTOR_SESSION_MISMATCH, and a snooze that is missing, malformed or not in the future 400 SNOOZE_INPUT. answer, in items alone, agreed: true marks the caller's agreement with the answer and false takes the mark off. An id that names no answer of an ask that the caller reads is 404 ANSWER_NOT_FOUND, and an answer that its ask no longer holds is 409 ASK_ANSWER_CHANGED. An agent's agreement does not replace the one that the person made in the browser, and an agent does not take that one off: the mark stays, updated does not count it, and kept, which is left out while it is empty, names it as {kind, id}, the id as the item sent it. Needs the person scope, which a project-scoped session's token does not hold. A credential that proved a session, a token the secrets broker issued, writes through items the agent marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is written. The filter form names no session, so with kind agent or type=agent it marks the agent replies of each session whose conversation the caller may read.",
     "operationId": "patchApiV2MeMarks",
     "parameters": [
+      {
+        "name": "type",
+        "in": "query",
+        "schema": {
+          "items": {
+            "enum": [
+              "question",
+              "decision",
+              "approval",
+              "comment",
+              "check-in",
+              "message",
+              "agent"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "x-comma-list": true
+      },
       {
         "name": "Idempotency-Key",
         "in": "header",
@@ -360,10 +397,12 @@
     ],
     "x-refusal-codes": {
       "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWER_NOT_FOUND": 404,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
+      "ASK_ANSWER_CHANGED": 409,
       "ASK_NOT_FOUND": 404,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
@@ -378,8 +417,8 @@
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
+      "INVALID_INPUT": 400,
       "INVALID_JSON": 400,
-      "INVALID_KIND": 400,
       "INVALID_QUERY": 400,
       "INVALID_STATE": 400,
       "INVALID_UTF8": 400,
@@ -396,6 +435,8 @@
       "OAUTH_SCOPE_REQUIRED": 403,
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
+      "PRECONDITION_FAILED": 409,
+      "PRECONDITION_REQUIRED": 428,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
@@ -409,7 +450,6 @@
       "SIGN_IN_REQUIRED": 403,
       "SNOOZE_INPUT": 400,
       "STALE_EPOCH": 409,
-      "STATE_STALE": 409,
       "THREAD_NOT_FOUND": 404,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `PATCH /api/v2/me/marks` refuses an item whose target is missing or deleted with the kind of the target and the id as the item sent it, and says no more of the target. Its 410 `ARTIFACT_DELETED` no longer names who deleted the document and when. An item without `id`, or with an empty one, is 400 `INVALID_INPUT`, which names its place in the list. `PATCH /api/v2/me/marks/{kind}/{id}` and the `/api/v1` routes still answer for a deleted document as before.
+time: 2027-01-01T07:00:00Z
+custom:
+  Issue: INFRA-10469

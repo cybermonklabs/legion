@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"time"
 
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -20,32 +22,34 @@ import (
 )
 
 type MarkV2 struct {
-	Kind          string    `json:"kind" enum:"issue,agent,document,thread,message,ask"`
-	ID            string    `json:"id"`
-	Pinned        *bool     `json:"pinned,omitempty"`
-	LastReadSeq   *int      `json:"last_read_seq,omitempty"`
-	PinnedItems   *[]string `json:"pinned_items,omitempty"`
-	Seq           *int64    `json:"seq,omitempty"`
-	ClearedBefore *string   `json:"cleared_before,omitempty"`
-	UnreadReplies *int      `json:"unread_replies,omitempty"`
-	PinnedAt      *string   `json:"pinned_at,omitempty"`
-	ReadThrough   *string   `json:"read_through,omitempty"`
-	ReadVersion   *int      `json:"read_version,omitempty"`
-	ReadAt        *string   `json:"read_at,omitempty"`
-	Dismissed     *bool     `json:"dismissed,omitempty"`
-	DismissedAt   *string   `json:"dismissed_at,omitempty"`
-	Version       *int64    `json:"version,omitempty"`
-	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
+	Kind          string                  `json:"kind" enum:"issue,agent,artifact,thread,message,ask,answer"`
+	ID            string                  `json:"id"`
+	Pinned        *bool                   `json:"pinned,omitempty"`
+	LastReadSeq   *int                    `json:"last_read_seq,omitempty"`
+	PinnedItems   *[]pinnedItemV2         `json:"pinned_items,omitempty"`
+	Seq           *int64                  `json:"seq,omitempty"`
+	ClearedBefore *string                 `json:"cleared_before,omitempty"`
+	UnreadReplies *int                    `json:"unread_replies,omitempty"`
+	PinnedAt      *string                 `json:"pinned_at,omitempty"`
+	ReadThrough   *string                 `json:"read_through,omitempty"`
+	ReadVersion   *int                    `json:"read_version,omitempty"`
+	ReadAt        *string                 `json:"read_at,omitempty"`
+	Dismissed     *bool                   `json:"dismissed,omitempty"`
+	DismissedAt   *string                 `json:"dismissed_at,omitempty"`
+	Version       *int64                  `json:"version,omitempty"`
+	SnoozedUntil  *string                 `json:"snoozed_until,omitempty"`
+	Agreed        *bool                   `json:"agreed,omitempty"`
+	AgreedAt      *string                 `json:"agreed_at,omitempty"`
+	AnswerAt      *string                 `json:"answer_at,omitempty"`
+	AskID         *string                 `json:"ask_id,omitempty"`
+	Current       *bool                   `json:"current,omitempty"`
+	ThroughToken  *model.MyAgreementToken `json:"through_token,omitempty"`
 }
 
 func IssueMark(key string, state model.UserIssueState) MarkV2 {
-	items := state.Dismissed
-	if items == nil {
-		items = []string{}
-	}
 	return MarkV2{
-		Kind: "issue", ID: key, Pinned: new(state.Pinned), LastReadSeq: new(state.LastReadSeq), PinnedItems: &items,
-		Seq: new(state.Seq),
+		Kind: "issue", ID: key, Pinned: new(state.Pinned), LastReadSeq: new(state.LastReadSeq),
+		PinnedItems: new(pinnedItemsOf(state.Dismissed)), Seq: new(state.Seq),
 	}
 }
 
@@ -54,6 +58,17 @@ func agentMark(session string, state UserAgentState) MarkV2 {
 		Kind: "agent", ID: session, ClearedBefore: state.ClearedBefore, ReadThrough: state.ReadThrough,
 		UnreadReplies: new(state.UnreadReplies), Pinned: new(state.PinnedAt != nil), PinnedAt: state.PinnedAt,
 	}
+}
+
+func answerMark(event int64, askID string, answerAt time.Time) MarkV2 {
+	return MarkV2{
+		Kind: "answer", ID: strconv.FormatInt(event, 10), Agreed: new(false),
+		AnswerAt: new(apiform.Timestamp(answerAt)), AskID: &askID,
+	}
+}
+
+func unagreedMark(answer asks.NamedAnswer) MarkV2 {
+	return answerMark(answer.Event, answer.AskID, answer.At)
 }
 
 func defaultMark(kind, id string) MarkV2 {
@@ -81,7 +96,7 @@ var pagedMarksOf = map[string]pagedMarks{
 		from: `from user_issue_state where login = $1`,
 		seen: func(viewer string) string { return access.ProjectClause(access.KeyProjectSQL("issue_key"), viewer) },
 	},
-	"document": {
+	"artifact": {
 		id: "r.artifact_id", idType: "uuid", columns: "version, read_at",
 		from: `from user_document_reads r where r.login = $1
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)`,
@@ -126,19 +141,22 @@ func (row totalledRow) Scan(columns ...any) error {
 	return row.CollectableRow.Scan(append([]any{row.total}, columns...)...)
 }
 
-func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids []string, limit, offset int) ([]MarkV2, int, error) {
+func cutMarks(marks []MarkV2, limit, offset int) []MarkV2 {
+	start := min(offset, len(marks))
+	return marks[start:min(start+limit, len(marks))]
+}
+
+func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, ids, has []string, limit, offset int) ([]MarkV2, int, error) {
+	if kind == "answer" {
+		return s.answerMarksPage(ctx, actor, ids, limit, offset)
+	}
 	stored, paged := pagedMarksOf[kind]
 	if !paged {
-		marks, err := s.marksOf(ctx, actor, kind, nil)
-		if ids != nil {
-			wanted := map[string]bool{}
-			for _, id := range ids {
-				wanted[id] = true
-			}
-			marks = slices.DeleteFunc(marks, func(mark MarkV2) bool { return !wanted[mark.ID] })
+		marks, err := s.marksOf(ctx, actor, kind, ids)
+		if len(has) > 0 {
+			marks = slices.DeleteFunc(marks, func(mark MarkV2) bool { return !mark.holdsAny(has) })
 		}
-		start := min(offset, len(marks))
-		return marks[start:min(start+limit, len(marks))], len(marks), err
+		return cutMarks(marks, limit, offset), len(marks), err
 	}
 	login := model.CanonicalLogin(actor.ID)
 	if kind == "issue" {
@@ -150,6 +168,9 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 			return stored.idType == "uuid" && uuid.Validate(id) != nil
 		}))
 		list += ` and ` + stored.id + ` = any($4::` + stored.idType + `[])`
+	}
+	if slices.Contains(has, "pinned") {
+		list += ` and pinned`
 	}
 	seen := list + ` and ` + stored.seen(fmt.Sprintf("$%d", len(args)+1))
 	statement, args := core.HeldStatement(ctx, stored.pageOf(list, stored.id), stored.pageOfSeen(seen), args...)
@@ -173,21 +194,31 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 var storedMarksOf = map[string]storedMarks{
 	"message": {
 		rows: `select r.comment_id::text, r.dismissed_at from user_agent_comment_thread_dismissed r
-		where r.login = $1 and ($2::text is null or r.comment_id::text = $2)`,
+		where r.login = $1 and ($2::uuid[] is null or r.comment_id = any($2))`,
 		seen:  `exists (select 1 from comments marked where marked.id = r.comment_id and ` + access.ConversationClause("marked", "$3") + ` offset 0)`,
 		order: ` order by r.comment_id`,
 	},
 }
 
-func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, only *string) ([]MarkV2, error) {
+func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, ids []string) ([]MarkV2, error) {
 	if kind == "agent" {
+		var only *string
+		if len(ids) == 1 {
+			only = &ids[0]
+		}
 		states, err := s.LoadUserAgentStates(ctx, actor.ID, only)
 		if err != nil {
 			return nil, err
 		}
+		named := make(map[string]bool, len(ids))
+		for _, id := range ids {
+			named[id] = true
+		}
 		marks := make([]MarkV2, 0, len(states))
 		for _, session := range slices.Sorted(maps.Keys(states)) {
-			marks = append(marks, agentMark(session, states[session]))
+			if ids == nil || named[session] {
+				marks = append(marks, agentMark(session, states[session]))
+			}
 		}
 		return marks, nil
 	}
@@ -195,8 +226,9 @@ func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 	if !ok {
 		return nil, fmt.Errorf("no mark has the kind %q", kind)
 	}
+	ids = slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return uuid.Validate(id) != nil })
 	statement, args := core.HeldStatement(ctx, stored.rows+stored.order, stored.rows+" and "+stored.seen+stored.order,
-		model.CanonicalLogin(actor.ID), only)
+		model.CanonicalLogin(actor.ID), ids)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
@@ -206,6 +238,44 @@ func (s *Server) marksOf(ctx context.Context, actor model.Actor, kind string, on
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
 	}
 	return marks, nil
+}
+
+func (s *Server) answerMarksPage(ctx context.Context, actor model.Actor, ids []string, limit, offset int) ([]MarkV2, int, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	var events []int64
+	if ids != nil {
+		events = answerEventIDs(ids)
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	agreed, total, err := s.AskReads().AgreedAnswers(ctx, model.CanonicalLogin(actor.ID), viewer, events, asks.Page{Limit: limit, Offset: offset})
+	if err != nil {
+		return nil, 0, err
+	}
+	marks := make([]MarkV2, len(agreed))
+	for index, one := range agreed {
+		marks[index] = answerMark(one.Event, one.AskID, one.AnswerAt)
+		marks[index].Agreed, marks[index].AgreedAt = new(true), new(apiform.Timestamp(one.At))
+		marks[index].Current, marks[index].ThroughToken = &one.Current, one.Token
+	}
+	return marks, total, nil
+}
+
+func answerEventID(id string) (int64, bool) {
+	event, err := strconv.ParseInt(id, 10, 64)
+	return event, err == nil && event > 0 && strconv.FormatInt(event, 10) == id
+}
+
+func answerEventIDs(ids []string) []int64 {
+	events := []int64{}
+	for _, id := range ids {
+		if event, named := answerEventID(id); named {
+			events = append(events, event)
+		}
+	}
+	return events
 }
 
 func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
@@ -221,7 +291,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 			return MarkV2{}, err
 		}
 		return IssueMark(mark.ID, state), nil
-	case "document":
+	case "artifact":
 		var version int
 		var at time.Time
 		if err := row.Scan(&mark.ID, &version, &at); err != nil {
@@ -254,13 +324,7 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 }
 
 func (s *Server) MarkOf(ctx context.Context, actor model.Actor, kind, id string) (MarkV2, error) {
-	var marks []MarkV2
-	var err error
-	if _, paged := pagedMarksOf[kind]; paged {
-		marks, _, err = s.marksPage(ctx, actor, kind, []string{id}, 1, 0)
-	} else {
-		marks, err = s.marksOf(ctx, actor, kind, &id)
-	}
+	marks, _, err := s.marksPage(ctx, actor, kind, []string{id}, nil, 1, 0)
 	switch {
 	case err != nil:
 		return MarkV2{}, err

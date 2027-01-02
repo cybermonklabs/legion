@@ -82,7 +82,7 @@ const BODY = exclusions(
     "timestamps and cursors",
   ],
   [
-    "dismissed.[] exclude_issue exclude_issues.[] pinned_items.[] read_replies.[] threads.[] unread_replies.[]",
+    "dismissed.[] exclude_issue exclude_issues.[] pinned_items.[].id pinned_items.[].kind read_replies.[] threads.[] unread_replies.[]",
     "filters and personal read state",
   ],
   [
@@ -435,7 +435,7 @@ const SCOPED_BODY = [
       [
         under(
           "items.[]",
-          "cleared_before id kind newest_reply pinned_items.[] read_replies.[] read_through snoozed_until unread_replies.[]"
+          "cleared_before id kind newest_reply pinned_items.[].id pinned_items.[].kind read_replies.[] read_through snoozed_until unread_replies.[]"
         ),
         "personal read state",
       ]
@@ -797,6 +797,10 @@ const SCOPED_QUERY = [
   {
     match: routes([["POST", "/api/v2/projects/{key}/related-searches"]]),
     fields: exclusions(["include", "read-only search selector"]),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/me/marks"]]),
+    fields: exclusions(["type", "inbox filters and personal read state"]),
   },
   {
     match: routes([

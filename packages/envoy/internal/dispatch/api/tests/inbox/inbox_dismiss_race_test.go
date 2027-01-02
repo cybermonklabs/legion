@@ -158,6 +158,9 @@ func dismissChangedNothingAndLeftTheThread(
 	threadLeftUnreadInTheInbox(t, handler, thread, mark)
 }
 
+// TestDismissLeavesAThreadRepliedToWhileItRan holds a document whose lock key is below the one of the replied issue. A dismiss
+// takes its owners in the order of their keys, so the one that waits for the document does not hold the issue yet, and the
+// reply lands meanwhile.
 func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 	t.Parallel()
 	type window struct {
@@ -186,7 +189,7 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 		return apitest.SetThroughV2("dismissed_through", testserver.DatabaseNow(t, seed.Database.Pool),
 			map[string]any{"kind": []string{apiinbox.MyReplyKindReplyForTest}})
 	}
-	filtered.dismissed = 3
+	filtered.dismissed = 4
 	for name, row := range map[string]window{
 		"a named reply dismiss":    named,
 		"a filtered reply dismiss": filtered,
@@ -211,8 +214,10 @@ func TestDismissLeavesAThreadRepliedToWhileItRan(t *testing.T) {
 			t.Parallel()
 			seed := testserver.SeedHeldInboxRead(t)
 			database := seed.Database
+			gate := documentSortedBeside(t, seed.Handler, database, "TEST", seed.FirstIssue, "below")
+			seed.Document = apitest.SeedUnreadThread(t, seed.Handler, "/api/v1/artifacts/"+gate+"/comments", "Is this note current?")
 			body := row.body(t, seed)
-			held := holdGateDocument(t, database, threadArtifact(t, database, "alice", seed.Document))
+			held := holdGateDocument(t, database, gate)
 			answered := make(chan *httptest.ResponseRecorder, 1)
 			go func() { answered <- apitest.PatchMarksV2(t, seed.Handler, "alice", body) }()
 			storetest.WaitForStatementBehind(t, database, held.Tx, store.OwnersLockShared)

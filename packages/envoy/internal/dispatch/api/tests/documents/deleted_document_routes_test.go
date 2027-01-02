@@ -6,6 +6,7 @@ type deletedDocumentAnswer int
 
 const (
 	answer410 deletedDocumentAnswer = iota + 1
+	answer410OfItem
 	answerLive
 	answerListed
 )

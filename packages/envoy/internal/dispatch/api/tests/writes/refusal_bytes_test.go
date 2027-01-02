@@ -14,12 +14,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -202,7 +204,7 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, append(data, '\n'), 0o644); err != nil {
+		if err := os.WriteFile(path, append(formattedLists(data), '\n'), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		return
@@ -216,6 +218,19 @@ func TestEachAPIRefusalKeepsItsBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	compareRefusalRows(t, rows, want)
+}
+
+var listOfOneText = regexp.MustCompile(`(?m)^(.*)\[\n +(".*")\n +\](,?)$`)
+
+// formattedLists puts each list of one text on one line where it fits the 100 columns of biome.json, as the check of the
+// repository's format wants it.
+func formattedLists(data []byte) []byte {
+	return listOfOneText.ReplaceAllFunc(data, func(list []byte) []byte {
+		if line := listOfOneText.ReplaceAll(list, []byte("$1[$2]$3")); utf8.RuneCount(line) <= 100 {
+			return line
+		}
+		return list
+	})
 }
 
 func onOneRefusalDatabase(groups ...func(*testing.T, apiRefusalRows, *store.Store)) func(*testing.T, apiRefusalRows) {
@@ -419,8 +434,9 @@ func apiIssueRefusalRows(t *testing.T, rows apiRefusalRows, handler http.Handler
 	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"kept"}}, "alice"), http.StatusOK)
 	rows.Record(t, "v1/user-state-stale", "STATE_STALE", 409, apitest.DispatchRequest(t, handler, http.MethodPut, statePath, map[string]any{"seq": 1, "dismissed": []string{"stale"}}, "alice"))
 	markPath := "/api/v2/me/marks/issue/" + parent
-	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": true}, "alice"), http.StatusOK)
-	rows.Record(t, "v2/mark-stale", "STATE_STALE", 409, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": false}, "alice"))
+	requireRefusalSetup(t, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": true,
+		"pinned_items": []map[string]any{{"kind": "event", "id": "7"}}}, "alice"), http.StatusOK)
+	rows.Record(t, "v2/mark-stale", "PRECONDITION_FAILED", 409, apitest.DispatchRequest(t, handler, http.MethodPatch, markPath, map[string]any{"seq": 5, "pinned": false}, "alice"))
 
 	live := &apitest.LiveRegistry{}
 	live.Set("session-one", "session-two")

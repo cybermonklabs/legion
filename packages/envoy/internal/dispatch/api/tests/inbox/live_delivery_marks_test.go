@@ -4,6 +4,7 @@ package inbox_test
 
 import (
 	"net/http"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,7 +19,7 @@ import (
 
 func TestInboxMarksAreTimedBeforeTheirPostCommitObserver(t *testing.T) {
 	t.Parallel()
-	for _, form := range []string{"dismiss", "items", "mixed items", "item", "filter dismiss", "filter restore"} {
+	for _, form := range []string{"dismiss", "items", "mixed items", "agreement, pin and snooze", "item", "filter dismiss", "typed filter dismiss", "filter restore"} {
 		t.Run(form, func(t *testing.T) {
 			t.Parallel()
 			handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Tracer: testserver.CommitObservationTrace{}})
@@ -36,10 +37,23 @@ func TestInboxMarksAreTimedBeforeTheirPostCommitObserver(t *testing.T) {
 			case "mixed items":
 				body = map[string]any{"items": []map[string]any{item, {"kind": "issue", "id": key, "pinned": true}}}
 				eventTypes = append(eventTypes, "user_state.updated")
+			case "agreement, pin and snooze":
+				answered := apitest.CreateAnswerListAsk(t, handler, key, "Which day?")
+				apitest.AnswerPartAsk(t, handler, answered, "alice", nil, "Friday.")
+				answer := strconv.FormatInt(apitest.AnswerEventIDsOf(t, database, answered.ID)[0], 10)
+				open := apitest.CreateAnswerListAsk(t, handler, key, "Which room?").ID
+				body = map[string]any{"items": []map[string]any{
+					item, {"kind": "answer", "id": answer, "agreed": true}, {"kind": "issue", "id": key, "pinned": true},
+					{"kind": "ask", "id": open, "snoozed_until": "2100-01-01T00:00:00Z"},
+				}}
+				eventTypes = append(eventTypes, "user_state.updated")
 			case "item":
 				pattern, path = "/api/v2/me/marks/{kind}/{id}", "/api/v2/me/marks/thread/"+thread
 				body = map[string]any{"dismissed": true, "version": version}
-			case "filter dismiss":
+			case "filter dismiss", "typed filter dismiss":
+				if form == "typed filter dismiss" {
+					path += "?type=comment"
+				}
 				body = map[string]any{"filter": map[string]any{"project": []string{"MARK"}}, "set": map[string]any{
 					"dismissed_through": testserver.DatabaseNow(t, database.Pool).Format(time.RFC3339Nano),
 				}}

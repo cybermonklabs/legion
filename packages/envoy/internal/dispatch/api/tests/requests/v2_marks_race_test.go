@@ -6,6 +6,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"testing"
 	"time"
 
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -48,6 +50,18 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 			t.Fatalf("read %s's version of thread %s: %v", login, thread, err)
 		}
 		return map[string]any{"kind": "thread", "id": thread, "dismissed": true, "version": version}
+	}
+	answer := func(issue string) string {
+		ask := apitest.CreateAnswerListAsk(t, handler, issue, "Which day?")
+		apitest.AnswerPartAsk(t, handler, ask, "alice", nil, "Friday.")
+		return strconv.FormatInt(apitest.AnswerEventIDsOf(t, database, ask.ID)[0], 10)
+	}
+	leftAnswer, rightAnswer := answer(left), answer(right)
+	agree := func(event string) map[string]any {
+		return map[string]any{"kind": "answer", "id": event, "agreed": true}
+	}
+	disagree := func(event string) map[string]any {
+		return map[string]any{"kind": "answer", "id": event, "agreed": false}
 	}
 	projects := []store.Owner{store.ProjectOwner("LEFT"), store.ProjectOwner("RIGHT")}
 	for _, row := range []struct {
@@ -100,6 +114,28 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 			},
 			updated: 2,
 		},
+		{
+			name: "agreements with the same answers on two issues in opposite orders, among issue marks",
+			held: []store.Owner{store.IssueOwner(left), store.IssueOwner(right)},
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{agree(leftAnswer), issue(right), agree(rightAnswer), issue(left)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{issue(left), agree(rightAnswer), issue(right), agree(leftAnswer)}
+			},
+			updated: 4,
+		},
+		{
+			name: "agreements withdrawn and read marks on two issues in opposite orders",
+			held: []store.Owner{store.IssueOwner(left), store.IssueOwner(right)},
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{disagree(leftAnswer), read(aliceOnTheRight), disagree(rightAnswer)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{disagree(rightAnswer), read(bobOnTheLeft), disagree(leftAnswer)}
+			},
+			updated: 3,
+		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			hold := apitest.BeginGateHold(t, database, "the owners both writes take")
@@ -124,6 +160,69 @@ func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
 					t.Errorf("%s's write changed %d marks, want %d", logins[index], updated, row.updated)
 				}
 			}
+		})
+	}
+}
+
+// TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList holds the owner of a question, once of an issue and once of
+// a project's document. Alice's change of her answer waits for that owner, and behind it a list of bob's that agrees with the
+// answer and pins an issue. The change is written first, so the list is refused and writes neither mark. The same list on the
+// answer that the question then holds writes both.
+func TestAnAgreementBehindAChangeOfItsAnswerIsRefusedWithItsWholeList(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun})
+	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
+	right := apitest.CreateInteractionIssue(t, handler, "RIGHT", "Marks on the right", "A spec").Key
+	document := testserver.CreateProjectDocument(t, handler, "LEFT", "The runbook", "# Runbook\n\nStep one.\n").ID
+	for _, place := range []struct {
+		name, questions, pinned string
+		owner                   store.Owner
+	}{
+		{"a question of an issue", "/api/v1/issues/" + left + "/asks", right, store.IssueOwner(left)},
+		{"a question of a project's document", "/api/v1/artifacts/" + document + "/asks", left, store.ArtifactOwner(document)},
+	} {
+		t.Run(place.name, func(t *testing.T) {
+			opened := apitest.DispatchRequest(t, handler, http.MethodPost, place.questions, map[string]any{"question": "Which day?"}, "alice")
+			apitest.RequireTaken(t, "open "+place.name, opened, http.StatusCreated)
+			ask := apitest.AnswerPartAsk(t, handler, apitest.DecodeBody[model.Ask](t, opened), "alice", nil, "Friday.")
+			list := func(event int64) []map[string]any {
+				return []map[string]any{{"kind": "answer", "id": strconv.FormatInt(event, 10), "agreed": true}, {"kind": "issue", "id": place.pinned, "pinned": true}}
+			}
+			requireStored := func(when string, want int64) {
+				t.Helper()
+				if stored := apitest.CountRows(t, database, `select (select count(*) from agreements where login = 'bob' and ask_id = $1::uuid)
+					+ (select count(*) from user_issue_state where login = 'bob' and issue_key = $2 and pinned)`, ask.ID, place.pinned); stored != want {
+					t.Errorf("%s bob has %d of the two marks, want %d", when, stored, want)
+				}
+			}
+
+			hold := apitest.BeginGateHold(t, database, "the question's owner")
+			if err := store.LockOwner(t.Context(), hold.Tx, place.owner); err != nil {
+				t.Fatalf("hold the question's owner: %v", err)
+			}
+			changed := apitest.ServeRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{"state": "answered", "text": "Monday.",
+				"expected_edited_at": ask.EditedAt, "expected_answer_at": ask.Answer.At.UTC().Format(time.RFC3339Nano)}, "alice")
+			apitest.AwaitWaitersBehind(t, hold.Tx, 1, "the change of the answer to wait for the question's owner", "the question's owner", func() {
+				select {
+				case early := <-changed:
+					t.Fatalf("the change of the answer was answered %d %s before the question's owner was free", early.Code, early.Body.String())
+				default:
+				}
+			})
+			answered := serveMarksWrite(t, handler, "bob", list(apitest.AnswerEventIDsOf(t, database, ask.ID)[0]))
+			apitest.AwaitMarkTurnPlaces(t, database, hold.Tx, 1, 1, changed, answered)
+			hold.Release()
+			apitest.RequireTaken(t, "the change of the answer", apitest.AwaitResponse(t, changed), http.StatusOK)
+			events := apitest.AnswerEventIDsOf(t, database, ask.ID)
+			apitest.RequireRefused(t, apitest.AwaitResponse(t, answered), http.StatusConflict, "ASK_ANSWER_CHANGED", strconv.FormatInt(events[0], 10))
+			requireStored("after the refused list", 0)
+
+			taken := apitest.PatchMarksV2(t, handler, "bob", map[string]any{"items": list(events[1])})
+			apitest.RequireTaken(t, "the list on the answer that the question holds", taken, http.StatusOK)
+			if updated := apitest.MarksUpdatedV2(t, taken); updated != 2 {
+				t.Errorf("the list on the answer that the question holds changed %d marks, want 2", updated)
+			}
+			requireStored("after the list on the answer that the question holds", 2)
 		})
 	}
 }

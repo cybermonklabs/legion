@@ -3,7 +3,7 @@ inbox.agentMarkV2Input pinned none
 inbox.agentMarkV2Input read_replies[] none
 inbox.agentMarkV2Input read_through none
 inbox.AskMarkV2Input snoozed_until none decoded as null or an RFC 3339 time, else refused; holds no issue key
-inbox.documentMarkV2Input read_version none
+inbox.artifactMarkV2Input read_version none
 inbox.documentReadInput version none
 inbox.inboxDismissRequest artifact none
 inbox.inboxDismissRequest dismiss_through none
@@ -59,7 +59,8 @@ inbox.issueMarkV2Input actor.proven none
 inbox.issueMarkV2Input actor.service none
 inbox.issueMarkV2Input last_read_seq none
 inbox.issueMarkV2Input pinned none
-inbox.issueMarkV2Input pinned_items[] none
+inbox.issueMarkV2Input pinned_items[].id none
+inbox.issueMarkV2Input pinned_items[].kind none
 inbox.issueMarkV2Input seq none
 inbox.marksPatchV2Input filter.artifact none
 inbox.marksPatchV2Input filter.issue issue
