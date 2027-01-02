@@ -1122,6 +1122,14 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
       url: "/settings",
     },
     {
+      after: async (page) => {
+        if (!plansChart) return;
+        await page
+          .getByTestId("issue-tabs")
+          .getByRole("tab", { name: /^Plan\b/ })
+          .click();
+        await expect(page.locator("#issue-plan-panel [data-plan-body]")).toBeVisible();
+      },
       loads: ["plan-chart"],
       outline: true,
       route: "/issues/:key/*",
@@ -1129,9 +1137,8 @@ function visits(seed: Seeded, dist: Dist, checkIn?: Visit): readonly Visit[] {
         page
           .locator("[data-issue-page]")
           .getByRole("heading", { exact: true, level: 1, name: shown.issue }),
-        ...(plansChart ? [page.locator("#issue-plan-panel [data-plan-body]")] : []),
       ],
-      url: `${issue}/plan`,
+      url: issue,
     },
   ];
 }
