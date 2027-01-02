@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -165,20 +166,13 @@ Check the implementation.
 func (s *obligationScenario) openAsk(issue, question string) string {
 	t, r := s.t, s.r
 	t.Helper()
-	architect := r.workerOf(issue, claim.RoleArchitect)
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	token := sharedScratchBroker().mint(architect.session, r.cfg.Project, false, keyThumbprint(t, key))
-	writer := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
-	status, raw := dispatchAnswerWithClient(t, writer, r.dispatch.base, http.MethodPost, "/api/v2/issues/"+issue+"/asks",
-		map[string]any{"question": question}, func(req *http.Request) { req.Header.Set("Authorization", "DPoP "+token) })
+	architect := s.signIn(r.workerOf(issue, claim.RoleArchitect).session)
+	status, raw := architect.do(t, r.dispatch.base, http.MethodPost, "/api/v2/issues/"+issue+"/asks", map[string]any{"question": question})
 	var opened struct {
 		ID string `json:"id"`
 	}
 	if status != http.StatusCreated || json.Unmarshal(raw, &opened) != nil || opened.ID == "" {
-		t.Fatalf("the architect session %s opened an ask on %s = %d %s, want 201 with its id", architect.session, issue, status, raw)
+		t.Fatalf("the architect session %s opened an ask on %s = %d %s, want 201 with its id", architect.id, issue, status, raw)
 	}
 	testwait.Eventually(t, "Dispatch to show the open ask "+opened.ID+" of "+issue, func() bool {
 		ask, found := s.askOf(issue, opened.ID)
@@ -194,6 +188,51 @@ func (s *obligationScenario) askOf(issue, id string) (dispatch.WorkflowAsk, bool
 		}
 	}
 	return dispatch.WorkflowAsk{}, false
+}
+
+type signedSession struct {
+	id     string
+	client *http.Client
+	token  string
+}
+
+func (s *obligationScenario) signIn(session string) signedSession {
+	t := s.t
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signedSession{id: session, token: sharedScratchBroker().mint(session, s.r.cfg.Project, false, keyThumbprint(t, key)),
+		client: &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}}
+}
+
+func (a signedSession) do(t *testing.T, base, method, path string, body any) (int, []byte) {
+	t.Helper()
+	return dispatchAnswerWithClient(t, a.client, base, method, path, body, func(req *http.Request) { req.Header.Set("Authorization", "DPoP "+a.token) })
+}
+
+func (a signedSession) get(base, path string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, base+path, nil)
+	if err != nil {
+		return nil, err
+	}
+	request.Header.Set("Authorization", "DPoP "+a.token)
+	response, err := a.client.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	defer response.Body.Close()
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		return nil, err
+	}
+	if response.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("the session %s read %s = %d %s", a.id, path, response.StatusCode, raw)
+	}
+	return raw, nil
 }
 
 func (s *obligationScenario) stopTheArchitect() {
@@ -342,9 +381,15 @@ func (s *obligationScenario) roleFailedEvents() []roleFailedEvent {
 }
 
 func (s *obligationScenario) readRoleFailedEvents() ([]roleFailedEvent, bool) {
+	return s.roleFailedEventsVia(func(path string) ([]byte, error) {
+		return personGet(&http.Client{Timeout: 3 * time.Second}, s.r.dispatch.base, "step-records", path)
+	})
+}
+
+func (s *obligationScenario) roleFailedEventsVia(read func(path string) ([]byte, error)) ([]roleFailedEvent, bool) {
 	t := s.t
 	t.Helper()
-	raw, err := personGet(&http.Client{Timeout: 3 * time.Second}, s.r.dispatch.base, "step-records", "/api/v2/issues/"+s.root+"/events?sort=-seq&limit=100")
+	raw, err := read("/api/v2/issues/" + s.root + "/events?sort=-seq&limit=100")
 	if err != nil {
 		t.Logf("read the events of %s: %v", s.root, err)
 		return nil, false
@@ -372,6 +417,23 @@ func (s *obligationScenario) readRoleFailedEvents() ([]roleFailedEvent, bool) {
 		failed = append(failed, payload)
 	}
 	return failed, true
+}
+
+func (s *obligationScenario) failuresOfC(events []roleFailedEvent) []roleFailedEvent {
+	want := s.failure.payload
+	var matched []roleFailedEvent
+	for _, event := range events {
+		if event.Role == string(want.Role) && event.Task == want.Task && event.Launch == want.Launch && event.Kind == want.Kind {
+			matched = append(matched, event)
+		}
+	}
+	return matched
+}
+
+func (s *obligationScenario) isTheCommittedFailure(got roleFailedEvent) bool {
+	want := s.failure.payload
+	return got.Key == s.root && got.Session == want.Session && got.Cause == want.Cause && got.Detail == want.Detail &&
+		got.At != nil && got.At.Equal(want.At)
 }
 
 func (s *obligationScenario) explainMissingFailure() {
@@ -429,12 +491,7 @@ func (s *obligationScenario) crashBeforeTheFailureIsSent() {
 	var recovered []roleFailedEvent
 	held := func() bool {
 		events, ok := s.readRoleFailedEvents()
-		recovered = nil
-		for _, event := range events {
-			if event.Role == string(want.Role) && event.Task == want.Task && event.Launch == want.Launch && event.Kind == want.Kind {
-				recovered = append(recovered, event)
-			}
-		}
+		recovered = s.failuresOfC(events)
 		return ok && len(recovered) != 0
 	}
 	if !testwait.Holds(20*time.Second, 100*time.Millisecond, held) {
@@ -442,8 +499,7 @@ func (s *obligationScenario) crashBeforeTheFailureIsSent() {
 		t.Fatalf("gave up waiting for Dispatch to hold the recovered failure of c: it holds %+v", s.roleFailedEvents())
 	}
 	got := recovered[0]
-	if len(recovered) != 1 || got.Key != s.root || got.Session != want.Session || got.Cause != want.Cause || got.Detail != want.Detail ||
-		got.At == nil || !got.At.Equal(want.At) {
+	if len(recovered) != 1 || !s.isTheCommittedFailure(got) {
 		t.Fatalf("Dispatch holds %+v for the failure of c after the restart, want one record equal to the committed %+v", recovered, want)
 	}
 	testwait.Eventually(t, "the outbox row of c's failure to settle once", func() bool {
@@ -603,19 +659,26 @@ func (s *obligationScenario) authorizeTheNextArchitects() {
 	}
 	for _, issue := range []string{s.root, s.backlog, s.icebox} {
 		ref := "dispatch://" + issue + "/ask/" + s.asks[issue]
-		named := regexp.MustCompile(regexp.QuoteMeta(ref) + ` \(ask-answered by [^)]*step-records\)`)
+		named := regexp.MustCompile(regexp.QuoteMeta("dispatch://"+issue+"/ask/") + `(` + regexp.QuoteMeta(s.asks[issue]) + `) \(ask-answered by [^)]*step-records\)`)
 		if issue == s.root {
-			named = regexp.MustCompile(regexp.QuoteMeta(s.asks[issue]))
+			named = regexp.MustCompile(`(` + regexp.QuoteMeta(s.asks[issue]) + `)`)
 		}
+		var told string
 		testwait.Eventually(t, "the next architect of "+issue+" to be given the answer "+ref, func() bool {
-			return slices.ContainsFunc(s.heardBy(issue), func(p shimwire.Prompt) bool { return named.MatchString(p.Message) })
+			for _, p := range s.heardBy(issue) {
+				if found := named.FindStringSubmatch(p.Message); found != nil {
+					told = found[1]
+					return true
+				}
+			}
+			return false
 		})
-		if ask, found := s.askOf(issue, s.asks[issue]); !found || ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil ||
-			*ask.Answer.Text != "Keep the first layout." {
-			t.Fatalf("the ask %s the next architect of %s was given is %+v, want the person's saved answer", ref, issue, ask)
+		next := s.signIn(r.claims[r.tokenOf(issue, claim.RoleArchitect)].session)
+		s.followTheAnswer(next, issue, told)
+		if issue == s.root {
+			s.readTheRecoveredFailure(next)
 		}
-		next := r.claims[r.tokenOf(issue, claim.RoleArchitect)]
-		t.Logf("the next architect of %s in session %s heard %d prompts: %+v", issue, next.session, len(s.heardBy(issue)), s.heardBy(issue))
+		t.Logf("the next architect of %s in session %s heard %d prompts: %+v", issue, next.id, len(s.heardBy(issue)), s.heardBy(issue))
 	}
 	if next := r.claims[s.architect]; next.session == s.session {
 		t.Logf("the next architect of %s resumed the stopped session %s", s.root, s.session)
@@ -655,4 +718,34 @@ func (s *obligationScenario) joinNextArchitect(issue string, before int) {
 	r.holdArchitectPrompt = s.hear(issue)
 	r.agentOf(lastLaunch(t, r.rt, token))
 	r.holdArchitectPrompt = nil
+}
+
+func (s *obligationScenario) followTheAnswer(next signedSession, issue, told string) {
+	t := s.t
+	t.Helper()
+	status, raw := next.do(t, s.r.dispatch.base, http.MethodGet, "/api/v2/asks/"+told, nil)
+	var read struct {
+		ID       string `json:"id"`
+		IssueKey string `json:"issue_key"`
+		State    string `json:"state"`
+		Answer   *struct {
+			Text *string `json:"text"`
+		} `json:"answer"`
+	}
+	if status != http.StatusOK || json.Unmarshal(raw, &read) != nil || read.ID != s.asks[issue] || read.IssueKey != issue ||
+		read.State != "answered" || read.Answer == nil || read.Answer.Text == nil || *read.Answer.Text != "Keep the first layout." {
+		t.Fatalf("the next architect of %s in session %s followed the ask %s it was told and read %d %s, want the person's saved answer to %s",
+			issue, next.id, told, status, raw, s.asks[issue])
+	}
+}
+
+func (s *obligationScenario) readTheRecoveredFailure(next signedSession) {
+	t := s.t
+	t.Helper()
+	events, ok := s.roleFailedEventsVia(func(path string) ([]byte, error) { return next.get(s.r.dispatch.base, path) })
+	found := s.failuresOfC(events)
+	if !ok || len(found) != 1 || !s.isTheCommittedFailure(found[0]) {
+		t.Fatalf("the next architect of %s in session %s reads the role failures %+v, want the one recovered failure of c equal to the committed %+v",
+			s.root, next.id, events, s.failure.payload)
+	}
 }
