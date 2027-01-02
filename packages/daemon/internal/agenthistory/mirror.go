@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/registrywrite"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -30,7 +29,10 @@ const (
 	registryTime   = "2006-01-02T15:04:05.000Z07:00"
 )
 
-var keySafe = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var (
+	keySafe     = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	harnessName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+)
 
 type Entry = listenerwire.LegionAgentEntry
 
@@ -41,9 +43,7 @@ func entryOf(row store.AgentConversation) (Entry, string) {
 	if !agentTokenOfRole(row.Token, row.Project, row.Issue, row.Role) {
 		return Entry{}, fmt.Sprintf("its token %s names no agent of role %s on project %s and issue %s", row.Token, row.Role, row.Project, row.Issue)
 	}
-	switch row.Harness {
-	case runtime.BackendOmp, runtime.BackendClaude, runtime.BackendCodex:
-	default:
+	if !harnessName.MatchString(string(row.Harness)) {
 		return Entry{}, fmt.Sprintf("its harness %q is unsupported", row.Harness)
 	}
 	return Entry{

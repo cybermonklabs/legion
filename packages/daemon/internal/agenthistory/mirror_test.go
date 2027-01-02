@@ -373,11 +373,11 @@ func TestEntryOfPreservesNumberedAgentTokenAndRejectsMismatchedClaims(t *testing
 	}
 }
 
-func TestTheMirrorKeepsKnownHarnessesAndRefusesAnUnknownOne(t *testing.T) {
+func TestTheMirrorKeepsEachProgramNameAndRefusesWhatIsNone(t *testing.T) {
 	t.Parallel()
 	listener, server := newStandIn(t)
 	st := &fakeStore{}
-	for i, harness := range []runtime.Backend{"unknown-backend", "omp", "claude", "codex"} {
+	for i, harness := range []runtime.Backend{"unknown-backend", "omp", "claude", "codex", "goose_acp"} {
 		row := testerRow(t, "ses-"+string(harness), i)
 		row.Harness = harness
 		st.rows = append(st.rows, row)
@@ -394,7 +394,7 @@ func TestTheMirrorKeepsKnownHarnessesAndRefusesAnUnknownOne(t *testing.T) {
 			got = append(got, entry.SessionID+":"+entry.Harness)
 		}
 	}
-	if want := []string{"ses-omp:omp", "ses-claude:claude", "ses-codex:codex"}; !slices.Equal(got, want) {
+	if want := []string{"ses-omp:omp", "ses-claude:claude", "ses-codex:codex", "ses-goose_acp:goose_acp"}; !slices.Equal(got, want) {
 		t.Errorf("mirrored conversations = %v, want %v", got, want)
 	}
 	if lines := log.lines("does not write the conversation", "session=ses-unknown-backend"); len(lines) != 1 {

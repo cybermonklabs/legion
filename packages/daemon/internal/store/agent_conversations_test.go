@@ -82,6 +82,22 @@ func TestARegistrationRecordsItsConversationAndNothingAClaimDoesDeletesIt(t *tes
 	}
 }
 
+func TestAConversationOfAProgramThatAFileDescribesIsRecorded(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	if _, err := st.Migrate(t.Context()); err != nil {
+		t.Fatalf("make the store: %v", err)
+	}
+	row := testerConversation("019a2e51-f158-78d3-8cce-c93ee37ddc8f", at(1))
+	row.Harness = "goose_acp"
+	written, err := st.RegisterConversation(t.Context(), row)
+	if err != nil {
+		t.Fatalf("register a conversation of %s: %v", row.Harness, err)
+	}
+	row.Source = ConversationRegistered
+	sameConversation(t, written, row)
+}
+
 func TestTheCodexConversationMigrationKeepsEveryHarnessAcrossRollback(t *testing.T) {
 	t.Parallel()
 	const version = 20261226063429

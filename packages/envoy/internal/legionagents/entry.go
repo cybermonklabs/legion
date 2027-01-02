@@ -18,8 +18,6 @@ type Entry = listenerwire.LegionAgentEntry
 
 type Agent = listenerwire.LegionAgent
 
-var Harnesses = []string{"omp", "claude", "codex"}
-
 const MaxBatch = 256
 
 const (
@@ -34,6 +32,7 @@ var (
 	sessionIDPattern    = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	projectTokenPattern = regexp.MustCompile(`^[a-z0-9]+$`)
 	issueKeyPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[0-9]+$`)
+	harnessPattern      = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
 )
 
 var ErrInvalid = errors.New("invalid legion agent")
@@ -191,8 +190,8 @@ func validateDescription(entry Entry) error {
 	if len(entry.Title) > maxTitleBytes {
 		return invalid("title is %d bytes, past %d", len(entry.Title), maxTitleBytes)
 	}
-	if !slices.Contains(Harnesses, entry.Harness) {
-		return invalid("harness %q is not one of %s", entry.Harness, strings.Join(Harnesses, ", "))
+	if !harnessPattern.MatchString(entry.Harness) {
+		return invalid("harness %q is not the name of an agent program", entry.Harness)
 	}
 	if !isUTCTimestamp(entry.StartedAt) {
 		return invalid("started_at %q is not an RFC 3339 UTC time (2026-10-26T03:15:00Z)", entry.StartedAt)

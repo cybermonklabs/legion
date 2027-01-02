@@ -166,7 +166,7 @@ func TestAnEntryRoundTripsThroughEveryRead(t *testing.T) {
 
 func TestAKnownHarnessRoundTripsUnderItsIssueAndClaim(t *testing.T) {
 	r := openRegistry(t)
-	for i, harness := range []string{"omp", "claude", "codex"} {
+	for i, harness := range []string{"omp", "claude", "codex", "goose_acp"} {
 		entry := agent("infra", "INFRA-448", "implementer", "ses-"+harness, "2026-10-26T03:15:00Z")
 		entry.RoleToken += "-" + strconv.Itoa(i+2)
 		entry.Harness = harness
@@ -180,14 +180,14 @@ func TestAKnownHarnessRoundTripsUnderItsIssueAndClaim(t *testing.T) {
 		}
 	}
 	byIssue, err := r.store.ByIssue(ctx(t), "INFRA-448")
-	if err != nil || len(byIssue) != 3 {
-		t.Fatalf("issue holds %#v, %v; want all three sessions", byIssue, err)
+	if err != nil || len(byIssue) != 4 {
+		t.Fatalf("issue holds %#v, %v; want all four sessions", byIssue, err)
 	}
 	got := map[string]string{}
 	for _, entry := range byIssue {
 		got[entry.SessionID] = entry.Harness
 	}
-	for _, harness := range []string{"omp", "claude", "codex"} {
+	for _, harness := range []string{"omp", "claude", "codex", "goose_acp"} {
 		if got["ses-"+harness] != harness {
 			t.Errorf("issue holds %v, want session ses-%s with harness %s", got, harness, harness)
 		}

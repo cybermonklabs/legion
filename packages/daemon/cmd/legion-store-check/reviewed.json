@@ -539,6 +539,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "agent_conversations_programs",
+      "sha256": "f6d23008eb73115024460736a23fb5a764b3feca458ed9f65894d3c4ca90c84e",
+      "effect": "adds"
     }
   ],
   "maps": {
