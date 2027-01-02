@@ -27,17 +27,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func init() {
 	runTests = func(m *testing.M) int {
 		const processes = 2
-		return storetest.RunProcesses(processes, processes, func(int) int {
-			return cmdtest.Main(m)
-		}, false)
+		if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
+			return 1
+		}
+		return cmdtest.Main(m)
 	}
 }
 
@@ -52,7 +53,7 @@ var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?
 
 func TestHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	t.Run("the listener reaches healthy and every session registration is refused by name", func(t *testing.T) {
 		t.Parallel()
 		seed, server, uri := startHostGrantServer(t, listener, core.HostPermissions(liveMachineID))
@@ -103,9 +104,9 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 		seed, server, uri := startHostGrantServer(t, listener, grant)
 		served := cmdtest.HoldPort(t)
 		process := startListenerConfig(t, listener, uri, seed, served, core.ListenerConfig{MachineID: liveMachineID, HostListener: true})
-		requireFailedExitNeverHealthy(t, process, served.Port)
+		requireRetryingNeverHealthy(t, process, served.Port)
 		output := process.Output.String()
-		require.Contains(t, output, "subscribe refused, shutting down")
+		require.NotContains(t, output, "subscribe refused, shutting down")
 		logged := violationsOnceLogged(t, server, removed)
 		for _, v := range logged {
 			require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
@@ -117,7 +118,7 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener", "-ldflags", "-X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms")
+	listener := buildTestListener(t, "-X main.relayPauseFirstBuild=250ms", "-X main.relayReceiptWaitBuild=500ms")
 	seed, server, uri := startSplitServer(t)
 	process, port := startListener(t, listener, uri, seed)
 	t.Logf("healthy /healthz body: %s", requireHealthy(t, process, port, listenerHealthy))
@@ -219,7 +220,7 @@ func TestListenerPermissionsOpenTheListenerStateBucketOnRealServers(t *testing.T
 
 func TestListenerHostPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
-	listener := buildEnvoyCommand(t, "listener")
+	listener := buildTestListener(t)
 	seed, server, uri := startSplitGrantServer(t, core.ListenerHostPermissions(liveMachineID))
 	held := cmdtest.HoldPort(t)
 	port := held.Port
@@ -342,6 +343,12 @@ func buildEnvoyCommand(t *testing.T, name string, flags ...string) string {
 	return cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-" + name, Dir: filepath.Join("..", "..", "cmd", name), Flags: flags})
 }
 
+func buildTestListener(t *testing.T, flags ...string) string {
+	t.Helper()
+	flags = append([]string{"-X main.storeRequestWaitBuild=2h0m0s"}, flags...)
+	return buildEnvoyCommand(t, "listener", "-ldflags", strings.Join(flags, " "))
+}
+
 func startGrantServer(t *testing.T, grant core.Permissions, extra ...core.User) (string, *releaseServer, string) {
 	t.Helper()
 	seed, public := testnats.User(t)
@@ -384,7 +391,7 @@ func liveOperator(t *testing.T) (string, core.User) {
 
 func provisionAsOperator(t *testing.T, uri, seed string) {
 	t.Helper()
-	conn, err := testnats.ConnectSeed(t, uri, seed)
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed)
 	require.NoError(t, err)
 	defer conn.Close()
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -393,7 +400,7 @@ func provisionAsOperator(t *testing.T, uri, seed string) {
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})
-	require.NoError(t, bustest.Provision(conn, 1), "provision %s with the buckets a listener copies", uri)
+	require.NoError(t, bustest.ProvisionOn(t, conn, 1), "provision %s with the operator-managed buckets", uri)
 }
 
 func startListener(t *testing.T, binary, uri, seed string) (*cmdtest.Process, int) {
@@ -455,27 +462,28 @@ func requireHealthy(t *testing.T, process *cmdtest.Process, port int, healthy fu
 	}).body
 }
 
-func requireFailedExitNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
+func requireRetryingNeverHealthy(t *testing.T, process *cmdtest.Process, port int) {
 	t.Helper()
+	const refusal = `"level":"ERROR","msg":"durable consumer refused by the NATS grant; retrying"`
 	ctx := testwait.Context(t)
-	testwait.Until(t, "the listener to exit without answering healthy on /healthz", func() (*cmdtest.LockedBuffer, bool) {
+	var status int
+	var body string
+	testwait.Until(t, "the listener to retry its refused create without answering healthy on /healthz", func() (string, bool) {
+		output := process.Output.String()
 		select {
 		case <-process.Exited:
-			return process.Output, true
+			t.Fatalf("the listener exited instead of retrying its refused create:\n%s", output)
 		default:
 		}
-		status, body, err := healthz(ctx, port)
-		if err == nil && listenerHealthy(status, body) {
-			t.Fatalf("the listener answered \"healthy\": %s", body)
+		var err error
+		status, body, err = healthz(ctx, port)
+		if err != nil {
+			return output, false
 		}
-		if strings.Contains(process.Output.String(), "subscribe failed, retrying") {
-			t.Fatalf("the listener tries the bind again rather than exiting:\n%s", process.Output.String())
-		}
-		return process.Output, false
+		require.False(t, listenerHealthy(status, body), "the listener answered healthy: %s\n%s", body, output)
+		return output, strings.Count(output, refusal) >= 2
 	})
-	output := process.Output.String()
-	require.NotEqual(t, 0, process.Cmd.ProcessState.ExitCode(), "the listener exited successfully:\n%s", output)
-	require.NotContains(t, output, "subscribe failed, retrying")
+	require.Equal(t, http.StatusServiceUnavailable, status, "the listener's /healthz after its refused create was retried: %s\n%s", body, process.Output.String())
 }
 
 func postListener(t *testing.T, process *cmdtest.Process, port int, path, body string) string {
@@ -639,7 +647,7 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 		TraceID:        "trace-evt-session-consumer",
 	}
 	require.NoError(t, owner.Publish(item))
-	pull, err := consumers.Pull(ctx, liveSession, start.Name)
+	pull, err := consumers.Pull(ctx, liveSession, start.Name, nil)
 	require.NoError(t, err)
 	msg, err := pull.Next(ctx)
 	require.NoError(t, err)
@@ -661,12 +669,22 @@ func TestListenerPermissionsManageSessionConsumersOnRealServers(t *testing.T) {
 	unacked.SourceEventID = unacked.EventID
 	unacked.DedupeKey = "permissions-live-test." + unacked.EventID
 	require.NoError(t, owner.Publish(unacked))
-	pull, err = consumers.Pull(ctx, liveSession, restarted.Name)
+	pull, err = consumers.Pull(ctx, liveSession, restarted.Name, nil)
 	require.NoError(t, err)
 	held, err := pull.Next(ctx)
 	require.NoError(t, err)
 	require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
 	pull.Stop()
+	requeued, err := consumers.RestartAtFloor(ctx, liveSession, filters)
+	require.NoError(t, err)
+	require.Equal(t, 1, requeued.Requeued)
+	require.False(t, requeued.Created)
+	pull, err = consumers.Pull(ctx, liveSession, requeued.Name, nil, bus.PullRequeued(requeued.Requeued+1))
+	require.NoError(t, err)
+	t.Cleanup(pull.Stop)
+	held, err = pull.Next(ctx)
+	require.NoError(t, err)
+	require.Equal(t, msg.StreamSeq+1, held.StreamSeq)
 	recreated, err := consumers.RestartAtFloor(ctx, liveSession, filters)
 	require.NoError(t, err)
 	require.True(t, recreated.Created)

@@ -45,6 +45,7 @@ func lastBySubject(t *testing.T, conn *natsgo.Conn, stream, subject string) (str
 }
 
 func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
+	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)

@@ -1,10 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
+import type {
+  ArtifactBlock,
+  MyRepliesResponse,
+  MyReplyRow,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, useLocation } from "react-router-dom";
-
 import { api } from "../../../api/client";
 import {
   artifactBlocksQuery,
@@ -12,23 +17,17 @@ import {
   issueResultsQuery,
   referenceTargetsQuery,
 } from "../../../api/queries";
-import type {
-  ArtifactBlock,
-  MyRepliesResponse,
-  MyReplyRow,
-  ReferenceTarget,
-} from "../../../api/types";
-import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
+import { KeymapProvider } from "../../../components/KeymapProvider";
+import { dashboardRepliesQuery } from "../../dashboard/unread-replies";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
 import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
-import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
-import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
+import { CONTROL_LABELS, FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
 import type { Filter } from "../presets";
 import { ProvidersSlot } from "./providers";
 import { ViewRowSlot } from "./view-row";
@@ -103,7 +102,6 @@ function answerReads() {
     comments: spyOn(api, "listComments").mockResolvedValue(TWO_THREADS as never),
     coverage: spyOn(api, "getIssueCoverage").mockResolvedValue({ requirements: [] } as never),
     decisions: spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([] as never),
     names: spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] } as never),
     replies: spyOn(api, "listMyReplies").mockResolvedValue(unreadReplies([])),
     results: spyOn(api, "getIssueResults").mockResolvedValue({ checks: [] } as never),
@@ -111,7 +109,11 @@ function answerReads() {
   };
 }
 
-function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")) {
+function renderViewRow(
+  client: QueryClient,
+  path = presetPath(KEY, "conversation"),
+  contentsPaned = true
+) {
   const issue = issueDetails();
   const route = { key: issue.key, kind: "conversation" } as const;
   return render(
@@ -119,7 +121,7 @@ function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation
       <QueryClientProvider client={client}>
         <KeymapProvider>
           <ProvidersSlot issue={issue} route={route}>
-            <ViewRowSlot issue={issue} route={route} />
+            <ViewRowSlot contentsPaned={contentsPaned} issue={issue} route={route} />
           </ProvidersSlot>
         </KeymapProvider>
       </QueryClientProvider>
@@ -129,8 +131,8 @@ function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation
 
 function drawnCounts(container: HTMLElement): Record<string, string> {
   return Object.fromEntries(
-    [...container.querySelectorAll<HTMLElement>("[data-preset-count]")].map((count) => [
-      count.dataset.presetCount ?? "",
+    [...container.querySelectorAll<HTMLElement>("[data-signal-count]")].map((count) => [
+      count.dataset.signalCount ?? "",
       count.textContent ?? "",
     ])
   );
@@ -149,7 +151,7 @@ function AddressedViewRow(): ReactNode {
   if (route === undefined || issue === undefined) return null;
   return (
     <ProvidersSlot issue={issue} route={route}>
-      <ViewRowSlot issue={issue} route={route} />
+      <ViewRowSlot contentsPaned issue={issue} route={route} />
     </ProvidersSlot>
   );
 }
@@ -261,7 +263,7 @@ test("the view row draws no count, unit word or flag while a read of the tree is
     expect(client.isFetching({ queryKey: ["asks", KEY] }), "the asks' read is not out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the asks' read out").toEqual({});
     expect(
-      view.container.querySelector("[data-preset-flag]"),
+      view.container.querySelector("[data-signal-flag]"),
       "the row drew a flag with the asks' read out"
     ).toBeNull();
     expect(
@@ -595,6 +597,31 @@ test("with no filter the view row draws the real counts while the names read is 
     ).toBe(1);
   } finally {
     view.unmount();
+    restoreMatchMedia();
+    for (const spy of Object.values(reads)) spy.mockRestore();
+  }
+});
+
+test("with the Contents column closed, Conversation draws one control beside Outline, and another view keeps the toolbar", async () => {
+  const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+  const reads = answerReads();
+  const outline = { name: CONTROL_LABELS.outline };
+  const conversation = renderViewRow(newClient(), presetPath(KEY, "conversation"), false);
+  try {
+    expect(conversation.getByRole("button", outline)).toBeInTheDocument();
+    expect(conversation.queryByRole("toolbar")).toBeNull();
+    expect(conversation.getByTestId("issue-presets")).toHaveTextContent(PRESET_NAMES.conversation);
+    conversation.unmount();
+
+    const spec = renderViewRow(newClient(), presetPath(KEY, "spec"), false);
+    try {
+      expect(spec.getByRole("toolbar")).toBeInTheDocument();
+      expect(spec.queryByRole("button", outline)).toBeNull();
+    } finally {
+      spec.unmount();
+    }
+  } finally {
+    conversation.unmount();
     restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }

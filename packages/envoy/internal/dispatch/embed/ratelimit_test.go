@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package embed
 
 import (
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"golang.org/x/time/rate"
 )
 
 type countingEmbedder struct {
@@ -39,6 +42,13 @@ func (c *countingEmbedder) Embed(_ context.Context, texts []string, _ InputType)
 		return nil, err
 	}
 	return make([][]float32, len(texts)), nil
+}
+
+func (r *RateLimitedEmbedder) setInterval(d time.Duration) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.interval = d
+	r.limiter.SetLimitAt(r.clock.Now(), rate.Every(d))
 }
 
 var paceStart = time.Date(2026, time.November, 5, 3, 0, 0, 0, time.UTC)
@@ -216,15 +226,18 @@ func TestRateLimitedEmbedderLeavesThePaceAfterACallThatRanOutOfTime(t *testing.T
 }
 
 func TestRateLimitedEmbedderBackOffHalvesTheRate(t *testing.T) {
-	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
-	limiter.BackOff()
-	if got := limiter.Interval(); got != 2*rateLimitFloor {
-		t.Fatalf("Interval() after one BackOff = %v, want %v", got, 2*rateLimitFloor)
+	want := []time.Duration{
+		750 * time.Millisecond, 1500 * time.Millisecond, 3 * time.Second, 6 * time.Second, 12 * time.Second, 24 * time.Second,
+		48 * time.Second, 96 * time.Second, 192 * time.Second, 5 * time.Minute, 5 * time.Minute,
 	}
-	limiter.setInterval(retry.MaxDelay)
-	limiter.BackOff()
-	if got := limiter.Interval(); got != retry.MaxDelay {
-		t.Fatalf("Interval() after BackOff at the ceiling = %v, want %v", got, retry.MaxDelay)
+	limiter := NewRateLimitedEmbedder(&countingEmbedder{}, clock.Real())
+	var got []time.Duration
+	for range want {
+		got = append(got, limiter.Interval())
+		limiter.BackOff()
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("Interval() before each of %d BackOffs = %v, want %v", len(want), got, want)
 	}
 }
 

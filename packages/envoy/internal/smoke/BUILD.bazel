@@ -13,8 +13,13 @@ go_test(
     size = "medium",  # keep
     srcs = [
         "archive_test.go",
+        "auditreader_test.go",
+        "catchup_test.go",
         "envoyinfra_test.go",
+        "fanout_test.go",
+        "faultproxy_test.go",
         "listener_test.go",
+        "program_test.go",
         "rdsbundle_test.go",
     ],
     args = ["-test.v"],  # keep
@@ -45,6 +50,7 @@ go_test(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testimage",
@@ -52,7 +58,8 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
-        "@com_github_docker_docker//api/types/container",
+        "//packages/envoy/roundtrip",
+        "@com_github_moby_moby_api//types/container",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
         "@com_github_testcontainers_testcontainers_go//exec",

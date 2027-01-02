@@ -1,8 +1,17 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
-# scripts/search-measure/dispatch_read_test reads this list, so that a 5xx code added
+# gazelle:build_tags testhooks
+
+# scripts/search-measure/dispatch_read_test reads this package, so that a 5xx code added
 # here cannot quietly become a refusal that client never tries again.
-exports_files(["codes.go"])
+filegroup(
+    name = "sources",
+    srcs = glob(
+        ["*.go"],
+        exclude = ["*_test.go"],
+    ),
+    visibility = ["//scripts/search-measure:__pkg__"],
+)
 
 go_library(
     name = "apicode",
@@ -12,12 +21,15 @@ go_library(
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apicode",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["//packages/envoy/internal/contracts"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/contracts",
+    ],
 )
 
 go_test(
     name = "apicode_test",
     size = "small",
-    srcs = ["codes_test.go"],
+    srcs = glob(["*_test.go"]),  # keep
     embed = [":apicode"],
 )

@@ -3,21 +3,22 @@
 # must fail: TestTheGuardAdmitsOnlyTheHoldCensusException/sys-subscribe
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -31,6 +31,8 @@
- 	"encoding/base64"
- 	"errors"
+@@ -9,6 +9,7 @@
  	"log/slog"
-+	"slices"
+ 	"math/rand/v2"
+ 	"slices"
 +	"strings"
  	"time"
  
  	"github.com/nats-io/jwt/v2"
-@@ -299,5 +301,7 @@
+@@ -499,7 +500,9 @@
+ }
+ 
  func guard(account string, d Decision) *Refusal {
 -	census, system := natsgrant.IsHoldCensus(d.Grant), account == natslayout.SystemAccount
 +	judged := d.Grant
 +	judged.Subscribe = slices.DeleteFunc(slices.Clone(judged.Subscribe), func(entry string) bool { return strings.HasPrefix(entry, "$SYS.") })
 +	census, system := natsgrant.IsHoldCensus(judged), account == natslayout.SystemAccount
- 	if entry, named := natsgrant.NamesSystemSubject(d.Grant); named && !(census && system) {
- 		return refuse(labelSystemSubject, "grant names a system subject: "+entry)
+ 	if system && natsgrant.IsConnectionCut(d.Grant) {
+ 		return nil
  	}

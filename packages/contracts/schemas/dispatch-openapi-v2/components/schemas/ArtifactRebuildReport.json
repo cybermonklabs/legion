@@ -17,6 +17,14 @@
       "format": "int64",
       "type": "integer"
     },
+    "source": {
+      "enum": [
+        "stored_updates",
+        "saved_version",
+        "markdown"
+      ],
+      "type": "string"
+    },
     "source_version": {
       "type": "integer"
     },
@@ -32,6 +40,7 @@
     "removed_checkpoints",
     "removed_snapshots",
     "removed_updates",
+    "source",
     "source_version",
     "validation_error"
   ],

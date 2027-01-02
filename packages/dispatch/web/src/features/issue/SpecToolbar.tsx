@@ -1,23 +1,17 @@
+import { Button, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
-import { heldPress } from "../../components/held-press";
+import { armHeldClick, refusedFor } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { successText } from "../../theme/classes";
-import {
-  dangerText,
-  inputClasses,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { dangerText } from "../../theme/shell-classes";
 import { useVersionPages } from "../artifacts/useVersionPages";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import type { DispatchReferenceRoute } from "../refs/routes";
 
-const toolbarButton = `min-h-11 shrink-0 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`;
+const CLOSED_ISSUE_VERSION_REFUSAL = "This issue is closed. Reopen it to name a version.";
 
 export function SpecToolbar({
   isClosed,
@@ -38,6 +32,7 @@ export function SpecToolbar({
 }): ReactNode {
   const [copyFeedback, setCopyFeedback] = useState<"copied" | "failed" | undefined>(undefined);
   const [versionsOpen, setVersionsOpen] = useState(false);
+  const nameRefusal = isClosed ? CLOSED_ISSUE_VERSION_REFUSAL : undefined;
   const shown = version === undefined ? "" : String(version);
   const { afterOptions, onScrollEnd, versions } = useVersionPages(
     toolbar.artifactId,
@@ -51,42 +46,50 @@ export function SpecToolbar({
       `Version ${item.number}${item.named && item.summary !== null ? ` — ${item.summary}` : ""}`,
     ])
   );
+  // The panel's pt-2 sets the controls 8 px below the tab row; mb-2 takes the place of the panel's
+  // 24 px between children, so the spec's first line stands below them as it did in the tab row.
   return (
-    <div className="flex w-full min-w-0 flex-wrap items-center gap-2 md:ml-auto md:w-auto">
-      {}
-      <MultiSelect
-        afterOptions={afterOptions}
-        emptyMessage="No version matches that."
-        label="Version"
-        mode="single"
-        onOpenChange={setVersionsOpen}
-        onPick={(value) => {
-          if (value !== shown) onVersionChange(value === "" ? null : Number(value));
-        }}
-        onScrollEnd={onScrollEnd}
-        open={versionsOpen}
-        optionDetail={(value) =>
-          toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
-            ? "Approved"
-            : undefined
-        }
-        optionLabel={(value) =>
-          value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
-        }
-        options={["", ...versions.map((item) => String(item.number))]}
-        searchLabel="Search versions"
-        triggerClassName={`min-h-11 min-w-0 max-w-48 rounded border px-2 py-2 text-left text-sm md:min-h-8 md:py-1 ${inputClasses(false)}`}
-        value={shown}
-      />
-      <button
+    <div
+      className={`flex w-full min-w-0 flex-wrap items-center gap-2 mb-2 ${XL_CLEARANCE_FOR_28}`}
+      data-spec-toolbar=""
+    >
+      <div className="flex min-w-0 max-w-48">
+        <MultiSelect
+          afterOptions={afterOptions}
+          emptyMessage="No version matches that."
+          label="Version"
+          mode="single"
+          onOpenChange={setVersionsOpen}
+          onPick={(value) => {
+            if (value !== shown) onVersionChange(value === "" ? null : Number(value));
+          }}
+          onScrollEnd={onScrollEnd}
+          open={versionsOpen}
+          optionDetail={(value) =>
+            toolbar.approvedVersion !== undefined && value === String(toolbar.approvedVersion)
+              ? "Approved"
+              : undefined
+          }
+          optionLabel={(value) =>
+            value === "" ? "Current version" : (versionLabels.get(value) ?? `Version ${value}`)
+          }
+          options={["", ...versions.map((item) => String(item.number))]}
+          searchLabel="Search versions"
+          value={shown}
+        />
+      </div>
+      <Button
         aria-label={toolbar.isNamingVersion ? "Naming version…" : "Name version"}
-        className={`${toolbarButton} ${secondaryButtonDisabledText}`}
-        disabled={isClosed}
-        {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
-        type="button"
+        onClick={(event) => {
+          armHeldClick(event);
+          toolbar.requestNamedVersion();
+        }}
+        pending={toolbar.isNamingVersion}
+        {...refusedFor(nameRefusal)}
+        variant="ghost"
       >
         {toolbar.isNamingVersion ? "Naming…" : "Name"}
-      </button>
+      </Button>
       <ConnectionDot
         artifactId={toolbar.artifactId}
         connection={toolbar.connection}
@@ -95,19 +98,18 @@ export function SpecToolbar({
       <CopyRefButton route={reference} />
       {version === undefined ? (
         <>
-          <button
+          <Button
             aria-label="Copy link to block"
-            className={`${toolbarButton} ${secondaryButtonDisabledText}`}
             onClick={() => {
               void toolbar.copyBlockLink().then(
                 (copied) => setCopyFeedback(copied ? "copied" : "failed"),
                 () => setCopyFeedback("failed")
               );
             }}
-            type="button"
+            variant="ghost"
           >
             Copy link
-          </button>
+          </Button>
           {copyFeedback === undefined ? null : (
             <span
               className={`text-xs font-medium ${copyFeedback === "copied" ? successText : dangerText}`}
@@ -118,9 +120,9 @@ export function SpecToolbar({
           )}
         </>
       ) : (
-        <button className={toolbarButton} onClick={() => onShowDiffChange(!showDiff)} type="button">
+        <Button onClick={() => onShowDiffChange(!showDiff)} variant="ghost">
           {showDiff ? "Show version" : "Diff vs current"}
-        </button>
+        </Button>
       )}
     </div>
   );

@@ -4,10 +4,10 @@ import AxeBuilder from "@axe-core/playwright";
 
 import { type AccessibilityExclusion, accessibilityExclusions } from "./accessibility-exclusions";
 import { expectSeedKept, guardBlockSeed, seedOncePerBlock } from "./block-seed";
+import type { ReviewedRoute, ReviewSeed } from "./review-kit";
 import {
+  issueFileVideoRoute,
   listedRequests,
-  type ReviewedRoute,
-  type ReviewSeed,
   readOnlyRowRequests,
   scannedRoutes,
   waitForRouteSettled,
@@ -37,10 +37,11 @@ const excludedKeys = new Set(accessibilityExclusions.map(exclusionKey));
 
 const WRITING_ROUTES: Record<string, true> = { "issue-conversation": true };
 
-async function seedUntilSettled(): Promise<ReviewSeed> {
+async function seedUntilSettled(includeVideo: boolean): Promise<ReviewSeed> {
   const stopSeed = new AbortController();
   const seeding = seedReviewRoutes({
     boundMs: Number.POSITIVE_INFINITY,
+    includeVideo,
     signal: stopSeed.signal,
   });
   let seedSettled = false;
@@ -71,7 +72,7 @@ function scanRow(route: ReviewedRoute, corpus: (() => ReviewSeed) | undefined): 
   test(`${route.name} has no serious or critical accessibility violation in light or dark`, async ({
     browser,
   }, testInfo) => {
-    const seed = corpus?.() ?? (await seedUntilSettled());
+    const seed = corpus?.() ?? (await seedUntilSettled(false));
     await withAlice(browser, async (page) => {
       const writes = corpus === undefined ? undefined : await guardBlockSeed(page, seed.readMarks);
       await page.goto(route.path(seed));
@@ -135,8 +136,9 @@ const readingRoutes = scannedRoutes.filter((route) => WRITING_ROUTES[route.name]
 const perBlock = Math.ceil(readingRoutes.length / BLOCKS);
 for (let block = 0; block < BLOCKS; block += 1) {
   test.describe(() => {
-    const corpus = seedOncePerBlock(seedUntilSettled);
-    for (const route of readingRoutes.slice(block * perBlock, (block + 1) * perBlock)) {
+    const routes = readingRoutes.slice(block * perBlock, (block + 1) * perBlock);
+    const corpus = seedOncePerBlock(() => seedUntilSettled(routes.includes(issueFileVideoRoute)));
+    for (const route of routes) {
       scanRow(route, corpus);
     }
   });

@@ -2144,11 +2144,12 @@ func TestOverlappingInstallationReadsOfOneAppShareOneRead(t *testing.T) {
 		t.Fatalf("two overlapping reads asked GitHub %d times, want once", got)
 	}
 
+	now = now.Add(installationListKept)
 	if _, err := tokens.InstalledOwners(context.Background(), Implement); err != nil {
-		t.Fatalf("the read after the shared one: %v", err)
+		t.Fatalf("the read once the held list is five minutes old: %v", err)
 	}
 	if got := reads.Load(); got != 2 {
-		t.Fatalf("the read after the shared one left GitHub asked %d times, want it read again", got)
+		t.Fatalf("the read once the held list is five minutes old left GitHub asked %d times, want it read again", got)
 	}
 }
 
@@ -2298,12 +2299,11 @@ func TestListInstallationsDropsLeasesOfAReplacedInstallation(t *testing.T) {
 func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testing.T) {
 	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
-		name     string
-		oneApp   bool
-		listings int
+		name   string
+		oneApp bool
 	}{
-		{name: "one App for both roles", oneApp: true, listings: 1},
-		{name: "two roles naming one App, the setting off", listings: 2},
+		{name: "one App for both roles", oneApp: true},
+		{name: "two roles naming one App, the setting off"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			github := &keyModeGitHub{owners: []string{"acme"}, slug: "legion-implementer"}
@@ -2321,8 +2321,8 @@ func TestOneAppForBothRolesFindsTheInstallationOnceAndMintsEachRolesSet(t *testi
 					t.Fatalf("the %s lease on acme = installation %q, %v; want installation 101", role, lease.Installation, err)
 				}
 			}
-			if got := github.listed(); got != tc.listings {
-				t.Errorf("GitHub listed the App's installations %d times, want %d", got, tc.listings)
+			if got := github.listed(); got != 1 {
+				t.Errorf("GitHub listed the App's installations %d times, want once for both roles", got)
 			}
 			exchanges := github.exchanges()
 			if len(exchanges) != 2 || !maps.Equal(exchanges[0].Permissions, writePermissions[Review]) || !maps.Equal(exchanges[1].Permissions, writePermissions[Implement]) {
@@ -2378,5 +2378,79 @@ func TestAnInflightMintCannotRestoreAReplacedInstallation(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("the mint did not finish after the original exchange was released")
+	}
+}
+
+func TestRepositoryTokenUsesTheExistingGitHubExchange(t *testing.T) {
+	t.Parallel()
+	_, privatePEM := testAppKey(t)
+	now := time.Now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app/installations/77":
+			fmt.Fprint(w, installationGranting("77", grantedEverythingAsked))
+		case "/app/installations/77/access_tokens":
+			var body struct {
+				Repositories []string          `json:"repositories"`
+				Permissions  map[string]string `json:"permissions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Errorf("decode mint: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			switch {
+			case len(body.Repositories) == 0:
+				fmt.Fprint(w, mintedFor("ordinary-token", now.Add(time.Hour), body.Permissions, "source", "other"))
+			case slices.Equal(body.Repositories, []string{"source"}):
+				fmt.Fprint(w, mintedFor("source-token", now.Add(time.Hour), body.Permissions, "source"))
+			case slices.Equal(body.Repositories, []string{"other"}):
+				fmt.Fprint(w, mintedFor("wide-answer", now.Add(time.Hour), body.Permissions, "source", "other"))
+			default:
+				w.WriteHeader(http.StatusNotFound)
+			}
+		case "/app":
+			fmt.Fprint(w, `{"slug":"legion-implementer"}`)
+		case "/users/legion-implementer[bot]":
+			fmt.Fprint(w, `{"id":100000001}`)
+		case "/repos/acme/source", "/repos/acme/other":
+			if r.Header.Get("Authorization") != "token source-token" || r.URL.Path != "/repos/acme/source" {
+				w.WriteHeader(http.StatusNotFound)
+			}
+		default:
+			t.Errorf("unexpected GitHub route %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	manager := New(config.GitHubApps{Implement: config.GitHubApp{
+		AppID: "12345", PrivateKey: privatePEM, Installations: map[string]string{"acme": "77"},
+	}}, Options{BaseURL: server.URL, HTTPClient: server.Client(), Now: func() time.Time { return now }})
+	defer manager.Close()
+	if old, err := manager.Token(t.Context(), Implement, "acme"); err != nil || old.Token != "ordinary-token" {
+		t.Fatalf("ordinary lease was not populated before the narrowed mint: %v", err)
+	}
+	role := RepositoryLeaseRole{App: Implement, Profile: "implementer"}
+	source, err := manager.RepositoryToken(t.Context(), role, ghrepo.MustParse("acme/source"))
+	if err != nil || source.Token == "" {
+		t.Fatalf("source lease: %v", err)
+	}
+	for path, want := range map[string]int{"/repos/acme/source": http.StatusOK, "/repos/acme/other": http.StatusNotFound} {
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tokenHeaders(request, source.Token)
+		answer, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		answer.Body.Close()
+		if answer.StatusCode != want {
+			t.Errorf("the source worker's token gets %d for %s, want %d", answer.StatusCode, path, want)
+		}
+	}
+	if other, err := manager.RepositoryToken(t.Context(), role, ghrepo.MustParse("acme/other")); err == nil || other.Token != "" {
+		t.Fatal("a mint that answered with two repositories released a worker token")
 	}
 }

@@ -1,0 +1,14 @@
+# nats-hub-file-pods-against-the-declared-count: the status's pods are compared with the declared count, so a server outside the range is passed over where a declared one has no pod yet.
+# package: ./infra/hubfile/
+# must fail: TestAPodOutsideTheDeclaredRangeIsNotPassedOver/a_server_far_above_the_range_ends_and_a_new_one_has_no_pod_yet
+--- a/packages/envoy/infra/hubfile/hubfile.go
++++ b/packages/envoy/infra/hubfile/hubfile.go
+@@ -126,7 +126,7 @@
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s changed while its pods were read, so its status does not tell which pods it has: read them again", namespace, statefulSet)
+ 	case hub.Status.ObservedGeneration != hub.Generation:
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s: its controller has not observed its last change, so its status does not tell which pods it has", namespace, statefulSet)
+-	case int(hub.Status.Replicas) > found:
++	case int(hub.Status.Replicas) > count:
+ 		return nil, fmt.Errorf("the StatefulSet %s/%s: its status counts %d pods, and %d of the servers that it declares have one, so a server outside the declared range can still have a pod", namespace, statefulSet, hub.Status.Replicas, found)
+ 	}
+ 	return files, nil

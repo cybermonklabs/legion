@@ -78,8 +78,8 @@ func TestRowsIndexesTheProjectByKey(t *testing.T) {
 		{Key: "LEGION-901", Project: "LEGION", Status: "done", Blockers: []string{}, Seq: 1},
 	})
 	want := map[string]Row{
-		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}, Seq: 2},
-		"LEGION-901": {Status: "done", Blockers: []string{}, Seq: 1},
+		"LEGION-900": {Status: "todo", Blockers: []string{"LEGION-901"}},
+		"LEGION-901": {Status: "done", Blockers: []string{}},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("Rows = %#v, want %#v", rows, want)
@@ -154,6 +154,73 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 		if got := waitsOf(rows, issue, record.LineFacts{}).Issues; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("an issue in %s (held from %q) waits on %v, want %v", tc.at, tc.from, got, tc.want)
 		}
+	}
+}
+
+func TestShownBlockedNamesDispatchsBlockersOnlyForIssuesItsAnswerHolds(t *testing.T) {
+	const copied, shown = "LEGION-90", "OTHER-7"
+	child := func(key, status string) record.Issue {
+		return record.Issue{Key: key, Tree: "LEGION-1", Phase: phase.Admitted, Status: status}
+	}
+	root := func(key string) record.Issue {
+		return record.Issue{Key: key, Tree: key, Phase: phase.Admitted, Status: "todo"}
+	}
+	readmittedAt := func(seq int64, issue record.Issue) record.Issue {
+		issue.ReadmittedSeq = seq
+		return issue
+	}
+	movedToTodoAt := func(seq int64, issue record.Issue) record.Issue {
+		issue.TodoMoveSeq = seq
+		return issue
+	}
+	seen := record.VisibleBlockers{Revision: 3, Keys: []string{shown}}
+	issues := []record.Issue{
+		root("LEGION-10"), root("LEGION-11"), root("LEGION-12"),
+		child("LEGION-21", "todo"), child("LEGION-22", "in_progress"), child("LEGION-23", "backlog"),
+		root("LEGION-30"), root("LEGION-31"),
+		readmittedAt(4, root("LEGION-13")), readmittedAt(3, root("LEGION-14")), readmittedAt(4, child("LEGION-24", "todo")),
+		movedToTodoAt(4, root("LEGION-15")), movedToTodoAt(3, root("LEGION-16")), movedToTodoAt(4, child("LEGION-25", "todo")),
+	}
+	rows := map[string]Row{copied: {Status: "todo"}}
+	for _, issue := range issues {
+		rows[issue.Key] = Row{Status: issue.Status, Blockers: []string{copied}}
+	}
+	facts := record.LineFacts{VisibleBlockers: map[string]record.VisibleBlockers{
+		"LEGION-10": seen, "LEGION-11": {Revision: 3},
+		"LEGION-21": seen, "LEGION-22": seen, "LEGION-23": seen,
+		"LEGION-30": seen, "LEGION-31": seen,
+		"LEGION-13": seen, "LEGION-14": seen, "LEGION-24": seen,
+		"LEGION-15": seen, "LEGION-16": seen, "LEGION-25": seen,
+	}}
+	line := []record.LineEntry{
+		{Issue: issues[0], Kind: record.LineQueuedRoot},
+		{Issue: issues[1], Kind: record.LineQueuedRoot},
+		{Issue: issues[2], Kind: record.LineQueuedRoot},
+		{Issue: issues[6], Kind: record.LineAnswered, Holds: true},
+		{Issue: issues[7], Kind: record.LineWaitingOnIssue, Waits: []string{"LEGION-32"}},
+		{Issue: issues[8], Kind: record.LineQueuedRoot},
+		{Issue: issues[9], Kind: record.LineQueuedRoot},
+		{Issue: issues[11], Kind: record.LineQueuedRoot},
+		{Issue: issues[12], Kind: record.LineQueuedRoot},
+	}
+	slots := []record.Slot{{Issue: "LEGION-22"}, {Issue: "LEGION-30"}}
+	want := []record.BlockedIssue{
+		{Issue: "LEGION-10", BlockedBy: []string{shown}},
+		{Issue: "LEGION-12", BlockedBy: []string{copied}},
+		{Issue: "LEGION-13", BlockedBy: []string{copied}},
+		{Issue: "LEGION-14", BlockedBy: []string{shown}},
+		{Issue: "LEGION-15", BlockedBy: []string{copied}},
+		{Issue: "LEGION-16", BlockedBy: []string{shown}},
+		{Issue: "LEGION-21", BlockedBy: []string{shown}},
+		{Issue: "LEGION-24", BlockedBy: []string{copied}},
+		{Issue: "LEGION-25", BlockedBy: []string{copied}},
+		{Issue: "LEGION-31", BlockedBy: []string{"LEGION-32", shown}},
+	}
+	if got := ShownBlocked(rows, issues, slots, line, facts); !reflect.DeepEqual(got, want) {
+		t.Errorf("ShownBlocked = %+v, want %+v", got, want)
+	}
+	if got, want := Blocked(rows, issues, line, facts), Blocked(rows, issues, line, record.LineFacts{}); !reflect.DeepEqual(got, want) {
+		t.Errorf("the list admission judges by = %+v beside Dispatch's shown blockers, want %+v as without them", got, want)
 	}
 }
 

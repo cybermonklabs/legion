@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -83,7 +84,7 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 		t.Fatalf("begin the answer: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `update asks set state = 'answered', answer = $2 where id = $1`, askID, encoded); err != nil {
+	if _, err := tx.Exec(ctx, `select by_hand.settle($1, 'answered', $2)`, askID, encoded); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
 	answered := model.Ask{ID: askID, IssueKey: issueKey, ArtifactID: ownerArtifact, State: "answered", Answer: &answer}
@@ -116,15 +117,12 @@ func TestARestoredAnswerOfADecisionBlockTellsNoNamedPartyAgain(t *testing.T) {
 		t.Fatalf("the answered ask whose block left reads state %q, want answered", state)
 	}
 	if _, err := service.store.Pool.Exec(ctx, `
-		update asks
-		set state = 'resolved', answer = null,
-		    resolution = jsonb_build_object(
+		select by_hand.settle($1, 'resolved', null, jsonb_build_object(
 		      'kind', 'retracted',
 		      'reason', 'removed from the document in version 3',
 		      'actor', jsonb_build_object('kind', 'system', 'id', 'document-settlement'),
 		      'at', now()
-		    )
-		where id = $1
+		    ))
 	`, askID); err != nil {
 		t.Fatalf("seed the earlier release's retraction: %v", err)
 	}
@@ -167,15 +165,12 @@ func TestACarriedApprovalTellsNoNamedParty(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, ledger := queueWrites(ctx, tx)
-	open, err := OpenApprovalAsk(queued, tx, artifactID)
-	if err != nil || open == nil || open.ID != askID {
-		t.Fatalf("read the open request = %+v, %v; want ask %s", open, err, askID)
-	}
-	if err := answerApprovalAsk(queued, tx, events.NewBroker(), artifactID, open, model.Actor{Kind: "user", ID: "alice"},
-		namedPartiesText, "", testOrigins, func(model.Event) {}); err != nil {
+	alice, words := model.Actor{Kind: "user", ID: "alice"}, namedPartiesText
+	carried := asks.NowCarried(model.AskAnswer{User: alice.ID, Selected: []string{ApprovalOptionApprove}, Text: &words, At: time.Now().UTC()}, alice)
+	if _, err := settleAsk(queued, tx, events.NewBroker(), artifactID, askID, carried); err != nil {
 		t.Fatalf("carry the approval: %v", err)
 	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
+	if err := ledger.writes.Send(ctx); err != nil {
 		t.Fatalf("write the carry: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {

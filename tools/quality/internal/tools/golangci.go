@@ -196,10 +196,20 @@ type golangciCall struct {
 	Module   string
 	Patterns []string
 	GoWork   string
+	Tags     string
 }
+
+var golangciTags = map[string]string{"dispatch/internal": "testhooks", "packages/envoy": "testhooks"}
 
 func (call golangciCall) run(ctx context.Context, step, root, name string, args ...string) (output, error) {
 	return command(ctx, run.Work{Step: step, Module: call.Module}, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)
+}
+
+func (call golangciCall) tagArgs(flag string) []string {
+	if call.Tags == "" {
+		return nil
+	}
+	return []string{flag, call.Tags}
 }
 
 func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []string) ([]golangciCall, error) {
@@ -249,7 +259,7 @@ func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []stri
 		if err != nil {
 			return nil, err
 		}
-		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork})
+		calls = append(calls, golangciCall{Module: module, Patterns: list, GoWork: gowork, Tags: golangciTags[module]})
 	}
 	return calls, nil
 }
@@ -380,7 +390,7 @@ func golangciInventory(ctx context.Context, root string, files []string, calls [
 	probes := golangciProbes(files, calls)
 	lists := make([][]byte, len(calls))
 	for i, call := range calls {
-		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.Patterns, probes[call.Module])
+		args := slices.Concat([]string{"list", "-e", "-json=" + golangciListFields}, call.tagArgs("-tags"), call.Patterns, probes[call.Module])
 		out, err := call.run(ctx, "go-list", real, "go", args...)
 		if err != nil {
 			return nil, nil, err
@@ -507,7 +517,7 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	if err != nil {
 		return nil, err
 	}
-	args := append([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.Patterns...)
+	args := slices.Concat([]string{"run", "--config", config, "--output.json.path", reportPath, "--output.text.path", "stderr"}, call.tagArgs("--build-tags"), call.Patterns)
 	out, err := call.run(ctx, "lint", root, bin, args...)
 	if err != nil {
 		return nil, err

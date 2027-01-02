@@ -3,16 +3,17 @@ body: |-
   Dispatch runs on a PostgreSQL 17 or later that does not offer `pg_textsearch`, such as Aurora
   PostgreSQL. There, keyword search ranks with PostgreSQL's built-in text search: first the items
   that hold most of the query's words, then by `ts_rank`, then the newest.
-  A document's name keeps title weight whenever PostgreSQL can join its name and body vectors;
-  only a vector with no room for the name ranks on its body alone.
+  A document's name counts at a title's weight. A document whose name and body together come near
+  PostgreSQL's limit of 1 MiB for a search vector is scored by its body alone.
   The boot logs which ranking it took and why.
   Once the server loads `pg_textsearch` and Dispatch's login may create it, the next boot creates
-  the extension, builds the BM25 indexes and moves to BM25 by itself. A query with a positive lexeme misses no
-  eligible keyword candidate during the build. A condition-only query with no positive lexeme
-  uses the newest-item list; that list is unavailable while
-  `search_items_kind_written_at` is missing or invalid.
+  the extension and ranks with BM25 at once. Dispatch then builds the BM25 indexes. Where the search
+  table is large, only a process with the role `worker` builds them, in the background.
+  Until they are built, a search answer can miss items, as in every other index build. It is marked
+  `indexes_building`, unless the question holds stop words alone or the answer's meaning half already
+  marked it.
   A bare-number search resolves issue keys with its answering transaction's current grants, so
-  hidden issues cannot change published ranks, including meaning, hedge and timeout-fallback answers.
+  hidden issues cannot change published ranks, including meaning and timeout-fallback answers.
   A search at a past time shows or omits a conversation file's asks, in its keyword and its meaning
   half, and its comments, which only the keyword half holds, by the file's session-owner rule, not
   by a stored project label. The keyword half applies the rule before its candidate bound.

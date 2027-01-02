@@ -9,8 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const issueFoldsVersion = 20261224090108
-
 func readTimeFold(column string) string {
 	return `(case when octet_length(` + column + `) = char_length(` + column + `)
 		then lower(` + column + ` collate "C") collate "default"
@@ -20,7 +18,7 @@ func readTimeFold(column string) string {
 func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	store := openMigratedTestStore(t, migrationBefore(t, issueFoldsVersion))
+	store := openTestStore(t)
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := store.Pool.Exec(ctx, statement, args...); err != nil {
@@ -36,9 +34,6 @@ func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 	}
 	if _, err := store.Pool.CopyFrom(ctx, pgx.Identifier{"issues"}, []string{"key", "project_key", "number", "title", "status", "created_by", "rank"}, pgx.CopyFromRows(rows)); err != nil {
 		t.Fatalf("copy the issues: %v", err)
-	}
-	if err := store.migrate(ctx, migrationsThrough(t, issueFoldsVersion)); err != nil {
-		t.Fatalf("apply %d: %v", issueFoldsVersion, err)
 	}
 
 	exact := func(after string, want int) {
@@ -79,7 +74,7 @@ func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 			t.Fatalf("after %s, issue_folds holds %d rows, want %d", after, held, want)
 		}
 	}
-	exact("the migration's fill", len(titles))
+	exact("a copy of several issues", len(titles))
 
 	foldVersion := func(key string) string {
 		t.Helper()
@@ -96,6 +91,7 @@ func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 		t.Fatalf("an append and an update that leaves the key, title and project as they were rewrote FOLD-3's fold (xmin %s, then %s)", unwritten, after)
 	}
 
+	exec(`alter table issues disable trigger issues_key_has_project_prefix`)
 	for _, write := range []struct {
 		name, statement string
 		rows            int
@@ -111,24 +107,11 @@ func TestIssueFoldsHoldEveryIssuesReadTimeFoldThroughEachWrite(t *testing.T) {
 		exact(write.name, write.rows)
 	}
 
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`set local session_replication_role = replica`,
+	withoutTriggers(t, ctx, store,
 		`update issues set key = 'MOVE-1', project_key = 'MOVE', number = 1 where key = 'FOLD-5'`,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('MOVE-2', 'MOVE', 2, 'Replica write', 'todo', '{"kind":"user","id":"alice"}', '0000009')`,
-		`update issues set title = 'Replica rename' where key = 'FOLD-1'`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+		`update issues set title = 'Replica rename' where key = 'FOLD-1'`)
 	exact("a move between projects whose key changes, an insert and a rename, under session_replication_role = replica, which no foreign key checks", 8)
 
 	exec(`truncate table issues cascade`)

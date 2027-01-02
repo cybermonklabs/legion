@@ -110,8 +110,8 @@
           "body": null
         },
         {
-          "method": "POST",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/answer",
+          "method": "PUT",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -133,6 +133,7 @@
             "selected": [
               "Ship"
             ],
+            "state": "answered",
             "text": null
           }
         }
@@ -160,7 +161,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/agents/session-1/answers?command_outcomes=true",
+          "path": "/api/v1/agents/session-1/answers?command_outcomes=true&targeted_comments=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -178,12 +179,12 @@
       "tool": "dispatch_api",
       "call": "valid",
       "args": {
-        "path": "/api/v1/issues/DSP-1/events?limit=200"
+        "path": "/api/v2/issues/DSP-1/events?limit=200"
       },
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/events?limit=200",
+          "path": "/api/v2/issues/DSP-1/events?limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -207,7 +208,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/architecture-sources",
+          "path": "/api/v2/projects/CORE/architecture-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -232,13 +233,18 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/architecture-sources/acme/infra/sync",
+          "path": "/api/v2/projects/CORE/architecture-syncs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
             "User-Agent": "dispatch-client/0.1.0"
           },
-          "body": null
+          "body": {
+            "repos": [
+              "acme/infra"
+            ]
+          }
         }
       ],
       "outcome": "result",
@@ -257,7 +263,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/markdown/round-trip",
+          "path": "/api/v2/markdown-round-trips",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -271,7 +277,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts",
+          "path": "/api/v1/issues/DSP-1/artifacts?versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -281,7 +287,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/artifacts",
+          "path": "/api/v2/issues/DSP-1/artifacts",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -319,7 +325,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -329,7 +335,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -339,7 +345,7 @@
         },
         {
           "method": "DELETE",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-000000000002",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-000000000002",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -377,7 +383,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -387,7 +393,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000b",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -424,7 +430,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -434,7 +440,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true",
+          "path": "/api/v1/issues/DSP-1/artifacts?include_deleted=true&versions=latest",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -444,7 +450,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-000000000002/restores",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-000000000002/restores",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -487,7 +493,7 @@
       "text": [
         "dispatch ask was not called: 1 problem",
         "- artifact spec and anchor.artifact plan.md name two documents; name the document once",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --force, --no-force, --refusal, --refusal-file, --help, --dry-run",
         "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
@@ -504,7 +510,7 @@
       "text": [
         "dispatch ask was not called: 1 problem",
         "- dispatch ask opens the ask on the issue unless anchor quotes a document, so artifact spec would be dropped: add --anchor-json '{\"artifact\":\"spec\",\"quote\":\"<exact text>\"}' to ask about a passage of it, or drop --artifact",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --anchor-json, --anchor-json-file, --image, --force, --no-force, --refusal, --refusal-file, --help, --dry-run",
         "- Example: dispatch ask --issue DSP-1 --question 'Release 4.2 is due Friday. The migration still needs review. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
@@ -528,7 +534,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/asks",
+          "path": "/api/v2/issues/DSP-1/asks?dry_run=true",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -546,6 +552,41 @@
                 "session_title": "Record the command surface"
               }
             },
+            "comparison": "<id>",
+            "options": [
+              {
+                "description": "Release three days late, after a migration review.",
+                "label": "Hold to Monday"
+              },
+              {
+                "description": "Release on time, with an unreviewed migration.",
+                "label": "Ship Friday"
+              }
+            ],
+            "question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?"
+          }
+        },
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/asks",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "comparison": "<id>",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -564,8 +605,275 @@
       "text": [
         "Asked 01234567-0000-4000-8000-000000000001 on DSP-1 (urgency med): Which way should the release go?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Release Friday migration'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "You follow this ask: its answer and replies reach you directly."
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "edit: delete",
+      "args": {
+        "delete": true,
+        "issue": "DSP-1",
+        "node": "dispatch://check/<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "node": "dispatch://check/<id>",
+                "op": "delete"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://check/01234567-0000-4000-8000-000000000002",
+        "State: gone.",
+        "Revision: 41"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "edit: revision serves under when text",
+      "args": {
+        "issue": "DSP-1",
+        "node": "dispatch://check/<id>",
+        "revision": "41",
+        "serves": [
+          "dispatch://requirement/<id>"
+        ],
+        "text": "Count the rows after the merge.",
+        "under": "dispatch://requirement/<id>",
+        "when": "after_merge"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "fields": {
+                  "when": "after_merge"
+                },
+                "node": "dispatch://check/<id>",
+                "op": "set",
+                "revision": "41",
+                "serves": [
+                  "dispatch://requirement/<id>"
+                ]
+              },
+              {
+                "node": "dispatch://check/<id>",
+                "op": "move",
+                "under": "dispatch://requirement/<id>"
+              },
+              {
+                "node": "dispatch://check/<id>",
+                "op": "text",
+                "text": "Count the rows after the merge."
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://check/01234567-0000-4000-8000-000000000002",
+        "State: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.",
+        "Revision: 43"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "refusal: a requirement served twice",
+      "args": {
+        "issue": "DSP-1",
+        "negative_control": "Drop one.",
+        "serves": [
+          "dispatch://requirement/<id>",
+          "dispatch://requirement/<id>"
+        ],
+        "text": "Count the rows."
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch check was not called: 1 problem",
+        "- --serves names a requirement twice",
+        "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "refusal: before_merge with no negative control",
+      "args": {
+        "issue": "DSP-1",
+        "serves": [
+          "dispatch://requirement/<id>"
+        ],
+        "text": "Count the rows."
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch check was not called: 1 problem",
+        "- --negative-control is required for a before_merge check: name the change that must make the check fail",
+        "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "refusal: create with no served requirement",
+      "args": {
+        "issue": "DSP-1",
+        "negative_control": "Drop one.",
+        "text": "Count the rows.",
+        "under": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch check was not called: 1 problem",
+        "- --serves is required to create: name each requirement the check proves",
+        "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "refusal: served address that is no requirement",
+      "args": {
+        "issue": "DSP-1",
+        "negative_control": "Drop one.",
+        "serves": [
+          "dispatch://check/<id>"
+        ],
+        "text": "Count the rows."
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch check was not called: 1 problem",
+        "- --serves must be a dispatch://requirement/<uuid>, got \"dispatch://check/01234567-0000-4000-8000-000000000002\"",
+        "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "refusal: under a requirement it does not serve",
+      "args": {
+        "issue": "DSP-1",
+        "negative_control": "Drop one.",
+        "serves": [
+          "dispatch://requirement/<id>"
+        ],
+        "text": "Count the rows.",
+        "under": "dispatch://requirement/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch check was not called: 1 problem",
+        "- --serves must name dispatch://requirement/01234567-0000-4000-8000-000000000002, the requirement --under names",
+        "- Allowed flags: --issue, --issue-file, --serves, --under, --under-file, --text, --text-file, --negative-control, --negative-control-file, --when, --when-file, --surface, --surface-file, --run, --run-file, --ci-check, --ci-check-file, --ci-repo, --ci-repo-file, --branches, --branches-file, --subject, --subject-file, --procedure, --procedure-file, --program, --program-file, --runner, --runner-file, --selector, --selector-file, --job, --job-file, --time-limit, --time-limit-file, --statement, --statement-file, --base, --base-file, --removes, --no-removes, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --help, --dry-run",
+        "- Example: dispatch check --issue DSP-1 --serves dispatch://requirement/01234567-0000-4000-8000-000000000001 --text 'Reload the page and count the rows.' --negative-control 'Drop the last row on save: the count must fail.'"
+      ]
+    },
+    {
+      "tool": "dispatch_check",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1",
+        "negative_control": "Drop the last row on save: the count must fail.",
+        "serves": [
+          "dispatch://requirement/<id>"
+        ],
+        "text": "Reload the page and count the rows."
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "fields": {
+                  "negative_control": "Drop the last row on save: the count must fail."
+                },
+                "kind": "check",
+                "op": "create",
+                "serves": [
+                  "dispatch://requirement/<id>"
+                ],
+                "text": "Reload the page and count the rows."
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://check/01234567-0000-4000-8000-000000000001",
+        "State: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.",
+        "Revision: 41"
       ]
     },
     {
@@ -576,8 +884,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/claim",
+          "method": "PUT",
+          "path": "/api/v2/issues/DSP-1/claim",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -616,7 +924,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- dispatch comment posts on the issue unless quote anchors it in a document, so document spec would be dropped: add --quote to comment on a passage of it, or name only the issue",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -633,7 +941,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- issue DSP-2 and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --issue DSP-2 alone acts on DSP-2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -650,7 +958,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- artifact is required when quote is supplied",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -668,7 +976,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- reply_to and reply_to_ask cannot both be set",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -685,7 +993,23 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- reply_to dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1 names a block of an ask, but a comment reply answers a block of a comment (dispatch://KEY/comment/<id>#b-<block id>); answer it with dispatch comment --reply-to-ask 'dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001#b-p-1'",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
+      ]
+    },
+    {
+      "tool": "dispatch_comment",
+      "call": "refusal: reply_to that is no whole id, and no issue",
+      "args": {
+        "body": "Looks good.",
+        "reply_to": "01234567"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch comment was not called: 1 problem",
+        "- issue is required; supply issue or set LEGION_ISSUE, or give reply_to a whole comment id or a comment reference, which needs neither",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -702,7 +1026,7 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- reply_to_ask dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1 names a block of a comment, but reply_to_ask answers a part of the ask it names (dispatch://KEY/ask/<id>#b-<block id>); answer it with dispatch comment --reply-to 'dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000001#b-p-1'",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -719,7 +1043,25 @@
       "text": [
         "dispatch comment was not called: 1 problem",
         "- dispatch comment acts on the live document, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: drop its @v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
+        "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
+      ]
+    },
+    {
+      "tool": "dispatch_comment",
+      "call": "refusal: whole reply_to beside a document's quote, and no issue",
+      "args": {
+        "artifact": "spec",
+        "body": "Looks good.",
+        "quote": "old wording",
+        "reply_to": "<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch comment was not called: 1 problem",
+        "- issue is required; supply issue or set LEGION_ISSUE",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --under, --under-file, --after, --after-file, --responds-to, --responds-to-file, --quote, --quote-file, --occurrence, --body, --body-file, --reply-to, --reply-to-file, --session, --session-file, --delivery, --delivery-file, --reply-to-ask, --reply-to-ask-file, --turn, --turn-file, --mention, --mention-role, --mention-person, --clear-mentions, --image, --help, --dry-run",
         "- Example: dispatch comment --issue DSP-1 --body 'Step 3 never stops retrying when the list is empty.'"
       ]
     },
@@ -771,7 +1113,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/CORE/legion/daemon",
+          "path": "/api/v2/projects/CORE/legion/daemon",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -786,69 +1128,6 @@
         "  \"project\": \"CORE\",",
         "  \"state_url\": \"https://daemon.internal.example\"",
         "}"
-      ]
-    },
-    {
-      "tool": "dispatch_constraint",
-      "call": "valid",
-      "args": {
-        "issue": "DSP-1",
-        "reference": "section 9.2.2, idempotent methods",
-        "standard": "RFC 9110"
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/constraints",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "reference": "section 9.2.2, idempotent methods",
-            "standard": "RFC 9110"
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Wrote a constraint under DSP-1: dispatch://constraint/01234567-0000-4000-8000-000000000002 (standard \"RFC 9110\", reference \"section 9.2.2, idempotent methods\")"
-      ]
-    },
-    {
-      "tool": "dispatch_constraints",
-      "call": "valid",
-      "args": {
-        "issue": "DSP-1"
-      },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/constraints",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "DSP-1 holds 1 constraint you may see:",
-        "- dispatch://constraint/01234567-0000-4000-8000-000000000002: standard \"RFC 9110\", reference \"section 9.2.2, idempotent methods\"; written by person person@example.com; live"
       ]
     },
     {
@@ -895,7 +1174,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/messages/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/messages/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -978,7 +1257,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/deploys",
+          "path": "/api/v2/deploys",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1006,7 +1285,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/deploys?repo=acme/widgets",
+          "path": "/api/v2/deploys?limit=200&offset=0&repo=acme/widgets",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1090,7 +1369,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1111,7 +1390,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/edits",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/edits",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1149,7 +1428,8 @@
       ],
       "outcome": "result",
       "text": [
-        "Applied 1 ops (version 1)"
+        "Applied 1 ops (version 1)",
+        "This edit did not carry the document's token, so read the document again before an edit that needs one."
       ]
     },
     {
@@ -1204,7 +1484,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=open_asks",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1302,7 +1582,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1386,7 +1666,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/messages/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/messages/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1411,44 +1691,6 @@
       "outcome": "result",
       "text": [
         "Edited message 01234567-0000-4000-8000-000000000001 on DSP-1."
-      ]
-    },
-    {
-      "tool": "dispatch_finding",
-      "call": "valid",
-      "args": {
-        "issue": "DSP-1",
-        "lens": "dispatch://lens/<id>",
-        "text": "The cache doubles the write path's cost."
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2Flens%2F01234567-0000-4000-8000-000000000001/findings",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "text": "The cache doubles the write path's cost."
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Added a finding to dispatch://lens/01234567-0000-4000-8000-000000000001: dispatch://lens/01234567-0000-4000-8000-000000000001#b-01234567-0000-4000-8000-000000000002"
       ]
     },
     {
@@ -1514,12 +1756,11 @@
         },
         {
           "method": "PUT",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/followers/session-1",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/followers/session-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
-            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
@@ -1620,7 +1861,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement/latest",
+          "path": "/api/v2/issues/DSP-1/handoffs?include=body&limit=1&phase=implement&sort=-version",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1646,7 +1887,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/handoffs/implement",
+          "path": "/api/v2/issues/DSP-1/handoffs",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1664,7 +1905,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}"
+            "body": "{\"head\":\"0123456789abcdef0123456789abcdef01234567\",\"note\":\"Run the checks with bun test src/x.test.ts in packages/x.\"}",
+            "phase": "implement"
           }
         }
       ],
@@ -1690,7 +1932,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/credential-requests?approver=me",
+          "path": "/api/v2/credential-requests?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1732,7 +1974,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues",
+          "path": "/api/v2/issues",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1756,7 +1998,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/projects/DSP/architecture-sources",
+          "path": "/api/v2/projects/DSP/architecture-sources?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1769,7 +2011,7 @@
       "text": [
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
-        "Before asking a person, run skill://dispatch-decision-support.",
+        "Before asking a person, run skill://dispatch-decision-support; post none of its list, nor a summary, in an ask, reply, comment, message or document.",
         "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
       ]
     },
@@ -1785,7 +2027,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1826,7 +2068,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1866,7 +2108,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1876,7 +2118,7 @@
         },
         {
           "method": "PATCH",
-          "path": "/api/v1/issues/DSP-1",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1951,90 +2193,13 @@
       ]
     },
     {
-      "tool": "dispatch_lens",
-      "call": "valid",
-      "args": {
-        "findings": [
-          "A second region doubles the write path's cost."
-        ],
-        "issue": "DSP-1",
-        "kind": "trade-off",
-        "on": "dispatch://DSP-1/spec"
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/lenses",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "findings": [
-              "A second region doubles the write path's cost."
-            ],
-            "kind": "trade-off",
-            "on": "dispatch://DSP-1/spec"
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Invoked a trade-off lens on dispatch://DSP-1/spec: dispatch://lens/01234567-0000-4000-8000-000000000001, written by person person@example.com",
-        "- finding dispatch://lens/01234567-0000-4000-8000-000000000001#b-01234567-0000-4000-8000-000000000002: A second region doubles the write path's cost."
-      ]
-    },
-    {
-      "tool": "dispatch_lenses",
-      "call": "valid",
-      "args": {
-        "on": "dispatch://DSP-1/spec"
-      },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v1/lenses?on=dispatch://DSP-1/spec",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "dispatch://DSP-1/spec holds 2 lenses you may see, in the order they were invoked:",
-        "- dispatch://lens/01234567-0000-4000-8000-000000000001: trade-off (trade-off analysis) on dispatch://DSP-1/spec, invoked by person person@example.com; live",
-        "  verdict: Keep one region.",
-        "  triggered dispatch://lens/01234567-0000-4000-8000-000000000002",
-        "  - finding dispatch://lens/01234567-0000-4000-8000-000000000001#b-01234567-0000-4000-8000-000000000002: A second region doubles the write path's cost.",
-        "- dispatch://lens/01234567-0000-4000-8000-000000000002: pre-mortem (the pre-mortem over failure modes) on dispatch://DSP-1/spec, invoked by person person@example.com; live",
-        "  triggered by dispatch://lens/01234567-0000-4000-8000-000000000001",
-        "  - risk dispatch://risk/01234567-0000-4000-8000-000000000001: The migration locks the table for minutes. (no check prevents it)",
-        "Chain of 2 triggered lenses: dispatch://lens/01234567-0000-4000-8000-000000000001, dispatch://lens/01234567-0000-4000-8000-000000000002"
-      ]
-    },
-    {
       "tool": "dispatch_limits",
       "call": "valid",
       "args": {},
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/limits",
+          "path": "/api/v2/schema",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2068,7 +2233,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
+          "path": "/api/internal/merge-bot/shadow?day=2026-12-07&repo=cybermonklabs/legion",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2159,7 +2324,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/messages",
+          "path": "/api/v2/issues/DSP-1/messages",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2187,6 +2352,52 @@
       ]
     },
     {
+      "tool": "dispatch_milestone",
+      "call": "valid",
+      "args": {
+        "action": "set",
+        "expected_at": "<time>",
+        "id": "first-eval",
+        "issue": "DSP-1",
+        "name": "First evaluation available"
+      },
+      "requests": [
+        {
+          "method": "PATCH",
+          "path": "/api/v2/issues/DSP-1",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "milestones": {
+              "first-eval": {
+                "expected_at": "<time>",
+                "name": "First evaluation available"
+              }
+            }
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Created first-eval First evaluation available (order 0) · open · expected delivery 2030-04-05T12:00:00Z · estimate set by session-1 at 2026-01-02T03:04:05Z"
+      ]
+    },
+    {
       "tool": "dispatch_next_issue",
       "call": "valid",
       "args": {
@@ -2195,7 +2406,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues?project=CORE&status=todo",
+          "path": "/api/v2/projects/CORE/issues?limit=200&offset=0&status=todo",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2318,7 +2529,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2328,7 +2539,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2338,7 +2549,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000b/plan-reviews",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000b/plan-reviews",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2374,7 +2585,17 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects/INFRA/plans?limit=20&planned_or_rated=true",
+          "path": "/api/v2/projects/INFRA/plans?limit=20&planned_or_rated=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/projects/INFRA/plans?limit=1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2390,164 +2611,13 @@
       ]
     },
     {
-      "tool": "dispatch_pointer",
-      "call": "refusal: from beside an append",
-      "args": {
-        "action": "append",
-        "from": "trade-off",
-        "issue": "DSP-1",
-        "kind": "has_kind",
-        "node": "dispatch://lens/<id>",
-        "to": "botec"
-      },
-      "requests": [],
-      "outcome": "error",
-      "text": [
-        "dispatch pointer was not called: 1 problem",
-        "- from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.",
-        "- Allowed flags: --issue, --issue-file, --node, --node-file, --kind, --kind-file, --action, --action-file, --to, --to-file, --from, --from-file, --help, --dry-run",
-        "- Example: dispatch pointer --issue DSP-1 --node dispatch://lens/01234567-0000-4000-8000-000000000001 --kind has_kind --action retarget --to botec --from trade-off"
-      ]
-    },
-    {
-      "tool": "dispatch_pointer",
-      "call": "refusal: retarget with no from",
-      "args": {
-        "action": "retarget",
-        "issue": "DSP-1",
-        "kind": "has_kind",
-        "node": "dispatch://lens/<id>",
-        "to": "botec"
-      },
-      "requests": [],
-      "outcome": "error",
-      "text": [
-        "dispatch pointer was not called: 1 problem",
-        "- from goes with action retarget, and a retarget names it: the far end the node's pointer is at now.",
-        "- Allowed flags: --issue, --issue-file, --node, --node-file, --kind, --kind-file, --action, --action-file, --to, --to-file, --from, --from-file, --help, --dry-run",
-        "- Example: dispatch pointer --issue DSP-1 --node dispatch://lens/01234567-0000-4000-8000-000000000001 --kind has_kind --action retarget --to botec --from trade-off"
-      ]
-    },
-    {
-      "tool": "dispatch_pointer",
-      "call": "valid",
-      "args": {
-        "action": "retarget",
-        "from": "trade-off",
-        "issue": "DSP-1",
-        "kind": "has_kind",
-        "node": "dispatch://lens/<id>",
-        "to": "botec"
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2Flens%2F01234567-0000-4000-8000-000000000001/pointers",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "action": "retarget",
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "from": "trade-off",
-            "kind": "has_kind",
-            "to": "botec"
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Retargeted the has_kind pointer of dispatch://lens/01234567-0000-4000-8000-000000000001 from dispatch://lens_kind/trade-off to dispatch://lens_kind/botec"
-      ]
-    },
-    {
-      "tool": "dispatch_premortem_convert",
-      "call": "valid",
-      "args": {
-        "artifact": "premortem-md",
-        "issue": "DSP-1",
-        "prevented_by": [
-          {
-            "checks": [
-              "dispatch://DSP-1/artifact/verification-md#b-k1"
-            ],
-            "reason": "k1 fails a slice that ships nothing a user sees.",
-            "risk": 0
-          },
-          {
-            "checks": [],
-            "reason": "No check covers a second indexer yet.",
-            "risk": 1
-          }
-        ],
-        "preview": true
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/artifacts/premortem-md/premortem-convert",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "dry_run": true,
-            "prevented_by": [
-              {
-                "checks": [
-                  "dispatch://DSP-1/artifact/verification-md#b-k1"
-                ],
-                "reason": "k1 fails a slice that ships nothing a user sees.",
-                "risk": 0
-              },
-              {
-                "checks": [],
-                "reason": "No check covers a second indexer yet.",
-                "risk": 1
-              }
-            ]
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Dry run, nothing written: converting dispatch://DSP-1/artifact/premortem-md (version 1) writes one pre-mortem lens under DSP-1 with 2 risks and moves the document's address to that lens.",
-        "- risk 0: Risk 0, the rewrite eats the quarter; prevented by dispatch://DSP-1/artifact/verification-md#b-k1",
-        "- risk 1: 1\\. Two indexers, one truth; prevented by nothing"
-      ]
-    },
-    {
       "tool": "dispatch_priorities",
       "call": "valid",
       "args": {},
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/priorities",
+          "path": "/api/v2/priorities?include=fault_issues&limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2579,7 +2649,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects",
+          "path": "/api/v2/projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2614,7 +2684,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/projects",
+          "path": "/api/v2/projects?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2629,30 +2699,6 @@
       ]
     },
     {
-      "tool": "dispatch_proposed",
-      "call": "valid",
-      "args": {
-        "issue": "DSP-1"
-      },
-      "requests": [
-        {
-          "method": "GET",
-          "path": "/api/v1/issues/DSP-1/proposed",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": null
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "DSP-1 holds 1 proposed node you may see:",
-        "- block dispatch://DSP-1/spec#b-r-cache: The cache holds every read for a minute."
-      ]
-    },
-    {
       "tool": "dispatch_read",
       "call": "refusal: artifact beside a ref that names no document",
       "args": {
@@ -2664,7 +2710,22 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- ref dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 names no document, so dispatch read would read it and drop artifact spec: drop --artifact to read the ref, or read the document with --issue DSP-1 --artifact spec",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
+        "- Example: dispatch read --issue DSP-1"
+      ]
+    },
+    {
+      "tool": "dispatch_read",
+      "call": "refusal: comment that is no whole comment id",
+      "args": {
+        "comment": "01234567"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch read was not called: 1 problem",
+        "- comment must be a full comment id (uuid): a direct conversation belongs to no issue a prefix could be resolved on. Pass a dispatch:// comment reference with --ref",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2681,7 +2742,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events and --all-events both say how many events the read lists: name one, --events N for the last N or --all-events for every one",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2697,7 +2758,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- --events lists an issue's events, which dispatch read prints only for an issue or its dispatch://KEY/log, not for an ask: drop --events",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2712,7 +2773,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- message must be a full message id (uuid) or a dispatch://KEY/message/<id> reference",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2728,7 +2789,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- project CORE and ref dispatch://DSP-1 name two owners; --ref dispatch://DSP-1 alone acts on DSP-1, and --project CORE alone acts on that project document",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2743,7 +2804,7 @@
       "text": [
         "dispatch read was not called: 1 problem",
         "- dispatch read prints the live document's summary, so the version ref dispatch://DSP-1/artifact/spec@v2 names would be dropped: read that version with dispatch doc-read --ref dispatch://DSP-1/artifact/spec@v2",
-        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --as-of, --as-of-file, --help, --dry-run",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --ref, --ref-file, --message, --message-file, --comment, --comment-file, --events, --all-events, --no-all-events, --history, --no-history, --view, --view-file, --references, --references-file, --offset, --as-of, --as-of-file, --help, --dry-run",
         "- Example: dispatch read --issue DSP-1"
       ]
     },
@@ -2766,7 +2827,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/references?versions=latest",
+          "path": "/api/v2/issues/DSP-1/reference-summary",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2776,7 +2837,17 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=check_in",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1?include=open_asks&include=progress&include=reach",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2796,7 +2867,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?kind=child_of,blocked_by&to=dispatch://DSP-1",
+          "path": "/api/v2/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&limit=200&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2806,7 +2877,17 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?from=dispatch://DSP-1",
+          "path": "/api/v2/references?kind=prevented_by,part_of&limit=200&to=dispatch://DSP-1&within=true",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/references?from=dispatch://DSP-1&limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2826,7 +2907,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/references?to=dispatch://DSP-1",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts&include=legion",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2929,7 +3010,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/projects/CORE/related",
+          "path": "/api/v2/projects/CORE/related-searches?include=other_projects",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3006,7 +3087,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1?include=conversation_nodes",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3016,7 +3097,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/approval-requests",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3041,6 +3122,294 @@
       "outcome": "result",
       "text": [
         "Approval requested for spec.md (document id 01234567-0000-4000-8000-00000000000a) at version 1 (ask 01234567-0000-4000-8000-000000000001). The human's Inbox asks: \"Which way should the release go?\". The answer arrives as artifact.approved or artifact.changes_requested. An edit before the answer moves this request to the new version and leaves it waiting on you, and a change outside the ask blocks after approval makes the approval stale: either way, request again for the new version once the human has agreed to every point in it, which hands this request back or opens a new one, with a --summary naming what changed since the earlier approval. A human's answer to an ask block, or its resolve or decline, writes one version. When the answer, resolve or decline is that version's whole change, the version changes only the block's state, and who answered and when: an approval carries across it, and this request stays with whoever holds its turn. The version carries an approval only when the person's answer, resolve or decline is its whole change. If text that a person was editing in the browser is settled into the same version, the approval does not carry, and the request goes back to its agent."
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "edit: delete",
+      "args": {
+        "delete": true,
+        "issue": "DSP-1",
+        "node": "dispatch://requirement/<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "node": "dispatch://requirement/<id>",
+                "op": "delete"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://requirement/01234567-0000-4000-8000-000000000001",
+        "State: gone.",
+        "Revision: 41"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "edit: revision text",
+      "args": {
+        "issue": "DSP-1",
+        "node": "dispatch://requirement/<id>",
+        "revision": "41",
+        "text": "Keep each row."
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "node": "dispatch://requirement/<id>",
+                "op": "text",
+                "revision": "41",
+                "text": "Keep each row."
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://requirement/01234567-0000-4000-8000-000000000001",
+        "State: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.",
+        "Revision: 41"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "edit: under",
+      "args": {
+        "issue": "DSP-1",
+        "node": "dispatch://requirement/<id>",
+        "under": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "node": "dispatch://requirement/<id>",
+                "op": "move",
+                "under": "dispatch://DSP-1/ask/<id>"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://requirement/01234567-0000-4000-8000-000000000001",
+        "State: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.",
+        "Revision: 41"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "refusal: create with no source",
+      "args": {
+        "issue": "DSP-1",
+        "text": "Keep each row."
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch requirement was not called: 1 problem",
+        "- --under is required to create: name the source the requirement stands under",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
+        "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "refusal: delete beside an edit",
+      "args": {
+        "delete": true,
+        "issue": "DSP-1",
+        "node": "dispatch://requirement/<id>",
+        "text": "Keep each row."
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch requirement was not called: 1 problem",
+        "- --delete takes no edit: drop --text",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
+        "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "refusal: node that is a check",
+      "args": {
+        "issue": "DSP-1",
+        "node": "dispatch://check/<id>",
+        "text": "Keep each row."
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch requirement was not called: 1 problem",
+        "- --node must be a dispatch://requirement/<uuid>, got \"dispatch://check/01234567-0000-4000-8000-000000000002\"",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
+        "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "refusal: node with no edit",
+      "args": {
+        "issue": "DSP-1",
+        "node": "dispatch://requirement/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch requirement was not called: 1 problem",
+        "- --node needs an edit (--text, --under, --informed-by or a field) or --delete",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
+        "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "refusal: revision with no node",
+      "args": {
+        "issue": "DSP-1",
+        "revision": "41",
+        "text": "Keep each row.",
+        "under": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch requirement was not called: 1 problem",
+        "- --delete and --revision go with --node",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
+        "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "refusal: source that is no exchange of the issue",
+      "args": {
+        "issue": "DSP-1",
+        "text": "Keep each row.",
+        "under": "dispatch://DSP-1/spec#b-r1"
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch requirement was not called: 1 problem",
+        "- --under must be one of dispatch://KEY/ask/<id>, dispatch://KEY/comment/<id>, dispatch://KEY/message/<id> or dispatch://constraint/<uuid>, got \"dispatch://DSP-1/spec#b-r1\"",
+        "- Allowed flags: --issue, --issue-file, --under, --under-file, --informed-by, --clear-informed-by, --text, --text-file, --node, --node-file, --revision, --revision-file, --delete, --no-delete, --check-text, --check-text-file, --check-negative-control, --check-negative-control-file, --check-when, --check-when-file, --check-surface, --check-surface-file, --check-run, --check-run-file, --check-ci-check, --check-ci-check-file, --check-ci-repo, --check-ci-repo-file, --check-branches, --check-branches-file, --check-subject, --check-subject-file, --check-procedure, --check-procedure-file, --check-program, --check-program-file, --check-runner, --check-runner-file, --check-selector, --check-selector-file, --check-job, --check-job-file, --check-time-limit, --check-time-limit-file, --check-statement, --check-statement-file, --check-base, --check-base-file, --check-removes, --no-check-removes, --help, --dry-run",
+        "- Example: dispatch requirement --issue DSP-1 --under dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001 --text 'A reload keeps every saved row.'"
+      ]
+    },
+    {
+      "tool": "dispatch_requirement",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1",
+        "text": "A reload keeps every saved row.",
+        "under": "dispatch://DSP-1/ask/<id>"
+      },
+      "requests": [
+        {
+          "method": "POST",
+          "path": "/api/v2/issues/DSP-1/node-operations",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "Content-Type": "application/json",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": {
+            "actor": {
+              "id": "session-1",
+              "kind": "session",
+              "origin": {
+                "cwd": "/workspace",
+                "host": "omp",
+                "machine": "test-machine",
+                "session_title": "Record the command surface"
+              }
+            },
+            "ops": [
+              {
+                "kind": "requirement",
+                "op": "create",
+                "text": "A reload keeps every saved row.",
+                "under": "dispatch://DSP-1/ask/<id>"
+              }
+            ]
+          }
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "dispatch://requirement/01234567-0000-4000-8000-000000000001",
+        "State: proposed. It waits for a person to accept it in the Conversation tab of DSP-1.",
+        "Revision: 41"
       ]
     },
     {
@@ -3070,8 +3439,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/asks/01234567-0000-4000-8000-000000000001/resolve",
+          "method": "PUT",
+          "path": "/api/v2/asks/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3089,8 +3458,8 @@
                 "session_title": "Record the command surface"
               }
             },
-            "kind": "retracted",
-            "reason": "A newer question supersedes this one."
+            "reason": "A newer question supersedes this one.",
+            "state": "retracted"
           }
         }
       ],
@@ -3177,7 +3546,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/results",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3252,6 +3621,23 @@
     },
     {
       "tool": "dispatch_review",
+      "call": "refusal: project with no artifact",
+      "args": {
+        "project": "CORE",
+        "verdict": "approved",
+        "version": 2
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch review was not called: 1 problem",
+        "- Use issue or a supported ref. For a document not attached to an issue, use project and artifact.",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --verdict, --verdict-file, --reason, --reason-file, --help, --dry-run",
+        "- Example: dispatch review --issue DSP-1 --version 2 --verdict approved"
+      ]
+    },
+    {
+      "tool": "dispatch_review",
       "call": "valid",
       "args": {
         "issue": "DSP-1",
@@ -3261,7 +3647,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3271,7 +3657,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/artifacts/01234567-0000-4000-8000-00000000000a/versions/2/reviews",
+          "path": "/api/v2/artifacts/01234567-0000-4000-8000-00000000000a/reviews",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3289,57 +3675,14 @@
                 "session_title": "Record the command surface"
               }
             },
-            "state": "approved"
+            "state": "approved",
+            "version": 2
           }
         }
       ],
       "outcome": "result",
       "text": [
         "Recorded the review of spec.md (document id 01234567-0000-4000-8000-00000000000a): approved at version 2, by user person@example.com, acting through session session-1."
-      ]
-    },
-    {
-      "tool": "dispatch_risk",
-      "call": "valid",
-      "args": {
-        "early_warning": "Writes queue behind the migration's lock.",
-        "heading": "The migration locks the table for minutes.",
-        "issue": "DSP-1",
-        "lens": "dispatch://lens/<id>",
-        "prevention": "Build the index concurrently."
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/risks",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "early_warning": "Writes queue behind the migration's lock.",
-            "heading": "The migration locks the table for minutes.",
-            "lens": "dispatch://lens/<id>",
-            "prevention": "Build the index concurrently."
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Wrote a risk under dispatch://lens/01234567-0000-4000-8000-000000000001: dispatch://risk/01234567-0000-4000-8000-000000000002",
-        "No check prevents it yet."
       ]
     },
     {
@@ -3386,7 +3729,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/agents/01234567-0000-4000-8000-000000000001/messages",
+          "path": "/api/v2/agents/01234567-0000-4000-8000-000000000001/messages",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3405,42 +3748,6 @@
       ]
     },
     {
-      "tool": "dispatch_settle",
-      "call": "valid",
-      "args": {
-        "issue": "DSP-1",
-        "node": "dispatch://DSP-1/spec#b-r-cache"
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2FDSP-1%2Fspec%23b-r-cache/settle",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            }
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Settled block dispatch://DSP-1/spec#b-r-cache: proposed -> settled"
-      ]
-    },
-    {
       "tool": "dispatch_spec_form",
       "call": "valid",
       "args": {
@@ -3449,7 +3756,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3500,44 +3807,6 @@
       ]
     },
     {
-      "tool": "dispatch_state",
-      "call": "valid",
-      "args": {
-        "issue": "DSP-1",
-        "node": "dispatch://DSP-1/spec#b-r-cache",
-        "state": "proposed"
-      },
-      "requests": [
-        {
-          "method": "POST",
-          "path": "/api/v1/issues/DSP-1/nodes/dispatch%3A%2F%2FDSP-1%2Fspec%23b-r-cache/state",
-          "headers": {
-            "Accept": "application/json",
-            "Authorization": "Bearer secret",
-            "Content-Type": "application/json",
-            "User-Agent": "dispatch-client/0.1.0"
-          },
-          "body": {
-            "actor": {
-              "id": "session-1",
-              "kind": "session",
-              "origin": {
-                "cwd": "/workspace",
-                "host": "omp",
-                "machine": "test-machine",
-                "session_title": "Record the command surface"
-              }
-            },
-            "state": "proposed"
-          }
-        }
-      ],
-      "outcome": "result",
-      "text": [
-        "Wrote the state of block dispatch://DSP-1/spec#b-r-cache: live -> proposed"
-      ]
-    },
-    {
       "tool": "dispatch_steps",
       "call": "valid",
       "args": {
@@ -3546,7 +3815,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/steps",
+          "path": "/api/v2/issues/DSP-1/step-tasks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3591,7 +3860,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1?referenced_by_count=none",
+          "path": "/api/v2/issues/DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3711,7 +3980,7 @@
       ],
       "outcome": "result",
       "text": [
-        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim keeps getting every reply until it releases the claim (dispatch claim --release), and a session the issue is routed to keeps getting them while the route names it."
+        "Left the thread of comment 01234567-0000-4000-8000-000000000001: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to."
       ]
     },
     {

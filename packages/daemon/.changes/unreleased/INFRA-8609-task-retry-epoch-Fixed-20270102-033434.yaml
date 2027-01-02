@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    A retry in a new session of a worker whose task Dispatch holds (`legion claims retry
+    --fresh-session`, or a fresh session by the controller) no longer leaves the worker's session
+    behind when a newer session took the worker's role while the daemon wrote. The retry is refused
+    and says to ask again, and the worker keeps its session and its stop. Where a later stop holds
+    the worker after its session was left behind, the refusal says so.
+time: 2027-01-02T03:34:34Z
+custom:
+    Issue: INFRA-8609

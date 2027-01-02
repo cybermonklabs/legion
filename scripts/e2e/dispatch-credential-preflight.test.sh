@@ -33,7 +33,12 @@ sources = (
     "scripts/e2e/nats-callout-sessions.sh",
     "scripts/e2e/dispatch-compose-credential.sh",
     "scripts/e2e/lib/dispatch-compose-credential.sh",
+    "scripts/e2e/lib/docker-call.py",
+    "scripts/e2e/lib/docker-call.sh",
+    "scripts/e2e/lib/docker-path/docker",
+    "scripts/e2e/lib/docker-path/docker-compose",
     "scripts/e2e/lib/codex-host.sh",
+    "scripts/e2e/lib/process-tree.sh",
     "scripts/e2e/lib/host-tools.sh",
     "scripts/e2e/lib/loopback-dsn.py",
     "scripts/e2e/lib/loopback-dsn.sh",
@@ -106,8 +111,8 @@ with tempfile.TemporaryDirectory(
     for name in sources:
         target = checkout / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(root / name, target)
-    package = checkout / "packages/pi-envoy/node_modules/nats/package.json"
+        shutil.copy(root / name, target)
+    package = checkout / "packages/pi-envoy/node_modules/@nats-io/transport-node/package.json"
     package.parent.mkdir(parents=True)
     package.write_text("{}\n")
     (checkout / "packages/claude-envoy").mkdir(parents=True, exist_ok=True)
@@ -140,11 +145,27 @@ ctypes.CDLL = observed_library
 ''')
     recorder = f"#!{bash}\n" + '''set +x
 name=${0##*/}
+if [[ $name = docker && $* = "version --format {{.Server.Version}}" ]]; then
+  if [[ -v PREFLIGHT_DOCKER_VERSION ]]; then
+    printf 'docker version\\n' >>"$PREFLIGHT_OPERATIONS"
+    printf '%s\\n' "$PREFLIGHT_DOCKER_VERSION"
+    exit 0
+  fi
+  printf '29.1.0\\n'
+  exit 0
+fi
 if [[ $name = docker && $* = "compose version" ]]; then
   printf 'Docker Compose version v0.0.0-preflight\\n'
+  if [[ -v PREFLIGHT_DOCKER_VERSION ]]; then
+    printf 'docker compose version\\n' >>"$PREFLIGHT_OPERATIONS"
+    exit 79
+  fi
   exit 0
 fi
 printf '%s\\n' "$name" >>"$PREFLIGHT_OPERATIONS"
+if [[ $name = docker && ${LEGION_CALL_OWNER:-} = "$PPID" ]]; then
+  printf 'bounded-docker\\n' >>"$PREFLIGHT_OPERATIONS"
+fi
 if [[ -v PGHOSTADDR || -v PGSERVICE || -v PGSERVICEFILE ]]; then
   printf 'ambient-pg\\n' >>"$PREFLIGHT_OPERATIONS"
 fi
@@ -165,7 +186,7 @@ exit 79
     failed = 0
     sequence = 0
 
-    def run(entry, dsn, *, origin="LEGION_TEST_PG_DSN", tree=None, args=None, fallback=None):
+    def run(entry, dsn, *, origin="LEGION_TEST_PG_DSN", tree=None, args=None, fallback=None, docker_version=None):
         global sequence
         sequence += 1
         if tree is None:
@@ -195,6 +216,8 @@ exit 79
         }
         if pgbin:
             env["LD_LIBRARY_PATH"] = str(Path(library).parent)
+        if docker_version is not None:
+            env["PREFLIGHT_DOCKER_VERSION"] = docker_version
         if args is None:
             args = []
             if origin == "option":
@@ -266,6 +289,8 @@ exit 79
         if controlled[entry] not in observation["observed"]:
             errors.append(f"reached {observation['observed']!r}, not {controlled[entry]}; last trace: " +
                           " | ".join(observation["trace"])[:300])
+        if entry == "compose-credential" and "bounded-docker" not in observation["observed"]:
+            errors.append("the Docker build did not run under the bounded supervisor")
         if "ambient-pg" in observation["observed"]:
             errors.append("PGHOSTADDR, PGSERVICE or PGSERVICEFILE reached the client")
         if "argv-marker" in observation["observed"]:
@@ -316,6 +341,15 @@ exit 79
                     report(f"{entry} {label}", control_errors(entry, observation))
                 else:
                     report(f"{entry} {label}", refusal_errors(observation, "must name 127.0.0.1", refused_origin))
+        whitespace = run("compose-credential", safe, docker_version=" \t ")
+        errors = []
+        if whitespace["status"] != 2 or b"the Docker daemon did not report its server version" not in whitespace["output"]:
+            errors.append(f"exit={whitespace['status']}, expected the server-version refusal")
+        if whitespace["observed"] != ["docker version"]:
+            errors.append(f"calls={whitespace['observed']!r}, expected only docker version")
+        if whitespace["created"] != ["operations"]:
+            errors.append(f"created={whitespace['created']!r}, expected only the call log")
+        report("compose-credential refuses a whitespace-only Docker server version", common(whitespace, errors))
     else:
         for entry, relative in entries.items():
             for mutation in ("guard-removed", "opt-in-removed"):

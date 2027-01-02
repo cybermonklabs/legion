@@ -87,6 +87,27 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 	if s.refusedWhilePaused(w, r, "fresh session", c) {
 		return 0, "", freshStarted, false
 	}
+	if c.State == supervise.StateQueued {
+		_, _, taskHeld, err := s.taskHeldRetry(r, c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the task custody of a worker to start in a fresh session", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not read the task custody of %s before its fresh session: %v", token, err))
+			return 0, "", freshStarted, false
+		}
+		needsSlot, err := s.startNeedsSlot(r.Context(), c)
+		if err != nil {
+			s.logRequestFailure(r, err, "api: read the admission slot of a worker to start in a fresh session", "claim", token)
+			s.refuse(w, r, http.StatusInternalServerError,
+				fmt.Sprintf("could not read the admission slot of %s before its fresh session: %v", token, err))
+			return 0, "", freshStarted, false
+		}
+		// The fresh session starts a process at once. Only the phase's own start waits for the slot.
+		if taskHeld || needsSlot {
+			status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, by)
+			return status, notRestarted, outcomeOf(started), ok
+		}
+	}
 	view := m.View()
 	switch {
 	case storedWorking(c.State):
@@ -117,7 +138,7 @@ func (s *server) startFresh(w http.ResponseWriter, r *http.Request, m *supervise
 		s.refuseFreshSessionRefusedAsWorking(w, r, m, token, m.View())
 		return 0, "", freshStarted, false
 	case err != nil && changedBefore(before, m.View().Claim):
-		return s.refusedAfterTheStop(w, r, m, token, by, err)
+		return s.refusedAfterTheStop(m, token, err)
 	case err != nil:
 		s.operationFailure(w, r, by, "fresh session", token, err)
 		return 0, "", freshStarted, false
@@ -161,7 +182,7 @@ func heldForItsFailedLaunches(c supervise.Claim, view supervise.ClaimView) bool 
 
 func (s *server) owesTask(ctx context.Context, c supervise.Claim) (bool, error) {
 	pending := c.Pending
-	if !supervise.HoldsWork(pending) {
+	if !supervise.HoldsWork(pending) || pending.WaitID != "" {
 		return false, nil
 	}
 	if pending.CheckLook.Look <= 0 || s.pool == nil {
@@ -199,9 +220,13 @@ func (s *server) refuseWorkingClaim(w http.ResponseWriter, r *http.Request, m *s
 	case supervise.ProcessUnanswered:
 		s.refuseUnreadableProcess(w, r, token, op)
 	case supervise.ProcessRuns:
-		if state := m.View().State; state != supervise.StateWorking {
+		switch state := m.View().State; {
+		case state != supervise.StateWorking:
 			s.refuseNoLongerWorking(w, r, token, op, state)
-		} else {
+		case s.agentRun != nil && s.agentRun(token, m.Claim().Generation):
+			s.writeFailure(w, r, http.StatusConflict, claimInATurn, fmt.Sprintf(
+				"%s is in a turn, and %s. %s", token, op.cutsTheTurn, s.waysOutOfTheTurn(token)))
+		default:
 			s.refuseInATurn(w, r, token, op)
 		}
 	case supervise.ProcessReplacedByLaunch:
@@ -277,34 +302,15 @@ func notStartedAgain(token claim.Token, state supervise.ClaimState, failure erro
 		token, failure, state)
 }
 
-func (s *server) refusedAfterTheStop(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.Asker, err error) (status int, notRestarted string, effect freshOutcome, ok bool) {
+func (s *server) refusedAfterTheStop(m *supervise.Machine, token claim.Token, err error) (status int, notRestarted string, effect freshOutcome, ok bool) {
 	state := m.View().State
 	s.log.Warn("api: a fresh session let the claim's agent go and the start of it in a new session failed",
 		"claim", token, "state", state, "error", err)
-	at, servedDown := s.readsTheStopAsAFailure(r)
-	if !servedDown {
-		return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
-	}
-	s.operationFailure(w, r, by, "fresh session", token, err)
-	s.log.Info(servedTheStopAsAFailure, "caller", r.RemoteAddr, "pod", at.pod,
-		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
-		"claim", token, "request", "fresh session", "served", servedTheRefusedStep)
-	return 0, "", freshStopped, false
-}
-
-const (
-	servedTheStopAsAFailure = "api: answered a fresh session to the caller's plugin contract"
-	servedTheRefusedStep    = "the failure of the refused step, which contract 103 answered, in place of the 200 with phaseNotRestarted that contract 104 answers"
-)
-
-func (s *server) readsTheStopAsAFailure(r *http.Request) (placement, bool) {
-	at := s.contractsFor(r, s.placingClaims(r))
-	return at, at.restore < processReadContract
+	return http.StatusOK, notStartedAgain(token, state, err), freshStopped, true
 }
 
 func (s *server) answersAsBefore(r *http.Request) (placement, bool) {
-	at := s.contractsFor(r, s.placingClaims(r))
+	at := s.contractsFor(r)
 	return at, at.restore < entryNumber(claimStartContract)
 }
 
@@ -317,7 +323,7 @@ func (s *server) waitNamed(r *http.Request, token claim.Token, sentence string) 
 }
 
 func (s *server) servedAsBefore(r *http.Request, at placement, token claim.Token, served string) {
-	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr, "pod", at.pod,
+	s.log.Info(servedAClaimStartAsBefore, "caller", r.RemoteAddr,
 		"pluginContract", at.restore, "daemonApiVersion", DaemonAPIVersion(), "follows", followsRestore,
 		"claim", token, "served", served)
 }

@@ -54,6 +54,7 @@ func TestHoldGateEnforcesNotHeldUntil(t *testing.T) {
 	if calls := dispatch.Calls(); calls != 1 {
 		t.Fatalf("three checks inside the cache's thirty seconds asked Dispatch %d times, want 1: the cached answer is what was judged", calls)
 	}
+	r.awaitKept(t)
 	if _, _, kept, found := standingUntil(t, st, ada); !found || kept == nil || !kept.Equal(deadline) {
 		t.Fatalf("person_standing for %s keeps the deadline %v (found %t), want %v", ada, kept, found, deadline)
 	}
@@ -143,7 +144,7 @@ func TestHoldGateKeepsAHeldAnswerPastItsDeadline(t *testing.T) {
 	wire := newRig(answering(t, http.StatusOK, `{"person":"`+carol+`","member_kind":"full","held":true,"as_of":"2026-11-15T00:00:00Z","not_held_until":"2026-11-15T00:00:01Z"}`),
 		projectaccesstest.StaticAccount("token"), st)
 	held(wire.gate, carol, "from a held answer carrying a not_held_until already past")
-	if err := st.KeepPersonAnswer(ctx, dave, projectaccess.MemberFull, new(true), time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), new(time.Date(2026, 11, 15, 0, 0, 1, 0, time.UTC))); err != nil {
+	if err := st.KeepPersonAnswer(ctx, dave, projectaccess.MemberFull, new(true), time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC), new(time.Date(2026, 11, 15, 0, 0, 1, 0, time.UTC)), 0); err != nil {
 		t.Fatal(err)
 	}
 	stopped := newRig(answering(t, http.StatusServiceUnavailable, `{"code":"UNAVAILABLE","error":"down"}`), projectaccesstest.StaticAccount("token"), st)
@@ -170,6 +171,8 @@ func TestHoldGateRequiresADeadlineUnderIAP(t *testing.T) {
 	if until, err := plain.gate.CheckUntil(ctx, bob); err != nil || !until.IsZero() {
 		t.Fatalf("CheckUntil(%s) without RequireDeadline, from the not-held answer naming no deadline = %v, %v; want served with no deadline", bob, until, err)
 	}
+	iap.awaitKept(t)
+	plain.awaitKept(t)
 
 	dispatch.SetDown(true)
 	iap.clock.Advance(projectaccess.CacheTTL)
@@ -214,6 +217,7 @@ func TestHoldGateDeadlineSurvivesARestart(t *testing.T) {
 	if err := first.gate.Check(ctx, bob); !isHeld(err) {
 		t.Fatalf("Check(%s) at the first gate = %v, want hold.ErrHeld", bob, err)
 	}
+	first.awaitKept(t)
 	dispatch.SetDown(true)
 
 	second := newRigWith(dispatch.URL, dispatch.Account, openStore(t, databaseURL), true)

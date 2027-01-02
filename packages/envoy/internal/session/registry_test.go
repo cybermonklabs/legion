@@ -19,8 +19,10 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -123,6 +125,150 @@ func TestSessionEntryTmuxPlaceSurvivesTheBucketAndIsOmittedWhenNil(t *testing.T)
 	}
 }
 
+func TestTheConsumersCreationTimeSurvivesTheBucketAndIsAbsentWhereUnknown(t *testing.T) {
+	t.Parallel()
+	const sessionID, field = "ses_consumer_created", "consumer_created_at"
+	created := time.Date(2026, 12, 29, 4, 5, 6, 123456789, time.UTC)
+	named := SessionEntry{SessionID: sessionID, MachineID: "example-listener", UpdatedAt: created.UnixMilli(), Projects: []string{}, ConsumerStart: 3, ConsumerCreatedAt: created}
+	stored, err := encodeSessionEntry(named)
+	if err != nil {
+		t.Fatalf("encode the entry: %v", err)
+	}
+	if read, err := DecodeEntry(sessionID, stored); err != nil || !read.ConsumerCreatedAt.Equal(created) {
+		t.Fatalf("DecodeEntry(%s) = %+v, %v; want the consumer created at %v", stored, read, err, created)
+	}
+
+	unknown := named
+	unknown.ConsumerCreatedAt = time.Time{}
+	without, err := encodeSessionEntry(unknown)
+	if err != nil {
+		t.Fatalf("encode the entry with no creation time: %v", err)
+	}
+	if bytes.Contains(without, []byte(field)) {
+		t.Fatalf("an entry with no creation time encodes as %s, want no %s key", without, field)
+	}
+	if read, err := DecodeEntry(sessionID, without); err != nil || !read.ConsumerCreatedAt.IsZero() {
+		t.Fatalf("DecodeEntry(%s) = %+v, %v; want no creation time", without, read, err)
+	}
+
+	type earlierEntry struct {
+		SessionID     string   `json:"session_id"`
+		MachineID     string   `json:"machine_id"`
+		Title         string   `json:"title"`
+		UpdatedAt     int64    `json:"updated_at"`
+		ConsumerStart uint64   `json:"consumer_start"`
+		Projects      []string `json:"projects"`
+	}
+	var earlier earlierEntry
+	kept, err := store.DecodeKeeping(stored, &earlier, store.JSONKeys(reflect.TypeFor[earlierEntry]()))
+	if err != nil || earlier.SessionID != sessionID || earlier.ConsumerStart != named.ConsumerStart {
+		t.Fatalf("an earlier release reads %s as %+v, %v; want its record", stored, earlier, err)
+	}
+	earlier.Title = "an earlier release's heartbeat"
+	rewritten, err := store.EncodeKeeping(earlier, kept)
+	if err != nil {
+		t.Fatalf("an earlier release writes the entry back: %v", err)
+	}
+	if back, err := DecodeEntry(sessionID, rewritten); err != nil || back.Title != earlier.Title || !back.ConsumerCreatedAt.Equal(created) {
+		t.Fatalf("the earlier release's write %s reads as %+v, %v; want its title and the consumer created at %v", rewritten, back, err, created)
+	}
+}
+
+func promisedEntry(token string, start uint64) SessionEntry {
+	entry := SessionEntry{MachineID: "example-listener", AdmissionToken: token, Delivery: DeliveryConsumer, ConsumerStart: start, Projects: []string{}}
+	entry.MarkConsumerUnconfirmed()
+	return entry
+}
+
+func TestARegistrationKeepsAnEarlierStartThatTheRecordItReplacesPromised(t *testing.T) {
+	t.Parallel()
+	reg := givenUpRegistry(t, setupNATS(t))
+	created := time.Date(2026, 12, 30, 4, 5, 6, 0, time.UTC)
+	unmarked, anotherToken, anotherStart, anotherStay := promisedEntry("before", 3), promisedEntry("before", 3), promisedEntry("before", 2), promisedEntry("before", 3)
+	unmarked.ConsumerUnconfirmed, anotherToken.AdmissionToken, anotherStart.ConsumerStart, anotherStay.ConsumerStay = "", "between", 3, 2
+	for _, row := range []struct {
+		name, sessionID string
+		before          SessionEntry
+		promised        uint64
+	}{
+		{"it promised an earlier start", "ses_promised_earlier", promisedEntry("before", 3), 3},
+		{"it promised a later start", "ses_promised_later", promisedEntry("before", 9), 0},
+		{"it holds no mark", "ses_not_marked", unmarked, 0},
+		{"its mark names another registration", "ses_marked_before_another", anotherToken, 0},
+		{"its mark names another start", "ses_marked_at_another_start", anotherStart, 0},
+		{"it promised an earlier start in another stay", "ses_promised_in_another_stay", anotherStay, 0},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if err := reg.Put(row.sessionID, row.before); err != nil {
+				t.Fatalf("write the record before: %v", err)
+			}
+			next := SessionEntry{MachineID: "example-listener", AdmissionToken: "after", Delivery: DeliveryConsumer, ConsumerStart: 7, ConsumerCreatedAt: created, Projects: []string{}}
+			if _, err := reg.PutWithin(t.Context(), row.sessionID, next, nil); err != nil {
+				t.Fatalf("write the registration: %v", err)
+			}
+			stored, err := reg.RefreshFromLeader(t.Context(), row.sessionID)
+			if err != nil {
+				t.Fatalf("read the registration: %v", err)
+			}
+			wantStart, wantCreated := next.ConsumerStart, created
+			if row.promised > 0 {
+				wantStart, wantCreated = row.promised, time.Time{}
+			}
+			if stored.PromisedStart() != row.promised || stored.ConsumerStart != wantStart || !stored.ConsumerCreatedAt.Equal(wantCreated) {
+				t.Errorf("the registration promises the start %d, with the start %d and the consumer created at %v; want %d, %d and %v",
+					stored.PromisedStart(), stored.ConsumerStart, stored.ConsumerCreatedAt, row.promised, wantStart, wantCreated)
+			}
+		})
+	}
+}
+
+func TestAMarkThatAnEarlierBuildCarriesOverCountsOnlyForTheRegistrationItNames(t *testing.T) {
+	t.Parallel()
+	type earlierEntry struct {
+		SessionID      string   `json:"session_id"`
+		MachineID      string   `json:"machine_id"`
+		UpdatedAt      int64    `json:"updated_at"`
+		AdmissionToken string   `json:"admission_token"`
+		Delivery       string   `json:"delivery"`
+		ConsumerStart  uint64   `json:"consumer_start"`
+		Projects       []string `json:"projects"`
+	}
+	const sessionID = "ses_marked_before_an_earlier_build"
+	marked := promisedEntry("before", 3)
+	marked.SessionID, marked.UpdatedAt = sessionID, 1
+	stored, err := encodeSessionEntry(marked)
+	if err != nil {
+		t.Fatalf("encode the entry: %v", err)
+	}
+	for _, row := range []struct {
+		name     string
+		write    func(*earlierEntry)
+		promised uint64
+	}{
+		{"it renews the registration", func(entry *earlierEntry) { entry.UpdatedAt = 2 }, 3},
+		{"it registers the session", func(entry *earlierEntry) { entry.AdmissionToken = "after" }, 0},
+		{"it writes a start of its own and does not know the token", func(entry *earlierEntry) { entry.ConsumerStart = 2 }, 0},
+	} {
+		var earlier earlierEntry
+		kept, err := store.DecodeKeeping(stored, &earlier, store.JSONKeys(reflect.TypeFor[earlierEntry]()))
+		if err != nil {
+			t.Fatalf("%s: read %s: %v", row.name, stored, err)
+		}
+		row.write(&earlier)
+		rewritten, err := store.EncodeKeeping(earlier, kept)
+		if err != nil {
+			t.Fatalf("%s: write the entry: %v", row.name, err)
+		}
+		back, err := DecodeEntry(sessionID, rewritten)
+		if err != nil || back.ConsumerUnconfirmed != marked.ConsumerUnconfirmed {
+			t.Fatalf("%s: control: DecodeEntry(%s) = %+v, %v; want the mark carried over", row.name, rewritten, back, err)
+		}
+		if promised := back.PromisedStart(); promised != row.promised {
+			t.Errorf("%s: the record promises the start %d, want %d", row.name, promised, row.promised)
+		}
+	}
+}
+
 func TestSessionRegistryRoundTripsRegistrationMetadata(t *testing.T) {
 	t.Parallel()
 	reg := givenUpRegistry(t, setupNATS(t))
@@ -191,9 +337,9 @@ func TestSessionRegistry_TTLExpiry(t *testing.T) {
 // from the two writes, past the first one's deadline and before the second one's. The expiry timer
 // runs on that clock too, so it fires for the first deadline before the read, and a refresh that
 // left that deadline in force loses the entry. The timer removes nothing until the registry follows
-// its bucket (expireDue), so the test waits for that first. The registry applies its own write a
-// second time when the watcher delivers it, which would put a removed entry back, so the test waits
-// for both deliveries before it moves the clock to the read.
+// its bucket (expireDue), so the test waits for that first. The watcher delivers each write as well,
+// before or after Put has applied it itself. A delivery after the removal would put the entry back,
+// so the test waits for both deliveries before it moves the clock to the read.
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	t.Parallel()
@@ -226,14 +372,7 @@ func TestSessionRegistry_PutRefreshesTTL(t *testing.T) {
 	if !refreshed.After(first) {
 		t.Fatalf("the refresh was written at %v and stored at %v, not both after the first record's %v, so no moment lies between their deadlines", written, second, first)
 	}
-	ctx := testwait.Context(t)
-	testwait.Until(t, "the watcher to apply both writes of "+id, func() (kvwatch.Progress, bool) {
-		progress, err := reg.watcher.WaitCaughtUp(ctx, 0)
-		if err != nil {
-			t.Fatalf("read the session bucket's stream: %v", err)
-		}
-		return progress, progress.CaughtUp
-	})
+	waitCaughtUp(t, "the watcher to apply both writes of "+id, reg)
 	clock.Set(first.Add(ttl).Add(refreshed.Sub(first) / 2))
 	if _, err := reg.Get(id); err != nil {
 		t.Fatalf("expected entry to still exist after TTL refresh, got: %v", err)
@@ -590,7 +729,7 @@ func putForInstanceDelete(t *testing.T, reg *SessionRegistry, sessionID, instanc
 	t.Helper()
 	entry := SessionEntry{Port: 13381, MachineID: "test-machine", Dir: "/test", ClientInstanceID: instanceID}
 	if err := testnats.AwaitWrite(t, "the registration of "+sessionID, func(ctx context.Context) error {
-		_, _, err := reg.PutWithin(ctx, sessionID, entry, nil)
+		_, err := reg.PutWithin(ctx, sessionID, entry, nil)
 		return err
 	}); err != nil {
 		t.Fatalf("Put %s: %v", sessionID, err)
@@ -728,35 +867,16 @@ func TestSessionRegistryPutDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
-	client := setupNATS(t)
-	reg := givenUpRegistry(t, client)
-	cacheReady(t, "the session cache's first read to end", reg)
-
 	const sessionID = "ses_delete"
-	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
-	if err := reg.Put(sessionID, item); err != nil {
-		t.Fatalf("Put: %v", err)
-	}
-	entry, err := reg.watcher.KV().Get(sessionID)
-	if err != nil {
-		t.Fatalf("Get seeded entry: %v", err)
-	}
-	base := reg.watch().KV()
-	history := &historyFailSessionJS{KeyValue: base.WatchHandle(), key: sessionID, err: errors.New("injected history failure")}
-	held := &holdingCache{Cache: sessionCache{reg}}
-	rebuildWatcher(t, reg, bus.NewKeyValue(base.Legacy(), history, base.Streams()), held)
-	held.holdApply(t, sessionID)
-	if err := reg.Delete(context.Background(), sessionID); err != nil {
-		t.Fatalf("Delete: %v", err)
-	}
+	history := &historyFailSessionJS{key: sessionID, err: errors.New("injected history failure")}
+	reg, late := deleteWithTheWatcherHeld(t, sessionID, func(kv bus.KeyValue) bus.KeyValue {
+		history.KeyValue = kv.WatchHandle()
+		return bus.NewKeyValue(kv.Legacy(), history, kv.Streams())
+	})
 	if history.failed.Load() == 0 {
 		t.Fatal("the injected history failure never reached Delete's read of the key's history; the row says nothing about a history read that failed")
 	}
-
-	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
-	if _, err := reg.Get(sessionID); err == nil {
-		t.Fatal("Get returned a session restored by a stale watcher update")
-	}
+	requireALateUpdateRestoresNothing(t, reg, late)
 }
 
 // A delete whose read of the key's history answers takes the row out by the marker that it read. The
@@ -764,31 +884,39 @@ func TestSessionRegistryDeleteHistoryFailureSuppressesStaleWatcherUpdate(t *test
 // that gives up on a stalled machine leaves the same answer: the delete then takes the row out itself.
 func TestSessionRegistryDeleteWhoseHistoryAnswersSuppressesStaleWatcherUpdate(t *testing.T) {
 	t.Parallel()
+	const sessionID = "ses_delete_answered"
+	reg, late := deleteWithTheWatcherHeld(t, sessionID, func(kv bus.KeyValue) bus.KeyValue { return kv })
+	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("Get after the delete = %v, want no session", err)
+	}
+	requireALateUpdateRestoresNothing(t, reg, late)
+}
+
+func deleteWithTheWatcherHeld(t *testing.T, sessionID string, through func(bus.KeyValue) bus.KeyValue) (*SessionRegistry, natsgo.KeyValueEntry) {
+	t.Helper()
 	reg := givenUpRegistry(t, setupNATS(t))
 	waitFollowing(t, reg)
-
-	const sessionID = "ses_delete_answered"
-	item := SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}
-	if err := reg.Put(sessionID, item); err != nil {
+	if err := reg.Put(sessionID, SessionEntry{Port: 13381, MachineID: "example-host", Dir: "/example"}); err != nil {
 		t.Fatalf("Put: %v", err)
 	}
 	kv := reg.watch().KV()
-	entry, err := kv.Get(sessionID)
+	registered, err := kv.Get(sessionID)
 	if err != nil {
 		t.Fatalf("Get seeded entry: %v", err)
 	}
 	held := &holdingCache{Cache: sessionCache{reg}}
-	rebuildWatcher(t, reg, kv, held)
+	rebuildWatcher(t, reg, through(kv), held)
 	held.holdApply(t, sessionID)
 	if err := reg.Delete(context.Background(), sessionID); err != nil {
 		t.Fatalf("Delete: %v", err)
 	}
-	if _, err := reg.Get(sessionID); !errors.Is(err, natsgo.ErrKeyNotFound) {
-		t.Fatalf("Get after the delete = %v, want no session", err)
-	}
+	return reg, registered
+}
 
-	sessionCache{reg}.Apply(kvwatch.LegacyEntry(entry), kvwatch.Read{})
-	if _, err := reg.Get(sessionID); err == nil {
+func requireALateUpdateRestoresNothing(t *testing.T, reg *SessionRegistry, late natsgo.KeyValueEntry) {
+	t.Helper()
+	sessionCache{reg}.Apply(kvwatch.LegacyEntry(late), kvwatch.Read{})
+	if _, err := reg.Get(late.Key()); err == nil {
 		t.Fatal("Get returned a session restored by a stale watcher update")
 	}
 }
@@ -862,4 +990,24 @@ func waitForSessionEviction(t *testing.T, reg *SessionRegistry, sessionID string
 	})
 }
 
-func TestMain(m *testing.M) { os.Exit(testnats.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
+
+func TestASessionsConsumerHoldsEachStoredMessageFromItsRecordedStartOn(t *testing.T) {
+	t.Parallel()
+	const start = 7
+	entry, item := SessionEntry{Delivery: DeliveryConsumer, ConsumerStart: start}, contracts.Envelope{Topic: "notifications.team.held-from.mention"}
+	for _, row := range []struct {
+		name string
+		seq  uint64
+		want error
+	}{
+		{"the message before the start", start - 1, ErrBeforeConsumerStart},
+		{"the message at the start", start, nil},
+		{"the message after the start", start + 1, nil},
+		{"a copy that names no stored message", 0, nil},
+	} {
+		if got := Resolve(item, "ses_held_from", &entry, row.seq, true); !errors.Is(got, row.want) {
+			t.Errorf("%s: at %d, with a consumer from %d, resolves to %v, want %v", row.name, row.seq, start, got, row.want)
+		}
+	}
+}

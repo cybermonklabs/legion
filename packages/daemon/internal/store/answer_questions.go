@@ -10,6 +10,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
@@ -125,23 +127,32 @@ func (s *Store) UpdateQuestion(ctx context.Context, q AnswerQuestion, from ...Qu
 	return s.updateQuestion(ctx, q, nil, from...)
 }
 
-func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, from ...QuestionState) error {
-	return s.updateQuestion(ctx, q, &notice, from...)
+// DeliverForward finishes q's forward and puts notice, whom it reached, on the worker lane. epoch is the one in the
+// answer that names the session. Where the daemon has seen a higher one for the role, notice is left out, and leftOut
+// hears of it once the rest is committed.
+func (s *Store) DeliverForward(ctx context.Context, q AnswerQuestion, notice workerevent.Event, epoch uint64, leftOut func(*supervise.SupersededError), from ...QuestionState) error {
+	return s.updateQuestion(ctx, q, func(ctx context.Context, tx pgx.Tx) error {
+		err := RaiseRoleEpoch(ctx, tx, string(q.Token), epoch)
+		if superseded := (*supervise.SupersededError)(nil); errors.As(err, &superseded) {
+			pg.OnCommit(ctx, func() { leftOut(superseded) })
+			return nil
+		}
+		if queue := s.workerEvents.Load(); err == nil && queue != nil && claim.IsIssueKey(notice.Issue) {
+			return (*queue)(ctx, tx, notice)
+		}
+		return err
+	}, from...)
 }
 
-func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *workerevent.Event, from ...QuestionState) error {
+func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, told func(context.Context, pgx.Tx) error, from ...QuestionState) error {
 	states := make([]string, len(from))
 	for i, state := range from {
 		states[i] = string(state)
 	}
-	var queue func(context.Context, pgx.Tx, workerevent.Event) error
-	if loaded := s.workerEvents.Load(); notice != nil && loaded != nil && claim.IsIssueKey(notice.Issue) {
-		queue = *loaded
-	}
 	var updated bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		delivered := false
-		if queue != nil {
+		if told != nil {
 			if err := tx.QueryRow(ctx, `select forward_delivered from answer_questions where id = $1 for update`, q.ID).
 				Scan(&delivered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
@@ -155,10 +166,10 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *wo
 			return err
 		}
 		updated = tag.RowsAffected() != 0
-		if !updated || queue == nil || delivered || !q.ForwardDelivered {
+		if !updated || told == nil || delivered || !q.ForwardDelivered {
 			return nil
 		}
-		return queue(ctx, tx, *notice)
+		return told(ctx, tx)
 	})
 	if err != nil {
 		return fmt.Errorf("move the question %s to %s: %w", q.ID, q.State, err)
@@ -169,12 +180,20 @@ func (s *Store) updateQuestion(ctx context.Context, q AnswerQuestion, notice *wo
 	return nil
 }
 
-func (s *Store) NoteForwardRefusal(ctx context.Context, id string) error {
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1 where id = $1`, id)
+// NoteForwardRefusal counts the refusal of a question's forward and takes the question back to
+// QuestionReceived in the same write. It is ErrQuestionMoved for a question that is not
+// QuestionForwarded.
+func (s *Store) NoteForwardRefusal(ctx context.Context, id string, at time.Time) error {
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `update answer_questions set forward_refusals = forward_refusals + 1, state = $2, updated_at = $3
+			where id = $1 and state = $4`, id, string(QuestionReceived), at, string(QuestionForwarded))
+		if err == nil && tag.RowsAffected() == 0 {
+			return ErrQuestionMoved
+		}
 		return err
-	}); err != nil {
-		return fmt.Errorf("count the listener's refusal of the forward of the question %s: %w", id, err)
+	})
+	if err != nil {
+		return fmt.Errorf("count the refusal of the forward of the question %s: %w", id, err)
 	}
 	return nil
 }

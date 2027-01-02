@@ -3,8 +3,10 @@ package webhook
 import (
 	"encoding/json"
 	"net/http"
+	"slices"
 	"time"
 
+	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -45,8 +47,14 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			http.Error(w, "invalid signature", http.StatusUnauthorized)
 			return
 		}
+		line := &webhookLine{ResponseWriter: w, route: eventline.RouteSlack, bodyBytes: len(body)}
+		w = line
+		defer line.write()
 		var payload map[string]any
-		if err := json.Unmarshal(body, &payload); err != nil {
+		err = json.Unmarshal(body, &payload)
+		inner, _ := payload["event"].(map[string]any)
+		line.event = eventline.SlackKind(stringValue(inner["type"]))
+		if err != nil {
 			http.Error(w, "invalid json", http.StatusBadRequest)
 			return
 		}
@@ -55,20 +63,32 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 			_ = json.NewEncoder(w).Encode(map[string]any{"challenge": payload["challenge"]})
 			return
 		}
-		if typeName(payload["type"]) == "event_callback" && stringValue(payload["event_id"]) != "" {
-			inner, _ := payload["event"].(map[string]any)
+		delivery := stringValue(payload["event_id"])
+		if typeName(payload["type"]) == "event_callback" && delivery != "" {
 			items := contracts.SlackEnvelopes(contracts.SlackEnvelopeInput{Body: payload, EventID: id.New(), TraceID: id.New()})
+			items = slices.DeleteFunc(items, func(item contracts.Envelope) bool { return item.Validate() != nil })
+			if len(items) == 0 {
+				webhookUncountedOK(line)
+				return
+			}
+			claim, proceed := waits.repeatGuard.begin(ctx, line, "slack", delivery, ciPublishIDs{})
+			if !proceed {
+				return
+			}
+			if line.duplicate {
+				webhookUncountedOK(line)
+				return
+			}
+			defer claim.release(ctx)
 			for _, item := range items {
-				if err := item.Validate(); err != nil {
-					continue
-				}
-				if err := publisher.PublishEachWithin(ctx, item, nil); err != nil {
-					deliveryFailed(w, "slack publish", err, failedOn{stringValue(payload["event_id"]), typeName(inner["type"]), item.Topic})
+				if err := publisher.PublishEachWithin(ctx, item, func(_ string, duplicate, resent bool) { line.published(duplicate, resent) }); err != nil {
+					deliveryFailed(w, "slack publish", err, failedOn{delivery, typeName(inner["type"]), item.Topic})
 					return
 				}
 			}
+			claim.answer(ctx, line)
+			return
 		}
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
+		webhookUncountedOK(line)
 	}
 }

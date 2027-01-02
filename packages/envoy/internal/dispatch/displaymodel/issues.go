@@ -9,7 +9,7 @@ import (
 type IssueSummary struct {
 	Key              string                    `json:"key"`
 	Title            string                    `json:"title"`
-	Status           string                    `json:"status"`
+	Status           string                    `json:"status" closedset:"issue_status"`
 	Priority         *int                      `json:"priority"`
 	ResolvedPriority *int                      `json:"resolved_priority"`
 	PriorityFrom     *string                   `json:"priority_from"`
@@ -35,11 +35,13 @@ type IssueSummary struct {
 	CreatedAt            time.Time           `json:"created_at"`
 	UpdatedAt            time.Time           `json:"updated_at"`
 	ClosedAt             *time.Time          `json:"closed_at"`
+	CancelledCloseSeq    int64               `json:"cancelled_close_seq,omitempty"`
 	LastSeq              int                 `json:"last_seq"`
 	RankRevision         *int64              `json:"rank_revision,omitempty"`
 	PrimaryArtifactID    string              `json:"primary_artifact_id"`
 	OpenAsks             int                 `json:"open_asks"`
 	Progress             model.IssueProgress `json:"progress"`
+	BillingOwnerEmail    **string            `json:"billing_owner_email,omitempty" nullable:"true"`
 	ComponentsReasonTree DisplayTree         `json:"components_reason_tree,omitempty"`
 }
 

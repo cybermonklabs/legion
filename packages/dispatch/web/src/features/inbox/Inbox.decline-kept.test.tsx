@@ -1,12 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import type { QueryClient } from "@tanstack/react-query";
+import type { Ask, AskRead, InboxRow } from "@legion/contracts";
+import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Ask, AskRead, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { AskCard } from "./AskCard";
@@ -20,6 +20,8 @@ import {
   shortRow,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -88,6 +90,13 @@ function declines() {
       for (const mock of mocks) mock.mockRestore();
     },
   };
+}
+
+function renderPlainInbox(...[route, options]: Parameters<typeof renderInbox>) {
+  const client = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  return renderInbox(route, { client, ...options });
 }
 
 async function settle(client: QueryClient) {
@@ -176,7 +185,7 @@ test("a decline refused after its row left keeps its refusal and note for the as
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const list = declines();
-  let shown = renderInbox("/?item=ask-a");
+  let shown = renderPlainInbox("/?item=ask-a");
   const client = shown.queryClient;
   try {
     await refusedAfterRowLeft(user, list, client);
@@ -191,7 +200,7 @@ test("a decline refused after its row left keeps its refusal and note for the as
     expect(within(screen.getByTestId("inbox-pane")).getByText(REFUSAL)).toBeTruthy();
     const dialog = await openDecline(user);
     expect(within(dialog).getByLabelText<HTMLTextAreaElement>("Note (optional)").value).toBe(NOTE);
-    expect(within(dialog).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(within(dialog).getByRole("alert").textContent).toBe(`${REFUSAL}Retry`);
   } finally {
     shown.unmount();
     width();
@@ -203,7 +212,7 @@ test("Pending changes lists a decline refused after its row left, with its Retry
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const list = declines();
-  const { queryClient, unmount } = renderInbox("/?item=ask-a", {
+  const { queryClient, unmount } = renderPlainInbox("/?item=ask-a", {
     beside: <PendingWritesIndicator />,
   });
   try {
@@ -228,7 +237,7 @@ test.each([
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const list = declines();
-  const { queryClient, unmount } = renderInbox("/?item=ask-a", {
+  const { queryClient, unmount } = renderPlainInbox("/?item=ask-a", {
     beside: <PendingWritesIndicator />,
   });
   try {
@@ -279,7 +288,7 @@ test("Retry in Pending changes holds the dialog left open at the refusal, which 
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const list = declines();
-  const { queryClient, unmount } = renderInbox("/?item=ask-a", {
+  const { queryClient, unmount } = renderPlainInbox("/?item=ask-a", {
     beside: <PendingWritesIndicator />,
   });
   try {
@@ -290,7 +299,7 @@ test("Retry in Pending changes holds the dialog left open at the refusal, which 
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(1));
     await list.refuse(0);
     await settle(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(within(dialog).getByRole("alert").textContent).toBe(`${REFUSAL}Retry`);
     await user.click(within(pendingDecline()).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
     const pressed = await pressDialogDecline(user, dialog, list);
@@ -311,7 +320,7 @@ test("while Retry in Pending changes is out, the ask's row says Declining… and
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const list = declines();
-  const { queryClient, unmount } = renderInbox("/?item=ask-a", {
+  const { queryClient, unmount } = renderPlainInbox("/?item=ask-a", {
     beside: <PendingWritesIndicator />,
   });
   try {
@@ -343,7 +352,7 @@ test("on a card outside any Inbox, as the issue page draws it, Retry in Pending 
   const user = userEvent.setup();
   const width = widenToReadingPane();
   const list = declines();
-  let shown = renderInbox("/?item=ask-a", { beside: <PendingWritesIndicator /> });
+  let shown = renderPlainInbox("/?item=ask-a", { beside: <PendingWritesIndicator /> });
   const client = shown.queryClient;
   try {
     await refusedAfterRowLeft(user, list, client);

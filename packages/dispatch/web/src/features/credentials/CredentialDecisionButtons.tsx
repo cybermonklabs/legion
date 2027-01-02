@@ -1,23 +1,13 @@
-import type { UseMutationResult } from "@tanstack/react-query";
+import { Button } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { apiErrorMessage } from "../../api/client";
-import type { StateResponse } from "../../api/types";
-import { heldPress } from "../../components/held-press";
+import { armHeldClick } from "../../components/held-press";
 import type { SubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled } from "../../theme/classes";
-import {
-  dangerText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
-import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
+import { dangerText } from "../../theme/shell-classes";
+import { doubtedNote } from "../writes/keyed-write";
 
-export interface ApprovalButton {
+export interface DecisionButton {
   readonly error: Error | null;
   readonly isError: boolean;
   readonly isPending: boolean;
@@ -29,8 +19,8 @@ export function CredentialDecisionButtons({
   deny,
   submitGuard,
 }: {
-  approve?: ApprovalButton;
-  deny: UseMutationResult<StateResponse | null, Error, void>;
+  approve?: DecisionButton;
+  deny: DecisionButton;
   submitGuard: SubmitGuard;
 }): ReactNode {
   const deciding = approve?.isPending === true || deny.isPending;
@@ -38,39 +28,46 @@ export function CredentialDecisionButtons({
     <div className="space-y-2">
       <div className="flex gap-2">
         {approve === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg px-4 py-2 text-sm font-medium ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-            {...heldPress(deciding, () => submitGuard.guard(() => approve.mutate()))}
-            type="button"
+          <Button
+            onClick={(event) => {
+              armHeldClick(event);
+              submitGuard.guard(() => approve.mutate());
+            }}
+            pending={deciding}
+            variant="primary"
           >
             {approve.isPending ? "Approving…" : "Approve"}
-          </button>
+          </Button>
         )}
-        <button
-          className={`min-h-11 rounded-lg border px-4 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}
-          {...heldPress(deciding, () => submitGuard.guard(() => deny.mutate()))}
-          type="button"
+        <Button
+          onClick={(event) => {
+            armHeldClick(event);
+            submitGuard.guard(() => deny.mutate());
+          }}
+          pending={deciding}
         >
           {deny.isPending ? "Denying…" : "Deny"}
-        </button>
+        </Button>
       </div>
       {}
       {approve?.isError ? (
         <p className={dangerText}>
-          {approve.error instanceof SendStoppedError
-            ? stoppedWriteNote("the approval", "made", {
-                anew: "Pressing Approve again sends a new approval.",
-              })
-            : apiErrorMessage(approve.error, "Could not approve this request.")}
+          {doubtedNote(
+            approve.error,
+            "the approval",
+            "made",
+            "Pressing Approve again sends a new approval."
+          ) ?? apiErrorMessage(approve.error, "Could not approve this request.")}
         </p>
       ) : null}
       {deny.isError ? (
         <p className={dangerText}>
-          {deny.error instanceof SendStoppedError
-            ? stoppedWriteNote("the denial", "made", {
-                anew: "Pressing Deny again sends a new denial.",
-              })
-            : apiErrorMessage(deny.error, "Could not deny this request.")}
+          {doubtedNote(
+            deny.error,
+            "the denial",
+            "made",
+            "Pressing Deny again sends a new denial."
+          ) ?? apiErrorMessage(deny.error, "Could not deny this request.")}
         </p>
       ) : null}
     </div>

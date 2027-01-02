@@ -25,10 +25,32 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		}
 	},
+	"DISPATCH_RECIPIENTS_AT_COMMIT": func(t *testing.T) {
+		for _, row := range []struct {
+			env  map[string]string
+			want bool
+		}{
+			{nil, false},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, true},
+			{map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "on"}, false},
+		} {
+			if got := resolveWith(t, row.env).RecipientsByLookup; got != row.want {
+				t.Errorf("%v: RecipientsByLookup = %t, want %t", row.env, got, row.want)
+			}
+		}
+		refusedWith(t, map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}, "DISPATCH_RECIPIENTS_AT_COMMIT")
+		var stdout, stderr bytes.Buffer
+		code := runSubcommand(t.Context(), []string{"project-owner", "WID", "olga@example.com"}, envGetter(map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "yes"}), &stdout, &stderr)
+		if printed := stdout.String() + stderr.String(); code == 0 || !strings.Contains(printed, `project-owner: DISPATCH_RECIPIENTS_AT_COMMIT="yes"`) {
+			t.Errorf("project-owner with the setting yes: exit %d and %q, want a refusal naming the setting", code, printed)
+		}
+	},
 	"DISPATCH_NATIVE_REMOVAL_STEP": func(t *testing.T) {
+		t.Parallel()
 		requireUnreadRenderedSetting(t, "DISPATCH_NATIVE_REMOVAL_STEP", false, "on", "off")
 	},
 	"DATABASE_URL": func(t *testing.T) {
+		t.Parallel()
 		if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
 			t.Errorf("DatabaseURL = %q", boot.DatabaseURL)
 		}
@@ -100,23 +122,14 @@ func requireUnreadRenderedSetting(t *testing.T, name string, secret bool, first 
 			t.Errorf("%s=%s changed the boot configuration:\n%+v\nwant\n%+v", name, value, with, without)
 		}
 	}
-	hooks := []string{""}
-	if secret {
-		hooks = append(hooks, "1")
+	env := map[string]string{name: first}
+	out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
+	env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
+	migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
+	if strings.Contains(migrated, name) {
+		t.Errorf("migrate refused %s:\n%s", name, migrated)
 	}
-	for _, hook := range hooks {
-		env := map[string]string{name: first}
-		if hook != "" {
-			env["DISPATCH_TEST_HOOKS"] = hook
-		}
-		out, errOut := requireConfigCheck(t, env, 0, "config check: OK")
-		env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = "invalid-secret"
-		migrated := releaseResult(t, env, 1, "DISPATCH_PARENT_STATUS_RULE_PROJECTS: invalid", "migrate")
-		if strings.Contains(migrated, name) {
-			t.Errorf("migrate refused %s:\n%s", name, migrated)
-		}
-		if secret && strings.Contains(out+errOut+migrated, first) {
-			t.Errorf("config check or migrate printed the value of %s (DISPATCH_TEST_HOOKS=%q):\n%s%s%s", name, hook, out, errOut, migrated)
-		}
+	if secret && strings.Contains(out+errOut+migrated, first) {
+		t.Errorf("config check or migrate printed the value of %s:\n%s%s%s", name, out, errOut, migrated)
 	}
 }

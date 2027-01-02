@@ -1,0 +1,22 @@
+diff --git a/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel b/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel
+index 63f4ecf9256a8765ae25fa0ea117e4a614a11539..2925f3463ab6e304d507fe1de1c23b7832c3bfe6 100644
+--- a/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/issues/issuekit/BUILD.bazel
+@@ -42,6 +42,8 @@ go_library(
+         "issue_managing_park.go",
+         "issue_parent.go",
+         "issue_patch.go",
++        "issue_patch_labels.go",
++        "issue_patch_links.go",
+         "issue_patch_nohooks.go",
+         "issue_patch_rank.go",
+         "issue_patch_testhooks.go",
+@@ -55,6 +57,8 @@ go_library(
+         "issue_summary.go",
+         "issue_trees.go",
+         "issue_visibility.go",
++        "issue_write_apply.go",
++        "issue_write_decide.go",
+         "issue_write_scope.go",
+         "list_answers.go",
+         "named_people_payload.go",

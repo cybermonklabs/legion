@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
@@ -192,7 +193,7 @@ func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T)
 	fake := clocktest.Held()
 	trading, release := make(chan context.Context, 1), make(chan struct{})
 	var trades atomic.Int64
-	exchange := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	exchange := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		n := trades.Add(1) - 1
 		if n == 1 {
@@ -234,7 +235,7 @@ func TestAnArmedTokenTransportStopsWaitingToDropWhenItsRequestEnds(t *testing.T)
 
 	const refusal = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"the secrets broker does not hold this access token as live"}`
 	presented := make(chan string, 2)
-	reader := NewTokenTransport(client, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	reader := NewTokenTransport(client, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		presented <- r.Header.Get("Authorization")
 		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,
 			Body: io.NopCloser(strings.NewReader(refusal))}, nil
@@ -325,7 +326,7 @@ func TestACanceledInvalidationSurvivesARetryableHeldTradeFailure(t *testing.T) {
 	now.Store(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC).UnixNano())
 	trading, release := make(chan context.Context, 1), make(chan struct{})
 	var trades atomic.Int64
-	exchange := roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	exchange := roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
 		n := trades.Add(1) - 1
 		if n == 1 {
@@ -355,7 +356,7 @@ func TestACanceledInvalidationSurvivesARetryableHeldTradeFailure(t *testing.T) {
 	const refusal = `{"code":"BROKER_TOKEN_NOT_ACTIVE"}`
 	presented, refuse := make(chan string, 1), make(chan struct{})
 	releaseRefusal := sync.OnceFunc(func() { close(refuse) })
-	reader := NewTokenTransport(client, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	reader := NewTokenTransport(client, roundtrip.Func(func(r *http.Request) (*http.Response, error) {
 		presented <- r.Header.Get("Authorization")
 		<-refuse
 		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Request: r,

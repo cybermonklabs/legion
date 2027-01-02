@@ -3,7 +3,9 @@ package topology_test
 import (
 	"bytes"
 	"fmt"
+	"reflect"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -134,4 +136,48 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	}
 	t.Fatalf("the topology has no store %s", name)
 	return topology.Store{}
+}
+
+// The presence row holds the settings of its spec: the stream a bucket named envoy_presence of
+// history 1, an age of one hour, file storage and 3 replicas has, as the table builds a bucket
+// row's stream, but with rollup headers refused, which a bucket row always allows, and no subject
+// delete marker. It is a stream-form row, so no bucket row can stand in for it.
+func TestThePresenceRowHoldsItsSpec(t *testing.T) {
+	t.Parallel()
+	row := rowNamed(t, "KV_envoy_presence")
+	if row.Stream == nil || row.Bucket != nil {
+		t.Fatalf("the presence row sets a stream (%t) and a bucket (%t), want the stream form alone", row.Stream != nil, row.Bucket != nil)
+	}
+	want := topology.Store{Bucket: &nats.KeyValueConfig{
+		Bucket: "envoy_presence", History: 1, TTL: time.Hour, Storage: nats.FileStorage, Replicas: 3,
+	}}.Config()
+	want.AllowRollup = false
+	if !reflect.DeepEqual(*row.Stream, want) {
+		t.Errorf("the presence row declares\n%+v\nwant the bucket's stream with rollup headers refused\n%+v", *row.Stream, want)
+	}
+}
+
+func TestTheOwningCodeBucketsKeepTheirStorageAndHistory(t *testing.T) {
+	t.Parallel()
+	for _, want := range []nats.KeyValueConfig{
+		{Bucket: "envoy_merge_state", Storage: nats.FileStorage, History: 1, Replicas: 3},
+		{Bucket: "envoy_webhook_redelivery", Storage: nats.FileStorage, History: 1, Replicas: 3, TTL: 72 * time.Hour},
+	} {
+		t.Run(want.Bucket, func(t *testing.T) {
+			row := rowNamed(t, "KV_"+want.Bucket)
+			if row.Bucket == nil || row.Stream != nil || row.Object != nil {
+				t.Fatal("the owning code's store must be a bucket row")
+			}
+			got := row.Bucket
+			if got.Storage != want.Storage || got.History != want.History || got.Replicas != want.Replicas || got.TTL != want.TTL {
+				t.Errorf("bucket settings = %+v; want storage %v, history %d, replicas %d, age %s",
+					*got, want.Storage, want.History, want.Replicas, want.TTL)
+			}
+			cfg := row.Config()
+			if cfg.Storage != nats.FileStorage || cfg.MaxMsgsPerSubject != 1 {
+				t.Errorf("stream storage = %v, history = %d; want file storage and one value per key",
+					cfg.Storage, cfg.MaxMsgsPerSubject)
+			}
+		})
+	}
 }

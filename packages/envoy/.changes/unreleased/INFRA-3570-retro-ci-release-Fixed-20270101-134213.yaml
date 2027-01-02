@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A required CI failure at the head of an open pull request still reaches the implementer while its retrospective runs. Dispatch rechecks the result when the retrospective reports, its launch is retired, or its task is released. If the check still fails and the work is eligible, Dispatch starts one fix.
+time: 2027-01-01T13:42:13Z
+custom:
+  Issue: INFRA-3570

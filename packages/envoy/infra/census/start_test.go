@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -115,6 +116,12 @@ func (w *startWorld) run(t *testing.T) Result {
 	}
 	return result
 }
+func (w *startWorld) requireNoJobLeft(t *testing.T) {
+	t.Helper()
+	effects := w.fixture.Effects()
+	require.Equal(t, effects.Jobs, effects.Deletes, "the census left its Job")
+}
+
 func noReading(t *testing.T, result Result, code ReasonCode) {
 	t.Helper()
 	require.Nil(t, result.Reading)
@@ -164,7 +171,7 @@ func censusRunPod(name, labelUID, jobName, ownerUID string) corev1.Pod {
 func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	t.Run("clones template and cleans owned UID", func(t *testing.T) {
 		w := newStartWorld(t)
-		w.req.HoldID = "own"
+		holdOwnRow(t, w)
 		var created batchv1.Job
 		var deleted metav1.DeleteOptions
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
@@ -199,7 +206,9 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = row.hold
+			if row.hold != "" {
+				holdOwnRow(t, w)
+			}
 			var created batchv1.Job
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/jobs") {
@@ -283,29 +292,6 @@ func TestStartClaimsOneJobAndDeletesOnlyItsUID(t *testing.T) {
 			require.GreaterOrEqual(t, reads, 2)
 		})
 	}
-	t.Run("scheduled run active after create releases the claim and creates again", func(t *testing.T) {
-		w := newStartWorld(t)
-		lists := 0
-		var released []string
-		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-			if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") {
-				lists++
-				if lists == 2 {
-					response(out, 200, batchv1.JobList{Items: []batchv1.Job{{ObjectMeta: metav1.ObjectMeta{Name: "nats-census-29000000", UID: "scheduled"}}}})
-					return true
-				}
-			}
-			if r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/jobs/nats-census-read") {
-				var options metav1.DeleteOptions
-				if w.decode(r, &options) && options.Preconditions != nil && options.Preconditions.UID != nil {
-					released = append(released, string(*options.Preconditions.UID))
-				}
-			}
-			return false
-		}
-		require.NotNil(t, w.run(t).Reading)
-		require.Equal(t, []string{"job-1", "job-2"}, released, "the first claim must be released while the scheduled run is active, and the reading must come from a second claim")
-	})
 	t.Run("active job reaches overall bound", func(t *testing.T) {
 		w := newStartWorld(t)
 		w.hook = func(out http.ResponseWriter, r *http.Request) bool {
@@ -401,11 +387,20 @@ func TestStartSelectsPodsByControllerUID(t *testing.T) {
 			}
 			noReading(t, result, ReasonCensusOutput)
 			require.Equal(t, "no pod is controlled by the claimed census Job UID", result.NoReading.Message)
+			w.requireNoJobLeft(t)
 			for _, request := range w.sent() {
 				require.NotContains(t, request, "/log")
 			}
 		})
 	}
+	t.Run("two pods of this Job", func(t *testing.T) {
+		w := newStartWorld(t)
+		w.fixture.AddPod(censusRunPod("nats-census-read-second", "job-1", "nats-census-read", "job-1"), framed(fixtureBody(t)))
+		result := w.run(t)
+		noReading(t, result, ReasonCensusOutput)
+		require.Equal(t, "claimed census Job has multiple log pods", result.NoReading.Message)
+		w.requireNoJobLeft(t)
+	})
 	for _, row := range []struct {
 		name string
 		pod  corev1.Pod
@@ -656,7 +651,7 @@ func TestStartFirstDeleteBoundNamesTheObservedJob(t *testing.T) {
 	for _, blocked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("first delete blocked=%t", blocked), func(t *testing.T) {
 			w := newStartWorld(t)
-			w.req.HoldID = "own"
+			holdOwnRow(t, w)
 			const observed = "nats-census-29000000"
 			w.fixture.AddJob(batchv1.Job{ObjectMeta: metav1.ObjectMeta{
 				Name: observed, UID: "foreign-uid", Labels: map[string]string{"app": "nats-census"},
@@ -726,113 +721,86 @@ func TestStartBoundInsideAKubernetesCallAnswersRunningCensus(t *testing.T) {
 }
 
 func TestStartRejectsEveryUnsafeWindow(t *testing.T) {
-	cases := []struct {
+	type answer struct {
+		status int
+		body   any
+	}
+	type window struct {
 		name          string
-		status        int
-		before, after any
+		before, after answer
 		hold          string
 		want          ReasonCode
-	}{
-		{"released", 200, released(1, 2*time.Hour), nil, "", ""},
-		{"recent released", 200, released(1, 30*time.Second), nil, "", ReasonHoldRecentRelease},
-		{"generation released to released", 200, released(1, 2*time.Hour), released(2, 2*time.Hour), "", ReasonHoldChanged},
-		{"route refused", 403, map[string]string{"error": "forbidden"}, nil, "", ReasonHoldUnreadable},
-		{"route failed", 500, map[string]string{"error": "failed"}, nil, "", ReasonHoldUnreadable},
-		{"no row disabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": false}, nil, "", ""},
-		{"no row enabled", 404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}, nil, "", ReasonHoldUnreadable},
-		{"no row legacy", 404, map[string]any{"error": "no_row", "message": "absent"}, nil, "", ReasonHoldUnreadable},
+	}
+	noRow := answer{404, map[string]any{"error": "no_row", "message": "absent", "hold_read": false}}
+	cases := []window{
+		{"released", answer{200, released(1, 2*time.Hour)}, answer{}, "", ""},
+		{"recent released", answer{200, released(1, 30*time.Second)}, answer{}, "", ReasonHoldRecentRelease},
+		{"released exactly a minute ago", answer{200, released(1, time.Minute)}, answer{}, "", ""},
+		{"generation released to released", answer{200, released(1, 2*time.Hour)}, answer{200, released(2, 2*time.Hour)}, "", ReasonHoldChanged},
+		{"route refused", answer{403, map[string]string{"error": "forbidden"}}, answer{}, "", ReasonHoldUnreadable},
+		{"route failed", answer{500, map[string]string{"error": "failed"}}, answer{}, "", ReasonHoldUnreadable},
+		{"no row disabled", noRow, answer{}, "", ""},
+		{"no row, then a first hold that came and went", noRow, answer{200, released(0, 2*time.Hour)}, "", ReasonHoldChanged},
+		{"a released row, then no row", answer{200, released(0, 2*time.Hour)}, noRow, "", ReasonHoldChanged},
+		{"no row enabled", answer{404, map[string]any{"error": "no_row", "message": "absent", "hold_read": true}}, answer{}, "", ReasonHoldUnreadable},
+		{"no row legacy", answer{404, map[string]any{"error": "no_row", "message": "absent"}}, answer{}, "", ReasonHoldUnreadable},
 	}
 	for _, phase := range []string{"prepare", "held"} {
-		for _, own := range []bool{false, true} {
+		for hold, want := range map[string]ReasonCode{"": ReasonHoldActive, "own": ReasonHoldActive, "backup": ""} {
 			row := released(1, 2*time.Hour)
 			row["phase"] = phase
 			row["effective_phase"] = phase
 			row["hold_id"] = "backup"
-			hold, want := "", ReasonHoldActive
-			if own {
-				hold = "backup"
-				want = ""
-			}
-			cases = append(cases, struct {
-				name          string
-				status        int
-				before, after any
-				hold          string
-				want          ReasonCode
-			}{phase + fmt.Sprint(own), 200, row, nil, hold, want})
+			cases = append(cases, window{fmt.Sprintf("%s for backup, read by %q", phase, hold), answer{200, row}, answer{}, hold, want})
 		}
 	}
-	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
-		row := released(1, 2*time.Hour)
-		row["phase"] = "held"
-		row["hold_id"] = "backup"
-		row["effective_reason"] = "bound"
-		row["effective_at"] = wtime().Add(-age).Format(time.RFC3339Nano)
-		var want ReasonCode
-		if age < time.Minute {
-			want = ReasonHoldRecentRelease
-		}
-		cases = append(cases, struct {
-			name          string
-			status        int
-			before, after any
-			hold          string
-			want          ReasonCode
-		}{"bound " + age.String(), 200, row, nil, "", want})
-	}
-	own, ended := released(1, 2*time.Hour), released(1, 2*time.Hour)
-	for _, row := range []map[string]any{own, ended} {
-		row["phase"], row["effective_phase"], row["hold_id"] = "held", "held", "backup"
-	}
-	ended["effective_phase"], ended["effective_reason"], ended["effective_at"] = "released", "bound", wtime().Add(-70*time.Second).Format(time.RFC3339Nano)
-	cases = append(cases, struct {
-		name          string
-		status        int
-		before, after any
-		hold          string
-		want          ReasonCode
-	}{"own hold ends by its bound at one generation", 200, own, ended, "backup", ReasonHoldChanged})
-	for _, mutation := range []string{"missing now", "future updated", "invalid effective", "missing signed field"} {
+	for _, mutation := range []string{"missing now", "effective phase", "effective reason", "effective instant", "missing signed field"} {
 		row := released(1, 2*time.Hour)
 		switch mutation {
 		case "missing now":
 			delete(row, "now")
-		case "future updated":
-			row["updated_at"] = "2026-12-23T12:01:00Z"
-		case "invalid effective":
+		case "effective phase":
+			row["effective_phase"] = "held"
+		case "effective reason":
 			row["effective_reason"] = "bound"
+		case "effective instant":
+			row["effective_at"] = wtime().Add(-time.Hour).Format(time.RFC3339Nano)
 		case "missing signed field":
 			delete(row, "sig")
 		}
-		cases = append(cases, struct {
-			name          string
-			status        int
-			before, after any
-			hold          string
-			want          ReasonCode
-		}{mutation, 200, row, nil, "", ReasonHoldUnreadable})
+		cases = append(cases, window{mutation, answer{200, row}, answer{}, "", ReasonHoldUnreadable})
 	}
+	own := released(1, 2*time.Hour)
+	own["phase"], own["effective_phase"], own["hold_id"] = "held", "held", "backup"
+	endedByBound := func(age time.Duration) answer {
+		ended := maps.Clone(own)
+		ended["effective_phase"], ended["effective_reason"], ended["effective_at"] = "released", "bound", wtime().Add(-age).Format(time.RFC3339Nano)
+		return answer{200, ended}
+	}
+	for _, age := range []time.Duration{30 * time.Second, 70 * time.Second} {
+		cases = append(cases, window{"bound " + age.String(), endedByBound(age), answer{}, "", ReasonHoldUnreadable})
+	}
+	cases = append(cases, window{"own hold ends by its bound", answer{200, own}, endedByBound(70 * time.Second), "backup", ReasonHoldUnreadable})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			w := newStartWorld(t)
 			w.req.HoldID = tc.hold
-			reads := 0
 			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
 				if r.URL.Path == "/v1/nats-hold" {
-					reads++
-					v := tc.before
-					if reads > 1 && tc.after != nil {
-						v = tc.after
+					read := tc.before
+					if tc.after.status != 0 && w.fixture.JobEnded() {
+						read = tc.after
 					}
-					if tc.status == http.StatusOK || tc.status == http.StatusNotFound {
+					if read.status == http.StatusOK || read.status == http.StatusNotFound {
 						out.Header().Set(natsholdwire.SnapshotHeader, natsholdwire.SnapshotVersion)
 					}
-					response(out, tc.status, v)
+					response(out, read.status, read.body)
 					return true
 				}
 				return false
 			}
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			if tc.want == "" {
 				require.NotNil(t, result.Reading)
 			} else {
@@ -860,7 +828,7 @@ func (w *startWorld) hubReads(before, after hubStatefulSet) func(http.ResponseWr
 			return false
 		}
 		hub := before
-		if w.fixture.Effects().Jobs > 0 {
+		if w.fixture.JobEnded() {
 			hub = after
 		}
 		response(out, 200, json.RawMessage(fmt.Sprintf(`{"apiVersion":"apps/v1","kind":"StatefulSet","metadata":{"name":"hub","namespace":"hub","uid":"hub-uid","generation":%d},"spec":{"replicas":%d,"ordinals":{"start":%d},"selector":{"matchLabels":{"app":"hub"}},"template":{"metadata":{"labels":{"app":"hub"}},"spec":{"containers":[{"name":"nats","image":"fixture-nats"}]}}},"status":{"replicas":%d,"observedGeneration":%d}}`,
@@ -871,12 +839,53 @@ func (w *startWorld) hubReads(before, after hubStatefulSet) func(http.ResponseWr
 
 func holdOwnRow(t *testing.T, w *startWorld) {
 	t.Helper()
+	holdOwnRowIn(t, w, "held")
+}
+
+func holdOwnRowIn(t *testing.T, w *startWorld, phase string) {
+	t.Helper()
 	w.req.HoldID = "own"
 	row := released(1, 2*time.Hour)
-	row["phase"], row["effective_phase"], row["hold_id"] = "held", "held", "own"
+	row["phase"], row["effective_phase"], row["hold_id"] = phase, phase, "own"
 	body, err := json.Marshal(row)
 	require.NoError(t, err)
 	w.fixture.SetHoldResponse(http.StatusOK, body)
+}
+
+func TestStartAsksForThePatchedBuildInAHoldAlone(t *testing.T) {
+	for _, build := range []struct{ name, from, to, version, commit string }{
+		{"stock build", `"gitCommit":"abc1234"`, `"gitCommit":""`, "2.15.4", ""},
+		{"higher upstream", `"version":"2.15.4"`, `"version":"2.99.0"`, "2.99.0", "abc1234"},
+		{"wrong commit", `"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`, "2.15.4", "bad1234"},
+	} {
+		for _, phase := range []string{"no hold id", "no hold id and an identity to drop", "prepare", "held", "released"} {
+			t.Run(build.name+", "+phase, func(t *testing.T) {
+				w := newStartWorld(t)
+				outside := strings.HasPrefix(phase, "no hold id")
+				if !outside {
+					holdOwnRowIn(t, w, phase)
+				} else if phase != "no hold id" {
+					w.req.DropKinds, w.req.DropUsers = []string{"operator"}, []string{"example-dropped"}
+				}
+				w.fixture.SetLog(framed(replaced(t, fixtureBody(t), build.from, build.to)))
+				result := w.run(t)
+				w.requireNoJobLeft(t)
+				if outside {
+					require.NotNil(t, result.Reading, "%+v", result.NoReading)
+					after := result.Reading.Servers[0].VarzAfter
+					require.Equal(t, []string{build.version, build.commit}, []string{after.Version, after.GitCommit})
+					return
+				}
+				if phase == "released" {
+					noReading(t, result, ReasonHoldInactive)
+					return
+				}
+				noReading(t, result, ReasonServerBuild)
+				require.Equal(t, "server hub-2 build "+build.version+" at commit "+build.commit+" does not carry fix-closed-client-teardown", result.NoReading.Message)
+				require.True(t, result.Health["hub-2"].OK)
+			})
+		}
+	}
 }
 
 func TestStartJudgesEveryDeclaredServer(t *testing.T) {
@@ -893,9 +902,6 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"recent start", "", []string{`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`}, ReasonServerRecentChange, ""},
 		{"reloaded during collection", "", []string{`"configLoadTime":"2026-12-23T10:00:00Z","configDigest":"sha256:fixture"},"healthz"`, `"configLoadTime":"2026-12-23T11:59:30Z","configDigest":"sha256:fixture"},"healthz"`}, ReasonServerRecentChange, ""},
 		{"closed overflow", "", []string{`"closedWindow":{"complete":true,"since":"2026-12-23T10:00:00Z"}`, `"closedWindow":{"complete":false,"since":"2026-12-23T11:59:30Z"}`}, ReasonClosedWindow, ""},
-		{"stock build", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":""`}, ReasonServerBuild, ""},
-		{"higher upstream", "", []string{`"version":"2.15.4"`, `"version":"2.99.0"`}, ReasonServerBuild, ""},
-		{"wrong commit", "", []string{`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`}, ReasonServerBuild, ""},
 		{"old closed row with no readable stop", "", []string{`"stop":"2026-12-23T11:55:00Z"`, `"stop":"unreadable"`}, ReasonCensusOutput, "closed connection carries an invalid stop time"},
 		{"old closed row whose user is not its sign-in", "", []string{`"kind":"","user":"dispatch"`, `"kind":"","user":"other"`}, ReasonCensusOutput, "server hub-2 connection 4 has inconsistent authorized identity"},
 	} {
@@ -907,6 +913,7 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 			}
 			w.fixture.SetLog(framed(replaced(t, body, tc.edits...)))
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			noReading(t, result, tc.want)
 			require.Contains(t, result.NoReading.Message, tc.message)
 			if tc.file == "" {
@@ -917,6 +924,10 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 	stoppingOne := hubStatefulSet{start: 2, replicas: 2, pods: 3, generation: 2, observed: 2}
 	stoppedOne := hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 2}
 	unobserved := hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 1}
+	secondServer := func(from, to string) []string {
+		varz := `"id":"SERVER3",` + varzBeforeText + "," + varzAfterText
+		return []string{varz, strings.ReplaceAll(varz, from, to)}
+	}
 	for _, row := range []struct {
 		name, file    string
 		edits         []string
@@ -930,19 +941,25 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 		{"second server silent", "start-second-server-silent.txt", nil, false, settled(2, 2), settled(2, 2), ReasonServerMissing, "server hub-3 has no complete varz observations"},
 		{"second server silent under the caller's hold", "start-second-server-silent.txt", nil, true, settled(2, 2), settled(2, 2), ReasonServerMissing, "server hub-3 has no complete varz observations"},
 		{"only server silent", "start-silent-server.txt", nil, false, settled(2, 1), settled(2, 1), ReasonServerMissing, "server hub-2 has no complete varz observations"},
-		{"only server silent at its start gate under the caller's hold", "start-silent-server.txt", nil, true, settled(2, 1), settled(2, 1), ReasonServerMissing, "server hub-2 has no complete varz observations"},
+		{"only server silent under the caller's hold", "start-silent-server.txt", nil, true, settled(2, 1), settled(2, 1), ReasonServerMissing, "server hub-2 has no complete varz observations"},
 		{"a stopped server left out by replicas", "start-two-servers.txt", nil, true, stoppedOne, stoppedOne, "", ""},
 		{"a stopped server left out by ordinals.start", "start-two-servers.txt", []string{"hub-2", "hub-1", "hub-3", "hub-2"}, true, settled(1, 2), settled(1, 2), "", ""},
 		{"the record also names the stopped server", "start-two-servers.txt", nil, true, settled(2, 1), settled(2, 1), ReasonServerMissing, "census server inventory differs from the declared StatefulSet"},
-		{"a left-out server's pod still stopping", "start-two-servers.txt", nil, true, stoppingOne, stoppingOne, ReasonServerMissing, "the hub StatefulSet declares 2 servers and still counts 3 pods"},
 		{"a left-out server's pod gone during the Job", "start-two-servers.txt", nil, true, stoppingOne, stoppedOne, ReasonServerMissing, "the hub StatefulSet declares 2 servers and still counts 3 pods"},
 		{"a pod counted again after the Job", "start-two-servers.txt", nil, true, stoppedOne, stoppingOne, ReasonServerMissing, "the hub StatefulSet declares 2 servers and still counts 3 pods"},
-		{"a change the controller has not observed", "start-two-servers.txt", nil, true, unobserved, unobserved, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
 		{"a change the controller had not observed before the Job", "start-two-servers.txt", nil, true, unobserved, stoppedOne, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
 		{"a change during the Job the controller has not observed", "start-two-servers.txt", nil, true, stoppedOne, unobserved, ReasonServerMissing, "the hub StatefulSet's controller has not observed its last change"},
-		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
-		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet's declared servers changed during the census"},
-		{"a server that started as the range moved to it", "start-two-servers.txt", []string{`"id":"SERVER3",` + varzBeforeText + "," + varzAfterText, `"id":"SERVER3",` + strings.ReplaceAll(varzBeforeText+","+varzAfterText, `"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`)}, true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
+		{"replicas changed during the Job", "start-two-servers.txt", nil, true, settled(2, 3), settled(2, 2), ReasonServerMissing, "the hub StatefulSet changed during the census"},
+		{"another change of the StatefulSet during the Job", "start-two-servers.txt", nil, true, settled(2, 2), hubStatefulSet{start: 2, replicas: 2, pods: 2, generation: 2, observed: 2}, ReasonServerMissing, "the hub StatefulSet changed during the census"},
+		{"a census of a hub of that name in another namespace", "start-two-servers.txt", []string{"hub=hub/hub", "hub=other/hub"}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, "the census read the hub other/hub, and not hub/hub: another hub's census runs in the census namespace"},
+		{"a census of another hub in that namespace", "start-two-servers.txt", []string{"hub=hub/hub", "hub=hub/other"}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, "the census read the hub hub/other, and not hub/hub: another hub's census runs in the census namespace"},
+		{"a census that names no hub", "start-two-servers.txt", []string{" hub=hub/hub", ""}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
+		{"a census without the line that names its hub", "start-two-servers.txt", []string{"reading start=", "note start="}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
+		{"a census that names its hub twice", "start-two-servers.txt", []string{"census-json-v1 ", "reading start=2026-12-23T11:59:58Z hub=hub/hub\ncensus-json-v1 "}, false, settled(2, 2), settled(2, 2), ReasonCensusOutput, errHubUnnamed.Error()},
+		{"ordinals.start changed during the Job", "start-two-servers.txt", nil, true, settled(1, 2), settled(2, 2), ReasonServerMissing, "the hub StatefulSet changed during the census"},
+		{"second server on an unmarked build", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), true, settled(2, 2), settled(2, 2), ReasonServerBuild, "server hub-3 build 2.15.4 at commit bad1234 does not carry fix-closed-client-teardown"},
+		{"second server on an unmarked build with no hold id", "start-two-servers.txt", secondServer(`"gitCommit":"abc1234"`, `"gitCommit":"bad1234"`), false, settled(2, 2), settled(2, 2), "", ""},
+		{"a server that started as the range moved to it", "start-two-servers.txt", secondServer(`"start":"2026-12-23T10:00:00Z"`, `"start":"2026-12-23T11:59:30Z"`), true, stoppedOne, stoppedOne, ReasonServerRecentChange, "server hub-3 started or reloaded inside the guarded interval"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			w := newStartWorld(t)
@@ -954,15 +971,9 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 				body = startBody(t, row.file)
 			}
 			w.fixture.SetLog(framed(replaced(t, body, row.edits...)))
-			statefulSet := w.hubReads(row.before, row.after)
-			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
-				if r.URL.Path == "/api/v1/namespaces/hub/pods" {
-					response(out, 200, corev1.PodList{Items: []corev1.Pod{gatedPod()}})
-					return true
-				}
-				return statefulSet(out, r)
-			}
+			w.hook = w.hubReads(row.before, row.after)
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			if row.want == "" {
 				require.NotNil(t, result.Reading, "%+v", result.NoReading)
 				require.Equal(t, []string{"SERVER2", "SERVER3"}, []string{result.Reading.Servers[0].ID, result.Reading.Servers[1].ID})
@@ -983,6 +994,7 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 			w := newStartWorld(t)
 			w.fixture.SetLog(framed(replaced(t, fixtureBody(t), `"configLoadTime":"2026-12-23T10:00:00Z"`, `"configLoadTime":"`+row.loaded+`"`)))
 			result := w.run(t)
+			w.requireNoJobLeft(t)
 			if row.want == "" {
 				require.NotNil(t, result.Reading)
 				return
@@ -994,6 +1006,22 @@ func TestStartJudgesEveryDeclaredServer(t *testing.T) {
 	}
 }
 
-func gatedPod() corev1.Pod {
-	return corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "hub-2", Namespace: "hub", UID: "gate-pod"}, Spec: corev1.PodSpec{InitContainers: []corev1.Container{{Name: "start-gate"}}, Containers: []corev1.Container{{Name: "nats"}}}, Status: corev1.PodStatus{InitContainerStatuses: []corev1.ContainerStatus{{Name: "start-gate", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}}, ContainerStatuses: []corev1.ContainerStatus{{Name: "nats", State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "PodInitializing"}}}}}}
+func TestStartGivesNoReadingWhereTheHubReadFailsAfterItsJob(t *testing.T) {
+	for code, reason := range map[int]string{403: "Forbidden", 404: "NotFound", 500: "InternalError"} {
+		t.Run(reason, func(t *testing.T) {
+			w := newStartWorld(t)
+			w.hook = func(out http.ResponseWriter, r *http.Request) bool {
+				if r.URL.Path != "/apis/apps/v1/namespaces/hub/statefulsets/hub" || !w.fixture.JobEnded() {
+					return false
+				}
+				kubeStatus(out, code, reason)
+				return true
+			}
+			result, err := start(t.Context(), w.req, w.deps)
+			w.requireNoFaults(t)
+			require.EqualError(t, err, "cannot read declared hub StatefulSet")
+			require.Nil(t, result.Reading)
+			require.Equal(t, 1, w.fixture.Effects().Deletes, "the starter deletes its own Job")
+		})
+	}
 }

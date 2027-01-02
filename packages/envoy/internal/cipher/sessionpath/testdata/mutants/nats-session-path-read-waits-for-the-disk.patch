@@ -1,0 +1,14 @@
+# nats-session-path-read-waits-for-the-disk: the read of a sign-in waits until its lock is on the disk.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheReadOfASignInWaitsForNoDiskAndEachWriteAfterItDoes/the-read
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -404,7 +404,7 @@
+ 	return Legacy, nil
+ }
+ 
+-const sharedLock = ` and set_config('synchronous_commit', 'off', true) is not null for share`
++const sharedLock = ` for share`
+ 
+ func (s Store) askForThePath(ctx context.Context, session string) (stored storedPath, found bool, err error) {
+ 	ctx, end, err := logindb.Ask(ctx)

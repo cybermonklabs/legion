@@ -61,6 +61,11 @@ func TestTheBootListingRecordsTheIssuesPriority(t *testing.T) {
 	}
 }
 
+// TestAReadmittedRootTakesThePriorityItsTodoShows: a root re-admitted on a move to todo takes the priority that the
+// todo shows, not the one its record holds. Dispatch refuses a priority change on a closed issue and in the write that
+// reopens it, so the two differ only where the record missed events. Here the record last read the root's close at
+// sequence 4 at P2, which started its linger. It missed a reopen at sequence 5, a person's change to P0 at sequence 6
+// while the root was open, and a second close at sequence 7, and the reopen at sequence 8 shows P0.
 func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -69,11 +74,12 @@ func TestAReadmittedRootTakesThePriorityItsTodoShows(t *testing.T) {
 	const key = "LEGION-LINGER"
 	until := fixedNow.Add(time.Hour)
 	putIssue(t, pool, record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "lingering",
-		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", Priority: record.P2, LingerUntil: &until, LastDispatchSeq: 1})
+		Tree: key, Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", Rank: "A", Priority: record.P2, HandedOver: handed,
+		LingerUntil: &until, LastDispatchSeq: 4})
 	confirmNeverMerged(t, pool, key)
 
-	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed}, engine)
+	apply(t, pool, admission, "readmit", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 8, Type: "issue.updated", Status: "todo",
+		Title: "lingering", Rank: "A", Priority: record.P0, HandedOver: handed, StatusChanged: true}, engine)
 	readmitted := issue(t, pool, key)
 	if readmitted.Generation != 2 || readmitted.Priority != record.P0 {
 		t.Fatalf("the re-admitted root is at generation %d carrying %v, want generation 2 at P0", readmitted.Generation, readmitted.Priority)

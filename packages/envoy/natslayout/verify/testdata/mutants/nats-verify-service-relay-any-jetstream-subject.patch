@@ -1,0 +1,16 @@
+# nats-verify-service-relay-any-jetstream-subject: service-relay excepts the JetStream subjects, so an account hands on a JetStream call or the flow control that it imports.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefuses/relay-of-a-jetstream-call
+# must fail: TestTheVerifierRefuses/relay-of-flow-control-at-the-first-hold
+# must fail: TestTheVerifierRefuses/relay-of-flow-control-at-containment
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -172,7 +172,7 @@
+ 	for _, a := range j.l.Accounts {
+ 		for _, e := range a.ServiceExports {
+ 			for _, i := range a.ServiceImports {
+-				if natsgrant.SubjectsOverlap(e.Subject, i.Subject) {
++				if natsgrant.SubjectsOverlap(e.Subject, i.Subject) && !subjectUnder(i.Subject, "$JS.>") {
+ 					j.refuse(RuleServiceRelay, a.Name, e.Subject, "its export to %s also takes its own import of %s from %s, which the server would relay", strings.Join(e.To, ", "), i.Subject, i.From)
+ 				}
+ 			}

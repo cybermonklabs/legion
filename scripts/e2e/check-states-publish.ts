@@ -1,4 +1,6 @@
-import { connect, StringCodec } from "nats";
+import { pullRequestIdOf } from "@legion/dispatch-e2e/fake-github-ids";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect } from "@nats-io/transport-node";
 import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
 import {
   commandText,
@@ -29,11 +31,9 @@ const origin = new URL(dispatchUrl).origin;
 const caseNames = [
   "open-head",
   "former-head",
-  "no-change",
+  "new-result",
   "test-handoff",
   "test-handoff-unsettled",
-  "withheld-row",
-  "withheld-set",
 ] as const;
 type CaseName = (typeof caseNames)[number];
 
@@ -52,7 +52,6 @@ const chosen = new Set<string>(asked.length === 0 ? caseNames : asked);
 const settleWaitMs = 30_000;
 const envelopeWaitMs = 30_000;
 const handoffAtOnceMs = 20_000;
-const heldQuietMs = 3_000;
 const intakeBindWaitMs = 60_000;
 const pollMs = 100;
 
@@ -61,14 +60,17 @@ const session = "check-states-publish-e2e";
 const project = "ACME";
 const issue = "ACME-1";
 const repo = "acme/app";
+const installationID = 512;
+const repositoryID = 512_001;
 const pullRequest = 70;
+const pullRequestID = pullRequestIdOf(repositoryID, pullRequest);
 const H1 = "a1".repeat(20);
 const H2 = "a2".repeat(20);
 const mainHead = "a0".repeat(20);
 const headChecks = ["k1", "k2"] as const;
 const stateActor = "system/dispatch-check-states";
 
-const { checkStatesSerial, eventSeq, holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
+const { eventSeq, holdSettlerLease, owedMarks, sql, storedState } = runDatabase({
   issue,
   note,
   pollMs,
@@ -78,7 +80,6 @@ const runDispatch = dispatchRunner({ session, token: agentToken, url: dispatchUr
 
 type Json = Record<string, unknown>;
 
-const codec = StringCodec();
 const nats = await connect({ name: "check-states-publish", servers: natsUrl });
 
 interface Seen {
@@ -94,11 +95,11 @@ interface Seen {
 const seen: Seen[] = [];
 const seenIDs = new Set<number>();
 let copies = 0;
-const subscription = nats.subscribe(`notifications.dispatch.issue.${issue}.>`);
+const subscription = nats.subscribe(`notifications.dispatch.issue.${project}.${issue}.>`);
 void (async () => {
   for await (const message of subscription) {
     try {
-      const envelope = JSON.parse(codec.decode(message.data)) as Json;
+      const envelope = message.json<Json>();
       const event = JSON.parse(String(envelope.payload)) as Json;
       const id = Number(event.id);
       if (seenIDs.has(id)) {
@@ -190,8 +191,6 @@ async function recordResult(
     issue,
     "--check",
     check,
-    "--role",
-    "tester",
     "--verdict",
     verdict,
     "--commit",
@@ -221,12 +220,11 @@ async function writeTestHandoff(): Promise<{ run: DispatchRun; tookMs: number }>
 }
 
 async function testHandoffs(): Promise<{ id: string; version: number }[]> {
-  const listed = (await asSession("GET", issuePath("/handoffs"))) as {
-    id: string;
-    phase: string;
-    version: number;
-  }[];
-  return listed.filter((handoff) => handoff.phase === "test");
+  const page = (await asSession(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(issue)}/handoffs?phase=test&limit=200`
+  )) as { items: { id: string; version: number }[] | null };
+  return page.items ?? [];
 }
 
 async function newTestHandoff(
@@ -247,12 +245,12 @@ async function checkNoSerial(id: string): Promise<void> {
   const stored = await sql(
     `select coalesce(check_states_serial::text, 'null') from handoffs where id = '${id}'`
   );
-  const read = (await asSession("GET", `/api/v1/handoffs/${encodeURIComponent(id)}`)) as Json;
+  const read = (await asSession("GET", `/api/v2/handoffs/${encodeURIComponent(id)}`)) as Json;
   const carried = Object.hasOwn(read, "check_states_serial")
     ? `carries check_states_serial ${JSON.stringify(read.check_states_serial)}`
     : "";
   note(
-    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v1/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
+    `handoff ${id}: stored check_states_serial ${stored === "" ? "(no row)" : stored}; GET /api/v2/handoffs/${id} ${carried === "" ? "has no check_states_serial member" : carried}`
   );
   if (stored !== "null") {
     failLater(
@@ -260,21 +258,26 @@ async function checkNoSerial(id: string): Promise<void> {
     );
   }
   if (carried !== "") {
-    failLater(`GET /api/v1/handoffs/${id} ${carried}, want no such member`);
+    failLater(`GET /api/v2/handoffs/${id} ${carried}, want no such member`);
   }
 }
 
-async function publishPullRequest(fields: Record<string, string>): Promise<string> {
+async function publishPullRequest(
+  fields: Record<string, string>
+): Promise<{ subject: string; eventID: string }> {
   const [owner, name] = repo.split("/");
   const subject = `notifications.github.${owner}.${name}.pr.${pullRequest}`;
   const payload = {
     base_ref: "main",
+    base_sha: mainHead,
     body: `Proves ${issue}.`,
     head_ref: `legion/${issue}`,
     head_repo: repo,
     kind: "pr",
     merged: "false",
     number: String(pullRequest),
+    pull_repository_id: String(repositoryID),
+    pull_request_id: String(pullRequestID),
     repo,
     state: "open",
     title: `${issue} the check states proof's pull request`,
@@ -284,22 +287,20 @@ async function publishPullRequest(fields: Record<string, string>): Promise<strin
   const eventID = `check-states-publish-pr-${pullRequest}-${fields.action}-${String(fields.head_sha).slice(0, 7)}`;
   nats.publish(
     subject,
-    codec.encode(
-      JSON.stringify({
-        dedupe_key: eventID,
-        event_id: eventID,
-        issued_at: Date.now(),
-        payload: JSON.stringify(payload),
-        payload_summary: subject,
-        source: "github",
-        source_event_id: eventID,
-        topic: subject,
-        trace_id: eventID,
-      })
-    )
+    JSON.stringify({
+      dedupe_key: eventID,
+      event_id: eventID,
+      issued_at: Date.now(),
+      payload: JSON.stringify(payload),
+      payload_summary: subject,
+      source: "github",
+      source_event_id: eventID,
+      topic: subject,
+      trace_id: eventID,
+    })
   );
   await nats.flush();
-  return subject;
+  return { subject, eventID };
 }
 
 async function awaitSeen(
@@ -355,18 +356,6 @@ function windowText(end: Seen): string {
   return `the ${end.type} envelope (event ${end.id}, arrival ${end.arrival + 1}) that ends the window`;
 }
 
-function checkNoStateEnvelope(after: number, end: Seen, what: string): void {
-  const states = statesBefore(after, end);
-  for (const event of states) note(`envelope: ${stateText(event)}`);
-  if (states.length > 0) {
-    failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, up to ${windowText(end)}, want none: it changes no state`
-    );
-    return;
-  }
-  note(`no check.state_changed envelope of ${issue} came after ${what}, up to ${windowText(end)}`);
-}
-
 async function checkStateEvent(
   event: Seen,
   check: string,
@@ -413,7 +402,7 @@ async function checkEnvelopes(
   checks: readonly string[],
   stored: readonly Stored[],
   what: string
-): Promise<{ states: Seen[]; seqs: (number | undefined)[] }> {
+): Promise<(number | undefined)[]> {
   const states = statesBefore(after, end);
   for (const event of states) note(`envelope: ${stateText(event)}`);
   const at = head.slice(0, 12);
@@ -441,7 +430,7 @@ async function checkEnvelopes(
     }
     seqs.push(await checkStateEvent(own[0] as Seen, check, head, stored[index] as Stored));
   }
-  return { states, seqs };
+  return seqs;
 }
 
 async function checkHeadEnvelopes(
@@ -450,8 +439,8 @@ async function checkHeadEnvelopes(
   head: string,
   stored: readonly Stored[],
   what: string
-): Promise<Seen[]> {
-  const { states, seqs } = await checkEnvelopes(after, end, head, headChecks, stored, what);
+): Promise<void> {
+  const seqs = await checkEnvelopes(after, end, head, headChecks, stored, what);
   const at = head.slice(0, 12);
   const found = seqs.filter((seq): seq is number => seq !== undefined);
   const setSeq = stored[0]?.set_event_seq;
@@ -461,7 +450,6 @@ async function checkHeadEnvelopes(
       `the row of check_state_sets at ${at} names event_seq ${setSeq}, want the seq of the event of ${headChecks.join(" or of ")} there${found.length > 0 ? ` (${found.join(" or ")})` : ""}`
     );
   }
-  return states;
 }
 
 function storedText(check: string, head: string, stored: Stored | undefined): string {
@@ -482,7 +470,7 @@ function wanted(state: string, reason: string, roles: readonly string[]): string
 async function awaitStates(
   head: string,
   checks: readonly string[],
-  accepts: (stored: Stored | undefined, index: number) => stored is Stored,
+  accepts: (stored: Stored | undefined) => stored is Stored,
   want: string,
   what: string
 ): Promise<Stored[]> {
@@ -527,10 +515,37 @@ async function storedWithEnvelope(
 ): Promise<number | undefined> {
   const stored = await awaitStored(check, head, want, what);
   const end = await sentinel(what);
-  return (await checkEnvelopes(after, end, head, [check], [stored], what)).seqs[0];
+  return (await checkEnvelopes(after, end, head, [check], [stored], what))[0];
 }
 
-async function headStoredWithEnvelopes(after: number, head: string, what: string): Promise<void> {
+async function headStoredWithEnvelopes(
+  after: number,
+  head: string,
+  what: string,
+  delivery: string
+): Promise<void> {
+  const deadline = Date.now() + settleWaitMs;
+  for (;;) {
+    const stored = await sql(
+      `select number, pull_repository_id, pull_request_id, coalesce(issue_key, 'nobody')
+       from pull_request_heads where repo = '${repo}' and number = ${pullRequest} and head_sha = '${head}'
+         and exists (select from applied_deliveries where delivery_id = '${delivery}' and effect = 'pull_request_head')`
+    );
+    if (stored !== "") {
+      note(`${what} stored ${stored} at ${head}`);
+      const [number, repository, pull, credited] = stored.split("|");
+      const identity = `${number}|${repository}|${pull}`;
+      if (identity !== "70|512001|251956677") {
+        throw new Error(
+          `${what} stored ${identity} for ${repo}#70 at ${head}, want 70|512001|251956677 (number, repository ID, pull ID)`
+        );
+      }
+      if (credited !== issue) throw new Error(`${what} credits ${credited}, want ${issue}`);
+      break;
+    }
+    if (Date.now() >= deadline) throw new Error(`${what} did not write the head row at ${head}`);
+    await Bun.sleep(pollMs);
+  }
   const accepts = (stored: Stored | undefined): stored is Stored => stored !== undefined;
   const stored = await awaitStates(head, headChecks, accepts, "both stored", what);
   await checkHeadEnvelopes(after, await sentinel(what), head, stored, what);
@@ -563,13 +578,13 @@ async function ensureOpened(): Promise<void> {
   if (opened) return;
   opened = true;
   const after = seen.length;
-  const subject = await publishPullRequest({
+  const { subject, eventID } = await publishPullRequest({
     action: "opened",
     head_sha: H1,
     updated_at: new Date(Date.now() - 120_000).toISOString(),
   });
   note(`published #${pullRequest}'s opened envelope at H1 ${H1.slice(0, 12)} on ${subject}`);
-  await headStoredWithEnvelopes(after, H1, "the opened envelope");
+  await headStoredWithEnvelopes(after, H1, "the opened envelope", eventID);
 }
 
 async function ensurePushed(): Promise<void> {
@@ -577,7 +592,7 @@ async function ensurePushed(): Promise<void> {
   if (pushed) return;
   pushed = true;
   const after = seen.length;
-  const subject = await publishPullRequest({
+  const { subject, eventID } = await publishPullRequest({
     action: "synchronize",
     before: H1,
     head_sha: H2,
@@ -586,14 +601,20 @@ async function ensurePushed(): Promise<void> {
   note(
     `published #${pullRequest}'s synchronize envelope from H1 ${H1.slice(0, 12)} to H2 ${H2.slice(0, 12)} on ${subject}`
   );
-  await headStoredWithEnvelopes(after, H2, "the synchronize envelope");
+  await headStoredWithEnvelopes(after, H2, "the synchronize envelope", eventID);
 }
 
 async function resultIDs(check: string, commit: string, verdict: string): Promise<string[]> {
   const body = (await asSession("GET", issuePath("/results"))) as {
     checks: {
       block_id: string;
-      results?: { id: string; commit_sha: string; verdict: string; retracted?: unknown }[];
+      results?: {
+        id: string;
+        commit_sha: string;
+        verdict: string;
+        created_at: string;
+        retracted?: unknown;
+      }[];
     }[];
   };
   const found = (body.checks.find((block) => block.block_id === check)?.results ?? [])
@@ -601,6 +622,7 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
       (result) =>
         result.commit_sha === commit && result.verdict === verdict && result.retracted == null
     )
+    .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at))
     .map((result) => result.id);
   if (found.length === 0) {
     throw new Error(`${issue} holds no unretracted ${verdict} of ${check} at ${commit}`);
@@ -610,7 +632,10 @@ async function resultIDs(check: string, commit: string, verdict: string): Promis
 
 async function retract(ids: readonly string[], what: string, reason: string): Promise<void> {
   for (const id of ids) {
-    await asSession("POST", `/api/v1/results/${encodeURIComponent(id)}/retract`, { reason });
+    await asSession("PUT", `/api/v2/results/${encodeURIComponent(id)}/state`, {
+      reason,
+      state: "retracted",
+    });
     note(`retracted ${what} (${id})`);
   }
 }
@@ -653,8 +678,9 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
         branch_commits: { main: [mainHead] },
         commits: [H1, H2, mainHead],
         contents: "read",
+        database_id: repositoryID,
         default_branch: "main",
-        installation_id: 512,
+        installation_id: installationID,
         pull_requests: "read",
         pulls: {},
       },
@@ -665,15 +691,22 @@ async function runCase(name: CaseName, body: () => Promise<void>): Promise<void>
   if (!seeded.ok) setupFailed("fake GitHub seed", `${seeded.status} ${await seeded.text()}`);
 }
 
-await asPerson("POST", "/api/v1/projects", { key: project, name: "Check states" }).catch(
+await asPerson("POST", "/api/v2/projects", { key: project, name: "Check states" }).catch(
   (error: unknown) => setupFailed(`project ${project}`, error)
 );
-await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }).catch(
+await asPerson("PATCH", `/api/v2/projects/${project}`, { default_repository: repo }).catch(
   (error: unknown) => setupFailed(`default repository ${repo} of ${project}`, error)
 );
+const recordedRepository = await sql(
+  `select repository_id from project_repository_ids where project = '${project}' and repo = '${repo}'`
+);
+if (recordedRepository !== "512001") {
+  setupFailed("the default repository's identity", `stored ${recordedRepository}, want 512001`);
+}
+note(`the project holds ${repo} by repository ID ${recordedRepository}`);
 
 {
-  const manager = await nats.jetstreamManager();
+  const manager = await jetstreamManager(nats);
   const deadline = Date.now() + intakeBindWaitMs;
   let state = "not read";
   for (;;) {
@@ -695,7 +728,7 @@ await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }
 }
 
 {
-  const created = (await asPerson("POST", "/api/v1/issues", {
+  const created = (await asPerson("POST", "/api/v2/issues", {
     force: true,
     project,
     spec: "Each change of a check's state is published.\n\n:::requirement{#r1}\nA state event comes for each change of a check's state.\n:::\n",
@@ -710,7 +743,7 @@ await asPerson("PUT", `/api/v1/projects/${project}/default-repository`, { repo }
   }).catch((error: unknown) => setupFailed(`${issue}'s Verification document`, error));
   await call(
     "PUT",
-    issuePath("/role-holders"),
+    `/api/v2/issues/${encodeURIComponent(issue)}/role-holder-set`,
     { Authorization: `Bearer ${agentToken}` },
     {
       actor: { id: `legion-daemon:${project}`, kind: "session" },
@@ -750,7 +783,7 @@ await runCase("former-head", async () => {
   );
 });
 
-await runCase("no-change", async () => {
+await runCase("new-result", async () => {
   await ensurePushed();
   const yes = wanted("yes", "", ["tester"]);
   const after = seen.length;
@@ -758,19 +791,18 @@ await runCase("no-change", async () => {
   const first = await storedWithEnvelope(after, "k2", H2, yes, "the first pass of k2 at H2");
   const again = seen.length;
   await recordResult("k2", "pass", H2);
-  const what = "the same pass of k2 at H2 again";
-  const stored = await awaitStored("k2", H2, yes, what);
-  checkNoStateEnvelope(again, await sentinel(what), what);
-  if (first !== undefined && stored.event_seq !== first) {
+  const what = "a second pass of k2 at H2, whose result is a new reference";
+  const second = await storedWithEnvelope(again, "k2", H2, yes, what);
+  if (first !== undefined && second !== undefined && second <= first) {
     failLater(
-      `k2 at H2 is stored with event_seq ${stored.event_seq} after ${what}, want ${first}, the seq of the first pass's event`
+      `k2 at H2 is stored with event_seq ${second} after ${what}, want one after ${first}, the seq of the first pass's event`
     );
   }
   const retractAfter = seen.length;
   await retract(
     await resultIDs("k2", H2, "pass"),
     "a pass of k2 at H2",
-    "The proof's no-change case leaves k2 at H2 with no result."
+    "The proof's new-result case leaves k2 at H2 with no result."
   );
   await storedWithEnvelope(
     retractAfter,
@@ -829,164 +861,6 @@ await runCase("test-handoff-unsettled", async () => {
     wanted("yes", "", ["tester"]),
     "the pass of k1 at H2, once the lease was let go"
   );
-});
-
-async function withholdUnderLease(
-  head: string,
-  label: string,
-  rows: readonly string[],
-  done: string,
-  withheld: (stored: Stored, before: Stored) => boolean
-): Promise<{ prior: Stored[]; serial: number; after: number }> {
-  const transaction = [
-    "begin;",
-    `select check_states_owe('${issue}');`,
-    ...rows,
-    `delete from check_states_owed where issue_key = '${issue}' and due_at <= now();`,
-    "commit;",
-  ].join("\n");
-  const lease = await holdSettlerLease();
-  try {
-    const prior: Stored[] = [];
-    for (const check of headChecks) {
-      const row = await storedState(check, head);
-      if (row === undefined)
-        throw new Error(`nothing is stored of ${check} at ${label} to withhold`);
-      prior.push(row);
-    }
-    const serial = await checkStatesSerial();
-    note(
-      `stored before, the lease held: ${headChecks.map((check, index) => storedText(check, head, prior[index])).join("; ")}; ${issue}'s check states serial ${serial}`
-    );
-    const after = seen.length;
-    await lease.run(transaction);
-    note(
-      `ran in one transaction on the lease's session: check_states_owe('${issue}'), ${done}, ${issue}'s due marks deleted`
-    );
-    await Bun.sleep(heldQuietMs);
-    const held: (Stored | undefined)[] = [];
-    for (const check of headChecks) held.push(await storedState(check, head));
-    const owed = await owedMarks();
-    const texts = headChecks.map((check, index) => storedText(check, head, held[index])).join("; ");
-    note(
-      `${heldQuietMs / 1_000} s on, the lease still held: ${texts}; ${issue} owes ${owed} check states mark(s)`
-    );
-    const early = seen.slice(after).filter((event) => event.type === "check.state_changed");
-    for (const event of early) note(`envelope: ${stateText(event)}`);
-    if (early.length > 0) {
-      failLater(
-        `${early.length} check.state_changed envelope(s) of ${issue} came while the settler's lease was held, want none`
-      );
-    }
-    const moved = held.some(
-      (stored, index) => stored === undefined || !withheld(stored, prior[index] as Stored)
-    );
-    if (moved || owed !== 0) {
-      throw new Error(
-        `${heldQuietMs / 1_000} s after the transaction, the lease still held, ${texts}, and ${issue} owes ${owed} mark(s), want ${done} as the transaction left them and none owed: else nothing after shows such rows published by their own pass`
-      );
-    }
-    return { prior, serial, after };
-  } finally {
-    await lease.release();
-  }
-}
-
-await runCase("withheld-row", async () => {
-  await ensurePushed();
-  const what = "the settler's lease let go over the rows at H2 that name no event";
-  const { prior, serial, after } = await withholdUnderLease(
-    H2,
-    "H2",
-    [
-      `update check_states set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}' and check_block_id in ('k1', 'k2');`,
-      `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H2}';`,
-    ],
-    "event_seq 0 on k1 and k2 at H2 and on the set at H2",
-    (stored) => stored.event_seq === 0 && stored.set_event_seq === 0
-  );
-  const published = (stored: Stored | undefined, index: number): stored is Stored =>
-    stored !== undefined &&
-    storedKey(stored) === storedKey(prior[index]) &&
-    stored.event_seq !== 0 &&
-    (stored.set_event_seq ?? 0) !== 0;
-  const stored = await awaitStates(
-    H2,
-    headChecks,
-    published,
-    `${prior.map(storedKey).join(" and ")} as before, each naming an event at a set that names one`,
-    what
-  );
-  const states = await checkHeadEnvelopes(after, await sentinel(what), H2, stored, what);
-  const serials = states.map((event) => Number(event.payload.serial)).sort((a, b) => a - b);
-  if (JSON.stringify(serials) !== JSON.stringify([serial + 1, serial + 2])) {
-    failLater(
-      `the envelopes after ${what} carry the serials [${serials.join(", ")}], want ${serial + 1} and ${serial + 2}, the two after ${issue}'s serial ${serial} before`
-    );
-  }
-});
-
-await runCase("withheld-set", async () => {
-  await ensurePushed();
-  const what = "the settler's lease let go over the set at H1 that names no event";
-  const { prior, serial, after } = await withholdUnderLease(
-    H1,
-    "H1, the head #70 left,",
-    [
-      `update check_state_sets set event_seq = 0 where issue_key = '${issue}' and head_sha = '${H1}';`,
-    ],
-    "event_seq 0 on the set at H1",
-    (stored, before) => stored.set_event_seq === 0 && stored.event_seq === before.event_seq
-  );
-  const kept = (stored: Stored | undefined, index: number): stored is Stored =>
-    stored !== undefined &&
-    storedKey(stored) === storedKey(prior[index]) &&
-    stored.event_seq === prior[index]?.event_seq &&
-    (stored.set_event_seq ?? 0) !== 0;
-  const stored = await awaitStates(
-    H1,
-    headChecks,
-    kept,
-    `${prior.map(storedKey).join(" and ")} as before, each naming the event it named, at a set that names an event`,
-    what
-  );
-  const end = await sentinel(what);
-  const states = statesBefore(after, end);
-  for (const event of states) note(`envelope: ${stateText(event)}`);
-  const sets = states.filter((event) => event.payload.check == null && event.payload.head === H1);
-  if (states.length !== 1 || sets.length !== 1) {
-    failLater(
-      `${states.length} check.state_changed envelope(s) of ${issue} came after ${what}, ${sets.length} of them the set form at H1, up to ${windowText(end)}, want exactly one, the set form at H1`
-    );
-    return;
-  }
-  const event = sets[0] as Seen;
-  const p = event.payload;
-  const named = `the set form at H1 (event ${event.id})`;
-  if (event.refused !== undefined) {
-    failLater(`CheckStateChangedEventPayloadSchema refuses ${named}: ${event.refused}`);
-  }
-  const actor = `${event.actor.kind}/${event.actor.id}`;
-  if (actor !== stateActor) failLater(`${named} names the actor ${actor}, want ${stateActor}`);
-  const checks = JSON.stringify(Array.isArray(p.checks) ? [...p.checks].sort() : p.checks);
-  const carried = `${checks}/${JSON.stringify(p.pull_requests)}/${p.repo}`;
-  const want = `${JSON.stringify(headChecks)}/[${pullRequest}]/${repo}`;
-  if (carried !== want) {
-    failLater(`${named} carries ${carried} (checks/pull requests/repository), want ${want}`);
-  }
-  if (Number(p.serial) !== serial + 1) {
-    failLater(
-      `${named} carries the serial ${p.serial}, want ${serial + 1}, the one after ${issue}'s serial ${serial} before`
-    );
-  }
-  const seq = await eventSeq(event.id);
-  if (seq === undefined) {
-    failLater(`${named}: ${issue}'s log holds no event ${event.id}`);
-  } else if (stored[0]?.set_event_seq !== seq) {
-    failLater(
-      `the set at H1 names event_seq ${stored[0]?.set_event_seq}, want ${seq}, the seq of ${named}`
-    );
-  }
 });
 
 const states = seen

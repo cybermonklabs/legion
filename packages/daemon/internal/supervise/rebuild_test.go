@@ -352,6 +352,12 @@ var rebuildFields = map[string]string{
 	"startMu":               "kept: a start's cancel belongs to the decision that holds mu",
 	"cancelStart":           "kept: a start's cancel belongs to the decision that holds mu",
 	"startStopped":          "kept: a start's cancel belongs to the decision that holds mu",
+	"cancelRow":             "kept: goes with cancelStart; the outbox row of the start in flight, since an end asked from an older row does not cut that start short",
+	"startTree":             "kept: goes with cancelStart; the tree of the start in flight, since an end decided in another tree does not cut that start short",
+	"startGeneration":       "kept: goes with cancelStart; the generation of the start in flight, the one start a project release's cut names",
+	"startAttempt":          "kept: goes with cancelStart; the start in flight, which an end that names another start does not cut short",
+	"cutStartNoProcess":     "kept: the generation whose start a project release cut before it started a process, which the row does not record; the release's settle reads it",
+	"cutStartAttempt":       "kept: the start a project release cut; the cut stands only while that start is still the latest",
 	"turnOutcomeDecided":    "kept: a test's hook",
 	"sendAsked":             "kept: a test's hook",
 	"launchWritten":         "kept: the channel of the decision HandleStart runs, set and cleared by that decision's handle",
@@ -360,11 +366,13 @@ var rebuildFields = map[string]string{
 	"storeFaultTold":        "kept: the hour bound of a session store's notice",
 	"sentThrough":           "kept: the stream's registration sequence goes on rising in this daemon's run",
 	"answer":                "kept: what this daemon observed of the agent",
+	"turnEndTaken":          "kept: the turn end this machine took in this daemon's run, which no row holds, so an end the shim sends again ends no later turn",
 	"markedThrough":         built,
 	"prompts":               built,
-	"steppedAt":             "kept: what this daemon observed of the agent, which the stall backstop's fence reads",
 	"openCalls":             "kept: what this daemon observed of the agent",
 	"podPark":               "kept: settled by unlock against the rebuilt claim",
+	"podRoundWakeOwed":      "kept: the next write that lands sends the wake owed for a write that had not landed before the rebuild",
+	"podRoundWakeDue":       "kept: unlock sends the wake owed for a write that landed before the rebuild",
 	"refreshCredit":         "kept: settled by unlock against the rebuilt claim",
 	"parkedWake":            "kept: settled by unlock against the rebuilt claim, which writes the drop line of a logged join the rebuild dropped",
 	"previous":              "kept: a process this daemon let go still runs in this runtime, but for the row's own",
@@ -376,11 +384,12 @@ var rebuildFields = map[string]string{
 	"helloKey":              "kept: where the row records its process",
 	"podLoad":               "kept: where the row records its process, since a load has a bound once started",
 	"askDelivered":          "kept: a publish of an update round's ask that happened and whose mark the store refused (D9)",
-	"bootRelaunchOwed":      "kept: whether the boot's relaunch of a launch it released is still to be decided, which the row does not hold; that relaunch's decision clears it",
 	"bootReleaseRefused":    "kept: whether the boot's release of the claim's unfinished launch met a refused write, so the boot, not the rebuild, launches the claim; the release that stands clears it",
 	"refusal":               "set by the rebuild: the state of the rule itself, cleared as the rebuild begins",
 	"rereadOwed":            "set by the rebuild: the state of the rule itself, the refused store call while no read of the row has landed (D5)",
 	"rereadDropped":         "set by the rebuild: the events a read owed dropped, named when the read lands (D5)",
+	"registerOwed":          "kept: the launch whose registration the daemon asked for and did not finish, which no row says; it stands only while the row names that launch",
+	"readyOwed":             "kept: goes with registerOwed, for the ready of that launch",
 	"writesWaitUntil":       "set by the rebuild: the state of the rule itself, the end of the window after a read that lands (D5)",
 	"registeredPods":        built + ": the row's joined with memory's, and no fake process registers in a pod",
 	"claim":                 built,
@@ -395,11 +404,9 @@ var rebuildFields = map[string]string{
 	"rowState":              built,
 	"awaitingRecord":        built + ": the acts a refused decision would have made once its record was written are dropped (D6)",
 	"sessionFrom":           built,
+	"leaving":               built,
 	"lostCause":             built,
 	"launchProfiles":        "kept: a launch this machine started may still send its final totals, whose row names the profile it ran",
-	"reviewRaising":         built,
-	"reviewRaisedFor":       built,
-	"reviewRefused":         built,
 	"committing":            "kept: the answer of the launch of the generation it names and of the phase entry it was read for, which the row records the process of where it names that generation; at another generation or entry it is read again (roleCommits)",
 	"refusedEarlierRelease": built,
 	"outstanding":           built,
@@ -411,11 +418,16 @@ var rebuildFields = map[string]string{
 	"owedEvents":            "kept: worker events the store did not take, which the row does not hold; the next decision writes them again (writeOwedWorkerEvents)",
 	"ranTask":               built,
 	"completedTask":         built + ": a rebuild has no proven result of an outstanding prompt",
+	"passedTask":            "kept: the id of an imported task's delivery that a pass found in its turn; the claim's own write of the delivery takes the launch that the import wrote off its row, so the row cannot say it",
+	"endUnreported":         "kept: the end of a turn that no report told yet, since the turn's end and its prompt's result may both have come",
+	"endWakes":              "kept: with endUnreported, whose report it decides, where the row of the retired delivery can no longer say it",
 	"workAdvance":           built + ": reread reapplies any later invalidation after rebuilding",
 	"restoredDoubt":         built + ": read off the row, a confirmed delivery with no result recorded, named by the build's event",
 	"carryPending":          built,
 	"askFirst":              built,
-	"unansweredAsks":        built,
+	"restoredTurn":          built + ": read off the row, a working claim whose turn the machine did not see end",
+	"unnumberedShim":        "kept: where the row records its process; what that process's hello said, whether its shim numbers its turn ends; letting the process go forgets it",
+	"unansweredTurnAsks":    built,
 	"asked":                 built,
 	"askConfirmed":          built,
 	"askRetired":            built,
@@ -439,15 +451,24 @@ var rebuildFields = map[string]string{
 	"credentialWaits":       built,
 	"credentialSince":       built,
 	"wake":                  built,
+	"taskStartLet":          built + ": the let-out of a held task process start goes with its wake, so the next start asks the pacing again",
+	"pacedRetro":            built + ": it says of that held or let-out start whether it outlives the close",
 	"pluginRelaunch":        built,
 	"heldNames":             built,
 	"unheldDelivery":        built,
 	"staleHeldDelivery":     built + ", but for the row's own pending delivery, whose hold the gate logged and does not log again",
+	"commandMessageTold":    "kept: the held delivery whose legacy start was logged; rebuilding the row does not undo that notice",
+	"taskBlockedTold":       "kept: the generation, state, delivery and reason whose task-binding block was logged; a different key logs again",
+	"leftTreeWaitLogged":    "kept: the tree whose launch wait for a refusal of a left tree was logged at Warn; rebuilding the row does not undo that notice, and a claim in another tree warns again",
 	"refusalLogged":         built,
 	"unagedSession":         built,
 	"admitted":              built,
 	"stale":                 built,
 	"endRetires":            built,
+	"pauseOwed":             built + ": the pause's end that armed it asks again, and arms it again, until the end is written",
+	"cutShortEnd":           built + ": a daemon start holds no failed end of a start it cut short; the rebuilt machine reads the claim as the store holds it",
+	"stopRow":               "kept: the outbox row a stop's own decision read (Deps.StopRow), which ended() of that decision writes into the claim's stop mark and clears",
+	"endAsk":                "kept: the request the decision acts on, which ended() of that decision records as the claim's end cause; the decision's close drops it",
 }
 
 func fieldValue(v reflect.Value, i int) any {
@@ -816,6 +837,38 @@ func TestAClaimWriteRefusedForGoodIsLogged(t *testing.T) {
 	}
 }
 
+func TestAnOwedRelaunchLogsItsWriteHoldBelowAnAdmissionFailure(t *testing.T) {
+	t.Parallel()
+	c := queuedClaim()
+	c.Generation, c.BootRelaunchOwed = 1, true
+	h := newHarnessOf(t, c)
+	launch := RequestSpawn{Claim: c.Token, Unfinished: true, UnfinishedGeneration: new(c.Generation)}
+	refusal := checkRefusal()
+	h.store.fail("PutClaim", refusal)
+	if err := h.handle(launch); !errors.Is(err, refusal) {
+		t.Fatalf("the first admission returned %v, want the refusal that opens the write hold", err)
+	}
+
+	admission := brokenConnection()
+	h.store.fail("PutClaim", admission)
+	held := h.handle(launch)
+	if !errors.Is(held, ErrRetryOwedRelaunch) || !errors.Is(held, wait.ErrWaiting) || errors.Is(held, admission) {
+		t.Fatalf("the held admission returned %v, want a retryable wait before it can reach the store", held)
+	}
+	if level := DecisionErrorLevel(held); level >= slog.LevelError {
+		t.Errorf("the planned write hold logs at %s, want a level below Error", level)
+	}
+
+	h.advance(testProbe)
+	failed := h.handle(launch)
+	if !errors.Is(failed, ErrRetryOwedRelaunch) || !errors.Is(failed, admission) {
+		t.Fatalf("after the hold, the admission returned %v, want the retryable store failure", failed)
+	}
+	if level := DecisionErrorLevel(failed); level != slog.LevelError {
+		t.Errorf("the failed admission logs at %s, want Error", level)
+	}
+}
+
 func TestARepairsRetirementOverAnotherDeliveryIsToldUnderItsRuleWord(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -919,7 +972,7 @@ func TestTheRebuildGivesBackWhatItHeldOfTheSharedGates(t *testing.T) {
 func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 	t.Parallel()
 	type heard struct {
-		reports, confirmed, backstopped, lost, providerErrors int
+		reports, confirmed, lost, providerErrors int
 	}
 	for _, tc := range []struct {
 		name   string
@@ -943,17 +996,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 				h.must(RequestDeliver{Claim: h.token, Task: "implement the plan"})
 				refuse(refuseMethod("PutClaimAndDelivery"))
 				return h.handle(StreamTurnStart{Claim: h.token})
-			},
-		},
-		{
-			name: "a refused stall-backstop relaunch", claim: queuedClaim(),
-			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
-				h.workingOnATask("implement the plan")
-				started := h.clock.Now()
-				h.advance(backstopBound + time.Minute)
-				h.reportActivity()
-				refuse(func(method string, c Claim) bool { return method == "PutClaim" && c.State == StateLaunching })
-				return h.handle(h.backstop(started))
 			},
 		},
 		{
@@ -1007,7 +1049,6 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			}
 			h, s := refusingHarness(t, tc.claim, func(h *harness) {
 				h.deps.TaskConfirmed = func(Claim) { count(func(c *heard) { c.confirmed++ }) }
-				h.deps.StallBackstopped = func(Claim, StallBackstopStop) { count(func(c *heard) { c.backstopped++ }) }
 				h.deps.SessionLost = func(Claim, SessionLoss, string) { count(func(c *heard) { c.lost++ }) }
 				h.deps.ProviderErrorRunReached = func(Claim, string) { count(func(c *heard) { c.providerErrors++ }) }
 				if tc.specs != nil {
@@ -1350,7 +1391,7 @@ func TestARefusedMarkOfADeliveredAskPublishesItNoMore(t *testing.T) {
 	t.Parallel()
 	inRound := func(t *testing.T) (*harness, *refusingStore) {
 		t.Helper()
-		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = PodUpdateContract })
+		h, s := refusingHarness(t, queuedClaim(), func(h *harness) { h.deps.PluginContract = podUpdateContract })
 		h.reach(StateReady)
 		h.openUpdate(testRound, testReasons)
 		return h, s
@@ -1471,5 +1512,30 @@ func TestAReadAfterARefusedWriteThatFailedSaysWhy(t *testing.T) {
 			}
 			wantStoreFailureLine(t, h, rereadFailed, slog.LevelWarn, tc.stopped)
 		})
+	}
+}
+
+func TestATurnEndWhileTheReadOfTheClaimIsOwedIsNotDropped(t *testing.T) {
+	t.Parallel()
+	h, s := refusingHarness(t, queuedClaim())
+	conn := h.connectOrdered()
+	h.reach(StateReady)
+	conn.take()
+	h.store.fail("ReadClaim", brokenConnection())
+	s.refuseCalls("PutClaim")
+	if err := h.handle(StreamTurnStart{Claim: h.token}); !errors.Is(err, s.err) {
+		t.Fatalf("the turn start returned %v, want the store's refusal", err)
+	}
+	if h.m.rereadOwed == "" {
+		t.Fatal("the refused write left no read owed, so no event of this test is held by one")
+	}
+
+	err := h.handle(StreamTurnEnd{Claim: h.token, Number: 1, Generation: h.generation()})
+
+	if err == nil {
+		t.Fatalf("the turn end was answered with no error while the read was owed, so the shim reads it as recorded and holds it no more: dropped %+v", h.m.rereadDropped)
+	}
+	if n := h.m.rereadDropped[kindOf(StreamTurnEnd{})]; n != 0 {
+		t.Fatalf("the read owed dropped %d turn ends; a numbered end is held for the read, not dropped", n)
 	}
 }

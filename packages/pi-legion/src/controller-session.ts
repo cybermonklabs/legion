@@ -13,9 +13,9 @@ import {
   type StateReader,
 } from "@legion/pi-shared/daemon-client";
 import {
+  claimAgainReason,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
-  listenerAskedToClaimAgain,
   roleClaimWords,
 } from "@legion/pi-shared/legion-claim-core";
 import type { CommandContext, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
@@ -33,6 +33,7 @@ import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
   classifySession,
+  launcherRunsProcess,
   requiredControllerCapability,
   requiredEnvironment,
   requiredSecret,
@@ -268,12 +269,13 @@ export function createControllerSession(
     };
     try {
       await claimRoleAgainOnBusy(
-        () =>
+        (retryState) =>
           claimEnvoyRole(
             sessionID,
             registration.claimToken,
             envoyContext,
-            registration.replaces
+            registration.replaces,
+            retryState
           ).catch(heardStop),
         roleClaimWords(registration.claimToken),
         supervised && startedBy === "daemon"
@@ -303,7 +305,7 @@ export function createControllerSession(
         claimWidget.clear();
         claimWidget = undefined;
       }
-      if (error instanceof Error && listenerAskedToClaimAgain(error)) {
+      if (error instanceof Error && claimAgainReason(error) !== undefined) {
         const gaveUp = claimStandsWithoutHandover(error)
           ? new Error(
               `this controller holds its Envoy role ${registration.claimToken}; only the handover of the session it replaces is missing, still not recorded after ${CONTROLLER_CLAIM_BUSY_ATTEMPTS} claims: ${messageFor(error)}`,
@@ -326,7 +328,8 @@ export function createControllerSession(
       registration.claimToken
     ).catch(heardStop);
     if (supervised) {
-      markStartupTurnSent(sessionID);
+      if (launcherRunsProcess(process.env)) clearStartupTurn(sessionID);
+      else markStartupTurnSent(sessionID);
       startTurnSession = sessionID;
       await client.ready({
         claimToken: registration.claimToken,
@@ -441,8 +444,8 @@ export function createControllerSession(
     } catch (error) {
       notify(
         progress.registered
-          ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration, so the \`legion\` tool's set_status still works, but until a re-claim succeeds controller wakes and merges will not reach this session.`
-          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the \`legion\` tool's set_status and its other operations that call the daemon have no controller grant to mint and fail.`,
+          ? `legion: re-claiming the controller for this session failed (${messageFor(error)}). The session keeps its controller registration, but until a re-claim succeeds controller wakes and merges will not reach this session.`
+          : `legion: re-claiming the controller for this session failed (${messageFor(error)}). Until a re-claim succeeds, controller wakes and merges will not reach this session, and the \`legion\` tool's operations that call the daemon have no controller grant to mint and fail.`,
         "warning"
       );
     } finally {

@@ -5,7 +5,7 @@ Routes a named OMP profile's model turns to the Hawk model gateway (middleman) o
 
 ```sh
 export LEGION_E2E_MODEL_GATEWAY_URL=<gateway>/anthropic
-key_command=$(bash scripts/e2e/lib/install-model-gateway.sh --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/model-gateway" --cache-dir "$work/model-gateway-cache")
+key_command=$(bash scripts/e2e/lib/install-model-gateway.sh --profile legion-e2e-$$ --home "$work/omp-home" --dest "$work/model-gateway" --cache-dir "$secrets/model-gateway-cache")
 # → $work/model-gateway/hawk-token
 ```
 
@@ -34,7 +34,7 @@ Each item below names a flag, then what it means.
 
   where the key command keeps the key it minted; created `0700`.
   Refused when it exists and is not an empty directory, so a key left there is never served.
-  A private directory of the run, never its evidence: the key is a live gateway credential.
+  A private directory of the run in `/dev/shm`, never its evidence or its work directory: the key is a live gateway credential.
 
 It writes `<dir>/hawk-token`, the key command:
 `hawk-token` (resolved on `PATH`) run under the caller's `HOME`, `DBUS_SESSION_BUS_ADDRESS` and XDG base directories (a variable the caller has unset is unset for it), for that one command.

@@ -10,18 +10,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 var testLoginSecret = regexp.MustCompile(`CREATE USER IF NOT EXISTS (\w+) IDENTIFIED WITH sha256_password BY '([^']+)'`)
 
 func TestGitFactsLive(t *testing.T) {
 	ctx := t.Context()
-	live := telemetrytest.Start(t, telemetrytest.EnvOptions())
-	live.Migrate(t)
+	live := startedEventStore(t)
 	const user = "events_git"
-	admin := live.Client(telemetrytest.Admin)
+	admin := live.admin
 	exec := func(t *testing.T, sql string) {
 		t.Helper()
 		if err := admin.Exec(ctx, sql); err != nil {
@@ -52,7 +50,7 @@ func TestGitFactsLive(t *testing.T) {
 	if secret == "" {
 		t.Fatalf("the test schema creates no %s login", user)
 	}
-	login := telemetry.Login{User: user, Password: secret}
+	login := eventstoreaccess.Login{User: user, Password: secret}
 	exec(t, `INSERT INTO events.code_repositories (version, project, repository, former_names, start_at)
 VALUES (1, 'EXAMPLE', 'Example-Org/Example-Repo', [], '2026-01-01 00:00:00.000')`)
 	exec(t, `INSERT INTO events.review_apps (version, repo, login, kind)
@@ -60,7 +58,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 
 	h := buildFactsHistory(t)
 	seq := 0
-	deliver := func(t *testing.T, kind, action string, number uint64, received, written time.Time, payload map[string]string) {
+	deliver := func(t *testing.T, repository, kind, action string, number, repositoryID uint64, received, written time.Time, payload map[string]string) {
 		t.Helper()
 		seq++
 		text, err := json.Marshal(payload)
@@ -68,8 +66,8 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
-			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout),
+		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": repository,
+			"kind": kind, "action": action, "number": number, "repository_id": repositoryID, "received_at": received.Format(millisLayout),
 			"written_at": written.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
 		}
@@ -79,14 +77,14 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}
 	review := func(t *testing.T, number, id uint64, action, state, commit string, submitted time.Time) {
 		t.Helper()
-		deliver(t, "review", action, number, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
+		deliver(t, survivalRepo, "review", action, number, 0, submitted.Add(time.Minute), submitted.Add(time.Minute), map[string]string{"review_id": strconv.FormatUint(id, 10),
 			"state": state, "commit_id": commit, "author": "a-person", "submitted_at": submitted.Format(time.RFC3339)})
 	}
 	review(t, 1, 11, "submitted", "APPROVED", h.m1, factsAt(1.6))
 	review(t, 3, 31, "submitted", "APPROVED", h.m3, factsAt(2.6))
 	review(t, 1, 11, "dismissed", "DISMISSED", h.m1, factsAt(1.6))
 
-	store, err := newClickhouseGitStore(ctx, live.URL, login)
+	store, err := newClickhouseGitStore(ctx, live.url, login)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +94,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}
 	count := func(t *testing.T, sql string) string {
 		t.Helper()
-		return live.Query(t, telemetrytest.Admin, sql)
+		return live.query(t, eventStoreAdmin, sql)
 	}
 
 	if !t.Run("SchemaAndLeastPrivilege", func(t *testing.T) {
@@ -105,11 +103,11 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			if _, err := admin.Query(ctx, query); err != nil {
 				t.Fatalf("control: admin could not read %s: %v", target, err)
 			}
-			if _, err := store.client.Query(ctx, query); !telemetry.IsCode(err, 497) {
+			if _, err := store.client.Query(ctx, query); !eventstoreaccess.IsCode(err, 497) {
 				t.Fatalf("job login read %s: %v, want access denied", target, err)
 			}
 		}
-		if got := live.Query(t, login, "SELECT count() FROM events.github_pull_items WHERE kind = 'review'"); got != "3" {
+		if got := live.query(t, login, "SELECT count() FROM events.github_pull_items WHERE kind = 'review'"); got != "3" {
 			t.Fatalf("review items the job's login reads = %q, want 3", got)
 		}
 		exec(t, "ALTER TABLE events.git_merges DROP COLUMN second_parent_on_base")
@@ -146,7 +144,7 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	if !t.Run("AForcePushDropsAMergeFromTheCurrentView", func(t *testing.T) {
 		rebased := h.remote.commitOn(h.b1, factsAt(3.2), "first, rebased", map[string]string{"f1.txt": lines("f1", 1, 3)})
 		h.remote.pull(1, rebased)
-		deliver(t, "pr", "synchronize", 1, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
+		deliver(t, survivalRepo, "pr", "synchronize", 1, 0, factsAt(3.2), factsAt(4.5), map[string]string{"state": "open", "merged": "false", "head_sha": rebased})
 		asked := h.github.count()
 		if err := jobAt(4).run(ctx); err != nil {
 			t.Fatal(err)
@@ -171,11 +169,11 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 	}) {
 		return
 	}
-	t.Run("ARunThroughTheCommand", func(t *testing.T) {
+	if !t.Run("ARunThroughTheCommand", func(t *testing.T) {
 		before := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1")
 		cmd := testCommand(t, "git-facts")
 		cmd.Env = append(cmd.Env,
-			"EVENT_JOBS_CLICKHOUSE_URL="+live.URL, "EVENT_JOBS_CLICKHOUSE_USER="+user, "EVENT_JOBS_CLICKHOUSE_PASSWORD="+secret,
+			"EVENT_JOBS_CLICKHOUSE_URL="+live.url, "EVENT_JOBS_CLICKHOUSE_USER="+user, "EVENT_JOBS_CLICKHOUSE_PASSWORD="+secret,
 			"EVENT_JOBS_WORK_DIR="+h.workDir, "GITHUB_TOKEN=unused", "GITHUB_API_URL="+h.github.server.URL, "GIT_FACTS_GIT_BASE="+h.remote.base)
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("event-jobs git-facts: %v: %s", err, out)
@@ -183,5 +181,10 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 		if after := count(t, "SELECT count() FROM events.git_runs FINAL WHERE ok = 1"); after == before {
 			t.Fatalf("ok runs = %s after the command, as before it", after)
 		}
+	}) {
+		return
+	}
+	t.Run("MergeProofsJobRoundTrip", func(t *testing.T) {
+		testMergeProofsLiveRoundTrip(t, live, login, deliver)
 	})
 }

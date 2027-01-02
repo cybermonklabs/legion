@@ -1,0 +1,19 @@
+# nats-session-path-first-side-counts-from-the-signing-keys: a listener's word counts the lookup's time from after the wait for the broker's signing keys, so it stores the old path for a token whose time was over by then, which the hub refuses.
+# package: ./internal/cipher/oauth/
+# must fail: TestAListenersWordCountsTheWaitForTheSigningKeys/as-long-as-its-answer-holds
+--- a/packages/envoy/internal/cipher/oauth/introspect.go
++++ b/packages/envoy/internal/cipher/oauth/introspect.go
+@@ -31,12 +31,12 @@
+ }
+ 
+ func (p *Provider) introspectAs(ctx context.Context, token string, reader identity.Account, read func(error), asks pathAsked) (oauthwire.Introspection, error) {
+-	asked := p.validityNow()
+ 	ctx, err := p.pinIssuer(ctx)
+ 	if err != nil {
+ 		read(err)
+ 		return oauthwire.Introspection{}, err
+ 	}
++	asked := p.validityNow()
+ 	answer, authorizedAt, err := p.introspect(ctx, token, reader, read, asks)
+ 	if err != nil || !answer.Active {
+ 		return answer, err

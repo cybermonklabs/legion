@@ -22,6 +22,9 @@
       "minimum": 1,
       "type": "integer"
     },
+    "pull_request": {
+      "$ref": "#/components/schemas/ResultPullRequest"
+    },
     "rating": {
       "maximum": 5,
       "minimum": 1,
@@ -40,6 +43,9 @@
     },
     "return_to": {
       "type": "integer"
+    },
+    "saved_at": {
+      "description": "When the worker saved the report. It does not change the report's facts."
     },
     "session": {
       "type": "string"

@@ -3,21 +3,14 @@
 package main
 
 import (
-	"slices"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func newTwoBuilds(t *testing.T) *twoBuilds {
 	t.Helper()
 	return newTwoBuildsOf(t, openPreviousBuild(t))
-}
-
-func newRankFirstBuilds(t *testing.T) *twoBuilds {
-	t.Helper()
-	return newTwoBuildsOf(t, openRankFirstBuild(t))
 }
 
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
@@ -26,6 +19,15 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	b := twoBuildsOn(t, build, current, laneDatabaseAfter(t, build, current))
 	requireEarlierBuildFirst(t, b.database, build.commit)
 	return b
+}
+
+func openReleaseBeforeBuild(t *testing.T) previousBuild {
+	t.Helper()
+	build := openPreviousBuild(t)
+	if !build.earlier {
+		t.Skip("this lane uses the head as both builds; the case needs the release before")
+	}
+	return build
 }
 
 func newTwoBuildsOnThePreviousSchema(t *testing.T) *twoBuilds {
@@ -45,21 +47,9 @@ func twoBuildsOn(t *testing.T, build previousBuild, current twoBuildExecutable, 
 	}
 }
 
-func requireEarlierBuildAlone(t *testing.T, db *store.Store, earlierCommit string) {
-	t.Helper()
-	var steps []string
-	if err := db.Pool.QueryRow(testwait.Context(t), `select coalesce(array_agg(seq || ' ' || build_commit || ' ' || step order by seq), '{}')
-		from twobuild_harness.lane_steps`).Scan(&steps); err != nil {
-		t.Fatalf("read the two-build order witness: %v", err)
-	}
-	if want := []string{"1 " + earlierCommit + " boot"}; !slices.Equal(steps, want) {
-		t.Fatalf("two-build order witness = %q; want %q alone, the earlier build's first boot", steps, want)
-	}
-}
-
 func twoBuildCurrentBeside(t *testing.T, build previousBuild) twoBuildExecutable {
 	t.Helper()
-	if _, commit := twoBuildCurrentSource(t); build.commit != commit {
+	if build.earlier {
 		return currentTwoBuildExecutable(t)
 	}
 	current := unstampedTwoBuildExecutable(t, "same-source-pair")

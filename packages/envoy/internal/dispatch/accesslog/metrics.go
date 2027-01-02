@@ -4,6 +4,7 @@ import (
 	"context"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,9 +17,85 @@ import (
 // method, route and status class.
 const RequestDurationMetric = "envoy_dispatch_http_request_duration_seconds"
 
+// ServerErrorsMetric counts the answers that RequestDurationMetric observes under 5xx, by its method
+// and route. Its series start at 0 (Observer.Mount), because a monitoring that takes the first value
+// of a series for its start never shows the answer that made the series.
+const ServerErrorsMetric = "envoy_dispatch_http_server_errors_total"
+
+// OverloadRefusalsMetric counts the answers that refused work to stay within a limit, by the method,
+// route and status class of RequestDurationMetric and by the refusal's code.
+const OverloadRefusalsMetric = "envoy_dispatch_overload_refusals_total"
+
+// PrioritiesRequestDurationMetric records request duration by priorities form.
+const PrioritiesRequestDurationMetric = "envoy_dispatch_priorities_request_duration_seconds"
+
+type prioritiesAPI uint8
+
+const (
+	// PrioritiesV1 is the v1 priorities read.
+	PrioritiesV1 prioritiesAPI = iota + 1
+	// PrioritiesV2 is the v2 priorities read.
+	PrioritiesV2
+)
+
+// PrioritiesForm is the answer form the priorities handler chose.
+type PrioritiesForm bool
+
+const (
+	// PrioritiesFull is the full priorities answer.
+	PrioritiesFull PrioritiesForm = false
+	// PrioritiesSummary is the summary priorities answer.
+	PrioritiesSummary PrioritiesForm = true
+)
+
+// Label is the API version's metric label, or empty for an unnoted read.
+func (a prioritiesAPI) Label() string {
+	switch a {
+	case PrioritiesV1:
+		return "v1"
+	case PrioritiesV2:
+		return "v2"
+	default:
+		return ""
+	}
+}
+
+// Label is the answer form's metric label.
+func (f PrioritiesForm) Label() string {
+	if f == PrioritiesSummary {
+		return "summary"
+	}
+	return "full"
+}
+
+type prioritiesLabels struct {
+	api  prioritiesAPI
+	form PrioritiesForm
+}
+
+type prioritiesSeriesKey struct {
+	prioritiesLabels
+	code string
+}
+
 // OtherMethod is the method label of a request whose method no mount of the router takes, so a
 // caller that sends made-up methods cannot grow the series without bound.
 const OtherMethod = "other"
+
+// TimedRoute is a route whose requests an Observer times, by the pattern its request line names. A
+// route with no Method takes every method.
+type TimedRoute struct{ Method, Pattern string }
+
+func (r TimedRoute) methods() []string {
+	switch r.Method {
+	case "":
+		return nil
+	case http.MethodGet:
+		return []string{http.MethodGet, http.MethodHead}
+	default:
+		return []string{r.Method}
+	}
+}
 
 // Observer times each request a route's line is written for into RequestDurationMetric. The
 // time runs from the moment the line's handler took the request (serveLogged) to the end of the
@@ -30,58 +107,82 @@ const OtherMethod = "other"
 // file version and download sets whatever type its bytes are stored as. The response decides,
 // not its route: one pattern answers a document version's JSON and a file version's bytes.
 //
-// Labels stay bounded: route is the mounted pattern the line names ("unmatched" and "refused"
-// included), method is one the router mounts or OtherMethod, and code is the class of the line's
-// status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx, unless the
-// response streams and was observed at its first byte, which keeps the class it had then).
+// A request that NoteDryRun marked has "?dry_run=true" after its route, so it is a series of its own.
 //
-// A request whose series exists takes no lock and allocates nothing: it reads the series from a
-// snapshot of every series made so far. The first request of a method, route and status class
-// makes its series under mu and stores a new snapshot that holds it.
+// Labels stay bounded: route is the mounted pattern the line names ("unmatched", "refused" and the
+// router's "/assets/" included), method is one the router mounts or OtherMethod, and code is the
+// class of the line's status, 1xx to 5xx (a client's close, the line's 499, is 4xx; a panic is 5xx,
+// unless the response streams and was observed at its first byte, which keeps the class it had then).
+//
+// A request whose series exists takes no lock and allocates nothing, but for a 5xx, which counts in
+// ServerErrorsMetric too: it reads the series from a snapshot of every series made so far. The first
+// request of a method, route and status class makes its series under mu and stores a new snapshot
+// that holds it.
 type Observer struct {
-	histogram *metrics.Histogram
-	// methods is the snapshot of the methods the router mounts (Mount): a map no one writes once
-	// it is stored.
-	methods atomic.Pointer[map[string]bool]
-	// series is the snapshot: a map no one writes once it is stored.
-	series atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
-	// mu orders the stores of series, so no new series is lost to another's store.
-	mu sync.Mutex
+	histogram           *metrics.Histogram
+	serverErrors        *metrics.Counter
+	refusals            *metrics.Counter
+	prioritiesHistogram *metrics.Histogram
+	priorities          atomic.Pointer[map[prioritiesSeriesKey]*metrics.HistogramSeries]
+	methods             atomic.Pointer[map[string]bool]
+	series              atomic.Pointer[map[seriesKey]*metrics.HistogramSeries]
+	mu                  sync.Mutex
 }
 
-// seriesKey names one series of the request histogram by its labels.
 type seriesKey struct{ method, route, code string }
 
 // NewObserver registers RequestDurationMetric on registry, with metrics.LimitBuckets, and
-// answers its observer. methods are the methods the router mounts (Mount).
-func NewObserver(registry *metrics.Registry, methods []string) *Observer {
+// answers its observer. timed are the routes whose requests it times (Mount).
+func NewObserver(registry *metrics.Registry, timed []TimedRoute) *Observer {
 	observer := &Observer{
 		histogram: registry.NewHistogram(RequestDurationMetric,
 			"The server's time for each answered request, from the route taking it to the end of its last write, or to its first byte for a response that streams (an upgrade's 101, an event stream, an attachment), by method, route pattern and status class.",
 			metrics.LimitBuckets),
+		serverErrors: registry.NewCounter(ServerErrorsMetric,
+			"Answers of status class 5xx, by method and route pattern as in "+RequestDurationMetric+". Each route that a request can be counted under starts at 0."),
+		refusals: registry.NewCounter(OverloadRefusalsMetric,
+			"Answers in which the server refused work to stay within a limit, once for each answer, by method, route pattern and status class as in "+RequestDurationMetric+", and by the refusal's error code."),
 	}
-	observer.Mount(methods)
+	observer.prioritiesHistogram = registry.NewHistogram(PrioritiesRequestDurationMetric,
+		"The server's time for each priorities read whose form the handler chose, from the route taking it to the end of its last write, by API version, read form and status class.",
+		metrics.LimitBuckets)
+	observer.priorities.Store(&map[prioritiesSeriesKey]*metrics.HistogramSeries{})
+	observer.Mount(timed)
 	observer.series.Store(&map[seriesKey]*metrics.HistogramSeries{})
 	return observer
 }
 
-// Mount sets the methods the router mounts: a request of every other method is timed under
-// OtherMethod. A server that listens before its router is built, as cmd/dispatch's step-on server
-// does while its readiness gate is shut, makes its observer with no methods and mounts them before
-// the gate hands a request to a route. Mount may run concurrently with observations; each
-// observation uses one complete method-set snapshot.
-func (o *Observer) Mount(methods []string) {
-	mounted := make(map[string]bool, len(methods))
-	for _, method := range methods {
-		mounted[method] = true
+// Mount sets the routes whose requests are timed. Their methods, with HEAD beside GET as net/http
+// serves it, are the mounted ones: a request of every other method is timed under OtherMethod.
+// ServerErrorsMetric starts at 0 for each method and route that a request can be timed under, which
+// for a route of every method is each mounted one and OtherMethod. A server that listens before its
+// router is built, as cmd/dispatch's step-on server does while its readiness gate is shut, makes its
+// observer with no routes and mounts them before the gate hands a request to a route. Mount may run
+// concurrently with observations; each observation uses one complete method-set snapshot, stored
+// once the series of its methods are at 0.
+func (o *Observer) Mount(timed []TimedRoute) {
+	mounted := map[string]bool{}
+	for _, route := range timed {
+		for _, method := range route.methods() {
+			mounted[method] = true
+		}
+	}
+	every := append(slices.Collect(maps.Keys(mounted)), OtherMethod)
+	for _, route := range timed {
+		methods := route.methods()
+		if route.Method == "" {
+			methods = every
+		}
+		for _, method := range methods {
+			o.serverErrors.Declare([2]string{"method", method}, [2]string{"route", route.Pattern})
+		}
 	}
 	o.methods.Store(&mounted)
 }
 
-// observerKey carries the request's Observer.
 type observerKey struct{}
 
-// WithObserver is ctx carrying observer, so each route's line (Handler, Refused) of a request
+// WithObserver is ctx carrying observer, so each route's line (HandlerOn, Refused) of a request
 // whose context is built on it also times that request. A server sets it once, as the base
 // context every request's context is built on (cmd/dispatch's newHTTPServer), so a request costs
 // nothing to carry it. A request whose context carries none is timed by nothing, which is how
@@ -90,18 +191,16 @@ func WithObserver(ctx context.Context, observer *Observer) context.Context {
 	return context.WithValue(ctx, observerKey{}, observer)
 }
 
-// observerOf is the Observer ctx carries, nil for none.
 func observerOf(ctx context.Context) *Observer {
 	observer, _ := ctx.Value(observerKey{}).(*Observer)
 	return observer
 }
 
-// observe records one request of method, under route, answered status, that took took.
 func (o *Observer) observe(method, route string, status int, took time.Duration) {
-	if !(*o.methods.Load())[method] {
-		method = OtherMethod
+	key := seriesKey{method: o.methodLabel(method), route: route, code: statusClass(status)}
+	if key.code == statusClasses[5] {
+		o.serverErrors.Inc([2]string{"method", key.method}, [2]string{"route", key.route})
 	}
-	key := seriesKey{method: method, route: route, code: statusClass(status)}
 	series := (*o.series.Load())[key]
 	if series == nil {
 		series = o.made(key)
@@ -109,7 +208,45 @@ func (o *Observer) observe(method, route string, status int, took time.Duration)
 	series.Observe(took.Seconds())
 }
 
-// made is key's series, which it makes and adds to a new snapshot where the snapshot holds none.
+func (o *Observer) refused(method, route string, status int, code string) {
+	o.refusals.Inc([2]string{"method", o.methodLabel(method)}, [2]string{"route", route},
+		[2]string{"code", statusClass(status)}, [2]string{"error", code})
+}
+
+func (o *Observer) methodLabel(method string) string {
+	if !(*o.methods.Load())[method] {
+		return OtherMethod
+	}
+	return method
+}
+
+func (o *Observer) observePriorities(status int, took time.Duration, labels prioritiesLabels) {
+	if labels.api == 0 {
+		return
+	}
+	key := prioritiesSeriesKey{labels, statusClass(status)}
+	series := (*o.priorities.Load())[key]
+	if series == nil {
+		series = o.madePriorities(key)
+	}
+	series.Observe(took.Seconds())
+}
+
+func (o *Observer) madePriorities(key prioritiesSeriesKey) *metrics.HistogramSeries {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	current := *o.priorities.Load()
+	if series := current[key]; series != nil {
+		return series
+	}
+	series := o.prioritiesHistogram.Series([2]string{"api", key.api.Label()}, [2]string{"form", key.form.Label()}, [2]string{"code", key.code})
+	next := make(map[prioritiesSeriesKey]*metrics.HistogramSeries, len(current)+1)
+	maps.Copy(next, current)
+	next[key] = series
+	o.priorities.Store(&next)
+	return series
+}
+
 func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -125,13 +262,8 @@ func (o *Observer) made(key seriesKey) *metrics.HistogramSeries {
 	return series
 }
 
-// statusClasses are the class labels of a status by its hundreds digit, each a constant, so the
-// per-request observation allocates no label.
 var statusClasses = [...]string{1: "1xx", 2: "2xx", 3: "3xx", 4: "4xx", 5: "5xx"}
 
-// statusClass is status's class as the series labels it: "2xx" for 204. net/http takes a status
-// of 100 to 999, and one of 600 and above, which no standard names and no route of Dispatch
-// writes, is a 5xx, so code is one of the five classes whatever a handler writes.
 func statusClass(status int) string {
 	if class := status / 100; class >= 1 && class < len(statusClasses) {
 		return statusClasses[class]
@@ -139,10 +271,6 @@ func statusClass(status int) string {
 	return statusClasses[5]
 }
 
-// streams reports whether a response answered status under header streams: an upgrade's 101, an
-// event stream, or an attachment. It reads each header's value up to its first ';', trimmed and
-// compared without case, as a media type and a disposition are matched, and allocates nothing:
-// it runs on every observed request.
 func streams(status int, header http.Header) bool {
 	if status == http.StatusSwitchingProtocols {
 		return true
@@ -151,8 +279,6 @@ func streams(status int, header http.Header) bool {
 		headerValueIs(header, "Content-Disposition", "attachment")
 }
 
-// headerValueIs reports whether header's value of name, up to its first ';' and trimmed, is want,
-// compared without case.
 func headerValueIs(header http.Header, name, want string) bool {
 	value, _, _ := strings.Cut(header.Get(name), ";")
 	return strings.EqualFold(strings.TrimSpace(value), want)

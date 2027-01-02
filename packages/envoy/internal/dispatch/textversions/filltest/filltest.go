@@ -1,0 +1,37 @@
+// Package filltest runs the keyword fill to the event log's horizon, for tests and for the seed.
+package filltest
+
+import (
+	"context"
+	"time"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions/filltest/passloop"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
+)
+
+// ToHorizon writes the rows of every event up to the event log's safe horizon once, from the
+// fill's cursor, and returns: with no hold, so two fills that run at once take turns on the cursor
+// row, and with no pause. It reads the horizon again while the horizon stands below an id an
+// observation of it saw, 1 s and then up to 8 s apart, so every event committed before the call has
+// its rows when it returns.
+//
+// It starts each batch once the one before it commits. The rest that the server's fill takes
+// between batches keeps it to at most half of one backend's time on a database that a server
+// serves; this is for a database no server serves, where the rest protects nothing and about
+// doubles the fill's time.
+//
+// An event whose payload the rules cannot read stops it, with the rows of the events before that
+// one written and an error that names it.
+//
+// form selects the database schema for every document-version read. A database that predates the
+// version-form migrations takes the form versionstest.ReadForm reads from its catalogue.
+func ToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon, form versions.Form) error {
+	rest := func(context.Context, time.Duration) error { return nil }
+	wall := clock.Real()
+	fill := textversions.NewFiller(db.Pool, horizon, wall, rest, db.TextVersionsReachMargin, form)
+	return passloop.ToHorizon(ctx, fill, wall)
+}

@@ -2,15 +2,15 @@
 # package: ./infra/gcp/
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-first-form-deny
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-first-form-deny
---- a/packages/envoy/infra/gcp/natshub.go
-+++ b/packages/envoy/infra/gcp/natshub.go
-@@ -556,7 +556,12 @@
- // session user's, each of those two labelled.
- func refuseProtectedSubjects(auth core.Authorization, l *listenerUser) error {
- 	for i, u := range auth.Users {
--		admitted := core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny))
+--- a/packages/envoy/infra/core/hub_users.go
++++ b/packages/envoy/infra/core/hub_users.go
+@@ -242,7 +242,12 @@
+ 		if user.NKey == "" {
+ 			continue
+ 		}
+-		admitted := AdmittedRequiredDenySubjects(WithPublishDeny(user.Publish, auth.StaticPublishDeny))
 +		var admitted []string
-+		for _, subject := range core.AdmittedRequiredDenySubjects(core.WithPublishDeny(u.Publish, auth.StaticPublishDeny)) {
++		for _, subject := range AdmittedRequiredDenySubjects(WithPublishDeny(user.Publish, auth.StaticPublishDeny)) {
 +			if !strings.HasPrefix(subject, "$JS.FC.") {
 +				admitted = append(admitted, subject)
 +			}

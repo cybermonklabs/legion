@@ -1,0 +1,2 @@
+v2 problem v2 WRITE_ID_TAKEN 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#write_id_taken","title":"Conflict","status":409,"detail":"m","code":"WRITE_ID_TAKEN","error":"m"}
+v2 v2 WRITE_ID_TAKEN 409, v1 none	409	application/json	{}	{"code":"WRITE_ID_TAKEN","error":"m"}

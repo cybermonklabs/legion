@@ -112,6 +112,7 @@ var countedRows = map[string]func() []countedShape{
 	"TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds":                                 runsAndLabelsShapes,
 	"TestParseIsLinearInATableOfEscapedPipes":                                            escapedPipeTableShapes,
 	"TestParseIsLinearInFootnoteReferences":                                              footnoteReferenceShapes,
+	"TestParseIsLinearInLinkTitlesAndFootnoteLabels":                                     linkTitleShapes,
 	"TestBareURLShapesParseAndRenderLinearly":                                            bareURLShapes,
 	"TestUnclosedRawHTMLShapesParseAndRenderLinearly":                                    unclosedRawHTMLShapes,
 	"TestDisplayBodyIsLinearInItsComments":                                               displayBodyCommentShapes,
@@ -133,7 +134,8 @@ type countedStages struct {
 
 func readCountedStages() countedStages {
 	work := countedBuiltinRead()
-	return countedStages{Parse: ParseWork(), Render: RenderWork(), Update: UpdateWork(), Scan: ScanWork(),
+	parsed, rendered, updated, scanned := countedOwnWork()
+	return countedStages{Parse: parsed, Render: rendered, Update: updated, Scan: scanned,
 		Std: work[stdSearch], Moved: work[stdMoved], Compared: work[stdCompared], Cleared: work[stdCleared],
 		MapSteps: work[stdMapSteps], MapHashed: work[stdMapHashed], Spawned: work[stdSpawned]}
 }
@@ -143,8 +145,6 @@ type countedMeasurement struct {
 	Bytes                   uint64
 	Stages                  countedStages
 	Outcome                 string
-	StdImported             []string                    `json:",omitempty"`
-	StdImports              map[string][]string         `json:",omitempty"`
 	StdSources              map[string]countedStdSource `json:",omitempty"`
 	Checks                  map[string]stdCheckResult   `json:",omitempty"`
 	NativeFamilies          map[string][]string         `json:",omitempty"`
@@ -161,6 +161,20 @@ var countedBuild struct {
 }
 
 func TestMain(m *testing.M) {
+	_, noDiffBase := os.LookupEnv("PMDOC_DIFF_NO_BASE")
+	var children []string
+	if !noDiffBase && os.Getenv("PMDOC_DIFF_BASE") == "" {
+		children = append(children, "TestDifferentialCompare")
+	}
+	if os.Getenv("PMDOC_DIFF_OUT") == "" {
+		children = append(children, "TestDifferentialDump")
+	}
+	if os.Getenv(countedModeEnv) == "" {
+		children = append(children, "TestHeavyBodiesCountedHelper")
+	}
+	if len(children) > 0 {
+		testwait.SkipChildTests(children...)
+	}
 	code := testwait.Run(m)
 	if countedBuild.dir != "" {
 		if err := os.RemoveAll(countedBuild.dir); err != nil {
@@ -228,7 +242,7 @@ func buildCounted(t *testing.T) error {
 		}
 		return countedStdLive(t, countedBuild.binary)
 	}
-	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-race=false", "-deps",
+	listed, err := countedCommand(t, "list the packages to count", nil, "go", "list", "-tags", "testhooks", "-race=false", "-deps",
 		"-f", "{{if not .Standard}}{{.ImportPath}} {{with .Module}}{{.Path}}{{end}}{{end}}", ".")
 	if err != nil {
 		return err
@@ -251,7 +265,7 @@ func buildCounted(t *testing.T) error {
 	if err != nil {
 		return err
 	}
-	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-race=false",
+	if _, err := countedCommand(t, "build the counted pmdoc test binary", toolchain.env, toolchain.binary, "test", "-c", "-tags", "testhooks", "-race=false",
 		"-overlay="+toolchain.overlay, "-cover", "-covermode=count", "-coverpkg="+strings.Join(slices.Concat(packages, countedStdPackages), ","),
 		"-o", countedBuild.binary, "."); err != nil {
 		return err
@@ -481,7 +495,7 @@ func TestHeavyBodiesCountedHelper(t *testing.T) {
 	t.Parallel()
 	mode := os.Getenv(countedModeEnv)
 	if mode == "" {
-		t.Skip("the child process the counted rows run to measure work")
+		t.Fatal("the child process the counted rows run to measure work")
 	}
 	if mode == "none" {
 		printCountedMeasurement(t, countedMeasurement{})

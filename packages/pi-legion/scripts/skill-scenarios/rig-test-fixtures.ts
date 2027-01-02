@@ -1,15 +1,14 @@
 import { beforeAll } from "bun:test";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
-import { memoryRoot } from "@legion/test-fixtures/memory-root";
 import { callerMiseEnvironment } from "@legion/test-fixtures/mise-environment";
 import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { SyncSubprocess } from "bun";
 import { OWNER_CASES_FIXTURE } from "./owner-cases-fixture";
+import { rigWorkRoot } from "./rig-work-root";
 import { RIG_STEP } from "./test-limit";
 
 export const SYSTEMCTL_USER_MANAGER =
@@ -53,26 +52,13 @@ const GO_SETTINGS = [
 const PREBUILT_PROGRAMS = [
   "LEGION_TEST_DISPATCH_SERVER",
   "LEGION_TEST_LEGION",
+  "LOOPBACK_LIBPQ",
   "SKILL_SCENARIOS_DAEMON_PANE",
   "TEST_SRCDIR",
 ] as const;
 
 export function useRigChildren(file: string): RigChildren {
-  const memory = memoryRoot({ need: 256 * 1024 * 1024 });
-  const memoryPath = realpathSync(memory);
-  const developerHome = existsSync(homedir()) ? realpathSync(homedir()) : path.resolve(homedir());
-  const fromHome = path.relative(developerHome, memoryPath);
-  const inDeveloperHome = !(
-    fromHome === ".." ||
-    fromHome.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(fromHome)
-  );
-  const workRoot = /^[A-Za-z0-9/._-]+$/.test(memoryPath) && !inDeveloperHome ? memory : "/tmp";
-  if (workRoot !== memory) {
-    console.error(
-      `${file}: ${memory} holds a character a plain \`!command\` word cannot, or is in ${developerHome}, so the work directory is under /tmp`
-    );
-  }
+  const workRoot = rigWorkRoot(file);
   const work = temporaryDirectory("skill-scenarios-rig", { root: workRoot });
   const operatorHome = path.join(work, "operator-home");
   const miseState = path.join(work, "mise-state");

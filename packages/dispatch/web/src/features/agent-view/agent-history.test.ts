@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import { AGENT_STREAM_TRUNCATION_SUFFIX, type AgentStreamFrame } from "@legion/contracts";
 
 import {
   acceptHistoryPage,
@@ -12,8 +12,9 @@ import {
   historyTopControl,
   pauseHistory,
   rejectHistoryPage,
+  rowsSince,
 } from "./agent-history";
-import { applyFrame, EMPTY_CONVERSATION } from "./conversation";
+import { applyFrame, EMPTY_CONVERSATION, mergeHistory } from "./conversation";
 
 function turn(at: number, id = `t${at}`): Extract<AgentStreamFrame, { kind: "message" }> {
   return {
@@ -55,6 +56,19 @@ test.each([
   const next = acceptHistoryReplay(paused, frames, earlier, 2, true, boundary);
   expect(next.history.gaps).toEqual([]);
   expect<readonly string[]>(next.conversation.messages.map(({ id }) => id)).toEqual(ids);
+});
+
+test("a replay that meets the kept turns through a turn with a part of an unknown type leaves no false gap", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const paused = { ...initial, history: pauseHistory(initial) };
+  const held = turn(1);
+  const mixed = {
+    ...held,
+    message: { ...held.message, parts: [...held.message.parts, { type: "image" }] },
+  };
+  const next = acceptHistoryReplay(paused, [mixed, turn(2)], undefined, 2, true, undefined);
+  expect(next.history.gaps).toEqual([]);
+  expect(next.conversation.messages).toEqual([held.message, turn(2).message]);
 });
 
 test("a changed ordering tie does not hide a retained turn's overlap by ID", () => {
@@ -365,7 +379,7 @@ test("a gap no-answer can resubscribe on retry without borrowing its cursor for 
   expect(failure.history.top).toBe(split.history.top);
   const retry = failure.history.gaps[0];
   if (retry?.kind !== "gap") throw new Error("expected a retryable gap");
-  expect(retry.error).toBe(true);
+  expect(retry.error).toBe("failed");
   const expired = rejectHistoryPage(failure.history, { cursor: retry, kind: "gap" }, true, 2);
   expect(expired.resubscribe).toBe(true);
   const replayed = acceptHistoryReplay(
@@ -607,6 +621,9 @@ test("the top distinguishes unsupported, probing, retrying, loading and the star
   const next = acceptHistoryPage(paging, read, [turn(1)], undefined, 2);
   expect(next.history.top).toEqual({ kind: "start" });
   expect(next.conversation.historyMessages).toEqual(new Set(["t1"]));
+  const cut = acceptHistoryPage(paging, read, [turn(1)], undefined, 2, false);
+  expect(cut.history.top).toEqual({ kind: "unsupported" });
+  expect(historyTopControl(cut.history, true)).toEqual({ kind: "unavailable" });
 });
 
 test("an interrupted top retry returns to a plain page and a new failure shows an error", () => {
@@ -813,6 +830,128 @@ test.each([true, false])("an empty replay can start the top walk (live anchors: 
   ]);
   expect(complete.history.gaps).toEqual([]);
   expect(historyTopControl(complete.history)).toBeUndefined();
+});
+
+const noticeSource = { text: "Oh My Pi async delivery:", type: "text" } as const;
+const noticePrefix = "Recorded output 🚀\n";
+const noticeTurn = turn(2, "e:omp:retained-notice");
+const wholeNotice = {
+  ...noticeTurn,
+  message: {
+    ...noticeTurn.message,
+    backgroundJobs: [{ durationMs: 123, jobId: "bg_57", status: "completed", toolName: "bash" }],
+    parts: [noticeSource, { text: `${noticePrefix}End of notice.`, type: "text" }],
+  },
+} as const satisfies AgentStreamFrame;
+const clippedNotice = {
+  ...wholeNotice,
+  message: {
+    ...wholeNotice.message,
+    parts: [noticeSource, { text: noticePrefix + AGENT_STREAM_TRUNCATION_SUFFIX, type: "text" }],
+  },
+} as const satisfies AgentStreamFrame;
+
+test.each(["as the last row", "before a later assistant reply"])(
+  "a retained clipped native notice %s keeps its explicit recovery cursor",
+  (placement) => {
+    const baseReply = turn(3, "a3");
+    const reply = { ...baseReply, message: { ...baseReply.message, role: "assistant" as const } };
+    const withReply = placement === "before a later assistant reply";
+    const opened = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+    const clipped = applyFrame(opened.conversation, clippedNotice);
+    const live = { ...opened, conversation: withReply ? applyFrame(clipped, reply) : clipped };
+    const reconnected = acceptHistoryReplay(
+      { ...live, history: pauseHistory(live) },
+      [
+        ...(withReply ? [reply] : []),
+        { kind: "turn", running: true, seq: 4, stoppable: true, v: 1 },
+      ],
+      "before clipped notice",
+      2,
+      true,
+      undefined
+    );
+    const read = readAtTop(reconnected.history);
+    expect(read.cursor.before).toBe("before clipped notice");
+    expect(dueTopRead(reconnected.history)).toBeUndefined();
+
+    const completed = acceptHistoryPage(
+      { ...reconnected, history: beginHistoryPage(reconnected.history, read, "top") },
+      read,
+      withReply ? [wholeNotice] : [turn(1), wholeNotice],
+      withReply ? "older page" : undefined,
+      2
+    );
+    expect(completed.conversation.messages).toEqual([
+      turn(1).message,
+      wholeNotice.message,
+      ...(withReply ? [reply.message] : []),
+    ]);
+    expect(dueTopRead(completed.history)).toBeUndefined();
+    if (withReply) {
+      const next = readAtTop(completed.history);
+      expect(next.cursor.before).toBe("older page");
+      const done = acceptHistoryPage(
+        { ...completed, history: beginHistoryPage(completed.history, next, "top") },
+        next,
+        [turn(1)],
+        undefined,
+        2
+      );
+      expect(done.conversation.messages).toEqual(completed.conversation.messages);
+      expect(historyTopControl(done.history)).toBeUndefined();
+    } else {
+      expect(historyTopControl(completed.history)).toBeUndefined();
+    }
+  }
+);
+
+test("a full native replay upgrades its clipped live copy at the same sequence", () => {
+  const opened = acceptHistoryReplay(empty, [], null, 1, true, undefined);
+  const live = { ...opened, conversation: applyFrame(opened.conversation, clippedNotice) };
+  const reconnected = acceptHistoryReplay(
+    { ...live, history: pauseHistory(live) },
+    [wholeNotice],
+    null,
+    2,
+    true,
+    undefined
+  );
+  expect(reconnected.conversation.messages).toEqual([wholeNotice.message]);
+  expect(historyTopControl(reconnected.history)).toBeUndefined();
+});
+
+test("replay does not reopen history when it already covers the clipped native notice", () => {
+  const opened = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const live = { ...opened, conversation: applyFrame(opened.conversation, clippedNotice) };
+  const reconnected = acceptHistoryReplay(
+    { ...live, history: pauseHistory(live) },
+    [clippedNotice],
+    "before clipped notice",
+    2,
+    true,
+    undefined
+  );
+  expect(reconnected.conversation.messages).toEqual([turn(1).message, clippedNotice.message]);
+  expect(historyTopControl(reconnected.history)).toBeUndefined();
+  expect(dueTopRead(reconnected.history)).toBeUndefined();
+});
+
+test("history upgrades a native notice only with the matching full stored text", () => {
+  const live = applyFrame(EMPTY_CONVERSATION, clippedNotice);
+  const otherContent = {
+    ...wholeNotice,
+    message: {
+      ...wholeNotice.message,
+      parts: [noticeSource, { text: "A different result.", type: "text" }],
+    },
+  } as const;
+  const { backgroundJobs: _jobs, ...plainMessage } = wholeNotice.message;
+  expect(mergeHistory(live, [otherContent, { ...wholeNotice, message: plainMessage }])).toBe(live);
+
+  const complete = mergeHistory(live, [wholeNotice]);
+  expect(complete.messages).toEqual([wholeNotice.message]);
+  expect(mergeHistory(complete, [clippedNotice])).toBe(complete);
 });
 
 test("the replacement top cursor marks a newer tail page and still reaches the start", () => {
@@ -1132,4 +1271,75 @@ test("case 1b: a reconnect replay that starts lower still draws the line a20 to 
       older: { id: "a20" },
     },
   ]);
+});
+
+const SESSION = "planner-session";
+const FIRST = `session:${SESSION}`;
+
+test("the loaded rows of the session's first conversation reach back to its start once a replay proves it, empty or not", () => {
+  const whole = acceptHistoryReplay(empty, [turn(4), turn(5)], null, 1, true, undefined);
+  expect(rowsSince(whole.history, whole.conversation.messages, FIRST, SESSION)).toBe(
+    Number.NEGATIVE_INFINITY
+  );
+  const none = acceptHistoryReplay(empty, [], null, 1, true, undefined);
+  expect(rowsSince(none.history, none.conversation.messages, FIRST, SESSION)).toBe(
+    Number.NEGATIVE_INFINITY
+  );
+});
+
+test("the loaded rows reach back to the earliest loaded turn while earlier turns remain", () => {
+  const paged = acceptHistoryReplay(empty, [turn(5), turn(4)], "before t4", 1, true, undefined);
+  expect(rowsSince(paged.history, paged.conversation.messages, FIRST, SESSION)).toBe(4);
+  const unpaged = acceptHistoryReplay(empty, [turn(4), turn(5)], undefined, 1, true, undefined);
+  expect(rowsSince(unpaged.history, unpaged.conversation.messages, FIRST, SESSION)).toBe(4);
+});
+
+test("a cleared conversation's loaded rows reach back only to its earliest loaded turn, even once a replay proves its start", () => {
+  const whole = acceptHistoryReplay(empty, [turn(4), turn(5)], null, 1, true, undefined);
+  expect(rowsSince(whole.history, whole.conversation.messages, "reset:e9", SESSION)).toBe(4);
+  const none = acceptHistoryReplay(empty, [], null, 1, true, undefined);
+  expect(rowsSince(none.history, none.conversation.messages, "reset:e9", SESSION)).toBeUndefined();
+});
+
+test.each([
+  ["a switched branch", "branch:b1"],
+  ["another session's first conversation", "session:reviewer-session"],
+  ["a conversation another host names", SESSION],
+  ["a conversation with no name", undefined],
+])("no loaded rows are claimed on %s, even once a replay proves its start", (_, conversation) => {
+  const whole = acceptHistoryReplay(empty, [turn(4), turn(5)], null, 1, true, undefined);
+  expect(
+    rowsSince(whole.history, whole.conversation.messages, conversation, SESSION)
+  ).toBeUndefined();
+  const paged = acceptHistoryReplay(empty, [turn(5), turn(4)], "before t4", 1, true, undefined);
+  expect(
+    rowsSince(paged.history, paged.conversation.messages, conversation, SESSION)
+  ).toBeUndefined();
+});
+
+test("the loaded rows reach back only to the newer side of the latest gap", () => {
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const split = acceptHistoryReplay(initial, [turn(4)], "bridge", 2, true, undefined);
+  expect(split.history.gaps).toHaveLength(1);
+  expect(rowsSince(split.history, split.conversation.messages, FIRST, SESSION)).toBe(4);
+});
+
+test("no loaded rows are claimed with no turn and no proof of the start, while a gap waits for its newer side, or while a replay rebuilds", () => {
+  const unknown = acceptHistoryReplay(empty, [], undefined, 1, true, undefined);
+  expect(rowsSince(unknown.history, unknown.conversation.messages, FIRST, SESSION)).toBeUndefined();
+
+  const initial = acceptHistoryReplay(empty, [turn(1)], null, 1, true, undefined);
+  const waiting = acceptHistoryReplay(
+    { ...initial, history: pauseHistory(initial) },
+    [],
+    undefined,
+    2,
+    true,
+    undefined
+  );
+  expect(waiting.history.pendingGap).toBeDefined();
+  expect(rowsSince(waiting.history, waiting.conversation.messages, FIRST, SESSION)).toBeUndefined();
+
+  const rebuilding = { ...initial.history, beforeReplay: initial.conversation.messages };
+  expect(rowsSince(rebuilding, initial.conversation.messages, FIRST, SESSION)).toBeUndefined();
 });

@@ -8,7 +8,8 @@ import "time"
 // batch moved to a kind of row the pass has not read yet (newKind); size scaled down by target
 // over held, and never fewer than one, where held passed target; twice size, and never more than
 // most, where held was under half of target; and size again in between. A pass starts at one row
-// and keeps the size as its own: nothing stores it.
+// and keeps the size as its own: nothing stores it. The search items worker's drain is no pass and
+// keeps its size on the Store (TryDrainSearchItemsQueue).
 //
 // Why a pass starts at one row and a long batch is corrected at once. A batch's time is set by
 // the size of the rows it reads, which the pass does not know before it reads them, and whatever
@@ -28,7 +29,8 @@ import "time"
 // ends a kind reads its short end, which is fast and would double the size, so the next kind's
 // first batch would read up to most rows of a cost the pass has not seen.
 //
-// Three passes size their batches by it: the BM25 counts fill (FillBM25CountsWhen) against
+// Four passes size their batches by it: the BM25 counts fill (FillBM25CountsWhen) and the release
+// pass that gives the messages' search items to their comments (FileMovedPosts) against
 // BM25CountsFillBatchTarget, the search word counts walk (FillSearchWordCounts) against
 // SearchWordCountsFillBatchTarget, and the one source seed (docs.Service.seedOneSource) against its
 // own target.

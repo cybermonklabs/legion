@@ -26,7 +26,7 @@ import (
 // answer for) and the SQL every author-private read binds (AuthorIsSQL, which states the same
 // test over a stored author). A run's owner is no question of it: the stream and a write made for
 // a run hold the run to the credential that asked it, through NamesCredential and
-// model.Actor.SameCredential (api's goingRunIsTheCallers).
+// model.Actor.SameCredential (api's GoingRunIsTheCallers).
 func ProvesAuthor(actor model.Actor) bool {
 	_, proved := provedAuthor(actor)
 	return proved
@@ -46,9 +46,8 @@ func SameAuthor(writer, reader model.Actor) bool {
 // cookie, her personal token, a session the broker verified as hers - are one author, and a node
 // any of them wrote is hers under each of them. Kind is "person", with the canonical login as the
 // id; the actor's own kind, for a credential that proves its own id and no person: a session the
-// broker proved and owned by nobody, or an actor of any other kind that carries an id, such as the
-// server's own {system, premortem-convert} (api's PremortemConverter); or "service", with the
-// workload a service-account token proved.
+// broker proved and owned by nobody, or an actor of any other kind that carries an id, such as a
+// system actor; or "service", with the workload a service-account token proved.
 //
 // Only a person joins credentials, and a workload the sessions a pod names. A session is its own
 // author, by its own id, only where the record says its credential proved it (model.Actor's
@@ -140,19 +139,20 @@ type authorCredential struct {
 // that proves no author binds nil, which is SQL null, which both comparisons answer false for - so
 // a reader the store cannot name reads no author-private node at all, rather than every node
 // written on the shared bearer.
+// The JSON is a json.RawMessage so an undescribed parameter is encoded as JSON, not bytea.
 func ActingCredential(actor model.Actor) any {
 	encoded, proved := ActingCredentialBytes(actor)
 	if !proved {
 		return nil
 	}
-	return encoded
+	return json.RawMessage(encoded)
 }
 
 // ActingCredentialBytes is the value ActingCredential binds, as bytes, and whether the credential
 // proved an author: nil and false for a credential that proves none. AuthorIsSQL and
 // AuthorCredentialIsSQL read nothing of the bound value but these bytes, so two actors that answer
 // the same bytes are answered alike by every predicate, and a value kept for one reader is keyed
-// by them (api's readerCredential) rather than by an assertion of what type ActingCredential binds.
+// by them (api's ReaderCredential) rather than by an assertion of what type ActingCredential binds.
 func ActingCredentialBytes(actor model.Actor) ([]byte, bool) {
 	proved, ok := provedAuthor(actor)
 	if !ok {
@@ -234,7 +234,7 @@ func AuthorCredentialIsSQL(column, param string) string {
 
 // NamesCredential reports whether a recorded actor names a credential at all: an id, an owner or
 // a workload. It is the test a run's owner is held to beside model.Actor.SameCredential (api's
-// goingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
+// GoingRunIsTheCallers), as AuthorCredentialIsSQL holds it in SQL (namesCredentialSQL): the
 // shared bearer's empty author names none, so SameCredential's reading of two such authors as one
 // credential reaches nobody's run. It is no test of the one rule (ProvesAuthor): a run is read by
 // the credential that asked it, whatever that credential's record proves.
@@ -341,7 +341,7 @@ func AuthorOnlyKinds() []string {
 // VisibilityNotAdmittedError naming the kind the graph addresses it by (AddressKind), unless the
 // read registry admitted that kind (AdmitAuthorOnly). Any other visibility passes, the values the
 // attribute takes being CheckAttributeValue's to hold. A writer that keeps a thing out of the
-// store and so reaches no node write - a comment past the address bound (api's commentStored) -
+// store and so reaches no node write - a comment past the address bound (api's CommentStored) -
 // asks it itself, so the thing is refused as its node would have been.
 func CheckVisibilityAdmitted(kind, id, visibility string) error {
 	if visibility != VisibilityAuthor {

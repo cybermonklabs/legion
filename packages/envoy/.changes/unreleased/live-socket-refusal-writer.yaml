@@ -1,0 +1,5 @@
+kind: Changed
+body: Construct live-socket refusal frames through the shared refusal writer, preserving their existing codes, messages and JSON bytes.
+time: 2026-12-29T12:00:00Z
+custom:
+    Issue: live-socket-refusal-writer

@@ -56,6 +56,7 @@ type unreadableLine struct {
 	SessionID         string `json:"session_id"`
 	PreviousSessionID string `json:"previous_session_id"`
 	Read              string `json:"read"`
+	Sequence          uint64 `json:"sequence"`
 	FromSequence      uint64 `json:"from_sequence"`
 	NewestSequence    uint64 `json:"newest_sequence"`
 	Since             string `json:"since"`
@@ -114,6 +115,11 @@ func TestEachStoredReadTheLeaderCannotServeLogsOneErrorLine(t *testing.T) {
 	}{
 		{"NextStoredMessage of an agent subject", bustest.NextRead, agent, func(subject string) error {
 			_, err := s.client.NextStoredMessage(testwait.Context(t), subject, first)
+			return err
+		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
+		{"StoredCopyAt of a message on the second subject that its caller names", bustest.NextRead, agent, func(subject string) error {
+			s.reads.Fail(bustest.SequenceRead, "", -1)
+			_, err := s.client.StoredCopyAt(testwait.Context(t), first, contracts.LegacyAgentSubject(successor), subject)
 			return err
 		}, unreadableLine{Kind: "agent", SessionID: session, Read: "next", FromSequence: first, NewestSequence: first}},
 		{"FirstStoredMessageSince of an agent subject", bustest.SinceRead, agent, func(subject string) error {
@@ -196,7 +202,7 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 			ctx := testwait.Context(t)
 			if mode == consumernames.ModeFresh {
 				conn := s.client.Connection()
-				if _, err := consumernames.CreateSessionBucket(ctx, conn, bus.ConnRequester{Conn: conn}, 1,
+				if _, err := consumernames.CreateSessionBucket(ctx, conn, bustest.ConnRequester{Conn: conn}, 1,
 					consumernames.StoreState{Cutover: consumernames.CutoverDone, Boundary: 1}); err != nil {
 					t.Fatalf("create the selection bucket: %v", err)
 				}
@@ -211,15 +217,12 @@ func TestAConsumerFirstOwnMessageReadNamesItsKnownSessionAcrossProjects(t *testi
 				t.Errorf("the unreadable first own message created a consumer: %+v", start)
 			}
 			reads := s.reads.Reads()
-			if readsOf(reads, bustest.NextRead, legacy) != 1 ||
+			if readsOf(reads, bustest.NextRead, legacy) != 0 ||
 				readsOf(reads, bustest.NextRead, query) != 2 ||
 				readsOf(reads, bustest.LastRead, query) != 2 {
-				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want one legacy next, two project nexts and two project end reads", reads)
+				t.Errorf("the consumer's empty legacy lane and unreadable project lane produced reads %+v; want no legacy next, two project nexts and two project end reads", reads)
 			}
 			for _, read := range reads {
-				if read.Subject == legacy && read.Unread {
-					t.Errorf("the legacy lane was faulted rather than empty: %+v", read)
-				}
 				if read.Kind == bustest.LastRead && read.Subject == query && !read.NoHeader {
 					t.Errorf("the project end read asked for a full message: %+v", read)
 				}
@@ -270,7 +273,13 @@ func requireListenerUnreadableMetrics(t *testing.T, registry *metrics.Registry, 
 			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_role", roleCount),
 			fmt.Sprintf("%s{stream=%q,writer=%q} %d", name, bus.Stream, "listener_session", sessionCount),
 		}
+		for _, series := range bus.ClientUnreadableSeries("listener") {
+			if series.Writer != "listener_role" && series.Writer != "listener_session" {
+				want = append(want, fmt.Sprintf("%s{stream=%q,writer=%q} 0", name, series.Stream, series.Writer))
+			}
+		}
 		slices.Sort(samples)
+		slices.Sort(want)
 		if !slices.Equal(samples, want) {
 			t.Errorf("the production metric handler serves %q; want only the bounded stream/writer series %q", samples, want)
 		}

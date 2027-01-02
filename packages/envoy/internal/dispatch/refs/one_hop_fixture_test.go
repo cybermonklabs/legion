@@ -31,7 +31,7 @@ var oneHopTables = []copyTable{
 	{"architecture_sources", []string{"project_key", "id", "repo", "branch", "installation_id", "created_by"}},
 	{"architecture_snapshots", []string{"id", "project_key", "commit", "files"}},
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
-	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
+	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
 	{"artifact_retirements", []string{"artifact_id"}},
 	{"artifact_deletions", []string{"artifact_id", "deleted_at", "deleted_by", "delete_count"}},
@@ -53,6 +53,7 @@ var oneHopTables = []copyTable{
 	{"comment_block_refs", []string{"comment_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"message_block_refs", []string{"message_id", "block_id", "from_node", "to_kind", "to_id", "kind"}},
 	{"graph_nodes", []string{"kind", "id", "supertag", "visibility", "state", "made_at", "made_by", "source_event"}},
+	{"graph_tuples", []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "who", "source_event"}},
 }
 
 const fixtureAuthors = `[{"kind":"user","id":"alice"}]`
@@ -162,7 +163,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	names := map[[2]string]string{}
 	issue := func(key, project string, number int, title, parent string) {
 		add("issues", key, project, number, title, edgesFixtureActor, fmt.Sprintf("%s%08d", project, number), nullable(parent))
-		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false", at)
+		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false")
 		names[[2]string{"issue", key}] = title
 	}
 	documents := map[string]fixtureDocument{}
@@ -195,10 +196,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	}
 	item := func(kind ItemKind, issueKey, words string, parts ...string) uuid.UUID {
 		id := seededUUID(random)
-		tables, err := kind.tables()
-		if err != nil {
-			t.Fatal(err)
-		}
+		tables := testTables(t, kind)
 		add(tables.items, id.String(), issueKey, edgesFixtureActor, words)
 		for position, part := range parts {
 			add(tables.blocks, fixtureItemBlockRow(kind, id.String(), "b"+strconv.Itoa(position+1), position, part, words, at)...)
@@ -211,10 +209,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 			ref(string(kind), id.String(), toKind, toID)
 		}
 		if block != "" {
-			tables, err := kind.tables()
-			if err != nil {
-				t.Fatal(err)
-			}
+			tables := testTables(t, kind)
 			add(tables.refs, id.String(), block, itemBlockNodeID(kind, id.String(), block), toKind, toID, "mentions")
 		}
 	}
@@ -274,10 +269,17 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	plain := item(ItemMessage, "CORE-2", "Cites the first layer.")
 	blocked := item(ItemMessage, "CORE-2", "Intro.\n\nCites the first layer too.", "paragraph", "paragraph")
 	otherAsk := item(ItemAsk, "OPS-1", "The other project's ask", AskQuestionPart)
+	postKind := func(kind ItemKind) string {
+		if kind == ItemMessage {
+			return string(ItemComment)
+		}
+		return string(kind)
+	}
 	own := map[[2]string]bool{
 		{"issue", "CORE-2"}: true, {"artifact", spec.id.String()}: true, {"artifact", notes.id.String()}: true,
 		{"ask", question.String()}: true, {"ask", second.String()}: true,
 		{"comment", unindexed.String()}: true, {"comment", indexed.String()}: true,
+		{"comment", plain.String()}: true, {"comment", blocked.String()}: true,
 		{"message", plain.String()}: true, {"message", blocked.String()}: true,
 	}
 
@@ -306,7 +308,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	itemLinks := func(kind ItemKind, id uuid.UUID, block string, js ...int) {
 		for _, j := range js {
 			itemLink(kind, id, block, "artifact", first[j].refKey)
-			out(model.ReferenceVia{Kind: string(kind), ID: id.String()}, "mentions", "artifact", first[j].refKey)
+			out(model.ReferenceVia{Kind: postKind(kind), ID: id.String()}, "mentions", "artifact", first[j].refKey)
 		}
 	}
 	itemLinks(ItemComment, unindexed, "", 1, 2, 3, 4)
@@ -326,7 +328,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		return model.ReferenceVia{Kind: "artifact", ID: doc.refKey}
 	}
 	itemVia := func(kind ItemKind, id uuid.UUID) model.ReferenceVia {
-		return model.ReferenceVia{Kind: string(kind), ID: id.String()}
+		return model.ReferenceVia{Kind: postKind(kind), ID: id.String()}
 	}
 	type ownTarget struct {
 		kind, id string
@@ -391,7 +393,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 			id := item(kind, owner, words, "paragraph")
 			for _, pick := range picks {
 				itemLink(kind, id, "b1", pick.kind, pick.id)
-				linkedFrom.add(string(kind), id.String(), words, "mentions", pick.via)
+				linkedFrom.add(postKind(kind), id.String(), words, "mentions", pick.via)
 			}
 		}
 	}
@@ -439,6 +441,8 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 		add("components", "OPS", id, "Component "+strconv.Itoa(index), "prose", nullable(parent), 1, 1)
 		add("component_facts", "OPS", id, at, at)
 		add("graph_nodes", "component", "OPS/"+id, "component", graphstore.VisibilityProject, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+		add("graph_tuples", "component", "OPS/"+id, graphstore.AttributeState, graphstore.KindValue, graphstore.StateLive, at, edgesFixtureActor, int(graphstore.NoEvent))
+		add("graph_tuples", "component", "OPS/"+id, graphstore.AttributeVisibility, graphstore.KindValue, graphstore.VisibilityProject, at, edgesFixtureActor, int(graphstore.NoEvent))
 	}
 	for number := 1; number <= oneHopMinimumRows; number++ {
 		owner := "OPS-" + strconv.Itoa(number)
@@ -498,7 +502,6 @@ func (f oneHopFixture) sizes(t *testing.T) oneHopSizes {
 			select 'artifact', id::text from own_documents
 			union all select 'ask', id::text from own_asks
 			union all select 'comment', id::text from own_comments
-			union all select 'message', id::text from own_messages
 		),
 		own_targets (kind, id) as (
 			select 'issue', $1
@@ -512,30 +515,23 @@ func (f oneHopFixture) sizes(t *testing.T) oneHopSizes {
 			union all select 'message_block', b.node_id from message_blocks b join own_messages o on o.id = b.message_id where b.position is not null
 		),
 		out_refs as (select r.* from refs r join own_sources s on s.kind = r.from_kind and s.id = r.from_id),
-		in_refs as (select r.* from refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)
+		in_refs as (select r.* from refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id where r.from_kind <> 'message')
 		select
 			(select count(*) from out_refs)
 			+ (select count(*) from block_refs r join own_documents o on o.id = r.artifact_id)
-			+ (select count(*) from ask_block_refs r join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
-			   where b.position is not null and r.ask_id in (select id from own_asks))
-			+ (select count(*) from comment_block_refs r join comment_blocks b on b.comment_id = r.comment_id and b.block_id = r.block_id
-			   where b.position is not null and r.comment_id in (select id from own_comments))
-			+ (select count(*) from message_block_refs r join message_blocks b on b.message_id = r.message_id and b.block_id = r.block_id
-			   where b.position is not null and r.message_id in (select id from own_messages)),
+			+ (select count(*) from ask_block_refs r where r.ask_id in (select id from own_asks))
+			+ (select count(*) from comment_block_refs r where r.comment_id in (select id from own_comments)),
 			(select count(*) from in_refs)
 			+ (select count(*) from block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)
 			+ (select count(*) from ask_block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)
-			+ (select count(*) from comment_block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)
-			+ (select count(*) from message_block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id),
+			+ (select count(*) from comment_block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id),
 			(select count(*) from (select * from out_refs union all select * from in_refs) r where
 			   (r.from_kind = 'artifact' and exists (select 1 from block_refs b
 			     where b.artifact_id::text = r.from_id and b.to_kind = r.to_kind and b.to_id = r.to_id))
 			or (r.from_kind = 'ask' and exists (select 1 from ask_block_refs b
 			     where b.ask_id::text = r.from_id and b.to_kind = r.to_kind and b.to_id = r.to_id))
 			or (r.from_kind = 'comment' and exists (select 1 from comment_block_refs b
-			     where b.comment_id::text = r.from_id and b.to_kind = r.to_kind and b.to_id = r.to_id))
-			or (r.from_kind = 'message' and exists (select 1 from message_block_refs b
-			     where b.message_id::text = r.from_id and b.to_kind = r.to_kind and b.to_id = r.to_id))),
+			     where b.comment_id::text = r.from_id and b.to_kind = r.to_kind and b.to_id = r.to_id))),
 			(select count(*) from own_targets)
 	`, f.issue).Scan(&sizes.out, &sizes.in, &sizes.held, &sizes.own); err != nil {
 		t.Fatalf("count the links of %s's own content: %v", f.issue, err)
@@ -568,7 +564,7 @@ func (f oneHopFixture) checkAnswer(t *testing.T, references References) {
 	}
 }
 
-var linkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs", "message_block_refs"}
+var linkTables = []string{"refs", "block_refs", "ask_block_refs", "comment_block_refs"}
 
 var joinNodeTypes = []string{"Nested Loop", "Hash Join", "Merge Join"}
 

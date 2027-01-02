@@ -92,15 +92,7 @@ type markWant struct {
 	boot  int64
 }
 
-func (w markWant) high() bool {
-	switch w.rule {
-	case markByController:
-		return true
-	case markByRecord:
-		return w.class.High
-	}
-	return false
-}
+func (w markWant) high() bool { return w.class.HighFor(w.rule == markByController) }
 
 func (w markWant) counter() int64 {
 	if w.rule == markByController {
@@ -349,6 +341,10 @@ func testFailed(err error) bool {
 	}
 	details := status.Status().Details
 	return details == nil || len(details.Causes) == 0
+}
+
+func patchRefused(err error) bool {
+	return apierrors.IsForbidden(err) || apierrors.IsInvalid(err) && !testFailed(err)
 }
 
 func answered(err error) bool {

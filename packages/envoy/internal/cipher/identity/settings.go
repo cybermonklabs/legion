@@ -27,13 +27,24 @@ type PersonPods interface {
 type SandboxAssignment struct {
 	UID     string
 	Session string
+
+	// PriorRegistrationAnnotation comes from the same reviewed Sandbox, not the trade's form.
+	PriorRegistrationAnnotation string
 }
 
 // Attested reports whether the cluster proved the Sandbox of a pod trading under session: the
 // broker attests nothing for a trade under another name, since the watch's record, not the pod's
 // request, says which session a pod runs.
 func (a SandboxAssignment) Attested(session string) bool {
-	return a.UID != "" && a.Session != "" && a.Session == session
+	return session != "" && a.Recorded() == session
+}
+
+// Recorded is the session the cluster proved the pod runs, "" where it proved none.
+func (a SandboxAssignment) Recorded() string {
+	if a.UID == "" {
+		return ""
+	}
+	return a.Session
 }
 
 type NATSService struct {

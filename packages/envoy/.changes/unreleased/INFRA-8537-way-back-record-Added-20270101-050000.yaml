@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The record of a session's move has a form for the way back to the old message path, in version 3: where
+  the old path begins, the topics, what the agent has still to hear, and the change before the move. Nothing
+  writes it yet. The read service accepts it. The listener and `envoy-admin session move` refuse it and
+  change nothing for such a session. A record without such a part stays version 2. All entries of `lost` in
+  one record have at most 16,384 bytes together.
+time: 2027-01-01T05:00:00Z
+custom:
+    Issue: INFRA-8537

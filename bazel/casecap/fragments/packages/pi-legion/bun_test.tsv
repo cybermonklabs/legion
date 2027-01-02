@@ -1,6 +1,5 @@
 ["TestRigLaunch"]	300
 ["TestRigPlanCheck"]	300
-["TestRigWorld"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a legacy notice is read once after registration returns and the controller lanes close when the role ends"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","a peer card that reaches the operator's controller before its start command runs waits for the start turn"]	300
 ["packages/pi-legion/extensions/controller-start-omp-handover.test.ts","an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once"]	300
@@ -900,29 +899,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no criteria approval on its card where Dispatch shows one at the moment, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no tree of the owner's issue, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with no tree of the root as the root itself, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's eval call after its last catch-up whose object has a __proto__ key, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's eval call after its last catch-up whose object has a spread carrying toJSON, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's eval call after its last catch-up whose object has a toJSON key, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's eval call after its last catch-up whose op a Python custom encoder can change, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's eval call after its last catch-up whose op a custom stringify codec can change, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's eval call after its last catch-up whose op a rebound JSON.stringify can change, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in a Python eval cell that does not parse, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in a Python eval cell that writes to xd://legion through a variable, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in a Python eval cell through getattr with a variable, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in a Python eval cell through getattr, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in a Python eval cell, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in eval code that names the tool in brackets, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in eval code that names the tool's member by a variable, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in eval code that writes to xd://legion through a variable, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in eval code through a legion variable, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in eval code through another name for the tool, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up in eval code whose arguments an earlier cell built, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up through a write to xd://legion in eval code, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up whose op a Python unpacking names, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up whose op a computed key names, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call after its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call in eval code after its last catch-up, naming the reason in its record"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a catch-up case with the owner's register_gate call through a write to xd://legion after its last catch-up, naming the reason in its record"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a non-JSON world.dispatch body at the schema"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a patch that does not apply before staging"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild refuses a planning case whose fixed read Dispatch refuses 400 or 403 with another code"]	185
@@ -944,13 +920,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose issues in the workflow outside the owner's tree the daemon records in other roots' trees"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose issues that left its owned issues stand out of the workflow or under an owned issue at the moment, beside other events of their logs"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owned issues' descendants outside the owner's tree are out of the workflow, and reads the event log of every issue under its owned issues"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through Python keyword arguments"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through a JavaScript bracketed call"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through a JavaScript object literal"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through a JavaScript raw-JSON device write"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through a Python dictionary"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through a Python raw-JSON device write"]	185
-["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner calls another op of the legion tool through a device write"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner its phase holds out of the workflow, with an issue in the workflow under it outside its tree"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner its status holds out of the workflow, with an issue in the workflow under it outside its tree"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild stages a catch-up case whose owner's ready Dispatch recorded after its last catch-up, before the claim settled"]	185
@@ -982,7 +951,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild writes rebuilt-from.json before checkout"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rebuild.test.ts","rebuild's walk of a catch-up case takes one read at the cut for each round, of every issue and log page the round before reached"]	185
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch given its Postgres and NATS","services_up starts no container, and each run's database is made with psql on that server"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a batch's own Postgres container","own_dispatch makes the run's database in the container, starts its Dispatch on the container's socket, and logs in to the container's postgres database"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a setup that fails after install_model_route","cmd_profile removes the label's model-key and marks nothing ready"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","a setup that fails after install_model_route","judge_profiles removes both profiles' model-key and marks nothing ready"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","controller-p0 T31: the launch names only the controller claim and kept tick, and restricts its request, answer and pane"]	300
@@ -991,72 +959,31 @@
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","install_provider_route over the pinned Oh My Pi's registry","every model of the built-in provider a providers file replaces has its baseUrl under the gateway's root, where a provider-level api leaves catalog models on the vendor's host"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","install_provider_route's two new forms","install_provider_route takes an executable key command and an openai block whose models name openai-responses, and refuses another form"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","a delegated cgroup caps a judge whose view holds only its inputs, profile and key"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","a judge refuses a bind that holds a label checkout"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","refuses before starting a judge (%s, %s)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","refuses before starting a judge (%s, memory\n)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","refuses before starting a judge (%s, pids\n)"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","the judge records a failed cgroup join without starting bubblewrap"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","the judge refuses system mounts that contain the rig work or lie inside it"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","the judge's hard deadline KILLs a bwrap call that ignores TERM"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","judge-omp without Docker","the judge's inner timeout sends TERM to omp before the bwrap hard limit"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","a delegated cgroup caps the pane without systemd (2G)"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","a delegated cgroup caps the pane without systemd (default)"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","a delegated cgroup must be on a cgroup2 filesystem"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","a delegated cgroup must be writable"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","a delegated cgroup must enable memory in cgroup.subtree_control"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","bubblewrap explicitly unshares the user namespace only as root (uid 0)"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","bubblewrap explicitly unshares the user namespace only as root (uid 1000)"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","bubblewrap starts with an empty environment"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","launch passes the system prompt by its path in the agent's HOME"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","launch records a failed cgroup join without starting bubblewrap"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","launch refuses when a leftover file prevents cgroup removal"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","of the batch's services, the view binds the Dispatch and Envoy token files alone, each where it exists"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","the agent's view is an allowlist: the system, its working copy, HOME and /tmp, plugins and keys, service tokens and tools, in its own PID namespace"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","the pane's variables reach the launcher, mise, in its environment alone, never in an argument"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","without a delegated cgroup, a systemd user manager must answer"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch","without a delegated cgroup, systemd-run must be on PATH"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_request","the batch's NATS URL reaches the launch request through jq's environment, never an argument"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a catch-up publisher that fails fails the run at once, naming its log"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a run held at its bound by an armed reminder counts the reminders where Oh My Pi kept its session: in rpc_sessions when it is set, and in the run's sessions/ when it is not"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a turn's agent_end wakes the look at the run's end at once, and rpc_poll only bounds it"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","a write of the planning part's end that fails fails the run, naming the file, and sends no question"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","part-end.json holds what the look that ended the planning part printed: the look that saw the acts made while the turn ran, or the first look once the turn settled, which reads acts made within its last poll as made"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","the pane's variables reach Oh My Pi in its environment alone, never in an argument"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","the part's end is written at the look that saw the acts, before the abort's wait, so a run that then meets its bound keeps it"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","launch_rpc","the question comes after the planning part: the abort and part-ended.txt before its prompt when the acts are made mid-turn, and the turn's end before it when they are not"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","nats_endpoint","nats_endpoint reads the host and port alone, from the URL's authority"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","nats_ready","nats_ready answers ready from the host and port it is given alone"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","owner_launch","the launch request, the launch answer and the pane are their owner's alone"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","pinned_omp_sha256 answers from the declared omp's release row naming the pin and digest, and fetches otherwise"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","psql_env gives psql a Postgres URL without its password in arguments"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","role_pane","the worker's pane is its owner's alone, and carries the services' NATS URL"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","safe_url","safe_url drops the password of a URL and keeps the rest"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","safe_url","safe_url prints no part of a URL that is not a Postgres one"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_down frees the NATS address lease after services_up returns"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up passes a given Postgres URL to the loopback helpers by environment name alone"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","a failed provisioning of a given NATS names it without its user info"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","a given NATS's URL reaches no process's arguments"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","no message, note or file but the services file names a given NATS's user info"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","refuses a NATS URL that names a list of servers before psql runs or the URL is written"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","refuses a NATS off this machine's loopback before psql runs or the URL is written"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","refuses a URL the runs cannot use before psql runs or the URL is written"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","services_up","the readiness probe is handed the host and port the loopback check passed"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","T47: a controller-p0 world check failure is a rig error and starts no session"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","T47: reads the bin directories of a real controller profile before and after disabling Envoy"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","a listed file swapped for a link before the pack is packed as that link, never as what it points at"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","a pack holds the path check's script once, the service logs' copy, never the run directory's"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","a pack leaves out pane.env and the launch's request and answer at every depth of the run, and keeps the session's other files"]	300
 ["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","each run is stored as it ends: its pack of regular files and directories, then its row, which names the pack's sha256; a run the rig failed too; without RT_STORE, none"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","forward_script writes the path check's script beside the stand-in's log, not into the run's directory"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","rig.sh check-stored checks a forward run as it checks an owner-walk run"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","rig.sh check-stored keeps a hyphenated forward label in the rig error row"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","rig.sh check-stored takes a case's count from the `rig.sh cell` line of it in the Job's logs"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","smoke launch failure exits nonzero and stores unscored stage evidence, not a scored row"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","smoke stores unscored artifacts separately and normal restore admits none of them"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","the store of a scored run","trusted service logs restore outside the agent tree and exclude forged run logs"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_fixture","the tester's pane keeps the system prompt under HOME and the GitHub fixture agrees with its remote"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_fixture","the tester's working copy fetches and pushes through the host service, which logs its pushes"]	300
-["packages/pi-legion/scripts/skill-scenarios/rig.test.ts","worker_routes","gh pr ready --undo converts the open pull request to a draft, as piped gh v2.98.0 says"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a case.json of a case of B3 names the deployment's roles and its fact, and one of another set names no role"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a case.json of a case of split names the issues turned into tasks, the ends its turn filed and its fact, and one of another set names none of them"]	300
 ["packages/pi-legion/scripts/skill-scenarios/scored-runs-contracts.test.ts","a cell of owner-cases counts its split runs and its runs with no plan, a cell of owner-walk has neither, and no cell counts more runs than it scored"]	300
@@ -1586,7 +1513,6 @@
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-rewrite","refuses a source with no old-spec.md, naming it, and writes nothing"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","orders the input at full precision, microseconds and nanoseconds, ties in source order"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","posts a long source question whole"]	65
-["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","posts the source's input in time order, the messages and answers as alice"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","refuses a source time that is no RFC 3339 time, naming the file"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","spec-writing","writes the fixture and, beside it, seeded.json with each seeded ask's id"]	65
 ["packages/pi-legion/scripts/skill-scenarios/seed.test.ts","state","approval is null when no approval request on the spec is open"]	65

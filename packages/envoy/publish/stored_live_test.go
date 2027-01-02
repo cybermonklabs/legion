@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -477,7 +478,7 @@ func TestADelayedPermissionDenialDoesNotRefuseALaterPublishAfterAGrantChange(t *
 	config := fmt.Sprintf("authorization {\n  users = [\n    %s\n    %s\n  ]\n}\nno_auth_user: %q\n",
 		userEntry(r.adminKey, everything), userEntry(r.daemonKey, grant), r.adminKey)
 	require.NoError(t, r.cluster.ReloadMember(t, 0, config))
-	require.NoError(t, conn.FlushWithContext(r.ctx))
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
 	second := newRow(t, subject, "allowed-after-grant")
 	stream, err := r.admin.Stream(r.ctx, bus.Stream)
 	require.NoError(t, err)
@@ -594,19 +595,30 @@ func TestAWaitThatEndsDuringTheConfirmingReadIsAnUnconfirmedOutage(t *testing.T)
 }
 
 // A publish while the cluster holds no notification stream draws "no responders", and the read of
-// the stream's configuration that would confirm the subject uncaptured finds no stream: an outage,
-// since a stream created again takes the same publish. It catches a Publisher that reads a "no
-// responders" answer as a refusal without the confirmation, which would drop every row sent while
-// the stream is away.
+// the stream's configuration that would confirm the subject uncaptured finds no stream, or gets the
+// answer about another one: an outage, since a stream created again takes the same publish. It
+// catches a Publisher that reads a "no responders" answer as a refusal without the confirmation,
+// which would drop every row sent while the stream is away.
 func TestANoRespondersAnswerNoReadOfTheStreamConfirmsIsAnOutage(t *testing.T) {
 	t.Parallel()
-	r := startRig(t)
-	p, _ := publisher(t, r.daemon(t, 0))
+	const other = "OTHER"
+	grant := daemonGrant()
+	grant.Publish = append(grant.Publish, "$JS.API.STREAM.INFO."+other)
+	r := startRigWith(t, grant)
+	r.cluster.CreateStream(t, natsgo.StreamConfig{Name: other, Subjects: []string{"other"}, Replicas: 3})
+	relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+bus.Stream)
+	p, _ := publisher(t, r.daemonAt(t, relay.URL()))
 
 	_, err := newRow(t, contracts.LegionStateSubject(token), "state:INFRA:no-stream").stored(r.ctx, p)
 	requireOutage(t, err, publish.ReasonUnconfirmed)
 	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
 	require.ErrorIs(t, err, jetstream.ErrStreamNotFound)
+
+	relay.Misdirect(0, math.MaxInt, "$JS.API.STREAM.INFO."+other)
+	_, err = newRow(t, contracts.LegionStateSubject(token), "state:INFRA:another-stream").stored(r.ctx, p)
+	requireOutage(t, err, publish.ReasonUnconfirmed)
+	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+	require.ErrorIs(t, err, bus.ErrOtherAnswer)
 }
 
 // A stream at its one-message limit under its discard-new rule refuses the next row's publish: an

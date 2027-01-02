@@ -147,7 +147,7 @@
             }
           ]
         },
-        "pluginContract": 46,
+        "pluginContract": 193,
         "updateState": "none",
         "step": {
           "at": "2126-10-06T18:03:01Z",
@@ -198,7 +198,7 @@
                 }
               ]
             },
-            "pluginContract": 46,
+            "pluginContract": 193,
             "updateState": "none",
             "step": {
               "at": "2126-10-06T18:03:01Z",
@@ -340,24 +340,29 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-211-implementer",
+          "lastMovedAt": "2126-10-06T17:12:11Z",
           "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0
           }
         }
-      ]
+      ],
+      "plan": {
+        "version": 0,
+        "source": "default"
+      }
     }
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
   "wakesWaiting": [],
-  "claimsToRefresh": 2,
+  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
     "sessionId": "ses_controller",
     "registeredAt": "2126-10-06T18:01:41Z",
-    "pluginContract": 46
+    "pluginContract": 193
   },
   "agentSecretsLogin": {
     "state": "issued"
@@ -610,7 +615,6 @@
     ],
     "instructions": "/etc/legion/deployment-instructions.md",
     "plan_guidance": "/etc/legion/plan-guidance.md",
-    "private_name_rules_file": "/etc/legion/private-names.toml",
     "worker_boot_timeout_seconds": 180,
     "worker_rpc_timeout_seconds": 8,
     "worker_stop_timeout_seconds": 30,
@@ -680,18 +684,14 @@
       }
     },
     "linger_hours": 1.5,
-    "production_check_hours": 240,
+    "production_check_hours": 336,
     "pod_update_grace_minutes": 30,
-    "stalled_tree_notice_hours": 6,
     "goal_check_interval_minutes": 60,
-    "worker_silence_minutes": 45,
-    "worker_background_hours": 6,
     "pod_update_max_open_rounds": 6,
     "pod_update_rounds_per_minute": 2,
     "controller": "daemon",
-    "controller_turn_bound_minutes": 90,
     "controller_session_max_age_hours": 72,
-    "consumer_names": "fresh",
+    "consumer_names": "fixed",
     "capabilities": {
       "decided": {
         "pool-capacity": "the pool is sized by hand for the admission cap"
@@ -753,7 +753,7 @@
       "stalled": false
     }
   ],
-  "lowestPluginContract": 46,
+  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [],
     "newest": []

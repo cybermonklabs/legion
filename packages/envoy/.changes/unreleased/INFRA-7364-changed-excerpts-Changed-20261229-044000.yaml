@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  An edit of a document now sends the database only the mention excerpts that are new or out of date there.
+  It still sends the excerpt of every mention when the whole document is marked as out of date, or when one transaction writes a second version of the document.
+  Before, every edit sent the excerpt of every mention twice, while it held the lock of the document's issue.
+time: 2026-12-29T04:40:00Z
+custom:
+  Issue: INFRA-7364

@@ -1,0 +1,15 @@
+# nats-native-verifier-one-accounts-reports: the verifier looks for the reader of all reports alone, by the name of its own subject.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-login-hears-the-reports
+# must fail: TestTheVerifierRefusesEachHoleAtNative/another-login-hears-one-accounts-reports
+--- a/packages/envoy/natslayout/verify/native_rules.go
++++ b/packages/envoy/natslayout/verify/native_rules.go
+@@ -286,7 +286,7 @@
+ 		if !o.hasGrant {
+ 			continue
+ 		}
+-		for _, subject := range []string{natsgrant.AuditSubject, natsgrant.AuditAccountSubjects} {
++		for _, subject := range []string{natsgrant.AuditSubject} {
+ 			if o.Kind != natsgrant.KindAuditRead && hears(o.grant, subject) {
+ 				j.refuse(RuleAuditReports, o.account, subject, "%s hears the server's reports, which hold the calls of others", occupantName(o.Occupant))
+ 			}

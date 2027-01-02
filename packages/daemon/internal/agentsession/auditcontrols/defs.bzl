@@ -27,9 +27,11 @@ _TOOLUSER_ATTRS = {
 
 _TESTS = {
     "agentdef": struct(label = _HARNESS + "agentdef:agentdef_test", attrs = {}),
-    "driver": struct(label = _HARNESS + "driver:driver_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "driver": struct(label = _HARNESS + "driver:driver_test_shard_1", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "driver_turns": struct(label = _HARNESS + "driver:driver_turns_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
+    "driver_turns_2": struct(label = _HARNESS + "driver:driver_turns_test_shard_2", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "driver_executor": struct(label = _HARNESS + "driver:driver_executor_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
-    "e2e": struct(label = _HARNESS + "e2e:e2e_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
+    "e2e": struct(label = _HARNESS + "e2e:e2e_test_shard_1", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_recovery": struct(label = _HARNESS + "e2e:e2e_recovery_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_recovery_continue": struct(label = _HARNESS + "e2e:e2e_recovery_continue_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
     "e2e_smoke": struct(label = _HARNESS + "e2e:e2e_smoke_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
@@ -39,16 +41,25 @@ _TESTS = {
     "e2e_memory_idle_release_run": struct(label = _HARNESS + "e2e:e2e_memory_idle_release_run_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_memory_idle_release_split": struct(label = _HARNESS + "e2e:e2e_memory_idle_release_split_test", attrs = {"services": ["postgres"], "tags": ["cpu:16", "exclusive-if-local", "x86_64"], "env": _E2E_ENV}),
     "e2e_steps": struct(label = _HARNESS + "e2e:e2e_steps_test", attrs = {"services": ["postgres"], "tags": ["x86_64"], "env": _E2E_ENV}),
-    "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
+    "e2e_tooluser": struct(label = _HARNESS + "e2e:e2e_tooluser_test_shard_1", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
     "e2e_tooluser_files": struct(label = _HARNESS + "e2e:e2e_tooluser_files_test", attrs = _TOOLUSER_ATTRS, images = CREDENTIAL_IMAGES),
+    "executor_identity": struct(
+        label = _HARNESS + "executor:executor_test",
+        attrs = {
+            "env": _TOOLWRAP_ENV | CREDENTIAL_ENV | {"LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)"},
+            "services": ["postgres"],
+            "tags": ["requires-docker"],
+        },
+        images = CREDENTIAL_IMAGES,
+    ),
     "executor_recovery": struct(label = _HARNESS + "executor:executor_recovery_test", attrs = {"services": ["postgres"], "env": _TOOLWRAP_ENV}),
     "filetool": struct(label = _HARNESS + "filetool:filetool_test", attrs = {}),
     "gateway": struct(label = _HARNESS + "gateway:gateway_test", attrs = {"services": ["postgres"]}),
     "leancopy": struct(label = "//packages/daemon/internal/core/agentsession/leancopy:leancopy_test", attrs = {}),
     "legion_harness_config": struct(label = _LEGION_HARNESS + ":harness_cli_config_test", attrs = _HARNESS_CLI_ATTRS),
-    "legion_harness_runtime": struct(label = _LEGION_HARNESS + ":legion-harness_test", attrs = _HARNESS_CLI_ATTRS),
-    "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test", attrs = {"services": ["postgres"], "tags": ["x86_64"]}),
-    "sim": struct(label = _HARNESS + "sim:sim_test", attrs = {"tags": ["block-network", "x86_64"]}),
+    "legion_harness_runtime": struct(label = _LEGION_HARNESS + ":legion-harness_test_shard_1", attrs = _HARNESS_CLI_ATTRS),
+    "sessionlog": struct(label = _HARNESS + "sessionlog:sessionlog_test_shard_1", attrs = {"services": ["postgres"], "tags": ["x86_64"]}),
+    "sim": struct(label = _HARNESS + "sim:sim_test_shard_1", attrs = {"tags": ["block-network", "x86_64"]}),
 }
 
 def audit_control(name, library, test, filter, message, patch = None, **kwargs):

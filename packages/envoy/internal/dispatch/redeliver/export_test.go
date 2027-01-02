@@ -23,8 +23,10 @@ func RecordKey(hook, guid string) string { return (&Sweeper{Hook: hook}).recordK
 
 const CursorOverlap = cursorOverlap
 
-var Backoff = backoff
+var Backoff = requestBackoff.Ceiling
 
 func (s *Sweeper) RunUnderLease(ctx context.Context, interval time.Duration, exclusive duty.ExclusiveFunc) {
 	s.run(ctx, interval, nil, exclusive)
 }
+
+func (s *Sweeper) RunPass(ctx context.Context) (Report, error) { return s.sweepAndReport(ctx) }

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -20,6 +21,7 @@ import (
 
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
+	_ runtime.IssuePodDeleter  = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
 	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
@@ -91,6 +93,7 @@ type podShapeKey struct {
 	sandbox SandboxType
 	virtual bool
 	scoped  bool
+	limited bool
 }
 
 func podShapes(r *Runtime) map[podShapeKey]string {
@@ -102,6 +105,9 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM}] = podShape(r, issuePod{}, microVM, false)
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, virtual: true}] = podShape(r, issuePod{}, microVM, true)
 		shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, scoped: true}] = podShape(r, issuePod{}, microVM.retainingVolume(), false)
+		if r.limitsKeptVolumes() {
+			shapes[podShapeKey{kind: issuePod{}, sandbox: SandboxMicroVM, limited: true}] = podShape(r, issuePod{}, microVM.withoutKeptVolume(), false)
+		}
 		if r.sandboxConfig.Controller() == SandboxMicroVM {
 			shapes[podShapeKey{kind: controllerPod{}, sandbox: SandboxMicroVM}] = podShape(r, controllerPod{}, microVM, false)
 		}
@@ -111,7 +117,7 @@ func podShapes(r *Runtime) map[podShapeKey]string {
 
 func (l launch) shapeKey() podShapeKey {
 	if l.microVM != nil {
-		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil, scoped: l.spec.KeepIssueVolume}
+		return podShapeKey{kind: l.kind, sandbox: SandboxMicroVM, virtual: l.virtual != nil, scoped: l.spec.KeepIssueVolume, limited: l.keptLimited}
 	}
 	return podShapeKey{kind: l.kind, sandbox: SandboxGVisor}
 }
@@ -119,10 +125,11 @@ func (l launch) shapeKey() podShapeKey {
 func (r *Runtime) storedShapeKey(u *unstructured.Unstructured, pod *corev1.Pod) podShapeKey {
 	label, _, _ := unstructured.NestedString(u.Object, "metadata", "labels", labelIssue)
 	where := r.sandboxConfig.ofIssueLabel(label)
+	virtual := where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual
 	return podShapeKey{
-		kind: issuePod{}, sandbox: where,
-		virtual: where == SandboxMicroVM && pod.Labels[labelWorkspace] == workspaceVirtual,
+		kind: issuePod{}, sandbox: where, virtual: virtual,
 		scoped:  where == SandboxMicroVM && storedOwnsScopedVolume(u),
+		limited: where == SandboxMicroVM && !virtual && r.limitsKeptVolumes() && storedRefusedKept(u),
 	}
 }
 
@@ -275,12 +282,15 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, roles []claim.
 	var drifted runtime.DriftReasons
 	shape := r.storedShapeKey(u, pod)
 	annotations, _, _ := unstructured.NestedStringMap(u.Object, "spec", "podTemplate", "metadata", "annotations")
+	s, err := decodeSandbox(u)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
+	}
 	if annotations[podShapeAnnotation] != r.podShapes[shape] {
-		s, err := decodeSandbox(u)
-		if err != nil {
-			return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-		}
 		drifted = r.shapeDrift(s, shape)
+	}
+	if len(s.Spec.VolumeClaimTemplates) > 0 && !ownsKeptVolume(s) {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftSupersededDisk, Text: "the issue Sandbox still has the disk template of its previous release"})
 	}
 	built := builtRoles(pod.Spec)
 	lacking := lackedRoles(built, roles)
@@ -463,10 +473,18 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := due(ctx); err != nil {
 		return err
 	}
+	if err := r.evictRoundPod(ctx, name, v.pod.UID); err != nil {
+		if errors.Is(err, errPodNotTheTarget) {
+			r.log.Info("sandbox runtime: the pod a finished update round would replace is already gone or replaced", "sandbox", name, "pod", v.pod.UID, key, of, "error", err)
+			return nil
+		}
+		return fmt.Errorf("replace %s's pod: %w", of, err)
+	}
 	if _, err := r.suspendDisplacing(ctx, s, v.pod, roundReplacement); err != nil {
 		return fmt.Errorf("replace %s's pod: suspend its sandbox: %w", of, err)
 	}
 	if _, err := r.awaitPodGone(ctx, s, false); err != nil {
+		r.tellFailure(ctx, s, runtime.PodFailure{Update: true}, err)
 		return fmt.Errorf("replace %s's pod: wait out its pod: %w", of, err)
 	}
 	r.log.Info("sandbox runtime: the pod of a finished update round is replaced", "sandbox", name, "pod", v.pod.UID, key, of)
@@ -538,6 +556,14 @@ func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}, nil
 }
 
+func (r *Runtime) TaskPodPlacement(_ context.Context, issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack, error) {
+	pod, err := r.livePodOf(issue)
+	if err != nil || pod == nil {
+		return "", runtime.PodLack{}, err
+	}
+	return string(pod.UID), podLack(pod, slot, role), nil
+}
+
 func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
 	pod, _ := r.livePodOf(issue)
 	if pod == nil {
@@ -548,6 +574,36 @@ func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (str
 		return "", lack
 	}
 	return string(pod.UID), lack
+}
+
+func (r *Runtime) IssuePodSlots(issue string) ([]claim.Agent, bool) {
+	own, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil, false
+	}
+	building := r.turnHeld(own)
+	name, _ := r.issueSandbox(issue)
+	building = building || r.turnHeld(name)
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return nil, building
+	}
+	if pod := r.storedPod(name); r.livePod(s, pod) {
+		return agentSlotsOf(pod.Spec), false
+	}
+	if coming := agentSlotsOf(s.Spec.PodTemplate.Spec); s.mode() != modeSuspended && slices.ContainsFunc(coming, claim.IsPodPlace) {
+		return coming, false
+	}
+	return nil, building
+}
+
+func agentSlotsOf(pod corev1.PodSpec) []claim.Agent {
+	built := builtRoles(pod)
+	slots := make([]claim.Agent, len(built))
+	for i, role := range built {
+		slots[i] = slotOf(role)
+	}
+	return slots
 }
 
 func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {

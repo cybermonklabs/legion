@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The webhook intake receiver, resend command and Listener no longer emit `intake backlog count`
+  records. Alarms based on those records stop firing. Use the native Pub/Sub or Amazon SQS
+  backlog metrics, as `gcp:WebhookIntake` and `aws:WebhookIntake` do.
+  With a Kubernetes receiver, use the same principal form for each GKE service account in its
+  workload identity pool so the receiver, listener and resend roles go to separate accounts.
+time: 2027-01-01T22:45:06Z
+custom:
+  Issue: INFRA-7056

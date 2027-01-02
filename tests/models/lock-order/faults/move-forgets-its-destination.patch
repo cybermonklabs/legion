@@ -1,0 +1,11 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -256,7 +256,7 @@
+     val t = txns.get(i)
+     all {
+       canRead(t),
+-      txns' = txns.set(i, { ...t, read: true, trees: t.work.issues.map(issue => treeOf.get(issue)).union(entered(t.work)) }),
++      txns' = txns.set(i, { ...t, read: true, trees: t.work.issues.map(issue => treeOf.get(issue)) }),
+       treeOf' = treeOf,
+     }
+   }

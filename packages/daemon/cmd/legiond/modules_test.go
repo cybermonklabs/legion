@@ -34,6 +34,26 @@ github.com/Masterminds/semver/v3
 github.com/Masterminds/sprig/v3
 github.com/STARRY-S/zip
 github.com/andybalholm/brotli
+github.com/aws/aws-sdk-go-v2
+github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream
+github.com/aws/aws-sdk-go-v2/config
+github.com/aws/aws-sdk-go-v2/credentials
+github.com/aws/aws-sdk-go-v2/feature/ec2/imds
+github.com/aws/aws-sdk-go-v2/feature/rds/auth
+github.com/aws/aws-sdk-go-v2/internal/configsources
+github.com/aws/aws-sdk-go-v2/internal/endpoints/v2
+github.com/aws/aws-sdk-go-v2/internal/v4a
+github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding
+github.com/aws/aws-sdk-go-v2/service/internal/checksum
+github.com/aws/aws-sdk-go-v2/service/internal/presigned-url
+github.com/aws/aws-sdk-go-v2/service/internal/s3shared
+github.com/aws/aws-sdk-go-v2/service/s3
+github.com/aws/aws-sdk-go-v2/service/signin
+github.com/aws/aws-sdk-go-v2/service/sns
+github.com/aws/aws-sdk-go-v2/service/sso
+github.com/aws/aws-sdk-go-v2/service/ssooidc
+github.com/aws/aws-sdk-go-v2/service/sts
+github.com/aws/smithy-go
 github.com/aymanbagabas/go-osc52/v2
 github.com/bodgit/plumbing
 github.com/bodgit/sevenzip
@@ -47,10 +67,10 @@ github.com/charmbracelet/x/term
 github.com/clipperhouse/displaywidth
 github.com/clipperhouse/uax29/v2
 github.com/cncf/xds/go
+github.com/coder/acp-go-sdk
 github.com/coreos/go-oidc/v3
 github.com/davecgh/go-spew
 github.com/dsnet/compress
-github.com/emicklei/go-restful/v3
 github.com/envoyproxy/go-control-plane/envoy
 github.com/envoyproxy/protoc-gen-validate
 github.com/fatih/semgroup
@@ -63,50 +83,38 @@ github.com/go-logr/logr
 github.com/go-logr/stdr
 github.com/go-openapi/jsonpointer
 github.com/go-openapi/jsonreference
-github.com/go-openapi/swag
-github.com/go-openapi/swag/cmdutils
 github.com/go-openapi/swag/conv
-github.com/go-openapi/swag/fileutils
 github.com/go-openapi/swag/jsonutils
-github.com/go-openapi/swag/loading
-github.com/go-openapi/swag/mangling
-github.com/go-openapi/swag/netutils
 github.com/go-openapi/swag/pools
-github.com/go-openapi/swag/stringutils
 github.com/go-openapi/swag/typeutils
-github.com/go-openapi/swag/yamlutils
+github.com/go-viper/mapstructure/v2
 github.com/golang/groupcache
 github.com/google/gnostic-models
 github.com/google/s2a-go
 github.com/google/uuid
 github.com/googleapis/enterprise-certificate-proxy
 github.com/googleapis/gax-go/v2
+github.com/gorilla/websocket
 github.com/h2non/filetype
 github.com/hashicorp/errwrap
 github.com/hashicorp/go-multierror
 github.com/hashicorp/go-version
 github.com/hashicorp/golang-lru/v2
-github.com/hashicorp/hcl
 github.com/huandu/xstrings
 github.com/jackc/pgpassfile
 github.com/jackc/pgservicefile
 github.com/jackc/pgx/v5
 github.com/jackc/puddle/v2
-github.com/json-iterator/go
 github.com/klauspost/compress
 github.com/klauspost/pgzip
 github.com/lucasb-eyer/go-colorful
-github.com/magiconair/properties
 github.com/mattn/go-colorable
 github.com/mattn/go-isatty
 github.com/mattn/go-runewidth
 github.com/mholt/archives
 github.com/minio/minlz
 github.com/mitchellh/copystructure
-github.com/mitchellh/mapstructure
 github.com/mitchellh/reflectwalk
-github.com/modern-go/concurrent
-github.com/modern-go/reflect2
 github.com/muesli/termenv
 github.com/munnerz/goautoneg
 github.com/nats-io/nats.go
@@ -119,9 +127,10 @@ github.com/pmezard/go-difflib
 github.com/reearth/ygo
 github.com/rivo/uniseg
 github.com/rs/zerolog
-github.com/sagikazarmark/slog-shim
+github.com/sagikazarmark/locafero
 github.com/shopspring/decimal
 github.com/sorairolake/lzip-go
+github.com/sourcegraph/conc
 github.com/spf13/afero
 github.com/spf13/cast
 github.com/spf13/cobra
@@ -129,6 +138,10 @@ github.com/spf13/pflag
 github.com/spf13/viper
 github.com/spiffe/go-spiffe/v2
 github.com/subosito/gotenv
+github.com/swaggest/jsonschema-go
+github.com/swaggest/refl
+github.com/synadia-io/orbit.go/jetstreamext
+github.com/synadia-io/orbit.go/natsext
 github.com/therootcompany/xz
 github.com/ulikunitz/xz
 github.com/x448/float16
@@ -166,7 +179,6 @@ google.golang.org/grpc
 google.golang.org/protobuf
 gopkg.in/evanphx/json-patch.v4
 gopkg.in/inf.v0
-gopkg.in/ini.v1
 gopkg.in/yaml.v3
 k8s.io/api
 k8s.io/apimachinery
@@ -176,12 +188,14 @@ k8s.io/kube-openapi
 k8s.io/utils
 sigs.k8s.io/json
 sigs.k8s.io/randfill
-sigs.k8s.io/structured-merge-diff/v6
+sigs.k8s.io/structured-merge-diff/v7
 sigs.k8s.io/yaml
 `
 
 func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 	t.Parallel()
+	const modulePath = "github.com/sjawhar/legion/daemon"
+	const appPackage = modulePath + "/internal/app"
 	dir := testcheckout.Dir(t)
 	mainFile, err := os.ReadFile(filepath.Join(dir, "main.go"))
 	if err != nil {
@@ -215,7 +229,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 		}
 		t.Run(target, func(t *testing.T) {
 			t.Parallel()
-			cmd := exec.Command("go", "list", "-deps", "-json", ".")
+			cmd := exec.Command("go", "list", "-deps", "-json=ImportPath,Imports,Module", ".")
 			cmd.Dir = dir
 			cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS="+goos, "GOARCH="+goarch)
 			stdout, err := cmd.StdoutPipe()
@@ -244,7 +258,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 					}
 					break
 				}
-				if p.ImportPath == "github.com/sjawhar/legion/daemon/cmd/legiond" {
+				if p.ImportPath == modulePath+"/cmd/legiond" {
 					imports = p.Imports
 				}
 				if p.Module != nil && p.Module.Version != "" {
@@ -255,7 +269,7 @@ func TestLegiondLinksOnlyItsClosure(t *testing.T) {
 				t.Fatalf("go list: %v: %s", err, stderr.String())
 			}
 			slices.Sort(imports)
-			if !slices.Equal(imports, []string{"github.com/sjawhar/legion/daemon/internal/app", "os"}) {
+			if !slices.Equal(imports, []string{appPackage, "os"}) {
 				t.Fatalf("legiond imports = %v", imports)
 			}
 			var got []string

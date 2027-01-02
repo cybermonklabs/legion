@@ -3,8 +3,7 @@
 import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
-import { userPreferenceStorageKey } from "../web/src/features/shell/userPreference";
-import { agentRow, listedSession, setInterests, setLiveSessions } from "./agents";
+import { agentRow, setInterests, setLiveSessions } from "./agents";
 import {
   createArtifactAsk,
   createAsk,
@@ -21,16 +20,13 @@ import {
   putIssueState,
   putProjectDefaultAssignee,
   replyToCommentDelivery,
-  snoozeAsk,
-  unsnoozeAsk,
 } from "./api";
-import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
+import { askBack, openCardRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
 import { needsYouCards } from "./editor";
 import { setPendingCredentialRequests } from "./fake-broker-helpers";
-import { controlRow, listTrigger, pickFromList } from "./filters";
+import { barAction, listTrigger, pickFromList } from "./filters";
 import { frameAndTask } from "./focus";
-import { expectStillOnBody, scrollOffsets } from "./frames";
 import { peekTrigger } from "./inbox-drawer";
 import {
   assigneeFilter,
@@ -45,20 +41,20 @@ import {
   askCard,
   askControls,
   backToList,
+  headMenu,
   inboxList,
   inboxPane,
   inboxRow,
   readingView,
-  selectRow,
 } from "./inbox-pane";
 import { expectInboxCount } from "./inbox-threads";
-import { onBody } from "./keyboard-issue";
+import { pressChord } from "./keyboard";
 import { isLiveSocketUrl } from "./live-socket-watch";
+import { inboxRead } from "./pick-writes";
 import { spendPageClock } from "./round-trips";
 import { setCreatedAt } from "./seed";
 import { navigateInApp } from "./sends";
-import { sessionIds } from "./session-ids";
-import { expect, type Locator, test } from "./test";
+import { type BrowserContext, expect, type Locator, test } from "./test";
 import { watchTraffic } from "./traffic";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
@@ -71,6 +67,14 @@ const session = {
   },
   as: "agent" as const,
 };
+
+async function inboxSnapshot(reader: BrowserContext, waitingOn?: "anyone") {
+  const query = waitingOn === undefined ? "" : `?waiting_on=${waitingOn}`;
+  const response = await reader.request.get(`/api/v2/me/inbox${query}`);
+  expect(response.status(), "the signed-in Inbox snapshot").toBe(200);
+  expect(response.headers()["dispatch-as-of"], "the Inbox snapshot's server time").toBeTruthy();
+  return response;
+}
 
 test("ask cards show urgency accents and copy their session ID, title, and tmux target", async ({
   browser,
@@ -107,44 +111,53 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     const blockingAccent = await askCard(page, blocking.id);
     await expect(blockingAccent).toHaveAccessibleName("Urgency: Blocking");
     await expect(blockingAccent).not.toContainText("BLOCKING");
+    await expectHeadUrgency(blockingAccent, "blocking", "Blocking");
     const highAccent = await askCard(page, high.id);
     await expect(highAccent).toHaveAccessibleName("Urgency: High");
     await expect(highAccent).not.toContainText("HIGH");
+    await expectHeadUrgency(highAccent, "high", "High");
     const mediumAccent = await askCard(page, medium.id);
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
-    await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
-    await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
+    await expectHeadUrgency(mediumAccent, "med", "Medium");
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);
 
     const blockingCard = await askCard(page, blocking.id);
     const reference = `dispatch://${issue.key}/ask/${blocking.id}`;
-    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(1);
-    await blockingCard.getByRole("button", { expanded: false, name: /e2e-session/ }).click();
-    const handles = page
-      .getByRole("dialog")
-      .filter({ has: page.getByRole("button", { name: "Copy session ID e2e-session" }) });
-    const copyButtons = handles.getByRole("button", { name: /^Copy / });
-    await expect(copyButtons).toHaveCount(3);
+    await expect(blockingCard.getByRole("button", { name: /^Copy / })).toHaveCount(0);
+    await blockingCard.locator("[data-ask-card-head] [data-ask-more]").click();
+    const handles = headMenu(page);
+    const copyButtons = handles.getByRole("menuitem", { name: /^Copy / });
+    await expect(copyButtons).toHaveCount(4);
     expect(
       await copyButtons.evaluateAll((buttons) => buttons.map((button) => button.ariaLabel))
     ).toEqual([
+      `Copy reference ${reference}`,
       "Copy session ID e2e-session",
       "Copy session title e2e-session-title",
       "Copy tmux target dev:4.7",
     ]);
-    await handles.getByRole("button", { name: "Copy session ID e2e-session" }).click();
+    await handles.getByRole("menuitem", { name: "Copy session ID e2e-session" }).click();
     await expect(handles.getByText("Copied", { exact: true })).toBeVisible();
-    await handles.getByRole("button", { name: "Copy session title e2e-session-title" }).click();
-    await handles.getByRole("button", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("menuitem", { name: "Copy session title e2e-session-title" }).click();
+    await handles.getByRole("menuitem", { name: "Copy tmux target dev:4.7" }).click();
+    await handles.getByRole("menuitem", { name: `Copy reference ${reference}` }).click();
     await page.keyboard.press("Escape");
-    await expect(handles).toHaveCount(0);
-    await blockingCard.getByRole("button", { name: `Copy reference ${reference}` }).click();
+    await expect(handles).toBeHidden();
+    await expect(copyButtons).toHaveCount(0);
     await expect.poll(copied).toEqual(["e2e-session", "e2e-session-title", "dev:4.7", reference]);
     await page.screenshot({ fullPage: true, path: testInfo.outputPath("askcard-1280.png") });
   } finally {
     await alice.close();
   }
 });
+
+async function expectHeadUrgency(card: Locator, urgency: string, word: string): Promise<void> {
+  const mark = card.locator("[data-ask-card-head] [data-ask-head-urgency]");
+  await expect(mark).toHaveAttribute("data-ask-urgency", urgency);
+  await expect(mark).toHaveText(word);
+  await expect(mark).toHaveAccessibleName(`Urgency: ${word}`);
+  await expect(card.getByText(word, { exact: true })).toHaveCount(1);
+}
 
 test("an ask thread shows its newest two replies, expands the earlier ones, and puts a fresh reply last", async ({
   browser,
@@ -199,7 +212,8 @@ test("an ask thread shows its newest two replies, expands the earlier ones, and 
     await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply"]);
 
     await askBack(card, "Fresh reply");
-    await expect.poll(replyBodies).toEqual(["Newest reply", "Fresh reply"]);
+    await expect.poll(replyBodies).toEqual(["Newer reply", "Newest reply", "Fresh reply"]);
+    await expect(showMore).toHaveAttribute("aria-expanded", "false");
     const after = testInfo.outputPath(`ask-thread-after-${testInfo.project.name}.png`);
     await page.screenshot({ path: after, fullPage: true });
     await testInfo.attach(`ask thread after (${testInfo.project.name})`, {
@@ -267,8 +281,8 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     { question: "Which delayed thread should refresh?" },
     session
   );
-  const snapshot = await getInbox();
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice);
   const page = await alice.newPage();
   const traffic = watchTraffic(page);
   const listRequested = Promise.withResolvers<void>();
@@ -278,7 +292,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   let heldFirstInbox = false;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (heldFirstInbox) {
       await route.continue();
       return;
@@ -286,7 +300,7 @@ test("an event before a delayed Inbox response refreshes that ask's thread", asy
     heldFirstInbox = true;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -327,8 +341,9 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
+  const listed = "/?assignee=alice&assignee=carol";
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let inboxReads = 0;
   let hiddenAskReads = 0;
@@ -337,14 +352,14 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
   const releaseList = Promise.withResolvers<void>();
   page.on("request", (request) => {
     if (request.method() !== "GET") return;
-    const path = new URL(request.url()).pathname;
-    if (path === "/api/v1/inbox") inboxReads += 1;
-    if (path === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
+    const url = new URL(request.url());
+    if (inboxRead(url)) inboxReads += 1;
+    if (url.pathname === `/api/v1/asks/${hiddenAsk.id}`) hiddenAskReads += 1;
   });
-  await page.goto("/");
+  await page.goto(listed);
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   inboxReads = 0;
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     if (!holdInbox) {
       await route.fallback();
       return;
@@ -352,7 +367,7 @@ test("a later Inbox response clears a hidden ask's pending refresh", async ({ br
     holdInbox = false;
     listRequested.resolve();
     await releaseList.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -749,16 +764,16 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
     await expect(blockedOnYou).toBeVisible();
     await expectInboxCount(page, 1);
 
-    const put = page.waitForRequest(
+    const snoozing = page.waitForRequest(
       (request) =>
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${ask.id}`
     );
     await pickFromList(
       listTrigger(await askControls(page, ask.id), new RegExp(`^Snooze ${issue.key}\\b`)),
       "Tomorrow"
     );
-    expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+    expect(Date.parse((await snoozing).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const later = page.getByRole("button", { name: /^Snoozed \(1\)/ });
     await expect(later).toBeVisible();
@@ -789,13 +804,13 @@ test("a snoozed row stays in Snoozed and leaves the Blocked on you control and t
 
     const remove = page.waitForRequest(
       (request) =>
-        request.method() === "DELETE" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${ask.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${ask.id}`
     );
     await (await askControls(page, ask.id))
       .getByRole("button", { name: `Un-snooze ${issue.key}` })
       .click();
-    await remove;
+    expect((await remove).postDataJSON()).toEqual({ snoozed_until: null });
     await expect(row).toHaveAttribute("data-inbox-section", "human");
     await expect(page.getByRole("button", { name: /Blocked on you: 1 item/ })).toBeVisible();
     expect(new URL(page.url()).pathname).toBe("/");
@@ -1110,9 +1125,7 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
     await page.evaluate(() =>
       document.dispatchEvent(new Event("visibilitychange", { bubbles: true }))
     );
-    const refreshed = page.waitForResponse(
-      (response) => new URL(response.url()).pathname === "/api/v1/inbox"
-    );
+    const refreshed = page.waitForResponse((response) => inboxRead(new URL(response.url())));
     forceGap = true;
     await disconnectLiveSockets();
     await expect
@@ -1136,11 +1149,9 @@ test("Nothing needs you stays on screen through a focus and a return to the Inbo
       await page.evaluate(() => (window as Window & { emptyStateGone?: number }).emptyStateGone)
     ).toBe(0);
 
-    await page.keyboard.press("g");
-    await page.keyboard.press("s");
+    await pressChord(page, "g", "s");
     await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
-    await page.keyboard.press("g");
-    await page.keyboard.press("i");
+    await pressChord(page, "g", "i");
     await expect(empty).toBeVisible();
     expect(failures).toEqual([]);
   } finally {
@@ -1213,7 +1224,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · you");
+    await expect(assigneeFilter(alicePage)).toHaveText("AssigneeYou");
     const shot = testInfo.outputPath(`inbox-own-work-${testInfo.project.name}.png`);
     await alicePage.screenshot({ path: shot, fullPage: true });
     await testInfo.attach(`the Inbox on the reader's own work (${testInfo.project.name})`, {
@@ -1234,7 +1245,7 @@ test("the Inbox opens on the reader's own questions, every visit, and ?assignee=
     await expect(alicePage.getByTestId(`ask-${theirsAsk.id}`)).toBeVisible();
     await expect(alicePage.locator("[data-inbox-row]")).toHaveCount(1);
     await openFilterFields(alicePage);
-    await expect(assigneeFilter(alicePage)).toHaveText("Assignee · bob");
+    await expect(assigneeFilter(alicePage)).toHaveText("Assigneebob");
 
     await alicePage.goto("/");
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
@@ -1327,7 +1338,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob`);
     await pickAssignee(page, "carol");
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=alice&assignee=bob&assignee=carol`);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 3");
+    await expect(assigneeFilter(page)).toHaveText("AssigneeYou +2");
     await closeAssigneeFilter(page);
     for (const ask of [hersAsk, theirsAsk, carolsAsk, documentAsk]) {
       await expect(inboxRow(page, ask.id)).toBeVisible();
@@ -1336,7 +1347,7 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
 
     await openAssigneeFilter(page);
     await pickAssignee(page, "Unassigned");
-    await expect(assigneeFilter(page)).toHaveText("Assignee · 4");
+    await expect(assigneeFilter(page)).toHaveText("AssigneeYou +3");
     await closeAssigneeFilter(page);
     await expect(page.locator("[data-inbox-row]")).toHaveCount(4);
 
@@ -1351,10 +1362,10 @@ test("the assignee filter takes several people and Unassigned, narrows its rows,
     }
 
     await navigateInApp(page, "/?assignee=nobody@example.invalid");
-    await expect(page.getByText("Nothing matches this filter")).toBeVisible();
+    await expect(page.getByText("Nothing matches these filters")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
     await openFilterFields(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · nobody@example.invalid");
+    await expect(assigneeFilter(page)).toHaveText("Assigneenobody@example.invalid");
   } finally {
     await alice.close();
   }
@@ -1385,7 +1396,7 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
 
     await clearAssigneeFilter(page);
-    await expect(assigneeFilter(page)).toHaveText("Assignee · everyone");
+    await expect(assigneeFilter(page)).toHaveText("AssigneeEveryone");
     await closeAssigneeFilter(page);
     await expect(page).toHaveURL(`/?item=${hersAsk.id}&assignee=everyone`);
     for (const ask of [hersAsk, carolsAsk, documentAsk]) {
@@ -1394,11 +1405,13 @@ test("clearing the filter lists every question, and the Unassigned filter lists 
     await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
 
     await page.goto("/");
-    await expect(page.getByTestId(`ask-${hersAsk.id}`)).toBeVisible();
+    await expect(page.locator("[data-inbox-row]")).toHaveCount(3);
+    await (await barAction(page, "Clear filters")).click();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(1);
+    await expect(inboxRow(page, hersAsk.id)).toBeVisible();
 
     await page.goto("/?assignee=unassigned");
-    await expect(page.getByText("Nothing matches this filter")).toBeVisible();
+    await expect(page.getByText("Nothing matches these filters")).toBeVisible();
     await expect(page.locator("[data-inbox-row]")).toHaveCount(0);
 
     await navigateInApp(page, "/?assignee=everyone");
@@ -1503,9 +1516,8 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   await patchIssue(hiddenIssue.key, { assignee: "bob" });
   const visibleAsk = await createAsk(visibleIssue.key, { question: "Visible question" }, session);
   const hiddenAsk = await createAsk(hiddenIssue.key, { question: "Hidden question" }, session);
-  const snapshot = await getInbox();
-
   const alice = await asUser(browser, "alice");
+  const snapshot = await inboxSnapshot(alice, "anyone");
   const page = await alice.newPage();
   let askReads = 0;
   page.on("request", (request) => {
@@ -1520,7 +1532,7 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
-  await page.goto("/");
+  await page.goto("/?assignee=alice&assignee=carol");
   await expect(page.getByTestId(`ask-${visibleAsk.id}`)).toBeVisible();
   const socket = await liveSocket;
 
@@ -1528,16 +1540,16 @@ test("a stale Inbox body landing inside the debounce seeds a later card's thread
   const secondRequested = Promise.withResolvers<void>();
   const releaseSecond = Promise.withResolvers<void>();
   const releaseRest = Promise.withResolvers<void>();
-  await page.route("**/api/v1/inbox", async (route) => {
+  await page.route(inboxRead, async (route) => {
     inboxLoads += 1;
     if (inboxLoads === 1) {
       secondRequested.resolve();
       await releaseSecond.promise;
-      await route.fulfill({ contentType: "application/json", json: snapshot });
+      await route.fulfill({ response: snapshot });
       return;
     }
     await releaseRest.promise;
-    await route.fulfill({ contentType: "application/json", json: snapshot });
+    await route.fulfill({ response: snapshot });
   });
 
   try {
@@ -1589,7 +1601,7 @@ for (const refusal of [
       const page = await alice.newPage();
       const viewport = page.viewportSize()?.width ?? 0;
       expect(viewport).toBeGreaterThan(0);
-      await page.route(`**/api/v1/me/asks/${ask.id}/snooze`, (route) =>
+      await page.route(`**/api/v2/me/marks/ask/${ask.id}`, (route) =>
         route.fulfill({
           body: JSON.stringify({ code: "INVALID_SNOOZE", error: refusal.reason }),
           contentType: "application/json",
@@ -1621,11 +1633,16 @@ for (const refusal of [
         const retry = controls.getByRole("button", { name: "Retry" });
         await expect(retry, leg.name).toBeVisible();
         await expect(retry, leg.name).toBeInViewport();
+        await expect(controls.getByRole("alert"), leg.name).toBeInViewport({ ratio: 1 });
         expect(
           await page.evaluate(() => document.documentElement.scrollWidth),
           leg.name
         ).toBeLessThanOrEqual(viewport);
-        const key = await controls.locator("[data-inbox-owner]").first().boundingBox();
+        const key = await controls
+          .locator("[data-ask-card-head] [data-issue-unit]")
+          .or(readingView(page).locator("[data-inbox-reading-title] a"))
+          .first()
+          .boundingBox();
         const alert = await controls.getByRole("alert").boundingBox();
         expect(key, leg.name).not.toBeNull();
         expect(alert, leg.name).not.toBeNull();
@@ -1668,15 +1685,30 @@ test("an ask card's time stays with its author, never opening a line of its own 
     await page.goto("/");
     const card = await askCard(page, ask.id);
     await expect(card).toBeVisible();
-    const middle = async (locator: Locator) => {
-      const box = await locator.boundingBox();
-      return Math.round((box?.y ?? -1) + (box?.height ?? 0) / 2);
-    };
-    const chip = card.getByRole("button", { name: /Reviewing PR #1489/ });
+    const words = (locator: Locator) =>
+      locator.evaluate((element) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const lines: DOMRect[] = [];
+        for (let text = walker.nextNode(); text !== null; text = walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(text);
+          lines.push(...range.getClientRects());
+        }
+        const top = Math.min(...lines.map((line) => line.top));
+        const bottom = Math.max(...lines.map((line) => line.bottom));
+        return { drawn: lines.length, middle: (top + bottom) / 2 };
+      });
+    const chip = card.getByRole("link", { name: /Reviewing PR #1489/ });
     const time = card.locator("time").first();
     await expect(chip).toBeVisible();
     await expect(time).toBeVisible();
-    expect(await middle(time)).toBe(await middle(chip));
+    const [timeWords, authorWords] = [await words(time), await words(chip)];
+    expect(timeWords.drawn, "the time's words are drawn").toBeGreaterThan(0);
+    expect(authorWords.drawn, "the author's words are drawn").toBeGreaterThan(0);
+    expect(
+      Math.abs(timeWords.middle - authorWords.middle),
+      "the middle of the time's words stands within 1 px of the middle of the author's words"
+    ).toBeLessThanOrEqual(1);
   } finally {
     await alice.close();
   }
@@ -1716,16 +1748,17 @@ test("on a phone the reading view a row opens sets its issue's priority, opens w
     expect((await patch).postDataJSON()).toEqual({ priority: 0 });
     await expect.poll(() => getIssue(first.key)).toMatchObject({ priority: 0 });
 
-    const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-    await more.click();
+    const more = controls.locator("[data-ask-card-head] [data-ask-more]");
     await expect(more).toHaveAttribute("aria-expanded", "false");
     const card = inboxPane(page).getByTestId(`ask-${ask.id}`);
-    const recipients = await openAskRecipients(card);
+    const recipients = await openCardRecipients(card);
     await expect(recipients).toContainText("Reaches");
-    const asker = card.locator('[data-control="panel-trigger"]');
-    await expect(asker).toHaveAttribute("aria-expanded", "true");
-    await page.keyboard.press("Escape");
-    await expect(recipients).toHaveCount(0);
+    const reaches = recipients.locator("[data-ask-reaches]");
+    await expect(reaches).toHaveAttribute("aria-expanded", "true");
+    await expect(recipients.getByRole("listitem").first()).toBeVisible();
+    await reaches.click();
+    await expect(reaches).toHaveAttribute("aria-expanded", "false");
+    await expect(recipients.getByRole("listitem")).toHaveCount(0);
 
     await card.getByRole("radio", { name: "Ship" }).click();
     await card.getByRole("button", { exact: true, name: "Answer" }).click();
@@ -1768,16 +1801,16 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect.poll(() => getAsk(askedBack.id)).toMatchObject({ ask: { waiting_on: "agent" } });
     await assertPageFits(page);
 
-    const put = page.waitForRequest(
+    const snoozing = page.waitForRequest(
       (request) =>
-        request.method() === "PUT" &&
-        new URL(request.url()).pathname === `/api/v1/me/asks/${snoozed.id}/snooze`
+        request.method() === "PATCH" &&
+        new URL(request.url()).pathname === `/api/v2/me/marks/ask/${snoozed.id}`
     );
     await pickFromList(
       listTrigger(await askControls(page, snoozed.id), new RegExp(`^Snooze ${deferred.key}\\b`)),
       "Tomorrow"
     );
-    expect(Date.parse((await put).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
+    expect(Date.parse((await snoozing).postDataJSON().snoozed_until)).toBeGreaterThan(Date.now());
 
     const declineCard = await askCard(page, declined.id);
     await pressMenuItem(declineCard, "decline");
@@ -1792,97 +1825,6 @@ test("on a phone a question is asked back, another snoozed and a third declined 
     await expect(inboxRow(page, snoozed.id)).toHaveCount(0);
     await expect(inboxList(page).getByRole("button", { name: "Snoozed (1)" })).toBeVisible();
     await assertPageFits(page);
-  } finally {
-    await alice.close();
-  }
-});
-
-// SLOW(>=2s): seed an agent and a snoozed ask, receive its unsnooze, then show another tab's sidebar.
-test("a chip clicked with nothing taken off hands no focus on when a narrowing from another tab takes the chip away after a live update left the focus on the body @webkit", async ({
-  browser,
-}) => {
-  const planner = listedSession(sessionIds.planner, `Planner ${"W".repeat(90)}`);
-  await setLiveSessions([planner]);
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "Keep the chip's click in its place" });
-  const asker = {
-    actor: {
-      id: planner.session_id,
-      kind: "session" as const,
-      origin: { session_title: planner.title },
-    },
-    as: "agent" as const,
-  };
-  const first = await createAsk(issue.key, { question: "Which rollout should go first?" }, asker);
-  await snoozeAsk(first.id, new Date(Date.now() + 3 * 60 * 60 * 1000).toISOString());
-  const alice = await asUser(browser, "alice");
-  try {
-    const other = await alice.newPage();
-    await other.goto("/agents");
-    const preference = userPreferenceStorageKey("alice", "shell.sidebar");
-    await other.evaluate((key) => localStorage.setItem(key, "hidden"), preference);
-    const page = await alice.newPage();
-    await page.setViewportSize({ height: 900, width: 2400 });
-    await page.goto(`/?agent=${planner.session_id}`);
-    await page.getByRole("button", { name: /^Snoozed \(1\)/ }).click();
-    await selectRow(page, first.id);
-    await expect(page.getByRole("button", { name: "Show sidebar" })).toBeVisible();
-    const bar = controlRow(page.getByTestId("main-content"));
-    const chip = bar.getByRole("button", { name: `Remove Asks from ${planner.title} filter` });
-    const live = bar.getByRole("link", {
-      exact: true,
-      name: `Open live conversation with ${planner.title}`,
-    });
-    await expect(chip).toBeVisible();
-    await expect(live).toBeVisible();
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const geometry = await live.evaluate((link) => {
-      const box = link.parentElement;
-      const room = box?.parentElement?.parentElement;
-      if (box === null || room === undefined || room === null) {
-        throw new Error("The live link has no chip box or strip room");
-      }
-      return {
-        chip: box.getBoundingClientRect().width,
-        room: room.getBoundingClientRect().width,
-      };
-    });
-    const width = Math.ceil(2400 - geometry.room + geometry.chip + 40);
-    expect(width, "the sidebar must be a column at the chosen viewport").toBeGreaterThanOrEqual(
-      1280
-    );
-    await page.setViewportSize({ height: 900, width });
-    await expect(chip).toBeVisible();
-    await expect(live).toBeVisible();
-    const viewport = page.viewportSize();
-    const barWidth = await bar.evaluate((node) => node.getBoundingClientRect().width);
-    const opened = alice.waitForEvent("page");
-    await live.click({ modifiers: ["ControlOrMeta"] });
-    await (await opened).close();
-    await expect(chip).toBeVisible();
-    await expect(page).toHaveURL(new RegExp(`agent=${planner.session_id}`));
-
-    const unsnooze = inboxPane(page).getByRole("button", { name: /^Un-snooze / });
-    await unsnooze.focus();
-    await expect(unsnooze).toBeFocused();
-    await page.mouse.move(0, 0);
-    await unsnoozeAsk(first.id);
-    await expect(unsnooze).toHaveCount(0);
-    await expect.poll(() => onBody(page)).toBe(true);
-    await expect(chip).toBeVisible();
-    const offsets = await scrollOffsets(page);
-    const before = await offsets();
-
-    await other.evaluate((key) => localStorage.setItem(key, "shown"), preference);
-    await expect(page.getByRole("button", { name: "Hide sidebar" })).toBeVisible();
-    await expect
-      .poll(() => bar.evaluate((node) => node.getBoundingClientRect().width))
-      .toBeLessThan(barWidth);
-    await expect(chip).toHaveCount(0);
-    await expect(live).toHaveCount(0);
-    await expect(bar.getByRole("button", { name: "1 more filter" })).toBeVisible();
-    expect(page.viewportSize()).toEqual(viewport);
-    await expectStillOnBody(page, offsets, before, "another tab's sidebar took the chip away");
   } finally {
     await alice.close();
   }

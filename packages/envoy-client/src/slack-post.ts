@@ -14,6 +14,14 @@ const POSTER_FLUSH_MS = 5_000;
 
 const POST_TIMEOUT_MS = 30_000;
 
+const SLACK_CHANNEL_ID = /^C[A-Z0-9]+$/;
+const SLACK_GROUP_ID = /^G[A-Z0-9]+$/;
+const SLACK_DIRECT_MESSAGE_ID = /^D[A-Z0-9]+$/;
+const SLACK_PERSON_ID = /^[UW][A-Z0-9]+$/;
+
+const CHANNELS_ONLY =
+  "Legion posts only in Slack channels, by the operator's decision that Legion never sends a person a direct message";
+
 const SLACK_ERROR_CODES = [
   "access_denied",
   "accesslimited",
@@ -90,9 +98,37 @@ function poster(secretName: string): string {
   return `
 const codes = ${JSON.stringify(Object.fromEntries(SLACK_ERROR_CODES.map((code) => [code, true])))};
 const token = process.env.${POSTER_TOKEN_VARIABLE} || "";
+const trimmed = token.trim();
+const pieceLen = Math.min(8, trimmed.length);
+const pieces = [];
+if (pieceLen > 0) {
+  const seen = new Set();
+  for (let i = 0; i + pieceLen <= trimmed.length; i++) {
+    const p = trimmed.slice(i, i + pieceLen);
+    if (!seen.has(p)) { seen.add(p); pieces.push(p); }
+  }
+}
+function mask(text) {
+  if (pieces.length === 0) return text;
+  const covered = new Uint8Array(text.length);
+  for (const piece of pieces) {
+    let at = text.indexOf(piece);
+    while (at !== -1) {
+      covered.fill(1, at, at + pieceLen);
+      at = text.indexOf(piece, at + 1);
+    }
+  }
+  let result = "";
+  let kept = 0;
+  for (let start = covered.indexOf(1); start !== -1; start = covered.indexOf(1, kept)) {
+    result += text.slice(kept, start) + "[redacted]";
+    const end = covered.indexOf(0, start);
+    kept = end === -1 ? text.length : end;
+  }
+  return result + text.slice(kept);
+}
 const out = (value) => {
-  let line = JSON.stringify(value);
-  if (token !== "") line = line.split(token).join("[redacted]");
+  const line = mask(JSON.stringify(value));
   process.stdout.write(line + "\\n");
 };
 const exit = async () => {
@@ -114,8 +150,49 @@ try {
     await exit();
   }
   const base = String(input.api).replace(/\\/+$/, "");
+  const read = await (async () => {
+    try {
+      const response = await fetch(base + "/conversations.info?channel=" + encodeURIComponent(input.channel), {
+        headers: { Authorization: "Bearer " + token },
+        signal: AbortSignal.timeout(${SLACK_ANSWER_MS}),
+      });
+      return { status: response.status, headers: response.headers, raw: await response.text() };
+    } catch {
+      return undefined;
+    }
+  })();
+  if (read === undefined) {
+    out({ unread: "Slack did not answer" });
+    await exit();
+  }
+  const limited = read.status === 403 && read.headers.get("Cipher-Proxy-Code") === "CHANNEL_NOT_ALLOWED" &&
+    read.headers.get("Cipher-Proxy-Forwarded") === "false";
+  if (!limited) {
+    let info;
+    try {
+      info = JSON.parse(read.raw);
+    } catch {}
+    if (!info || typeof info !== "object" || typeof info.ok !== "boolean") {
+      out({ unread: "HTTP " + Number(read.status) + " with a body that is not Slack's JSON" });
+      await exit();
+    }
+    if (!info.ok) {
+      out({ unread: typeof info.error === "string" && Object.hasOwn(codes, info.error) ? info.error : "an error code slack_post does not pass on" });
+      await exit();
+    }
+    const conversation = info.channel;
+    if (!conversation || typeof conversation !== "object" || typeof conversation.is_im !== "boolean" || typeof conversation.is_mpim !== "boolean") {
+      out({ unread: "an answer that does not say whether the conversation is a direct message" });
+      await exit();
+    }
+    if (conversation.is_im || conversation.is_mpim) {
+      out({ direct: conversation.is_mpim ? "mpim" : "im" });
+      await exit();
+    }
+  }
   let status = 0;
   let raw = "";
+  let airlock = null;
   try {
     sent = true;
     const response = await fetch(base + "/chat.postMessage", {
@@ -126,8 +203,23 @@ try {
     });
     status = response.status;
     raw = await response.text();
+    const code = response.headers.get("Cipher-Proxy-Code");
+    if (code !== null && /^[A-Z_]{1,64}$/.test(code) && response.headers.get("Cipher-Proxy-Forwarded") === "false") {
+      airlock = code;
+    }
   } catch {
     out({ unanswered: true });
+    await exit();
+  }
+  if (airlock !== null) {
+    const masked = mask(raw);
+    const firstLine = masked.trim().split("\\n")[0];
+    let end = Math.min(firstLine.length, 600);
+    if (end > 0 && end < firstLine.length) {
+      const last = firstLine.charCodeAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) end--;
+    }
+    out({ airlock, said: firstLine.slice(0, end) });
     await exit();
   }
   let answer;
@@ -172,6 +264,10 @@ interface PosterLine {
   readonly unanswered?: true;
   readonly invalid?: string;
   readonly unsent?: string;
+  readonly direct?: "im" | "mpim";
+  readonly unread?: string;
+  readonly airlock?: string;
+  readonly said?: string;
 }
 
 const MAY_HAVE_POSTED = "the message may have been posted, and posting it again may post it twice";
@@ -282,6 +378,8 @@ export async function postSlackReply(
   reply: SlackReply,
   options: { readonly env?: Record<string, string | undefined>; readonly timeoutMs?: number } = {}
 ): Promise<SlackPosted> {
+  const notChannel = notAChannel(reply.channel);
+  if (notChannel !== undefined) throw new Error(notChannel);
   const env = options.env ?? process.env;
   const internal = linkInsideCluster(reply.text, env);
   if (internal !== undefined) {
@@ -390,6 +488,21 @@ export async function postSlackReply(
   if (line.unsent !== undefined) {
     throw new Error(`slack_post's poster did not call Slack: ${line.unsent}; nothing was posted`);
   }
+  if (line.direct !== undefined) {
+    throw new Error(
+      `Slack says ${reply.channel} is a ${line.direct === "mpim" ? "group direct message" : "direct message"}: ${CHANNELS_ONLY}; nothing was posted`
+    );
+  }
+  if (line.unread !== undefined) {
+    throw new Error(
+      `slack_post could not read from Slack's conversations.info whether ${reply.channel} is a channel (${line.unread}), and posts only to a conversation it read as one; nothing was posted`
+    );
+  }
+  if (line.airlock !== undefined) {
+    throw new Error(
+      `the secrets broker's airlock refused chat.postMessage (${line.airlock}: ${line.said ?? ""}); nothing was posted`
+    );
+  }
   if (line.refused === null) {
     throw new Error(
       "Slack refused chat.postMessage with an error code slack_post does not pass on"
@@ -408,6 +521,19 @@ export async function postSlackReply(
     ...(reply.threadTs === undefined ? {} : { threadTs: reply.threadTs }),
     ts: line.ts,
   };
+}
+
+function notAChannel(channel: string): string | undefined {
+  if (SLACK_CHANNEL_ID.test(channel)) return undefined;
+  const quoted = JSON.stringify(channel);
+  const what = SLACK_DIRECT_MESSAGE_ID.test(channel)
+    ? `${quoted} is a direct message conversation`
+    : SLACK_PERSON_ID.test(channel)
+      ? `${quoted} is a person, and Slack delivers a post to a person as a direct message`
+      : SLACK_GROUP_ID.test(channel)
+        ? `${quoted} starts with G, which Slack gives a group direct message`
+        : `${quoted} is not a Slack channel id`;
+  return `${what}: ${CHANNELS_ONLY}. Name a channel by its id, which starts with C (a mention's channel_id); nothing was posted`;
 }
 
 function posterLine(stdout: string): PosterLine | undefined {

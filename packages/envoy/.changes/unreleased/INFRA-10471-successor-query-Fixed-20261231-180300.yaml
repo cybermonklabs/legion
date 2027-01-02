@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The `Link` header of `GET /api/v1/projects/{key}/results` and of
+  `GET /api/v1/issues/{key}/handoffs/bodies` names the `/api/v2` address with the request's `commit` or
+  `ids`. Before, it named the address without them, and that address answers 400.
+time: 2026-12-31T18:03:00Z
+custom:
+  Issue: INFRA-10471

@@ -50,7 +50,7 @@ project="$(request -X POST "${dispatch_url}/api/v1/projects" \
   exit 1
 }
 
-issue="$(request -X POST "${dispatch_url}/api/v1/issues" \
+issue="$(request -X POST "${dispatch_url}/api/v2/issues" \
   -d "{\"project\":\"${project_key}\",\"title\":\"Dispatch API E2E\",\"spec\":\"The quick brown fox\"}")"
 [[ "$issue" == *"\"key\":\"${issue_key}\""* ]] || {
   printf 'issue response did not contain %s: %s\n' "$issue_key" "$issue" >&2
