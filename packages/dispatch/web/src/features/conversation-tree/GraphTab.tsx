@@ -17,14 +17,11 @@ import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { ListMoreControl } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
-import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
-import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
-import { type AssembledTree, askedBy, assembleTree, type TreeRow } from "./assemble";
-import { nodeAddress } from "./conversation-wire";
+import { type AssembledTree, askedBy, assembleTree } from "./assemble";
 import { EARLIER_COMMENTS } from "./graph-pages";
 import {
   askInDocument,
@@ -38,7 +35,6 @@ import {
 import { useKeepTreePlace } from "./keep-tree-place";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { servedRowsOf, useSteadyHands } from "./steady-rows";
-import type { BulletAct, BulletItem } from "./TreeBulletMenu";
 import { TreeCrumbs } from "./TreeCrumbs";
 import { DecidedProvider } from "./TreeDecided";
 import { TreeList } from "./TreeList";
@@ -54,11 +50,11 @@ import {
   TreeRowItem,
 } from "./TreeRow";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
-import { rowReference } from "./tree-reference";
-import { GRAPH_WORDS, TREE_WORDS } from "./tree-words";
+import { GRAPH_WORDS } from "./tree-words";
 import { crumbWords } from "./tree-zoom";
 import { treeReadError } from "./useConversationTree";
 import { useIssueGraph } from "./useIssueGraph";
+import { useRowPress } from "./useRowPress";
 import { readingBindings, type TreeKeys, useTreeKeys } from "./useTreeKeys";
 import { useTreePlace } from "./useTreePlace";
 
@@ -248,58 +244,30 @@ function GraphOutline({
     });
   };
 
-  const [menuRow, setMenuRow] = useState<string | null>(null);
-  const [copied, setCopied] = useState<{ row: string; words: string } | null>(null);
-  const copy = (row: TreeRow) => {
-    const reference = rowReference(row.node, issueKey);
-    if (reference === undefined) return;
-    setCopied(null);
-    void copyText(reference).then((done) =>
-      setCopied({
-        row: row.id,
-        words: done ? TREE_WORDS.notes.copied : TREE_WORDS.notes.copyFailed,
-      })
-    );
-  };
+  const [note, setNote] = useState<{ row: string; words: string } | null>(null);
+  const rowPress = useRowPress({
+    focusRowSoon,
+    folded,
+    issueKey,
+    say: (row, words) => setNote(words === undefined ? null : { row, words }),
+    select,
+    setSelected,
+    showRow,
+    toggleFold,
+    tree,
+    zoomTo,
+  });
+  const { menuRow } = rowPress;
   const hands = useSteadyHands<RowHands>({
     act: nothing,
-    closeMenu: (id) => {
-      setMenuRow((open) => (open === id ? null : open));
-      if (document.activeElement?.id !== rowDomId(id)) focusRowSoon(id);
-    },
+    closeMenu: rowPress.closeMenu,
     draft: nothing,
     holdDatePicker: nothing,
     leave: nothing,
-    menuAct: (id: string, act: BulletAct) => {
-      setMenuRow(null);
-      const row = tree.rows.get(id);
-      if (row === undefined) return;
-      select(id, false);
-      if (act === "fold") toggleFold(id);
-      else if (act === "zoom") zoomTo(id);
-      else if (act === "copy") copy(row);
-    },
+    menuAct: rowPress.menuAct,
     quote: nothing,
     stopAnswer: nothing,
   });
-  const menuItemsFor = (row: TreeRow): readonly BulletItem[] => {
-    const shut = folded.has(row.id);
-    return [
-      ...(row.children.length === 0
-        ? []
-        : [
-            {
-              act: "fold" as const,
-              keys: shut ? "→" : "←",
-              words: shut ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
-            },
-          ]),
-      ...(rowReference(row.node, issueKey) === undefined
-        ? []
-        : [{ act: "copy" as const, words: TREE_WORDS.menu.copy }]),
-      { act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom },
-    ];
-  };
 
   useTreeKeys(
     {
@@ -320,36 +288,8 @@ function GraphOutline({
   );
 
   const onClick = (event: MouseEvent<HTMLDivElement>) => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-    const picked = target.closest("a[data-tree-select]")?.getAttribute("data-tree-select");
-    if (picked != null) {
-      event.preventDefault();
-      showRow(picked);
-      return;
-    }
-    const cited = target.closest("[data-dispatch-ref]")?.getAttribute("data-dispatch-ref");
-    const route = parseDispatchReference(cited ?? "");
-    const known = isTreeNodeRoute(route) ? tree.byAddress.get(nodeAddress(route)) : undefined;
-    if (known !== undefined) {
-      event.preventDefault();
-      showRow(known);
-      return;
-    }
-    const id = target.closest(`[${ROW_ATTRIBUTE}]`)?.getAttribute(ROW_ATTRIBUTE);
-    if (id == null) return;
-    if (target.closest("[data-tree-bullet]") !== null) {
-      setSelected(id);
-      if (menuRow === id) hands.closeMenu(id);
-      else setMenuRow(id);
-      return;
-    }
-    if (target.closest("[data-fold-mark]") !== null) toggleFold(id);
-    else if (target.closest("button, a") !== null) {
-      setSelected(id);
-      return;
-    }
-    select(id, false);
+    const pressed = rowPress.press(event);
+    if (pressed !== undefined) select(pressed.id, false);
   };
 
   const onFocus = ({ target }: FocusEvent<HTMLDivElement>) => {
@@ -440,14 +380,10 @@ function GraphOutline({
                           key={id}
                           maySettle={false}
                           mayWrite={false}
-                          menuItems={menuRow === id ? menuItemsFor(row) : NO_MENU}
+                          menuItems={menuRow === id ? rowPress.menuItems(row) : NO_MENU}
                           menuOpen={menuRow === id}
                           near={near}
-                          note={
-                            copied?.row === id && copied.words === TREE_WORDS.notes.copyFailed
-                              ? copied.words
-                              : undefined
-                          }
+                          note={note?.row === id ? note.words : undefined}
                           parentNode={parent}
                           pending={false}
                           position={place.places.position.get(id) ?? 1}
@@ -464,7 +400,7 @@ function GraphOutline({
               </div>
             </div>
             <span className="sr-only" data-tree-copied="" role="status">
-              {copied?.words === TREE_WORDS.notes.copied ? copied.words : ""}
+              {rowPress.copySaid}
             </span>
           </div>
         </TreeTitlesProvider>
