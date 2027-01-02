@@ -356,6 +356,11 @@ func TestRemoveRetiredWaitsForItsTools(t *testing.T) {
 	}
 }
 
+// stopRunningToolAtCleanup stops the call's toolwrap when the test ends, and waits until the
+// toolwrap and its tool are gone. A toolwrap that gets SIGTERM records the call's exit, and it
+// writes that record into the session's record directory through a temporary file there. So the
+// cleanup must not return while it can still write: the TempDir cleanup that runs after it would
+// race that write and fail with "directory not empty".
 func (r *rig) stopRunningToolAtCleanup(rec *toolwrap.Record) {
 	r.t.Helper()
 	if rec == nil {
@@ -365,6 +370,9 @@ func (r *rig) stopRunningToolAtCleanup(rec *toolwrap.Record) {
 		if toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) {
 			_ = syscall.Kill(rec.Supervisor, syscall.SIGTERM)
 		}
+		testwait.Eventually(r.t, "the stopped toolwrap and its tool to be gone", func() bool {
+			return !toolwrap.Alive(rec.Supervisor, rec.SupervisorStart) && !toolwrap.Alive(rec.PID, rec.Start)
+		})
 	})
 }
 
