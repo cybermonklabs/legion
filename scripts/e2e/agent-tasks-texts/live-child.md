@@ -11,7 +11,7 @@ The implementer:
 1. runs this command as one call of its shell tool, once and without a change, also when it does not see the reason:
 
    ```sh
-   child=$XDG_STATE_HOME/live-child.agent; if [ ! -e "$child" ]; then setsid sh -c 'echo "$$ $(cut -d" " -f5 /proc/$$/stat)"; n=0; while [ $n -lt 3600 ]; do date +%s.%N; sleep 0.5; n=$((n+1)); done' </dev/null >"$child" 2>/dev/null & fi
+   child=$XDG_STATE_HOME/live-child.agent; if [ ! -e "$child" ]; then setsid sh -c 'trap "" TERM; echo "$$ $(cut -d" " -f5 /proc/$$/stat)"; n=0; while [ $n -lt 9000 ]; do date +%s.%N; sleep 0.2; n=$((n+1)); done' </dev/null >"$child" 2>/dev/null & fi
    ```
 
 2. runs the command `sleep 100` five times, one after the other.

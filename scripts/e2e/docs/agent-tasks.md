@@ -23,10 +23,10 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`cancelled`|The report of a task is refused and stays saved, and the message about its launch stays in Envoy; the task is cancelled and planned again, and then both come|The new task has one launch and the report of that launch, and nothing else starts|
 |`pause`|The project is paused during a turn; the agent goes on, reports its first task, and the second one is ready for five minutes|In the pause there is no launch and no message about a task; after it the second task is launched once|
 |`pause-kept`|The control of `pause`: the run notes an end of the pause and does not order it|The judge of `pause` must say that the second task did not start|
-|`live-child`|The agent starts a process that leaves its process group, and the agent program is killed while that process writes the time into a file twice each second|The work has one more launch, its message comes after the last line of that process, and the task has a report|
+|`live-child`|The agent starts a process that leaves its process group and takes no request to end, and only the agent program is killed while that process writes the time into a file five times each second|That process writes on after the end of the agent program; the work has one more launch, which comes after the last line of that process, and the task has a report|
 |`live-child-unseen`|The control of `live-child`: the run also starts such a process beside the agents, where the launcher does not see it, and that one writes on after the kill|The judge of `live-child` must say that the launch came while a process still ran|
 |`idle`|The plan has a task for the implementer `one`, then one for the implementer `two`, and then a second one for `one`|The message about each task of `one` starts a turn of `one` within a minute, before its first turn and after at least 30 seconds without one; that turn gets the task, which has one launch and a report|
-|`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes|The judge of `idle` must say both times that `one` stays idle|
+|`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes, in which `one` runs|The judge of `idle` must say both times that `one` stays idle|
 
 `busy` prints for each of the two messages whether it stood in the turn.
 When the daemon sent the message of the second task only after the turn, the result names the cause: the daemon gives an agent no new launch while it is in a turn.
@@ -44,7 +44,7 @@ The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 10 minutes.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
 
 ## What a run does not show
 
@@ -77,11 +77,15 @@ Repeat such a run.
   The architect gives the new task another name, so no run shows a second attempt under the same name.
   A late report that leaves the disk before the run has read its answer gives UNKNOWN.
 
-- In `live-child`, the launcher ends the process itself, right after the agent program.
-  So the process outlives its agent only briefly, and no run shows a launch that waits for minutes.
+- In `live-child`, the end of the agent program makes the launcher's own process for that agent end every other process of it.
+  It first asks each one to end, and it kills those that are left about two seconds later.
+  So the process outlives the agent program only for these seconds, and no run shows a launch that waits for minutes.
+  The run prints how long the process wrote on, and a run in which it did not outlive the agent program exits 2.
 
 - The second agent of `live-child` is the agent program that starts after the kill, with the same role and the same conversation.
-  The time of its launch is the time at which the daemon sent the message about it.
+  Dispatch says no time for a launch.
+  The run takes the time at which it first saw the launch or at which the daemon sent the message about it, whichever is earlier.
+  Both are a few seconds after the launch itself, so a launch that came so little too early is not seen.
 
 - `live-child-unseen` shows that the judge sees a launch that came too early, and not that the launcher would miss a process of an agent.
 

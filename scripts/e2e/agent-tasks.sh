@@ -301,6 +301,10 @@ not_shown() {
     told-by-others | cancelled)
       printf '   UNKNOWN control: it needs a Dispatch that accepts a report without a comparison of its launch, so this group has no control on staging. Only --self-test gives the judge a late report that ends the new attempt.\n'
       ;;
+    live-child | live-child-unseen)
+      printf '   NOT SHOWN: a launch that waits while a child of the agent lives on. The launcher ends that child itself within seconds.\n'
+      printf '   UNKNOWN control: it needs a launcher that takes the end of the program as the end of all its processes. live-child-unseen has a process that the launcher cannot see in its place.\n'
+      ;;
   esac
 }
 end_case() {
@@ -330,7 +334,9 @@ self_test() {
       judge_silence) said=$(judge_silence "$work/run" mark-1 X-1) ;;
       judge_told) said=$(judge_told "$work/run" mark-1) ;;
       busy-verdict | busy-held | busy-halves) said=$(judge_busy "$work/run" mark-1 "${judge#busy-}") ;;
-      child | idle-*) said=$("said_$judge" "$work/run") ;;
+      child) said=$(judge_child "$work/run") ;;
+      idle-first) said=$(judge_idle "$work/run" 0) ;;
+      idle-second) said=$(judge_idle "$work/run" 1) ;;
       *) said=$(judge_message "$judge" "$work/run" mark-1) ;;
     esac
     [ "$said" = "$want" ] || { printf 'FAIL self-test %s: want "%s", got "%s"\n' "$judge" "$want" "$said" >&2; faults=1; }
