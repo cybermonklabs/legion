@@ -798,11 +798,13 @@ func TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas(t *te
 // EXCLUDE constraint, or whose identity column's SEQUENCE NAME, takes such a name refuses too, with
 // both reasons where the table names no schema and with the second in public, also where an ALTER TABLE
 // adds the constraint, and so does the name of the index of a PRIMARY KEY that a string creates, also
-// on a table that the string then moves to public. Their controls pass: a PRIMARY KEY of a new name,
-// one of a temporary table, and one of a temporary table that a string creates. A previous daemon with
-// no Go source, with only a test file, or with only a Go file under testdata, fails the check, which
-// then cannot read these names. A case says whether the previous release has the Go source, and the
-// error that check fails with, if any.
+// on a table that the string then moves to public. A table in public of such a name whose UNIQUE
+// constraint takes another gives both names in its reason, in order. Their controls pass: a PRIMARY KEY
+// of a new name, a UNIQUE constraint of a new name on a table in public of such a name, whose reason
+// gives that name alone, one of a temporary table, and one of a temporary table that a string creates.
+// A previous daemon with no Go source, with only a test file, or with only a Go file under testdata,
+// fails the check, which then cannot read these names. A case says whether the previous release has the
+// Go source, and the error that check fails with, if any.
 func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const previous = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
 	const source = "package store\n\n" +
@@ -842,6 +844,8 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 	const keyed = "create table t (id integer constraint claims_architect primary key);"
 	const keyedInPublic = "create table public.t (id integer constraint claims_architect primary key);"
 	const unique = "create table public.claim_release_stops (project text, constraint claims_release_stopped unique (project));"
+	const both = "create table public.claims_architect (id integer constraint claims_release_stopped unique);"
+	const one = "create table public.claims_architect (id integer constraint claims_architect_key unique);"
 	const exclude = "create table public.t (token text, constraint claims_architect exclude using hash (token with =));"
 	const identity = "create table public.t (id bigint generated always as identity (sequence name claims_architect));"
 	const addUnique = "alter table public.t add constraint claims_architect unique (token);"
@@ -879,6 +883,10 @@ func TestANameThePreviousDaemonGivesAtRunTimeRefuses(t *testing.T) {
 			form("const renameStays = `create index claims_st_idx on staging.claims_sta (token); alter table staging.claims_sta rename to claims_stb`", "const moveOther = `alter table staging.claims_other set schema public`")},
 		{"a table of the name of a table that a string creates after a LOCK", locked, true, []refusal{{"CREATE", locked, createsRunTimeName("claims_locked")}}, "", nil},
 		{"a table in public of the name of an index that the previous daemon builds", inPublic, true, []refusal{{"CREATE", inPublic, takesRunTimeName("claims_architect")}}, "", nil},
+		{"a table in public of the name of an index that the previous daemon builds, whose UNIQUE constraint takes the name of another", both, true,
+			[]refusal{{"CREATE", both, takesRunTimeName("claims_architect") + "; " + takesRunTimeName("claims_release_stopped")}}, "", nil},
+		{"control: a table in public of the name of an index that the previous daemon builds, whose UNIQUE constraint has a new name", one, true,
+			[]refusal{{"CREATE", one, takesRunTimeName("claims_architect")}}, "", nil},
 		{"a hash index of the name of an index that the previous daemon builds", hashIndex, true, []refusal{{"INDEX", hashIndex, createsRunTimeName("claims_architect")}}, "", nil},
 		{"control: a hash index of a new name", "create index claims_other on claims using hash (token);", true, nil, "", nil},
 		{"control: a hash index of the name of an index that the previous daemon builds, on a temporary table", scratchIndex, true, nil, "", nil},
