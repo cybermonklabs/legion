@@ -1,6 +1,8 @@
 package usecases
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -181,6 +183,9 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 	if stored == nil {
 		return nil
 	}
+	if names == routing.KeptUnderParent {
+		return s.refuseKeptParent(ctx, stored)
+	}
 	if names == routing.KeptCheck {
 		seen, err := results.Of(s.Server).SeesTheCheckOf(ctx, stored)
 		if err == nil && !seen {
@@ -201,11 +206,7 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		if named.Key == "" {
 			return errKeptUnjudged
 		}
-		seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{named.Key})
-		if err == nil && len(seen) == 0 {
-			err = pgx.ErrNoRows
-		}
-		return err
+		return s.refuseKeptIssue(ctx, named.Key)
 	case routing.KeptQuestion:
 		if named.Project == "" {
 			return s.RefuseOtherWriter(r, held)
@@ -219,6 +220,47 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names routin
 		return core.ErrProjectNotFound()
 	}
 	return nil
+}
+
+func (s *Server) refuseKeptIssue(ctx context.Context, key string) error {
+	seen, err := core.SeenIssueKeys(ctx, s.Deps.Store.Pool, []string{key})
+	if err == nil && len(seen) == 0 {
+		err = pgx.ErrNoRows
+	}
+	return err
+}
+
+func (s *Server) refuseKeptParent(ctx context.Context, stored []byte) error {
+	var parent struct {
+		Issue      json.RawMessage `json:"issue"`
+		IssueKey   string          `json:"issue_key"`
+		ArtifactID string          `json:"artifact_id"`
+	}
+	if err := json.Unmarshal(stored, &parent); err != nil {
+		return errKeptUnjudged
+	}
+	var key string
+	if len(parent.Issue) > 0 && json.Unmarshal(parent.Issue, &key) != nil {
+		var issue struct {
+			Key string `json:"key"`
+		}
+		if json.Unmarshal(parent.Issue, &issue) != nil || issue.Key == "" {
+			return errKeptUnjudged
+		}
+		key = issue.Key
+	}
+	if key = cmp.Or(key, parent.IssueKey); key != "" {
+		return s.refuseKeptIssue(ctx, key)
+	}
+	if _, named := access.CanonicalID(parent.ArtifactID); !named {
+		return errKeptUnjudged
+	}
+	viewer, _ := core.ViewerFrom(ctx)
+	_, sees, err := core.ReadCallerRow(ctx, s.Deps.Store.Pool, routing.ProjectPathArtifact, core.StepPath{"id": parent.ArtifactID}, viewer)
+	if err == nil && !sees {
+		err = pgx.ErrNoRows
+	}
+	return err
 }
 
 func (s *Server) refuseUnseenAgent(w http.ResponseWriter, r *http.Request) error {
