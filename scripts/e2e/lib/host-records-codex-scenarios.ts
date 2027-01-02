@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { codexEndsWithUnreadMail, codexGapsOnNative, codexLosesAProject, codexLosesItsRecord, codexMovesThereAndBack, codexMovesThreeTimes, codexWritesToARole, codexOriginOnNative, codexQuietCards, codexStopsOnNative } from "./host-records-codex-native-checks";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -14,8 +15,54 @@ import {
   marker,
   prepareCodex,
 } from "./host-records-codex-host";
+import {
+  codexCorrectedWords,
+  codexKilledAfterTheHook,
+  codexKilledAtTheTake,
+  codexLateWhileDispatchIsAway,
+  codexOtherModeAfterTheUpgrade,
+  codexRetryWithItsOwnKey,
+} from "./host-records-codex-later-copies";
+import { codexEarlyReturn, codexEarlyReturnResumeOnly, codexEarlyReturnMissingRecords } from "./host-records-early-return";
+import { codexDroppedHook } from "./host-records-codex-dropped-hook";
+import { codexKilledOnceTheHookHandedOver } from "./host-records-codex-killed-after-hook";
+import { codexReplayInodeFollows, codexNatsPersonAndTopic } from "./host-records-codex-follow-restore";
+import { codexQueuedOrder, codexRetryAfter72h } from "./host-records-codex-review-orders";
+import { isAnsweredRow, isAskedRow, requireNoScriptFault } from "./host-records-codex-code-mode";
+import { codexCodeMode } from "./host-records-codex-code-mode-cases";
+import { codexCutOffTurn } from "./host-records-codex-cut-off";
+import { codexLeftInAnOutage } from "./host-records-codex-left-outage";
+import { codexLostControllerLane } from "./host-records-codex-lost-lane";
+import {
+  codexForkTopics,
+  codexForkTopicsSaveBeforeRegister,
+  codexForkTopicsNewProcess,
+  codexLoadedForkResume,
+  codexLoadedNewResume,
+} from "./host-records-codex-fork-topics";
+import { codexTornSentUpgrade, codexTornSentReturnAndBack } from "./host-records-codex-torn-sent-upgrade";
+import { codexNewThreadRoleHeld, codexNewThreadRoleAbsent } from "./host-records-codex-role-new";
+import {
+  codexNewThreadRoleMovedKill,
+  codexNewThreadRolePerson,
+  codexNewThreadRoleWaiting,
+} from "./host-records-codex-moved-mail";
+import {
+  codexPodQueueOfAThreadThatWent,
+  codexQueueHistoryUnreadableOnce,
+  codexResumeHookCut,
+  codexResumeSharedTopic,
+  codexToolsAfterNew,
+  codexSourceEventUnderAnotherEnvelope,
+  codexWorkerKilledBeforeTheAdd,
+  codexLegionRoleStays,
+  codexWorkerPluginRestart,
+} from "./host-records-codex-review-cases";
+import { codexLoadedRoleResume, codexRoleResumeWithALateServer, codexRoleResumeWithAnEarlyServer } from "./host-records-codex-role-resume";
+import { codexOlderSessionRunsOnElsewhere } from "./host-records-codex-two-terminals";
 import { CodexModel } from "./host-records-codex-model";
 import { backUpStream, restoreStream } from "./host-records-codex-nats";
+import { runClosed } from "./host-records-codex-closed";
 import { podRun } from "./host-records-codex-pod";
 import { freeze, signal } from "./host-records-codex-process";
 import type { ShownRow } from "./host-records-codex-rollout";
@@ -38,6 +85,7 @@ import type { Rig } from "./host-records-host";
 import { type CutSession, killedAtTheRow } from "./host-records-kill-at-the-row";
 import { type LineSession, lineStopsNothing } from "./host-records-line-stops-nothing";
 import type { Schedule, Selection } from "./host-records-options";
+import { noticeWithoutATool } from "./host-records-codex-notice-turn";
 import { outageLine } from "./host-records-outage-line";
 import type { Relay } from "./host-records-relay-wire";
 import { type RetrySession, retriedInTheOtherMode } from "./host-records-retry-in-the-other-mode";
@@ -51,7 +99,16 @@ import {
   saveFinal,
   until,
 } from "./host-records-runtime";
-import { damagedRecords, type RecordsHost, silentRecords } from "./host-records-unanswered-records";
+import {
+  damagedRecords,
+  type RecordsHost,
+  removedRecords,
+  silentRecords,
+} from "./host-records-unanswered-records";
+import { ListenerGate } from "./host-records-listener-gate";
+import { roleMoves } from "./host-records-role-moves";
+import { type OpenSession as OpenRoleSession, roleTaken } from "./host-records-role-taken";
+import { askedWhileAPersonEnds, type FollowingSession, topicsAskedByName, unsubscribedByAPerson, unsubscribedInTheOtherSpelling } from "./host-records-unsubscribe";
 
 export type CodexContext = {
   rig: Rig;
@@ -121,6 +178,7 @@ export class CodexScenarios {
     this.relay.recordFiles.push({ session: () => host.id, path: () => host.recordsPath });
     return host;
   }
+  /** How a session is stopped at a row: Codex stands still until the message is in its queue and the plugin's own process is stopped. */
   private cutSession(host: CodexHost): CutSession {
     return {
       relay: this.relay,
@@ -247,10 +305,7 @@ export class CodexScenarios {
       host
         .rollouts()
         .some(({ rows }) =>
-          rows.some(
-            ({ row }) =>
-              row.payload?.type === "function_call" && row.payload.call_id === `call_${id}`
-          )
+          rows.some(({ row }) => isAskedRow(row, id))
         )
         ? true
         : undefined
@@ -390,10 +445,7 @@ export class CodexScenarios {
       !host
         .rollouts()
         .some(({ rows }) =>
-          rows.some(
-            ({ row }) =>
-              row.payload?.type === "function_call_output" && row.payload.call_id === `call_${tool}`
-          )
+          rows.some(({ row }) => isAnsweredRow(row, tool))
         ),
       "The tool ended before the whole burst came, so this run shows no burst"
     );
@@ -629,6 +681,7 @@ export class CodexScenarios {
       handle: (label) => this.handled(host, marker(label)),
       rows: async () => host.shown("").map(({ text }) => text),
       queued: () => host.waitingItems(),
+      noticesWait: true,
       agentReads: async () => {
         await this.busyWithTool(host, 1);
         await host.idle();
@@ -709,7 +762,9 @@ export class CodexScenarios {
   }
   private async sideQuestion(host: CodexHost): Promise<void> {
     const asked = (id: string) =>
-      this.model.requests.filter(({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`)).length;
+      this.model.requests.filter(
+        ({ latest }) => latest.includes(`HOST-RECORDS-SIDE:${id}`) && !latest.includes("envoy:")
+      ).length;
     const answers = async (message: string, id: string) =>
       JSON.stringify(await this.relay.messageThread(message)).split(
         `HOST-RECORDS-SIDE-ANSWER-${id}`
@@ -745,12 +800,46 @@ export class CodexScenarios {
     const since = this.relay.deliveries.length;
     await host.resume();
     await this.relay.settled(host.id, late, since);
-    assert.equal(host.shown(late).length, 0, "A late side question showed in the conversation");
+    await until("the side question that the kill cut to show", () =>
+      host.shown(late).length > 0 ? true : undefined
+    );
+    await host.idle();
+    const cards = host.shown(late).map(({ text }) => text);
+    record(join(host.dir, "side-question-ends.jsonl"), { cards });
+    assert(
+      cards.length === 1 &&
+        cards[0]!
+          .trimEnd()
+          .endsWith(
+            "This may be a repeat: you or another session may have handled this message already."
+          ),
+      `A side question that a kill cut does not show once, with the line that it may be a repeat: ${JSON.stringify(cards)}`
+    );
     assert.equal(asked(cut), 1, "A late side question was asked again after the kill");
     assert.equal(
       await answers(cutMessage.id, cut),
       0,
       "A side question that the kill cut was answered"
+    );
+
+    const away = `HOST-RECORDS-SIDE:${randomUUID()}`;
+    await host.kill();
+    const awayMessage = await this.relay.person(host.id, away, "btw");
+    const before = this.relay.deliveries.length;
+    await host.resume();
+    await this.relay.settled(host.id, away, before);
+    await host.idle();
+    const plain = host.shown(away).map(({ text }) => text);
+    record(join(host.dir, "side-question-ends.jsonl"), { cards: plain });
+    assert(
+      plain.length === 1 && !plain[0]!.includes("This may be a repeat"),
+      `A question that came while the session was away does not show once, as a plain card: ${JSON.stringify(plain)}`
+    );
+    const awayId = away.slice(away.indexOf(":") + 1);
+    assert.deepEqual(
+      [asked(awayId), await answers(awayMessage.id, awayId)],
+      [0, 0],
+      "A question that came while the session was away was asked"
     );
 
     const command = `/host-records-${randomUUID()}`;
@@ -782,6 +871,87 @@ export class CodexScenarios {
     let hasFailed = false;
     try {
       switch (`${schedule.case}/${schedule.name}`) {
+        case "handled/early-role-resume":
+          await codexRoleResumeWithAnEarlyServer(this, dir);
+          break;
+        case "handled/late-role-resume":
+          await codexRoleResumeWithALateServer(this, dir);
+          break;
+        case "handled/older-session-runs-on-elsewhere":
+          await codexOlderSessionRunsOnElsewhere(this, dir);
+          break;
+        case "handled/loaded-role-resume":
+          await codexLoadedRoleResume(this, dir);
+          break;
+        case "handled/new-thread-role-held":
+          await codexNewThreadRoleHeld(this, dir);
+          break;
+        case "handled/new-thread-role-absent":
+          await codexNewThreadRoleAbsent(this, dir);
+          break;
+        case "handled/new-thread-role-person":
+          await codexNewThreadRolePerson(this, dir);
+          break;
+        case "handled/new-thread-role-moved-kill":
+          await codexNewThreadRoleMovedKill(this, dir);
+          break;
+        case "handled/new-thread-role-waiting":
+          await codexNewThreadRoleWaiting(this, dir);
+          break;
+        case "handled/worker-plugin-restart":
+          await codexWorkerPluginRestart(this, dir);
+          break;
+        case "handled/worker-killed-before-the-add":
+          await codexWorkerKilledBeforeTheAdd(this, dir);
+          break;
+        case "handled/pod-thread-archived-queued":
+          await codexPodQueueOfAThreadThatWent(this, dir, "archive");
+          break;
+        case "handled/pod-thread-deleted-queued":
+          await codexPodQueueOfAThreadThatWent(this, dir, "delete");
+          break;
+        case "upgrade/source-event-under-another-envelope":
+          await codexSourceEventUnderAnotherEnvelope(this, dir);
+          break;
+        case "upgrade/queue-history-unreadable-once":
+          await codexQueueHistoryUnreadableOnce(this, dir);
+          break;
+        case "follows/resume-hook-cut":
+          await codexResumeHookCut(this, dir);
+          break;
+        case "follows/tools-after-new":
+          await codexToolsAfterNew(this, dir);
+          break;
+        case "follows/resume-shared-topic":
+          await codexResumeSharedTopic(this, dir, false);
+          break;
+        case "follows/resume-shared-topic-role":
+          await codexResumeSharedTopic(this, dir, true);
+          break;
+        case "upgrade/torn-sent-upgrade":
+          await codexTornSentUpgrade(this, dir);
+          break;
+        case "upgrade/torn-sent-return-and-back":
+          await codexTornSentReturnAndBack(this, dir);
+          break;
+        case "follows/fork-topics":
+          await codexForkTopics(this, dir);
+          break;
+        case "follows/fork-topics-save-before-register":
+          await codexForkTopicsSaveBeforeRegister(this, dir);
+          break;
+        case "follows/fork-topics-new-process":
+          await codexForkTopicsNewProcess(this, dir);
+          break;
+        case "follows/loaded-fork-resume":
+          await codexLoadedForkResume(this, dir);
+          break;
+        case "follows/loaded-new-resume":
+          await codexLoadedNewResume(this, dir);
+          break;
+        case "handled/cut-off-turn":
+          await codexCutOffTurn(this, dir);
+          break;
         case "conformance/store-unavailable":
         case "outage/before-admission":
           await this.outage(await this.started(dir), "read");
@@ -797,6 +967,15 @@ export class CodexScenarios {
           break;
         case "outage/records-damaged":
           await damagedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/records-removed":
+          await removedRecords(this.recordsOf(await this.started(dir)));
+          break;
+        case "outage/notice-without-a-tool":
+          await noticeWithoutATool(this, await this.started(dir));
+          break;
+        case "outage/left-in-an-outage":
+          await codexLeftInAnOutage(this, dir);
           break;
         case "outage/line-stops-nothing":
           await lineStopsNothing(this.lineOf(await this.started(dir)));
@@ -847,6 +1026,23 @@ export class CodexScenarios {
           );
           break;
         }
+        case "handled/code-mode-first-output":
+        case "handled/code-mode-turn-end":
+        case "handled/code-mode-escape":
+          await codexCodeMode(this, schedule.name, dir);
+          break;
+        case "handled/killed-after-the-hook":
+          await codexKilledOnceTheHookHandedOver(this, dir);
+          break;
+        case "handled/dropped-hook":
+          await codexDroppedHook(this, dir);
+          break;
+        case "handled/nats-restore-person-and-topic":
+          await codexNatsPersonAndTopic(this, dir);
+          break;
+        case "handled/queued-before-next":
+          await codexQueuedOrder(this, dir);
+          break;
         case "handled/after-answer":
           await this.afterAnswer(await this.started(dir));
           break;
@@ -884,6 +1080,12 @@ export class CodexScenarios {
         case "handled/outage-line":
           await this.outageLine(await this.started(dir));
           break;
+        case "handled/closed-in-a-side-question":
+        case "handled/closed-in-a-side-question-shared":
+        case "handled/closed-while-dispatch-is-silent":
+        case "handled/closed-while-dispatch-is-silent-shared":
+          await runClosed(this, schedule.name, dir);
+          break;
         case "handled/side-question":
           await this.sideQuestion(await this.started(dir));
           break;
@@ -917,6 +1119,39 @@ export class CodexScenarios {
           break;
         case "handled/codex-go-back":
           await goBack(this, dir);
+          break;
+        case "upgrade/killed-after-the-hook":
+          await codexKilledAfterTheHook(this, dir);
+          break;
+        case "upgrade/killed-at-the-take":
+          await codexKilledAtTheTake(this, dir);
+          break;
+        case "upgrade/other-mode-after-the-upgrade":
+          await codexOtherModeAfterTheUpgrade(this, dir);
+          break;
+        case "handled/retry-with-its-own-key":
+          await codexRetryWithItsOwnKey(this, dir);
+          break;
+        case "handled/corrected-words":
+          await codexCorrectedWords(this, dir);
+          break;
+        case "handled/late-while-dispatch-is-away":
+          await codexLateWhileDispatchIsAway(this, dir);
+          break;
+        case "upgrade/early-return":
+          await codexEarlyReturn(this, dir);
+          break;
+        case "upgrade/early-return-synthetic-resume-only":
+          await codexEarlyReturnResumeOnly(this, dir);
+          break;
+        case "upgrade/early-return-missing-records":
+          await codexEarlyReturnMissingRecords(this, dir);
+          break;
+        case "upgrade/replay-inode-follows":
+          await codexReplayInodeFollows(this, dir);
+          break;
+        case "upgrade/attempt-two-after-72h":
+          await codexRetryAfter72h(this, dir);
           break;
         case "upgrade/legacy-takeover":
           await legacyTakeover(this, dir);
@@ -957,6 +1192,181 @@ export class CodexScenarios {
           );
           break;
         }
+        case "follows/legion-role-stays":
+          await codexLegionRoleStays(this, dir);
+          break;
+        case "follows/role-taken": {
+          const first = await this.started(join(dir, "first"));
+          const second = await this.started(join(dir, "second"));
+          const gate = await ListenerGate.open(this.rig.listener, dir, {
+            host: "127.0.0.31",
+            port: Number(new URL(this.rig.listener).port),
+          });
+          const open = (host: CodexHost): OpenRoleSession => ({
+            session: host.id,
+            takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+            shown: async (words) => {
+              await this.shown(host, words);
+              await host.idle();
+            },
+            rows: async (words) => host.shown(words).length,
+            leave: () => host.kill(),
+            comeBack: () => host.resume(),
+          });
+          try {
+            await first.kill();
+            first.reachListenerBy(gate.url);
+            await first.resume();
+            await roleTaken({
+              relay: this.relay,
+              gate,
+              dir,
+              first: open(first),
+              second: open(second),
+              requestsWith: (mark) =>
+                this.model.requests.filter(({ whole }) => whole.includes(mark)).map(({ whole }) => JSON.parse(whole)),
+            });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
+        case "follows/role-moves": {
+          const host = await this.started(dir);
+          const gate = await ListenerGate.open(this.rig.listener, host.dir, {
+            host: "127.0.0.31",
+            port: Number(new URL(this.rig.listener).port),
+          });
+          try {
+            await host.kill();
+            host.reachListenerBy(gate.url);
+            await host.resume();
+            await roleMoves({
+              relay: this.relay,
+              gate,
+              session: host.id,
+              dir: host.dir,
+              takes: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`),
+              asksFor: (role) => host.prompt(`HOST-RECORDS-ROLE:${role}`, false),
+              shown: async (words) => {
+                await this.shown(host, words);
+                await host.idle();
+              },
+              rows: async (words) => host.shown(words).length,
+              requests: () => this.model.requests.map(({ whole }) => JSON.parse(whole)),
+              leave: () => host.kill(),
+              comeBack: () => host.resume(),
+            });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
+        case "follows/asked-while-a-person-ends": {
+          const host = await this.started(dir);
+          const gate = await ListenerGate.open(this.rig.listener, host.dir, {
+            host: "127.0.0.31",
+            port: Number(new URL(this.rig.listener).port),
+          });
+          try {
+            await host.kill();
+            host.reachListenerBy(gate.url);
+            await host.resume();
+            await askedWhileAPersonEnds({
+              relay: this.relay,
+              gate,
+              session: host.id,
+              dir: host.dir,
+              follow: async (topic) => {
+                await host.follow(topic);
+                await host.idle();
+              },
+              unfollow: (topic) => host.follow(topic, true),
+              asks: (topic) => host.prompt(`HOST-RECORDS-FOLLOW:${topic}`, false),
+              says: (words) => host.prompt(words),
+              interests: () => host.interests(),
+              shown: (words) => this.shown(host, words),
+              rows: async (words) => host.shown(words).length,
+              leave: () => host.kill(),
+              comeBack: () => host.resume(),
+              records: async () => readFileSync(host.recordsPath, "utf8"),
+              conversation: async () => host.rollouts().map(({ path }) => readFileSync(path, "utf8")).join("\n"),
+            });
+          } finally {
+            gate.close();
+          }
+          break;
+        }
+        case "follows/native-gaps":
+          await codexGapsOnNative(this, dir);
+          break;
+        case "follows/native-ends-unread":
+          await codexEndsWithUnreadMail(this, dir);
+          break;
+        case "follows/native-origin":
+          await codexOriginOnNative(this, dir);
+          break;
+        case "follows/native-lost-record":
+          await codexLosesItsRecord(this, dir);
+          break;
+        case "follows/native-there-and-back":
+          await codexMovesThereAndBack(this, dir);
+          break;
+        case "follows/native-over-back-over":
+          await codexMovesThreeTimes(this, dir);
+          break;
+        case "follows/native-writes-to-a-role":
+          await codexWritesToARole(this, dir);
+          break;
+        case "follows/native-quiet-cards":
+        case "follows/native-quiet-cards-after-a-kill":
+        case "follows/native-quiet-cards-at-a-clear":
+          await codexQuietCards(this, dir, schedule.name.endsWith("-after-a-kill") ? "dies" : schedule.name.endsWith("-at-a-clear") ? "clears" : "goes-on");
+          break;
+        case "follows/native-stop-after-a-second-send":
+        case "follows/native-stop-after-a-second-send-aside-first":
+          await codexStopsOnNative(this, dir, schedule.name.endsWith("-aside-first"));
+          break;
+        case "follows/native-loses-a-project":
+          await codexLosesAProject(this, dir);
+          break;
+        case "follows/topics-asked-by-name":
+        case "follows/unsubscribed-by-a-person":
+        case "follows/unsubscribed-in-the-other-spelling": {
+          const host = await this.started(dir);
+          const session: FollowingSession = {
+            relay: this.relay,
+            session: host.id,
+            dir: host.dir,
+            follow: async (topic) => {
+              await host.follow(topic);
+              await host.idle();
+            },
+            interests: () => host.interests(),
+            shown: async (words) => {
+              await this.shown(host, words);
+              await host.idle();
+            },
+            rows: async (words) => host.shown(words).length,
+            leave: () => host.kill(),
+            comeBack: () => host.resume(),
+          };
+          if (schedule.name === "topics-asked-by-name")
+            await topicsAskedByName({
+              ...session,
+              unfollow: async (topic) => {
+                await host.follow(topic, true);
+                await host.idle();
+              },
+              conversation: async () => host.rollouts().map(({ path }) => readFileSync(path, "utf8")).join("\n"),
+            });
+          else if (schedule.name === "unsubscribed-by-a-person") await unsubscribedByAPerson(session);
+          else await unsubscribedInTheOtherSpelling(session);
+          break;
+        }
+        case "follows/lost-controller-lane":
+          await codexLostControllerLane(this, dir);
+          break;
         case "origin/session-dispatch-collision":
           await originCollision(this, dir);
           break;
@@ -975,8 +1385,10 @@ export class CodexScenarios {
         default:
           throw new Refusal(`No Codex implementation for ${schedule.case}/${schedule.name}`);
       }
+      requireNoScriptFault();
     } catch (error) {
       hasFailed = true;
+      requireNoScriptFault(error);
       throw error;
     } finally {
       await saveFinal(this.hosts.slice(from), hasFailed);
