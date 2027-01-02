@@ -456,10 +456,7 @@ func checkPullRequestHeadIdentity(t *testing.T, pool *pgxpool.Pool) {
 			defer holder.Rollback(ctx)
 			const repositoryID, pullID int64 = 4294967297, 8589934594
 			repositories, pulls := []int64{repositoryID, repositoryID}, []int64{pullID, pullID + 1}
-			hold := LockPullRequestHeadIdentities(repositories, pulls)
-			if mode == Shared {
-				hold = LockPullRequestHeadIdentitiesShared(repositories, pulls)
-			}
+			hold := lockPullRequestHeadIdentities(mode, repositories, pulls)
 			_, err = hold.Exec(ctx, holder)
 			must(t, err)
 			probe, err := pool.Begin(ctx)

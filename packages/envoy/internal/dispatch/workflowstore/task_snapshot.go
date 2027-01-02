@@ -602,7 +602,7 @@ func (w *TaskWorkflow) readEvidence(ctx context.Context, q store.Queryer) error 
 		       coalesce(h.body, ''), r.return_to, r.failed_tasks, r.result_pull_request, r.rating, r.rating_reason,
 		       coalesce(h.id::text, ''),
 		       coalesce(h.version, 0), r.state, r.reason, coalesce(r.notice, ''), coalesce(r.check_serial, 0), coalesce(r.task_decision, ''),
-		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence, r.awaiting_tested_pull_head,
+		       coalesce(r.tested_commit, ''), r.checks_not_passed, r.protected_test_evidence, coalesce(r.awaiting_tested_pull_head, false),
 		       coalesce(r.pull_repository_id, 0), coalesce(r.pull_request_id, 0), r.pull_identity_checked, r.received_at
 		from workflow_run_reports r join workflow_run_launches l using (issue_key, run_id, launch)
 		left join handoffs h on h.id = r.handoff_id

@@ -2164,8 +2164,11 @@ The six share one module, which pins their dependency versions, and one image; t
   A later push does not change the tested revision.
   An unbound launch uses its launch revision when the report omits the commit.
   A current report without a tested revision stays in testing, and Dispatch tells the architect once.
-  On upgrade, Dispatch can recover the first usable signed head for an older waiting report whose tested revision is empty if the retained records establish which head was first.
-  If those records cannot establish which head was first, or cannot establish that the pull had the report's stored revision, Dispatch leaves the receipt waiting and tells the architect once.
+  Each report this build writes records whether it awaits a tested head.
+  Reports written by an earlier build during a roll or rollback leave that field unset.
+  For an older waiting report that stored the launch revision as its tested commit, Dispatch requires signed evidence that the exact pull request held that revision when the report arrived.
+  When the evidence is insufficient, Dispatch preserves the receipt and revision and tells the architect once to rerun the test.
+  A pull request closed without merging makes its waiting report stale.
   Accepting a report does not certify its work.
   Older daemons and plugins keep using the legacy handoff and step records.
 

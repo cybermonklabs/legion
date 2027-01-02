@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Dispatch keeps a waiting tester report from an earlier server at its stored revision. It uses that revision only when signed pull request history shows the pull held it when the report arrived. Otherwise Dispatch asks the architect to rerun the test. A pull request closed without merging makes its waiting report stale.
+time: 2027-01-02T10:46:12Z
+custom:
+  Issue: INFRA-3570

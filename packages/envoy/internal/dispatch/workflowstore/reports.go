@@ -216,8 +216,11 @@ func (w *TaskWorkflow) taskOutcome(a *TaskAttempt, facts report.Facts, decision 
 func InsertHistoricalRunReport(ctx context.Context, tx pgx.Tx, r report.Receipt, afterReceipt string) (string, error) {
 	var id string
 	err := tx.QueryRow(ctx, `
-		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state, historical_body, result_pull_request, after_receipt, rating, rating_reason, notice)
-		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8, $9, nullif($10::text, '')::uuid, $11, $12, nullif($13, '')) returning id::text
+		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, state,
+			historical_body, result_pull_request, after_receipt, rating, rating_reason, notice, awaiting_tested_pull_head)
+		values ($1, $2, $3, $4, $5, $6, coalesce($7::text[], '{}'), 'historical', $8, $9, nullif($10::text, '')::uuid,
+		        $11, $12, nullif($13, ''), false)
+		returning id::text
 	`, r.Issue, r.Run, int64(r.Launch), r.Summary, r.Verdict, r.Commit, r.FailedTasks, r.Body, r.PullRequest, afterReceipt, r.Rating, r.RatingReason, r.Notice).Scan(&id)
 	return id, err
 }
@@ -350,9 +353,10 @@ func InsertRunReport(ctx context.Context, tx pgx.Tx, receipt report.Receipt, aft
 	var id string
 	err := tx.QueryRow(ctx, `
 		insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, return_to, failed_tasks, handoff_id,
-			result_pull_request, after_receipt, rating, rating_reason, pull_repository_id, pull_request_id, pull_identity_checked, notice)
+			result_pull_request, after_receipt, rating, rating_reason, pull_repository_id, pull_request_id, pull_identity_checked, notice,
+			awaiting_tested_pull_head)
 		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9::text, '')::uuid, $10,
-		        nullif($11::text, '')::uuid, $12, $13, nullif($14::bigint, 0), nullif($15::bigint, 0), $16, nullif($17, ''))
+		        nullif($11::text, '')::uuid, $12, $13, nullif($14::bigint, 0), nullif($15::bigint, 0), $16, nullif($17, ''), false)
 		returning id::text
 	`, receipt.Issue, receipt.Run, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
 		receipt.ReturnTo, receipt.FailedTasks, receipt.HandoffID, receipt.PullRequest, afterReceipt, receipt.Rating, receipt.RatingReason,

@@ -69,7 +69,7 @@ func PinWaitingTesterReports(ctx context.Context, tx pgx.Tx, repository string, 
 			workflow_task_slots slot, workflow_task_attempts a, issues i
 			where h.repo = $5 and h.number = $1 and h.pull_repository_id = $2 and h.pull_request_id = $3 and h.head_sha = $4
 			  and h.event_at is not distinct from $6::timestamptz
-			  and r.awaiting_tested_pull_head and r.tested_commit is null
+			  and coalesce(r.awaiting_tested_pull_head, false) and r.tested_commit is null
 			  and r.state in ('accepted', 'applied') and r.task_decision = 'waiting'
 			  and (l.issue_key, l.run_id, l.launch) = (r.issue_key, r.run_id, r.launch) and not l.retired
 			  and not (`+taskPullSupersededByIncomplete+`)
@@ -335,10 +335,7 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		if latest == nil || latest.Placement == nil || a.Report == nil || uint64(latest.Number) != a.Report.Launch {
 			continue
 		}
-		legacyIndex := slices.IndexFunc(legacy, func(wait LegacyTesterHead) bool { return wait.Attempt == a })
-		if legacyIndex >= 0 && legacy[legacyIndex].Recovered == "" {
-			continue
-		}
+		legacyHeld := slices.ContainsFunc(legacy, func(wait LegacyTesterHead) bool { return wait.Attempt == a })
 		placement := latest.Placement
 		repository := placement.Repository
 		head := w.testedHead(a, placement)
@@ -351,7 +348,10 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 				repository, head = w.pullCheckRepository(pull), a.Report.Commit
 			}
 		}
-		relevant := legacyIndex >= 0
+		saved := w.byAttempt[a.ID].decision
+		closedWait := w.Open && a.Current && !latest.Retired && task.Testing() && saved == report.TaskWaiting &&
+			w.testedPullsClosed(a, placement, head)
+		relevant := legacyHeld && closedWait
 		if task.Testing() {
 			w.visitTestingCheckTargets(a, placement, head, func(repo string, _ *TaskPull, _ int) {
 				relevant = relevant || changedHead(repo, head)
@@ -359,19 +359,21 @@ func (w *TaskWorkflow) SettleTaskChecks(ctx context.Context, tx pgx.Tx, changedH
 		} else {
 			relevant = changedHead(repository, head)
 		}
-		if !relevant {
+		if !relevant || (legacyHeld && !closedWait) {
 			continue
 		}
 		changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 		if err := w.SettleProducerCI(ctx, tx, a); err != nil {
 			return nil, nil, err
 		}
-		saved := w.byAttempt[a.ID].decision
 		if !w.Open || !a.Current || latest.Retired || !task.Testing() || w.testingDecisionFinal(a) {
 			continue
 		}
-		decision, serial, tested := w.TestingDecision(a, placement, head)
-		if decision == report.TaskWaiting && saved == report.TaskWaiting && w.testedPullsClosed(a, placement, head) {
+		decision, serial, tested := report.TaskWaiting, int64(0), TestingResult{}
+		if !legacyHeld {
+			decision, serial, tested = w.TestingDecision(a, placement, head)
+		}
+		if decision == report.TaskWaiting && closedWait {
 			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskStale, a.CheckSerial, nil, tested); err != nil {
 				return nil, nil, err
 			}

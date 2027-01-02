@@ -2587,24 +2587,19 @@ dispatch_build_inner(
     ],
 )
 
-_TESTER_RECEIPT_WRITERS = {
-    "main": ("DISPATCH_TESTER_MAIN_WRITER", "//packages/envoy/scripts:dispatch_tester_main_writer"),
-    "preview": ("DISPATCH_TESTER_PREVIEW_WRITER", "//packages/envoy/scripts:dispatch_tester_preview_writer"),
-}
+_TESTER_RECEIPT_MAIN_WRITER = "//packages/envoy/scripts:dispatch_tester_main_writer"
 
 _TESTER_RECEIPT_UPGRADE_CASES = [
-    (writer, case)
-    for writer in _TESTER_RECEIPT_WRITERS
-    for case in [
-        "pre_column_waiting",
-        "settled",
-        "waiting_known",
-    ]
-] + [
-    ("main", "notify_for_unproved_launch"),
-    ("preview", "recover_earliest"),
-    ("preview", "recover_singleton"),
-    ("preview", "wait_without_proof"),
+    "closed_without_merge",
+    "force_push_to_launch_revision",
+    "late_signed_replacement",
+    "late_signed_replacement_after_edit",
+    "notify_for_unproved_launch",
+    "pre_column_waiting",
+    "rolling_old_writer",
+    "settled",
+    "waiting_known",
+    "waiting_missing",
 ]
 
 _TESTER_RECEIPT_UPGRADE_ENV = dict(
@@ -2620,15 +2615,15 @@ _TESTER_RECEIPT_UPGRADE_TAGS = [
 
 [
     dispatch_build_test(
-        name = "dispatch_tester_receipt_upgrade_%s_%s_test" % (writer, case),
+        name = "dispatch_tester_receipt_upgrade_main_%s_test" % case,
         size = "small",
         timeout = "short",
-        builds = {_TESTER_RECEIPT_WRITERS[writer][0]: _TESTER_RECEIPT_WRITERS[writer][1]},
+        builds = {"DISPATCH_TESTER_MAIN_WRITER": _TESTER_RECEIPT_MAIN_WRITER},
         data = _CURRENT_DATA,
         deadline = 60,
         env = dict(
             _TESTER_RECEIPT_UPGRADE_ENV,
-            DISPATCH_TESTER_RECEIPT_CASE = "%s/%s" % (writer, case),
+            DISPATCH_TESTER_RECEIPT_CASE = "main/" + case,
         ),
         inner = ":dispatch_tester_receipt_upgrade_inner",
         services = ["postgres"],
@@ -2636,72 +2631,96 @@ _TESTER_RECEIPT_UPGRADE_TAGS = [
         test = "TestWaitingTesterReceiptsAcrossBuilds",
         tools = ["jq"],
     )
-    for writer, case in _TESTER_RECEIPT_UPGRADE_CASES
+    for case in _TESTER_RECEIPT_UPGRADE_CASES
 ]
 
 test_suite(
     name = "dispatch_tester_receipt_upgrade_test",
-    tests = ["dispatch_tester_receipt_upgrade_%s_%s_test" % (writer, case) for writer, case in _TESTER_RECEIPT_UPGRADE_CASES],
+    tests = ["dispatch_tester_receipt_upgrade_main_%s_test" % case for case in _TESTER_RECEIPT_UPGRADE_CASES],
 )
 
-_TESTER_RECEIPT_CONTROL_ENV = dict(
-    _TESTER_RECEIPT_UPGRADE_ENV,
-    DISPATCH_TESTER_RECEIPT_CASE = "preview/recover_singleton",
-)
-
-_TESTER_RECEIPT_CONTROL_CAP = go_case_cap(
-    "dispatch_tester_receipt_upgrade_for_control",
-    dict(
-        _TESTER_RECEIPT_CONTROL_ENV,
-        GO_TEST_RUN_FROM_BAZEL = "1",
+_TESTER_RECEIPT_CONTROLS = [
+    (
+        "rolling_old_writer",
+        "5.patch",
+        "a report accepted by the old writer after migration passed at an unproved launch revision",
     ),
-    _CURRENT_DATA + [
-        ":all_files",
-        ":dispatch_tester_receipt_upgrade_inner",
-        "//bazel/go:wrapper.sh",
-        "//packages/envoy/scripts:dispatch_tester_preview_writer",
-    ],
-    None,
-)
+    (
+        "late_signed_replacement",
+        "6.patch",
+        "a late signed replacement let the receipt pass at the launch revision",
+    ),
+]
 
-# keep
-service_runner_test(
-    name = "dispatch_tester_receipt_upgrade_for_control",
-    size = "small",
-    timeout = "short",
-    args = [
-        "--declare",
-        "DISPATCH_TESTER_PREVIEW_WRITER=$(rlocationpath //packages/envoy/scripts:dispatch_tester_preview_writer)",
-        "--wrapper",
-        "$(rootpath //bazel/go:wrapper.sh)",
-        "$(rootpath :dispatch_tester_receipt_upgrade_inner)",
-    ],
-    caller = "//packages/envoy/cmd/dispatch:dispatch_tester_receipt_upgrade_for_control",
-    data = _TESTER_RECEIPT_CONTROL_CAP.data,
-    deadline = 60,
-    env = _TESTER_RECEIPT_CONTROL_CAP.env,
-    runner = "//packages/envoy/scripts:dispatch-build-test.sh",
-    services = ["postgres"],
-    tags = _TESTER_RECEIPT_UPGRADE_TAGS + [
-        "go-case-cap",
-        "manual",
-    ] + part_of("dispatch_tester_receipt_upgrade_inner"),
-)
+_TESTER_RECEIPT_CONTROL_ENVS = {
+    case: dict(
+        _TESTER_RECEIPT_UPGRADE_ENV,
+        DISPATCH_TESTER_RECEIPT_CASE = "main/" + case,
+    )
+    for case, _, _ in _TESTER_RECEIPT_CONTROLS
+}
 
-go_control_run_test(
-    name = "control_tester_receipt_upgrade_run",
-    size = "small",
-    timeout = "short",
-    deadline = 60,
-    env = _TESTER_RECEIPT_CONTROL_ENV,
-    filter = "TestWaitingTesterReceiptsAcrossBuilds/preview/recover_singleton",
-    library = "//packages/envoy/internal/dispatch/api/delivery",
-    message = "upgrade did not settle the original receipt at its proved tester head",
-    patch = "//tests/faults/infra-3570-testing-missing-state:4.patch",
-    services = ["postgres"],
-    tags = _TESTER_RECEIPT_UPGRADE_TAGS,
-    test = ":dispatch_tester_receipt_upgrade_for_control",
-)
+_TESTER_RECEIPT_CONTROL_CAPS = {
+    case: go_case_cap(
+        "dispatch_tester_receipt_%s_for_control" % case,
+        dict(
+            _TESTER_RECEIPT_CONTROL_ENVS[case],
+            GO_TEST_RUN_FROM_BAZEL = "1",
+        ),
+        _CURRENT_DATA + [
+            ":all_files",
+            ":dispatch_tester_receipt_upgrade_inner",
+            "//bazel/go:wrapper.sh",
+            _TESTER_RECEIPT_MAIN_WRITER,
+        ],
+        None,
+    )
+    for case, _, _ in _TESTER_RECEIPT_CONTROLS
+}
+
+[
+    service_runner_test(
+        name = "dispatch_tester_receipt_%s_for_control" % case,
+        size = "small",
+        timeout = "short",
+        args = [
+            "--declare",
+            "DISPATCH_TESTER_MAIN_WRITER=$(rlocationpath %s)" % _TESTER_RECEIPT_MAIN_WRITER,
+            "--wrapper",
+            "$(rootpath //bazel/go:wrapper.sh)",
+            "$(rootpath :dispatch_tester_receipt_upgrade_inner)",
+        ],
+        caller = "//packages/envoy/cmd/dispatch:dispatch_tester_receipt_%s_for_control" % case,
+        data = cap.data,
+        deadline = 60,
+        env = cap.env,
+        runner = "//packages/envoy/scripts:dispatch-build-test.sh",
+        services = ["postgres"],
+        tags = _TESTER_RECEIPT_UPGRADE_TAGS + [
+            "go-case-cap",
+            "manual",
+        ] + part_of("dispatch_tester_receipt_upgrade_inner"),
+    )
+    for case, cap in _TESTER_RECEIPT_CONTROL_CAPS.items()
+]
+
+[
+    go_control_run_test(
+        name = "control_tester_receipt_%s_run" % case,
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        env = _TESTER_RECEIPT_CONTROL_ENVS[case],
+        filter = "TestWaitingTesterReceiptsAcrossBuilds/main/" + case,
+        library = "//packages/envoy/internal/dispatch/workflowstore",
+        message = message,
+        patch = "//tests/faults/infra-3570-testing-missing-state:" + patch,
+        services = ["postgres"],
+        tags = _TESTER_RECEIPT_UPGRADE_TAGS,
+        test = ":dispatch_tester_receipt_%s_for_control" % case,
+    )
+    for case, patch, message in _TESTER_RECEIPT_CONTROLS
+]
 
 # keep
 dispatch_build_test(

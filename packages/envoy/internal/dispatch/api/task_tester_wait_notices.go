@@ -43,7 +43,7 @@ const (
 // yet. A reviewer's report also waits for checks, and an issue can lack a proven architect: the
 // role and architect tests here keep a pass from locking such an issue each minute, and
 // noticeTesterWaitsOf applies the whole rules (PlanTask.Testing, core.CurrentTaskArchitect).
-const testerWaitsOwed = `
+var testerWaitsOwed = `
 	from workflow_run_reports r
 	join issues i on i.key = r.issue_key
 	join workflow_task_slots s on s.issue_key = r.issue_key and s.attempt = r.run_id
@@ -61,6 +61,13 @@ const testerWaitsOwed = `
 		and exists (
 			select 1 from issue_role_session_holders h
 			where h.issue_key = r.issue_key and h.role = 'architect' and h.daemon_proven)
+		and not coalesce((
+			select h.state = 'closed'
+			from jsonb_to_record(l.placement) p(pull_request integer, repository_id bigint, pull_id bigint)
+			join pull_request_heads h on (h.number, h.pull_repository_id, h.pull_request_id) =
+				(p.pull_request, p.repository_id, p.pull_id)
+			order by h.event_at desc nulls last, h.repo collate "C" limit 1
+		), false)
 		and not exists (
 			select 1 from delivery_intents d where d.dedupe_id = '` + legionkit.LegacyTesterRerunNoticeKeyPrefix + `' || r.id::text)
 		and (not exists (
@@ -177,7 +184,7 @@ func (s *server) appendTesterWaitNotices(ctx context.Context, tx pgx.Tx, issue s
 		body := testerWaitNoticeBody(workflow, a, latest.Placement)
 		key := legionkit.TesterWaitNoticeKeyPrefix + a.Report.ID
 		if i := slices.IndexFunc(legacy, func(wait workflowstore.LegacyTesterHead) bool { return wait.Attempt == a }); i >= 0 {
-			if legacy[i].Recovered != "" {
+			if !legacy[i].NeedsNotice {
 				continue
 			}
 			body = legionkit.LegacyTesterHeadNoticeBody(legacy[i])

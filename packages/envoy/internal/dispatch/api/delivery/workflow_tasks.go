@@ -21,13 +21,13 @@ func (s *Server) ReadIssueWorkflow(ctx context.Context, key string) (answer legi
 }
 
 func settleLegacyTesterHeads(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, workflow *workflowstore.TaskWorkflow) ([]workflowstore.LegacyTesterHead, []model.Event, error) {
-	waits, err := workflow.RepairLegacyTesterHeads(ctx, tx)
+	waits, err := workflow.LegacyTesterHeads(ctx, tx)
 	if err != nil || len(waits) == 0 {
 		return nil, nil, err
 	}
-	var keys []string
+	keys := make([]string, 0, len(waits))
 	for _, wait := range waits {
-		if wait.Recovered == "" {
+		if wait.NeedsNotice {
 			keys = append(keys, legionkit.LegacyTesterHeadNoticeKey(wait))
 		}
 	}
@@ -48,7 +48,7 @@ func settleLegacyTesterHeads(ctx context.Context, tx pgx.Tx, broker *events.Brok
 	var notices []legionkit.TaskNoticeMessage
 	for _, wait := range waits {
 		key := legionkit.LegacyTesterHeadNoticeKey(wait)
-		if wait.Recovered == "" && !slices.Contains(sent, key) {
+		if wait.NeedsNotice && !slices.Contains(sent, key) {
 			notices = append(notices, legionkit.TaskNoticeMessage{Session: architect, DedupeID: key, Body: legionkit.LegacyTesterHeadNoticeBody(wait)})
 		}
 	}

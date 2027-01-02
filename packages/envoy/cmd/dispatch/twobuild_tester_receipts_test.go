@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -28,62 +29,52 @@ import (
 )
 
 const (
-	testerReceiptPreview = "1b35ef761d5b4e0cefc4d55b3bbbae9b18baecf8"
 	testerReceiptMain    = "378f70814524dc307c79d453b6d9f8e5797b6242"
 	testerReceiptLaunch  = apitest.TaskWorkflowHead
 	testerReceiptFirst   = apitest.LifecycleNextHead
 	testerReceiptLater   = "2222222222222222222222222222222222222222"
 	testerReceiptUnknown = "3333333333333333333333333333333333333333"
 	testerReceiptRepo    = apitest.SettlementRepo
-	testerReceiptAlias   = "acme/widgets-upgrade-renamed"
 	testerReceiptCheck   = "upgrade-proof"
 	testerReceiptWorker  = "session-upgrade-tester"
 	testerReceiptOwner   = "session-upgrade-architect"
 )
 
 type receiptUpgradeCase struct {
-	name                                 string
-	missing, multiple, unproved, settled bool
-	preColumn, formerFallback, apply     bool
+	name                                                                               string
+	missingHead, settled, preColumn, priorNotice, roll, candidateIntake, signedInitial bool
 }
 
 func TestWaitingTesterReceiptsAcrossBuilds(t *testing.T) {
 	t.Parallel()
 	selected := os.Getenv("DISPATCH_TESTER_RECEIPT_CASE")
-	found := false
-	for _, writer := range []struct {
-		name, variable, pin string
-		missing             []receiptUpgradeCase
-	}{
-		{"preview", "DISPATCH_TESTER_PREVIEW_WRITER", testerReceiptPreview, []receiptUpgradeCase{
-			{name: "recover_singleton", missing: true, apply: true},
-			{name: "recover_earliest", missing: true, multiple: true},
-			{name: "wait_without_proof", missing: true, unproved: true},
-		}},
-		{"main", "DISPATCH_TESTER_MAIN_WRITER", testerReceiptMain, []receiptUpgradeCase{
-			{name: "notify_for_unproved_launch", missing: true, formerFallback: true},
-		}},
-	} {
-		if selected != "" && !strings.HasPrefix(selected, writer.name+"/") {
-			continue
-		}
-		t.Run(writer.name, func(t *testing.T) {
-			old := openPinnedBuild(t, writer.variable, writer.pin, writer.name, writer.variable)
-			current := unstampedTwoBuildExecutable(t, "tester-receipt-upgrade")
-			cases := append(writer.missing, receiptUpgradeCase{name: "waiting_known"},
-				receiptUpgradeCase{name: "settled", settled: true}, receiptUpgradeCase{name: "pre_column_waiting", preColumn: true})
-			for _, test := range cases {
-				if selected != "" && selected != writer.name+"/"+test.name {
-					continue
+	t.Run("main", func(t *testing.T) {
+		const writer = "DISPATCH_TESTER_MAIN_WRITER"
+		old := openPinnedBuild(t, writer, testerReceiptMain, "main", writer)
+		current := unstampedTwoBuildExecutable(t, "tester-receipt-upgrade")
+		for _, tc := range []receiptUpgradeCase{
+			{name: "waiting_missing", missingHead: true},
+			{name: "waiting_known", roll: true, candidateIntake: true, signedInitial: true},
+			{name: "settled", settled: true, signedInitial: true},
+			{name: "pre_column_waiting", preColumn: true, signedInitial: true},
+			{name: "notify_for_unproved_launch", missingHead: true, priorNotice: true},
+			{name: "rolling_old_writer", missingHead: true, roll: true},
+			{name: "late_signed_replacement", missingHead: true, signedInitial: true},
+			{name: "late_signed_replacement_after_edit", missingHead: true, signedInitial: true},
+			{name: "closed_without_merge", roll: true, candidateIntake: true, signedInitial: true},
+			{name: "force_push_to_launch_revision", missingHead: true, roll: true, candidateIntake: true, signedInitial: true},
+		} {
+			if selected == "" || selected == "main/"+tc.name {
+				t.Run(tc.name, func(t *testing.T) { runTesterReceiptUpgrade(t, old, current, tc) })
+				if selected != "" {
+					return
 				}
-				found = true
-				t.Run(test.name, func(t *testing.T) { runTesterReceiptUpgrade(t, old, current, test) })
 			}
-		})
-	}
-	if selected != "" && !found {
-		t.Fatalf("unknown tester receipt case %q", selected)
-	}
+		}
+		if selected != "" {
+			t.Fatalf("unknown tester receipt case %q", selected)
+		}
+	})
 }
 
 type testerReceiptUpgrade struct {
@@ -121,52 +112,61 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	env["ENVOY_URL"] = listener.url
 	u.githubEnv(t, env)
 	env[createStagedSetting] = "1"
-	dispatchSlots.reserve(t, 1)
-	start := func(binary twoBuildExecutable) *dispatchProcess {
+	if test.name == "late_signed_replacement" || test.name == "late_signed_replacement_after_edit" {
+		env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1h"
+		env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1h"
+	}
+	slots := 1
+	if test.candidateIntake {
+		slots = 2
+	}
+	dispatchSlots.reserve(t, slots)
+	start := func(binary twoBuildExecutable, roles string) *dispatchProcess {
+		processEnv := maps.Clone(env)
+		if roles != "" {
+			processEnv["DISPATCH_ROLES"] = roles
+		}
 		process := startDispatchProcessWith(t, dsn, dispatchOptions{
-			Binary: binary.path, Env: env, NATSURL: natsURL, SkipProvision: true,
+			Binary: binary.path, Env: processEnv, NATSURL: natsURL, SkipProvision: true,
 			SigningKey: multiprocessSigningKey, ListedSettingsOnly: true,
 		})
 		logOutputOnFailure(t, binary.path, process)
 		process.waitHealthy(t)
 		return process
 	}
-	u.writer = start(old.executable())
+	var oldRoles string
+	if test.candidateIntake {
+		oldRoles = "api"
+	}
+	u.writer = start(old.executable(), oldRoles)
 	var health struct{ Commit string }
 	getJSON(t, u.writer, "/healthz", &health)
 	if health.Commit != old.commit {
 		t.Fatalf("writer announced commit %q, want %s", health.Commit, old.commit)
 	}
+	if test.roll {
+		page := lanePage(t)
+		requireLaneMigrate(t, db, page, startLaneMigrate(t, current, dsn, page, nil))
+	}
+	var reader *dispatchProcess
+	if test.candidateIntake {
+		reader = start(current, "")
+	}
 	u.accept(t, test)
-	wantDisposition := report.Accepted
-	if test.apply {
-		var applied report.Receipt
-		path := "/runs/" + u.receipt.Run + "/report-applications/" + u.receipt.ID
-		readTesterReceiptJSON(t, u.daemon(t, u.writer, http.MethodPut, path, nil), &applied)
-		if applied.ID != u.receipt.ID || applied.Status != report.Applied ||
-			!applied.ForLaunch(u.issue, u.receipt.Run, u.receipt.Launch, testerReceiptWorker) ||
-			!reflect.DeepEqual(applied.Facts, u.receipt.Facts) {
-			t.Fatalf("old writer applied %+v, want original accepted receipt %+v with disposition applied", applied, u.receipt)
-		}
-		wantDisposition = report.Applied
-		t.Logf("writer applied original receipt %s before the signed head arrived", applied.ID)
+	acceptedAt := u.acceptedAt(t, test.roll)
+	if test.name == "rolling_old_writer" {
+		u.requireUnmarkedReceipt(t)
 	}
 	baseline := u.attempt(t, u.writer)
-	if baseline.Report.Status != wantDisposition {
-		t.Fatalf("old writer returned disposition %s for receipt %s, want %s", baseline.Report.Status, u.receipt.ID, wantDisposition)
-	}
 	wantCommit, wantDecision := testerReceiptLaunch, report.TaskWaiting
-	if test.missing && !test.formerFallback {
-		wantCommit = ""
-	}
 	if test.settled {
 		wantDecision = report.TaskPass
 	}
 	if baseline.TestedCommit != wantCommit || baseline.Decision != wantDecision {
 		t.Fatalf("writer %s accepted receipt %s with %s at %q, want %s at %q", old.commit, u.receipt.ID, baseline.Decision, baseline.TestedCommit, wantDecision, wantCommit)
 	}
-	if test.missing && baseline.CheckSerial != 0 {
-		t.Fatalf("old writer recorded check serial %d without a head for receipt %s", baseline.CheckSerial, u.receipt.ID)
+	if !test.settled && baseline.CheckSerial != 0 {
+		t.Fatalf("old writer accepted the waiting receipt %s with check serial %d, want 0", u.receipt.ID, baseline.CheckSerial)
 	}
 	if test.preColumn {
 		tag, err := db.Pool.Exec(t.Context(), `
@@ -189,55 +189,30 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 			t.Fatalf("the pre-column receipt is %s at %q, want waiting without a tested commit", baseline.Decision, baseline.TestedCommit)
 		}
 	}
-	if test.formerFallback {
+	if test.priorNotice {
 		apitest.SeedExec(t, db, "make the accepted receipt old enough for the main writer's generic wait notice",
 			`update workflow_run_reports set received_at = clock_timestamp() - interval '11 minutes' where id = $1`, u.receipt.ID)
 		stop(t, u.writer)
-		u.writer = start(old.executable())
+		u.writer = start(old.executable(), oldRoles)
 		testwait.Until(t, "the main writer to store its generic wait notice after restarting", func() ([]testerReceiptNotice, bool) {
 			notices := u.notices(t)
 			return notices, len(notices) > 0
 		})
 	}
-	mainKnownHead := old.commit == testerReceiptMain && !test.missing && !test.preColumn && !test.settled
-	movedHead := test.missing || test.preColumn || mainKnownHead
-	secondMove := test.multiple || test.unproved || mainKnownHead
-	if movedHead {
-		prior := testerReceiptLaunch
-		if test.formerFallback {
-			prior = testerReceiptUnknown
+	if test.name == "late_signed_replacement" || test.name == "late_signed_replacement_after_edit" {
+		pushAt := u.observe(t, acceptedAt.Add(-20*time.Second), "synchronize", testerReceiptLaunch, testerReceiptFirst)
+		if !pushAt.Before(acceptedAt) {
+			t.Fatalf("signed replacement was at %s, want GitHub time before receipt acceptance at %s", pushAt, acceptedAt)
 		}
-		at := baseline.Report.ReceivedAt.UTC().Truncate(time.Second).Add(time.Second)
-		testwait.Eventually(t, "the clock to reach the first signed observation", func() bool { return !time.Now().Before(at) })
-		u.observe(t, at, testerReceiptRepo, "synchronize", prior, testerReceiptFirst)
-		if secondMove {
-			repo := testerReceiptRepo
-			if test.multiple {
-				repo = testerReceiptAlias
-			}
-			later := at.Add(time.Second)
-			testwait.Eventually(t, "the clock to reach the later signed observation", func() bool { return !time.Now().Before(later) })
-			u.observe(t, later, repo, "synchronize", testerReceiptFirst, testerReceiptLater)
+		u.requireFormerHeadTransaction(t, pushAt, true)
+		if test.name == "late_signed_replacement_after_edit" {
+			u.observe(t, pushAt.Add(time.Second), "edited", "", testerReceiptFirst)
+			u.requireFormerHeadTransaction(t, pushAt, false)
 		}
-	}
-	if test.missing && !test.formerFallback {
-		retained := apitest.CountRows(t, db, `select count(*) from pull_request_heads h join applied_deliveries d on d.xmin = h.xmin
-			where h.pull_repository_id = $1 and h.pull_request_id = $2 and h.head_sha = $3 and h.issue_key = $4
-			  and d.effect in ('pull_request_head', 'pull_request_event') and d.applied_at > $5`,
-			u.repoID, u.pullID, testerReceiptFirst, u.issue, *baseline.Report.ReceivedAt)
-		if test.unproved && retained != 0 || !test.unproved && retained != 1 {
-			t.Fatalf("fixture retained %d signed transactions proving its first usable head (overwritten=%t)", retained, test.unproved)
-		}
-	}
-	if test.formerFallback && apitest.CountRows(t, db, `select count(*) from pull_request_former_heads where lower(repo) = $1 and number = $2 and head_sha = $3`, testerReceiptRepo, u.pull, testerReceiptLaunch) != 0 {
-		t.Fatal("fixture retained the fallback launch revision as a former head")
 	}
 	oldNotices := u.notices(t)
-	if test.missing && len(oldNotices) != 1 {
-		t.Fatalf("old writer stored %d notices for receipt %s, want one to preserve", len(oldNotices), u.receipt.ID)
-	}
-	if test.formerFallback && !strings.Contains(oldNotices[0].Body, "still has no decision ten minutes after Dispatch received it") {
-		t.Fatalf("main writer's original notice is not its generic wait notice: %s", oldNotices[0].Body)
+	if test.priorNotice && (len(oldNotices) != 1 || !strings.Contains(oldNotices[0].Body, "still has no decision ten minutes after Dispatch received it")) {
+		t.Fatalf("main writer's original generic wait notice is missing or duplicated: %+v", oldNotices)
 	}
 	for _, notice := range oldNotices {
 		notice.awaitSend(t, listener)
@@ -245,64 +220,38 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	t.Logf("writer %s stored receipt %s at %q with decision %s and serial %d on database %s", old.commit, u.receipt.ID, baseline.TestedCommit, baseline.Decision, baseline.CheckSerial, db.Pool.Config().ConnConfig.Database)
 	stop(t, u.writer)
 
-	reader := start(current)
+	if reader == nil {
+		reader = start(current, "")
+	}
 	initial := u.attempt(t, reader)
-	if initial.Decision != baseline.Decision || initial.CheckSerial != baseline.CheckSerial || initial.Report.Status != wantDisposition {
+	if initial.Decision != baseline.Decision || initial.TestedCommit != baseline.TestedCommit ||
+		initial.CheckSerial != baseline.CheckSerial || initial.Report.Status != report.Accepted {
 		t.Fatalf("upgrade changed the original receipt's disposition, decision or serial before a check passed: %+v", initial)
 	}
-	if movedHead {
-		repo, newer := testerReceiptRepo, testerReceiptFirst
-		if secondMove {
-			newer = testerReceiptLater
-		}
-		if test.multiple {
-			repo = testerReceiptAlias
-		}
-		u.pass(t, reader, repo, newer)
+	if !test.settled {
+		u.addVerification(t, reader)
 	}
-	if test.unproved || test.formerFallback {
-		got := u.attempt(t, reader)
-		if got.Decision != report.TaskWaiting || got.TestedCommit != baseline.TestedCommit || got.CheckSerial != baseline.CheckSerial || got.PassStands {
-			t.Fatalf("unproved pull head changed the original waiting receipt: %+v", got)
-		}
-		u.requireNotice(t, test, oldNotices)
-	} else {
-		tested := testerReceiptLaunch
-		if test.missing {
-			tested = testerReceiptFirst
-		}
-		if test.multiple || !test.missing && !test.settled {
-			if before := u.attempt(t, reader); before.Decision != report.TaskWaiting || before.PassStands {
-				t.Fatalf("a different revision decided the waiting tester: %+v", before)
-			}
-			u.pass(t, reader, testerReceiptRepo, tested)
-		}
-		got := u.attempt(t, reader)
-		if got.Decision != report.TaskPass || got.TestedCommit != tested || !got.PassStands {
-			t.Fatalf("upgrade did not settle the original receipt at its proved tester head: got %s at %q with standing pass %t, want pass at %s", got.Decision, got.TestedCommit, got.PassStands, tested)
-		}
-		if test.settled && got.CheckSerial != baseline.CheckSerial || !test.settled && got.CheckSerial <= baseline.CheckSerial {
-			t.Fatalf("the original receipt's serial moved from %d to %d unexpectedly", baseline.CheckSerial, got.CheckSerial)
-		}
-	}
+	u.checkUpgrade(t, reader, test, acceptedAt, baseline, oldNotices)
 
 	finished := u.attempt(t, reader)
 	notices := u.notices(t)
-	if test.missing && !test.formerFallback && !reflect.DeepEqual(oldNotices, notices) {
-		t.Fatalf("upgrade changed the preview writer's notice: before %+v, after %+v", oldNotices, notices)
-	}
 	for _, notice := range notices {
 		notice.awaitSend(t, listener)
 	}
 	stop(t, reader)
-	reader = start(current)
+	reader = start(current, "")
 	defer stop(t, reader)
 	if replayed := u.submit(t, reader); !reflect.DeepEqual(replayed, u.receipt) {
 		t.Fatalf("replaying the accepted report returned %+v, want %+v", replayed, u.receipt)
 	}
+	apitest.SeedExec(t, db, "revisit the original receipt after replay", `select check_scope_owe_issue($1)`, u.issue)
+	u.awaitPullScope(t)
+	if test.name == "rolling_old_writer" {
+		u.requireUnmarkedReceipt(t)
+	}
 	got := u.attempt(t, reader)
 	if got.Decision != finished.Decision || got.TestedCommit != finished.TestedCommit || got.CheckSerial != finished.CheckSerial || got.PassStands != finished.PassStands ||
-		got.Report.Status != wantDisposition || !reflect.DeepEqual(u.notices(t), notices) {
+		got.Report.Status != report.Accepted || !reflect.DeepEqual(u.notices(t), notices) {
 		t.Fatalf("replay or restart changed decision, tested commit, check serial, or notices for receipt %s", u.receipt.ID)
 	}
 	for _, notice := range notices {
@@ -317,6 +266,158 @@ func runTesterReceiptUpgrade(t *testing.T, old previousBuild, current twoBuildEx
 	t.Logf("reader kept receipt %s with %s at %q and serial %d across restart", u.receipt.ID, got.Decision, got.TestedCommit, got.CheckSerial)
 }
 
+func (u *testerReceiptUpgrade) acceptedAt(t *testing.T, afterMigration bool) time.Time {
+	t.Helper()
+	var acceptedAt time.Time
+	var migratedAt *time.Time
+	var storedCommit string
+	err := u.db.Pool.QueryRow(t.Context(), `
+		select e.created_at, m.applied_at, coalesce(r.tested_commit, '')
+		from workflow_run_reports r
+		join events e on e.issue_key = r.issue_key and e.type = 'workflow.report.accepted'
+			and e.payload->>'receipt' = r.id::text and e.payload->>'run' = r.run_id::text
+		left join schema_migrations m on m.version = 20270102081024
+		where r.id = $1`, u.receipt.ID).Scan(&acceptedAt, &migratedAt, &storedCommit)
+	if err != nil {
+		t.Fatalf("read the old writer's stored acceptance of %s: %v", u.receipt.ID, err)
+	}
+	if storedCommit != testerReceiptLaunch {
+		t.Fatalf("old writer stored tested commit %q, want %q", storedCommit, testerReceiptLaunch)
+	}
+	if afterMigration && (migratedAt == nil || !acceptedAt.After(*migratedAt)) || !afterMigration && migratedAt != nil {
+		t.Fatalf("old writer accepted at %s, migration applied at %v, want acceptance after migration=%t", acceptedAt, migratedAt, afterMigration)
+	}
+	t.Logf("stored receipt %s was accepted at %s", u.receipt.ID, acceptedAt.UTC().Format(time.RFC3339Nano))
+	return acceptedAt.UTC()
+}
+
+func (u *testerReceiptUpgrade) requireUnmarkedReceipt(t *testing.T) {
+	t.Helper()
+	var unmarked bool
+	err := u.db.Pool.QueryRow(t.Context(),
+		`select awaiting_tested_pull_head is null from workflow_run_reports where id = $1`, u.receipt.ID).Scan(&unmarked)
+	if err != nil || !unmarked {
+		t.Fatalf("old receipt %s must keep its null tested-head marker: unmarked=%t, %v", u.receipt.ID, unmarked, err)
+	}
+}
+
+func (u *testerReceiptUpgrade) requireFormerHeadTransaction(t *testing.T, at time.Time, sameTransaction bool) {
+	t.Helper()
+	var storedAt time.Time
+	var same bool
+	err := u.db.Pool.QueryRow(t.Context(), `
+		select f.event_at, (f.xmin = h.xmin and h.head_before_sha = f.head_sha)
+		from pull_request_former_heads f join pull_request_heads h using (repo, number)
+		where h.pull_repository_id = $1 and h.pull_request_id = $2 and f.head_sha = $3`,
+		u.repoID, u.pullID, testerReceiptLaunch).Scan(&storedAt, &same)
+	if err != nil || !storedAt.Equal(at) || same != sameTransaction {
+		t.Fatalf("signed push evidence has time %s and shares the live row transaction=%t, want %s and %t: %v",
+			storedAt, same, at, sameTransaction, err)
+	}
+}
+
+func (u *testerReceiptUpgrade) checkUpgrade(t *testing.T, p *dispatchProcess, tc receiptUpgradeCase, acceptedAt time.Time, baseline workflowstore.TaskAttempt, oldNotices []testerReceiptNotice) {
+	t.Helper()
+	next := acceptedAt.Truncate(time.Second).Add(time.Second)
+	switch tc.name {
+	case "waiting_known", "pre_column_waiting", "closed_without_merge":
+		u.observe(t, next, "synchronize", testerReceiptLaunch, testerReceiptFirst)
+		other := testerReceiptFirst
+		if tc.name == "waiting_known" {
+			u.observe(t, next.Add(time.Second), "synchronize", testerReceiptFirst, testerReceiptLater)
+			u.observe(t, next.Add(2*time.Second), "edited", "", testerReceiptLater)
+			other = testerReceiptLater
+		}
+		u.pass(t, p, testerReceiptRepo, other)
+		u.requireWaiting(t, p, baseline, "a different revision decided the waiting tester")
+		if notices := u.notices(t); len(notices) != 0 {
+			t.Fatalf("a tester with a known revision got a notice before checks at that revision: %+v", notices)
+		}
+		if tc.name == "closed_without_merge" {
+			u.observe(t, next.Add(time.Second), "closed", "", testerReceiptFirst)
+			u.awaitPullScope(t)
+			got := u.attempt(t, p)
+			if got.Decision != report.TaskStale || got.TestedCommit != testerReceiptLaunch || got.CheckSerial != baseline.CheckSerial || got.PassStands {
+				t.Fatalf("closing the tested pull without a merge did not end the waiting receipt: %+v", got)
+			}
+			if notices := u.notices(t); len(notices) != 1 || !strings.Contains(notices[0].Body, "closed without a merge") ||
+				strings.Contains(notices[0].Body, "Rerun the test") {
+				t.Fatalf("closed pull should produce one closure notice: %+v", notices)
+			}
+			return
+		}
+		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+	case "waiting_missing", "notify_for_unproved_launch":
+		u.observe(t, next, "synchronize", testerReceiptUnknown, testerReceiptFirst)
+		u.pass(t, p, testerReceiptRepo, testerReceiptFirst)
+		u.requireWaiting(t, p, baseline, "an unproved pull head decided the waiting tester")
+		u.requireRerun(t, oldNotices)
+		return
+	case "rolling_old_writer":
+		u.observe(t, next, "opened", "", testerReceiptLaunch)
+		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+		u.requireWaiting(t, p, baseline, "a report accepted by the old writer after migration passed at an unproved launch revision")
+		u.requireRerun(t, oldNotices)
+		return
+	case "late_signed_replacement", "late_signed_replacement_after_edit":
+		u.requireFormerHeadTransaction(t, acceptedAt.Truncate(time.Second).Add(-20*time.Second), tc.name == "late_signed_replacement")
+		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+		u.requireWaiting(t, p, baseline, "a late signed replacement let the receipt pass at the launch revision")
+		u.requireRerun(t, oldNotices)
+		return
+	case "force_push_to_launch_revision":
+		replacedAt := u.observe(t, acceptedAt.Add(-20*time.Second), "synchronize", testerReceiptLaunch, testerReceiptFirst)
+		restoredAt := u.observe(t, next, "synchronize", testerReceiptFirst, testerReceiptLaunch)
+		if !replacedAt.Before(acceptedAt) || !restoredAt.After(acceptedAt) {
+			t.Fatalf("signed push to %s at %s, receipt acceptance at %s, and restoration to %s at %s are out of order",
+				testerReceiptFirst, replacedAt, acceptedAt, testerReceiptLaunch, restoredAt)
+		}
+		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
+		u.requireWaiting(t, p, baseline, "a force-push back to the launch revision decided the receipt")
+		notices := u.requireRerun(t, oldNotices)
+		u.observe(t, next.Add(time.Second), "synchronize", testerReceiptLaunch, testerReceiptLater)
+		u.awaitPullScope(t)
+		u.requireWaiting(t, p, baseline, "a later push made the restored launch revision decide the receipt")
+		if after := u.notices(t); !reflect.DeepEqual(notices, after) {
+			t.Fatalf("later push changed the notice for the restored revision: before %+v, after %+v", notices, after)
+		}
+		return
+	}
+
+	got := u.attempt(t, p)
+	if got.Decision != report.TaskPass || got.TestedCommit != testerReceiptLaunch || !got.PassStands {
+		t.Fatalf("upgrade did not settle the original receipt at its proved tester head: %+v", got)
+	}
+	if tc.settled && got.CheckSerial != baseline.CheckSerial || !tc.settled && got.CheckSerial <= baseline.CheckSerial {
+		t.Fatalf("the original receipt's serial moved from %d to %d unexpectedly", baseline.CheckSerial, got.CheckSerial)
+	}
+	if notices := u.notices(t); len(notices) != 0 {
+		t.Fatalf("passing tester receipt unexpectedly got an architect notice: %+v", notices)
+	}
+}
+
+func (u *testerReceiptUpgrade) requireWaiting(t *testing.T, p *dispatchProcess, baseline workflowstore.TaskAttempt, failure string) {
+	t.Helper()
+	got := u.attempt(t, p)
+	if got.Decision != report.TaskWaiting || got.TestedCommit != baseline.TestedCommit ||
+		got.CheckSerial != baseline.CheckSerial || got.PassStands {
+		t.Fatalf("%s: %+v", failure, got)
+	}
+}
+
+func (u *testerReceiptUpgrade) awaitPullScope(t *testing.T) {
+	t.Helper()
+	testwait.Eventually(t, "the new build to settle pull applicability for the receipt", func() bool {
+		return apitest.CountRows(t, u.db, `select count(*) from check_state_pull_scope_owed where issue_key = $1`, u.issue) == 0
+	})
+}
+
+func (u *testerReceiptUpgrade) addVerification(t *testing.T, p *dispatchProcess) {
+	t.Helper()
+	p.call(t, http.MethodPost, "/api/v1/issues/"+u.issue+"/artifacts",
+		jsonBody(t, map[string]string{"name": "verification.md", "content": apitest.CheckStatesBlock(testerReceiptCheck, apitest.CiCheckOrdinary, "Verify the tested pull.")}), http.StatusCreated)
+}
+
 func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) {
 	t.Helper()
 	p := u.writer
@@ -325,11 +426,11 @@ func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) {
 	var issue struct{ Key string }
 	readTesterReceiptJSON(t, p.call(t, http.MethodPost, "/api/v2/issues", jsonBody(t, map[string]string{"project": u.project, "title": "Tester receipt upgrade", "spec": "Verify the bound tester."}), http.StatusCreated), &issue)
 	u.issue = issue.Key
-	if test.missing {
+	if test.signedInitial {
+		u.observe(t, time.Now().Add(-time.Minute), "opened", "", testerReceiptLaunch)
+	} else {
 		apitest.WriteHead(t, u.db, testerReceiptRepo, u.pull, testerReceiptLaunch, "open", u.issue)
 		apitest.VerifyFixturePullRepository(t, u.db, testerReceiptRepo, u.pull)
-	} else {
-		u.observe(t, time.Now().UTC().Add(-time.Minute), testerReceiptRepo, "opened", "", testerReceiptLaunch)
 	}
 	u.daemon(t, p, http.MethodPut, "/plans/"+uuid.NewString(), map[string]any{
 		"source": "default", "generation": 1, "tasks": []map[string]any{
@@ -358,16 +459,16 @@ func (u *testerReceiptUpgrade) accept(t *testing.T, test receiptUpgradeCase) {
 	if place == nil || place.RepositoryID != u.repoID || place.PullID != u.pullID || place.Revision != testerReceiptLaunch {
 		t.Fatalf("old build confirmed %+v, want the exact pull IDs at the checkout revision", place)
 	}
-	if test.missing {
-		apitest.SeedExec(t, u.db, "remove the temporary launch observation before accepting the report", `delete from pull_request_heads where repo = $1 and number = $2`, testerReceiptRepo, u.pull)
-		testwait.Eventually(t, "the old writer to drop check states for the absent pull head", func() bool {
+	if test.missingHead {
+		apitest.SeedExec(t, u.db, "remove the launch observation before accepting the report",
+			`delete from pull_request_heads where pull_repository_id = $1 and pull_request_id = $2`, u.repoID, u.pullID)
+		testwait.Eventually(t, "check states for the absent pull head to disappear", func() bool {
 			return apitest.CountRows(t, u.db, `select count(*) from check_state_sets where issue_key = $1 and repo = $2 and head_sha = $3`,
 				u.issue, testerReceiptRepo, testerReceiptLaunch) == 0
 		})
 	}
-	p.call(t, http.MethodPost, "/api/v1/issues/"+u.issue+"/artifacts",
-		jsonBody(t, map[string]string{"name": "verification.md", "content": apitest.CheckStatesBlock(testerReceiptCheck, apitest.CiCheckOrdinary, "Verify the tested pull.")}), http.StatusCreated)
 	if test.settled {
+		u.addVerification(t, p)
 		u.pass(t, p, testerReceiptRepo, testerReceiptLaunch)
 	}
 	u.receipt.Run = grant.Attempt
@@ -500,51 +601,73 @@ func (u *testerReceiptUpgrade) notices(t *testing.T) []testerReceiptNotice {
 	return notices
 }
 
-func (u *testerReceiptUpgrade) requireNotice(t *testing.T, test receiptUpgradeCase, old []testerReceiptNotice) {
+func (u *testerReceiptUpgrade) requireRerun(t *testing.T, old []testerReceiptNotice) []testerReceiptNotice {
 	t.Helper()
-	notices := u.notices(t)
-	if !test.formerFallback {
-		if !reflect.DeepEqual(old, notices) {
-			t.Fatalf("upgrade changed the existing architect notice: before %+v, after %+v", old, notices)
-		}
-		return
+	notices := testwait.Until(t, "the architect's notice that the tester needs to rerun", func() ([]testerReceiptNotice, bool) {
+		got := u.notices(t)
+		return got, len(got) > len(old)
+	})
+	if len(notices) != len(old)+1 {
+		t.Fatalf("upgrade did not add one rerun notice: before %+v, after %+v", old, notices)
 	}
-	if len(notices) != 2 || !slices.Contains(notices, old[0]) {
-		t.Fatalf("upgrade did not preserve the generic architect notice and add one rerun notice: before %+v, after %+v", old, notices)
+	for _, notice := range old {
+		if !slices.Contains(notices, notice) {
+			t.Fatalf("upgrade lost the original architect notice: before %+v, after %+v", old, notices)
+		}
 	}
 	for _, notice := range notices {
-		if notice == old[0] {
+		if slices.Contains(old, notice) {
 			continue
 		}
-		body := strings.ToLower(notice.Body)
-		for _, expected := range []string{"task `test`", fmt.Sprintf("%s#%d", testerReceiptRepo, u.pull), testerReceiptLaunch, "rerun"} {
-			if !strings.Contains(body, expected) {
-				t.Fatalf("architect's rerun notice did not name %q: %s", expected, notice.Body)
+		for _, expected := range []string{
+			"task `test`", fmt.Sprintf("%s#%d", testerReceiptRepo, u.pull),
+			fmt.Sprintf("Dispatch cannot show that `%s` was the head of that pull request when the report arrived.", testerReceiptLaunch),
+			"Rerun the test",
+		} {
+			if !strings.Contains(notice.Body, expected) {
+				t.Fatalf("architect's rerun notice did not include %q: %s", expected, notice.Body)
 			}
 		}
 	}
+	return notices
 }
 
 const testerReceiptWebhookSecret = "tester-receipt-upgrade-webhook"
 
-func (u *testerReceiptUpgrade) observe(t *testing.T, at time.Time, repo, action, before, head string) {
+func (u *testerReceiptUpgrade) observe(t *testing.T, at time.Time, action, before, head string) time.Time {
 	t.Helper()
+	at = at.UTC().Truncate(time.Second)
+	testwait.Eventually(t, "the clock to reach the signed pull event", func() bool { return !time.Now().Before(at) })
+	const repo = testerReceiptRepo
+	state := "open"
+	if action == "closed" {
+		state = "closed"
+	}
 	owner, name, _ := strings.Cut(repo, "/")
 	repository := map[string]any{"id": u.repoID, "full_name": repo, "name": name, "owner": map[string]any{"login": owner}}
 	pull := map[string]any{
-		"id": u.pullID, "number": u.pull, "state": "open", "title": "Test the bound pull", "body": "Dispatch: " + u.issue,
+		"id": u.pullID, "number": u.pull, "state": state, "title": "Test the bound pull", "body": "Dispatch: " + u.issue,
 		"html_url": fmt.Sprintf("https://github.com/%s/pull/%d", repo, u.pull),
 		"user":     map[string]any{"login": "example-author"}, "updated_at": at.UTC().Format(time.RFC3339),
 		"head": map[string]any{"sha": head, "ref": "legion/work", "repo": repository},
 		"base": map[string]any{"sha": testerReceiptUnknown, "ref": "main", "repo": repository},
 	}
+	if action == "edited" {
+		pull["title"] = "Updated pull request title"
+	}
+	if state == "closed" {
+		pull["closed_at"] = at.Format(time.RFC3339)
+		pull["merged"] = false
+	}
 	payload := jsonBody(t, map[string]any{"action": action, "number": u.pull, "repository": repository, "pull_request": pull, "before": before})
 	apitest.PostSignedDelivery(t, u.signed, testerReceiptWebhookSecret, "pull_request", uuid.NewString(), []byte(payload), nil)
-	testwait.Until(t, "the old writer to store signed head "+head, func() (string, bool) {
+	testwait.Until(t, "Dispatch to store the signed "+action+" event at "+head, func() (string, bool) {
 		got, err := workflowstore.ReadTaskPullHead(t.Context(), u.db.Pool, repo, u.pull)
-		return fmt.Sprintf("%+v (%v)", got, err), err == nil && got.Head == head && got.RepositoryID == u.repoID && got.PullRequestID == u.pullID
+		return fmt.Sprintf("%+v (%v)", got, err), err == nil && got.Head == head && got.State == state &&
+			got.EventAt != nil && got.EventAt.Equal(at) && got.RepositoryID == u.repoID && got.PullRequestID == u.pullID
 	})
-	t.Logf("old writer acknowledged signed %s for %s#%d from %s to %s at %s", action, repo, u.pull, before, head, at.UTC().Format(time.RFC3339))
+	t.Logf("Dispatch recorded signed %s for %s#%d from %s to %s at %s", action, repo, u.pull, before, head, at.Format(time.RFC3339))
+	return at
 }
 
 func (u *testerReceiptUpgrade) githubEnv(t *testing.T, env map[string]string) {
@@ -557,12 +680,12 @@ func (u *testerReceiptUpgrade) githubEnv(t *testing.T, env map[string]string) {
 		w.Header().Set("Content-Type", "application/json")
 		var answer any
 		switch r.URL.Path {
-		case "/repos/" + testerReceiptRepo + "/installation", "/repos/" + testerReceiptAlias + "/installation":
+		case "/repos/" + testerReceiptRepo + "/installation":
 			answer = map[string]any{"id": apitest.TourInstallation, "app_slug": "upgrade-fixture", "permissions": map[string]string{"pull_requests": "read", "metadata": "read"}}
 		case fmt.Sprintf("/app/installations/%d/access_tokens", apitest.TourInstallation):
 			w.WriteHeader(http.StatusCreated)
 			answer = map[string]any{"token": "ghs_upgrade_fixture", "expires_at": time.Now().UTC().Add(time.Hour).Format(time.RFC3339)}
-		case "/repos/" + testerReceiptRepo, "/repos/" + testerReceiptAlias:
+		case "/repos/" + testerReceiptRepo:
 			answer = repository(strings.TrimPrefix(r.URL.Path, "/repos/"))
 		default:
 			w.WriteHeader(http.StatusNotFound)

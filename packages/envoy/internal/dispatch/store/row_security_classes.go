@@ -518,6 +518,7 @@ var RowSecurityClasses = RowSecurityList{
 	"outbox_kept_expiry_cursor":                {Class: RowSecurityNone},
 	"people":                                   {Class: RowSecurityNone},
 	"podview_metric_refreshes":                 {Class: RowSecurityNone},
+	"pull_request_head_movements":              {Class: RowSecurityServer, Holds: "the times and revisions of head movements of a pull request"},
 	"release_pass_receipts":                    {Class: RowSecurityNone},
 	"schema_migrations":                        {Class: RowSecurityNone},
 	"search_text_versions_fill":                {Class: RowSecurityNone, Surface: "content"},

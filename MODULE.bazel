@@ -718,10 +718,6 @@ dispatch_release_sources.release(
     commit = "a1e28d8b4f2ccc2dbd8b499c16e89eaff108e5e7",
 )
 dispatch_release_sources.release(
-    name = "dispatch_tester_preview_writer_source",
-    commit = "1b35ef761d5b4e0cefc4d55b3bbbae9b18baecf8",
-)
-dispatch_release_sources.release(
     name = "dispatch_tester_main_writer_source",
     commit = "378f70814524dc307c79d453b6d9f8e5797b6242",
 )
@@ -737,7 +733,6 @@ use_repo(
     "dispatch_release_one_source",
     "dispatch_rollback_floor_release_source",
     "dispatch_tester_main_writer_source",
-    "dispatch_tester_preview_writer_source",
     "dispatch_upgrade_older_writer_source",
     "dispatch_upgrade_newer_writer_source",
 )

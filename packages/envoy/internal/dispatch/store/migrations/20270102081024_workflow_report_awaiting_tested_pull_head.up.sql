@@ -2,7 +2,7 @@
 -- to record that head. An older receipt without a tested commit keeps its launch revision.
 set local lock_timeout = '500ms';
 lock table only public.workflow_run_reports in access exclusive mode nowait;
-alter table public.workflow_run_reports add column awaiting_tested_pull_head boolean not null default false;
+alter table public.workflow_run_reports add column awaiting_tested_pull_head boolean;
 do $$
 begin
   if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then

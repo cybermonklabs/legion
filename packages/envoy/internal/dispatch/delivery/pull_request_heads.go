@@ -443,6 +443,9 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 	if err != nil {
 		return headWritten{}, err
 	}
+	if err := recordSignedHeadMovement(ctx, tx, head); err != nil {
+		return headWritten{}, fmt.Errorf("record the signed head movement of %s#%d: %w", head.Repo, head.Number, err)
+	}
 	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
@@ -513,6 +516,27 @@ func upsertPullRequestHeadInTx(ctx context.Context, tx pgx.Tx, broker *events.Br
 		}
 	}
 	return written, nil
+}
+
+func recordSignedHeadMovement(ctx context.Context, tx pgx.Tx, h PullRequestHead) error {
+	if !h.signedMovement || deliveryIDOf(ctx) == "" || h.PullRepositoryID <= 0 || h.PullRequestID <= 0 ||
+		!commitid.Valid(h.HeadSHA) || commitid.Zero(h.HeadSHA) {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		with movement as (
+			insert into pull_request_head_movements
+				(repository_id, pull_id, number, event_at, head_sha, before_sha, signed, starts_lifetime)
+			values ($1, $2, $3, $4, $5, $6, true, $7)
+			on conflict do nothing
+			returning 1
+		)
+		select set_config('dispatch.signed_pull_head_movement',
+			case when exists (select from movement)
+				then jsonb_build_array($1::bigint, $2::bigint, $3::integer, $4::timestamptz, $5::text)::text
+				else '' end, true)`,
+		h.PullRepositoryID, h.PullRequestID, h.Number, h.EventAt, h.HeadSHA, h.Before, h.startsLifetime)
+	return err
 }
 
 const endCommitReadMark = `delete from pull_request_commit_read_heads where repo = lower($1) and number = $2`

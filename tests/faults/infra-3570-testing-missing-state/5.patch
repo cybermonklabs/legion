@@ -1,0 +1,9 @@
+Fault 5 selects earlier-writer receipts by migration time instead of by their marker.
+Expect: a report accepted by the old writer after migration passed at an unproved launch revision
+--- a/packages/envoy/internal/dispatch/workflowstore/task_legacy_tester_heads.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_legacy_tester_heads.go
+@@ -59,3 +59,3 @@
+-const legacyTesterAcceptanceWindow = `e.created_at >= tested.applied_at and r.awaiting_tested_pull_head is null`
++const legacyTesterAcceptanceWindow = `e.created_at >= tested.applied_at and e.created_at < (select applied_at from schema_migrations where version = 20270102081024)`
+ 
+ var legacyTesterLaunchHeadRecorded = `exists (

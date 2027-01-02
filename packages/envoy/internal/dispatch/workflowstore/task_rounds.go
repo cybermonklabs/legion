@@ -195,7 +195,7 @@ func (w *TaskWorkflow) RecordTaskDecision(ctx context.Context, tx pgx.Tx, a *Tas
 	}
 	if _, err := tx.Exec(ctx, `update workflow_run_reports set task_decision = $2, check_serial = nullif($3, 0),
 		tested_commit = coalesce(tested_commit, nullif($4, '')), checks_not_passed = $5,
-		awaiting_tested_pull_head = $6 where id = $1`,
+		awaiting_tested_pull_head = case when awaiting_tested_pull_head is not null then $6::boolean end where id = $1`,
 		r.ID, decision, serial, tested.Head, tested.NotPassed, tested.AwaitingPullHead); err != nil {
 		return err
 	}

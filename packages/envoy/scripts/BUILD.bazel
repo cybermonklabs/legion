@@ -1030,20 +1030,14 @@ filegroup(
     ]
 ]
 
-[
-    dispatch_release_build(
-        name = "dispatch_tester_%s_writer" % build,
-        commit = commit,
-        recipe = dispatch_release_recipe("dispatch_tester_%s_writer_source" % build),
-        source = "@dispatch_tester_%s_writer_source//:release" % build,
-        tags = ["manual"],
-        visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
-    )
-    for build, commit in [
-        ("main", "378f70814524dc307c79d453b6d9f8e5797b6242"),
-        ("preview", "1b35ef761d5b4e0cefc4d55b3bbbae9b18baecf8"),
-    ]
-]
+dispatch_release_build(
+    name = "dispatch_tester_main_writer",
+    commit = "378f70814524dc307c79d453b6d9f8e5797b6242",
+    recipe = dispatch_release_recipe("dispatch_tester_main_writer_source"),
+    source = "@dispatch_tester_main_writer_source//:release",
+    tags = ["manual"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
+)
 
 dispatch_release_build(
     name = "dispatch_release_one_base_release",
