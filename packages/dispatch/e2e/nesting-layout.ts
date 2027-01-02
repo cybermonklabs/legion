@@ -279,6 +279,14 @@ export interface LayoutPage {
   readonly page: Page;
 }
 
+const heldIssueLists = new WeakMap<Page, () => void>();
+
+export async function letIssueListsArrive(page: Page, editor: Locator): Promise<void> {
+  heldIssueLists.get(page)?.();
+  await expect(editor.locator('[role="status"][aria-busy="true"]')).toHaveCount(0);
+  await activityAfterFrames(page);
+}
+
 export async function openLayoutPage(
   browser: Browser,
   viewport: Viewport,
@@ -287,7 +295,10 @@ export async function openLayoutPage(
   const context = await asUser(browser, "alice", { viewport });
   const page = await context.newPage();
   await page.route(/IssueQueryTable/, async (route) => {
-    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await new Promise<void>((resolve) => {
+      heldIssueLists.set(page, resolve);
+      setTimeout(resolve, 2000);
+    });
     await route.continue();
   });
   await page.addInitScript(() => {
