@@ -53,7 +53,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 				if rr.Code != http.StatusOK {
 					t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
 				}
-				if got := harness.sessions.LastSeen(t.Context(), id); got != heartbeat.UnixMilli() {
+				if got := harness.sessions.LastSeenEntry(t.Context(), id).UpdatedAt; got != heartbeat.UnixMilli() {
 					t.Fatalf("LastSeen after clean stop = %d; want %d", got, heartbeat.UnixMilli())
 				}
 			}
@@ -62,8 +62,8 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			sessionClock.Set(passTime)
 			if row == "gone entry still held" {
 				entry, err := harness.sessions.Get(id)
-				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeen(t.Context(), id) != 0 {
-					t.Fatalf("fixture must hold the gone entry but no departed heartbeat: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeen(t.Context(), id))
+				if err != nil || entry.UpdatedAt != heartbeat.UnixMilli() || harness.sessions.LastSeenEntry(t.Context(), id).UpdatedAt != 0 {
+					t.Fatalf("fixture must hold the gone entry but no departed heartbeat: %+v, %v, LastSeen %d", entry, err, harness.sessions.LastSeenEntry(t.Context(), id).UpdatedAt)
 				}
 			}
 			ctx, cancel := context.WithCancel(testwait.Context(t))

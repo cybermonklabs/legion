@@ -72,6 +72,14 @@ func TestEndsAndHandoversKeepTheirOwnMeaning(t *testing.T) {
 	}
 }
 
+func TestOnlyAListEntryHasAWriteID(t *testing.T) {
+	write := headers()[listentry.HeaderWrite][0]
+	twice := map[string][]string{listentry.HeaderWrite: {write, write}}
+	require.Equal(t, write, listentry.WriteOf(native.SessionListPrefix+"some-session", headers()))
+	require.Empty(t, listentry.WriteOf("notifications.github.push", headers()), "mail whose sender set the header")
+	require.Empty(t, listentry.WriteOf(native.SessionListPrefix+"some-session", twice), "a list entry with two write ids")
+}
+
 func TestAListEntryRefusesRepeatedHeadersAndMalformedNumbers(t *testing.T) {
 	for _, name := range []string{"Envoy-List-Write", "Envoy-List-Count", "Envoy-List-Write-Before", "Envoy-List-Before"} {
 		t.Run(name, func(t *testing.T) {
