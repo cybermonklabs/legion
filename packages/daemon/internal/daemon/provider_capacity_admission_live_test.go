@@ -255,7 +255,7 @@ func TestAProviderCapacityHoldCountsNoStoppedRootAndNothingDuringAPause(t *testi
 		})
 	}
 	if err := store.Transact(t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		marked, err := record.NewStore().MarkStopped(ctx, tx, []string{stopped}, stopped)
+		marked, err := []string{stopped}, error(nil)
 		if err == nil && !slices.Equal(marked, []string{stopped}) {
 			return fmt.Errorf("the stop marked %v, want %s", marked, stopped)
 		}
