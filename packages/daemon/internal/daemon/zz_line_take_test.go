@@ -112,6 +112,7 @@ var lineRows = []lineRow{
 	{"q4", "rootplannedpaused", "B2: as q3, and the project was paused before the stop and is resumed after the start", ""},
 	{"q5", "rootplanstopped", "B1, second variant: the wait stopped the root's planner in its turn; straight", ""},
 	{"q6", "rootplannednohead", "as q3, and the planner's report had no head, so it went with no commit", ""},
+	{"q7", "rootwaits", "as q1, and a person puts the label legion on the child in Dispatch after the old daemon stopped and before the new one boots", "labelchild"},
 }
 
 func TestLineTake(t *testing.T) {
@@ -181,6 +182,13 @@ func takeTheLine(t *testing.T, id, store, name, restart string) {
 			k.note("BY HAND what a deployment holds already, %d rows: %.110s", tag.RowsAffected(), statement)
 		}
 		if rootStands(k.stands) {
+			if restart == "labelchild" {
+				status, body := k.r.dispatchRequest(http.MethodPatch, "/api/v1/issues/"+k.r.key, map[string]any{"labels": []string{"legion"}}, "X-Dispatch-User", "step-records")
+				k.note("ROOT LABEL a person puts the label legion on the child %s before the boot: %d %.300s", k.r.key, status, body)
+				if status != http.StatusOK {
+					t.Fatalf("the label on %s = %d %s", k.r.key, status, body)
+				}
+			}
 			k.rootFacts("before the boot")
 			return
 		}
