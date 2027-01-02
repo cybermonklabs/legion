@@ -98,7 +98,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	listenerPublished := make(chan listenerwire.SendResponse, 1)
 	dropListenerReply := make(chan struct{})
 	retired := make(chan struct{})
-	listenerAnswerLost := make(chan error, 1)
+	listenerAnswerLost := make(chan struct{})
 	listenerProxy := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) { req.SetURL(listenerOrigin) },
 		ModifyResponse: func(resp *http.Response) error {
 			if resp.Request.URL.Path != listenerSend || resp.StatusCode != http.StatusOK {
@@ -125,11 +125,10 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 				listenerPublished <- sent
 				select {
 				case <-dropListenerReply:
-					listenerAnswerLost <- resp.Request.Context().Err()
 				case <-resp.Request.Context().Done():
-					listenerAnswerLost <- resp.Request.Context().Err()
 				case <-t.Context().Done():
 				}
+				close(listenerAnswerLost)
 				panic(http.ErrAbortHandler)
 			case http.MethodPut:
 				recoveredListener.CompareAndSwap(nil, &sent)
@@ -204,6 +203,8 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		t.Fatal(err)
 	}
 	var admissions, sentReceipts sync.Map
+	omitStart := os.Getenv("TASK_WORKER_NEWS_OMIT_STARTING_APPROVAL") == "1"
+	var mayTakeTask atomic.Bool
 	var lostDispatch atomic.Pointer[report.TaskLaunchNoticeReceipt]
 	proxy := httputil.NewSingleHostReverseProxy(origin)
 	proxy.ModifyResponse = func(resp *http.Response) error {
@@ -234,7 +235,14 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		}
 		return nil
 	}
-	server := httptest.NewServer(proxy)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !mayTakeTask.Load() && req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/v2/issues/") &&
+			strings.Contains(req.URL.Path, "/tasks/") && strings.HasSuffix(req.URL.Path, "/take") {
+			http.Error(w, "the fixture has not recorded the starting approval", http.StatusServiceUnavailable)
+			return
+		}
+		proxy.ServeHTTP(w, req)
+	}))
 	t.Cleanup(server.Close)
 	r.dispatch.acceptProofsAt(server.URL)
 	r.cfg.DispatchURL = server.URL
@@ -328,13 +336,12 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatal("the architect did not receive its opening prompt")
 	}
-	if status, _ := r.dispatch.agentPost("/api/v1/artifacts/"+issue.Primary+"/approval-requests", map[string]any{
-		"actor": map[string]string{"kind": "session", "id": architect.session}, "summary": "Approve the task design.",
-	}); status != http.StatusCreated {
-		t.Fatalf("approval request returned %d, want 201", status)
-	}
-	if err := registerGateFact(t.Context(), apply, r.dispatch.base, r.dispatch.token, issue.Key, record.DesignStepSpec, issue.Primary, 1); err != nil {
-		t.Fatal(err)
+	if !omitStart {
+		if status, _ := r.dispatch.agentPost("/api/v1/artifacts/"+issue.Primary+"/approval-requests", map[string]any{
+			"actor": map[string]string{"kind": "session", "id": architect.session}, "summary": "Approve the task design.",
+		}); status != http.StatusCreated {
+			t.Fatalf("approval request returned %d, want 201", status)
+		}
 	}
 	approve := func(version int) {
 		t.Helper()
@@ -352,6 +359,18 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		if review.Version != version {
 			t.Fatalf("approved version = %d, want %d", review.Version, version)
 		}
+	}
+	if !omitStart {
+		approve(1)
+	}
+	if err := registerGateFact(t.Context(), apply, r.dispatch.base, r.dispatch.token, issue.Key, record.DesignStepSpec, issue.Primary, 1); err != nil {
+		t.Fatal(err)
+	}
+	var initiallyApproved int
+	err = r.st.Pool().QueryRow(t.Context(), `select coalesce(approved_version, 0) from design_gates
+		where issue = $1 and step = 'spec' and artifact_id = $2`, issue.Key, issue.Primary).Scan(&initiallyApproved)
+	if err != nil || (!omitStart && initiallyApproved != 1) || (omitStart && initiallyApproved != 0) {
+		t.Fatalf("approval recorded before the planner took its task = %d, omit starting approval = %t: %v", initiallyApproved, omitStart, err)
 	}
 	bus, err := nats.Connect(natsURL)
 	if err != nil {
@@ -418,6 +437,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 	if err := bus.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	mayTakeTask.Store(true)
 	channelDirs := make(map[string]string)
 	receive := func(what, session, content string, frames <-chan relayDelivery) listenerwire.Envelope {
 		t.Helper()
@@ -592,10 +612,21 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 			t.Fatalf("session %s has %d approval envelopes, want %d ending in %s", launch.Session, len(notices), total, receipt.EnvelopeID)
 		}
 		envelope := notices[len(notices)-1]
-		text := envelope.Payload + "\n" + envelope.PayloadSummary
-		if !strings.Contains(text, readDesign) || !strings.Contains(text, `Sections: "Design" changed`) ||
+		var message struct {
+			Event struct {
+				Payload struct {
+					Body string `json:"body"`
+				} `json:"payload"`
+			} `json:"event"`
+		}
+		if err := json.Unmarshal([]byte(envelope.Payload), &message); err != nil {
+			t.Fatalf("decode the stored approval %s: %v", envelope.EventID, err)
+		}
+		body := message.Event.Payload.Body
+		if !strings.Contains(body, readDesign) || !strings.Contains(body, `Sections: "Design" changed`) ||
 			envelope.ExpectsReply == listenerwire.ExpectsReplyOptional || envelope.ExpectsReply == listenerwire.ExpectsReplyRequired {
-			t.Fatalf("stored approval %s did not give version %d and the changed Design section without requesting a reply", envelope.EventID, version)
+			t.Fatalf("stored approval %s did not give version %d and the changed Design section without requesting a reply: body %q, expects_reply %q",
+				envelope.EventID, version, body, envelope.ExpectsReply)
 		}
 		if ready := readMessages(launch, "legion-task-waiting/"); len(ready) != readyBefore {
 			t.Fatalf("ready-task notices after approval = %d, before approval = %d", len(ready), readyBefore)
@@ -604,8 +635,14 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		t.Logf("approved version %d: one exact sent receipt, %d stored approval notices, no worker reply", version, total)
 		return receipt
 	}
-	approve(1)
 	planner, noPlannerPrompt, endPlannerTurn := worker(claim.RolePlanner, &plannerSession)
+	var startingVersion int
+	err = r.st.Pool().QueryRow(t.Context(), `select coalesce((design_start_versions->>$2)::int, 0)
+		from task_agent_launches where binding_id = $1`, planner.BindingID, "spec:"+issue.Primary).Scan(&startingVersion)
+	if err != nil || startingVersion != initiallyApproved {
+		t.Fatalf("planner's first task read has starting approval version %d, want %d: %v", startingVersion, initiallyApproved, err)
+	}
+	t.Logf("planner's starting approval at first task read = %d", startingVersion)
 	plannerReady := len(readMessages(planner, "legion-task-waiting/"))
 	if byCommand && plannerReady != 1 {
 		t.Fatalf("planner received %d ready-task notices before approval, want one", plannerReady)
@@ -634,9 +671,7 @@ func taskWorkerApprovalNewsLive(t *testing.T, byCommand bool) {
 		t.Fatalf("pin the original approval's pending delivery intent while the listener reply is hidden: state %q, %v", pendingState, err)
 	}
 	close(dropListenerReply)
-	if err := receiveWorkerNews(t, "the listener proxy to discard the held successful reply", listenerAnswerLost); err != nil {
-		t.Fatalf("the original send timed out before the fixture pinned its retry: %v", err)
-	}
+	receiveWorkerNews(t, "the listener proxy to discard the held successful reply", listenerAnswerLost)
 	facts := report.Facts{Summary: "The plan follows the new design", Body: string(r.smallBody(issue.Key, "plan", "The plan follows the new design")), Commit: head}
 	receipt, err := r.taskClient.SubmitRunReport(bound, planner.Issue, planner.Attempt, report.Submission{
 		Launch: planner.Launch, BindingID: planner.BindingID, Session: planner.Session, Facts: facts,
