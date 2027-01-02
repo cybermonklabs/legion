@@ -580,6 +580,40 @@ func TestARouteThatDispatchCannotStoreIsLeftOutOnTheLastTry(t *testing.T) {
 	}
 }
 
+// The row of a filed issue is done and counts its own tries for the issue's route, which three tries
+// of a change do not bound: a row done after its third try is still sent for its route, and the
+// route is made.
+func TestAFiledIssueDoneAfterThreeTriesIsStillSentForItsRoute(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "The ferry's watch")
+	id := strings.TrimPrefix(w.Ask(t, fileIssueInput(newIssueWords, &apiMoveGoing.GoingContextInputForTest{Project: apitest.CommandWitnessProject})), apitest.CommandBarRuns+"/")
+	client, request := testserver.E4Lease(t, w.Server, id)
+	request.Proposal = &agentwire.PlanProposal{Summary: "File one issue", Filed: true,
+		Changes: []agentwire.PlanChange{fileIssueCall(t, map[string]any{"title": newIssueTitle, "project": apitest.CommandWitnessProject})}}
+	answer, err := client.Call(t.Context(), request)
+	var plan agentwire.PlanAnswer
+	if err != nil || json.Unmarshal(answer.Body, &plan) != nil || len(plan.Run) != 1 {
+		t.Fatalf("the plan of one new issue answered HTTP %d %s, %v; want its one row approved at once", answer.Status, answer.Body, err)
+	}
+	request.Kind, request.Step, request.Proposal = agentwire.KindRoute, 2, nil
+	request.Row, request.Tool, request.Arguments = &plan.Run[0].PlanRow, plan.Run[0].Tool, plan.Run[0].Arguments
+	if answer, err := client.Call(t.Context(), request); err != nil || answer.Status != http.StatusCreated {
+		t.Fatalf("the create of the new issue answered HTTP %d %s, %v", answer.Status, answer.Body, err)
+	}
+	const session = "ses-0000000000000000000000000001"
+	api.ServerNewIssueOverrideForTest(w.Server).Store(&core.NewIssueSettingsForTest{Session: session})
+	apitest.SeedExec(t, w.Db, "count three tries of the filed issue's row", `update going_plan_rows set tries = $2 where run_id = $1::uuid`, id, agentwire.RowTries)
+	request.Step = 3
+	if answer, err := client.Call(t.Context(), request); err != nil {
+		t.Fatalf("the filed issue's row sent again for its route answered HTTP %d %s, %v", answer.Status, answer.Body, err)
+	}
+	made := w.Filed(t, newIssueTitle)
+	if got, want := w.RouteOf(t, made.Key), "session:"+session; got != want {
+		t.Fatalf("the route of %s is %q after its row was sent again at its fourth try, want %q", made.Key, got, want)
+	}
+}
+
 func TestAFilingFilesNothingOfARecordThePersonLosesWhileItIsWritten(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)

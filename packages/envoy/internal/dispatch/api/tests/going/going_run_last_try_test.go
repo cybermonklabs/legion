@@ -4,6 +4,7 @@ package going_test
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,11 +15,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -226,4 +229,74 @@ func TestAChangeWhoseWriteCommitsAfterItsLastTryWasAnsweredIsDone(t *testing.T) 
 	w.PlannerCarriesOut(t, lastTryAtOnce)
 	testwait.Receive(t, "the commit to be let through", released)
 	w.RequireClosedOnce(t, path, issue)
+}
+
+// A change that had its three tries and is approved still, as a crash in its last send leaves it,
+// is not sent again: the claim that finds it settles it by its request key. A send under the key
+// that committed makes it done, in the words of an answer lost; a key still running leaves it
+// possibly made; and no key leaves it failed.
+func TestAClaimOfAChangeThatHadItsThreeTriesSendsNothingAndSettlesItByItsRequestKey(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, key, state, told string
+	}{
+		{"key_committed", "committed", "done", going.GoingAnswerLostWordsForTest},
+		{"key_running", "running", "unknown", going.GoingRowUnknownWordsForTest},
+		{"no_key", "", "failed", going.GoingRowUnwrittenWordsForTest},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			c := startCommandCall(t, "The ferry waits for the tide.")
+			routes, later, crashing := testserver.GoingWritesOf(c.W.Server).Handler(), new(atomic.Int32), http.NewServeMux()
+			var crashed atomic.Bool
+			crashing.HandleFunc("/", func(out http.ResponseWriter, r *http.Request) {
+				if crashed.Load() {
+					later.Add(1)
+					routes.ServeHTTP(out, r)
+					return
+				}
+				if tc.key != "" {
+					routes.ServeHTTP(httptest.NewRecorder(), r)
+				}
+				core.WriteErrorForTest(out, r, apicode.InternalError, "internal server error")
+			})
+			testserver.GoingWritesOf(c.W.Server).Put(crashing)
+			row := c.Run.Rows[0]
+			_, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, Step: c.Step, Call: 1,
+				Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			t.Logf("the send before the crash answered %v", err)
+			if tc.key == "running" {
+				apitest.SeedExec(t, c.W.Db, "leave the key as a send that still runs leaves it", `update request_keys
+					set status = null, headers = null, response = null, committed_at = null, recovery = null, leased_at = now()
+					where starts_with(idempotency_key, 'going.' || $1 || '.')`, c.Id)
+			}
+			apitest.SeedExec(t, c.W.Db, "count the three tries that a crash in the last send leaves", `update going_plan_rows set tries = $2 where run_id = $1::uuid`, c.Id, agentwire.RowTries)
+			crashed.Store(true)
+			c.W.ExpireLease(t, c.Id)
+			c.W.PlannerCarriesOut(t, lastTryAtOnce)
+			if got := c.W.ReadPlan(t, c.Path).Rows[0]; later.Load() != 0 || got.State != tc.state || got.Reason != tc.told {
+				t.Fatalf("the claim of a change after its three tries sent it %d more times and reads it %s %q; want no send and the change %s %q",
+					later.Load(), got.State, got.Reason, tc.state, tc.told)
+			}
+		})
+	}
+}
+
+// A try of a change that the server cannot count is not sent: the agent is told to try again, so a
+// change is never sent beyond its count.
+func TestATryOfAChangeThatTheServerCannotCountIsNotSent(t *testing.T) {
+	t.Parallel()
+	const words = "The ferry is counted."
+	c := startCommandCall(t, words)
+	fault := &apitest.RestingFault{FailingStatement: apitest.FailingStatement{Marker: "set tries = tries + 1"}, Once: true}
+	api.ServerDepsForTest(c.W.Server).Store = storetest.TracedStore(t, c.W.Db, fault)
+	fault.Armed.Store(true)
+	row := c.Run.Rows[0]
+	answer, err := c.Client.Call(t.Context(), agentwire.CallRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, Step: c.Step, Call: 1,
+		Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+	var refusal *agentwire.Error
+	if made := c.Comments(t, words); !errors.As(err, &refusal) || refusal.Code != apicode.AgentCallFailed.FrameName() || fault.Failed.Load() != 1 || made != 0 {
+		t.Fatalf("a try whose count failed %d times answered %d %s, %v, and made %d comments; want %s and no comment",
+			fault.Failed.Load(), answer.Status, answer.Body, err, made, apicode.AgentCallFailed.FrameName())
+	}
 }
