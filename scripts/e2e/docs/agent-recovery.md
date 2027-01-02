@@ -26,6 +26,8 @@ Each one takes 45 seconds, because Oh My Pi moves a command to the background af
 In both, the agent must go on with the same task in the same conversation, and the conversation must still have each line that it had before the fault.
 The agent goes on when it runs a command: an answer in words is not enough.
 The first request is each message that came into the conversation after the fault and before the agent did something.
+An agent that works before such a message fails the run.
+Within 10 seconds of the fault it can still be the old program that works, so the run then exits 2.
 
 The run exits 2 when the commit was not on the disk before the fault, when GitHub has it, or when nobody could read one of the two.
 It also exits 2 when the disk of the new pod still has the commit in `lost-disk`, or the pod is another one in `kept-disk`: the disk was then not lost, or did not stay.
