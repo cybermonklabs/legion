@@ -976,12 +976,16 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 		return false
 	}
 	awaited, _ := m.AwaitsPod()
-	pods, ok := rt.(runtime.IssuePodReader)
-	if awaited == nil || !ok || m.AwaitsReports() {
+	if awaited == nil || m.AwaitsReports() {
 		return false
 	}
-	live, read := pods.IssuePod(c.Issue)
-	return read && live != "" && live == podOf(awaited)
+	pod := podOf(awaited)
+	if pods, ok := rt.(runtime.IssuePodReader); ok {
+		if live, read := pods.IssuePod(c.Issue); read {
+			return live != "" && live == pod
+		}
+	}
+	return pod != "" && c.UpdateRound == supervise.PodRound(pod)
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {
@@ -1264,6 +1268,9 @@ func taskSessionMismatch(ctx context.Context, builder supervise.Specs, worker su
 	resolved, ok, err := resolvedTaskRole(ctx, builder, worker, role, launch)
 	if err != nil {
 		return "", "", err
+	}
+	if worker.Role != role {
+		return fmt.Sprintf("the task runs as role %s and the previous session ran as %s", role, worker.Role), "", nil
 	}
 	if ok {
 		requestedModel, requestedBackend = resolved.def.Model, runtime.Backend(resolved.def.Backend)

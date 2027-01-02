@@ -1,5 +1,6 @@
-// Package beside is Envoy's program beside an agent that Legion's launcher runs: it joins the launcher's connection
-// as an ACP client and puts the messages of the agent's Envoy session into the conversation.
+// Package beside is Envoy's program beside an agent of Legion. It puts the messages of the agent's Envoy session into
+// the conversation: beside an agent that Legion's launcher runs, it joins the launcher's connection as an ACP client;
+// beside a conversation of Legion's harness, it submits them at the harness's gateway (Submitter).
 //
 // It relies on these rules of Envoy's listener:
 //   - The listener sends a message again after bus.SessionConsumerAckWait without a word about it. It can send as
@@ -452,16 +453,11 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	}
 }
 
-// again offers a message that a stop took out of its turn. The launcher can say "dropped" seconds after the stop, and
-// turns can have ended since then that this program did not see. So the launcher's answer says whether the stop still
-// holds the message.
 func (c *Conversation) again(e *entry) {
 	e.state = toSend
 	c.change()
 }
 
-// took notes that the launcher has the message. When the last turn ended by a stop, which this program saw after it sent
-// the message, the message waits for the next turn. After a turn that ended otherwise, the launcher's next word decides.
 func (c *Conversation) took(e *entry) {
 	e.state, e.had = sent, true
 	if !c.runs && c.stopped && c.at.stops != e.stops {
