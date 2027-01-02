@@ -86,6 +86,10 @@ A model behind `https` or behind a path has no door there, and the pods reach it
 Codex itself comes from the worker image, its adapter from the build, and it starts only where the pods have `NATS_AUTH: broker`.
 `MODEL_TOKEN_COMMAND` runs again every ten minutes, and the agents read the new key from a file.
 
+`--runtime tmux` makes the daemon's pod one machine, where the daemon runs every agent in a pane of tmux and where COMMAND runs too.
+`/etc/legion-config/legion.yaml` is the daemon's file there, and COMMAND can end the daemon and start it again.
+[`agent-machine.ts`](../agent-machine.ts) does that, and `tmux` in front of a line of `agent-machine.runs` says that the line needs such a machine.
+
 `--services-only` starts PostgreSQL, NATS, the listener and Dispatch alone, for a case without agents.
 
 ## One case with a scripted model
