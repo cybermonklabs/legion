@@ -174,6 +174,8 @@ func TestTheDaemonOnTheRequestPoolLeavesTheDisplayOfATaskIssueToItsArchitect(t *
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			rig := testserver.NewTaskWorkflowRig(t)
+			apitest.WantStatus(t, "give the issue to Legion", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"),
+				map[string]any{"labels": []string{"legion"}}), http.StatusOK)
 			rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"})
 			rig.Take(t, "work", uuid.NewString())
 			requireRefused := func() {
