@@ -58,6 +58,7 @@ go_library(
         "//packages/envoy/envoyops/envoyopstest/seam",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "@com_github_google_uuid//:uuid",
         "@com_github_spf13_cobra//:cobra",

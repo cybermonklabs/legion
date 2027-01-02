@@ -155,6 +155,14 @@ func (*Caller) GoString() string { return "listenerclient.Caller" }
 
 const attemptBound = 5 * time.Second
 
+// Transport is a copy of http.DefaultTransport that goes through proxy (nil goes direct) and
+// never reads a proxy from the process environment.
+func Transport(proxy *url.URL) *http.Transport {
+	direct := http.DefaultTransport.(*http.Transport).Clone()
+	direct.Proxy = http.ProxyURL(proxy)
+	return direct
+}
+
 // NewCaller checks the listener URL and settles the credential: the bearer, or a broker trade made now
 // (a failed trade is an error, and nothing is sent), or none for a standalone caller with no
 // broker route.
@@ -166,9 +174,7 @@ func NewCaller(ctx context.Context, o Options) (*Caller, error) {
 	user := base.User
 	base.User = nil
 	if o.Transport == nil {
-		direct := http.DefaultTransport.(*http.Transport).Clone()
-		direct.Proxy = http.ProxyURL(o.Proxy)
-		o.Transport = direct
+		o.Transport = Transport(o.Proxy)
 	}
 	c := &Caller{agent: o.UserAgent, credentials: &credentialRecord{}}
 	if password, ok := user.Password(); ok && password != "" {

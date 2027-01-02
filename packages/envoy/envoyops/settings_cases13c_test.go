@@ -187,7 +187,7 @@ func newC13Proxy(t *testing.T) *c13Proxy {
 		p.mu.Lock()
 		p.seen = append(p.seen, r.Method+" "+r.RequestURI+" "+r.Header.Get("Authorization"))
 		p.mu.Unlock()
-		http.Error(w, "the c13 proxy answers nothing", http.StatusBadGateway)
+		http.Error(w, "the c13 proxy answers nothing", http.StatusForbidden)
 	}))
 	t.Cleanup(server.Close)
 	p.url = server.URL

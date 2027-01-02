@@ -7,10 +7,13 @@
 // valid GET /session binds it and a later different session refuses every call (SESSION_CHANGED).
 // Each operation that needs the session reads it with agentsession.Resolve through that client,
 // converting the answer as agentsocket.ReadSession does, so the binding holds from the first read.
-// A local operation's socket call (Follow, Unfollow, ClaimRole, Inbox) reads GET /session once, on
-// its own connection (spec R17 P1): agentsocket.Client.WithCheck resolves that answer before the
-// call's request goes out. Topics is that one read. A listener write (Send, Publish, Broadcast)
-// reads the session for its credential and again just before the write (agentsocket PrepareWrite).
+// A local read (Inbox, Topics) reads GET /session once, on its own connection (spec R17 P1):
+// agentsocket.Client.WithCheck resolves that answer before the call's request goes out. A local
+// write (Follow, Unfollow, ClaimRole) first pins the owner with one read and then reads GET
+// /session again on the write's own connection. A listener write (Send, Publish, Broadcast) pins
+// the owner for its credential, and its write permit reads GET /session again before every
+// attempt, a retry included (listenerclient.WithWritePermit), so a changed session, a failed
+// registration, a turn that is over or a grant that no longer permits the write sends nothing more.
 // The listener settings (envoysettings) and the listener client (listenerclient) are made on the
 // first operation that calls the listener, for the owner session, and kept: a traded broker
 // credential renews itself inside listenerclient's transport.
@@ -48,6 +51,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -226,7 +230,8 @@ func (o *Ops) listener(ctx context.Context, owner string) (*listenerclient.Calle
 func (o *Ops) callerOptions(settings envoysettings.Settings, owner string) listenerclient.Options {
 	lookup := o.config.Lookup
 	return listenerclient.Options{
-		BaseURL:      settings.URL,
+		BaseURL:      settings.Listener().String(),
+		Proxy:        settings.Proxy(),
 		UserAgent:    o.config.UserAgent,
 		Lookup:       func(name string) string { value, _ := lookup(name); return value },
 		OwnerSession: owner,
@@ -903,11 +908,12 @@ func (o *Ops) ClaimRole(ctx context.Context, role string) (ClaimResult, error) {
 	return ClaimResult{Answer: answer, Session: got.resolved.socket}, o.failed(got, err)
 }
 
-// CompletionRequest is the GET /v1/sessions request that completes a session id. It carries only
-// a credential that needs no file read, no command and no trade (envoysettings.CompletionBearer),
-// and it gives an error, so no request, when the call would need one, and on a managed session,
-// whose calls need the session's login. The settings read ends when ctx ends.
-func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
+// CompletionRequest is the GET /v1/sessions request that completes a session id, and the proxy it
+// goes through (envoysettings.Settings.Proxy; nil goes direct). It carries only a credential that
+// needs no file read, no command and no trade (envoysettings.CompletionBearer), and it gives an
+// error, so no request, when the call would need one, and on a managed session, whose calls need
+// the session's login. The settings read ends when ctx ends.
+func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, *url.URL, error) {
 	type loaded struct {
 		settings envoysettings.Settings
 		err      error
@@ -923,25 +929,25 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 	select {
 	case got := <-done:
 		if got.err != nil {
-			return nil, got.err
+			return nil, nil, got.err
 		}
 		settings = got.settings
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, nil, ctx.Err()
 	}
 	options := o.callerOptions(settings, "")
 	var ready bool
 	options.Bearer, ready = settings.CompletionBearer()
 	if ready && options.Bearer == "" && o.unknownIdentity() {
-		return nil, o.identityRefusal()
+		return nil, nil, o.identityRefusal()
 	}
 	bearer, ok := listenerclient.CompletionCredential(options, ready)
 	if !ok {
-		return nil, &Error{Code: "NOT_SIGNED_IN", Detail: "completion carries no credential that needs a file read, a command or a broker trade, so it sends nothing", Applied: listenerclient.AppliedNo}
+		return nil, nil, &Error{Code: "NOT_SIGNED_IN", Detail: "completion carries no credential that needs a file read, a command or a broker trade, so it sends nothing", Applied: listenerclient.AppliedNo}
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(settings.URL, "/")+"/v1/sessions?limit=20", nil)
 	if err != nil {
-		return nil, invalid("the listener address could not make a request")
+		return nil, nil, invalid("the listener address could not make a request")
 	}
 	if o.config.UserAgent != "" {
 		request.Header.Set("User-Agent", o.config.UserAgent)
@@ -949,7 +955,7 @@ func (o *Ops) CompletionRequest(ctx context.Context) (*http.Request, error) {
 	if bearer != "" {
 		request.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	return request, nil
+	return request, options.Proxy, nil
 }
 
 // Error is a refusal of this package: Code says what, Detail says it in words with no secret,

@@ -726,7 +726,7 @@ func TestAnUnknownIdentitySendsNothingAsSessionless(t *testing.T) {
 		for _, call := range append(identityDependent, reads...) {
 			refused(t, call.name, call.run(t.Context(), ops))
 		}
-		_, err := ops.CompletionRequest(t.Context())
+		_, _, err := ops.CompletionRequest(t.Context())
 		refused(t, "CompletionRequest", err)
 		if got := len(r.Listener.Requests()) + len(r.Broker.Sessions()); got != 0 {
 			t.Errorf("%d listener requests or trades (%q); want none", got, r.Broker.Sessions())

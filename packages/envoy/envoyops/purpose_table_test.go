@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ const completionBound = 2 * time.Second
 
 type completion struct {
 	request *http.Request
+	proxy   *url.URL
 	err     error
 }
 
@@ -32,8 +34,8 @@ func complete(c *run) {
 	defer cancel()
 	done := make(chan completion, 1)
 	go func() {
-		request, err := c.ops.CompletionRequest(ctx)
-		done <- completion{request: request, err: err}
+		request, proxy, err := c.ops.CompletionRequest(ctx)
+		done <- completion{request: request, proxy: proxy, err: err}
 	}()
 	select {
 	case got := <-done:
@@ -427,6 +429,22 @@ func purposeRows() []permitRow {
 				got := completionOf(t, c)
 				if got.request == nil || got.request.Header.Get("Authorization") != "Bearer c91-ft" {
 					t.Errorf("completion %+v; want one request with Bearer c91-ft", got)
+				}
+			}},
+		permitRow{id: "C112/completion", kind: kindNone, do: complete,
+			setup: func(c *run) {
+				foundSession(c)
+				c.r.Env["ENVOY_TOKEN"] = "c112-tok"
+				c.r.Env["ENVOY_URL"] = "http://listener.invalid:1"
+				c.r.Env["http_proxy"] = "http://proxy.invalid:3128"
+			},
+			check: func(t *testing.T, c *run) {
+				got := completionOf(t, c)
+				if got.request == nil {
+					t.Fatalf("completion built no request (%v); want one through the given proxy", got.err)
+				}
+				if got.proxy == nil || got.proxy.String() != "http://proxy.invalid:3128" {
+					t.Errorf("completion goes through %v; want http://proxy.invalid:3128 from the given http_proxy", got.proxy)
 				}
 			}},
 		permitRow{id: "C94", kind: kindNone, do: complete,
