@@ -44,7 +44,7 @@ Outside the Go files, `packages/daemon` names `/api/v1` only in text that calls 
 
 `scripts/e2e/goal-context-reader.ts`, which `goal_context_reader_live_test.go` runs, still names three addresses under `/api/v1`. They are the ones that `packages/pi-shared/src/goal-context.ts` reads in production, and the proof compares them with those reads. INFRA-10464 moves that code and deletes those routes, so the three lines move there.
 
-**Proven by:** FILL
+**Proven by:** every Bazel target that runs a changed test, and the live proofs that can run on a build machine. 182 of 183 targets pass. The table below names each run and its commit. The commits after that run change one live test, one script and one guide, and the later rows cover them.
 
 **Not proven:** `project-release-kind`, `goal-check-live` with a model and `TestQualifiedReferencesAcrossTwoDispatchBuilds` did not run. The first needs a kind cluster, the second a model, and the third two older builds of Dispatch. I compared their calls with the `/api/v2` document and with the calls of the tests that ran.
 
@@ -57,4 +57,22 @@ These fail for a cause that is not this change:
 
 ## Verification
 
-FILL
+Each command ran on the remote test runner at a pushed commit. The commits of this pull request start at `a26e820c3b`.
+
+| What | Commit | Result |
+|---|---|---|
+| Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `2aaf30800f` | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
+| `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
+| `goal-context-reader.sh` | `6f445f7fea` | passes |
+| `goal-context-recovery.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1` | passes |
+| `goal-check-live.sh --stage-only`, with `gh` 2.106.0 | `6f445f7fea` | @@GOALCHECK@@ |
+| `TestQualifiedReferencesAcrossTwoDispatchBuilds`, with the older build `c53f728e1e` | `a9259afe8a` | @@QREFS@@ |
+| `TestComposedWorkflowsOutsideRed`, `TestComposedOutsideGrantDeliversVerifiedClose`, `TestComposedOutsideScopedWakeReachesWorkerReceipt`, the three `TestFrozenApprovedVersion…Live`, `TestParentWaitsWithoutAChildInputLive`, `TestHandoffRecordIdentityControls` and `TestTheRoleHolderProofReadsTheHeadsRequestLine` | `38d2c414aa`, merged into `main` `e610be0517` | pass |
+| `role-holders-real-sessions.sh` | `38d2c414aa`, merged into `main` `a779e9f5e1`, and `main` `454c76d704` | fails on both, at the same line |
+| `TestComposedWorkflowReturnLifecycleLive` | `38d2c414aa`, merged into `main` `e610be0517`, and `main` `454c76d704` | fails on both, in the same five cases |
+
+Chain: this pull request starts from `INFRA-10568/first` (#22551) at `a26e820c3bf24d8b2d87bcd2b190f3a7d10b87fe`. Its base becomes `main` when #22551 is on `main`.
+
+INFRA-10463's open work changes `issueOfDispatchPath` in `dispatch_board_test.go` too. The two give one small conflict there.
+
+Checks: `dispatch results --issue INFRA-10568` at `@@LASTHEAD@@`. The issue has no Verification document, so that command lists no check.
