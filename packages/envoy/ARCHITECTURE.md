@@ -5450,7 +5450,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It also does not find an exported method of a type whose values go into an interface, since reflection could call that method.
   It does not read the module `packages/envoy/infra`, so it also names a function that only that module calls.
   A new program that imports the server goes into that list, unless the import rule's `exclude` in `checks/subject-order/depguard.yml` names it.
-  `unused` runs golangci-lint's linter `unused` through `tools/unusedcheck`, one build action for each package of the server, and names what the package itself never uses, such as an unexported constant, field or function.
+  `unused` runs staticcheck's analyzer `unused`, the one that golangci-lint's linter `unused` wraps, through `tools/unusedcheck`, one build action for each package of the server, and names what the package itself never uses, such as an unexported constant, field or function.
   Each action reads the package's files and the export data that the Go build already makes for its imports, so after an edit only that package, and the packages that import one whose export data changed, are read again.
   It fails where a Go file of the server that go builds is in no go_library that it reads, and where a directory of the server holds more than one go_library.
   Both leave out generated files.
