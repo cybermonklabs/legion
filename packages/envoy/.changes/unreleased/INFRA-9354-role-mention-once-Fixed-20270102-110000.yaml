@@ -17,10 +17,10 @@ body: |-
   process's `ENVOY_MACHINE_ID`.
 
   Once the role service serves a role, do not set `DISPATCH_ROLE_DELIVERY` back to `listener` before the roles
-  are back with the listeners. Until then a comment or message to such a role waits, and Dispatch logs the
-  error `dispatch outbox: publish event` with `this listener does not serve role <role>`. It goes out once a
-  listener serves the role, and fails at its send limit, usually 24 hours after it was written. An event for
-  the role goes by the listener's older claims, so the holder can miss it.
+  are back with the listeners. Until then an event for such a role can go to the agent that held it at a
+  listener before the move, and its holder can miss it. A comment or message to the role waits, and Dispatch
+  logs the error `dispatch outbox: publish event` with `this listener does not serve role <role>`. It goes out
+  once a listener serves the role, and fails at its send limit, usually 24 hours after it was written.
 time: 2027-01-02T11:00:00Z
 custom:
   Issue: INFRA-9354

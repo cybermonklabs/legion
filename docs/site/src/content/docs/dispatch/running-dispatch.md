@@ -145,9 +145,10 @@ Before the role service serves any role, you can go back with this setting alone
 Once it serves a role, first move the roles back to the listeners (`packages/envoy/cmd/role-service/README.md`, "Which side serves a role"), and only then set `listener`.
 A listener sends nothing to a role that the role service serves. So at `listener`, until the roles are back:
 
+- An event for such a role can go to the wrong agent, and Dispatch logs no error. Dispatch goes by who held the role at a listener before it moved, so the agent that holds the role now can miss the event.
+  If that earlier agent runs, it gets the event. If it does not answer, the event waits, and Dispatch logs `dispatch outbox: a role's holder is not answering`. If there was none, the event is kept for the next agent that takes the role at a listener.
 - A comment or a message to such a role waits. Its delivery line stays `pending`, and each try logs the error `dispatch outbox: publish event` with `this listener does not serve role <role>`.
   It goes out once a listener serves the role. One that still waits at its send limit, usually 24 hours after it was written, ends `failed`, and its writer is told.
-- An event for such a role goes by what the listeners last knew of the role. It goes to the agent that held the role there, or is kept for the next agent that takes the role at a listener. The agent that holds the role at the role service can miss it.
 
 An older release of Dispatch also needs `service` while the role service serves a role. An image that does not know the setting sends through the listener, so move the roles back before you start one.
 
