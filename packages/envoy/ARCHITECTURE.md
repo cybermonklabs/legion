@@ -1477,6 +1477,10 @@ The six share one module, which pins their dependency versions, and one image; t
   The step first waits for a failed room to close: inside the transaction an edit cannot wait for it, because the close needs the document lock.
   An open document takes the rows that land between the load and the lock under the lock, and never from a transaction that already wrote to the document, because its rows are not committed.
   The broadcast of those rows outlives the edit's request, because the open document holds them by then, and a client that leaves must not fail the document for every page on it.
+  Where an update deletes letters that its own list of deletions does not name, the room sends the update itself first and its record of the change second, for an edit that this process runs and for stored rows alike (`broadcastApplied`, `internal/dispatch/docs/unseen_letters.go`).
+  The record names every deleted letter, so the update is how a page tells that an edit had not seen its person's letters.
+  The room sends its record alone where the open document holds back a part of the update, because a page that gets that part has to wait for the rest too.
+  Each such deletion writes one log line with the count of letters, and the count of those whose page the document's awareness does not hold.
 
 - Before its version is stored, an edit asks the open document whether each block and text around what it wrote still stands there under the same block id (`lossCheck.standsIn`).
   A page cannot know that text yet, so it removes it only with one of those.

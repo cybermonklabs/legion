@@ -116,12 +116,7 @@ function OnePiece({ words, ...answers }: Answers & { readonly words: Words }): R
       </div>
       {open ? <p className={`basis-full pb-1.5 pl-5 sm:order-1 ${FULL_TEXT}`}>{text}</p> : null}
       {failed ? <p className={`basis-full pl-5 sm:order-1 ${dangerText}`}>{NOT_COPIED}</p> : null}
-      <Actions
-        {...answers}
-        copied={status === "copied"}
-        copy={() => copy(text)}
-        words={words}
-      />
+      <Actions {...answers} copied={status === "copied"} copy={() => copy(text)} words={words} />
     </div>
   );
 }
@@ -137,7 +132,9 @@ function ListedPiece({ words, ...answers }: Answers & { readonly words: Words })
         copy={() => copy(words.text)}
         words={words}
       />
-      {typeof status === "object" ? <p className={`basis-full ${dangerText}`}>{NOT_COPIED}</p> : null}
+      {typeof status === "object" ? (
+        <p className={`basis-full ${dangerText}`}>{NOT_COPIED}</p>
+      ) : null}
     </li>
   );
 }

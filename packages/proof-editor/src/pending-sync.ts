@@ -551,11 +551,7 @@ export function startPendingSync({
     return reporting;
   };
 
-  const record = (
-    update: Uint8Array,
-    ordinal: number,
-    context?: WordContext
-  ): RecordedUpdate => {
+  const record = (update: Uint8Array, ordinal: number, context?: WordContext): RecordedUpdate => {
     const entry: RecordedUpdate = {
       at: Date.now(),
       durable: undefined,
@@ -1167,10 +1163,7 @@ export function startPendingSync({
       return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
     },
     unanswered() {
-      return [
-        ...restoredRows.map((row) => row.sent),
-        ...recorded.map((entry) => entry.update),
-      ];
+      return [...restoredRows.map((row) => row.sent), ...recorded.map((entry) => entry.update)];
     },
     awaitsAnswer() {
       return !readOnly && holdsUnanswered();

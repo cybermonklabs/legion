@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 
 import { blockIdOf } from "../src/lib-headless.js";
 import { pressKey } from "./marks-editor";

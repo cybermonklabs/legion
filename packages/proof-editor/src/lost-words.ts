@@ -80,8 +80,7 @@ function wordPart(item: Y.Item | null, towards: "left" | "right"): string {
     if (at.deleted || !at.countable) continue;
     if (!isText(at)) break;
     const letters = at.content.str;
-    const found =
-      towards === "left" ? /\S*$/u.exec(letters)?.[0] : /^\S*/u.exec(letters)?.[0];
+    const found = towards === "left" ? /\S*$/u.exec(letters)?.[0] : /^\S*/u.exec(letters)?.[0];
     const more = found ?? "";
     part = towards === "left" ? more + part : part + more;
     if (more.length < letters.length) break;

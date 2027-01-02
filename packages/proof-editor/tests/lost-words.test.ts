@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { MessageType } from "@hocuspocus/provider";
 import { until } from "@legion/test-fixtures/wait";
 import { createDecoder, readVarString, readVarUint, readVarUint8Array } from "lib0/decoding";
-import { createEncoder, type Encoder, toUint8Array, writeVarString, writeVarUint } from "lib0/encoding";
+import {
+  createEncoder,
+  type Encoder,
+  toUint8Array,
+  writeVarString,
+  writeVarUint,
+} from "lib0/encoding";
 import {
   messageYjsSyncStep1,
   messageYjsUpdate,

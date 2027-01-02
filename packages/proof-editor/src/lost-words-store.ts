@@ -145,19 +145,14 @@ export function lostWordsOf(artifactId: string, login: string | undefined): read
   const held = shown.get(artifactId);
   if (held !== undefined && held.login === login) return held.words;
   const words = keptOf(artifactId).filter(
-    (entry) =>
-      entry.answered !== true && (entry.login === undefined || entry.login === login)
+    (entry) => entry.answered !== true && (entry.login === undefined || entry.login === login)
   );
   const list = words.length === 0 ? NONE : words;
   shown.set(artifactId, { login, words: list });
   return list;
 }
 
-export function answerLostWords(
-  artifactId: string,
-  key: string,
-  putBack?: PutBack
-): void {
+export function answerLostWords(artifactId: string, key: string, putBack?: PutBack): void {
   const held = keptOf(artifactId);
   const answered = held.find((entry) => entry.key === key);
   if (answered === undefined) return;
@@ -167,7 +162,10 @@ export function answerLostWords(
       const { own, after } = entry.place;
       if (entry.answered === true || entry.order <= answered.order) continue;
       if (own !== putBack.after && after !== putBack.after) continue;
-      write(artifactId, { ...entry, place: { ...entry.place, after: putBack.block, own: putBack.block } });
+      write(artifactId, {
+        ...entry,
+        place: { ...entry.place, after: putBack.block, own: putBack.block },
+      });
     }
   }
   changed(artifactId);
