@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/legionclaim"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -68,25 +67,28 @@ func (s *Server) DispatchSessions(t testing.TB) *envoybus.DispatchSessions {
 	return sessions
 }
 
-// RecordIdentity records whose registration sessionID's last one was, with the key and the proof that it
-// came under, as a registration under a broker's token does.
+// RecordIdentity records on sessionID's known-session record whose registration its last one was, with the
+// key and the proof that it came under.
 func (s *Server) RecordIdentity(t testing.TB, sessionID, principal, keyThumbprint, proofHash string) {
 	t.Helper()
-	ctx := testwait.Context(t)
-	known, err := session.OpenKnownSessions(ctx, s.client.Connection(), session.WithKnownSessionReplicas(1))
+	known, err := s.client.JS().KeyValue(bus.KnownSessionBucket)
 	if err != nil {
 		t.Fatalf("open the known sessions: %v", err)
 	}
-	record, found, err := known.Read(ctx, sessionID)
-	if err != nil || !found {
-		t.Fatalf("read the record of %s: found %t (%v)", sessionID, found, err)
-	}
-	admission, err := known.AdmitRegistration(ctx, sessionID, principal, nil, nil)
+	stored, err := known.Get(sessionID)
 	if err != nil {
-		t.Fatalf("admit %s's registration as %q: %v", sessionID, principal, err)
+		t.Fatalf("read the record of %s: %v", sessionID, err)
 	}
-	record.Principal, record.KeyThumbprint, record.ProofHash = principal, keyThumbprint, proofHash
-	if err := known.RecordRegistrationWithin(ctx, admission, record, nil); err != nil {
+	record := map[string]any{}
+	if err := json.Unmarshal(stored.Value(), &record); err != nil {
+		t.Fatalf("decode the record of %s: %v", sessionID, err)
+	}
+	record["principal"], record["key_thumbprint"], record["proof_hash"] = principal, keyThumbprint, proofHash
+	value, err := json.Marshal(record)
+	if err != nil {
+		t.Fatalf("encode the record of %s: %v", sessionID, err)
+	}
+	if _, err := known.Update(sessionID, value, stored.Revision()); err != nil {
 		t.Fatalf("record %s's registration as %q: %v", sessionID, principal, err)
 	}
 }

@@ -8,14 +8,8 @@ import (
 )
 
 type subjectIndex struct {
-	roots   map[string]*subjectNode
-	all     *subjectNode
-	entries map[string]indexedInterest
-}
-
-type indexedInterest struct {
-	machineID string
-	patterns  []string
+	root    subjectNode
+	entries map[string][]string
 }
 
 type subjectNode struct {
@@ -26,72 +20,37 @@ type subjectNode struct {
 }
 
 func newSubjectIndex() *subjectIndex {
-	return &subjectIndex{roots: map[string]*subjectNode{}, all: &subjectNode{}, entries: map[string]indexedInterest{}}
+	return &subjectIndex{entries: map[string][]string{}}
 }
 
-func newPerMachineSubjectIndex() *subjectIndex {
-	return &subjectIndex{roots: map[string]*subjectNode{}, entries: map[string]indexedInterest{}}
-}
-
-func (x *subjectIndex) set(key string, item Interest) {
-	patterns := make([]string, 0, len(item.Topics))
-	for _, topic := range item.Topics {
+func (x *subjectIndex) set(key string, topics []string) {
+	patterns := make([]string, 0, len(topics))
+	for _, topic := range topics {
 		patterns = append(patterns, contracts.TopicForms(topic)...)
 	}
 	slices.Sort(patterns)
 	patterns = slices.Compact(patterns)
 	if current, ok := x.entries[key]; ok {
-		if current.machineID == item.MachineID && slices.Equal(current.patterns, patterns) {
+		if slices.Equal(current, patterns) {
 			return
 		}
 		x.remove(key)
 	}
-	root := x.roots[item.MachineID]
-	if root == nil {
-		root = &subjectNode{}
-		x.roots[item.MachineID] = root
-	}
 	for _, pattern := range patterns {
-		root.insert(key, pattern)
-		if x.all != nil {
-			x.all.insert(key, pattern)
-		}
+		x.root.insert(key, pattern)
 	}
-	x.entries[key] = indexedInterest{machineID: item.MachineID, patterns: patterns}
+	x.entries[key] = patterns
 }
 
 func (x *subjectIndex) remove(key string) {
-	current, ok := x.entries[key]
-	if !ok {
-		return
+	for _, pattern := range x.entries[key] {
+		x.root.delete(key, pattern)
 	}
 	delete(x.entries, key)
-	root := x.roots[current.machineID]
-	for _, pattern := range current.patterns {
-		if root != nil {
-			root.delete(key, pattern)
-		}
-		if x.all != nil {
-			x.all.delete(key, pattern)
-		}
-	}
-	if root != nil && root.empty() {
-		delete(x.roots, current.machineID)
-	}
 }
 
-func (x *subjectIndex) match(machineID, subject string, visit func(key string)) (nodes int) {
-	if root := x.roots[machineID]; root != nil {
-		return root.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
-	}
-	return 0
-}
-
-func (x *subjectIndex) matchAllMachines(subject string, visit func(key string)) (nodes int) {
-	if x.all == nil {
-		return 0
-	}
-	return x.all.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
+func (x *subjectIndex) match(subject string, visit func(key string)) (nodes int) {
+	return x.root.match(subject, false, 0, contracts.IsGithubNamedOnlySubject(subject), visit)
 }
 
 func oncePerKey(visit func(key string)) func(key string) {

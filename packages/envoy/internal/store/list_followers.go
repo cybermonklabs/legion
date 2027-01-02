@@ -115,7 +115,7 @@ func WithAllListTopics() ListFollowersOption {
 func OpenListFollowers(ctx context.Context, client *bus.Client, clk clock.Clock, logger *slog.Logger, options ...ListFollowersOption) *ListFollowers {
 	f := &ListFollowers{
 		client: client, clock: clk, logger: logger,
-		index: newPerMachineSubjectIndex(), lists: map[string]keptList{}, unread: map[string]struct{}{},
+		index: newSubjectIndex(), lists: map[string]keptList{}, unread: map[string]struct{}{},
 	}
 	for _, option := range options {
 		option(f)
@@ -220,7 +220,7 @@ func (f *ListFollowers) mayFollow(subjects []string) (found bool, by *listReadin
 func (f *ListFollowers) match(subjects []string, visit func(session string)) {
 	for _, subject := range subjects {
 		if subject != "" {
-			f.index.match("", subject, visit)
+			f.index.match(subject, visit)
 		}
 	}
 }
@@ -329,7 +329,7 @@ func (f *ListFollowers) apply(reading *listReading, session string, meta *jetstr
 			f.unread[session] = struct{}{}
 		}
 		if len(kept.topics) > 0 {
-			f.index.set(session, Interest{Topics: kept.topics})
+			f.index.set(session, kept.topics)
 		}
 		f.lists[session] = kept
 		reading.reached = place

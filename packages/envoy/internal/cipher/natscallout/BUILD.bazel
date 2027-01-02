@@ -197,7 +197,6 @@ ROLES_AND_LONGEST = [
     "TestOnlyTheRoleServicesUserAndAccountGetItsGrant",
     "TestProofFrontierServicePullsAndAcknowledgesItsNamedDispatchDurable",
     "TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore",
-    "TestTheGateCountsEveryCalloutKindWhoseGrantPublishesANotificationSubject",
     "TestTheHandOverGrantsNoLaterOperation",
     "TestTheHubEndsEachLoginOfTheReadServiceAfterItsLifeAndTakesItsTokenAgain",
     "TestTheRoleServiceAnswersOnNoOtherInboxOfACaller",

@@ -728,14 +728,9 @@ exports_files(
 # keep
 exports_files(
     [
-        "fixtures/dispatch-frame-property.json",
         "fixtures/dispatch-targeted-delivery.json",
-        "fixtures/relay-too-large-notice.json",
-        "fixtures/relayed-per-session-form-frames.json",
-        "fixtures/takeover-host-frames.json",
     ],
     visibility = [
-        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/dispatch/envoy:__pkg__",
     ],
 )

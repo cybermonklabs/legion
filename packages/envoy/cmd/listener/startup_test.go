@@ -612,11 +612,14 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
 	t.Parallel()
 	for kind, row := range map[string]struct {
-		env        []string
-		clickHouse error
+		env           []string
+		dispatchAlone bool
+		clickHouse    error
 	}{
-		natsgrant.KindListener:         {},
-		natsgrant.KindDispatchListener: {env: []string{bus.NoSessionConsumerGrantEnvVar + "=true"}, clickHouse: natsgo.ErrConsumerNotFound},
+		natsgrant.KindListener: {},
+		natsgrant.KindDispatchListener: {
+			env: []string{bus.NoSessionConsumerGrantEnvVar + "=true"}, dispatchAlone: true, clickHouse: natsgo.ErrConsumerNotFound,
+		},
 	} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
@@ -635,6 +638,19 @@ func TestTheListenerServesWithinItsOwnGrant(t *testing.T) {
 			}
 			if _, err := js.ConsumerInfo(bus.Stream, bus.ClickHouseDurable); !errors.Is(err, row.clickHouse) {
 				t.Errorf("ClickHouse's durable after the start: %v, want %v", err, row.clickHouse)
+			}
+			request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, listenerOrigin(listener.port)+"/v1/sessions", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+listenerTestToken)
+			response, err := http.DefaultClient.Do(request)
+			if err != nil {
+				t.Fatalf("ask for the sessions: %v", err)
+			}
+			defer response.Body.Close()
+			if refused := response.StatusCode == http.StatusForbidden; refused != row.dispatchAlone {
+				t.Errorf("a caller that is not Dispatch hears %s, want a refusal: %t", response.Status, row.dispatchAlone)
 			}
 		})
 	}

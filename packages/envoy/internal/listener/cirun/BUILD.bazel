@@ -43,6 +43,7 @@ go_test(
     embed = [":cirun"],
     race = "on",  # keep
     shards = 1,  # keep
+    tags = ["resources:memory:1500"],  # keep
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
