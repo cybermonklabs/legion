@@ -2,8 +2,10 @@
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { documentEditor } from "./editor";
 import { expectPinnedFaces, pinFontFaces } from "./layout-check";
+import { readTable, WIDTH_TOLERANCE } from "./markdown-table-layout";
 import { expectIssueReference } from "./reference-surfaces";
 import { expect, test } from "./test";
+import { assertPageFits } from "./unclipped";
 import { withAlice } from "./users";
 
 const longTitle =
@@ -22,10 +24,11 @@ test("a document table with long references fits its document column @phone", as
     name: longTitle,
   });
   const notesReference = `dispatch://${named.key}/artifact/${notes.slug}`;
+  const introduction = "One release check per row.";
   const issue = await createIssue({
     project: "CORE",
     spec: [
-      "One release check per row.",
+      introduction,
       "",
       "| Step | Cites | Note |",
       "| --- | --- | --- |",
@@ -40,7 +43,8 @@ test("a document table with long references fits its document column @phone", as
     await pinFontFaces(page);
     await page.goto(`/issues/${issue.key}/spec`);
     await expectPinnedFaces(page);
-    const table = documentEditor(page).locator("table");
+    const editor = documentEditor(page);
+    const table = editor.locator("table");
     const reference = table.locator(`a.dispatch-reference[data-dispatch-href="${notesReference}"]`);
     await expect(table).toHaveCount(1);
     await expect(reference).toContainText(longTitle.slice(0, 40));
@@ -48,27 +52,31 @@ test("a document table with long references fits its document column @phone", as
       table.locator(`a.dispatch-reference[data-dispatch-href="dispatch://${named.key}"]`),
       named
     );
-    const measured = await reference.evaluate((link) => {
-      const table = link.closest("table");
-      const box = table?.closest<HTMLElement>("[data-markdown-table-scroll]");
-      if (!table || !box) throw new Error("The reference has no document table scroll box");
-      return {
-        cap: 24 * Number.parseFloat(getComputedStyle(link).fontSize),
-        column: box.clientWidth,
-        reference: link.getBoundingClientRect().width,
-        scroll: box.scrollWidth,
-        width: table.getBoundingClientRect().width,
-      };
-    });
+    const prose = editor.locator("p").filter({ hasText: introduction });
+    await expect(prose).toBeVisible();
+    const measured = await readTable("document table with long references", table);
+    const column = await prose.evaluate((paragraph) => paragraph.getBoundingClientRect().width);
     await info.attach("table widths", {
-      body: JSON.stringify(measured),
+      body: JSON.stringify({ column, ...measured }),
       contentType: "application/json",
     });
-    expect(measured.column, "the document column's width").toBe(900);
-    expect(measured.scroll, "the table's own scroll box fits its column").toBeLessThanOrEqual(
-      measured.column + 1
+    expect(measured.width, "the scroll box fits the document column").toBeLessThanOrEqual(
+      column + WIDTH_TOLERANCE
     );
-    expect(measured.width).toBeLessThanOrEqual(measured.column + 1);
-    expect(measured.reference).toBeLessThanOrEqual(measured.cap + 2);
+    expect(measured.scroll, "the scroll box has no horizontal overflow").toBeLessThanOrEqual(
+      measured.client + 1
+    );
+    expect(measured.tableWidth, "the native table fits the scroll box").toBeLessThanOrEqual(
+      measured.client + WIDTH_TOLERANCE
+    );
+    const title = measured.reference;
+    if (title === undefined) throw new Error("The document table has no measured reference");
+    expect(title.whole, "the full reference title exceeds the cap").toBeGreaterThan(
+      title.em24 + WIDTH_TOLERANCE
+    );
+    expect(title.width, "the displayed reference fits the cap").toBeLessThanOrEqual(
+      title.em24 + WIDTH_TOLERANCE
+    );
+    await assertPageFits(page);
   });
 });

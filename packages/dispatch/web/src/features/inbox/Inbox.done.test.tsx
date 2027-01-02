@@ -33,10 +33,13 @@ import {
 import { ApiError, api } from "../../api/client";
 import { dismissedThreadsQuery, myAgreementsKey, myAnswersQuery } from "../../api/queries";
 import { pressMadeIn } from "../../components/focus-place";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
 import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
+import { renderCard } from "./ask-card-fixture";
+import { AnsweredCard } from "./DonePane";
 import {
   answerEntry,
   answeredAsk,
@@ -513,6 +516,49 @@ function ask1Answers(root: HTMLElement): HTMLElement[] {
     ...root.querySelectorAll<HTMLElement>('li[data-answer-row="ask-1"][data-done-entry="answer"]'),
   ];
 }
+
+test("Done keeps the table sorts of two answer revisions independent", async () => {
+  const first = {
+    ...SHIP_ANSWER,
+    text: "| Check |\n| - |\n| Delta |\n| Alpha |",
+  };
+  const latest = {
+    ...first,
+    at: "2026-10-08T04:00:00Z",
+    text: "| Check |\n| - |\n| Two |\n| One |",
+  };
+  const answered = answeredAsk([
+    answerEntry({ answer: latest, at: latest.at, event_id: 102 }),
+    answerEntry({ answer: first, current: false }),
+  ]);
+  restores.push(
+    mockIssueReads(),
+    spyOn(api, "getAsk").mockResolvedValue(askRead(answeredQuestion(latest), [first, latest]))
+  );
+  const { view } = renderCard(
+    <MarkdownTableViewsProvider>
+      <AnsweredCard answered={answered} />
+    </MarkdownTableViewsProvider>
+  );
+  const record = await within(view.container).findByRole("region", {
+    name: "Your answers and replies",
+  });
+  const user = userEvent.setup();
+  const current = await within(record).findByRole("cell", { name: "Two" });
+  const earlier = await within(record).findByRole("cell", { name: "Delta" });
+  const currentTable = current.closest("table");
+  const earlierTable = earlier.closest("table");
+  if (currentTable === null || earlierTable === null) throw new Error("missing revision table");
+  const currentSort = within(currentTable).getByRole("columnheader", { name: /^Check/u });
+  const earlierSort = within(earlierTable).getByRole("columnheader", { name: /^Check/u });
+  await user.click(await within(currentSort).findByRole("button", { name: "Sort by Check" }));
+  await waitFor(() => expect(currentSort).toHaveAttribute("aria-sort", "ascending"));
+  await afterFrameAndTasks();
+  expect(earlierSort).not.toHaveAttribute("aria-sort");
+  await user.click(await within(earlierSort).findByRole("button", { name: "Sort by Check" }));
+  await waitFor(() => expect(earlierSort).toHaveAttribute("aria-sort", "ascending"));
+  expect(currentSort).toHaveAttribute("aria-sort", "ascending");
+});
 
 test("Change answer opens the seeded form in the column; after Save the row keeps its place and the record shows the change", async () => {
   const widthWas = widenToReadingPane();

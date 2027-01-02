@@ -1,6 +1,7 @@
-import { DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
+import { type Ask, DISPATCH_READING_SURFACES, type DispatchReadingSurface } from "@legion/contracts";
 
 import { agentRow, setLiveSessions } from "./agents";
+import { withAnswerCard } from "./answer-card-option";
 import {
   answerAsk,
   createAgentMessage,
@@ -53,12 +54,11 @@ import {
   selectRow,
 } from "./inbox-pane";
 import { asSession, replyRowId } from "./inbox-threads";
-import { openIssueDetails } from "./issue-details";
-import { openDetails } from "./issue-page";
+import { issueFootReferences } from "./issue-details";
 import { blockNode, focusRow, nodeRow, openIssue, READER, rowWords } from "./issue-page-g";
-import { marginSection } from "./issue-page-h";
 import { daemonOf, handoffLineOf, historyItem, historyPanel } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
+import { modKey } from "./keyboard-palette";
 import { frontLiveView } from "./live-views";
 import { sql } from "./psql";
 import {
@@ -72,6 +72,7 @@ import {
   SESSION_ID,
   SESSION_TITLE,
 } from "./reference-surfaces";
+import { searchable } from "./search";
 import { sqlLiteral } from "./seed";
 import { MESSAGE_REFUSED, refusePosts } from "./sends";
 import { type Browser, type BrowserContext, expect, type Locator, type Page, test } from "./test";
@@ -187,6 +188,7 @@ const READING_MOUNTS: Partial<
   },
   "agent-turn-text": {
     "features/agent-view/AgentThread.tsx MarkdownText": body("agent-turn-text"),
+    "features/going/card/AnswerPanel.tsx AnswerBody": body("agent-turn-text (command bar answer)"),
   },
   "agents-row-message": {
     "features/agents/AgentExchange.tsx AgentTargetedMessage": body(
@@ -612,6 +614,11 @@ export async function visitBlockPlaces(
       );
       return id;
     };
+    const openReferencedBy = async (page: Page) => {
+      const foot = issueFootReferences(page);
+      await foot.getByRole("button", { name: /^Referenced by/u }).click();
+      return foot.getByRole("region", { name: "Referenced by" });
+    };
     const specText: StoredSource = async () => (await getArtifactText(spec.id)).markdown;
     if (group !== "posts") {
       await test.step(SPEC_PLACE, async () => {
@@ -686,6 +693,21 @@ export async function visitBlockPlaces(
         }
         return {
           scope: editor,
+          stored: async () =>
+            (await listPriorities()).find((row) => row.id === priority.id)?.description ?? "",
+        };
+      },
+      "priority description (expanded priorities row)": async () => {
+        const priority = await createPriority({
+          description: markdown,
+          owner: "alice",
+          title: "Release check row",
+        });
+        await page.goto("/priorities");
+        const row = page.locator(`[data-priority-row="${priority.id}"]`);
+        await row.getByRole("button", { name: /^Open #\d+ /u }).click();
+        return {
+          scope: row.getByRole("textbox", { name: /^Description of #\d+$/u }),
           stored: async () =>
             (await listPriorities()).find((row) => row.id === priority.id)?.description ?? "",
         };
@@ -796,9 +818,18 @@ export async function visitBlockPlaces(
       }),
       "answers-answer": inbox(async () => {
         const asked = await ask();
-        await answer(asked.id, markdown);
+        const first = await answer(asked.id, "Run every check.");
+        if (first.answer == null) throw new Error("the first answer was not stored");
+        await answerAsk(asked.id, {
+          expected_answer_at: first.answer.at,
+          expected_edited_at: null,
+          selected: [],
+          text: markdown,
+        });
         await openAnswered(page, asked.id);
-        return answerEntries(page, asked.id, "answer");
+        return answerEntries(page, asked.id, "answer").filter({
+          has: page.locator('[data-done-entry-state="current"]'),
+        });
       }),
       "answers-subject": inbox(async () => {
         const asked = await ask(`${QUESTION}\n\n${markdown}`);
@@ -828,8 +859,7 @@ export async function visitBlockPlaces(
           )
         );
         await page.goto("/");
-        await selectRow(page, requested.ask.id);
-        return inboxPane(page).getByTestId("pane-approval-question");
+        return (await askCard(page, requested.ask.id)).locator("[data-ask-question]");
       }),
       "approval-review-reason": documents(async () => {
         const { artifact } = await createProjectDocument(
@@ -1062,10 +1092,8 @@ export async function visitBlockPlaces(
           if (width !== size.width) await page.setViewportSize({ ...size, width });
         }
         await page.goto(`/issues/${target.key}`);
-        const details = await openIssueDetails(page);
-        await details.getByRole("button", { name: /^Referenced by/ }).click();
-        const panel = details.getByRole("region", { name: "Referenced by" });
-        await panel.getByRole("button", { name: "Show more" }).click();
+        const panel = await openReferencedBy(page);
+        await panel.getByRole("button", { exact: true, name: "Show more" }).click();
         return panel;
       }),
       "resolved-ask": inbox(async () => {
@@ -1085,6 +1113,50 @@ export async function visitBlockPlaces(
       }),
     };
     const mountRoutes: Partial<Record<DispatchReadingSurface, readonly NamedPlace[]>> = {
+      "agent-turn-text": [
+        {
+          name: "command bar answer",
+          open: async () => {
+            const question = "release table";
+            await searchable(question, "issue", key);
+            await withAnswerCard(page.context(), "alice");
+            await page.route("**/api/v1/going/capability", (route) =>
+              route.fulfill({
+                json: {
+                  answer: { configured: true, kind: "anthropic", model: "fixture" },
+                  decision: { configured: false },
+                },
+              })
+            );
+            await page.route("**/api/v2/going-requests", (route) =>
+              route.fulfill({
+                status: 201,
+                json: {
+                  created_at: new Date().toISOString(),
+                  id: "919ab0e4-3578-4b86-aa7d-3b7ac98459d0",
+                },
+              })
+            );
+            const text = `id: 1\nevent: text\ndata: ${JSON.stringify({ text: markdown })}\n\n`;
+            const end = 'id: 2\nevent: end\ndata: {"items":0}\n\n';
+            await page.route("**/api/v2/going-requests/*/stream", (route) =>
+              route.fulfill({
+                body: text + end,
+                contentType: "text/event-stream",
+              })
+            );
+            await page.goto(`/projects/${PROJECT}/issues`);
+            await expect(page.getByRole("link", { name: /Release table places/u })).toBeVisible();
+            await page.locator("body").focus();
+            await page.keyboard.press(`${await modKey(page)}+k`);
+            const bar = page.getByRole("dialog", { name: "Search" });
+            await bar.getByRole("combobox", { name: "Search" }).fill(question);
+            const card = bar.getByTestId("going-answer");
+            await expect(card).toHaveAttribute("data-state", "ended", { timeout: 8_000 });
+            return card.getByTestId("going-answer-text");
+          },
+        },
+      ],
       "agents-row-message": [
         {
           name: "direct-message",
@@ -1179,7 +1251,7 @@ export async function visitBlockPlaces(
                 ops: [
                   {
                     after: "end",
-                    markdown: `:::ask{#${ORIGINAL_ASK} urgency="low" multiple="false" state="open"}\n${markdown}\n\n- Smoke checks\n- Full checks\n:::\n`,
+                    markdown: `:::ask{#${ORIGINAL_ASK} urgency="low" multiple="false" state="open"}\n${QUESTION}\n\n- Smoke checks\n- Full checks\n:::\n`,
                     op: "insert",
                   },
                 ],
@@ -1199,6 +1271,30 @@ export async function visitBlockPlaces(
                 timeout: 20_000,
               })
               .toBe("rewritten");
+            await page.route(
+              (url) =>
+                url.pathname === `/api/v1/issues/${key}/asks` &&
+                url.searchParams.get("document") === spec.id,
+              async (route) => {
+                const response = await route.fetch();
+                if (!response.ok()) return route.fulfill({ response });
+                const rows: Ask[] = await response.json();
+                return route.fulfill({
+                  response,
+                  json: rows.map((row) =>
+                    row.id !== askId || row.rewrite?.state !== "rewritten"
+                      ? row
+                      : {
+                          ...row,
+                          rewrite: {
+                            ...row.rewrite,
+                            original: { ...row.rewrite.original, body: markdown, body_tree: undefined },
+                          },
+                        }
+                  ),
+                });
+              }
+            );
             await openSpec(page, key, ANCHOR);
             const block = documentEditor(page).locator(
               `[data-dispatch-ask-block="${ORIGINAL_ASK}"]`
@@ -1207,7 +1303,7 @@ export async function visitBlockPlaces(
             await expect(badge).toHaveText("Rewritten");
             await badge.click();
             await expect(badge).toHaveText("Original");
-            return block.locator("[data-ask-question]");
+            return block.locator("[data-dispatch-ask-question] [data-ask-question]");
           },
         },
       ],
@@ -1257,7 +1353,7 @@ export async function visitBlockPlaces(
             const toggle = await collapsedMarginThread(page, project, root.id);
             await toggle.locator("del").click();
             const card = openedThreadCard(page, project, root.id);
-            await expect(card.locator('button[aria-expanded="false"]')).toHaveCount(0);
+            await expect(card).toHaveAttribute("aria-expanded", "true");
             return card;
           },
         },
@@ -1274,13 +1370,7 @@ export async function visitBlockPlaces(
             await createComment(key, { body: blockMarkdown(target.key) }, AGENT);
             const outlinePage = await getOutlinePage();
             await openIssue(outlinePage, target.key);
-            await openDetails(outlinePage);
-            const control = marginSection(outlinePage, "references").getByRole("button", {
-              name: /Referenced by/,
-            });
-            await control.click();
-            await expect(control).toHaveAttribute("aria-expanded", "true");
-            return outlinePage.locator(`[id="${await control.getAttribute("aria-controls")}"]`);
+            return openReferencedBy(outlinePage);
           },
         },
       ],

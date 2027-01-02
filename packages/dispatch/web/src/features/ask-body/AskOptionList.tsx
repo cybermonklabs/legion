@@ -15,8 +15,10 @@ export function AskOptionList({
   renderText = markdownText,
   rowClassName,
   selected,
+  show,
   source,
   spaced = true,
+  tableKeyPrefix,
 }: {
   bare?: boolean;
   heading?: string;
@@ -27,11 +29,16 @@ export function AskOptionList({
   renderText?: AskTextRenderer;
   rowClassName?: string;
   selected: readonly string[];
+  show?: "selected" | "unselected";
   source?: TextSource;
   spaced?: boolean;
+  tableKeyPrefix?: string | undefined;
 }): ReactNode {
   const headingId = useId();
-  if (options.length === 0) {
+  const shown = options
+    .map((option, index) => ({ option, index, chosen: selected.includes(option.label) }))
+    .filter(({ chosen }) => show === undefined || chosen === (show === "selected"));
+  if (shown.length === 0) {
     return null;
   }
   const list = (
@@ -46,17 +53,19 @@ export function AskOptionList({
             : "mt-2 space-y-1"
       }
     >
-      {options.map((option) => (
+      {shown.map(({ option, index, chosen }) => (
         <AskRecordRow
           bare={bare}
           className={rowClassName}
           key={option.label}
           option={option}
+          optionIndex={index}
           palette={palette}
           quiet={quiet}
           renderText={renderText}
-          selected={selected.includes(option.label)}
+          selected={chosen}
           source={source}
+          tableKeyPrefix={tableKeyPrefix}
         />
       ))}
     </ul>

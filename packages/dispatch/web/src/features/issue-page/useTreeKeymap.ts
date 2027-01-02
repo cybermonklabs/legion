@@ -2,7 +2,13 @@ import { type RefObject, useEffect, useRef } from "react";
 
 import { HELD } from "../../components/focus-place";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
-import { isEditableTarget, type KeyBinding, LIST_TRIGGER, useKeymap } from "../../hooks/keymap";
+import {
+  appKeymap,
+  isEditableTarget,
+  type KeyBinding,
+  LIST_TRIGGER,
+  useKeymap,
+} from "../../hooks/keymap";
 import { focusOnDocument } from "../../lib/roving";
 import { quotableSelection } from "../threads/quote-reply";
 import { type RowAction, rowActionSelector } from "./DecisionActions";
@@ -64,6 +70,7 @@ const KEYED_CONTROLS = [
 ].join(", ");
 
 const ROW_FIELDS = "[data-markdown-table-bar] input";
+const TABLE_LIST_TRIGGER = `[data-markdown-table-frame] ${LIST_TRIGGER}`;
 
 function pressedByAKey(control: HTMLElement): boolean {
   if (control.matches(KEYED_CONTROLS)) return true;
@@ -119,13 +126,36 @@ export function moveToRow(target: HTMLElement, options?: FocusOptions): void {
 export function useTreeKeymap(tree: TreeKeyboard): void {
   const entry = useTreeEntry();
   const pressing = useRef<KeyboardEvent | null>(null);
+  const leftSearch = useRef<{ row: HTMLElement; field: Element } | null>(null);
   useEffect(() => {
     const note = (event: KeyboardEvent): void => {
       pressing.current = event;
+      const target = event.target;
+      if (
+        !event.defaultPrevented &&
+        event.key.toLowerCase() === "f" &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        target instanceof HTMLElement &&
+        target.matches(TABLE_LIST_TRIGGER) &&
+        tree.container.current?.contains(target)
+      ) {
+        appKeymap.handleKeyDown(event);
+        if (event.defaultPrevented) event.stopPropagation();
+      }
+    };
+    const leave = (event: FocusEvent): void => {
+      if (event.target === leftSearch.current?.row) leftSearch.current = null;
     };
     window.addEventListener("keydown", note, true);
-    return () => window.removeEventListener("keydown", note, true);
-  }, []);
+    window.addEventListener("focusout", leave, true);
+    return () => {
+      window.removeEventListener("keydown", note, true);
+      window.removeEventListener("focusout", leave, true);
+    };
+  }, [tree.container]);
   const scrollsABlock = (): boolean => {
     const event = pressing.current;
     return (
@@ -190,7 +220,12 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
     const fields = [...row.querySelectorAll<HTMLInputElement>(ROW_FIELDS)].filter(
       (field) => field.tabIndex < 0 && !field.disabled
     );
-    return [...chips, ...rest.filter((link) => !chips.includes(link)), ...controls, ...fields];
+    return [
+      ...chips,
+      ...rest.filter((link) => !chips.includes(link)),
+      ...controls,
+      ...fields,
+    ].filter((stop) => stop.closest("[hidden]") === null);
   };
   const moveTo = (index: number, atTheEnd?: string): void => {
     const { elements } = drawn();
@@ -376,8 +411,17 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
         const stops = rowStops();
         if (stops.length === 0) return;
         tree.onReport("");
-        const on = stops.indexOf(document.activeElement as HTMLElement);
-        stops[(on + 1) % stops.length]?.focus();
+        const active = document.activeElement;
+        const search = leftSearch.current;
+        leftSearch.current = null;
+        const from = search !== null && active === search.row ? search.field : active;
+        const on = stops.indexOf(from as HTMLElement);
+        for (let offset = 1; offset <= stops.length; offset += 1) {
+          const stop = stops[(on + offset) % stops.length];
+          if (stop === active) return;
+          stop?.focus();
+          if (document.activeElement !== active) return;
+        }
       },
       when: () => {
         const active = document.activeElement;
@@ -564,7 +608,12 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       palette: false,
       run: () => {
         const item = focusedItem();
-        if (item === document.activeElement) {
+        const active = document.activeElement;
+        leftSearch.current =
+          item !== null && active?.matches(ROW_FIELDS) === true && item.contains(active)
+            ? { row: item, field: active }
+            : null;
+        if (item === active) {
           entry.armed = true;
           item?.blur();
         } else item?.focus();

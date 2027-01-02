@@ -3,11 +3,13 @@ import type { DisplayTree, ReferenceTarget } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { BeforeEffects, stepBeforeEffects } from "../../__tests__/before-effects";
 import { countEngineParses, displayTree } from "../../__tests__/display-trees";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
 import { api } from "../../api/client";
 import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
@@ -618,6 +620,17 @@ test.each([
 ] as const)(
   "the priority description sorts before its editor resolves and keeps that sort when it opens, %s",
   async (_case, references) => {
+    answerRequests(
+      http.get("/api/v1/issues/CORE-2/summary", () =>
+        Response.json({
+          documents: [],
+          key: "CORE-2",
+          project: "CORE",
+          status: "in_progress",
+          title: "Fix the thing",
+        })
+      )
+    );
     const text = `${DESCRIPTION_TABLE}\n| Client | Ship dispatch://CORE-2 first |`;
     const building = Promise.withResolvers<void>();
     const { editor, onSave, scope } = described(
@@ -650,6 +663,7 @@ test.each([
     const { box } = await editor();
     expect(box.contains(table)).toBe(false);
     await waitFor(() => expect(sorted(box)).toEqual(["Client", "Daemon"]));
+    await act(settle);
     expect(onSave).not.toHaveBeenCalled();
   }
 );

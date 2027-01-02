@@ -44,6 +44,7 @@ import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { MarkdownTableViewsProvider } from "../../components/markdown-table-state";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { successText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
@@ -90,6 +91,58 @@ beforeAll(async () => {
 });
 
 installAskCardApiMocks();
+
+test.each(["compact", "framed"] as const)(
+  "an answered ask sorts the question and answer tables independently in the %s card",
+  async (place) => {
+    const ask = answeredAsk({
+      answer: {
+        ...firstAnswer,
+        selected: [],
+        text: "| Check | Owner |\n| - | - |\n| Two | Bob |\n| One | Alice |",
+      },
+      options: [],
+      question: "| Check | Owner |\n| - | - |\n| Delta | Bob |\n| Alpha | Alice |",
+    });
+    const { view } = renderCard(
+      <MarkdownTableViewsProvider>
+        {place === "framed" ? (
+          paneCard(ask)
+        ) : (
+          <AskCard ask={ask} initialThread={thread(ask)} variant="compact" />
+        )}
+      </MarkdownTableViewsProvider>
+    );
+    const tables = await within(view.container).findAllByRole("table");
+    expect(tables).toHaveLength(2);
+    const [questionTable, answerTable] = tables;
+    if (questionTable === undefined || answerTable === undefined)
+      throw new Error("the ask draws no pair of tables");
+    expect(answerTable.closest('[data-ask-result="answered"]') !== null).toBe(place === "framed");
+    const question = within(questionTable);
+    const answer = within(answerTable);
+    const user = userEvent.setup();
+    await user.click(await question.findByRole("button", { name: "Sort by Check" }));
+    await waitFor(() => {
+      expect(
+        question.getByRole("columnheader", { name: /^Check/u }).getAttribute("aria-sort")
+      ).toBe("ascending");
+    });
+    await afterFrameAndTasks();
+    expect(answer.getByRole("columnheader", { name: /^Check/u }).hasAttribute("aria-sort")).toBe(
+      false
+    );
+    await user.click(await answer.findByRole("button", { name: "Sort by Check" }));
+    await waitFor(() => {
+      expect(answer.getByRole("columnheader", { name: /^Check/u }).getAttribute("aria-sort")).toBe(
+        "ascending"
+      );
+    });
+    expect(question.getByRole("columnheader", { name: /^Check/u }).getAttribute("aria-sort")).toBe(
+      "ascending"
+    );
+  }
+);
 
 test("choosing an option does not revisit another option's reference read", async () => {
   const user = userEvent.setup();

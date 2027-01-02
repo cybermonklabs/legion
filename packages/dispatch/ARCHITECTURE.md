@@ -30,10 +30,17 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   A writer's caret, selection or edit that reaches a hidden row shows all rows the same way, and so does any reader's jump to a mark or block in one.
   Read by page moves a writer's selection out of the rows that the first page hides.
   The authenticated app keeps each table's view in memory across editor remounts.
+  A drag on the right edge of a header changes the displayed column widths and clamps the column to a minimum of 3 em.
+  The widths live in the page's table view state, so a rebuilt editor or a repainted post restores them.
   The first press on Sort or Search and filter loads its row model.
   With a sort, a search, a filter or a page the reader chose shown, the editor keeps the source rows in document order, refuses local changes to the table and draws the shown rows in a separate body.
   A cut or a writer's copy goes to the editor unless such a table is in the selection.
   A copy of a whole table gives its matching rows in the order shown.
+
+- Block Markdown in posts uses the same table frame and page controls as documents.
+  The renderer pairs each frame with its source table node and restores the view by post and table ordinal after a repaint.
+  The first 50 rows are drawn without a row model, which is loaded on a sort or a press on Search and filter.
+  The inline preview paths draw no controls.
 
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.

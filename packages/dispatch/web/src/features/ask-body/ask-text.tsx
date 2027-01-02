@@ -23,11 +23,16 @@ export interface AskText {
   readonly pictures?: "framed" | undefined;
   readonly source?: TextSource;
   readonly surface: AskTextSurface;
+  readonly tableKey?: string | undefined;
   readonly tree?: DisplayTree;
   readonly variant?: "block" | "inline";
 }
 
 export type AskTextRenderer = (text: AskText) => ReactNode;
+
+export function askAnswerTableKey(id: string): string {
+  return `ask:${id}:answer`;
+}
 
 function DrawAskText(text: AskText): ReactNode {
   const mark = usePaintMark();
@@ -96,6 +101,7 @@ const StableAskText = memo(
     before.tree === after.tree &&
     before.pictures === after.pictures &&
     before.surface === after.surface &&
+    before.tableKey === after.tableKey &&
     before.variant === after.variant &&
     before.source?.kind === after.source?.kind &&
     before.source?.id === after.source?.id &&

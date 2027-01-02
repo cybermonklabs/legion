@@ -294,6 +294,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
                 markdown={answer.text}
                 source={source}
                 surface="answers-answer"
+                tableKey={`ask:${entry.ask_id}:done-answer:${entry.event_id ?? entry.at}`}
                 tree={answer.text_tree}
                 wholeText
               />

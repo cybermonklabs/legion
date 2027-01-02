@@ -42,6 +42,7 @@ export function RowText({
   onRedrawn,
   row,
   source,
+  tableKey,
   tabStops = false,
   tree,
 }: {
@@ -50,6 +51,7 @@ export function RowText({
   onRedrawn?: () => void;
   row?: string;
   source?: TextSource;
+  tableKey?: string | undefined;
   tabStops?: boolean;
   tree?: DisplayTree;
 }): ReactNode {
@@ -67,7 +69,7 @@ export function RowText({
       onRedrawn={onRedrawn}
       source={source}
       tabStops={tabStops}
-      tableKey={row === undefined ? undefined : rowTableKey(row, source)}
+      tableKey={tableKey ?? (row === undefined ? undefined : rowTableKey(row, source))}
       taskComments={blockTextScope(tree)}
       tree={reading}
     />

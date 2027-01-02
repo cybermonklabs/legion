@@ -67,21 +67,37 @@ const TONES = {
 
 const QUIET_SHAPE = "flex items-start gap-2 text-sm leading-prose";
 
+function optionTableKey(
+  source: TextSource | undefined,
+  optionIndex: number,
+  field: "label" | "description",
+  tableKeyPrefix?: string
+): string | undefined {
+  const prefix =
+    tableKeyPrefix ?? (source === undefined ? undefined : `${source.kind}:${source.id}:option`);
+  return prefix === undefined ? undefined : `${prefix}:${optionIndex}:${field}`;
+}
+
 function QuietOptionText({
   chosen,
   option,
+  optionIndex,
   renderText,
   source,
+  tableKeyPrefix,
 }: {
   chosen: boolean;
   option: AskOptionWithTrees;
+  optionIndex: number;
   renderText: AskTextRenderer;
   source?: TextSource;
+  tableKeyPrefix?: string | undefined;
 }): ReactNode {
   const label = renderText({
     markdown: option.label,
     source,
     surface: "ask-option-text",
+    tableKey: optionTableKey(source, optionIndex, "label", tableKeyPrefix),
     tree: option.label_tree,
     variant: "inline",
   });
@@ -104,6 +120,7 @@ function QuietOptionText({
             markdown: option.description,
             source,
             surface: "ask-option-text",
+            tableKey: optionTableKey(source, optionIndex, "description", tableKeyPrefix),
             tree: option.description_tree,
             variant: "inline",
           })}
@@ -115,14 +132,18 @@ function QuietOptionText({
 
 function OptionText({
   option,
+  optionIndex,
   palette,
   renderText,
   source,
+  tableKeyPrefix,
 }: {
   option: AskOptionWithTrees;
+  optionIndex: number;
   palette: AskPalette;
   renderText: AskTextRenderer;
   source?: TextSource;
+  tableKeyPrefix?: string | undefined;
 }): ReactNode {
   const tones = TONES[palette];
   return (
@@ -132,6 +153,7 @@ function OptionText({
           markdown: option.label,
           source,
           surface: "ask-option-text",
+          tableKey: optionTableKey(source, optionIndex, "label", tableKeyPrefix),
           tree: option.label_tree,
           variant: "inline",
         })}
@@ -142,6 +164,7 @@ function OptionText({
             markdown: option.description,
             source,
             surface: "ask-option-text",
+            tableKey: optionTableKey(source, optionIndex, "description", tableKeyPrefix),
             tree: option.description_tree,
             variant: "inline",
           })}
@@ -163,6 +186,7 @@ export function AskChoiceRow({
   onChange,
   onReselect,
   option,
+  optionIndex,
   other = false,
   palette = "main",
   quiet = false,
@@ -180,6 +204,7 @@ export function AskChoiceRow({
   onChange: () => void;
   onReselect?: () => void;
   option: AskOptionWithTrees;
+  optionIndex: number;
   other?: boolean;
   palette?: AskPalette;
   quiet?: boolean;
@@ -213,9 +238,21 @@ export function AskChoiceRow({
         />
       </PaletteScope>
       {quiet ? (
-        <QuietOptionText chosen={checked} option={option} renderText={renderText} source={source} />
+        <QuietOptionText
+          chosen={checked}
+          option={option}
+          optionIndex={optionIndex}
+          renderText={renderText}
+          source={source}
+        />
       ) : (
-        <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+        <OptionText
+          option={option}
+          optionIndex={optionIndex}
+          palette={palette}
+          renderText={renderText}
+          source={source}
+        />
       )}
     </label>
   );
@@ -225,20 +262,24 @@ export function AskRecordRow({
   bare = false,
   className = "",
   option,
+  optionIndex,
   palette = "main",
   quiet = false,
   renderText,
   selected,
   source,
+  tableKeyPrefix,
 }: {
   bare?: boolean;
   className?: string;
   option: AskOptionWithTrees;
+  optionIndex: number;
   palette?: AskPalette;
   quiet?: boolean;
   renderText: AskTextRenderer;
   selected: boolean;
   source?: TextSource;
+  tableKeyPrefix?: string | undefined;
 }): ReactNode {
   const tones = TONES[palette];
   if (quiet) {
@@ -255,8 +296,10 @@ export function AskRecordRow({
         <QuietOptionText
           chosen={selected}
           option={option}
+          optionIndex={optionIndex}
           renderText={renderText}
           source={source}
+          tableKeyPrefix={tableKeyPrefix}
         />
       </li>
     );
@@ -277,6 +320,7 @@ export function AskRecordRow({
             markdown: option.label,
             source,
             surface: "ask-option-text",
+            tableKey: optionTableKey(source, optionIndex, "label", tableKeyPrefix),
             tree: option.label_tree,
             variant: "inline",
           })}
@@ -290,6 +334,7 @@ export function AskRecordRow({
               markdown: option.description ?? "",
               source,
               surface: "ask-option-text",
+              tableKey: optionTableKey(source, optionIndex, "description", tableKeyPrefix),
               tree: option.description_tree,
               variant: "inline",
             })}
@@ -314,7 +359,14 @@ export function AskRecordRow({
       ) : (
         <span aria-hidden className="w-3" />
       )}
-      <OptionText option={option} palette={palette} renderText={renderText} source={source} />
+      <OptionText
+        option={option}
+        optionIndex={optionIndex}
+        palette={palette}
+        renderText={renderText}
+        source={source}
+        tableKeyPrefix={tableKeyPrefix}
+      />
     </li>
   );
 }

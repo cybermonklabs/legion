@@ -100,7 +100,7 @@ function descriptionPaint(titles: ReferenceTitles | undefined): PaintMarkdown {
       }
     }
     element.replaceChildren(bodyFragment);
-    finishBlock(element);
+    finishBlock(element, "editor");
     markFirstTextBlock(element, element.getAttribute("elementtiming"));
   };
 }

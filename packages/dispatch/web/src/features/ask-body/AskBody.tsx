@@ -1035,6 +1035,7 @@ export function AskBody({
               selectRealOption(option.label);
             }}
             option={optionWording === undefined ? option : originalOption(option, optionWording)}
+            optionIndex={index}
             palette={palette}
             quiet={outline}
             renderText={renderText}
@@ -1056,6 +1057,7 @@ export function AskBody({
             }}
             onReselect={() => focusAnswerField(answerFieldRef.current?.textarea())}
             option={{ label: ASK_FORM_WORDS.other }}
+            optionIndex={displayedAsk.options?.length ?? 0}
             other
             palette={palette}
             quiet={outline}

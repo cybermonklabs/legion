@@ -44,6 +44,7 @@ import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
   type AskPalette,
   type AskTextRenderer,
+  askAnswerTableKey,
   markdownText,
   ownWords,
   type TextMarks,
@@ -97,6 +98,7 @@ export function AskEditHistory({
   }
   const tones = TONES[palette];
   const source = askTextSource(ask);
+  const editsAt = new Map<string, number>();
   return (
     <div className={`mt-2 text-xs ${tones.quiet}`}>
       <p>
@@ -111,30 +113,37 @@ export function AskEditHistory({
               : `${ASK_RECORD_WORDS.previous_versions.before} ${edits.length} ${ASK_RECORD_WORDS.previous_versions.after}`}
           </summary>
           <div className="mt-2 space-y-3">
-            {edits.map((edit) => (
-              <div key={edit.at}>
-                <div className={`font-medium ${tones.ink}`}>
-                  {renderText({
-                    markdown: edit.previous.question,
-                    source,
-                    surface: "ask-edit-history",
-                    tree: edit.previous.question_tree,
-                  })}
+            {edits.map((edit) => {
+              const occurrence = editsAt.get(edit.at) ?? 0;
+              editsAt.set(edit.at, occurrence + 1);
+              const key = occurrence === 0 ? edit.at : `${edit.at}#${occurrence}`;
+              return (
+                <div key={key}>
+                  <div className={`font-medium ${tones.ink}`}>
+                    {renderText({
+                      markdown: edit.previous.question,
+                      source,
+                      surface: "ask-edit-history",
+                      tableKey: `ask:${ask.id}:question-before:${key}`,
+                      tree: edit.previous.question_tree,
+                    })}
+                  </div>
+                  <AskOptionList
+                    options={edit.previous.options ?? []}
+                    palette={palette}
+                    renderText={renderText}
+                    selected={[]}
+                    source={source}
+                    tableKeyPrefix={`ask:${ask.id}:options-before:${key}`}
+                  />
+                  <p className="mt-1">
+                    {`${ASK_RECORD_WORDS.reworded_by} `}
+                    <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
+                    <Timestamp at={edit.at} />
+                  </p>
                 </div>
-                <AskOptionList
-                  options={edit.previous.options ?? []}
-                  palette={palette}
-                  renderText={renderText}
-                  selected={[]}
-                  source={source}
-                />
-                <p className="mt-1">
-                  {`${ASK_RECORD_WORDS.reworded_by} `}
-                  <AskAgent actor={edit.edited_by} agentNames={agentNames} inline /> ·{" "}
-                  <Timestamp at={edit.at} />
-                </p>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </details>
       )}
@@ -177,6 +186,7 @@ export function AskAnswerHistory({
         <div className="mt-2 space-y-3">
           {earlier.map((previous) => {
             const selected = previous.selected ?? [];
+            const tableKey = `ask:${ask.id}:answer-at:${previous.at}`;
             return (
               <div key={previous.at}>
                 {selected.length === 0 ? null : (
@@ -189,6 +199,7 @@ export function AskAnswerHistory({
                           markdown: label,
                           source,
                           surface: "earlier-chosen-option",
+                          tableKey: `${tableKey}:option:${index}`,
                           tree: previous.selected_trees?.[index],
                           variant: "inline",
                         })}
@@ -202,6 +213,7 @@ export function AskAnswerHistory({
                       markdown: previous.text,
                       source,
                       surface: "ask-answer-history",
+                      tableKey,
                       tree: previous.text_tree,
                     })}
                 <p className="mt-1">
@@ -445,6 +457,7 @@ function AnsweredAsk({
                       markdown: otherText,
                       source,
                       surface: "answered-ask",
+                      tableKey: askAnswerTableKey(ask.id),
                       tree: answer?.text_tree,
                     })}
                   </div>
@@ -455,6 +468,7 @@ function AnsweredAsk({
                     markdown: answer.text,
                     source,
                     surface: "answered-ask",
+                    tableKey: askAnswerTableKey(ask.id),
                     tree: answer.text_tree,
                   })}
                 </div>
