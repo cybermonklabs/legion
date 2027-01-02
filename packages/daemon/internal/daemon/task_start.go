@@ -449,13 +449,9 @@ func (s *taskStart) wait(ctx context.Context, step taskgraph.StartStep) error {
 			// (letWaitingRetrosGo), so no round would open for it.
 			return cmp.Or(s.failed, fmt.Errorf("start %s: %w", s.c.Token, runtime.ErrAwaitingPodRound))
 		}
-		// Only the pod's update round replaces a pod without the slot, and its end asks for this task again
-		// where the worker recorded the pod that refused it.
-		production := s.podRuntime && !s.outside && s.attempt.Definition.Type == "production"
-		unrecorded := s.facts.Failure == taskgraph.FailurePodRound && s.m.View().Claim.AwaitsPod == nil
-		if production || unrecorded || errors.Is(s.failed, runtime.ErrReportsWait) {
-			later()
-		}
+		// Only the pod's update round replaces a pod without the slot, and its end asks for this task again.
+		// The later look is for a pod that goes without a round.
+		later()
 	case taskgraph.MissingPreparation:
 		later()
 	case taskgraph.MissingFreePod:

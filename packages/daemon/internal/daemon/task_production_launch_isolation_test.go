@@ -649,15 +649,6 @@ func startHeldForItsPod(t *testing.T) *heldRoundStart {
 		snapshot: snapshot, slot: slot, client: client}
 }
 
-func TestANativeTaskStartHeldForItsPodsRoundIsNotReadWhileTheRoundIsOpen(t *testing.T) {
-	t.Parallel()
-	h := startHeldForItsPodsRound(t)
-	if owes := h.w.taskIssues.owesRetry(); owes || len(h.asked) != 0 || len(h.offered) != 0 {
-		t.Fatalf("while update round %s is open on claim %s, its held start of task %s owes a read again %t, asked for issue %s %d times and was read %d times; want none, since only the round's end lets the start go",
-			h.round, h.held.Claim, h.task, owes, custodyTestIssue, len(h.asked), len(h.offered))
-	}
-}
-
 func TestANativeTaskStartHeldForItsPodsRoundIsNotTriedAgainByAReadWhileTheRoundIsOpen(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -695,9 +686,9 @@ func TestANativeTaskStartHeldForItsPodsRoundIsReadOnceWhenTheRoundEnds(t *testin
 		t.Fatalf("after round %s ended, the read again did not start the held launch: held %+v, next %+v (found=%t err=%v), claim %+v, spawns %d",
 			h.round, h.held, launch, found, err, after, len(h.r.rt.CallsOf("Spawn")))
 	}
-	if owes := h.w.taskIssues.owesRetry(); len(h.asked) != 1 || len(h.offered) != 0 || owes {
-		t.Fatalf("the end of round %s asked for issue %s %d times, %d more reads wait and a read again is owed %t; want one ask, one read and nothing owed",
-			h.round, custodyTestIssue, len(h.asked), len(h.offered), owes)
+	if len(h.asked) != 1 || len(h.offered) != 0 {
+		t.Fatalf("the end of round %s asked for issue %s %d times and %d more reads wait; want one ask and one read",
+			h.round, custodyTestIssue, len(h.asked), len(h.offered))
 	}
 }
 
