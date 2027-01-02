@@ -5,6 +5,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
@@ -14,6 +15,7 @@ const subjectReplacedReason = "another account holds its person's address now"
 
 type SubjectRevoked struct {
 	SignIns          int
+	Thumbprints      []string
 	MachineLogins    int
 	Tokens           int
 	ApprovalSessions int
@@ -45,14 +47,18 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 	if err != nil {
 		return SubjectRevoked{}, err
 	}
+	if err := lockSubjectLogins(ctx, tx, person, account, signIns); err != nil {
+		return SubjectRevoked{}, err
+	}
 	for _, id := range signIns {
-		ended, tokens, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
+		signIn, err := s.endSignIn(ctx, tx, id, person, SubjectReplacedActor, subjectReplacedReason)
 		if err != nil {
 			return SubjectRevoked{}, err
 		}
-		if ended {
+		if signIn.Ended {
 			revoked.SignIns++
-			revoked.Tokens += tokens
+			revoked.Thumbprints = append(revoked.Thumbprints, signIn.Thumbprint)
+			revoked.Tokens += signIn.Tokens
 		}
 	}
 	logins, err := subjectMachineLogins(ctx, tx, person, account)
@@ -68,6 +74,34 @@ func (s *Service) RevokePersonSubject(ctx context.Context, person, issuer, subje
 		revoked.Tokens += tokens
 	}
 	return revoked, tx.Commit(ctx)
+}
+
+// lockSubjectLogins locks each login that the end of signIns and of account ends, and then all their
+// live tokens. The loops of RevokePersonSubject lock the tokens of one sign-in or login after the other,
+// so without it they and a loss, which locks a person's tokens by signature, could wait for each other.
+// The logins come before the tokens, as in RevokeCredential and RetireCredential.
+func lockSubjectLogins(ctx context.Context, tx pgx.Tx, person string, account store.IssuerSubject, signIns []string) error {
+	rows, err := tx.Query(ctx, `select id::text from launcher_credentials where revoked_at is null
+			and key_thumbprint = any(array(select thumbprint from person_signins where id = any($1::uuid[])))
+		order by id for no key update`, signIns)
+	if err != nil {
+		return err
+	}
+	logins, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	approved, err := subjectMachineLogins(ctx, tx, person, account)
+	if err != nil {
+		return err
+	}
+	for _, login := range approved {
+		logins = append(logins, login.id)
+	}
+	_, err = tx.Exec(ctx, oauthstore.LockTokensSQL(`(credential_id = any($1::uuid[]) or (request #>> '{session,extra,person}') = $2
+			and (request #>> '{session,jwk_thumbprint}') = any(array(select thumbprint from person_signins where id = any($3::uuid[]))))`),
+		logins, person, signIns)
+	return err
 }
 
 type subjectLogin struct{ id, host string }

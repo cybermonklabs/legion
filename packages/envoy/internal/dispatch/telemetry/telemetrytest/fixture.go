@@ -10,8 +10,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 // FixtureBackup is where a prebuilt store's backup lies, under the backups allowed_path of the
@@ -35,7 +36,7 @@ type PartCount struct {
 }
 
 // PartRows counts the rows in the active parts of the events tables, or of tables when it names any.
-func PartRows(ctx context.Context, admin *telemetry.Client, tables []string) ([]PartCount, error) {
+func PartRows(ctx context.Context, admin *eventstoreaccess.Client, tables []string) ([]PartCount, error) {
 	query := "SELECT table, sum(rows) AS row_count FROM system.parts WHERE database = 'events' AND active AND rows > 0"
 	if len(tables) != 0 {
 		names := make([]string, 0, len(tables))
@@ -90,7 +91,7 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 	if err := json.Unmarshal(data, &boot); err != nil {
 		return err
 	}
-	admin := telemetry.NewClient(endpoint, Admin)
+	admin := eventstoreaccess.NewClient(endpoint, Admin)
 	if err := admin.Exec(ctx, "CREATE USER "+Schema.User+" IDENTIFIED WITH sha256_password BY "+quote(Schema.Password)); err != nil {
 		return err
 	}
@@ -153,13 +154,33 @@ func restoreFixture(ctx context.Context, endpoint, dir string, held bool) (err e
 		}
 	}
 	if held {
-		running, err := admin.Query(ctx, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
-		if err != nil {
-			return err
-		}
-		if running = strings.TrimSpace(running); running != "" {
-			return fmt.Errorf("the restored store's refreshable views are not held, so the server does not hold them from its start (stop_refreshable_materialized_views_on_startup): %q", running)
-		}
+		return awaitHeldViews(ctx, admin)
 	}
 	return nil
+}
+
+const heldViewsWithin = 10 * time.Second
+
+func awaitHeldViews(ctx context.Context, admin *eventstoreaccess.Client) error {
+	within, cancel := context.WithTimeout(ctx, heldViewsWithin)
+	defer cancel()
+	again := time.NewTicker(10 * time.Millisecond)
+	defer again.Stop()
+	last := "none"
+	for {
+		running, err := admin.Query(within, "SELECT view, status FROM system.view_refreshes WHERE database = 'events' AND status != 'Disabled' FORMAT TabSeparated")
+		if err == nil {
+			if running = strings.TrimSpace(running); running == "" {
+				return nil
+			}
+			last = running
+			select {
+			case <-again.C:
+				continue
+			case <-within.Done():
+				err = within.Err()
+			}
+		}
+		return fmt.Errorf("wait at most %s after their stop for the restored store's refreshable views to be held, as a server that holds them from its start (stop_refreshable_materialized_views_on_startup) has them: views not held at the last answer: %q: %w", heldViewsWithin, last, err)
+	}
 }

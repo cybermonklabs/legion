@@ -52,7 +52,6 @@ w as (
 )
 select w.locktype, w.mode,
   case
-    when w.locktype = 'advisory' and w.classid = $1 and w.objid = $2 then 'commit_order_lock'
     when w.locktype = 'advisory' then w.classid::text || ':' || w.objid::text
     when w.locktype = 'object' and w.classid = 'pg_database'::regclass and w.objid = 0 then 'notify_commit_lock'
     when w.locktype in ('relation', 'tuple') and w.database in (0, (select oid from pg_database where datname = current_database())) then w.relation::regclass::text
@@ -70,7 +69,7 @@ left join pg_stat_activity b on b.pid = w.blocker`
 
 func (p *lockSampler) loop(ctx context.Context, url string, from, to time.Time, lg *log.Logger) {
 	p.errors = pollPG(ctx, url, from, to, ungrantedLockInterval, "locksampler", lg, func(ctx context.Context, conn *pgx.Conn) error {
-		rows, err := conn.Query(ctx, ungrantedLocksQuery, commitOrderLockClassID, commitOrderLockObjID)
+		rows, err := conn.Query(ctx, ungrantedLocksQuery)
 		if err != nil {
 			return err
 		}

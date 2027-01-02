@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -144,6 +145,7 @@ type GitHub struct {
 	servePulls                                     bool
 	pullReads                                      []PullRead
 	pullGates                                      map[int]chan struct{}
+	refusedPullState                               map[int]bool
 	queueFailures                                  int
 	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
@@ -154,6 +156,7 @@ type GitHub struct {
 	checkMintStatus, checkMintFailures             int
 	checkMintRetryAfter                            time.Duration
 	checkMints                                     map[string]int
+	tokenNow                                       func() time.Time
 	installations                                  map[string]int64
 
 	requiredChecks    []string
@@ -164,6 +167,42 @@ type GitHub struct {
 	codeOwnerReview   bool
 	counter           *githubtest.Counter
 	graphQLQueries    []string
+
+	rulesReads, rulesNotModified   int
+	rulesFailures, rulesFailStatus int
+	duringRulesRead                func()
+}
+
+// RulesReads counts the reads of the rules of a default branch (main in Repo, other names in the
+// tests that configure other repositories), and of them those GitHub answered 304 Not Modified to a
+// matching If-None-Match. Every branch has the same rules.
+func (g *GitHub) RulesReads() (reads, notModified int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.rulesReads, g.rulesNotModified
+}
+
+// FailRulesReads makes the next n reads of the rules of a default branch answer status.
+func (g *GitHub) FailRulesReads(n, status int) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rulesFailures, g.rulesFailStatus = n, status
+}
+
+// DuringRulesRead runs f once, during the next read of the rules of a default branch, before
+// GitHub answers it: what f changes, the read answers.
+func (g *GitHub) DuringRulesRead(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.duringRulesRead = f
+}
+
+// ChangeRequiredChecks changes the checks the rules of main require, as a ruleset's change on GitHub
+// does: no recorded read and no observation of a pull request changes with it.
+func (g *GitHub) ChangeRequiredChecks(names ...string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.requiredChecks = slices.Clone(names)
 }
 
 func (g *GitHub) GraphQLQueries() []string {
@@ -314,6 +353,18 @@ func (g *GitHub) RefuseCheckMintsAfter(repo string, status int, wait time.Durati
 	g.checkMintRepo, g.checkMintStatus, g.checkMintRetryAfter, g.checkMintFailures = repo, status, wait, count
 }
 
+// DateTokensOn has the fake end each token it mints an hour after now, such as a test's fake
+// clock, in place of an hour after the wall clock.
+func (g *GitHub) DateTokensOn(now func() time.Time) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.tokenNow = now
+}
+
+func (g *GitHub) installationAnswer(id int64) map[string]any {
+	return map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}}
+}
+
 // Attempts counts writes received, including refused writes.
 func (g *GitHub) Attempts() int {
 	g.mu.Lock()
@@ -397,6 +448,16 @@ func (g *GitHub) ServePullReads() {
 
 // Edit changes pull request n as the fake answers it, as a change on GitHub that sends no event.
 func (g *GitHub) Edit(n int, change func(*Pull)) { g.update(n, change) }
+
+// RefusePullState makes GitHub refuse the GraphQL state of pull request n until cleared.
+func (g *GitHub) RefusePullState(n int, refuse bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refusedPullState == nil {
+		g.refusedPullState = make(map[int]bool)
+	}
+	g.refusedPullState[n] = refuse
+}
 
 // HoldPullReads holds each REST read of pull request n, once the fake has recorded it
 // (PullReads), until release is called or the read's request ends.
@@ -522,8 +583,9 @@ func (g *GitHub) pullAnswer(w http.ResponseWriter, path string) {
 }
 
 // CIRecords is the harness's fake of Dispatch's CI record (cievents.HeadsReader). A head has no
-// record until Failed, Running, Lacks or Add gives it one; Absent and Refuse can override that
-// record. Each run Failed, Running and Lacks give is GitHub Actions', in one check suite.
+// record until Failed, Running, Queued, Lacks or Add gives it one; Absent and Refuse can override
+// that record. Each run Failed, Running, Queued and Lacks give is GitHub Actions', in one check
+// suite.
 type CIRecords struct {
 	mu       sync.Mutex
 	heads    map[string]cievents.Head
@@ -555,6 +617,12 @@ func (c *CIRecords) Failed(head string, names ...string) {
 // a record present again. Every other check the record holds passed, as Failed leaves them.
 func (c *CIRecords) Running(head string, names ...string) {
 	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunInProgress, "" })
+}
+
+// Queued gives head's record the checks names queued, each a run that has not started, a record
+// present again. Every other check the record holds passed, as Failed leaves them.
+func (c *CIRecords) Queued(head string, names ...string) {
+	c.give(head, "ci-ok", names, func(run *cievidence.CheckRun) { run.Status, run.Conclusion = cievidence.RunQueued, "" })
 }
 
 // Lacks gives head's record no run of the checks names, a record present again that holds a
@@ -687,20 +755,23 @@ type headRow struct {
 // the one the evaluator loads its snapshots by, and, with ReadsHeads, the one the reconcile writes
 // head rows by.
 type Harness struct {
-	t            *testing.T
-	Store        *store.Store
-	Origin       *Origin
-	GitHub       *GitHub
-	CI           *CIRecords
-	Clock        *clocktest.Fake
-	Evaluator    *mergewindow.Evaluator
-	Attributor   *delivery.Attributor
-	client       *githubapp.Client
-	work         string
-	mu           sync.Mutex
-	heads        map[int]*headRow
-	reviews      int
-	Counter      *githubtest.Counter
+	t          *testing.T
+	Store      *store.Store
+	Origin     *Origin
+	GitHub     *GitHub
+	CI         *CIRecords
+	Clock      *clocktest.Fake
+	Evaluator  *mergewindow.Evaluator
+	Attributor *delivery.Attributor
+	client     *githubapp.Client
+	work       string
+	mu         sync.Mutex
+	heads      map[int]*headRow
+	reviews    int
+	Counter    *githubtest.Counter
+	// Rules is the reader of the rules of main that the evaluator reads at each decision and the
+	// reconcile's readiness reads share (delivery.NewBranchRulesReader), on the harness's clock.
+	Rules        *delivery.BranchRulesReader
 	reader       cievents.Reader
 	readsOnClock bool
 	readsHeads   bool
@@ -737,11 +808,12 @@ func ReadsHeads(mergeBot bool) Option {
 	return func(h *Harness) { h.readsHeads, h.mergeBot = true, mergeBot }
 }
 
-// NewPublicationGitHub serves check writes without setting up a conflict-worker repository.
-func NewPublicationGitHub(t *testing.T) (*GitHub, *githubapp.Client) {
+// NewPublicationGitHub serves check writes without setting up a conflict-worker repository, and
+// answers a client of it with options.
+func NewPublicationGitHub(t *testing.T, options ...githubapp.Option) (*GitHub, *githubapp.Client) {
 	t.Helper()
 	gh := &GitHub{t: t, checks: "write", nextRun: 1000, runs: map[int64]string{}}
-	return gh, appClient(t, gh)
+	return gh, appClient(t, gh, options...)
 }
 
 // NewHarness seeds the caller's migrated test database with Repo at the origin's main, read
@@ -774,8 +846,10 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 		h.Attributor.WithMergeBotClaims([]string{Repo})
 		load, claimRepos = h.Attributor.LoadEveryWindowSnapshot, []string{Repo}
 	}
+	h.Rules = delivery.NewBranchRulesReader(h.client, h.Clock)
 	h.Evaluator = &mergewindow.Evaluator{
 		Pool: database.Pool, GitHub: h.client, Worker: conflicts.NewClient(worker.URL, worker.Client()), Repos: []string{Repo}, Clock: h.Clock,
+		Rules:      h.Rules,
 		ClaimRepos: claimRepos,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			s, err := load(ctx, database.Pool, repo, now)
@@ -800,7 +874,7 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 }
 
 // RequireChecks sets the repository's required checks, in the recorded read and in the fake
-// GitHub's rules answer, so a reconcile keeps them.
+// GitHub's rules answer, which each decision reads (Rules).
 func (h *Harness) RequireChecks(names ...string) {
 	h.t.Helper()
 	names = append([]string{}, names...)
@@ -900,9 +974,10 @@ func (h *Harness) Done(key string) {
 // Dependents writes n open issues of project, <project>-1 to <project>-n, low on the board, each
 // blocked by issue: issue's unfinished dependency closure holds them all, so with n past
 // deliveryrank.MaxClosure the window reads no rank of issue. Production writes one issue in a
-// statement, so these writes run without its statement_timeout and queue no search work.
-// PostgreSQL refuses to switch a trigger while the transaction's inserts still owe
-// task_progress_owe_issues, so the switches stand outside it.
+// statement, so these writes run without its statement_timeout, and with the triggers
+// issues_embeddings_enqueue and search_coverage_issues_rows switched off. PostgreSQL refuses to
+// switch a trigger while the transaction's inserts still owe task_progress_owe_issues, so the
+// switches stand outside it.
 func (h *Harness) Dependents(issue, project string, n int) {
 	h.t.Helper()
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
@@ -928,11 +1003,19 @@ func (h *Harness) Dependents(issue, project string, n int) {
 	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 }
 
+// SettleRulesetWake moves each ruleset wake of Repo an hour back, past its settle margin
+// (mergewindow.RulesSettle), as if the margin had passed: a readiness read and a record of the
+// rules after it are then current.
+func (h *Harness) SettleRulesetWake() {
+	h.t.Helper()
+	h.Exec(`update merge_window_readiness_policy_fences set recorded_at = recorded_at - interval '1 hour' where repo = $1`, Repo)
+}
+
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
 // pull request's head row (UpsertPullRequestHead) with GitHub's ids of it (RepositoryID,
 // PullRequestID), as the listener's envelope of every pull request event carries them, linked to
 // the issue its harness-only field issue_key names, a read that found none where that is ""; then
-// the payload goes through delivery.RecordWindowEnvelope.
+// the payload goes through delivery's RecordEnvelope.
 func (h *Harness) Deliver(payload map[string]any) {
 	h.t.Helper()
 	ctx := h.t.Context()
@@ -958,13 +1041,7 @@ func (h *Harness) Deliver(payload map[string]any) {
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	record := delivery.RecordWindowEnvelope
-	if h.readsOnClock {
-		record = func(ctx context.Context, pool *store.Pool, repos []string, payload string) (bool, error) {
-			return delivery.RecordWindowEnvelopeAt(ctx, pool, repos, payload, h.Clock.Now())
-		}
-	}
-	if _, err := record(ctx, h.Store.Pool, []string{Repo}, string(encoded)); err != nil {
+	if _, err := h.forTest(h.windowReconcile()).RecordEnvelope(ctx, string(encoded)); err != nil {
 		h.t.Fatalf("record %s: %v", encoded, err)
 	}
 }
@@ -1001,6 +1078,14 @@ func (h *Harness) OpenLinked(n int, issue, head, headRef, baseRef string) {
 // event that names no head repository leaves it unknown to Dispatch, never to GitHub.
 func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.t.Helper()
+	h.OpenOnGitHub(n, issue, head, headRef, baseRef, headRepo)
+	h.Deliver(h.pr(n, "opened"))
+	h.ReadGitHub(n)
+}
+
+// OpenOnGitHub gives the fake GitHub and later deliveries a pull request, leaving its opening
+// for the caller to record. OpenFrom also writes the opening through intake.
+func (h *Harness) OpenOnGitHub(n int, issue, head, headRef, baseRef, headRepo string) {
 	h.mu.Lock()
 	h.heads[n] = &headRow{head: head, headRef: headRef, baseRef: baseRef, issue: issue, headRepo: headRepo}
 	h.mu.Unlock()
@@ -1008,8 +1093,6 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 		p.Head, p.HeadRef, p.BaseRef, p.Cross = head, headRef, baseRef, headRepo != Repo
 		p.ReviewDecision, p.Mergeable = "REVIEW_REQUIRED", mergewindow.MergeableYes
 	})
-	h.Deliver(h.pr(n, "opened"))
-	h.ReadGitHub(n)
 }
 
 // Push delivers a push of pull request n to head. GitHub takes a pushed pull request out of the
@@ -1036,6 +1119,14 @@ func (h *Harness) PushUnread(n int, head string) bool {
 	h.GitHub.update(n, func(p *Pull) { queued, p.Head, p.Queued = p.Queued, head, false })
 	h.Deliver(h.pr(n, "synchronize"))
 	return queued
+}
+
+// JournalPush writes the journal's row of a push of pull request n to head at at, and delivers
+// nothing.
+func (h *Harness) JournalPush(n int, head string, at time.Time) {
+	h.t.Helper()
+	h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, $2, $3, 'push', 'github', $3, $4, clock_timestamp())`, Repo, n, head, at)
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
@@ -1238,10 +1329,11 @@ func (h *Harness) Settle(n int, head string, failed ...string) {
 func (h *Harness) SettleAsRecorded(n int, head string) {
 	h.t.Helper()
 	window := delivery.CIWindow{Repos: []string{Repo}}
+	ctx := h.t.Context()
 	if h.readsOnClock {
-		window.ReadClock = h.Clock.Now
+		ctx = h.forTest(h.windowReconcile()).ReadAt(ctx)
 	}
-	if err := window.RecordHead(h.t.Context(), h.Store.Pool, h.CI, Repo, head); err != nil {
+	if err := window.RecordHead(ctx, h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
 	h.refreshReadiness(n, head)
@@ -1288,6 +1380,16 @@ func (h *Harness) PushMain(before, after string) {
 	h.Deliver(map[string]any{"kind": "push", "ref": "refs/heads/main", "before": before, "after": after})
 }
 
+// MoveMain moves the head of the default branch that the fake GitHub answers to head and delivers
+// no push. For a repository that the merge window does not read, Dispatch records no head of that
+// branch from its pushes, so a test of one needs none.
+func (h *Harness) MoveMain(head string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	h.GitHub.base = head
+	h.GitHub.mu.Unlock()
+}
+
 // MergeGroup delivers the checks GitHub asks of a merge group at head.
 func (h *Harness) MergeGroup(head string) {
 	h.t.Helper()
@@ -1323,10 +1425,32 @@ func (h *Harness) Commit(parent, message string, files map[string]string) string
 	return h.Origin.Commit(h.t, h.Work(), parent, message, files)
 }
 
+type testWindow interface {
+	WithClock(clock.Clock) *delivery.WindowReconcile
+	ReadAt(context.Context) context.Context
+	RecordEnvelope(ctx context.Context, payload string) (bool, error)
+	CaughtUp() *delivery.WindowReconcile
+}
+
+func (h *Harness) forTest(reconcile *delivery.WindowReconcile) testWindow {
+	h.t.Helper()
+	window, ok := any(reconcile).(testWindow)
+	if !ok {
+		h.t.Fatal("this harness calls methods that only a build with -tags testhooks has")
+	}
+	return window
+}
+
+// CaughtUp gives reconcile a feed whose events are all applied.
+func (h *Harness) CaughtUp(reconcile *delivery.WindowReconcile) *delivery.WindowReconcile {
+	h.t.Helper()
+	return h.forTest(reconcile).CaughtUp()
+}
+
 func (h *Harness) windowReconcile() *delivery.WindowReconcile {
-	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil)
+	reconcile := delivery.NewWindowReconcile(h.Store.Pool, h.client, h.reader, []string{Repo}, nil).WithBranchRules(h.Rules)
 	if h.readsOnClock {
-		reconcile.WithClock(h.Clock)
+		h.forTest(reconcile).WithClock(h.Clock)
 	}
 	if h.readsHeads {
 		reconcile.WithHeads(h.Attributor, nil)
@@ -1341,7 +1465,7 @@ func (h *Harness) windowReconcile() *delivery.WindowReconcile {
 // ends.
 func (h *Harness) TryReconcile() error {
 	h.t.Helper()
-	if err := h.reconcile().Repair(h.t.Context()); err != nil {
+	if _, err := h.reconcile().Sweep(h.t.Context()); err != nil {
 		return err
 	}
 	h.ReadGitHubSweep()
@@ -1361,7 +1485,7 @@ func (h *Harness) reconcile() *delivery.WindowReconcile {
 	if _, err := h.Store.Pool.Exec(h.t.Context(), `update merge_window_repositories set complete_read_at = null where repo = $1`, Repo); err != nil {
 		h.t.Fatalf("have %s owe a complete read: %v", Repo, err)
 	}
-	return h.windowReconcile().WithEventFeed(delivery.CaughtUpWindowEventFeed())
+	return h.CaughtUp(h.windowReconcile())
 }
 
 func (h *Harness) refresh() {
@@ -1383,7 +1507,7 @@ func (h *Harness) refresh() {
 // Pass runs one pass of the evaluator and answers when it says the next is due.
 func (h *Harness) Pass() time.Time {
 	h.t.Helper()
-	return h.Evaluator.Pass(h.t.Context())
+	return h.Evaluator.PassUnder(h.t.Context(), h.Evaluator.Pool, 2*time.Second)
 }
 
 // Posted is every create and patch the fake GitHub took, in order.
@@ -1563,10 +1687,27 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if id == 0 {
 			id = 1
 		}
-		g.encode(w, http.StatusOK, map[string]any{"id": id, "app_slug": "merge-window-test", "permissions": map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read", "checks": g.checks}})
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
+		// GitHub's read of an installation's grant, which the client makes where it knows the
+		// installation but not its grant: a repository-read token (the rules reader's) was minted
+		// for the installation before its Checks write token.
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/app/installations/"), 10, 64)
+		if err != nil {
+			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/") && strings.Count(path, "/") == 3:
 		repo := strings.TrimPrefix(path, "/repos/")
 		g.encode(w, http.StatusOK, map[string]any{"id": g.repositoryID(repo), "full_name": repo})
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/app/installations/") && strings.Count(path, "/") == 3:
+		id, err := strconv.ParseInt(strings.TrimPrefix(path, "/app/installations/"), 10, 64)
+		if err != nil || id <= 0 {
+			g.encode(w, http.StatusNotFound, map[string]any{"message": "Not Found"})
+			return
+		}
+		g.encode(w, http.StatusOK, g.installationAnswer(id))
 	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
 		var grant struct {
 			RepositoryIDs []int64           `json:"repository_ids"`
@@ -1627,24 +1768,38 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted = map[string]bool{}
 		}
 		g.minted[token] = true
-		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
+		minted := time.Now()
+		if g.tokenNow != nil {
+			minted = g.tokenNow()
+		}
+		g.encode(w, http.StatusCreated, map[string]any{"token": token, "expires_at": minted.Add(time.Hour).Format(time.RFC3339), "permissions": grant.Permissions, "repositories": scope})
 	case r.Method == http.MethodPost && path == "/graphql":
 		g.graphQL(w, r)
-	case r.Method == http.MethodGet && strings.HasSuffix(path, "/rules/branches/main"):
-		checks := make([]map[string]any, 0, len(g.requiredChecks))
-		for _, name := range g.requiredChecks {
-			if apps := g.requiredCheckApps[name]; len(apps) != 0 {
-				for _, app := range apps {
-					checks = append(checks, map[string]any{"context": name, "integration_id": app})
-				}
-			} else {
-				checks = append(checks, map[string]any{"context": name})
-			}
+	case r.Method == http.MethodGet && strings.Contains(path, "/rules/branches/"):
+		g.rulesReads++
+		if during := g.duringRulesRead; during != nil {
+			g.duringRulesRead = nil
+			g.mu.Unlock()
+			during()
+			g.mu.Lock()
 		}
-		rules := []any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": checks}}}
-		rules = append(rules, map[string]any{"type": "pull_request", "parameters": map[string]any{
-			"required_approving_review_count": 1, "require_code_owner_review": g.codeOwnerReview, "require_last_push_approval": false,
-			"dismiss_stale_reviews_on_push": false, "required_review_thread_resolution": false}})
+		if g.rulesFailures > 0 {
+			g.rulesFailures--
+			g.encode(w, g.rulesFailStatus, map[string]any{"message": "injected rules read failure"})
+			return
+		}
+		rules := g.rulesBody()
+		body, err := json.Marshal(rules)
+		if err != nil {
+			g.t.Error(err)
+		}
+		etag := fmt.Sprintf(`"%x"`, sha1.Sum(body))
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			g.rulesNotModified++
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 		g.encode(w, http.StatusOK, rules)
 	case r.Method == http.MethodGet && path == "/repos/"+Repo+"/git/ref/heads/main" && commitid.Valid(g.base):
 		g.encode(w, http.StatusOK, map[string]any{
@@ -1839,6 +1994,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	g.graphQLQueries = append(g.graphQLQueries, body.Query)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
+	refuse := func(path ...any) {
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path,
+		})
+	}
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
 		if g.queueFailures > 0 {
@@ -1866,6 +2026,10 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
+			if g.refusedPullState[p.Number] {
+				refuse("repository", "pullRequests", "nodes", i)
+				continue
+			}
 			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
@@ -1886,6 +2050,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			alias := fmt.Sprintf("p%d", i)
+			if g.refusedPullState[int(n)] {
+				repository[alias] = nil
+				refuse("repository", alias)
+				continue
+			}
 			if p, found := g.pulls[int(n)]; found {
 				repository[alias] = g.node(p, body.Query)
 				continue

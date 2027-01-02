@@ -26,6 +26,8 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 	}{
 		{"a 503 with no JSON body, the shape a raw HTML error page from in front of Dispatch takes",
 			&Error{Status: 503, Message: "<html>503 Service Temporarily Unavailable</html>"}, true},
+		{"503 WRITE_CONFLICT: another write met this one at each attempt and nothing was stored",
+			&Error{Status: 503, Code: "WRITE_CONFLICT", Message: "send it again"}, true},
 		{"a codeless 4xx from whatever sits in front of Dispatch, such as a wrong host's own 404 page",
 			&Error{Status: 404, Message: "not found"}, true},
 		{"408 Request Timeout", &Error{Status: 408, Code: "TIMEOUT", Message: "come back later"}, true},
@@ -42,7 +44,7 @@ func TestUnreachableClassifiesEachErrorShape(t *testing.T) {
 		{"a genuine coded 400", &Error{Status: 400, Code: "BAD_REQUEST", Message: "malformed"}, false},
 		{"a TransientError wrapping a dial refusal", &TransientError{Err: &net.OpError{Op: "dial", Err: errors.New("connection refused")}}, true},
 		{"a decode error on a 2xx response: not Dispatch answering, not a transport failure — a schema mismatch",
-			errors.New("decode Dispatch GET /api/v1/issues response: unexpected end of JSON input"), false},
+			errors.New("decode Dispatch GET /api/v2/issues response: unexpected end of JSON input"), false},
 		{"a TLS alert on one read joined with a TransientError of another: the refusal wins over the outage",
 			errors.Join(&TransientError{Err: context.DeadlineExceeded}, fmt.Errorf("read Dispatch GET /api/v2/issues/ACME-1/events: %w",
 				&net.OpError{Op: "remote error", Err: errors.New("tls: certificate required")})), false},
@@ -157,6 +159,9 @@ func TestTransportFailureClassifiesEachRealServerShape(t *testing.T) {
 func TestPermanentRefusalTellsAConflictByItsCode(t *testing.T) {
 	if _, permanent := PermanentRefusal(&Error{Status: 409, Code: ParentContended, Message: "retry"}); permanent {
 		t.Fatal("409 PARENT_CONTENDED read as permanent")
+	}
+	if _, permanent := PermanentRefusal(&Error{Status: 428, Code: "PRECONDITION_REQUIRED", Message: "name the version"}); !permanent {
+		t.Error("an upload that names no version of the document it replaces is asked again, want its refusal final")
 	}
 	if _, permanent := PermanentRefusal(&Error{Status: 409, Code: "ISSUE_CLOSED", Message: "issue is closed"}); !permanent {
 		t.Fatal("409 ISSUE_CLOSED read as an outage to ride out")

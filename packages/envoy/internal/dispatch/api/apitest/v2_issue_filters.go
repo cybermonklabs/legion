@@ -4,10 +4,12 @@ package apitest
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -29,16 +31,64 @@ type V2IssueListTestPage struct {
 	Total  *int                  `json:"total"`
 	Limit  int                   `json:"limit"`
 	Offset int                   `json:"offset"`
+	Next   *string               `json:"next"`
 }
 
-func DecodeV2IssueListPage(t *testing.T, resp *httptest.ResponseRecorder) V2IssueListTestPage {
+func DecodeV2IssueListPage(t testing.TB, resp *httptest.ResponseRecorder) V2IssueListTestPage {
 	t.Helper()
 	page := DecodeBody[V2IssueListTestPage](t, resp)
+	if page.Items == nil {
+		t.Fatalf("the page answers no items: %s", resp.Body.String())
+	}
 	RequireStatedEventIDs(t, resp, len(page.Items))
+	RequireNextOfLink(t, resp, page.Next)
 	return page
 }
 
-func RequireStatedEventIDs(t *testing.T, resp *httptest.ResponseRecorder, items int) {
+// RequireNextOfLink fails the test where an issue list's page carries a Link header with rel="next" and
+// its next is another address than the header's.
+func RequireNextOfLink(t testing.TB, resp *httptest.ResponseRecorder, next *string) {
+	t.Helper()
+	for _, link := range resp.Header().Values("Link") {
+		target, named := strings.CutSuffix(link, `>; rel="next"`)
+		if named && (next == nil || "<"+*next != target) {
+			t.Fatalf("the page's Link is %s and its next %v: %s", link, next, resp.Body.String())
+		}
+	}
+}
+
+// FollowV2IssuePages reads an issue list from the address of its first page to its last page, by
+// each page's next as it stands. It fails the test where a page is no whole page and names a next one,
+// or where a page counts another total than want.
+func FollowV2IssuePages(t testing.TB, send func(target string) *httptest.ResponseRecorder, first string, want int) []string {
+	t.Helper()
+	keys := []string{}
+	for target, pages := first, 0; ; pages++ {
+		if pages > want {
+			t.Fatalf("%s: %d pages of a list of %d issues, and no last one", first, pages, want)
+		}
+		resp := send(target)
+		if resp.Code != http.StatusOK {
+			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
+		}
+		page := DecodeV2IssueListPage(t, resp)
+		if page.Total == nil || *page.Total != want {
+			t.Fatalf("GET %s: total %v, want %d: %s", target, page.Total, want, resp.Body.String())
+		}
+		for _, item := range page.Items {
+			keys = append(keys, item.Key)
+		}
+		if page.Next == nil {
+			return keys
+		}
+		if len(page.Items) != page.Limit {
+			t.Fatalf("GET %s: %d items at limit %d, and a next page %s", target, len(page.Items), page.Limit, *page.Next)
+		}
+		target = *page.Next
+	}
+}
+
+func RequireStatedEventIDs(t testing.TB, resp *httptest.ResponseRecorder, items int) {
 	t.Helper()
 	if stated := bytes.Count(resp.Body.Bytes(), []byte(`"last_event_id":`)); stated != items {
 		t.Fatalf("the page of %d items states last_event_id %d times, want once for each: %s", items, stated, resp.Body.String())
@@ -178,7 +228,7 @@ func OracleMatchesAdvances(filter string, ownOnly bool, own, inherited map[strin
 }
 
 func FetchAllV2IssuePages(
-	t *testing.T,
+	t testing.TB,
 	send func(target string) *httptest.ResponseRecorder,
 	baseTarget string,
 	pageSize int,
@@ -193,9 +243,16 @@ func FetchAllV2IssuePages(
 		if resp.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, resp.Code, resp.Body.String())
 		}
-		p := DecodeV2IssueListPage(t, resp)
+		var p V2IssueListTestPage
+		if err := json.Unmarshal(resp.Body.Bytes(), &p); err != nil {
+			t.Fatalf("GET %s: decode %s: %v", target, resp.Body.String(), err)
+		}
+		if p.Items == nil {
+			t.Fatalf("GET %s: the page answers no items: %s", target, resp.Body.String())
+		}
+		RequireStatedEventIDs(t, resp, len(p.Items))
 		if p.Total == nil {
-			t.Fatalf("GET %s: total is null, want integer count", target)
+			t.Fatalf("GET %s: total is null, want integer count: %s", target, resp.Body.String())
 		}
 		if wantTotal < 0 {
 			wantTotal = *p.Total

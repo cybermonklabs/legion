@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  On an issue with tasks, a tester's pass keeps counting while Dispatch stores changes of the check
+  states that no event tells of, such as a new name of a CI log. A task that runs on that pass is no
+  longer told that the pass was lost when no verdict changed.
+time: 2027-01-01T15:45:00Z
+custom:
+  Issue: INFRA-7423

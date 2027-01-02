@@ -31,7 +31,7 @@ var oneHopTables = []copyTable{
 	{"architecture_sources", []string{"project_key", "id", "repo", "branch", "installation_id", "created_by"}},
 	{"architecture_snapshots", []string{"id", "project_key", "commit", "files"}},
 	{"issues", []string{"key", "project_key", "number", "title", "created_by", "rank", "parent_key"}},
-	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify", "published_at"}},
+	{"events", []string{"issue_key", "seq", "type", "actor", "payload", "notify"}},
 	{"artifacts", []string{"id", "issue_key", "project_key", "slug", "name", "kind", "created_by", "ref_key"}},
 	{"artifact_retirements", []string{"artifact_id"}},
 	{"artifact_deletions", []string{"artifact_id", "deleted_at", "deleted_by", "delete_count"}},
@@ -163,7 +163,7 @@ func newOneHopFixture(t *testing.T) oneHopFixture {
 	names := map[[2]string]string{}
 	issue := func(key, project string, number int, title, parent string) {
 		add("issues", key, project, number, title, edgesFixtureActor, fmt.Sprintf("%s%08d", project, number), nullable(parent))
-		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false", at)
+		add("events", key, 1, "issue.created", edgesFixtureActor, "{}", "false")
 		names[[2]string{"issue", key}] = title
 	}
 	documents := map[string]fixtureDocument{}
@@ -519,12 +519,9 @@ func (f oneHopFixture) sizes(t *testing.T) oneHopSizes {
 		select
 			(select count(*) from out_refs)
 			+ (select count(*) from block_refs r join own_documents o on o.id = r.artifact_id)
-			+ (select count(*) from ask_block_refs r join ask_blocks b on b.ask_id = r.ask_id and b.block_id = r.block_id
-			   where b.position is not null and r.ask_id in (select id from own_asks))
-			+ (select count(*) from comment_block_refs r join comment_blocks b on b.comment_id = r.comment_id and b.block_id = r.block_id
-			   where b.position is not null and r.comment_id in (select id from own_comments))
-			+ (select count(*) from message_block_refs r join message_blocks b on b.message_id = r.message_id and b.block_id = r.block_id
-			   where b.position is not null and r.message_id in (select id from own_messages)),
+			+ (select count(*) from ask_block_refs r where r.ask_id in (select id from own_asks))
+			+ (select count(*) from comment_block_refs r where r.comment_id in (select id from own_comments))
+			+ (select count(*) from message_block_refs r where r.message_id in (select id from own_messages)),
 			(select count(*) from in_refs)
 			+ (select count(*) from block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)
 			+ (select count(*) from ask_block_refs r join own_targets o on o.kind = r.to_kind and o.id = r.to_id)

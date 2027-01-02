@@ -1,15 +1,3 @@
-import {
-  type MutationKey,
-  type QueryKey,
-  type QueryKeyWithDataTag,
-  type UseQueryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { type ReactNode, useContext, useId, useMemo } from "react";
-import { Link } from "react-router-dom";
-
-import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import type {
   Actor,
   AskRead,
@@ -19,7 +7,18 @@ import type {
   MessageRead,
   MessageWithTrees,
   MyReplyRow,
-} from "../../api/types";
+} from "@legion/contracts";
+import {
+  type MutationKey,
+  type QueryKey,
+  type QueryKeyWithDataTag,
+  type UseQueryOptions,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useContext, useId, useMemo } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { askThreadQuery, myRepliesKey } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
 import { useSending } from "../../hooks/useSending";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -30,6 +29,8 @@ import { deliveryMode } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
+import { threadPath, useDrawsThreads } from "../issue/conversation-switch";
+import type { ItemRoute } from "../issue/useItemLanding";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
@@ -38,7 +39,8 @@ import { useAgentText } from "../refs/AgentName";
 import { CachedNaming } from "../refs/agent-registry";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { commentQuery, EVENT_FRESH, messageQuery } from "../refs/reference-target";
+import { EVENT_FRESH } from "../refs/reference-queries";
+import { commentQuery, messageQuery } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { quoteInto, useQuoteTargetRef } from "../threads/quote-reply";
 import { QuotableText } from "../threads/SelectedWordsBar";
@@ -119,21 +121,22 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   );
 }
 
-function ThreadLink({ to }: { to: string }): ReactNode {
+function ThreadLink({
+  id,
+  issueKey,
+  kind,
+}: {
+  readonly id: string;
+  readonly issueKey: string;
+  readonly kind: ItemRoute["kind"];
+}): ReactNode {
   const [page] = useIssuePageChoice();
-  const own = /^\/issues\/([^/]+)\/(?:asks|comments|messages)\/([^/?#]+)$/.exec(to);
-  if (page === "outline" && own !== null) {
-    const record = buildIssuePath({ key: own[1] ?? "", kind: "threads", record: own[2] ?? "" });
-    return (
-      <Link
-        className={`text-xs font-medium underline ${pageMutedText}`}
-        to={record}
-        {...pageChrome}
-      >
-        {DASHBOARD_WORDS.thread_link}
-      </Link>
-    );
-  }
+  const { pathname, search } = useLocation();
+  const threads = useDrawsThreads(pathname, search);
+  const to =
+    page === "outline" || threads
+      ? threadPath(issueKey, id, search)
+      : buildIssuePath({ id, key: issueKey, kind });
   return (
     <Link className={`text-xs font-medium underline ${pageMutedText}`} to={to} {...pageChrome}>
       {DASHBOARD_WORDS.thread_link}
@@ -234,7 +237,7 @@ function ReplyThread({
           />
         </ReplyBox>
       )}
-      <ThreadLink to={buildIssuePath({ id: root.id, key: issueKey, kind: parentKind })} />
+      <ThreadLink id={root.id} issueKey={issueKey} kind={parentKind} />
     </ReplyRowBody>
   );
 }
@@ -376,7 +379,7 @@ function AskThreadItem({
           />
         </ReplyBox>
       ) : null}
-      <ThreadLink to={buildIssuePath({ id: ask.id, key: issueKey, kind: "ask" })} />
+      <ThreadLink id={ask.id} issueKey={issueKey} kind="ask" />
     </ReplyRowBody>
   );
 }

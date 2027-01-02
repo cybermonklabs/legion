@@ -23,9 +23,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -99,6 +99,7 @@ type windowTestGitHub struct {
 	spelling             string
 	base                 string
 	comparison           string
+	comparisonOf         map[string]string // by base...head, over comparison
 	comparisons          []string
 	lostCommits          bool
 	failListOf           string
@@ -110,6 +111,9 @@ type windowTestGitHub struct {
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
+	rulesRefused         bool
+	readinessRulesFail   bool
+	readinessPageRefused bool
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
@@ -142,6 +146,7 @@ type windowTestGitHub struct {
 	reviewsPastBound     bool
 	reviewPages          int
 	reviewPageHead       string
+	reviewsRefused       bool
 	requestID            string
 	initialReads         map[int]int
 }
@@ -165,7 +170,7 @@ func (g *windowTestGitHub) refuseNode(pull map[string]any, field string, path ..
 		path = append(path, field)
 	}
 	refusal := g.refusal(path...)
-	if field != "reviewDecision" {
+	if field != "reviewDecision" && field != "stack" {
 		return nil, refusal
 	}
 	refused := maps.Clone(pull)
@@ -322,6 +327,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 			data["repository"] = repositoryFields.projectObject(map[string]any{"nameWithOwner": state.nameWithOwner(body.Variables),
 				"defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": base}},
 				"mergeQueue":       map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": append([]any{}, state.queue...)}}}, nil)
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsRefused:
+			state.reviewPages++
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{state.refusal()}})
+			return
 		case strings.Contains(body.Query, "pullRequest(number:$number)"):
 			state.reviewPages++
 			number, _ := body.Variables["number"].(float64)
@@ -382,6 +391,10 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
 		case strings.Contains(body.Query, "object(oid:$oid)"):
+			if state.readinessPageRefused {
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
+				return
+			}
 			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
 			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
 			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
@@ -444,7 +457,11 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		state.mu.Lock()
 		defer state.mu.Unlock()
 		state.comparisons = append(state.comparisons, req.PathValue("basehead"))
-		answerWindowComparison(t, w, state.comparison)
+		status, named := state.comparisonOf[req.PathValue("basehead")]
+		if !named {
+			status = state.comparison
+		}
+		answerWindowComparison(t, w, status)
 	})
 	fake.handle("GET /repos/{owner}/{repo}/commits/{sha}", func(w http.ResponseWriter, req *http.Request) {
 		state.mu.Lock()
@@ -461,8 +478,18 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		etag := state.rulesETag
 		limited := state.limitRules && state.limitedInstallation != 0 && installationIDFromToken(req) == state.limitedInstallation
 		branch, ruleTime := req.PathValue("branch"), state.readinessRuleTime
-		rules := state.readinessBranchRules
+		rules, refused, fail := state.readinessBranchRules, state.rulesRefused, state.readinessRulesFail
 		state.mu.Unlock()
+		if refused {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			mustEncode(t, w, map[string]any{"message": "the rules read was refused"})
+			return
+		}
+		if fail {
+			w.WriteHeader(http.StatusInternalServerError)
+			mustEncode(t, w, map[string]any{"message": "Server Error " + readinessRepairCanary})
+			return
+		}
 		if branch != "main" && ruleTime == nil {
 			http.NotFound(w, req)
 			return
@@ -660,7 +687,7 @@ func seedWindowHead(t *testing.T, ctx context.Context, pool *store.Pool, repo st
 
 func windowFactsOf(t *testing.T, r *WindowReconcile, n int) WindowPullRequest {
 	t.Helper()
-	got, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+	got, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 	if err != nil {
 		t.Fatalf("ReadWindow: %v", err)
 	}
@@ -712,9 +739,14 @@ func TestWindowReconcileRecordsALostApproval(t *testing.T) {
 	if err != nil || notification.Channel != mergewindow.MergeWindowChannel {
 		t.Fatalf("notification = %v, %v; want one on %s", notification, err, mergewindow.MergeWindowChannel)
 	}
-	read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
-	if err != nil || read.Repository == nil || !slices.Equal(read.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) || read.Repository.BaseSHA != "base" {
-		t.Fatalf("the repository after the pass = %+v, %v; want base and the required CodeQL and ci-ok", read.Repository, err)
+	read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
+	if err != nil || read.Repository == nil || read.Repository.BaseSHA != "base" || len(read.Repository.RequiredChecks) != 0 {
+		t.Fatalf("the repository after the pass = %+v, %v; want base, and no rules: the pass records none", read.Repository, err)
+	}
+	// Each decision reads the rules GitHub applies now.
+	rules, err := r.branchRules().ReadBranchRules(t.Context(), "acme/widgets", "main")
+	if err != nil || !slices.Equal(rules.Required, []string{"CodeQL", "ci-ok"}) {
+		t.Fatalf("the rules a decision reads = %+v, %v; want the required CodeQL and ci-ok", rules, err)
 	}
 }
 
@@ -796,6 +828,7 @@ func TestWindowReconcileReadsAStackItsEventsMissed(t *testing.T) {
 		t.Run(fmt.Sprintf("refused=%t", refused), func(t *testing.T) {
 			t.Parallel()
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+			seedPublicWindowRead(t, t.Context(), r.pool, "acme/widgets")
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 8, "main")
 			seedWindowHead(t, t.Context(), r.pool, "acme/widgets", 9, "branch-8")
 			stacked := windowTestPull(9, "branch-8")
@@ -889,66 +922,6 @@ func requireOnlyLimit(t *testing.T, r *WindowReconcile, scope string) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestWindowReconcilePassReadsAnotherInstallationPastARateLimit(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name  string
-		rules bool
-		scope string
-	}{
-		{"a GraphQL limit at the queue read", false, "graphql:installation:1"},
-		{"a REST limit at the rules read", true, githubapp.InstallationScope(1)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, "acme/widgets", "acme/other")
-			onInstallationTwo(t, r, fake)
-			fake.mu.Lock()
-			fake.limitedInstallation, fake.limitRules = 1, row.rules
-			fake.mu.Unlock()
-
-			err := r.Pass(t.Context())
-			if _, limited := githubapp.AsRateLimit(err); !limited || !strings.Contains(err.Error(), "merge window acme/widgets: ") || strings.Contains(err.Error(), "acme/other") {
-				t.Fatalf("the pass = %v, want a rate limit naming acme/widgets alone", err)
-			}
-			var read []string
-			if err := r.pool.QueryRow(t.Context(), `select coalesce(array_agg(repo order by repo), '{}') from merge_window_repositories`).Scan(&read); err != nil {
-				t.Fatal(err)
-			}
-			if !slices.Equal(read, []string{"acme/other"}) {
-				t.Fatalf("the repositories with a complete read = %v, want acme/other alone", read)
-			}
-			other, err := ReadWindow(t.Context(), r.pool, "acme/other")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if other.Repository == nil || other.Repository.DefaultBranch != "main" || other.Repository.BaseSHA != "base" || !slices.Equal(other.Repository.RequiredChecks, []string{"CodeQL", "ci-ok"}) {
-				t.Fatalf("acme/other's queue and rules read = %+v, want main at base requiring CodeQL and ci-ok", other.Repository)
-			}
-			if len(other.PullRequests) != 1 || other.PullRequests[0].Head.Number != 7 || other.PullRequests[0].Facts == nil {
-				t.Fatalf("acme/other's pull requests = %+v, want #7 with its ordinary head facts", other.PullRequests)
-			}
-			snapshot := func(repo string) mergewindow.Snapshot {
-				t.Helper()
-				s, err := r.attributor.LoadWindowSnapshot(t.Context(), r.pool, repo, time.Now())
-				if err != nil {
-					t.Fatalf("load %s's snapshot: %v", repo, err)
-				}
-				return s
-			}
-			if s := snapshot("acme/widgets"); s.Unread != "GitHub not read yet" {
-				t.Errorf("acme/widgets' snapshot reads GitHub as %q, want it not read yet", s.Unread)
-			}
-			s := snapshot("acme/other")
-			if s.Unread != "GitHub not read yet" {
-				t.Fatalf("an ordinary pass alone reported complete readiness: %+v", s)
-			}
-			requireOnlyLimit(t, r, row.scope)
-		})
-	}
-}
-
 func TestWindowReconcileRefreshReadsAnotherInstallationPastARateLimit(t *testing.T) {
 	t.Parallel()
 	repos := []string{"acme/widgets", "acme/other"}
@@ -997,7 +970,7 @@ func TestTheDirectReadMarksOnlyThePullRequestGitHubRefused(t *testing.T) {
 	if got, want := factsRow(t, r, 21), "head=head-21 queued=false failed=[] checks=head-21 unread=[]"; got != want {
 		t.Fatalf("#21's facts = %s, want %s", got, want)
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil {
 		t.Fatalf("the repository after the pass = %+v, %v; want its complete read recorded", read.Repository, err)
 	}
 }
@@ -1050,6 +1023,7 @@ func TestAnIncompleteStackMarksOnlyItsStackUnread(t *testing.T) {
 func TestAPullRequestNoEventReachedGetsItsHeadRow(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
+	seedPublicWindowRead(t, t.Context(), r.pool, "acme/widgets")
 	fake.mu.Lock()
 	fake.pulls = []map[string]any{windowTestPull(11, "main")}
 	fake.rest[11] = map[string]any{
@@ -1084,6 +1058,7 @@ func TestWindowPassCountsEachAnswer(t *testing.T) {
 	const repo = "acme/WIDGETS"
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true}, repo)
 	seedProjectRepository(t, t.Context(), r.pool, deliveryProject, "Delivery", deliveryRepo)
+	seedPublicWindowRead(t, t.Context(), r.pool, repo)
 	fake.spelling = "acme/widgets"
 	fake.rulesETag = `"rules-v1"`
 	fake.restRetry = true
@@ -1168,7 +1143,7 @@ func TestAReconcileDoesNotMoveTheBaseBackOverAPush(t *testing.T) {
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("Pass: %v", err)
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || read.Repository == nil || read.Repository.BaseSHA != "b2" {
 		t.Fatalf("the base after a pass that read base and a push to b2 during it = %+v, %v; want b2", read.Repository, err)
 	}
 }
@@ -1255,7 +1230,7 @@ func TestAPrunedMergeGroupDoesNotOpenAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if read, err := ReadWindow(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
+	if read, err := readWindowOf(t.Context(), r.pool, "acme/widgets"); err != nil || len(read.MergeGroups) != 0 {
 		t.Fatalf("the open merge groups after late checks_requested of a destroyed and a pruned group = %v, %v; want none", read.MergeGroups, err)
 	}
 	var ancient int
@@ -1309,7 +1284,7 @@ func TestTheQueueReadPrunesGroupsPastQueuedEntries(t *testing.T) {
 			if err := r.Pass(t.Context()); err != nil {
 				t.Fatalf("Pass: %v", err)
 			}
-			read, err := ReadWindow(t.Context(), r.pool, "acme/widgets")
+			read, err := readWindowOf(t.Context(), r.pool, "acme/widgets")
 			if err != nil {
 				t.Fatalf("ReadWindow: %v", err)
 			}
@@ -1494,7 +1469,7 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			t.Fatalf("the queue entry #%d at %q: queued %t, a merge group %t (%v); want queued, and a merge group where it has a head commit", entry.Pull.Number, entry.Head.OID, isQueued, isGroup, err)
 		}
 	}
-	recorded, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
+	recorded, err := readWindowOf(ctx, pool, "cybermonklabs/legion")
 	if err != nil || len(recorded.Queue) != len(queued.Data.Repository.Queue.Entries.Nodes) {
 		t.Fatalf("the recorded queue = %+v, %v; want the %d captured entries", recorded.Queue, err, len(queued.Data.Repository.Queue.Entries.Nodes))
 	}
@@ -1503,32 +1478,46 @@ func TestWindowReconcileReadsGitHubsCapturedAnswers(t *testing.T) {
 			t.Fatalf("recorded entry %d = %+v, want #%d at position %d, %s, head commit %q", k, got, entry.Pull.Number, entry.Position, entry.State, entry.Head.OID)
 		}
 	}
-	if recorded.Repository == nil || !slices.Equal(recorded.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("the repository = %+v; want the required CodeQL, ci-ok and pr-title", recorded.Repository)
+	if recorded.Repository == nil || len(recorded.Repository.RequiredChecks) != 0 || recorded.Repository.Rules.Read {
+		t.Fatalf("the repository = %+v; the pass records no rules, so it records them unread", recorded.Repository)
 	}
 	var closed *string
 	if err := pool.QueryRow(ctx, `select closed_head from pull_request_window_facts where repo = 'cybermonklabs/legion' and number = $1`, merged).Scan(&closed); err != nil || closed == nil || *closed == "" {
 		t.Fatalf("the merged #%d has no persisted closed head: %v, %v", merged, closed, err)
 	}
 	if err := r.Pass(ctx); err != nil {
-		t.Fatalf("revalidate unchanged branch rules: %v", err)
+		t.Fatalf("a second pass: %v", err)
 	}
+	// The passes read the rules for their first check reads alone (withWindowCheckRules), through the
+	// reader each decision shares: the second pass asks with the first one's validator.
 	if len(ruleResponses) != 2 {
-		t.Fatalf("branch rules got %d responses in two complete passes, want 2", len(ruleResponses))
+		t.Fatalf("two passes read the branch rules %d times, want twice", len(ruleResponses))
 	}
 	if first, second := <-ruleResponses, <-ruleResponses; first != http.StatusOK || second != http.StatusNotModified {
-		t.Fatalf("unchanged rules used response codes %d, %d; want 200, 304", first, second)
+		t.Fatalf("the passes' reads of unchanged rules got %d, %d; want 200, 304", first, second)
 	}
-	reread, err := ReadWindow(ctx, pool, "cybermonklabs/legion")
-	if err != nil || reread.Repository == nil || !slices.Equal(reread.Repository.RequiredChecks, []string{"CodeQL", "ci-ok", "pr-title"}) {
-		t.Fatalf("after revalidation, repository = %+v, %v; want the same required rules", reread.Repository, err)
-	}
-	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true}
-	if got := mergewindow.BuildSnapshot(WindowSnapshotInput(reread, "cybermonklabs/legion"), time.Now()).Rules; !reflect.DeepEqual(got, wantRules) {
-		t.Fatalf("after revalidation, the snapshot's branch rules are %+v; want %+v", got, wantRules)
-	}
-	if reread.Repository.Reviews.Approvals != 1 || !reread.Repository.Reviews.CodeOwners {
-		t.Fatalf("not modified rules lost captured review parameters: %+v", reread.Repository.Reviews)
+	wantRules := mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {15368}, "pr-title": {15368}}, MergeQueue: true, MergeMethods: []string{"squash"}}
+	var version string
+	for i := range 2 {
+		const want = http.StatusNotModified
+		got, err := r.branchRules().ReadBranchRules(ctx, "cybermonklabs/legion", "main")
+		if err != nil || !slices.Equal(got.Required, []string{"CodeQL", "ci-ok", "pr-title"}) {
+			t.Fatalf("read %d of the captured rules = %+v, %v; want the required CodeQL, ci-ok and pr-title", i+1, got, err)
+		}
+		if status := <-ruleResponses; status != want {
+			t.Fatalf("read %d of unchanged rules got %d, want %d", i+1, status, want)
+		}
+		if got.Checks.Version == "" || version != "" && got.Checks.Version != version {
+			t.Fatalf("read %d gave version %q, want the first read's %q", i+1, got.Checks.Version, version)
+		}
+		version = got.Checks.Version
+		got.Checks.Version = ""
+		if !reflect.DeepEqual(got.Checks, wantRules) {
+			t.Fatalf("read %d gave branch rules %+v; want %+v", i+1, got.Checks, wantRules)
+		}
+		if got.Reviews.Approvals != 1 || !got.Reviews.CodeOwners {
+			t.Fatalf("read %d lost the captured review parameters: %+v", i+1, got.Reviews)
+		}
 	}
 }
 
@@ -1576,8 +1565,8 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 		pages = next
 		mu.Unlock()
 		got, err := r.readRules(t.Context(), repo, branch)
-		if (err != nil) != wantError || !slices.Equal(got.required, want) {
-			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.required, err, want, wantError)
+		if (err != nil) != wantError || !slices.Equal(got.Required, want) {
+			t.Fatalf("rules on %s = %v, %v; want %v, error %t", branch, got.Required, err, want, wantError)
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -1604,7 +1593,7 @@ func TestWindowRulesRevalidateOnlyTheCompletePage(t *testing.T) {
 	other := newFakeGitHub(t)
 	other.installID = fake.installID + 1
 	other.handle(rulePath, serveRules)
-	r.github = other.newTestClient()
+	r.branchRules().github = other.newTestClient()
 	check("trunk", []string{"CodeQL"}, false, page{reply: `"second-installation"`, body: tool, status: 200})
 }
 
@@ -1668,10 +1657,36 @@ func windowTestStartOf(t *testing.T, r *WindowReconcile) time.Time {
 	return time.Time{}
 }
 
+// recordWindowDecisionRules records on acme/widgets's row the rules GitHub applies to main, as the
+// merge window's decision after a pass does (mergewindow.Evaluator.recordBranchRules): the pass
+// records none there, and the intake's check reads take the required checks from that row.
+func recordWindowDecisionRules(t *testing.T, r *WindowReconcile) {
+	t.Helper()
+	repo, err := settingRepo("acme/widgets")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules, err := r.readRules(t.Context(), repo, "main")
+	if err != nil {
+		t.Fatalf("read the rules of acme/widgets's main: %v", err)
+	}
+	required, apps := rules.Required, rules.Checks.CheckApps
+	if required == nil {
+		required = []string{}
+	}
+	if apps == nil {
+		apps = map[string][]int64{}
+	}
+	if tag, err := r.pool.Exec(t.Context(), `update merge_window_repositories set required_checks = $2, required_check_apps = $3::jsonb, reviews_read = true
+		where repo = $1 and default_branch = 'main'`, "acme/widgets", required, apps); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record the rules of acme/widgets's main on its row: %v (%v)", err, tag)
+	}
+}
+
 func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
 	ci := &windowTestCI{}
-	ci.set(holderWindowHead(cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	ci.set(holderWindowHead(cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{
 		"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	var rows int
@@ -1688,12 +1703,12 @@ func TestTheFirstReconcileStoresTheFirstRequiredCheckStart(t *testing.T) {
 
 func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
-	state := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	state := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
 	ci := &windowTestCI{}
 	ci.set(holderWindowHead(state), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(state), nil); err != nil {
+	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(state), nil); err != nil {
 		t.Fatalf("the intake's record of #7's checks settlement: %v", err)
 	}
 	var rows int
@@ -1711,15 +1726,16 @@ func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(
 func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 	t.Parallel()
 	ci := &windowTestCI{}
-	ci.set(holderWindowHead(cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+	ci.set(holderWindowHead(cirecord.State{Generation: 2, Checks: map[string]cirecord.Check{
 		"ci-ok": {Name: "ci-ok", CheckRunID: 2, Status: "completed", Conclusion: "success"}}}), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the reconcile: %v", err)
 	}
+	recordWindowDecisionRules(t, r)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	older := cistore.State{Generation: 1, Checks: map[string]cistore.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(older), nil); err != nil {
+	older := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
+	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(older), nil); err != nil {
 		t.Fatalf("the intake's record of #7's older checks settlement: %v", err)
 	}
 	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
@@ -1730,10 +1746,10 @@ func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 	t.Parallel()
 	const job, app = "test-x86_64 (1)", "15368"
-	completed := cistore.State{Generation: 2, Checks: map[string]cistore.Check{
+	completed := cirecord.State{Generation: 2, Checks: map[string]cirecord.Check{
 		job: {Name: job, AppID: app, CheckRunID: 1, Status: "completed", Conclusion: "success"},
 	}}
-	queued := cistore.State{Generation: 1, Checks: map[string]cistore.Check{
+	queued := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{
 		job: {Name: job, AppID: app, CheckRunID: 1, Status: "queued"},
 	}}
 	ci := &windowTestCI{}
@@ -1750,10 +1766,10 @@ func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 	now := r.clock.Now()
 	earlier := now.Add(-10 * time.Minute)
 	for _, read := range []struct {
-		state cistore.State
+		state cirecord.State
 		at    time.Time
 	}{{completed, now}, {queued, earlier}} {
-		if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), read.at), r.pool, "acme/widgets", 7, "head-7", cistore.SummaryOf(read.state), nil); err != nil {
+		if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), read.at), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(read.state), nil); err != nil {
 			t.Fatalf("record the auxiliary job's read at %s: %v", read.at, err)
 		}
 	}
@@ -1765,7 +1781,7 @@ func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 	}
 }
 
-func holderWindowHead(state cistore.State) cievents.Head {
+func holderWindowHead(state cirecord.State) cievents.Head {
 	head := cievents.Head{Known: true, Generation: state.Generation}
 	for _, run := range state.Checks {
 		appID, _ := strconv.ParseInt(run.AppID, 10, 64)

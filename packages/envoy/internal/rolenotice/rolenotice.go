@@ -107,16 +107,21 @@ const (
 // copy from that session's subject or kept it for a repeat of a message it had kept before. Holder
 // belongs to Expired: a session holds the role at the drop, and did not take the message. It is no
 // id, because that session can be in a private project that the reader of the letter may not see.
+// Elsewhere belongs to Expired too: another program served the role at the drop, so Envoy says that nobody
+// read this copy, and nothing about who held the role.
 // Mode and Unreadable belong to DeliveryMode: the mode the message asked for, and that Envoy could
-// not read it. KeepFor gives a listener expiry's explicit keep duration. Zero means the ordinary
-// hour.
+// not read it. Metadata distinguishes required kept-copy identity metadata from an origin header
+// in a TooLarge refusal. KeepFor gives a listener expiry's explicit keep duration. Zero means the
+// ordinary hour.
 type Drop struct {
 	Reason     Reason
 	Forwarded  bool
 	Former     bool
 	Holder     bool
+	Elsewhere  bool
 	Mode       string
 	Unreadable bool
+	Metadata   bool
 	KeepFor    time.Duration
 }
 
@@ -162,6 +167,8 @@ func (d Drop) cause() string {
 		return "its " + d.expiryPeriod() + " ended before Envoy confirmed that the session that held the role got it"
 	case d.Holder:
 		return "its " + d.expiryPeriod() + " ended before the session that holds the role now took it"
+	case d.Elsewhere:
+		return "nobody read this copy of it in its " + d.expiryPeriod()
 	}
 	return "Envoy found no live session that holds the role after its " + d.expiryPeriod() + " ended"
 }
@@ -187,6 +194,9 @@ func (d Drop) causeText() string {
 	case ForgedSource:
 		return "Envoy could not confirm the publisher that the message's source names from the subject on which it was first published." + d.earlierForward()
 	case TooLarge:
+		if d.Metadata {
+			return "The message and its required kept-copy identity metadata exceed the message bus's size limit. Envoy does not store a copy without that metadata." + d.earlierForward()
+		}
 		return "Envoy adds data to a message when it sends the message to a session. With that data, the message is too large for the message bus, so Envoy could not send it." + d.earlierForward()
 	case DeliveryMode:
 		return d.modeText()
@@ -199,6 +209,8 @@ func (d Drop) causeText() string {
 			"The " + d.expiryPeriod() + " ended before Envoy confirmed that send. The message may have reached that session."
 	case d.Holder:
 		return "The " + d.expiryPeriod() + " ended before the session that holds the role now took the message."
+	case d.Elsewhere:
+		return "Nobody read this copy of the message in its " + d.expiryPeriod() + "."
 	}
 	return "Envoy found no live session that holds the role after the " + d.expiryPeriod() + " ended."
 }

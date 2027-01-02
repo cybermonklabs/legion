@@ -2,12 +2,12 @@ import {
   DISPATCH_WRITING_BOXES,
   type DispatchWriting,
   type DispatchWritingBox,
-  type DispatchWritingBoxRow,
+  type DispatchWritingBoxReach,
   dispatchWritingBox,
+  type MessageDeliveryMode,
 } from "@legion/contracts";
 import { expect, type Locator } from "@playwright/test";
 
-import type { MessageDeliveryMode } from "../web/src/api/types";
 import { BOX_PICKER_LINES, CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { type FakeSession, getBusEvents, getSentMessages, setLiveSessions } from "./agents";
@@ -166,7 +166,7 @@ export const AUTOSAVED_DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = 
   "#": [`Issues: ${HOST_TITLE}`],
 };
 
-export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxRow[] {
+export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxReach[] {
   return DISPATCH_WRITING_BOXES.filter((row) => row.box === box && row.covered);
 }
 

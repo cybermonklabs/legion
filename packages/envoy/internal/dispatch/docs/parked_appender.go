@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 
@@ -11,15 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 )
-
-var errFailNextAppend = errors.New("the safe-delete switch fail_next_append failed this append")
-
-func (s *Service) failNextAppend(room string) error {
-	if s.safeDeleteHooks.FailNextAppend(room) {
-		return errFailNextAppend
-	}
-	return nil
-}
 
 func (instance *roomInstance) queueParked(origin any) (uint64, *schemaAdmission) {
 	if instance == nil {
@@ -48,6 +38,12 @@ func (instance *roomInstance) storedParked(seq uint64) {
 	instance.delivery.stored.wake()
 }
 
+// WaitForParkedEdits returns once each browser edit that came before one it builds on is stored or
+// dropped. A caller that must miss none first ends every socket that can bring another.
+func (s *Service) WaitForParkedEdits() {
+	s.parkedAppends.Wait()
+}
+
 func (s *Service) handOffParked(room string) {
 	state := s.lockExistingState(room)
 	if state == nil {
@@ -69,6 +65,7 @@ func (s *Service) appendParked(room string, state *roomState) {
 		if state.released || len(state.parked) == 0 {
 			state.appendingParked = false
 			s.unlockState(room, state)
+			s.closeOverLimit()
 			return
 		}
 		batch := state.parked
@@ -77,6 +74,9 @@ func (s *Service) appendParked(room string, state *roomState) {
 		s.safeDeleteHooks.AwaitParkedAppend(context.Background(), room)
 		for _, entry := range batch {
 			s.storeParkedEntry(room, entry)
+			state.mu.Lock()
+			state.parkedUnstored -= len(entry.update)
+			state.mu.Unlock()
 		}
 	}
 }
@@ -85,21 +85,21 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return
 	}
-	if s.beforeParkedAppend != nil {
-		s.beforeParkedAppend(room)
-	}
-	err := s.failNextAppend(room)
+	s.serviceSeams.runBeforeParkedAppend(room)
+	err := s.safeDeleteHooks.BeforeAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
 	started := time.Now()
 	if err == nil {
 		ctx := withRoomCursor(context.Background(), &entry.instance.cursor)
-		ctx = context.WithValue(ctx, parkedWriteAdmissionKey{}, entry.admission)
+		carried := &carriedEntry{admission: entry.admission, othersMeasured: entry.othersMeasured, credit: entry.credit}
+		ctx = context.WithValue(ctx, parkedEntryKey{}, carried)
 		if entry.guarded {
 			version, cut, err = s.persistence.AppendGuardedUpdate(ctx, room, entry.update)
 		} else {
 			version, err = s.persistence.AppendParkedUpdate(ctx, room, entry.update)
 		}
+		*carried = carriedEntry{} // An idle connection keeps the context of its last statement.
 	}
 	if err != nil {
 		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))
@@ -118,7 +118,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 
 func (s *Service) refuseCutSender(entry parkedBytes, cut [][2]uint64) {
 	for _, pair := range cut {
-		entry.instance.refuseSuffix(crdt.ClientID(pair[0]), pair[1])
+		s.refuseSuffix(entry.instance, crdt.ClientID(pair[0]), pair[1])
 	}
 	entry.instance.refuseSender(entry.admission)
 	s.srv.ClosePeer(entry.origin, contracts.DocumentTooLargeCloseCode, contracts.DocumentUpdateRefusedCloseReason)

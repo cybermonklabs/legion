@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/checknames"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -22,7 +22,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, dispatchAppID int64, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
+// mergeWindowEvaluator builds the merge window's evaluator. Where rules is not nil, each decision
+// reads the rules GitHub applies to the default branch from it once (mergewindow.Evaluator
+// ReadBranchRules), before Load chooses the producer: the window judges under the rules of that read.
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, dispatchAppID int64, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client, rules mergewindow.BranchRulesReader) *mergewindow.Evaluator {
 	var nativeWriterApp atomic.Int64
 	dispatchApp := func(ctx context.Context) (int64, error) {
 		if dispatchAppID != 0 {
@@ -41,7 +44,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		nativeWriterApp.Store(id)
 		return id, nil
 	}
-	evaluator := &mergewindow.Evaluator{
+	var evaluator *mergewindow.Evaluator
+	evaluator = &mergewindow.Evaluator{
 		Pool:                pool,
 		GitHub:              gitHub,
 		Worker:              worker,
@@ -51,6 +55,7 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 		Log:                 slog.Default(),
 		CIGate:              boot.MergeWindowCIGate,
 		RunningHolderLimits: boot.MergeWindowRunningHolderLimits,
+		Rules:               rules,
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			mode := boot.MergeBotModes.Of(repo)
@@ -61,6 +66,8 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 			if err != nil {
 				return snapshot, err
 			}
+			// The producer of a repository with a merge queue follows the rules GitHub applies now.
+			snapshot = evaluator.ReadBranchRules(ctx, repo, snapshot)
 			app, err := dispatchApp(ctx)
 			if err != nil {
 				return snapshot, err
@@ -84,19 +91,24 @@ func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.C
 	return evaluator
 }
 
-func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter) *mergebot.Bot {
-	gate := apiMoveDelivery.NewGateReader(deps, worker)
+// newMergeBot builds the merge bot. rules reads the rules GitHub applies to a repository's default
+// branch now, the reader the window judges with: the bot compares them with the rules of the
+// judgment it acts on before it starts a staging and at each guard of a landing. A bot built with
+// no reader takes those rules as never current, so it starts and lands nothing.
+func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, deps core.Deps, worker *conflicts.Client, writer mergeBotWriter, rules mergewindow.BranchRulesReader) *mergebot.Bot {
+	gate := apidelivery.NewGateReader(deps, worker)
 	records := mergebotstore.New(pool).WithEvents(deps.Events)
 	reads := mergebotgithub.New(gitHub)
 	if writer.grants != nil {
 		reads = reads.WithWriterApp(brokertokens.WriterAppID, brokertokens.WriterAppSlug)
 	}
 	stagingReads := reads.ForStaging(slog.Default())
-	teller := apiMoveDelivery.NewMergeBotTeller(deps)
+	teller := apidelivery.NewMergeBotTeller(deps)
 	records = records.WithMainFailureWriter(teller.MainFailureWriter(boot.MergeBotMainFailureDocument, reads.LastPackageCommit))
 	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
+		Intervals:     boot.mergeBotIntervals(),
 		Stacks:        boot.MergeBotStacks,
 		Store:         records,
 		GitHub:        &reads,
@@ -105,12 +117,10 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Results:       gate.ResultsAt,
 		GroupTargets:  records.GroupTargetReports,
 		Log:           slog.Default(),
-		Tokens:        mergeBotTokens{writer: writer},
+		Tokens:        mergeBotTokens{writer: writer, profiles: boot.MergeBotProfiles},
 		Teller:        teller,
-		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer),
-	}
-	if boot.MergeBotFast {
-		bot.Intervals = mergebot.FastIntervals()
+		Writes:        mergebotgithub.NewLandWrites(writer.gitHub, pool, writer).WithProfiles(boot.MergeBotProfiles),
+		Rules:         rules,
 	}
 	if worker != nil {
 		bot.Builder = worker
@@ -122,11 +132,17 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	return bot
 }
 
-func startMergeBotLoop(bot *mergebot.Bot, repos []string, start func()) {
+func startMergeBotLoop(ctx context.Context, runner *jobRunner, bot *mergebot.Bot, repos []string) <-chan struct{} {
 	for _, repo := range repos {
 		if bot.WantsJudgement(repo) {
-			start()
-			return
+			return runner.startTrackedJob(jobMergeBot, func() {
+				if bot.BuildTester != nil {
+					go bot.BuildTester.Watch(ctx, bot.Wake)
+				}
+				go bot.RunMainFailureRecords(ctx)
+				bot.Run(ctx)
+			})
 		}
 	}
+	return nil
 }

@@ -37,6 +37,7 @@ type brokerRig struct {
 	open    http.Handler
 	daemon  http.Handler
 	routes  *http.ServeMux
+	tokens  *brokerTokens
 	broker  *ciphertokentest.StubBroker
 	caller  *ciphertokentest.Caller
 	logs    *logtest.Buffer
@@ -55,6 +56,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the interest and role registry: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	if err := registry.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the interest and role claim caches: %v", err)
 	}
@@ -62,6 +64,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 	if err != nil {
 		t.Fatalf("open the session registry: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	if err := sessions.WaitForCacheReady(ctx); err != nil {
 		t.Fatalf("warm the session cache: %v", err)
 	}
@@ -90,6 +93,7 @@ func newBrokerRigWith(t *testing.T, options ...bus.ConnectOption) *brokerRig {
 		open:    apiAuth(listenerAPIAuth{logger: logger}, routes),
 		daemon:  apiAuth(listenerAPIAuth{token: listenerTestToken, brokers: tokens, logger: logger}, routes),
 		routes:  routes,
+		tokens:  tokens,
 		broker:  broker,
 		caller:  ciphertokentest.NewCaller(t),
 		logs:    logs,
@@ -128,9 +132,7 @@ func (r *brokerRig) send(t *testing.T, token, path, body string) *httptest.Respo
 
 func (r *brokerRig) call(t *testing.T, handler http.Handler, method, token, path, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	recorder := httptest.NewRecorder()
-	handler.ServeHTTP(recorder, brokerTokenRequest(t, r.caller, method, path, token, body))
-	return recorder
+	return answeredByTheGiveUp(t, handler, brokerTokenRequest(t, r.caller, method, path, token, body))
 }
 
 func TestBrokerTokenBindsEveryWriteRouteToTheSessionItNames(t *testing.T) {

@@ -5,12 +5,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/broadcasts", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodPost, Pattern: "/broadcasts", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Description: "Send one message to many sessions, which needs the person scope: one " +
 			"targeted message per recipient under a shared broadcast, answered 201 once it is committed while each " +
 			"recipient's delivery runs behind the answer. A selected session the Envoy listener knows and that is not " +
@@ -21,18 +23,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"broadcast the key made, the attempts of every recipient the caller may read as they stand and the first answer's exclusions. 400 " +
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
 			"ENVOY_UNAVAILABLE without a listener.",
-		Handler:  (&Server{Server: s}).createBroadcastV2,
-		Resource: "broadcasts", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: createBroadcastV2Input{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: broadcastCreated{}},
-		Scope:  core.ScopeDeploymentForAPI,
-		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayBroadcast),
+		Recovery: core.RecoverableWrite[core.BroadcastRecovery]{Write: (&Server{Server: s}).createBroadcastV2, Replay: (&Server{Server: s}).replayBroadcast}.On(s),
+		Resource: "broadcasts", Kind: routing.KindCollection, Key: "{id}",
+		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: createBroadcastV2Input{}},
+		Shape: core.RouteShape{Status: http.StatusCreated, Response: broadcastCreated{}},
+		Scope: routing.ScopeDeployment,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.MessageInvalidRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
-			core.EnvoyUnreachableRefusal, core.RecoveryUnreadableRefusal,
+			core.UndeclaredKeyRefusal, conversationkit.MessageInvalidRefusal, core.ValuePastBoundRefusal, conversationkit.BodyDecisionBlockRefusal,
+			core.EnvoyUnreachableRefusal, RecoveryUnreadableRefusal,
 			{Condition: apicode.BroadcastInputInvalid, Code: apicode.BroadcastInput},
 			{Condition: apicode.BroadcastReachesNobody, Code: apicode.BroadcastEmpty},
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

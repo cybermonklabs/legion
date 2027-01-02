@@ -2,6 +2,8 @@ import {
   DISPATCH_HANDOFF_BODY_MAX,
   DISPATCH_KEY_PATTERN,
   type LegionStepRole,
+  roleToken,
+  roleTopic,
   type SchemaApi,
   zodSchemaApi,
 } from "@legion/contracts";
@@ -40,9 +42,16 @@ import {
   taskReportStepCopy,
 } from "./handoff-record";
 import {
+  type EnvoyPublish,
+  OWED_READ_BOUND_MS,
+  type PhaseReminderDeps,
+  readOwedWithin,
+} from "./phase-reminder";
+import {
   TASK_REPORT_CONFIRMATION_REQUIRED,
   type TaskReportIdentity,
   TaskReportStore,
+  type TaskReportWaitPublisher,
 } from "./task-report-store";
 
 export interface ClaimCapability {
@@ -150,6 +159,37 @@ const reportPullRequest = /* @__PURE__ */ lazySchema("reportPullRequest", () =>
   })
 );
 
+const PULL_REQUEST_FIELDS = `The report's pull_request is an object with repository (owner/name) and number. It may add GitHub's repository_id and pull_id. Give number and both IDs as positive integers, not as text. Only a merger adds merge_commit: ${COMMIT_ID_RULE_WORDS}.`;
+
+const SHOWN_FIELD_NAME = /^[A-Za-z_]{1,24}$/;
+const SHOWN_FIELD_NAMES_MAX = 5;
+
+function pullRequestRefusal(issues: z.ZodError["issues"]): string {
+  const unknown = issues.flatMap((issue) => (issue.code === "unrecognized_keys" ? issue.keys : []));
+  const wrong = new Set(
+    issues.flatMap((issue) =>
+      issue.code === "unrecognized_keys" ? [] : [String(issue.path[1] ?? "pull_request")]
+    )
+  );
+  const shown = unknown
+    .filter((name) => SHOWN_FIELD_NAME.test(name))
+    .slice(0, SHOWN_FIELD_NAMES_MAX);
+  return [
+    PULL_REQUEST_FIELDS,
+    ...(unknown.length === 0
+      ? []
+      : [`Remove every other field${shown.length === 0 ? "" : `: ${shown.join(", ")}`}.`]),
+    ...[...wrong].map((field) => {
+      if (field === "pull_request") return "Correct pull_request, or omit it if you opened none.";
+      if (field === "repository" || field === "number") return `Correct ${field}.`;
+      if (field === "merge_commit") {
+        return "Correct merge_commit, or omit it if you report no merge.";
+      }
+      return `Correct ${field}, or omit it.`;
+    }),
+  ].join(" ");
+}
+
 const reportedMerge = /* @__PURE__ */ lazySchema("reportedMerge", () =>
   z.object({ head: z.string().regex(COMMIT_ID_PATTERN) })
 );
@@ -190,6 +230,12 @@ export const PhaseOpArguments = z.discriminatedUnion(
       issue: z
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
+      plan_in_force: z
+        .boolean({ error: "read_record's plan_in_force is true or false" })
+        .optional()
+        .describe(
+          "For read_record, true answers with the plan Legion runs, as Dispatch selected it, and that plan's task states. Without it, the answer is the daemon's own record, which does not learn a natively registered plan version."
+        ),
     }),
     operation("declare_wait", {
       waiting_on: requiredString("declare_wait", "waiting_on").optional(),
@@ -324,7 +370,9 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   for (const option of PhaseOpArguments.options) {
     for (const [name, declared] of Object.entries(option.shape)) {
       if (name === "op") continue;
-      fields[name] = hostField(api, name, declared).optional();
+      const field = hostField(api, name, declared).optional();
+      const description = declared instanceof z.ZodType ? declared.description : undefined;
+      fields[name] = description === undefined ? field : field.describe(description);
     }
   }
   const byField = fields as Record<PhaseOpField, z.ZodType>;
@@ -421,18 +469,19 @@ export function legionToolDescription(host: {
     "If the task has no identity line, omit `task_report`. The daemon then processes the handoff.\n\n" +
     "For a bound task, give `verdict: pass` or `verdict: fail` if the task requires a verdict. " +
     "Review and acceptance tasks require a verdict. " +
-    "For an ordinary bound test task, Dispatch uses the check evidence at the reported revision. " +
+    "For a bound test task, the recorded checks decide the result and Dispatch does not use a verdict. " +
+    "It reads the checks at the commit you report, or else at the head of the task's pull request when your report arrives. " +
     "For a failed task with multiple attested inputs, give each failed input's task slug in `failed_tasks`. " +
     "Do not use `return_to` in a task-form plan.\n\n" +
     "For a bound production task, send `summary`, the copied `task_report` and `verdict: pass` or `verdict: fail`. " +
     "Set `report` to JSON text with `head` equal to the recorded merge commit named in the brief. " +
-    "Omit `check_opened_at`, `look_id`, `wake_at` and `failed_tasks`. Do not report a verdict without live evidence. " +
-    "If you can name a deadline for another observation, use `declare_wait` with `waiting_on` and `wake_at`.\n\n" +
+    "Omit `check_opened_at`, `look_id`, `wake_at` and `failed_tasks`. Do not report a verdict without live evidence.\n\n" +
     "Dispatch verifies the reporting session against the saved launch. An `accepted` receipt records the report. " +
     "`applied` means the report took effect. `returned` gives the reason the report did not apply. " +
     "A `historical` receipt records old work without advancing the current task. " +
     "A `pending` answer means that Dispatch cannot confirm the saved report yet. The plugin sends it again by itself: end your turn. " +
-    "If the response is lost, repeat the same call. For a correction, copy the identity from the return notice, including `after_receipt`.\n\n" +
+    "If the pending report names the wrong repository or pull request number, correct it and call again with the same `task_report`. " +
+    "If the response is lost, repeat the same call. For a returned report, copy the identity from the return notice, including `after_receipt`.\n\n" +
     "For a plan with ordered steps, Legion can record your first late completion without advancing the phase. " +
     "Architects use `sign_off` to accept these steps. A root architect can report the retro of a merging task without an implementation step.\n\n" +
     "On those steps, testers and roles defined by the plan give `verdict` as `pass` or `fail`. Other roles omit `verdict`. " +
@@ -472,6 +521,7 @@ export function legionToolDescription(host: {
     "For implementation, push your working copy's `@-` to the task branch at `origin`. Set the report's `head` to that commit. " +
     "When the assignment calls for a pull request, use an open pull request at that head or your task's own pull request with a recorded merge at that head. " +
     "When you open a pull request for a bound task, include `pull_request` in the JSON `report`. Give its repository and number from GitHub. " +
+    "Put no `head` in `pull_request`: the report's own `head` names the commit. `task_report.pull_request` does not carry your pull request. " +
     "When the assignment calls only for a push, report the exact head and omit `pull_request`. Leave `task_report` as supplied by the assignment.\n" +
     "A merge into a join branch or another issue's branch does not qualify. " +
     "After GitHub deletes a merged branch, a bound task uses the pull request in its task identity. An earlier task uses Dispatch's verified merge for the pull request assigned to its imported launch. " +
@@ -496,10 +546,7 @@ export function legionToolDescription(host: {
     "Use `look_id` only with `check_opened_at`. " +
     "Use `summary` and a `verdict` of `pass`, `fail` or `pending`. Omit `task_report`, `report`, `return_to` and `failed_tasks`. " +
     "Report `pending` if production is not running the merge or a requirement still needs evidence from production. " +
-    "Give `wake_at` as an RFC 3339 time with seconds for `pending` before the last look. " +
-    "Omit `wake_at` for `pass` or `fail`, or if the task says this is the last look. " +
-    "A last-look `pending` closes the check as not run. " +
-    "A `pass` or `fail` closes the check. These reports complete no phase.\n\n" +
+    "Omit `wake_at`. Each report closes the check, a `pending` one as not run: no look follows it. These reports complete no phase.\n\n" +
     "The daemon first checks the opening time, then the assigned role, then whether `look_id` names the current look. " +
     "Use the current look task to correct the opening time or ID. Only the assigned role can report. " +
     "On `CHECK_LOOK_NOT_SERVED`, use the production-check fields if you serve a look in `verifying`. " +
@@ -512,7 +559,7 @@ export function legionToolDescription(host: {
     "A root architect's assigned unbound retro report takes priority with or without a rating. " +
     "If the root architect only has a `retro` phase, complete that phase instead.\n\n" +
     "If the daemon refuses a compatibility completion:\n" +
-    "- `DISPATCH_WRITE_FAILED`: resend the same completion. `HANDOFF_RETRY_CHANGED`: resend the original report.\n" +
+    "- `HANDOFF_RETRY_CHANGED`: resend the original report. Legion keeps an accepted report and answers a resend of the same completion as accepted.\n" +
     "- `HANDOFF_NOT_THE_STEPS_WORKER` or `HANDOFF_NOT_CURRENT_STEP`: end the turn without completing. Legion sends any next task.\n" +
     "- `HANDOFF_STALE_ENTRY`: your completion refers to a different step start than Legion's record. Follow the refusal and end the turn without completing. " +
     "Tell the architect if the refusal says your run is ahead of the record. If a new task arrives, do its work afresh and use its normal completion fields.\n" +
@@ -580,6 +627,27 @@ export interface PhaseOpRuntime {
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
   readonly tellAgent?: (message: string) => void | Promise<void>;
+  readonly publishWait?: TaskReportWaitPublisher | undefined;
+}
+
+export function taskReportWaitPublisher(
+  claim: (sessionID: string) => ClaimCapability | undefined,
+  project: string | undefined,
+  publisher: () => Promise<EnvoyPublish | undefined>,
+  readOwed: PhaseReminderDeps["readOwed"]
+): TaskReportWaitPublisher {
+  return async ({ message, idempotencyKey, sourceSessionID }) => {
+    const publish = await publisher();
+    const active = claim(sourceSessionID);
+    if (active?.sessionID !== sourceSessionID || publish === undefined) return undefined;
+    const { architect } = await readOwedWithin(readOwed, active, OWED_READ_BOUND_MS);
+    return publish({
+      topic: roleTopic(architect ?? roleToken(project ?? "", active.tree, "architect")),
+      message,
+      idempotencyKey,
+      sourceSessionID,
+    });
+  };
 }
 
 export async function mintClaimGrant(
@@ -599,9 +667,9 @@ async function recordFrom(
   daemon: LegionDaemonClient,
   reader: ClaimCapability,
   issue: string,
-  claim?: string
+  options?: { readonly claim?: string; readonly view?: "goal" }
 ): Promise<LegionIssue> {
-  const record = await daemon.record(issue, claim === undefined ? { reader } : { reader, claim });
+  const record = await daemon.record(issue, { reader, ...options });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -678,7 +746,8 @@ export async function executePhaseOp(
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
-      return { record: await recordFrom(daemon, claim, issue) };
+      const reading = args.plan_in_force === true ? { view: "goal" as const } : {};
+      return { record: await recordFrom(daemon, claim, issue, reading) };
     }
     case "declare_wait": {
       const { ask_id, ask_revision, wait_id } = args;
@@ -838,6 +907,7 @@ export async function replayPendingTaskReports(options: {
   readonly dispatch: () => Promise<DispatchClient | undefined>;
   readonly signal?: AbortSignal;
   readonly tellAgent?: PhaseOpRuntime["tellAgent"];
+  readonly publishWait?: TaskReportWaitPublisher | undefined;
   readonly sleep?: DaemonRestartRetry["sleep"];
   readonly warn: (message: string) => void;
 }): Promise<void> {
@@ -861,11 +931,7 @@ async function completeTaskReport(
   const retro = role === "retro" && phase === "step";
   const body = JSON.parse(args.report ?? "{}");
   const pull = reportPullRequest.safeParse(body);
-  if (!pull.success) {
-    throw new Error(
-      "A result pull request requires a valid repository and number. Any supplied GitHub IDs must be positive integers."
-    );
-  }
+  if (!pull.success) throw new Error(pullRequestRefusal(pull.error.issues));
   const suppliedPull = pull.data.pull_request;
   const pullRequest =
     suppliedPull === undefined
@@ -934,7 +1000,7 @@ async function completeTaskReport(
     plan_rating: args.plan_rating,
     plan_reason: args.plan_reason,
   });
-  let pending = store.find(identity, callerInput);
+  let pending = store.find(identity, callerInput, pullRequest);
   const submission = {
     launch: task.launch,
     binding_id: task.binding_id,
@@ -988,23 +1054,27 @@ async function completeTaskReport(
     dispatch: runtime.dispatch,
     signal: runtime.restart?.signal,
     tellAgent: runtime.tellAgent,
+    publishWait: runtime.publishWait,
     now: runtime.restart?.now,
     sleep: runtime.restart?.sleep,
   });
   if ("unconfirmed" in sent) {
-    const { commit, reason } = sent.unconfirmed;
+    const { commit, reason, hasPullRequest } = sent.unconfirmed;
     return {
       status: "pending",
       ...(commit === undefined ? {} : { commit }),
       note:
         `Your report is saved, but Dispatch has not confirmed it yet. The reason: ${reason}\n` +
         "The plugin sends the same report again by itself until Dispatch answers, also after a restart. " +
-        "End your turn. Do not repeat this call unless a reminder asks for this report." +
+        (hasPullRequest
+          ? "If the repository or pull request number is wrong, correct it and call again with the same task_report. Otherwise, end your turn."
+          : "End your turn. Do not repeat this call unless a reminder asks for this report.") +
         (runtime.tellAgent === undefined
           ? ""
           : " If Dispatch refuses the report, you get a message."),
     };
   }
+  if ("replaced" in sent || "conflict" in sent) throw new Error(sent.error);
   if (sent.receipt === undefined) {
     throw new Error(
       "Dispatch is not configured for this session. The task report is saved for replay."
@@ -1067,7 +1137,7 @@ async function completeHandoff(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
     );
   }
-  const record = await recordFrom(daemon, claim, claim.issue, claim.claimToken);
+  const record = await recordFrom(daemon, claim, claim.issue, { claim: claim.claimToken });
   if (
     rootArchitect &&
     record.completionRetroReport !== true &&

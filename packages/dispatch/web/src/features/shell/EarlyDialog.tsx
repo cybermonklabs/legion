@@ -1,53 +1,49 @@
-import { Button, Field, Input } from "@legion/design/ui";
+import { Button, type DialogWidth, Field, Input } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  dangerText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "./AppDialog";
 import { loadDialogParts } from "./dialog-parts-store";
 import { type EarlyWords, type SayEarly, useLeaveCaret } from "./early-words";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./save-before-reload";
-import { useCloseOnNavigation, useDialog } from "./useDialog";
+import { useCloseOnNavigation } from "./useDialog";
 
 export function EarlyDialog({
+  bar,
+  children,
   field,
   maxLength,
   name,
   onClose,
+  onEnter,
+  placeholder,
   say,
-  sendsTo,
   type,
+  width,
   words,
 }: {
   field: string;
-  maxLength: number;
+  maxLength?: number;
   name: string;
   onClose: () => void;
+  onEnter?: () => void;
+  placeholder?: string;
   say: SayEarly;
-  sendsTo?: string | undefined;
   type: "search" | "text";
+  width: DialogWidth;
   words: EarlyWords;
-}): ReactNode {
+} & ({ bar: true; children: ReactNode } | { bar?: undefined; children?: undefined })): ReactNode {
   const fieldRef = useRef<HTMLInputElement>(null);
-  const { containerRef } = useDialog<HTMLFormElement>({
-    initialFocusRef: fieldRef,
-    onClose,
-    open: true,
-  });
+  const leaveCaret = useLeaveCaret(words, fieldRef);
   useCloseOnNavigation(true, onClose);
-  useLeaveCaret(words, fieldRef);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let waiting = true;
     loadDialogParts().catch(() => {
       if (!waiting) return;
       setFailed(true);
-      say({ sendsTo: undefined });
+      say({ entered: false, sendsTo: undefined });
     });
     return () => {
       waiting = false;
@@ -55,46 +51,43 @@ export function EarlyDialog({
   }, [say]);
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (!failed && words.text.trim() !== "") say({ sendsTo });
+    if (!failed) onEnter?.();
   };
   const held = words.sendsTo !== undefined;
   return (
-    <>
-      <div
-        aria-hidden="true"
-        className={`fixed inset-0 z-(--layer-modal) ${backdrop50}`}
-        onClick={onClose}
-      />
-      {/* biome-ignore lint/plugin: the package's dialog is not in the first script, and this frame stands until the script that draws the dialog has come */}
-      <form
-        aria-label={name}
-        aria-modal="true"
-        className={`fixed inset-x-0 top-0 z-(--layer-modal) mx-auto max-h-dvh space-y-3 overflow-y-auto border p-4 shadow-2xl xl:top-20 xl:max-w-lg xl:rounded-lg ${card} ${borderDefault}`}
-        onSubmit={submit}
-        ref={containerRef}
-        role="dialog"
-      >
-        <h2 className={`text-xl font-semibold ${textPrimaryOnSurface}`}>{name}</h2>
-        <Field label={field} labelHidden>
-          <Input
-            aria-disabled={held || undefined}
-            maxLength={maxLength}
-            onChange={(event) => say({ text: event.target.value })}
-            readOnly={held}
-            ref={fieldRef}
-            type={type}
-            value={words.text}
-          />
-        </Field>
-        {failed ? (
-          <NotOpened name={name} onClose={onClose} typed={words.text !== ""} />
-        ) : (
-          <p className={`text-sm ${textMutedOnSurface}`} role="status">
-            {held ? "Creates the issue as soon as the form has loaded…" : "Loading…"}
-          </p>
-        )}
-      </form>
-    </>
+    <AppDialog
+      backdrop={50}
+      className={`space-y-3 ${bar ? "p-3" : ""}`}
+      initialFocusRef={fieldRef}
+      label={name}
+      onClose={onClose}
+      padded={bar !== true}
+      placement={bar ? "under-bar" : "top"}
+      render={<form onSubmit={submit} />}
+      width={width}
+    >
+      {bar ? null : <AppDialogTitle>{name}</AppDialogTitle>}
+      {children == null ? null : <div className="invisible -mx-3 -mt-3">{children}</div>}
+      <Field label={field} labelHidden>
+        <Input
+          aria-disabled={held || undefined}
+          maxLength={maxLength}
+          onChange={(event) => say({ entered: false, text: event.target.value })}
+          placeholder={placeholder}
+          readOnly={held}
+          ref={leaveCaret}
+          type={type}
+          value={words.text}
+        />
+      </Field>
+      {failed ? (
+        <NotOpened name={name} onClose={onClose} typed={words.text !== ""} />
+      ) : (
+        <p className={`text-sm ${textMutedOnSurface}`} role="status">
+          {held ? "Creates the issue as soon as the form has loaded…" : "Loading…"}
+        </p>
+      )}
+    </AppDialog>
   );
 }
 
@@ -124,12 +117,12 @@ function NotOpened({
           {UNSAVED_HOLD_WORDS}
         </p>
       ) : null}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onClose}>Close</Button>
         <Button aria-describedby={typed ? lostId : undefined} onClick={reload.press}>
           Reload
         </Button>
-      </div>
+      </AppDialogActions>
     </>
   );
 }

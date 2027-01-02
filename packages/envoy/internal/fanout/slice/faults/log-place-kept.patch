@@ -1,0 +1,11 @@
+diff --git a/packages/envoy/internal/fanout/slice/recover.go b/packages/envoy/internal/fanout/slice/recover.go
+--- a/packages/envoy/internal/fanout/slice/recover.go
++++ b/packages/envoy/internal/fanout/slice/recover.go
+@@ -34,6 +34,7 @@
+ 			seq = min(seq, s.Stores.Resume)
+ 		}
+ 	}
++	seq = s.Place.LogSeq
+ 	mailbox, _ := look.ParseIdentity(s.Place.MailboxID)
+ 	right, _ := s.Stores.Mailboxes.Bound(mailbox)
+ 	place := native.FanoutPlace{

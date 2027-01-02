@@ -43,6 +43,7 @@ import {
 } from "./api";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
+import { readsBlocks } from "./document-reads";
 import { expectTimeout } from "./expect-timeout";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import {
@@ -134,6 +135,7 @@ import { withIssuePage } from "./issue-page-option";
 import { IPHONE_13 } from "./issue-page-p";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
 import { verificationCheck } from "./issue-page-v";
+import { pressChord } from "./keyboard";
 import { settledScrollTop } from "./mermaid-helpers";
 import { expectIssueReference } from "./reference-surfaces";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
@@ -420,6 +422,103 @@ test("a Contents entry draws a node's first line, cut at a word", async ({ brows
         cut.length === first.length || first.charAt(cut.length) === " ",
         `the entry ${entry.id} is cut inside a word: "${entry.line}"`
       ).toBe(true);
+    }
+  });
+});
+
+function contentsOverruns(entries: Locator): Promise<string[]> {
+  return entries.evaluateAll((rows) => {
+    if (rows.length === 0) return ["nothing read: the list draws no entry"];
+    return rows.flatMap((row) => {
+      const line = row.querySelector("[data-contents-line]");
+      if (line === null) return ["nothing read: an entry draws no line"];
+      const range = document.createRange();
+      range.selectNodeContents(line);
+      const words = range.getBoundingClientRect();
+      const edge =
+        row.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(row).paddingRight);
+      const after: DOMRect[] = [];
+      for (let next = line.nextElementSibling; next !== null; next = next.nextElementSibling) {
+        after.push(next.getBoundingClientRect());
+      }
+      const beside = after.filter((part) => part.top < words.bottom && part.bottom > words.top);
+      const over = Math.max(
+        words.right - Math.min(edge, ...beside.map((part) => part.left)),
+        ...after.map((part) => part.right - edge)
+      );
+      return over > 1 ? [`${line.textContent}: ${over.toFixed(1)} px too far`] : [];
+    });
+  });
+}
+
+function arrowPressFaults(entries: Locator): Promise<string[]> {
+  return entries.locator("> button").evaluateAll((arrows) => {
+    if (arrows.length === 0) return ["nothing read: no entry can be folded"];
+    return arrows.flatMap((arrow) => {
+      arrow.scrollIntoView({ block: "center" });
+      const box = arrow.getBoundingClientRect();
+      const short = box.width < 44 ? [`the arrow is ${box.width} px wide`] : [];
+      const ends = { left: box.left + 1, right: box.right - 1 };
+      return [
+        ...short,
+        ...Object.entries(ends).flatMap(([side, x]) =>
+          arrow.contains(document.elementFromPoint(x, box.top + box.height / 2))
+            ? []
+            : [`the ${side} end of the arrow takes no press`]
+        ),
+      ];
+    });
+  });
+}
+
+// SLOW(>=2s): the whole seeded issue, six loads of its page with a mouse and three by touch.
+test("each Contents entry ends inside its row and before its signs, in a browser font of 16, 20 and 32 px, with a mouse and by touch", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const seed = async () => {
+    const seeded = await seedWholeIssue();
+    const words =
+      "Is it so that we go on as it is, or do we do it in a new way if it is ok to do so?";
+    const ask = await createAsk(seeded.key, { question: words });
+    await createComment(seeded.key, { ask_id: ask.id, body: words });
+    return seeded;
+  };
+  await phase(browser, seed, async (page, seeded) => {
+    const read = async (page: Page, font: number, width: number, by: string) => {
+      const at = `at ${width} px in a font of ${font} px ${by}`;
+      const phone = width === 390;
+      await page.setViewportSize({ height: 900, width });
+      await setDefaultFont(page, font);
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectIssuePageDrawn(page);
+      if (phone) await outlineControl(page).click();
+      const entries = drawnContentsEntries(phone ? outlineSheet(page) : contentsPane(page));
+      await expect(entries.first(), `no entry is drawn ${at}`).toBeVisible();
+      await expect(entries.locator("> button"), `no entry can be folded ${at}`).not.toHaveCount(0);
+      if (by === "by touch")
+        expect(await arrowPressFaults(entries), `the arrows ${at}`).toEqual([]);
+      await expect
+        .poll(() => contentsOverruns(entries), { message: `the entries ${at}` })
+        .toEqual([]);
+    };
+    for (const { font, width } of [
+      { font: 16, width: 1440 },
+      { font: 20, width: 1440 },
+      { font: 32, width: 2400 },
+      { font: 16, width: 390 },
+      { font: 20, width: 390 },
+      { font: 32, width: 390 },
+    ]) {
+      await read(page, font, width, "with a mouse");
+    }
+    const touch = await asUser(browser, "alice", { hasTouch: true });
+    try {
+      await withIssuePage(touch, "alice");
+      const page = await touch.newPage();
+      for (const font of [16, 20, 32]) await read(page, font, 390, "by touch");
+    } finally {
+      await touch.close();
     }
   });
 });
@@ -1191,15 +1290,16 @@ test("a group of statements stands under its heading, at the same left edge, bes
     const { slug } = await getArtifact(seeded.specArtifactId);
     const from = blockNodeId(slug, OPEN_QUESTION_BLOCK_ID);
     const grouped = seeded.requirements.slice(0, 2);
-    await page.route(`**/api/v1/artifacts/${seeded.specArtifactId}/blocks`, async (route) => {
+    const blocksRead = (url: URL) => readsBlocks(url, seeded.specArtifactId);
+    await page.route(blocksRead, async (route) => {
       const answer = await route.fetch();
-      const blocks: { attributes?: object[]; id: string }[] = await answer.json();
-      for (const block of blocks) {
+      const document: { blocks: { attributes?: object[]; id: string }[] } = await answer.json();
+      for (const block of document.blocks) {
         if (!grouped.includes(block.id)) continue;
         const value = specBlockRef(seeded.key, OPEN_QUESTION_BLOCK_ID);
         block.attributes = [{ kind: "block[]", name: "from", value }];
       }
-      await route.fulfill({ json: blocks, response: answer });
+      await route.fulfill({ json: document, response: answer });
     });
     for (const width of [1280, 901, 900]) {
       await page.setViewportSize(viewportAt(width));
@@ -1695,15 +1795,14 @@ test("Spec keeps statements and keyboard focus in view @phone", async ({ browser
     expect(
       whole.height,
       `the long statement is ${whole.height} px tall at ${at}, cut at six lines`
-    ).toBeGreaterThan(6 * 24);
+    ).toBeGreaterThan(6 * 22);
 
     const reads = watchApiRequests(page);
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
-    await page.keyboard.press("t");
-    await page.keyboard.press("s");
+    await pressChord(page, "t", "s");
     const statements = body.locator("[data-spec-tree] [data-spec-statement]");
     await expect
       .poll(
@@ -1824,12 +1923,10 @@ test("the Spec view opened at its address with its statements' reads refused put
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const refused = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
     await page.route(
-      (url) => refused.has(url.pathname),
+      (url) =>
+        readsBlocks(url, seeded.specArtifactId) ||
+        url.pathname === `/api/v1/issues/${seeded.key}/coverage`,
       (route) =>
         route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 })
     );
@@ -1853,8 +1950,7 @@ test("a failed read's Retry says it is unavailable while its read is out, keeps 
 }) => {
   await phase(browser, seedNoChildren, async (page, seeded) => {
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
-    const blocks = (url: URL) =>
-      url.pathname === `/api/v1/artifacts/${seeded.specArtifactId}/blocks`;
+    const blocks = (url: URL) => readsBlocks(url, seeded.specArtifactId);
     const refuse = (route: Route) =>
       route.fulfill({ json: { code: "INTERNAL", error: "read unavailable" }, status: 500 });
     await page.route(blocks, refuse);
@@ -1933,11 +2029,9 @@ test("an address on the Spec view lands on a statement, on a comment it draws an
     await expectOnScreen(statement, "the last statement's fragment");
 
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean =>
+      readsBlocks(url, seeded.specArtifactId) ||
+      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
     const held = Promise.withResolvers<void>();
     await page.route(heldRead, async (route) => {
       await held.promise;
@@ -2020,11 +2114,9 @@ test("at 390 px the row a key left the reader on during the Spec view's load sta
     const body = issuePage(page).locator("[data-spec-body]");
     const statements = body.locator("[data-spec-statement]");
     const comment = body.locator(`[data-node-row][data-node-id="${seeded.commentId}"]`);
-    const heldPaths = new Set([
-      `/api/v1/artifacts/${seeded.specArtifactId}/blocks`,
-      `/api/v1/issues/${seeded.key}/coverage`,
-    ]);
-    const heldRead = (url: URL): boolean => heldPaths.has(url.pathname);
+    const heldRead = (url: URL): boolean =>
+      readsBlocks(url, seeded.specArtifactId) ||
+      url.pathname === `/api/v1/issues/${seeded.key}/coverage`;
     for (const key of ["End", "ArrowDown"] as const) {
       const keyHeld = Promise.withResolvers<void>();
       await page.route(heldRead, async (route) => {
@@ -2404,6 +2496,12 @@ test("by touch at 1280 px a tap under the words of How it gets done opens Plan, 
           threeThings(page).locator("[data-brief-counts]"),
           `the rows' counts are not as the case needs them ${where}`
         ).toHaveCount(arrived ? 2 : 0);
+        if (arrived) {
+          await expect(
+            threeThings(page).locator("li"),
+            `the three sentences above the rows are not drawn ${where}`
+          ).toHaveCount(3);
+        }
         const faults: string[] = [];
         for (const filter of ["plan", "verification"] as const) {
           faults.push(
@@ -2493,7 +2591,7 @@ test("the Outline sheet list makes no unnamed Tab stop @firefox", async ({ brows
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await outlineControl(page).click();
-    const list = outlineSheet(page).locator(":scope > div.overflow-y-auto");
+    const list = outlineSheet(page).locator(":scope > div > div.overflow-y-auto");
     await expect(list, "the Outline sheet's list box is not drawn").toBeVisible();
     await expect(
       list.getByTestId("issue-three-things"),

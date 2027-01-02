@@ -60,7 +60,7 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 			}
 			input := map[string]any{"body": "Are you there?", "mentions": []map[string]any{{"target": "session:s1"}}}
 			if tc.replyToS1 {
-				root := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+				root := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", map[string]any{
 					"body": "Where should this go?", "actor": map[string]any{"kind": "session", "id": "s1"},
 				})
 				input["reply_to"] = apitest.DecodeMentionedComment(t, root).ID
@@ -105,6 +105,8 @@ func countedMentionListener(t *testing.T, calls *apitest.ListenerCalls) (*httpte
 
 func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func()) {
 	t.Helper()
+	roles := &apitest.HeldRoles{}
+	roles.Hold("reviewer", "s1")
 	ctx, cancel := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -112,6 +114,7 @@ func startOutbox(t *testing.T, deps core.Deps, timers clock.Clock) (stop func())
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: apitest.AcceptingPublisher{}, Broker: deps.Events,
 			Listen: deps.Store.Pool.Listener, Clock: timers, Intents: testserver.RelayOf(deps),
+			RoleClaims: roles, Sessions: roles,
 		}).Run(ctx)
 	}()
 	return func() {
@@ -129,7 +132,7 @@ func publishedToSession(t *testing.T, deps core.Deps, issueKey, commentID, sessi
 		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
 	})
 	rows, err := deps.Store.Pool.Query(context.Background(), `
-		select published_destinations from events
+		select published_destinations from event_delivery
 		where issue_key = $1 and (payload->>'id' = $2 or payload->>'comment_id' = $2)
 	`, issueKey, commentID)
 	if err != nil {

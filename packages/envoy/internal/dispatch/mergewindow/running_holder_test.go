@@ -14,10 +14,10 @@ import (
 
 	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -58,8 +58,8 @@ type holderRig struct {
 	*verdictRig
 	t         *testing.T
 	a, b      string
-	runs      map[string]cistore.Check
-	id        cistore.Check
+	runs      map[string]cirecord.Check
+	id        cirecord.Check
 	firstRead time.Time
 }
 
@@ -86,7 +86,7 @@ func holderStart(more ...holderRun) holderRead {
 
 func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	t.Helper()
-	r := &holderRig{verdictRig: newVerdictRig(t), t: t, runs: map[string]cistore.Check{}}
+	r := &holderRig{verdictRig: newVerdictRig(t), t: t, runs: map[string]cirecord.Check{}}
 	h := r.h
 	if opts.freezeClock {
 		h.Clock = clocktest.New(h.Clock.Now().Truncate(time.Microsecond))
@@ -146,14 +146,14 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 
 func (r *holderRig) read(n int, head string, in holderRead) {
 	r.t.Helper()
-	state := cistore.State{Number: strconv.Itoa(n), Checks: map[string]cistore.Check{}}
-	byName := map[string][]cistore.Check{}
+	state := cirecord.State{Number: strconv.Itoa(n), Checks: map[string]cirecord.Check{}}
+	byName := map[string][]cirecord.Check{}
 	for _, run := range in.runs {
 		key := fmt.Sprintf("%s %s %d", head, run.name, run.app)
 		check, held := r.runs[key]
 		if !held || run.rerun {
 			r.id.CheckRunID++
-			check = cistore.Check{Name: run.name, CheckRunID: r.id.CheckRunID, AppID: strconv.FormatInt(run.app, 10)}
+			check = cirecord.Check{Name: run.name, CheckRunID: r.id.CheckRunID, AppID: strconv.FormatInt(run.app, 10)}
 		}
 		check.Status, check.Conclusion = run.status, run.conclusion
 		check.ObservedAt = r.h.Clock.Now().UTC().Format(time.RFC3339Nano)
@@ -161,24 +161,24 @@ func (r *holderRig) read(n int, head string, in holderRead) {
 		byName[run.name] = append(byName[run.name], check)
 	}
 	for name, checks := range byName {
-		slices.SortFunc(checks, func(x, y cistore.Check) int { return int(x.CheckRunID) - int(y.CheckRunID) })
+		slices.SortFunc(checks, func(x, y cirecord.Check) int { return int(x.CheckRunID) - int(y.CheckRunID) })
 		newest := checks[len(checks)-1]
 		state.Checks[name] = newest
 		for _, other := range checks[:len(checks)-1] {
 			if state.ChecksByApp == nil {
-				state.ChecksByApp = map[string]map[string]cistore.AppRun{}
+				state.ChecksByApp = map[string]map[string]cirecord.AppRun{}
 			}
 			if state.ChecksByApp[name] == nil {
-				state.ChecksByApp[name] = map[string]cistore.AppRun{}
+				state.ChecksByApp[name] = map[string]cirecord.AppRun{}
 			}
-			state.ChecksByApp[name][other.AppID] = cistore.AppRun{CheckRunID: other.CheckRunID, Status: other.Status, Conclusion: other.Conclusion, ObservedAt: other.ObservedAt}
+			state.ChecksByApp[name][other.AppID] = cirecord.AppRun{CheckRunID: other.CheckRunID, Status: other.Status, Conclusion: other.Conclusion, ObservedAt: other.ObservedAt}
 		}
 	}
 	for context, s := range in.statuses {
 		if state.Statuses == nil {
-			state.Statuses = map[string]cistore.Status{}
+			state.Statuses = map[string]cirecord.Status{}
 		}
-		state.Statuses[context] = cistore.Status{Context: context, State: s, CreatedAt: r.h.Clock.Now().UTC().Format(time.RFC3339Nano)}
+		state.Statuses[context] = cirecord.Status{Context: context, State: s, CreatedAt: r.h.Clock.Now().UTC().Format(time.RFC3339Nano)}
 	}
 	record := cievents.Head{Suites: []cievents.Suite{{ID: 1, AppID: holderActions, AppSlug: "github-actions",
 		Workflow: &cievents.Workflow{Path: ".github/workflows/ci.yaml", Event: "pull_request", RunID: 1,
@@ -300,7 +300,7 @@ func (r *holderRig) readResultsInProductionOf(verification string) {
 	}); err != nil {
 		r.t.Fatalf("record ACME-1's owner acceptance at #1's head: %v", err)
 	}
-	gate := apiMoveDelivery.NewGateReader(core.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
+	gate := apidelivery.NewGateReader(core.Deps{Store: r.h.Store, Attributor: delivery.NewAttributor(), CIEvidence: r.h.CI, Docs: holderDocuments{id: id, text: verification}}, nil)
 	r.h.Evaluator.Bot.(mergebot.View).Bot.Results = gate.ResultsAt
 }
 
@@ -699,6 +699,33 @@ func TestMergeWindowRunningHolderNamesTheCheckOfAResultScopedToItsOwnRepository(
 	r.requireHolds("c1 of ci_repo "+strings.ToUpper(mergewindowtest.Repo)+" alone not_completed", "go-checks shows it, and a before_merge result of its issue waits for it", r.a)
 }
 
+// TestARunningHoldersSentenceNamesEachCheckItWaitsOnOnceAndInOrder: #22 ranks above #23, conflicts
+// with it, and holds it as a running holder: its required check ci-ok runs at its head, and the
+// merge bot's running take of #22 waits on its own ci, which has no run yet, and on check c1 of its
+// issue. #23's line names what #22 waits on: the required check first, then its own ci with the
+// record that shows it, then c1, each once. The merge bot's answer of #22 is read for this line in
+// one place with the bot's other answers, so this pins the words across that move.
+func TestARunningHoldersSentenceNamesEachCheckItWaitsOnOnceAndInOrder(t *testing.T) {
+	t.Parallel()
+	s := window(pull(22, issueAt("ACME", 5), func(p *mergewindow.PullRequest) {
+		p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
+		p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	}), pull(23, issueAt("ACME", 20)))
+	s.RunningHolderLimit = 90 * time.Minute
+	s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{
+		22: {Running: true, OwnCI: mergewindow.RunningCheck{Name: "ci", Evidence: "the CI record of h22"}, Checks: []string{"c1"}},
+		23: {Take: true},
+	}}
+	heads := mergewindow.Evaluate(s, answer(s, conflictEdges(headOf(23), headOf(22))...)).Heads
+	requireKind(t, heads, 23, mergewindow.Held, "", 22)
+	h, v := verdictOf(t, heads, 23)
+	const want = "#22's CI still runs at its head: ci-ok shows it; ci has no run yet, and the CI record of h22 shows it; " +
+		"c1 shows it, and a before_merge result of its issue waits for it. #22 holds as a running holder"
+	if !strings.Contains(v.Line, want) || strings.Count(h.Summary, "ci has no run yet") != strings.Count(h.Summary, "#22's CI still runs") {
+		t.Fatalf("#23's line = %q; want it to contain %q, naming the own ci of #22 once\nsummary:\n%s", v.Line, want, h.Summary)
+	}
+}
+
 func TestRequiredCheckStartedCountsMergeBotOfAnotherApp(t *testing.T) {
 	t.Parallel()
 	required := []string{"ci-ok", checknames.MergeBotCheck}
@@ -780,4 +807,41 @@ func TestARepinMovesNoRunningHolderLimit(t *testing.T) {
 	r.at(r.firstRead, holderLimit+time.Minute)
 	r.pass(false)
 	r.requireFreed("the first pass after T+90m, the limit from T")
+}
+
+// A required merge-window run of Dispatch's own App that still runs is no running required check:
+// the window posts that check, and readiness does not count it, so #1, whose ci-ok passed, is
+// ready with no running check. Each row requires merge-window, pinned to Dispatch's App or to no
+// App, with its newest run in progress.
+//
+// Fails where RunningHolder counts the window's own run as a running required check.
+func TestTheWindowsOwnRunIsNoRunningRequiredCheck(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		pins []int64
+	}{
+		{"pinned_to_dispatchs_app", []int64{mergewindowtest.DispatchApp}},
+		{"unpinned", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			p := pull(1, issueAt("ACME", 10), func(p *mergewindow.PullRequest) {
+				o := p.GitHubReadiness
+				o.Rules.Required = append(o.Rules.Required, checknames.MergeWindowCheck)
+				if row.pins != nil {
+					o.Rules.Checks.CheckApps[checknames.MergeWindowCheck] = row.pins
+				}
+				o.Rules.Checks.Version = mergewindowtest.RulesVersion(*o.Rules)
+				o.HeadChecks.Contexts = append(o.HeadChecks.Contexts, mergewindow.GitHubCheckEvidence{
+					Name: checknames.MergeWindowCheck, App: mergewindowtest.DispatchApp, Run: 7, State: "IN_PROGRESS",
+				})
+			})
+			producer := mergewindow.AdmissionProducer{DispatchApp: mergewindowtest.DispatchApp}
+			checks, ok := mergewindow.RunningHolder(p, "base", producer, mergewindow.BranchRulesAdmission)
+			if !ok || len(checks) != 0 {
+				t.Fatalf("RunningHolder is %v, ok %t; want no running check, ok true", checks, ok)
+			}
+		})
+	}
 }

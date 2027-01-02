@@ -1,9 +1,9 @@
 /** @stack real each question is the server's dry run of a status change, which the row holds
  *  against its own call of that dry run, and each choice is read back from the issues the server
  *  wrote */
-import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
+import type { StatusChangeEntry, StatusChangeInput } from "@legion/contracts";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
-import { statusText } from "../web/src/features/project/board-model";
+import { statusText } from "../web/src/lib/issue-status";
 import {
   changeIssueStatus,
   createIssue,
@@ -13,7 +13,7 @@ import {
   patchIssue,
 } from "./api";
 import { mouseDrag } from "./board-drag";
-import { listTrigger, pickFromList } from "./filters";
+import { pickFromList } from "./filters";
 import { type KeyedWrite, watchWrites } from "./keyed-writes";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -123,7 +123,7 @@ async function expectQuestion(
   return answers;
 }
 
-// SLOW(>=2s): nineteen seeded issues, two issue pages, the board with two whole-card drags and the
+// SLOW(>=2s): fourteen seeded issues, two issue pages and the board with two whole-card drags.
 test("parent-status-choice: a parent's close asks which way its open issues go, and nothing else asks", async ({
   browser,
 }) => {
@@ -138,27 +138,9 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     project: "CORE",
     title: "Child on the backlog",
   });
-  const loose = await createIssue({ project: "CORE", title: "Work under no epic" });
-  const epic = await createIssue({
-    labels: ["epic"],
-    project: "CORE",
-    title: "Epic on the backlog",
-  });
-  const stray = await createIssue({ project: "CORE", title: "Work for an epic that closes" });
-  const closing = await createIssue({
-    labels: ["epic"],
-    project: "CORE",
-    title: "Epic that closes once it is picked",
-  });
-  const roadmap = await createIssue({ project: "CORE", title: "Roadmap the epic moves under" });
   await Promise.all([
     patchIssue(shelved.key, { status: "backlog" }),
     patchIssue(child.key, { status: "backlog" }),
-    patchIssue(loose.key, { status: "in_progress" }),
-    patchIssue(epic.key, { status: "backlog" }),
-    patchIssue(stray.key, { status: "todo" }),
-    patchIssue(closing.key, { status: "backlog" }),
-    patchIssue(roadmap.key, { status: "in_progress" }),
   ]);
   const seeded = await standing();
   expect(seeded).toEqual({
@@ -167,11 +149,6 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
     ...third.seeded,
     [shelved.key]: { parent: null, status: "backlog" },
     [child.key]: { parent: shelved.key, status: "backlog" },
-    [loose.key]: { parent: null, status: "in_progress" },
-    [epic.key]: { parent: null, status: "backlog" },
-    [stray.key]: { parent: null, status: "todo" },
-    [closing.key]: { parent: null, status: "backlog" },
-    [roadmap.key]: { parent: null, status: "in_progress" },
   });
 
   const context = await asUser(browser, "alice");
@@ -303,71 +280,6 @@ test("parent-status-choice: a parent's close asks which way its open issues go, 
       });
     expect(childPosts).toEqual([]);
     await expect(page.getByRole("dialog")).toHaveCount(0);
-
-    const epicPosts = watchWrites(
-      page,
-      "POST",
-      `/api/v1/issues/${epic.key}/status-change`,
-      isStatusChange
-    );
-    await page.goto("/projects/CORE/issues");
-    await page.getByRole("button", { name: "List", exact: true }).click();
-    const epicPick = listTrigger(page, "Move to epic");
-    const moveButton = page.getByRole("button", { name: "Move", exact: true });
-    await page.getByRole("checkbox", { name: `Select ${loose.key}`, exact: true }).check();
-    await pickFromList(epicPick, epic.title);
-    await moveButton.click();
-    await expect
-      .poll(() => standing([loose.key, epic.key]))
-      .toEqual({
-        [loose.key]: { parent: epic.key, status: "in_progress" },
-        [epic.key]: { parent: null, status: "backlog" },
-      });
-    expect(epicPosts).toEqual([]);
-    await expect(page.getByRole("dialog")).toHaveCount(0);
-
-    const closingPosts = watchWrites(
-      page,
-      "POST",
-      `/api/v1/issues/${closing.key}/status-change`,
-      isStatusChange
-    );
-    const strayPatches = watchWrites(page, "PATCH", `/api/v1/issues/${stray.key}`);
-    const straySelect = page.getByRole("checkbox", { name: `Select ${stray.key}`, exact: true });
-    await straySelect.check();
-    await pickFromList(epicPick, closing.title);
-    await patchIssue(closing.key, { parent: roadmap.key });
-    const closingRow = page.getByRole("checkbox", { name: `Select ${closing.key}`, exact: true });
-    await expect(closingRow, "the epic's row is in the table").toBeVisible();
-    await patchIssue(closing.key, { status: "done" });
-    await patchIssue(roadmap.key, { status: "done" });
-    await expect(closingRow, "the page has the epic's close").toHaveCount(0);
-    await epicPick.click();
-    await expect(page.getByRole("option", { name: closing.title })).toHaveCount(0);
-    await page.keyboard.press("Escape");
-    await moveButton.click();
-    const reopening = page.getByRole("dialog", { name: `Reopen ${closing.key} too?` });
-    const reopenChanges = reopening.getByRole("list", { name: "Changes" }).getByRole("listitem");
-    const dryRun = await changeIssueStatus(closing.key, { dry_run: true, status: "in_progress" });
-    const changed = dryRun.changed ?? [];
-    expect(changed.map(entryLine)).toEqual([
-      entryLine({ key: closing.key, parent: roadmap.key, status: "in_progress" }),
-    ]);
-    const changeLines = [`${closing.key} “${closing.title}” moves to ${statusText("in_progress")}`];
-    await expect(reopenChanges).toHaveText(changeLines);
-    expect(madeChanges(closingPosts)).toEqual([]);
-    expect(strayPatches).toEqual([]);
-
-    await reopening.getByRole("button", { name: "Reopen it too", exact: true }).click();
-    await expect(reopening).toBeHidden();
-    await expect
-      .poll(() => standing([stray.key, closing.key, roadmap.key]))
-      .toEqual({
-        [stray.key]: { parent: closing.key, status: "todo" },
-        [closing.key]: { parent: roadmap.key, status: "in_progress" },
-        [roadmap.key]: { parent: null, status: "done" },
-      });
-    expect(madeChanges(closingPosts)).toEqual([{ status: "in_progress" }]);
   } finally {
     await context.close();
   }

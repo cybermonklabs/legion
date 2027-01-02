@@ -4,7 +4,9 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
@@ -28,8 +31,8 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	database := storetest.Open(t)
 	repos := []string{"acme/widgets", "acme/gadgets"}
 	bot := newMergeBot(bootConfig{MergeBotModes: mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff},
-		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{})
-	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, 0, repos, bot, delivery.NewAttributor(), nil)
+		MergeBotGroupSizes: mergebot.GroupSizes{"acme/widgets": 4}}, database.Pool, nil, core.Deps{Store: database}, nil, mergeBotWriter{}, nil)
+	evaluator := mergeWindowEvaluator(bootConfig{}, database.Pool, nil, 0, repos, bot, delivery.NewAttributor(), nil, nil)
 	if evaluator.OnEvaluation == nil || evaluator.OnPass == nil || evaluator.WantsJudgement == nil {
 		t.Fatal("the boot's evaluator does not forward evaluations, lease-held passes and mode policy")
 	}
@@ -39,7 +42,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	head := strings.Repeat("1", 40)
 	base := strings.Repeat("b", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Rank: mergewindow.DeliveryRank{Known: true}}
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"}, Rank: mergewindow.DeliveryRank{Known: true}}
 	mergewindowtest.SetGitHubInputs(&pr, base)
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {
@@ -70,7 +73,7 @@ func TestTheBootsMergeBotReadsItsPullRequestsOwnCIThroughTheApp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if newMergeBot(bootConfig{}, nil, client, core.Deps{}, nil, mergeBotWriter{}).OwnCI == nil {
+	if newMergeBot(bootConfig{}, nil, client, core.Deps{}, nil, mergeBotWriter{}, nil).OwnCI == nil {
 		t.Fatal("the boot's merge bot reads no fact on a pull request's own ci, though it has the App's client")
 	}
 }
@@ -99,7 +102,7 @@ func TestNativeWindowFindsItsAppWithoutANumericSetting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := mergeWindowEvaluator(bootConfig{}, pool, client, 0, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil)
+	e := mergeWindowEvaluator(bootConfig{}, pool, client, 0, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil, nil)
 	p := mergewindow.PullRequest{Number: 7, Head: "head", BaseRef: "main"}
 	mergewindowtest.SetGitHubInputs(&p, "base")
 	p.GitHubReadiness.Rules.Required = []string{checknames.MergeWindowCheck}
@@ -139,7 +142,7 @@ func TestTheBootsSnapshotTakesDispatchVerificationOnlyFromTheSettingsApp(t *test
 	for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
 		t.Run(mode, func(t *testing.T) {
 			boot := bootConfig{MergeBotModes: mergebot.Modes{repo: mode}}
-			e := mergeWindowEvaluator(boot, pool, client, dispatchApp, []string{repo}, &mergebot.Bot{Modes: boot.MergeBotModes}, delivery.NewAttributor(), nil)
+			e := mergeWindowEvaluator(boot, pool, client, dispatchApp, []string{repo}, &mergebot.Bot{Modes: boot.MergeBotModes}, delivery.NewAttributor(), nil, nil)
 			s, err := e.Load(t.Context(), repo, time.Now())
 			if err != nil {
 				t.Fatal(err)
@@ -183,7 +186,7 @@ func TestTheBrokerBackedWindowLoadsItsSnapshotWithoutAnAppKey(t *testing.T) {
 		for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint} {
 			t.Run(mode+" "+setting.name, func(t *testing.T) {
 				boot := bootConfig{MergeBotModes: mergebot.Modes{repo: mode}}
-				e := mergeWindowEvaluator(boot, pool, client, setting.app, []string{repo}, nil, delivery.NewAttributor(), nil)
+				e := mergeWindowEvaluator(boot, pool, client, setting.app, []string{repo}, nil, delivery.NewAttributor(), nil, nil)
 				e.ReadOnly = true
 				s, err := e.Load(t.Context(), repo, time.Now())
 				if err != nil || s.BaseSHA != "base" || s.Unread != "" {
@@ -225,11 +228,92 @@ func TestMergeBotLoopStartsOnlyForConfiguredEnabledRepos(t *testing.T) {
 		{"two print repositories share one loop", []string{"owner/a", "owner/b"}, mergebot.Modes{"owner/a": mergebot.ModePrint, "owner/b": mergebot.ModePrint}, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			starts := 0
-			startMergeBotLoop(&mergebot.Bot{Modes: row.modes}, row.repos, func() { starts++ })
-			if starts != row.starts {
+			runner := jobRunner{roles: roles.All}
+			stopped, stop := context.WithCancel(t.Context())
+			stop()
+			waitForJob(startMergeBotLoop(stopped, &runner, &mergebot.Bot{Modes: row.modes}, row.repos))
+			if starts := len(runner.started); starts != row.starts {
 				t.Fatalf("loop launched %d times, want %d", starts, row.starts)
 			}
 		})
+	}
+}
+
+// bootRules is GitHub's answer to the evaluator's read of the rules of the default branch now: one
+// required check, merge-window, with a merge_queue rule where mergeQueue is set.
+type bootRules struct {
+	mu         sync.Mutex
+	mergeQueue bool
+	reads      int
+}
+
+func (r *bootRules) ReadBranchRules(_ context.Context, _, branch string) (mergewindow.GitHubReadinessRules, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.reads++
+	return mergewindow.GitHubReadinessRules{Ref: branch, Required: []string{checknames.MergeWindowCheck},
+		Checks: mergewindow.BranchRules{Read: true, MergeQueue: r.mergeQueue, Version: strconv.FormatBool(r.mergeQueue)}}, nil
+}
+
+func (r *bootRules) set(mergeQueue bool) (reads int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.mergeQueue = mergeQueue
+	return r.reads
+}
+
+// The boot's merge bot reads the rules of the default branch through the reader newMergeBot is
+// handed, the one the window judges with; a bot handed none holds no reader, and so takes the rules
+// as never current (mergebot's TestAMergeBotWithNoRulesReaderStartsAndLandsNothing).
+//
+// Fails where newMergeBot leaves the bot's reader unset, so the bot reads the rules only where a
+// caller remembers to set the reader after it.
+func TestTheBootsMergeBotReadsTheRulesThroughTheReaderItIsHanded(t *testing.T) {
+	t.Parallel()
+	rules := &bootRules{}
+	if bot := newMergeBot(bootConfig{}, nil, nil, core.Deps{}, nil, mergeBotWriter{}, rules); bot.Rules != mergewindow.BranchRulesReader(rules) {
+		t.Fatalf("the boot's merge bot reads the rules through %v, want the reader it was handed", bot.Rules)
+	}
+	if bot := newMergeBot(bootConfig{}, nil, nil, core.Deps{}, nil, mergeBotWriter{}, nil); bot.Rules != nil {
+		t.Fatalf("a merge bot handed no reader reads the rules through %v", bot.Rules)
+	}
+}
+
+// The boot's evaluator chooses a repository's producer by the rules GitHub applies to its default
+// branch at the decision, read once in Load: a merge_queue rule makes the window the producer of
+// merge-window, and its removal, with the recorded row still saying a queue applies, makes it none.
+//
+// Fails where Load chooses the producer by the recorded rules, or reads the rules more than once.
+func TestTheBootsProducerFollowsTheRulesGitHubAppliesNow(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	const dispatchApp = 4444
+	pool := storetest.Open(t).Pool
+	if _, err := pool.Exec(t.Context(), `insert into merge_window_repositories
+		(repo,default_branch,base_sha,required_checks,merge_queue,read_at,github_readiness_complete_at)
+		values($1,'main','base','{merge-window}',true,clock_timestamp(),clock_timestamp())`, repo); err != nil {
+		t.Fatal(err)
+	}
+	url := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})
+	_, pem := githubtest.Key(t)
+	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.dispatch", ID: dispatchApp, PEM: pem}, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := &bootRules{}
+	e := mergeWindowEvaluator(bootConfig{}, pool, client, dispatchApp, []string{repo}, &mergebot.Bot{}, delivery.NewAttributor(), nil, rules)
+	for i, row := range []struct {
+		mergeQueue bool
+		check      string
+	}{{false, ""}, {true, checknames.MergeWindowCheck}, {false, ""}} {
+		before := rules.set(row.mergeQueue)
+		s, err := e.Load(t.Context(), repo, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if reads := rules.set(row.mergeQueue) - before; reads != 1 || s.Rules.MergeQueue != row.mergeQueue || s.Producer.Check != row.check || s.Producer.DispatchApp != dispatchApp {
+			t.Fatalf("Load %d under a merge_queue rule %t: %d reads, rules %+v, producer %+v; want one read and the producer of %q",
+				i+1, row.mergeQueue, reads, s.Rules, s.Producer, row.check)
+		}
 	}
 }

@@ -1,0 +1,15 @@
+# nats-login-judge-keeps-the-plain-entry: on a hub without a level, the judge's switch leaves the login user's plain entry beside the judge's queue, and nats-server then refuses the auth service every queue but the judge's.
+# package: ./infra/core/
+# must fail: TestLoginJudgeRender
+--- a/packages/envoy/infra/core/login_level.go
++++ b/packages/envoy/infra/core/login_level.go
+@@ -51,6 +51,9 @@
+ 				u.label(i), u.Name, input, calloutRequestSubject, natslevel.Queue(0))
+ 		}
+ 		users[i].Subscribe = &Rules{Allow: loginEntries(level, a.LoginJudge)}
++		if a.LoginLevel == nil {
++			users[i].Subscribe.Allow[0] = calloutRequestSubject
++		}
+ 	}
+ 	a.Users = users
+ 	return a, nil

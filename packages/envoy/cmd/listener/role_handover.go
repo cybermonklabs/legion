@@ -173,14 +173,14 @@ const handoverReadBound = roleHolderReadTimeout
 // did not answer, and a claimant whose own registration is not recorded with its principal, which
 // its next registration writes.
 // Dispatch lets a session answer a delivery attempt of the session it replaced only where a
-// handover record names it and the two still register as one principal (sessionSuccessorsHandler),
-// so that reply rule is held to this one too.
+// handover record or the replaced session's last list entry names it and the two are one principal
+// (sessionSuccessorsHandler), so that reply rule is held to this one too.
 //
 // Where the private rule hides replaced from the caller, or cannot judge it (unseen), a refusal for
 // what replaced's record says would tell that replaced exists. It is passToldPending with why instead: the
 // claim is refused as above and writes no handover record, and the claimant is told what a claim that
 // names a session with no record is told (claimHandover), or is refused as that claim is where the role
-// is too long for a record's subject (checkHandover).
+// and the two session ids are too long together for a record's subject (checkHandover).
 func handoverRefusal(ctx context.Context, clk clock.Timeouts, r *http.Request, known *session.KnownSessions, replaced, claimant string, unseen bool) (string, passVerdict, error) {
 	const unrecorded = "the record of %s names no principal that a registration through a listener of this build recorded"
 	previous, state, err := recordedPrincipal(ctx, clk, known, replaced)
@@ -528,19 +528,23 @@ func handOverDirectFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig,
 	return nil
 }
 
-const handedOverMark = ":handover:"
-
 func handedOverMsgID(successor, eventID string) string {
-	return contracts.LegacyAgentSubject(successor) + handedOverMark + eventID
+	return contracts.LegacyAgentSubject(successor) + bus.HandedOverMark + eventID
 }
 
-func addressedSubject(message bus.StoredMessage) string {
+func addressedSubject(message bus.StoredMessage, item contracts.Envelope) string {
 	origin := message.Keep.Origin
-	handedOn := strings.HasPrefix(message.MsgID, message.Subject+handedOverMark)
-	if handedOn && origin == contracts.LegacyAgentSubject(sessionNamedBy(origin)) {
+	if mayBeHandedOver(message, item) && origin == contracts.LegacyAgentSubject(contracts.SubjectSession(origin)) {
 		return ""
 	}
 	return origin
+}
+
+func mayBeHandedOver(message bus.StoredMessage, item contracts.Envelope) bool {
+	if bus.KeyedMessageID(message.MsgID) {
+		return strings.HasPrefix(item.DedupeKey, contracts.TakeoverKeyPrefix) || strings.HasPrefix(item.DedupeKey, bus.PublishDedupePrefix)
+	}
+	return strings.HasPrefix(message.MsgID, message.Subject+bus.HandedOverMark)
 }
 
 func handedOverEventID(previous string, seq uint64) string {

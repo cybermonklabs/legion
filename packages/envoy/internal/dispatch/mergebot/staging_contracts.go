@@ -16,7 +16,8 @@ type CauseReads interface {
 type StagingReads interface {
 	CauseReads
 	PullRequest(context.Context, string, int) (PullRequestState, error)
-	EventRuns(context.Context, string, string, string) ([]StagingRun, error)
+	EventRuns(context.Context, string, string, string, string) ([]StagingRun, error)
+	EventRun(context.Context, string, string, string, int64) ([]StagingRun, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 }
 
@@ -26,6 +27,7 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	IsLegionPR(ctx context.Context, issue, repo string, number int, headBranch string) (bool, error)
+	TaskDesignReady(ctx context.Context, issue string) (taskForm, ready bool, err error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
 	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
 	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group
@@ -40,7 +42,10 @@ type StagingStore interface {
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
 	RecordStagingCompletion(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)
-	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string) (counts map[string]int, ok bool, err error)
+	RecordStagingTimeout(ctx context.Context, repo string, id uuid.UUID, n int, run int64, jobs []string) (bool, error)
+	RecordBuildRead(ctx context.Context, repo string, id uuid.UUID, n int) error
+	ObserveCancels(ctx context.Context, repo string, id uuid.UUID, n int, run int64, works []string, named []int, reason string) (counts map[string]int, ok bool, err error)
+	ObserveUnendedTest(ctx context.Context, repo string, id uuid.UUID, n int, run int64, work, reason string, build *UnendedBuild) (bool, error)
 	EndStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, verdict StagingVerdict, left []StagingLeft, halves [][]int, mode string) (bool, error)
 	EndUnknownStaging(ctx context.Context, repo string, id uuid.UUID, expectPush int, expectRun int64, reason string, namesOnlyMembers bool, mode string, issues map[int]string) (bool, error)
 	EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected StagingProgress, reason, mode string, issues map[int]string) (bool, error)

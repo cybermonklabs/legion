@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -22,7 +21,6 @@ import (
 	"github.com/sjawhar/envoy/cipheroauth"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -67,7 +65,7 @@ func startOpenAPILive(t *testing.T, settings map[string]string, hooks bool) (*di
 	database := storetest.Open(t)
 	without := []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"}
 	if !hooks {
-		without = append(without, "DISPATCH_TEST_HOOKS", "DISPATCH_TEST_POOL_BUDGET", "DISPATCH_TEST_HORIZON_STALL_AFTER", "DISPATCH_TEST_HORIZON_WARN_EVERY")
+		without = append(hookSettingNames(), "DISPATCH_IDENTITY_HEADER_TRUSTED")
 	}
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Binary: binary, Env: settings, Without: without,
@@ -156,24 +154,16 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	broker.Says("openapi-results", openAPIResultsToken(caller.JKT()))
-	settings := map[string]string{
-		"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin,
-		"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.2/32",
-		"DISPATCH_AGENT_SECRETS_URL":                broker.Server.URL,
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "dispatch-account-token\n"),
-	}
+	settings := openAPILiveSettings(t, broker.Server.URL)
 	client := openAPILiveClient(t, "127.0.0.1")
 	for _, mount := range []struct {
 		name  string
 		hooks bool
 	}{{"without-hooks", false}, {"with-hooks", true}} {
 		t.Run(mount.name, func(t *testing.T) {
-			if mount.hooks {
-				dispatchSlots.reserve(t, 2)
-			}
 			process, database := startOpenAPILive(t, settings, mount.hooks)
-			if renders, beforeListening := openAPIRenders(process.Output.String()); renders != 1 || beforeListening != 1 {
-				t.Errorf("the process rendered its document %d times, %d before it listened; want once, before", renders, beforeListening)
+			if renders, beforeListening := process.openAPIRenders(); renders != 1 || !beforeListening {
+				t.Errorf("the process rendered its document %d times (before it listened: %t); want once, before", renders, beforeListening)
 			}
 			host := strings.TrimPrefix(devSignInOrigin, "http://")
 			index := readOpenAPILive(t, client, http.MethodGet, process.url("/api/v2"), host, nil, "")
@@ -182,7 +172,7 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 			if docs := openAPILiveJSON[openAPILiveIndex](t, index).Docs; docs != "skill://using-dispatch" {
 				t.Errorf("GET /api/v2 docs = %q, want skill://using-dispatch", docs)
 			}
-			plain, zipped := openAPILiveRepresentations(t, client, process, host)
+			plain, _ := openAPILiveRepresentations(t, client, process, host)
 			compareOpenAPILiveInventory(t, index, plain.body, mount.hooks)
 
 			if mount.hooks == testSettingsTaken {
@@ -209,25 +199,6 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 					t.Fatal(err)
 				}
 				openAPILiveBodies(t, "hooked server and committed document", plain.body, committed)
-				deferred := maps.Clone(settings)
-				deferred["DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST"] = "1"
-				again, _ := startOpenAPILive(t, deferred, true)
-				again.awaitLinesQueuedSoFarAt(t, host)
-				if renders, _ := openAPIRenders(again.Output.String()); renders != 0 {
-					t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times before a request for it, want 0", renders)
-				}
-				for _, row := range []struct{ encoding, tag string }{{"", plain.header.Get("ETag")}, {"gzip", zipped.header.Get("ETag")}} {
-					answer := readOpenAPILive(t, client, http.MethodGet, again.url(liveOpenAPIPath), host, http.Header{"Accept-Encoding": {row.encoding}}, "")
-					answer.require(t, http.StatusOK, "")
-					answer.requireLink(t)
-					if tag := answer.header.Get("ETag"); tag != row.tag {
-						t.Errorf("second hooked process, Accept-Encoding %q: ETag = %q, want %q", row.encoding, tag, row.tag)
-					}
-					again.awaitLinesQueuedSoFarAt(t, host)
-					if renders, beforeListening := openAPIRenders(again.Output.String()); renders != 1 || beforeListening != 0 {
-						t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after the request with Accept-Encoding %q, the process had rendered its document %d times, %d before it listened; want once, after", row.encoding, renders, beforeListening)
-					}
-				}
 			} else {
 				proveOpenAPILinkAnswers(t, client, process, database, caller, host)
 				proveOpenAPIV1Index(t, client, process, host)
@@ -236,20 +207,48 @@ func TestOpenAPIDocumentLive(t *testing.T) {
 	}
 }
 
-func openAPIRenders(output string) (renders, beforeListening int) {
-	listening := false
-	for _, line := range dispatchlog.ServerLines(output) {
-		switch line.Message {
-		case listeningMessage:
-			listening = true
-		case "dispatch: rendered the /api/v2 OpenAPI document":
-			renders++
-			if !listening {
-				beforeListening++
-			}
-		}
+func TestOpenAPIDocumentRendersOnTheFirstRequest(t *testing.T) {
+	broker := ciphertokentest.NewStubBroker(t)
+	settings := openAPILiveSettings(t, broker.Server.URL)
+	settings["DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST"] = "1"
+	process, _ := startOpenAPILive(t, settings, true)
+	host := strings.TrimPrefix(devSignInOrigin, "http://")
+	process.awaitLinesQueuedSoFarAt(t, host)
+	requireNoDiagnosticDrops(t, process)
+	if renders, _ := process.openAPIRenders(); renders != 0 {
+		t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1 the process rendered its document %d times before a request for it, want 0", renders)
 	}
-	return renders, beforeListening
+	plain, _ := openAPILiveRepresentations(t, openAPILiveClient(t, "127.0.0.1"), process, host)
+	path, err := committedOpenAPIPath(api.OpenAPIV2DocumentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	committed, err := openapifilestest.Read(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	openAPILiveBodies(t, "server rendering on the first request and committed document", plain.body, committed)
+	process.awaitLinesQueuedSoFarAt(t, host)
+	requireNoDiagnosticDrops(t, process)
+	if renders, beforeListening := process.openAPIRenders(); renders != 1 || beforeListening {
+		t.Errorf("with DISPATCH_TEST_OPENAPI_ON_FIRST_REQUEST=1, after its first requests, the process had rendered its document %d times (before it listened: %t); want once, after", renders, beforeListening)
+	}
+}
+
+func openAPILiveSettings(t *testing.T, brokerURL string) map[string]string {
+	t.Helper()
+	return map[string]string{
+		"DISPATCH_IDENTITY": "cookie", "DISPATCH_SERVER_URL": devSignInOrigin,
+		"DISPATCH_DEV_SIGNIN": "1", "DISPATCH_TRUSTED_PROXY_RANGES": "127.0.0.2/32",
+		"DISPATCH_AGENT_SECRETS_URL":                brokerURL,
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": writeFile(t, "account-token", "dispatch-account-token\n"),
+	}
+}
+
+func (p *dispatchProcess) openAPIRenders() (renders int, beforeListening bool) {
+	rendered := logLine("dispatch: rendered an OpenAPI document", "root", "/api/v2")
+	first, listening := p.logIndex(rendered), p.logIndex(logLine(listeningMessage))
+	return len(p.linesMatching(rendered)), first >= 0 && (listening < 0 || first < listening)
 }
 
 func proveOpenAPILinkAnswers(t *testing.T, client *http.Client, process *dispatchProcess, database *store.Store, caller *ciphertokentest.Caller, host string) {
@@ -492,7 +491,7 @@ func compareOpenAPILiveInventory(t *testing.T, index serviceDescReply, body []by
 				params[p.In+" "+p.Name] = true
 			}
 			switch name {
-			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign", "POST /api/v2/me/capability-checks":
+			case "POST /api/v2/session-moves", "POST /api/v2/session-moves/consume", "POST /api/v2/session-moves/assign":
 				if params["query session"] {
 					t.Errorf("%s: this route takes no session query parameter", name)
 				}
@@ -524,6 +523,9 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
 	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
 	"Dispatch must verify that handoff occurred within the past minute. " +
+	"The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
+	"and accepts nothing by the record after it. " +
 	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +
 	"Dispatch refuses an older attempt without eligible proof (409 ACCEPT_STALE). Answers the attempt"
 

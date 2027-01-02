@@ -21,6 +21,7 @@ type Input struct {
 	Results      map[int]IssueResults
 	Size         int
 	Excluded     map[int][]string
+	CoolingDown  map[int]bool
 	StacksProven bool
 	EvidenceFor  []int
 }
@@ -29,7 +30,7 @@ func Build(in Input) Group {
 	size := in.Size
 	group := Group{Repo: in.Repo, ID: in.ID, PassAt: in.Now, Judgement: in.Evaluation.Judgement, BaseSHA: in.Snapshot.BaseSHA,
 		Size: size, Mode: in.Mode}
-	if in.Mode == ModeLand && !rulesetCutOver(in.Snapshot) {
+	if in.Mode == ModeLand && !rulesetCutOver(in.Snapshot.Rules) {
 		group.Waits = WaitsRulesetNotCutOver
 	}
 	prs := make(map[int]mergewindow.PullRequest, len(in.Snapshot.PullRequests))
@@ -95,6 +96,10 @@ func Build(in Input) Group {
 				}
 			}
 			left(number, out)
+			return false
+		}
+		if in.CoolingDown[number] {
+			left(number, LeftOut{Reason: LeftOutCoolingDown, NamesKnown: true})
 			return false
 		}
 		ready[number] = true

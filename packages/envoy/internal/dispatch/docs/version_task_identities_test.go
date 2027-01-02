@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/refs/refsindex"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -147,7 +148,7 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 			t.Fatalf("parse version %d: %v", number, err)
 		}
 		_, save, err := versionInsert(artifactID, source, author, number, time.Now(), false, nil, 0,
-			renderStampOf(nil, artifactID, tree), pmdoc.DocumentSince(tree), nil)
+			renderStampOf(nil, artifactID, renderedTree{tree: tree}, pmdoc.ServedSchema()), pmdoc.DocumentSince(tree), nil)
 		if err != nil {
 			t.Fatalf("prepare version %d: %v", number, err)
 		}
@@ -215,8 +216,19 @@ func TestTaskIdentitiesUseQualifiedIndexOrSavedStarts(t *testing.T) {
 		t.Fatalf("take the rows of dropped out of the index: %v", err)
 	}
 	check("with the rows of dropped out of the index", want, 39)
-	if filled, err := store.FillTaskRunStarts(ctx, database.Pool); err != nil || filled < versionCount {
-		t.Fatalf("fill task run starts: filled %d: %v", filled, err)
+	for number := 1; number <= versionCount; number++ {
+		ids, err := versions.StoredPlanTaskIDs(markdownOf(number))
+		if err != nil {
+			t.Fatalf("read the tasks of version %d: %v", number, err)
+		}
+		starts, err := versions.TaskRunStartsForWrite(ctx, database.Pool, artifactID, number, ids, nil)
+		if err != nil {
+			t.Fatalf("compute the task run starts of version %d: %v", number, err)
+		}
+		if _, err := database.Pool.Exec(ctx, `update artifact_version_forms f set task_run_starts = $3::jsonb
+			from artifact_versions v where f.version_id = v.id and v.artifact_id = $1 and v.number = $2`, artifactID, number, starts); err != nil {
+			t.Fatalf("store the task run starts of version %d: %v", number, err)
+		}
 	}
 	saved, _, err := versions.ReadTaskRunStarts(ctx, database.Pool, artifactID, versionCount)
 	if err != nil || !maps.Equal(saved, map[string]int{"steady": 1, "step.one": 1, "dropped": 8}) {
@@ -247,7 +259,7 @@ func indexTaskVersion(t *testing.T, database *store.Store, artifactID string, nu
 		t.Fatalf("begin the index of version %d: %v", number, err)
 	}
 	defer tx.Rollback(ctx)
-	_, won, written, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
+	_, won, written, err := refsindex.IndexBlocks(ctx, tx, versions.HeadForm, artifactID, number, time.Now().UTC(),
 		rendered, blockOffsetsOf(blocks), nil, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		t.Fatalf("index version %d: %v", number, err)

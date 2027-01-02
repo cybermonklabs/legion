@@ -235,6 +235,48 @@ func TestWindowReadinessFingerprintIgnoresReadTimes(t *testing.T) {
 	}
 }
 
+// Rules whose pull_request rules name no merge method (nil) let the bot squash; rules whose methods
+// have none in common (empty) let it merge by no method. A change from one to the other changes what
+// the bot may do, so it changes the window's input.
+//
+// Fails where the snapshot's JSON writes the two the same way, so the window keeps its earlier
+// judgement and the bot its earlier landing decision.
+func TestTheFingerprintTellsNoMergeMethodFromNoneAllowed(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 1)))
+	s.Rules = mergewindow.BranchRules{Read: true}
+	unrestricted := mergewindow.FingerprintOf("test", s)
+	s.Rules.MergeMethods = []string{}
+	if mergewindow.FingerprintOf("test", s) == unrestricted {
+		t.Fatal("the rules moved from naming no merge method to allowing none, and the fingerprint stayed")
+	}
+	s.Rules.MergeMethods = []string{"squash"}
+	if mergewindow.FingerprintOf("test", s) == unrestricted {
+		t.Fatal("the rules moved from naming no merge method to allowing squash, and the fingerprint stayed")
+	}
+}
+
+// A read of the rules of main that gives another version changes the window's input, so the pass
+// decides again; a read that gives the same version, as a 304 does, leaves it.
+//
+// Fails where the fingerprint leaves out the rules' version, so changed rules wait for some other
+// change before the window judges under them.
+func TestAChangedRulesVersionChangesTheFingerprint(t *testing.T) {
+	t.Parallel()
+	s := window(pull(1, issueAt("ACME", 1)))
+	read := func(version string) mergewindow.Snapshot {
+		return s.WithBranchRules(mergewindow.GitHubReadinessRules{Ref: s.DefaultBranch, Required: []string{"ci-ok"},
+			Checks: mergewindow.BranchRules{Read: true, Version: version}}, nil)
+	}
+	first := mergewindow.FingerprintOf("test", read("v1"))
+	if again := mergewindow.FingerprintOf("test", read("v1")); again != first {
+		t.Fatalf("the same rules gave another fingerprint: %s != %s", again, first)
+	}
+	if changed := mergewindow.FingerprintOf("test", read("v2")); changed == first {
+		t.Fatal("rules of another version left the fingerprint")
+	}
+}
+
 func TestAStaleReadKeepsNativeGiveWayButNotLegionSuccess(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()

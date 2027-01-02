@@ -27,7 +27,7 @@ The operator's claim listing and the root architect's state answer must report t
 The driver is `TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive` in `packages/daemon/internal/daemon/role_profile_live_test.go`, built with `-tags e2e`.
 `role_profile_repository_live_test.go` holds its repository-file and skill reads.
 [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh) starts the run's NATS server and requires the driver's own `--- PASS` line.
-Before the driver starts this checkout's Envoy listener, it gives the run's NATS server every bucket a listener copies through `testbuild.ProvisionFixtureBuckets`, which runs this checkout's `fixturebuckets`.
+Before the driver starts this checkout's Envoy listener, it provisions the operator-managed buckets on the run's NATS server through `testbuild.ProvisionFixtureBuckets`, which runs this checkout's `fixturebuckets`.
 `role-profile-kind.sh` runs the same driver on the Sandbox runtime.
 Under `role-profile-kind.sh` it provisions that server at loopback, since `fixturebuckets` refuses any other address, while the pods reach the server at its bridge address.
 The script builds that command beside the listener, or takes it from `LIVE_RIG_PREBUILT`, and passes the directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles neither command.

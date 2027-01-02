@@ -12,8 +12,7 @@ import (
 	"github.com/google/uuid"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -60,8 +59,8 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	t.Parallel()
 	const role = "never-claimed"
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	admin := bustest.Fixture(testnats.Connect(t, url, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	admin := envoybustest.Fixture(testnats.Connect(t, url, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
 	seedRoleHolder(t, admin, "ses_another_holder", "undelivered-host", "another-role")
 	database, broker := storetest.Open(t), events.NewBroker()
@@ -74,13 +73,10 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	serving := make(chan struct{})
 	close(serving)
 	state := &startupState{ctx: ctx, cancel: cancel, runner: jobRunner{roles: workerRole}, env: envGetter(nil), boot: bootConfig{MachineID: "undelivered.example"},
-		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker),
+		met: metrics.New(), database: database, broker: broker, serving: serving, background: registeredBackground(t, database, broker), natsLog: envoybustest.Logger(t),
 		envoyConfig: &config.EnvoyConfig{Envoy: config.EnvoySection{NatsURLs: []string{url}}}}
-	closeStream, closeNATS := state.connectMessageBus()
-	t.Cleanup(func() {
-		closeStream()
-		closeNATS()
-	})
+	closeNATS := state.connectMessageBus()
+	t.Cleanup(closeNATS)
 	state.startOutbox(state.openOutboxPools())
 	t.Cleanup(func() {
 		cancel()
@@ -99,7 +95,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 		return written[0]
 	}
 	event := write("first")
-	kept, err := state.natsClient.NextStoredMessage(testwait.Context(t), bus.KeptRoleSubject(role), 1)
+	kept, err := state.natsClient.NextStoredMessage(testwait.Context(t), envoybustest.KeptRoleSubject(role), 1)
 	if err != nil {
 		t.Fatalf("read the copy that the stream keeps for the unclaimed role: %v", err)
 	}
@@ -117,7 +113,7 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	`, event.ID, role, item.DedupeKey); err != nil {
 		t.Fatalf("record the event's two earlier keeps: %v", err)
 	}
-	if err := state.natsClient.PublishKeptCopyExpiry(testwait.Context(t), bus.KeptCopyExpiry{
+	if err := state.natsClient.PublishKeptCopyExpiry(testwait.Context(t), envoybustest.KeptCopyExpiry{
 		EventID: item.EventID, SourceEventID: item.SourceEventID, Role: role, Attempt: 3, DedupeKey: item.DedupeKey,
 		Sequence: kept.Sequence, KeptAt: kept.Time.UnixMilli(), DroppedAt: kept.Time.Add(time.Hour).UnixMilli(),
 	}); err != nil {

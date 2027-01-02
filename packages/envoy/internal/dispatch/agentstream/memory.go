@@ -94,7 +94,7 @@ func (m *Memory) ResetAnswers() {
 	clear(m.interrupt)
 }
 
-func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID string) (Frame, error) {
+func (m *Memory) Interrupt(send, _ context.Context, sessionID, turnID, _ string) (Frame, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := send.Err(); err != nil {
@@ -133,7 +133,7 @@ func (m *Memory) Watches(sessionID string) int {
 	return m.watchSeen[sessionID]
 }
 
-func (m *Memory) Disconnected() <-chan struct{} {
+func (m *Memory) Disconnected(string) <-chan struct{} {
 	return nil
 }
 

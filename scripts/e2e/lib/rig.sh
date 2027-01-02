@@ -47,47 +47,110 @@ pinned_bun() {
   printf '%s\n' "$path"
 }
 
+# A Docker failure inside a command substitution cannot set until_true_stop in this shell.
 until_true() {
-  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS
+  local limit=$1 what=$2 polls=0 began=$SECONDS beat=$SECONDS last=0 succeeded=0
+  local reason_dir=${rig_docker_reason_dir:-} wait_dir= abort_note=
+  local -x rig_docker_registration_file= rig_docker_poll_id= rig_docker_poll_result_file= rig_docker_registration_error_fd=
+  if [ -z "$reason_dir" ] && [ "${rig_backend:-}" = docker ]; then
+    reason_dir=${work:-${TMPDIR:-/tmp}}
+  fi
   shift 2
+  until_true_stop=
+  if [ -n "$reason_dir" ]; then
+    wait_dir=$(mktemp -d "$reason_dir/rig-docker-wait.XXXXXXXX") || {
+      fail "could not create a Docker journal before waiting for $what"
+      return 1
+    }
+  fi
   note "waiting up to ${limit}s for $what"
-  while ((SECONDS - began < limit)); do
-    [ ! -s "$evidence/pane-endpoint-violation.txt" ] || fail "ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+  while :; do
+    if ((SECONDS - began >= limit)); then
+      last=1
+    elif [ -s "$evidence/pane-endpoint-violation.txt" ]; then
+      abort_note="ABORT: $(cat "$evidence/pane-endpoint-violation.txt")"
+      break
+    fi
     polls=$((polls + 1))
-    if "$@" >/dev/null 2>&1; then return 0; fi
+    if [ -n "$wait_dir" ]; then
+      rig_docker_poll_id=p.${wait_dir##*.}.$polls
+      rig_docker_registration_file=$wait_dir/register.$polls
+      rig_docker_poll_result_file=$wait_dir/results.$polls
+      # Keep the failure pipe private to this poll even if a child outlives it.
+      if ! { : >"$rig_docker_registration_file" && : >"$rig_docker_poll_result_file" &&
+        exec {rig_docker_registration_error_fd}<> <(:); }; then
+        until_true_stop="could not open the Docker poll context"
+        break
+      fi
+    fi
+    if "$@" >/dev/null 2>&1; then succeeded=1; fi
+    if [ -n "$wait_dir" ]; then
+      if ! mv -T -- "$rig_docker_registration_file" "$wait_dir/registered"; then
+        until_true_stop="could not close the Docker call registrations"
+        succeeded=0
+        break
+      fi
+      if docker_call_poll_failure "$rig_docker_poll_result_file" "$wait_dir/registered" "$rig_docker_poll_id"; then
+        succeeded=0
+        break
+      fi
+      exec {rig_docker_registration_error_fd}>&-
+      rig_docker_registration_error_fd=
+      rm -f -- "$rig_docker_poll_result_file"
+    fi
+    if ((succeeded)); then break; fi
+    if [ -n "$until_true_stop" ] || ((last)); then break; fi
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
       note "still waiting for $what: poll $polls, $((SECONDS - began))s of ${limit}s"
     fi
     sleep 0.5
   done
-  polls=$((polls + 1))
-  if "$@" >/dev/null 2>&1; then return 0; fi
+  if [ -n "$wait_dir" ]; then
+    if [ -n "$rig_docker_registration_error_fd" ]; then exec {rig_docker_registration_error_fd}>&-; fi
+    rm -rf -- "$wait_dir"
+  fi
+  if [ -n "$abort_note" ]; then
+    fail "$abort_note"
+    return 1
+  fi
+  if ((succeeded)); then return 0; fi
+  if [ -n "$until_true_stop" ]; then
+    fail "stopped waiting for $what after $polls polls: $until_true_stop"
+    return 1
+  fi
   if [ -n "$timeout_hook" ]; then "$timeout_hook" || true; fi
   fail "timed out after ${limit}s ($polls polls) waiting for $what"
 }
 
+# This file's own directory, read without a fork: every command substitution here runs at each
+# source, and on a loaded host each fork can take seconds.
+case ${BASH_SOURCE[0]} in */*) rig_lib_dir=${BASH_SOURCE[0]%/*} ;; *) rig_lib_dir=. ;; esac
+
 # shellcheck source-path=SCRIPTDIR source=loopback-dsn.sh
-. "$root/scripts/e2e/lib/loopback-dsn.sh"
+. "$rig_lib_dir/loopback-dsn.sh"
 
 
 # shellcheck source-path=SCRIPTDIR source=port-file.sh
-. "$root/scripts/e2e/lib/port-file.sh"
+. "$rig_lib_dir/port-file.sh"
 
 exec_env_read=
 read_exec_env() {
   [ -z "$exec_env_read" ] || return 0
-  [ -r "$root/packages/envoy/scripts/lib/exec-env.sh" ] ||
-    fail "a start with settings needs $root/packages/envoy/scripts/lib/exec-env.sh, which this tree does not hold"
+  local lib=$root/packages/envoy/scripts/lib/exec-env.sh
+  if [ ! -r "$lib" ]; then
+    fail "a start with settings needs $lib, which this tree does not hold"
+    return 1
+  fi
   # shellcheck source-path=SCRIPTDIR source=../../../packages/envoy/scripts/lib/exec-env.sh
-  . "$root/packages/envoy/scripts/lib/exec-env.sh"
+  . "$lib" || return
   exec_env_read=yes
 }
 
 start_with_settings() {
   local _name=$1
   shift
-  read_exec_env
+  read_exec_env || return
   start_process "$_name" exec_with_env "$@"
 }
 
@@ -109,7 +172,7 @@ await_port_file() {
 }
 
 start_held() {
-  _held_exec start_held "$1" "$3" --port-file "$work/$1.port" "${@:4}"
+  _held_exec start_held "$1" "$3" --port-file "$work/$1.port" "${@:4}" || return
   await_port_file "$1" "$work/$1.port" "$2"
 }
 
@@ -120,7 +183,7 @@ _held_exec() {
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
     if [ "$1" = --setting ]; then
       [ $# -gt 1 ] || fail "$_caller $_name: --setting takes K=V"
-      read_exec_env
+      read_exec_env || return
       exec_env_entry "$2" ||
         fail "$_caller $_name: setting $((${#_settings[@]} + 1)) is no K=V whose K is a variable's name (not shown: a setting may hold a secret)"
       _settings+=("$2")
@@ -161,7 +224,7 @@ start_kept() {
 }
 
 # shellcheck source-path=SCRIPTDIR source=report-port.sh
-. "$root/scripts/e2e/lib/report-port.sh"
+. "$rig_lib_dir/report-port.sh"
 
 read_entry_fields() {
   [ -z "${entry_fields:-}" ] || return 0
@@ -302,13 +365,24 @@ start_process() {
   record_start "$!" || started_at[$!]=gone
 }
 
+start_event_bus() {
+  local log=$evidence/logs/nats.log bus_address
+  start_process nats "$1" -envoy-stream -p -1 -store_dir "$2"
+  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$log"
+  bus_address=$(report_address "$log" 'Listening for client connections on ') ||
+    fail "natsd logged no client address; see $log"
+  nats_url=nats://$bus_address
+}
+
 provision_fixture_buckets() {
   if [ -n "${3:-}" ]; then
-    "$1" -url "$2" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the buckets a listener copies; see $3"
+    "$1" -url "$2" "${@:4}" >"$3" 2>&1 || fail "fixturebuckets could not provision $2 with the operator-managed buckets; see $3"
   else
-    "$1" -url "$2" "${@:4}" >/dev/null || fail "fixturebuckets could not provision $2 with the buckets a listener copies"
+    "$1" -url "$2" "${@:4}" >/dev/null || fail "fixturebuckets could not provision $2 with the operator-managed buckets"
   fi
 }
 
 # shellcheck source-path=SCRIPTDIR source-path=SCRIPTDIR/lib source=process-tree.sh
-. "$root/scripts/e2e/lib/process-tree.sh"
+. "$rig_lib_dir/process-tree.sh"
+unset rig_lib_dir

@@ -26,6 +26,7 @@ import {
 } from "../../api/client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
 import { captureUploadBase, uploadFile } from "../artifacts/ArtifactUpload";
+import { unsubscribeWrite } from "../issue/unsubscribe-write";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -40,8 +41,10 @@ import {
 } from "./keyed-write";
 import type { WritePick } from "./write-groups";
 import "./kinds";
+import { defineWriteKind, plainWrite } from "./write-kind";
+import { lastMadeOf, type Write } from "./write-rows";
 import { KEPT_SEND_RESUME_MS, type KeptState, type KeptWrite } from "./write-storage";
-import { defineWriteKind, plainWrite, type Write, Writes } from "./write-store";
+import { Writes } from "./write-store";
 
 function signedIn(login = "alice"): QueryClient {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -81,18 +84,23 @@ const put: WriteRequest = {
   path: "/api/v1/me/state/CORE-1",
 };
 
-function resentToNothing(writes: Writes, request: WriteRequest): Promise<unknown> {
+function resentToNothing(
+  writes: Writes,
+  request: WriteRequest,
+  code: string,
+  kind: typeof plainWrite | typeof unsubscribeWrite.kind = plainWrite
+): Promise<unknown> {
   let attempts = 0;
   return writes.run({
     detail: null,
-    kind: plainWrite,
+    kind,
     label: "Removed",
     presentation: "indicator",
     request,
     write: attemptOf(request, () => {
       attempts += 1;
       return Promise.reject(
-        attempts === 1 ? dropped() : new ApiError(404, { code: "NOT_THERE", error: "not there" })
+        attempts === 1 ? dropped() : new ApiError(404, { code, error: "not there" })
       );
     }),
   });
@@ -274,111 +282,6 @@ test.each([
   await saved;
 });
 
-test("a write of an issue tells that issue's listeners as it goes out and settles", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const told: string[] = [];
-    const stop = writes.onIssueWrite("CORE-1", (phase, write) => {
-      told.push(`${write.label}: ${phase}`);
-    });
-    const elsewhere: string[] = [];
-    const stopOther = writes.onIssueWrite("CORE-2", (phase) => elsewhere.push(phase));
-
-    const answer = Promise.withResolvers<unknown>();
-    const keep = writes.run({
-      detail: null,
-      issue: "CORE-1",
-      kind: plainWrite,
-      label: "Keep",
-      method: "POST",
-      presentation: "indicator",
-      write: () => answer.promise,
-    });
-    expect(told).toEqual(["Keep: out"]);
-    expect(writes.writesOutOf("CORE-1").map((write) => write.label)).toEqual(["Keep"]);
-    answer.resolve({ kept: true });
-    expect(await keep).toEqual({ kept: true });
-    expect(told).toEqual(["Keep: out", "Keep: landed"]);
-    expect(writes.writesOutOf("CORE-1")).toEqual([]);
-
-    told.length = 0;
-    let refuse = true;
-    const refused = statusWrite(writes, () =>
-      refuse ? Promise.reject(verdict) : Promise.resolve({ key: "CORE-1" })
-    ).catch((error: unknown) => error);
-    expect(await refused).toBe(verdict);
-    expect(told).toEqual(["CORE-1 set to done: out", "CORE-1 set to done: refused"]);
-    expect(row(writes)?.issue).toBe("CORE-1");
-    refuse = false;
-    writes.retry(row(writes)?.id ?? 0);
-    await tick(1_000);
-    expect(told.slice(2)).toEqual(["CORE-1 set to done: out", "CORE-1 set to done: landed"]);
-
-    told.length = 0;
-    const first = Promise.withResolvers<unknown>();
-    const ahead = statusWrite(writes, () => first.promise, { label: "Ahead", target: "issue" });
-    const behind = statusWrite(writes, async () => null, {
-      label: "Behind",
-      target: "issue",
-    }).catch((error: unknown) => error);
-    expect(told).toEqual(["Ahead: out", "Behind: out"]);
-    const waiting = writes.rows().find((write) => write.label === "Behind");
-    expect(writes.discard(waiting?.id ?? 0)).toBe(true);
-    expect(told).toEqual(["Ahead: out", "Behind: out", "Behind: discarded"]);
-    first.resolve({ key: "CORE-1" });
-    await ahead;
-    await behind;
-    expect(told.at(-1)).toBe("Ahead: landed");
-
-    told.length = 0;
-    await writes.run({
-      detail: null,
-      kind: plainWrite,
-      label: "Pin",
-      method: "PUT",
-      presentation: "indicator",
-      write: attemptOf(put, async () => ({ seq: 3 })),
-    });
-    await writes.run({
-      detail: null,
-      issue: "CORE-2",
-      kind: plainWrite,
-      label: "Other",
-      method: "POST",
-      presentation: "indicator",
-      write: async () => ({ key: "CORE-2" }),
-    });
-    expect(told).toEqual([]);
-    expect(elsewhere).toEqual(["out", "landed"]);
-    stop();
-    stopOther();
-  });
-});
-
-test("a listener's removal, called again, takes no other listener of its issue away", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const stopFirst = writes.onIssueWrite("CORE-1", () => undefined);
-    stopFirst();
-    const told: string[] = [];
-    const stopSecond = writes.onIssueWrite("CORE-1", (phase, write) => {
-      told.push(`${write.label}: ${phase}`);
-    });
-    stopFirst();
-    await writes.run({
-      detail: null,
-      issue: "CORE-1",
-      kind: plainWrite,
-      label: "Keep",
-      method: "POST",
-      presentation: "indicator",
-      write: async () => ({ kept: true }),
-    });
-    expect(told, "the listener that stayed heard nothing").toEqual(["Keep: out", "Keep: landed"]);
-    stopSecond();
-  });
-});
-
 test("a 4xx, or an error of the page's own, refuses at once and waits for the reader", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
@@ -395,6 +298,7 @@ test("a 4xx, or an error of the page's own, refuses at once and waits for the re
       refusal: verdict,
       status: "refused",
     });
+    expect(row(writes)?.issue).toBe("CORE-1");
     await tick(60_000);
     expect(attempts).toBe(1);
     expect(writes.discard(write?.id ?? 0)).toBe(true);
@@ -647,24 +551,24 @@ test("a resumed write names the issue it was kept with, or else its request's pa
 
       const after = new Writes(signedIn(), tab.page(), memoryFiles());
       const told: string[] = [];
-      const stop = after.onIssueWrite("CORE-1", (phase, write) =>
-        told.push(`${write.label}: ${phase}`)
+      const stop = after.onOutcome(({ kind, write }) =>
+        told.push(`${write.label}, ${write.issue}: ${kind}`)
       );
       after.resume("alice");
       await settle();
       stop();
-      expect(told).toEqual(["Keep: out", "Keep: landed"]);
+      expect(told).toEqual(["Keep, CORE-1: landed"]);
 
       keptEntry(tab, "unnamed", { status: "sending" });
       const older = new Writes(signedIn(), tab.page(), memoryFiles());
       const toldOlder: string[] = [];
-      const stopOlder = older.onIssueWrite("CORE-1", (phase, write) =>
-        toldOlder.push(`${write.label}: ${phase}`)
+      const stopOlder = older.onOutcome(({ kind, write }) =>
+        toldOlder.push(`${write.label}, ${write.issue}: ${kind}`)
       );
       older.resume("alice");
       await settle();
       stopOlder();
-      expect(toldOlder).toEqual(["CORE-1 set to done: out", "CORE-1 set to done: landed"]);
+      expect(toldOlder).toEqual(["CORE-1 set to done, CORE-1: landed"]);
     } finally {
       send.mockRestore();
       tab.close();
@@ -703,18 +607,11 @@ test("a resumed write that learns its issue from its attempt names it in its row
       })
     );
     const writes = new Writes(signedIn(), tab.page(), memoryFiles());
-    const told: string[] = [];
-    const stop = writes.onIssueWrite("CORE-1", (phase) => told.push(phase));
     try {
       writes.resume("alice");
       await settle();
-      expect(told).toEqual(["out"]);
-      expect(row(writes)?.issue, "the row of the write CORE-1's listeners were told of").toBe(
-        "CORE-1"
-      );
-      expect(writes.writesOutOf("CORE-1")).toEqual(writes.rows());
+      expect(row(writes)?.issue).toBe("CORE-1");
     } finally {
-      stop();
       tab.close();
     }
   });
@@ -828,6 +725,25 @@ test.each([
   }
 );
 
+test("a kept upload that the browser's store will not remove is not taken up once another person is signed in", async () => {
+  await onFakeClock(async () => {
+    const { after, files, key, read, send, tab } = await uploadBeingRead();
+    try {
+      tab.storage.removeItem = () => undefined;
+      after.signedIn("bob");
+      expect(tab.kept(key)).toBeDefined();
+      read.resolve(spec);
+      await settle();
+      expect(after.rows()).toEqual([]);
+      expect(files.rows.has(key)).toBe(false);
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
+
 test("a kept upload whose file is read during a lapse waits, and its person's next sign-in sends it", async () => {
   await onFakeClock(async () => {
     const { after, key, read, send, tab } = await uploadBeingRead();
@@ -879,7 +795,7 @@ test.each([
     file: spec,
     press: async (bounds: WriteBounds) => {
       const base = await captureUploadBase({ issue: "CORE-1" }, spec);
-      return uploadFile({ issue: "CORE-1" }, spec, { base }, bounds);
+      return uploadFile({ issue: "CORE-1" }, spec, { readBase: async () => base }, bounds);
     },
     sent: "1",
   },
@@ -1989,36 +1905,113 @@ test("the backoff doubles from 1 s and is capped at 30 s", async () => {
   });
 });
 
-test("a resent DELETE answered 404 lands", async () => {
-  await onFakeClock(async () => {
-    const { writes } = storeOf();
-    const remove: WriteRequest = {
-      method: "DELETE",
-      path: "/api/v2/projects/CORE/architecture-sources/legion/arch",
-    };
-    const landed = resentToNothing(writes, remove);
-    await tick(1_500);
-    expect(await landed).toBeNull();
-    expect(writes.rows()).toEqual([]);
-  });
-});
+test.each([
+  ["SOURCE_NOT_FOUND", "/api/v2/projects/CORE/architecture-sources/legion/arch"],
+  ["ARTIFACT_NOT_FOUND", "/api/v1/artifacts/artifact-1"],
+  ["ARTIFACT_NOT_FOUND", "/api/v2/artifacts/artifact-1"],
+])(
+  "a resent DELETE answered 404 %s lands where its route says so of what is gone",
+  async (code, path) => {
+    await onFakeClock(async () => {
+      const { writes } = storeOf();
+      const remove: WriteRequest = { method: "DELETE", path };
+      const landed = resentToNothing(writes, remove, code);
+      await tick(1_500);
+      expect(await landed).toBeNull();
+      expect(writes.rows()).toEqual([]);
+    });
+  }
+);
 
-test("a resent DELETE that goes under its key is refused by a 404, since its key would answer for a first try that landed", async () => {
+test("a resent unsubscribe is refused by a 404, since its key would answer for a first try that landed", async () => {
   await onFakeClock(async () => {
     const { writes } = storeOf();
     const remove: WriteRequest = {
       method: "DELETE",
       path: "/api/v2/issues/CORE-1/subscribers/planner",
-      underKey: true,
     };
-    const refused = resentToNothing(writes, remove).catch((error: unknown) => error);
+    const refused = resentToNothing(
+      writes,
+      remove,
+      "SUBSCRIBER_NOT_FOUND",
+      unsubscribeWrite.kind
+    ).catch((error: unknown) => error);
     await tick(1_500);
     const refusal = await refused;
-    expect(refusal).toMatchObject({ code: "NOT_THERE", status: 404 });
+    expect(refusal).toMatchObject({ code: "SUBSCRIBER_NOT_FOUND", status: 404 });
     expect(refusedByDispatch(refusal), "the 404 is no verdict").toBe(true);
     expect(row(writes)).toMatchObject({ status: "refused" });
   });
 });
+
+test.each([
+  [
+    "a person's removal",
+    "PROJECT_NOT_FOUND",
+    "/api/v2/projects/CORE/access/persons/bob%40example.com",
+    true,
+    "refused",
+  ],
+  ["a token's revoke", "AGENT_TOKEN_NOT_FOUND", "/api/v2/me/agent-tokens/token-1", true, "refused"],
+  ["a claim's release", "ISSUE_NOT_FOUND", "/api/v1/issues/CORE-1/claim", undefined, "refused"],
+  [
+    "a document's deletion",
+    "ARTIFACT_NOT_FOUND",
+    "/api/v1/artifacts/artifact-1",
+    undefined,
+    "landed",
+  ],
+  [
+    "a document's deletion",
+    "ARTIFACT_NOT_FOUND",
+    "/api/v2/artifacts/artifact-1",
+    undefined,
+    "landed",
+  ],
+  [
+    "a source's removal",
+    "SOURCE_NOT_FOUND",
+    "/api/v2/projects/CORE/architecture-sources/legion/arch",
+    undefined,
+    "landed",
+  ],
+  [
+    "a source's removal",
+    "PROJECT_NOT_FOUND",
+    "/api/v2/projects/CORE/architecture-sources/legion/arch",
+    undefined,
+    "refused",
+  ],
+])(
+  "%s that an earlier page kept is judged by its route when its repeat is answered 404 %s",
+  async (_change, code, path, underKey, ending) => {
+    await onFakeClock(async () => {
+      const notFound = new ApiError(404, { code, error: "not there" });
+      const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+        bounds.sent?.(request);
+        return Promise.reject(notFound);
+      });
+      const tab = keptTab();
+      const key = keyMinted(Date.now());
+      try {
+        const request = { method: "DELETE", path, underKey } as const;
+        keptEntry(tab, key, { status: "sending" }, request);
+        const kept = { ...(tab.kept(key) as object), carried: "DELETE", keyed: underKey === true };
+        tab.storage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        expect(send.mock.calls.map(([request]) => request.path)).toEqual([path]);
+        expect(writes.rows()).toMatchObject(
+          ending === "landed" ? [] : [{ refusal: notFound, status: "refused" }]
+        );
+      } finally {
+        send.mockRestore();
+        tab.close();
+      }
+    });
+  }
+);
 
 const forbidden = (beforeKey: boolean) =>
   new ApiError(403, { code: "FORBIDDEN", error: "not yours" }, undefined, undefined, beforeKey);
@@ -2253,7 +2246,7 @@ test("a write waiting its turn and never sent can be discarded; one out cannot",
   });
 });
 
-test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-After, any other 503 backs off", async () => {
+test("a write answered 503 because the server is busy waits out its Retry-After, any other 503 backs off", async () => {
   await onFakeClock(async () => {
     const gapsAfter = async (code: string, ms: number) => {
       const { writes } = storeOf();
@@ -2270,6 +2263,7 @@ test("a write answered 503 DATABASE_BUSY or REQUEST_TIMEOUT waits out its Retry-
     };
     expect(await gapsAfter("DATABASE_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("REQUEST_TIMEOUT", 21_500)).toEqual([7, 7, 7]);
+    expect(await gapsAfter("REQUEST_BODIES_BUSY", 21_500)).toEqual([7, 7, 7]);
     expect(await gapsAfter("UNAVAILABLE", 7_500)).toEqual([1, 2, 4]);
   });
 });
@@ -3049,13 +3043,48 @@ test("a reload reads back whether each write goes under its key, with no request
   });
 });
 
+test("after a Retry of the older of two writes and a reload, the newer one is still the last made, and the older one the last sent", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    try {
+      const before = new Writes(signedIn(), tab.page(), memoryFiles());
+      const refused = () =>
+        Promise.reject(new ApiError(403, { code: "FORBIDDEN", error: "not yours" }));
+      for (const label of ["older", "newer"]) {
+        statusWrite(before, refused, { label }).catch(() => {});
+        await tick(1_000);
+      }
+      const lastSent = (writes: Writes) =>
+        [...writes.rows()].sort((a, b) => a.joined - b.joined).at(-1)?.label;
+      expect(lastMadeOf(before.rows())?.label).toBe("newer");
+      expect(lastSent(before)).toBe("newer");
+      for (const reload of ["the first reload", "the second reload"]) {
+        const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+        writes.resume("alice");
+        await settle();
+        expect(writes.rows(), reload).toHaveLength(2);
+        expect(lastMadeOf(writes.rows())?.label, reload).toBe("newer");
+        expect(lastSent(writes), reload).toBe(reload === "the first reload" ? "newer" : "older");
+        if (reload === "the second reload") return;
+        spyOn(api, "send").mockImplementation(refused);
+        writes.retry(writes.rows().find(({ label }) => label === "older")?.id ?? 0);
+        await tick(1_000);
+        expect(lastMadeOf(writes.rows())?.label).toBe("newer");
+        expect(lastSent(writes)).toBe("older");
+      }
+    } finally {
+      tab.close();
+    }
+  });
+});
+
 const unreadable = () =>
   new ApiError(400, { code: "INVALID_JSON", error: "the body is not the JSON it should be" });
 
 const overList: WriteRequest = {
   body: { expected: { title: ["Old", "Mine"] }, title: "Mine, more" },
   method: "PATCH",
-  path: "/api/v1/priorities/p1",
+  path: "/api/v2/priorities/p1",
 };
 const overOne: WriteRequest = {
   ...overList,
@@ -3359,8 +3388,95 @@ const earlierUnsubscribe: WriteRequest = {
 const unsubscribeRequest: WriteRequest = {
   method: "DELETE",
   path: "/api/v2/issues/CORE-1/subscribers/planner",
-  underKey: true,
 };
+
+const access: WriteRequest = {
+  body: { visibility: "public" },
+  method: "PUT",
+  path: "/api/v2/projects/CORE/access",
+};
+
+test("a write learns from its request whether it goes under its key, and one told it does not stays so", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+    const hang = () => Promise.withResolvers<never>().promise;
+    const press = (label: string, request: WriteRequest) =>
+      void writes
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label,
+          method: request.method,
+          presentation: "indicator",
+          write: attemptOf(request, hang),
+        })
+        .catch(() => {});
+    try {
+      press("access", access);
+      press("delivery", { ...access, path: "/api/v2/settings/delivery" });
+      press("state", put);
+      void writes
+        .run({
+          detail: null,
+          keyed: false,
+          kind: plainWrite,
+          label: "sign out",
+          method: "POST",
+          presentation: "indicator",
+          write: hang,
+        })
+        .catch(() => {});
+      await settle();
+      const keyedOf = (write: Write) => ({
+        kept: (tab.kept(write.key) as { keyed: boolean }).keyed,
+        shown: write.keyed,
+      });
+      expect(
+        Object.fromEntries(writes.rows().map((write) => [write.label, keyedOf(write)]))
+      ).toEqual({
+        access: { kept: true, shown: true },
+        delivery: { kept: false, shown: false },
+        "sign out": { kept: false, shown: false },
+        state: { kept: false, shown: false },
+      });
+    } finally {
+      tab.close();
+    }
+  });
+});
+
+test("a change to /api/v2 that an earlier page sent without a key goes on under its key and promises no single write", async () => {
+  await onFakeClock(async () => {
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.withResolvers<never>().promise;
+    });
+    const tab = keptTab();
+    const [recent, old] = [keyMinted(Date.now()), keyMinted(Date.now() - 1)];
+    try {
+      for (const key of [recent, old]) {
+        keptEntry(tab, key, { status: "sending" }, access);
+        tab.storage.setItem(
+          `dispatch.write:${key}`,
+          JSON.stringify({ ...(tab.kept(key) as object), carried: "PUT", keyed: false })
+        );
+      }
+      pressedLongAgo(tab, old);
+      const writes = new Writes(signedIn(), tab.page(), memoryFiles());
+      writes.resume("alice");
+      await settle();
+      const rowOf = (key: string) => writes.rows().find((write) => write.key === key);
+      expect(send.mock.calls.map(([, bounds]) => bounds.key)).toEqual([recent]);
+      expect(rowOf(recent)).toMatchObject({ keyed: true, status: "sending", unseen: "elsewhere" });
+      expect(rowOf(old)).toMatchObject({ keyed: false, status: "refused", unseen: "elsewhere" });
+      expect(rowOf(old)).toHaveProperty("refusal", expect.any(SendAnewError));
+    } finally {
+      send.mockRestore();
+      tab.close();
+    }
+  });
+});
 
 function keptUnsubscribe(tab: KeptTab, key: string, fields: Partial<KeptWrite> = {}): void {
   keptEntry(tab, key, { status: "sending" }, earlierUnsubscribe);
@@ -3561,4 +3677,42 @@ test("a reader of a name's prefix reads each write named under it, and hears of 
     stopY();
     writes.clear();
   }
+});
+
+test("what a page does once for a write is done once over a reload, and once more for a new refusal", async () => {
+  await onFakeClock(async () => {
+    const tab = keptTab();
+    const refusal = { code: "FORBIDDEN", kind: "api", message: "not now", status: 403 } as const;
+    const sent = recordedKeys(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ code: "FORBIDDEN", error: "still not" }), {
+          headers: { "Content-Type": "application/json" },
+          status: 403,
+        })
+      )
+    );
+    try {
+      const before = resuming(tab, "a-key", { refusal, status: "refused" });
+      const id = row(before)?.id ?? 0;
+      expect(before.once(id, "for its refusal")).toBe(true);
+      expect(before.once(id, "for its refusal")).toBe(false);
+      expect(before.once(id, "for its body")).toBe(true);
+      await settle();
+
+      const after = new Writes(signedIn(), tab.page(), memoryFiles());
+      after.resume("alice");
+      const again = row(after)?.id ?? 0;
+      expect(after.once(again, "for its refusal")).toBe(false);
+
+      after.retry(again);
+      await settle();
+      expect(sent.keys).toHaveLength(1);
+      expect(row(after)).toMatchObject({ refusal: { message: "still not" }, status: "refused" });
+      expect(after.once(again, "for its body")).toBe(false);
+      expect(after.once(again, "for its refusal")).toBe(true);
+    } finally {
+      sent.restore();
+      tab.close();
+    }
+  });
 });

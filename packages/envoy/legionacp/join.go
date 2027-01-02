@@ -1,12 +1,25 @@
 package legionacp
 
 import (
+	"time"
+
 	acp "github.com/coder/acp-go-sdk"
 )
 
 // SocketVariable names the environment variable with the path of that socket. The launcher sets it for
 // the programs that it starts beside the agent.
 const SocketVariable = "AGENT_ACP_SOCKET"
+
+// StateVariable names the environment variable with a directory for the files of those programs, one
+// for each agent. It is on the same volume as the agent's conversation, and the agent can read and
+// change it.
+const StateVariable = "AGENT_ACP_STATE_DIR"
+
+// ResumedVariable names the environment variable that is "1" for a program that the launcher starts again
+// beside the same agent after the program gave back what it holds. The launcher asks for that with SIGTERM,
+// before Legion suspends the agent. The program ends with status 0 when it has given everything back, and
+// with another one when it has not.
+const ResumedVariable = "AGENT_ACP_RESUMED"
 
 // Legion's launcher runs an agent program and lets more ACP clients join it on a local socket. The
 // names below are of that connection. Those without Namespace and without "_" are of ACP's draft for
@@ -23,11 +36,12 @@ const (
 // The _meta keys of the launcher's connection, beside KeyActingFor and KeyTurn. A turn is a string
 // here.
 const (
-	// KeyAccess is what a client that joins may do: AccessWrite, or AccessWatch when it is absent.
+	// KeyAccess is AccessWrite for a client that may write. Each other client only watches.
 	KeyAccess = Namespace + "/access"
-	// KeyLine is on every session/update: its number, one more than that of the line before it. KeyAt
-	// is when it came, in Unix milliseconds, and is absent when the program sent the line again from
-	// its saved conversation.
+	// KeyLine is on every session/update: its number. The numbers rise by one, and a number that never
+	// comes is a line that is lost. KeyAt is when the line came, in Unix milliseconds. The lines from
+	// before the program opened its session have none: they are those of its saved conversation, and
+	// what it said while it started.
 	KeyLine = Namespace + "/line"
 	KeyAt   = Namespace + "/at"
 	// KeyLog names the numbering of the lines, and is new after each start of the program.
@@ -38,20 +52,37 @@ const (
 	KeyFirst    = Namespace + "/first"
 	KeyLast     = Namespace + "/last"
 	// KeyState has what still holds of the earlier lines, such as the commands, the options and the
-	// use of the context. It is a list with one update for each kind, and one for each subagent that
-	// runs, with the fields that the lines of that kind set last. The number is that of the newest one.
+	// use of the context. It is a list with one update for each kind, and one for each subagent, with
+	// the fields that the lines of that kind set last. The number is that of the newest one. Of the
+	// subagents that ended, the oldest are left out where there are many.
 	KeyState = Namespace + "/state"
+	// KeySources is how the conversation began, as Sources. It stays the same for the conversation's
+	// whole life.
+	KeySources = Namespace + "/sources"
 )
+
+// The kinds of Sources. SourcesNone: a launcher of Legion opened the conversation new, with nothing
+// carried over. SourcesSessions: it carries over the words of other sessions. SourcesIncomplete: the
+// launcher does not know.
+const (
+	SourcesNone       = "none"
+	SourcesSessions   = "sessions"
+	SourcesIncomplete = "incomplete"
+)
+
+// Sources is KeySources' value. Sessions are all the sessions whose words the conversation has, the
+// nearest first. It is empty for SourcesIncomplete, and nil for SourcesNone.
+type Sources struct {
+	Kind     string   `json:"kind"`
+	Sessions []string `json:"sessions,omitzero"`
+}
 
 // ActorLegion is KeyActingFor on a message of Legion itself. Each other value begins with "person:" or
 // "agent:".
 const ActorLegion = "legion"
 
-// The values of KeyAccess.
-const (
-	AccessWrite = "write"
-	AccessWatch = "watch"
-)
+// AccessWrite is the value of KeyAccess for a client that may write.
+const AccessWrite = "write"
 
 // HistoryPendingOnly is the one history policy that the launcher has: no line from before the join
 // comes by itself.
@@ -62,7 +93,37 @@ const (
 	UpdateTurnStarted  = "_turn_started"
 	UpdateTurnComplete = "turn_complete"
 	UpdateSessionEnded = "_session_ended"
+	UpdateProgramState = "_program_state"
+	UpdateMessageState = "_message_state"
 )
+
+// The states of UpdateProgramState: the program does not answer the launcher's own question, and it
+// answers again.
+const (
+	ProgramSilent  = "silent"
+	ProgramAnswers = "answers"
+)
+
+// The states of a message in UpdateMessageState. MessageSaved: the conversation shows it, and it never
+// goes in again. MessageWaiting: the turn ended before the model read it, and the program keeps it and gives
+// it to the model with the next prompt, or the launcher does so after that prompt, when the program that had it is
+// gone. So nobody sends it again. MessageDropped: a stop ended the turn before
+// the model read it, and nothing has it.
+// MessageRefused: it never goes in.
+const (
+	MessageSaved   = "saved"
+	MessageWaiting = "waiting"
+	MessageDropped = "dropped"
+	MessageRefused = "refused"
+)
+
+// ReasonPlanMode is why a message or a setting is refused that would bring the program into plan mode:
+// no tool of an agent of Legion leaves it.
+const ReasonPlanMode = "plan_mode"
+
+// ReasonProgramDied is why a message is refused that started turn after turn of its own, and the program
+// ended in each of them.
+const ReasonProgramDied = "program_died"
 
 // The stop reasons of UpdateTurnComplete that ACP does not have: an error of the model, and the end
 // of the program.
@@ -77,10 +138,26 @@ const (
 	EndedProgram = "program_ended"
 )
 
-// The error codes of ACP's draft for joining a session.
+// CodeSessionNotFound is of ACP's draft for joining a session. The draft gives CodeNotAuthorized the number
+// -32002, which is "resource not found" in ACP itself, so a client would read it as a session that is gone.
+// ACP and the agents that Legion runs use -32003 and -32004 for other things. CodeAdmissionClosed is the one
+// exception: it is -32003, so a client knows it by its reason.
 const (
 	CodeSessionNotFound = -32001
-	CodeNotAuthorized   = -32002
+	CodeNotAuthorized   = -32005
+)
+
+// ReasonWatchOnly is the "reason" in the data of CodeNotAuthorized: the client joined without AccessWrite.
+const ReasonWatchOnly = "watch_only"
+
+// CodeAdmissionClosed is the launcher's own error code, with the data {"reason": ReasonAdmissionClosed}:
+// Legion's daemon has closed turn admission before it suspends the agent's actor. The launcher answers it
+// to session/prompt and to MethodSteering, saves nothing of the message, adds no line for it and starts no
+// turn. The client keeps the message, does not confirm it to Envoy, and sends it again later with the same
+// KeyDeliveryID: the daemon opens admission after the resume, or when it calls the suspend off.
+const (
+	CodeAdmissionClosed   = -32003
+	ReasonAdmissionClosed = "admission_closed"
 )
 
 // AttachParams is MethodAttach's request. Without a SessionID it is the session that the agent has
@@ -92,8 +169,8 @@ type AttachParams struct {
 	Meta          acp.Meta            `json:"_meta,omitempty"`
 }
 
-// AttachResult answers MethodAttach. Its _meta has KeyLog, KeyLogStart, KeyFirst, KeyLast and KeyState,
-// and KeyTurn while a turn runs. Each line after KeyLast comes live.
+// AttachResult answers MethodAttach. Its _meta has KeyLog, KeyLogStart, KeyFirst, KeyLast, KeyState and
+// KeySources, and KeyTurn while a turn runs. Each line after KeyLast comes live.
 type AttachResult struct {
 	SessionID     string   `json:"sessionId"`
 	HistoryPolicy string   `json:"historyPolicy"`
@@ -130,6 +207,25 @@ type TurnComplete struct {
 	StopReason    acp.StopReason `json:"stopReason"`
 	Message       string         `json:"messageId,omitempty"`
 	Meta          acp.Meta       `json:"_meta"`
+}
+
+// ProgramState is the update UpdateProgramState. Since is when the launcher asked the question that
+// got no answer, or when the answer came.
+type ProgramState struct {
+	SessionUpdate string    `json:"sessionUpdate"`
+	State         string    `json:"state"`
+	Since         time.Time `json:"since"`
+}
+
+// MessageState is the update UpdateMessageState. Message is the KeyDeliveryID of the message. A refused
+// one also has the reason, the message itself and, in _meta, its KeyActingFor.
+type MessageState struct {
+	SessionUpdate string             `json:"sessionUpdate"`
+	Message       string             `json:"messageId"`
+	State         string             `json:"state"`
+	Reason        string             `json:"reason,omitempty"`
+	Prompt        []acp.ContentBlock `json:"prompt,omitempty"`
+	Meta          acp.Meta           `json:"_meta,omitempty"`
 }
 
 // SessionEnded is the update UpdateSessionEnded, the last line of a log.

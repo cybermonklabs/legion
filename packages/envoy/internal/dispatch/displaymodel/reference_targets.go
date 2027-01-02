@@ -11,6 +11,7 @@ type ReferenceTarget struct {
 	Kind         string              `json:"kind"`
 	Name         string              `json:"name"`
 	Gone         bool                `json:"gone"`
+	IndexOwed    bool                `json:"index_owed,omitempty" description:"the block index does not hold the newest version of the block's document yet: the name can be of an earlier text, and an empty one says that the index holds no such block"`
 	Status       string              `json:"status,omitempty" closedset:"issue_status" description:"the issue's status, for a member naming an issue that is not gone"`
 	Ambiguous    bool                `json:"ambiguous,omitempty"`
 	EditedAt     *time.Time          `json:"edited_at,omitempty"`

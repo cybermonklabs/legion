@@ -1,12 +1,12 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import type { Ask, AskRead, InboxRow } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskDeclines } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import type { Ask, AskRead, InboxRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { AskCard } from "./AskCard";
@@ -20,6 +20,8 @@ import {
   shortRow,
   widenToReadingPane,
 } from "./inbox-page-fixture";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -198,7 +200,7 @@ test("a decline refused after its row left keeps its refusal and note for the as
     expect(within(screen.getByTestId("inbox-pane")).getByText(REFUSAL)).toBeTruthy();
     const dialog = await openDecline(user);
     expect(within(dialog).getByLabelText<HTMLTextAreaElement>("Note (optional)").value).toBe(NOTE);
-    expect(within(dialog).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(within(dialog).getByRole("alert").textContent).toBe(`${REFUSAL}Retry`);
   } finally {
     shown.unmount();
     width();
@@ -297,7 +299,7 @@ test("Retry in Pending changes holds the dialog left open at the refusal, which 
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(1));
     await list.refuse(0);
     await settle(queryClient);
-    expect(within(dialog).getByRole("alert").textContent).toBe(REFUSAL);
+    expect(within(dialog).getByRole("alert").textContent).toBe(`${REFUSAL}Retry`);
     await user.click(within(pendingDecline()).getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(list.declineAsk).toHaveBeenCalledTimes(2));
     const pressed = await pressDialogDecline(user, dialog, list);

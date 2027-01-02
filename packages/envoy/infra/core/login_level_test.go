@@ -22,15 +22,26 @@ type levelMarks struct {
 }
 
 func loginLevels() []levelMarks {
-	zero, one := 0, 1
+	zero, one, two, three, four, five, six, seven, eight := 0, 1, 2, 3, 4, 5, 6, 7, 8
 	return []levelMarks{
 		{name: "none", entry: "$SYS.REQ.USER.AUTH"},
 		{"0", "$SYS.REQ.USER.AUTH envoy-auth", "envoy-login-level-0", "0", &zero},
 		{"1", "$SYS.REQ.USER.AUTH envoy-auth-1", "envoy-login-level-1", "1", &one},
+		{"2", "$SYS.REQ.USER.AUTH envoy-auth-2", "envoy-login-level-2", "2", &two},
+		{"3", "$SYS.REQ.USER.AUTH envoy-auth-3", "envoy-login-level-3", "3", &three},
+		{"4", "$SYS.REQ.USER.AUTH envoy-auth-4", "envoy-login-level-4", "4", &four},
+		{"5", "$SYS.REQ.USER.AUTH envoy-auth-5", "envoy-login-level-5", "5", &five},
+		{"6", "$SYS.REQ.USER.AUTH envoy-auth-6", "envoy-login-level-6", "6", &six},
+		{"7", "$SYS.REQ.USER.AUTH envoy-auth-7", "envoy-login-level-7", "7", &seven},
+		{"8", "$SYS.REQ.USER.AUTH envoy-auth-8", "envoy-login-level-8", "8", &eight},
 	}
 }
 
-const declaredQueued = "$SYS.REQ.USER.AUTH envoy-auth"
+const (
+	declaredQueued = "$SYS.REQ.USER.AUTH envoy-auth"
+	judgeEntry     = "$SYS.REQ.USER.AUTH envoy-auth-judge"
+	judgeName      = "envoy-login-judge"
+)
 
 func declaringQueued(a core.Authorization) core.Authorization {
 	a.Users = slices.Clone(a.Users)
@@ -69,7 +80,7 @@ func loginLevelRenders(t *testing.T) []levelRender {
 		a := kindedRenderInput(t)
 		a.Layout = step
 		if step != natslayout.StepNone {
-			a.EdgeMachines = []string{stepEdgeMachine}
+			a.EdgeMachines, a.StaticPublishDeny = []string{stepEdgeMachine}, fanoutDenies
 		}
 		renders = append(renders, levelRender{"step=" + string(step), a})
 	}
@@ -91,6 +102,19 @@ func withLevelMarks(t *testing.T, text string, level levelMarks) string {
 	text = replacedOnce(t, text, `{"allow": ["$SYS.REQ.USER.AUTH"]}`, `{"allow": ["`+level.entry+`"]}`)
 	text = replacedOnce(t, text, "\"]\n    xkey: ", `", "`+level.user+"\"]\n    xkey: ")
 	return text + `server_metadata: {"envoy-login-level": "` + level.metadata + `"}` + "\n"
+}
+
+func (l levelMarks) entryBesideTheJudges() string {
+	if l.level == nil {
+		return declaredQueued
+	}
+	return l.entry
+}
+
+func withJudgeMarks(t *testing.T, text string, level levelMarks) string {
+	t.Helper()
+	text = replacedOnce(t, text, `{"allow": ["`+level.entry+`"]}`, `{"allow": ["`+level.entryBesideTheJudges()+`", "`+judgeEntry+`"]}`)
+	return replacedOnce(t, text, "\"]\n    xkey: ", `", "`+judgeName+"\"]\n    xkey: ")
 }
 
 func requireServerReadsLevel(t *testing.T, text string, level levelMarks) {
@@ -165,9 +189,57 @@ func TestLoginLevelRender(t *testing.T) {
 	}
 }
 
+func judgedLevels() []levelMarks {
+	levels := loginLevels()
+	return []levelMarks{levels[0], levels[7], levels[len(levels)-1]}
+}
+
+func TestLoginJudgeRender(t *testing.T) {
+	t.Parallel()
+	requireRendered := func(t *testing.T, want string, a core.Authorization, level levelMarks) string {
+		t.Helper()
+		a.LoginLevel, a.LoginJudge = level.level, true
+		text, err := a.Render(hubHeader)
+		require.NoError(t, err)
+		requireSameText(t, want, text)
+		queued, err := declaringQueued(a).Render(hubHeader)
+		require.NoError(t, err)
+		requireSameText(t, text, queued)
+
+		opts := parsedHubOptions(t, text)
+		at := slices.IndexFunc(opts.Nkeys, func(u *natsserver.NkeyUser) bool { return u.Nkey == authServiceKey })
+		require.GreaterOrEqual(t, at, 0, "nats-server reads no login user")
+		require.Equal(t, &natsserver.SubjectPermission{Allow: []string{level.entryBesideTheJudges(), judgeEntry}}, opts.Nkeys[at].Permissions.Subscribe)
+		names := opts.AuthCallout.AuthUsers
+		require.Equal(t, judgeName, names[len(names)-1])
+		return text
+	}
+	for _, level := range judgedLevels() {
+		t.Run("golden/"+level.name, func(t *testing.T) {
+			t.Parallel()
+			text := requireRendered(t, withJudgeMarks(t, golden(t, "authorization-login-level-"+level.name+".golden"), level), loginLevelHub(t), level)
+			name := "authorization-login-level-" + level.name + "-judge.golden"
+			if *updateStepGoldens {
+				require.NoError(t, os.WriteFile(filepath.Join("testdata", name), []byte(text), 0o644))
+			}
+			requireSameText(t, golden(t, name), text)
+		})
+		for _, render := range loginLevelRenders(t) {
+			t.Run(render.name+"/"+level.name, func(t *testing.T) {
+				t.Parallel()
+				a := render.a
+				a.LoginLevel = level.level
+				without, err := a.Render(hubHeader)
+				require.NoError(t, err)
+				requireRendered(t, withJudgeMarks(t, without, level), a, level)
+			})
+		}
+	}
+}
+
 func TestLoginLevelRefusals(t *testing.T) {
 	t.Parallel()
-	const level, service = "loginLevel", "users[2]"
+	const level, judge, service = "loginLevel", "loginJudge", "users[2]"
 	setLevel := func(level int) func(*core.Authorization) {
 		return func(a *core.Authorization) { a.LoginLevel = &level }
 	}
@@ -185,11 +257,14 @@ func TestLoginLevelRefusals(t *testing.T) {
 		}
 	}
 	unset := func(a *core.Authorization) { a.LoginLevel = nil }
+	judged := func(a *core.Authorization) { a.LoginJudge = true }
+	noCallout := func(a *core.Authorization) { a.Callout = nil }
 	daemon := func(a *core.Authorization) {
 		a.Users[0].Kind = core.KindDaemon
 		a.Users[0].Subscribe = &core.Rules{Allow: []string{">"}}
 	}
 	const exact = `users[2] "example-auth": with loginLevel, subscribe must be the one allow "$SYS.REQ.USER.AUTH", alone or with the queue "envoy-auth", and no deny`
+	const exactJudge = `users[2] "example-auth": with loginJudge, subscribe must be the one allow "$SYS.REQ.USER.AUTH", alone or with the queue "envoy-auth", and no deny`
 	const reaches = `users[0] "example-host" may subscribe to $SYS.REQ.USER.AUTH`
 	levels := fmt.Sprintf("the levels of this release are 0 to %d", natslevel.Newest())
 	for _, row := range []struct {
@@ -217,8 +292,8 @@ func TestLoginLevelRefusals(t *testing.T) {
 
 		{"a numbered queue without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH envoy-auth-1")), service,
 			`users[2] "example-auth": subscribe.allow[0] "$SYS.REQ.USER.AUTH envoy-auth-1" names the queue of login level 1 without loginLevel`},
-		{"an unknown level's queue on a wildcard, without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.* envoy-auth-7")), service,
-			`users[2] "example-auth": subscribe.allow[1] "$SYS.REQ.USER.* envoy-auth-7" names the queue of login level 7 without loginLevel`},
+		{"an unknown level's queue on a wildcard, without a level", both(unset, serviceEntries("$SYS.REQ.USER.AUTH", "$SYS.REQ.USER.* envoy-auth-99")), service,
+			`users[2] "example-auth": subscribe.allow[1] "$SYS.REQ.USER.* envoy-auth-99" names the queue of login level 99 without loginLevel`},
 
 		{"another user by the subject's name", other([]string{"_INBOX.>", "$SYS.REQ.USER.AUTH"}, nil), level, reaches},
 		{"another user by $SYS.>", other([]string{"$SYS.>"}, nil), level, reaches},
@@ -228,6 +303,16 @@ func TestLoginLevelRefusals(t *testing.T) {
 		{"another user whose deny covers another subject", other([]string{">"}, []string{"$SYS.REQ.USER.AUTH.>", "$SYS.REQ.SERVER.>"}), level, reaches},
 		{"another user at level 0", both(setLevel(0), other([]string{">"}, nil)), level, reaches},
 		{"a daemon whose own rules reach the subject", daemon, level, reaches},
+
+		{"the judge with no callout", both(unset, judged, noCallout), judge, "loginJudge needs authCallout"},
+		{"the judge beside a level with no callout", both(judged, noCallout), level, "loginLevel 1 needs authCallout"},
+		{"the judge with a second entry of the login user", both(unset, judged, serviceEntries("$SYS.REQ.USER.AUTH", "_INBOX.>")), service, exactJudge},
+		{"the judge with its own entry declared", both(unset, judged, serviceEntries(declaredQueued, judgeEntry)), service, exactJudge},
+		{"the judge with a deny of the login user", both(unset, judged, func(a *core.Authorization) { a.Users[2].Subscribe.Deny = []string{"notifications.>"} }), service, exactJudge},
+		{"the judge with a queue of no level declared", both(unset, judged, serviceEntries("$SYS.REQ.USER.AUTH auth-service")), service, exactJudge},
+		{"the judge with another user that reaches the subject", both(unset, judged, other([]string{">"}, nil)), judge, "loginJudge: " + reaches},
+		{"the judge's queue written by hand", both(unset, serviceEntries(declaredQueued, judgeEntry)), service,
+			`users[2] "example-auth": subscribe.allow[1] "$SYS.REQ.USER.AUTH envoy-auth-judge" names the judge's queue without loginJudge`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -301,8 +386,19 @@ func TestLoginLevelOf(t *testing.T) {
 				text, err := a.Render(hubHeader)
 				require.NoError(t, err)
 				requireLevel(t, text, level)
+
+				a.LoginJudge = true
+				text, err = a.Render(hubHeader)
+				require.NoError(t, err)
+				requireLevel(t, text, level)
 			})
 		}
+	}
+	for _, level := range judgedLevels() {
+		t.Run("golden/"+level.name+"-judge", func(t *testing.T) {
+			t.Parallel()
+			requireLevel(t, golden(t, "authorization-login-level-"+level.name+"-judge.golden"), level)
+		})
 	}
 	none := loginLevels()[0]
 	t.Run("golden/none-queued", func(t *testing.T) {
@@ -374,11 +470,12 @@ func TestLoginLevelOf(t *testing.T) {
 		text := hostSubscribes(`"subscribe": {"allow": ["", "_INBOX.>"]}`)(t, golden(t, "authorization-login-level-1.golden"))
 		requireLevel(t, text, loginLevels()[2])
 	})
-	for _, row := range []struct {
+	type refusedFile struct {
 		name, golden string
 		change       func(*testing.T, string) string
 		err          string
-	}{
+	}
+	rows := []refusedFile{
 		{"a text cut in the authorization block", "1", func(_ *testing.T, text string) string { return text[:len(text)/2] }, "auth.conf: "},
 		{"a text cut in the metadata", "1", change(metadata, `server_metadata: {"envoy-login-level": "1`), "auth.conf: "},
 
@@ -446,7 +543,30 @@ func TestLoginLevelOf(t *testing.T) {
 		{"two auth_users lines, the last one without the level", "1", change("    auth_users: ", "    auth_users: [\"envoy-login-level-1\"]\n    auth_users: [\"UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF\"]\n    # auth_users: "), "auth_users"},
 		{"the login user's rules under another name", "1", change(`"subscribe": {"allow": `+entry, `"sub": {"allow": `+entry), "the key sub"},
 		{"a block's rules for its users", "1", change("  users: [\n", "  default_permissions: {}\n  users: [\n"), "the key default_permissions"},
-	} {
+	}
+	const (
+		judge     = `, "` + judgeEntry + `"]`
+		named     = `, "` + judgeName + `"]`
+		oneMark   = "one of the judge's two marks without the other"
+		misplaced = "twice or before its end"
+	)
+	for _, level := range judgedLevels() {
+		answers := `["` + level.entryBesideTheJudges() + `"`
+		for _, row := range []refusedFile{
+			{name: "its name alone", change: change(judge, "]"), err: oneMark},
+			{name: "its queue alone", change: change(named, "]"), err: oneMark},
+			{name: "its name twice", change: change(named, `, "`+judgeName+`"`+named), err: misplaced},
+			{name: "its name before a key", change: change(named, `, "`+judgeName+`", "UBHS7ZOUV24G5LDHYM4H4PBRLBEYK62JIFJVBMFBRCY63D3XC45MCRKF"]`), err: misplaced},
+			{name: "a plain entry beside its own", change: change(answers+judge, `["$SYS.REQ.USER.AUTH"`+judge), err: "example-auth"},
+			{name: "its entry first", change: change(answers+judge, `["`+judgeEntry+`", "`+level.entryBesideTheJudges()+`"]`), err: "example-auth"},
+			{name: "a third entry", change: change(judge, `, "`+judgeEntry+`", "_INBOX.>"]`), err: "example-auth"},
+			{name: "a second user in its queue", change: hostSubscribes(`"subscribe": {"allow": ["` + judgeEntry + `"]}`), err: "example-host"},
+		} {
+			row.name, row.golden = "the judge at level "+level.name+": "+row.name, level.name+"-judge"
+			rows = append(rows, row)
+		}
+	}
+	for _, row := range rows {
 		t.Run("refuses "+row.name, func(t *testing.T) {
 			t.Parallel()
 			text := row.change(t, golden(t, "authorization-login-level-"+row.golden+".golden"))
@@ -492,20 +612,23 @@ func TestLoginLevelAnnotation(t *testing.T) {
 			callouts := map[string]string{}
 			var others map[string]string
 			for _, level := range loginLevels() {
-				a := render.a
-				a.LoginLevel = level.level
-				annotations, err := core.PodTemplateAnnotations(a)
-				require.NoError(t, err)
-				callout := annotations[core.AuthCalloutAnnotation]
-				require.NotEmpty(t, callout)
-				require.NotContains(t, callouts, callout, "levels %s and %s carry one callout annotation", callouts[callout], level.name)
-				callouts[callout] = level.name
-				delete(annotations, core.AuthCalloutAnnotation)
-				if others == nil {
-					others = annotations
-					require.NotEmpty(t, others[core.DenyRenderAnnotation])
+				for _, judge := range []bool{false, true} {
+					name := fmt.Sprintf("level %s, judge %t", level.name, judge)
+					a := render.a
+					a.LoginLevel, a.LoginJudge = level.level, judge
+					annotations, err := core.PodTemplateAnnotations(a)
+					require.NoError(t, err)
+					callout := annotations[core.AuthCalloutAnnotation]
+					require.NotEmpty(t, callout)
+					require.NotContains(t, callouts, callout, "%s and %s carry one callout annotation", callouts[callout], name)
+					callouts[callout] = name
+					delete(annotations, core.AuthCalloutAnnotation)
+					if others == nil {
+						others = annotations
+						require.NotEmpty(t, others[core.DenyRenderAnnotation])
+					}
+					require.Equal(t, others, annotations, "%s changes another annotation, the deny digest among them", name)
 				}
-				require.Equal(t, others, annotations, "a level changes another annotation, the deny digest among them")
 			}
 		})
 	}

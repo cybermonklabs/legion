@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/vcs"
+
+	"github.com/sjawhar/envoy/testwait"
 )
 
 const (
@@ -55,6 +57,9 @@ var packageFixtures struct {
 }
 
 func TestMain(m *testing.M) {
+	if os.Getenv(nativeClockResultsOut) == "" {
+		testwait.SkipChildTests("TestNativeClockCarry")
+	}
 	setupBiomeTool()
 	code := testrepo.Run(m)
 	if packageFixtures.dir != "" {

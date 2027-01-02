@@ -11,11 +11,16 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import { ProtocolHandler } from "@nats-io/nats-core/internal"
 import type { DeliveryRecords } from "../src/claude-record-delivery"
+import { INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines"
+import { createCodexHostRecords } from "../src/codex/codex-host-records"
+import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
 import {
   type ChannelSession,
   type OpenHostRecords,
   startChannelSession,
 } from "../src/envoy-channel-server"
+import { INBOUND_RESTORED_LINES } from "../src/inbound-outage-lines"
 import * as sessionIdentity from "../src/session-identity"
 import { SessionIdentity, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import {
@@ -42,10 +47,38 @@ function serverRefusal(text: string): Error {
   return ProtocolHandler.toError(text)
 }
 
-function notices(notifier: FakeNotifier, heading: string): string[] {
+const nothingLine = INBOUND_UNAVAILABLE_LINES.no_relay.line("\u0000")
+const RECEIVES_NOTHING = nothingLine.slice(0, nothingLine.indexOf("\u0000"))
+const RECEIVES_AGAIN = INBOUND_RESTORED_LINES.no_relay.line
+
+function stderrLines(): { readonly written: string[]; readonly restore: () => void } {
+  const written: string[] = []
+  const spy = spyOn(process.stderr, "write").mockImplementation((chunk) => {
+    written.push(String(chunk))
+    return true
+  })
+  return { written, restore: () => spy.mockRestore() }
+}
+
+function stderrCount(written: readonly string[], prefix: string): number {
+  return written.filter((line) => line.includes(prefix)).length
+}
+
+function notices(notifier: FakeNotifier, heading: string, isOfRecords = false): string[] {
   return notifier.notifications
-    .filter((written) => written.eventId === undefined && written.content.includes(heading))
+    .filter(
+      ({ content, eventId, line }) =>
+        eventId === undefined &&
+        (line?.of === "records") === isOfRecords &&
+        content.includes(heading),
+    )
     .map((written) => written.content)
+}
+
+function noticeNames(notifier: FakeNotifier): string[] {
+  return notifier.notifications.map(
+    ({ content }) => /notice: (.+)/.exec(content)?.[1] ?? content.slice(0, 80),
+  )
 }
 
 // If this test fails because it is brittle, delete it.
@@ -55,6 +88,7 @@ test("a relay subscription the server ends with an error is told as an outage na
   const RELAY = deliverSubject(SESSION)
   const nats = new FakeNats()
   const notifier = new FakeNotifier()
+  const stderr = stderrLines()
   const relaySubscribes = (): number =>
     nats.calls.filter((call) => call === `nats.subscribe ${RELAY}`).length
   const registrations: { readonly input: SubscribeInput; readonly relaySubscribes: number }[] = []
@@ -79,15 +113,16 @@ test("a relay subscription the server ends with an error is told as an outage na
       serverRefusal(`Permissions Violation for Subscription to "${RELAY}"`),
     )
     await waitFor(
-      async () => notices(notifier, "Envoy inbound restored").length === 1,
-      "the outage told and then its end",
-      () => JSON.stringify(notifier.notifications),
+      async () => stderrCount(stderr.written, RECEIVES_AGAIN) === 1,
+      "the outage told on stderr and then its end",
+      () => JSON.stringify(stderr.written),
     )
-    const told = notices(notifier, "Envoy inbound unavailable")
-    expect(told).toHaveLength(1)
-    expect(told[0]).toContain(
-      "because its relay subject could not be opened: the server refused a permission (its text is withheld)",
+    expect(stderrCount(stderr.written, RECEIVES_NOTHING)).toBe(1)
+    expect(stderr.written.find((line) => line.includes(RECEIVES_NOTHING))).toContain(
+      "the server refused a permission (its text is withheld)",
     )
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
     expect(relaySubscribes()).toBe(2)
     expect(nats.liveSubscriptions(RELAY)).toBe(1)
     const after = registrations.slice(failedAt)
@@ -115,7 +150,10 @@ test("a relay subscription the server ends with an error is told as an outage na
     expect(
       notifier.notifications.filter((written) => written.eventId === "evt-after-relay-loss"),
     ).toHaveLength(1)
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
   } finally {
+    stderr.restore()
     await session.shutdown()
   }
 }, 30_000)
@@ -130,6 +168,7 @@ for (const lost of [
     const RELAY = deliverSubject(SESSION)
     const nats = new FakeNats()
     const notifier = new FakeNotifier()
+    const stderr = stderrLines()
     const relaySubscribes = (): number =>
       nats.calls.filter((call) => call === `nats.subscribe ${RELAY}`).length
     const registrations: SubscribeInput[] = []
@@ -152,9 +191,9 @@ for (const lost of [
     const refusal = serverRefusal(`Permissions Violation for Subscription to "${RELAY}"`)
     let sentAt = registrations.length
     const counts = () => ({
-      restored: notices(notifier, "Envoy inbound restored").length,
+      restored: stderrCount(stderr.written, RECEIVES_AGAIN),
       sentWhileRefused: registrations.length - sentAt,
-      unavailable: notices(notifier, "Envoy inbound unavailable").length,
+      unavailable: stderrCount(stderr.written, RECEIVES_NOTHING),
     })
     try {
       const firstEpoch = registrations.at(-1)?.delivery?.epoch
@@ -163,9 +202,10 @@ for (const lost of [
       else nats.stallFlush = true
       nats.failSubscription(RELAY, refusal)
       await waitFor(
-        async () => notices(notifier, "Envoy inbound unavailable").length === 1,
-        "the outage told",
+        async () => stderrCount(stderr.written, RECEIVES_NOTHING) === 1,
+        "the outage told on stderr",
       )
+      expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
       sentAt = registrations.length
       const lostAt = relaySubscribes()
       await waitFor(
@@ -187,14 +227,17 @@ for (const lost of [
 
       nats.refuse(RELAY, undefined)
       await waitFor(
-        async () => notices(notifier, "Envoy inbound restored").length === 1,
-        "the end of the outage told",
+        async () => stderrCount(stderr.written, RECEIVES_AGAIN) === 1,
+        "the end of the outage told on stderr",
         () => JSON.stringify(counts()),
       )
       expect(nats.liveSubscriptions(RELAY)).toBe(1)
       expect(registrations.at(-1)?.delivery?.epoch).not.toBe(firstEpoch)
-      expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
+      expect(stderrCount(stderr.written, RECEIVES_NOTHING)).toBe(1)
+      expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+      expect(notices(notifier, "Envoy inbound restored")).toEqual([])
     } finally {
+      stderr.restore()
       await session.shutdown()
     }
   }, 30_000)
@@ -211,6 +254,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
   const first = new FakeNats()
   const second = new FakeNats()
   const notifier = new FakeNotifier()
+  const stderr = stderrLines()
   const moves: string[] = []
   const follow = (connection: FakeNats, name: string) => async (): Promise<void> => {
     moves.push(name)
@@ -225,6 +269,7 @@ test("a connection closed for good between a /clear's deregistration and its reg
       notifier,
       heartbeatMs: 25,
       handoffPid: 779,
+      hostRecords: recordsInMemory(directory),
       reopen: async () => {
         await reopened.promise
         return { connection: second, followSession: follow(second, "second") }
@@ -245,16 +290,17 @@ test("a connection closed for good between a /clear's deregistration and its reg
   try {
     await writeSessionHandoff(handoff, NEXT)
     await turnsUntil(
-      "the outage told",
-      () => notices(notifier, "Envoy inbound unavailable").length === 1,
+      "the outage told on stderr",
+      () => stderrCount(stderr.written, RECEIVES_NOTHING) === 1,
       {
         each: () => jest.advanceTimersByTime(1),
         state: () => JSON.stringify({ moves, registered }),
       },
     )
-    expect(notices(notifier, "Envoy inbound unavailable")[0]).toContain(
-      "because its relay subject could not be opened: Authorization Violation",
+    expect(stderr.written.find((line) => line.includes(RECEIVES_NOTHING))).toContain(
+      "Authorization Violation",
     )
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
     const callsBefore = first.flushes + first.subscribes
     for (let ms = 0; ms < 200; ms += 1) {
       jest.advanceTimersByTime(1)
@@ -266,20 +312,324 @@ test("a connection closed for good between a /clear's deregistration and its reg
 
     reopened.resolve()
     await turnsUntil(
-      "the /clear completed on the new connection, and the end told",
+      "the /clear completed on the new connection, and the end told on stderr",
       () =>
         registered.includes(NEXT) &&
         second.subscriptions.has(deliverSubject(NEXT)) &&
-        notices(notifier, "Envoy inbound restored").length === 1,
+        stderrCount(stderr.written, RECEIVES_AGAIN) === 1,
       {
         each: () => jest.advanceTimersByTime(1),
-        state: () => JSON.stringify({ moves, registered }),
+        state: () =>
+          JSON.stringify({
+            moves,
+            registrations: registered.length,
+            isNextRegistered: registered.includes(NEXT),
+            nextSubscriptions: second.liveSubscriptions(deliverSubject(NEXT)),
+            notices: noticeNames(notifier),
+          }),
       },
     )
     expect(moves).toEqual(["second"])
-    expect(notices(notifier, "Envoy inbound unavailable")).toHaveLength(1)
-    expect(notices(notifier, "Envoy inbound restored")).toHaveLength(1)
+    expect(stderrCount(stderr.written, RECEIVES_NOTHING)).toBe(1)
+    expect(stderrCount(stderr.written, RECEIVES_AGAIN)).toBe(1)
+    expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+    expect(notices(notifier, "Envoy inbound restored")).toEqual([])
   } finally {
+    stderr.restore()
+    await session.shutdown()
+  }
+}, 30_000)
+
+const MOVED_FROM = "019c0000-1234-7000-8000-000000000001"
+const MOVED_TO = "019c0000-1234-7000-8000-000000000002"
+const MOVED_RELAY = deliverSubject(MOVED_TO)
+
+type SessionOverrides = NonNullable<Parameters<typeof sessionOptions>[2]>
+type OverridesIn = (directory: string) => SessionOverrides
+
+interface MovedRig {
+  readonly session: ChannelSession
+  readonly notifier: FakeNotifier
+  readonly registered: readonly string[]
+  readonly told: () => { readonly unavailable: number; readonly restored: number }
+  readonly failedHeartbeat: () => Promise<void>
+  readonly nextHeartbeat: () => void
+  readonly written: readonly string[]
+}
+
+async function inSessionMovedAtStart<Result>(
+  overridesIn: OverridesIn,
+  run: (rig: MovedRig) => Promise<Result>,
+): Promise<Result> {
+  const directory = scratchState()
+  const handoff = sessionHandoffFile(directory, process.pid)
+  await writeSessionHandoff(handoff, MOVED_TO)
+  const notifier = new FakeNotifier()
+  const registered: string[] = []
+  const retries: (() => void)[] = []
+  const stderr = stderrLines()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(MOVED_FROM, "/tmp"), directory, {
+      notifier,
+      handoffPid: process.pid,
+      scheduleRetry: (retry) => {
+        retries.push(retry)
+        return () => undefined
+      },
+      client: recordingClient([], {
+        subscribe: async ({ sessionID }) => {
+          registered.push(sessionID)
+          return noInterest(sessionID)
+        },
+      }),
+      ...overridesIn(directory),
+    }),
+  )
+  unwatchFile(handoff)
+  const told = () => ({
+    unavailable: stderrCount(stderr.written, RECEIVES_NOTHING),
+    restored: stderrCount(stderr.written, RECEIVES_AGAIN),
+  })
+  try {
+    return await run({
+      session,
+      notifier,
+      registered,
+      told,
+      failedHeartbeat: () =>
+        waitFor(
+          async () => retries.length > 0 && told().unavailable > 0,
+          "a failed heartbeat and its outage told",
+          () => JSON.stringify({ registered, told: told() }),
+        ),
+      nextHeartbeat: () => {
+        retries.at(-1)?.()
+      },
+      written: stderr.written,
+    })
+  } finally {
+    stderr.restore()
+    await session.shutdown()
+  }
+}
+
+function refusesOnce(nats: FakeNats, subject: string): FakeNats {
+  const subscribe = nats.subscribe.bind(nats)
+  let isRefused = false
+  nats.subscribe = (asked) => {
+    if (asked !== subject || isRefused) return subscribe(asked)
+    isRefused = true
+    throw new Error("the connection takes no subscription")
+  }
+  return nats
+}
+
+const PEER_EVENT = "evt-after-the-subscription"
+
+function sendPeerMessage(nats: FakeNats, sessionId: string): string {
+  const reply = `_INBOX.${sessionId}`
+  nats.emitRelay(sessionId, {
+    subject: `notifications.agent.${sessionId}`,
+    seq: 4,
+    raw: JSON.stringify({
+      event_id: PEER_EVENT,
+      source: "agent",
+      source_session: "ses_peer",
+      topic: `notifications.agent.${sessionId}`,
+      dedupe_key: "delivery-after-the-subscription",
+      issued_at: 1_760_000_000_000,
+      payload_summary: "peer message after the subscription",
+    }),
+    reply,
+  })
+  return reply
+}
+
+function shownPeerMessages(notifier: FakeNotifier): number {
+  return notifier.notifications.filter(({ eventId }) => eventId === PEER_EVENT).length
+}
+
+function codexRecords(directory: string) {
+  const open: OpenHostRecords = async ({ binding, listenerTopics, steps }) => {
+    const records = createCodexHostRecords({
+      binding,
+      codexHome: directory,
+      stateDirectory: directory,
+      steps,
+    })
+    const opened = await takeOverCodexRecords({
+      binding,
+      records,
+      stateDirectory: directory,
+      listenerTopics,
+    })
+    return opened.kind === "found"
+      ? { kind: "found", value: { records, view: opened.value } }
+      : opened
+  }
+  return { open, file: (sessionId: string) => codexHostRecordsFile(directory, sessionId) }
+}
+
+interface MoveEnd {
+  readonly answersAfterTurns: number
+  readonly subscriptions: number
+  readonly shown: number
+  readonly unavailable: number
+  readonly restored: number
+}
+
+async function movedAsItsConnectionCloses(
+  answersAfterTurns: number,
+  overridesIn: OverridesIn = () => ({}),
+): Promise<MoveEnd> {
+  const first = new FakeNats()
+  const second = new FakeNats()
+  const dialled = Promise.withResolvers<void>()
+  const dial = Promise.withResolvers<{ readonly connection: FakeNats }>()
+  const answerDial = async (): Promise<void> => {
+    for (let turns = 0; turns < answersAfterTurns; turns += 1) await Promise.resolve()
+    dial.resolve({ connection: second })
+  }
+  const isClosed = first.isClosed.bind(first)
+  let opensNext = false
+  first.isClosed = () => {
+    if (opensNext) {
+      opensNext = false
+      void answerDial()
+    }
+    return isClosed()
+  }
+  return await inSessionMovedAtStart(
+    (directory) => ({
+      connection: first,
+      followSession: async () => {
+        await first.closeForGood(serverRefusal("Authorization Violation"))
+        await settled("the dial of a new connection", dialled.promise)
+        opensNext = true
+      },
+      reopen: () => {
+        dialled.resolve()
+        return dial.promise
+      },
+      ...overridesIn(directory),
+    }),
+    async ({ notifier, told }) => {
+      await waitFor(async () => second.flushes > 0, "the new connection in use")
+      const subscriptions = second.liveSubscriptions(MOVED_RELAY)
+      if (subscriptions === 0) return { answersAfterTurns, subscriptions, shown: 0, ...told() }
+      await waitFor(
+        async () => told().restored > 0,
+        "the end of the outage told",
+        () => JSON.stringify({ answersAfterTurns, ...told() }),
+      )
+      sendPeerMessage(second, MOVED_TO)
+      await waitFor(async () => shownPeerMessages(notifier) > 0, "the message on the new relay")
+      return { answersAfterTurns, subscriptions, shown: shownPeerMessages(notifier), ...told() }
+    },
+  )
+}
+
+const RECEIVES = { subscriptions: 1, shown: 1, unavailable: 1, restored: 1 }
+
+test("a session whose connection closes as a move opens its relay is subscribed before any heartbeat, at whichever turn the new connection answers", async () => {
+  useRowGuard(30_000)
+  const turns = [0, 1, 2, 3, 4, 5, 6, 7]
+  const ends: MoveEnd[] = []
+  for (const answersAfterTurns of turns) {
+    ends.push(await movedAsItsConnectionCloses(answersAfterTurns))
+  }
+  expect(ends).toEqual(turns.map((answersAfterTurns) => ({ answersAfterTurns, ...RECEIVES })))
+}, 30_000)
+
+test("a Codex session whose connection closes as a move opens its relay is subscribed before any heartbeat", async () => {
+  useRowGuard(30_000)
+  const end = await movedAsItsConnectionCloses(0, (directory) => ({
+    hostRecords: codexRecords(directory),
+  }))
+  expect(end).toEqual({ answersAfterTurns: 0, ...RECEIVES })
+}, 30_000)
+
+test("a session whose subscription the connection refused once is subscribed at the next heartbeat, and its outage is told once and ended once", async () => {
+  useRowGuard(30_000)
+  const nats = refusesOnce(new FakeNats(), MOVED_RELAY)
+  await inSessionMovedAtStart(
+    () => ({ connection: nats }),
+    async ({ session, notifier, told, failedHeartbeat, nextHeartbeat }) => {
+      await failedHeartbeat()
+      expect(nats.liveSubscriptions(MOVED_RELAY)).toBe(0)
+
+      nextHeartbeat()
+      await session.follow([FOLLOWED])
+      expect(nats.liveSubscriptions(MOVED_RELAY)).toBe(1)
+      await waitFor(
+        async () => told().restored > 0,
+        "the end of the outage told",
+        () => JSON.stringify(told()),
+      )
+      expect(told()).toEqual({ unavailable: 1, restored: 1 })
+      expect(await nats.settled(sendPeerMessage(nats, MOVED_TO))).toBe("done")
+      expect(shownPeerMessages(notifier)).toBe(1)
+    },
+  )
+}, 30_000)
+
+test("a session without a subscription registers nothing, and is told that it receives again only once it is subscribed", async () => {
+  useRowGuard(30_000)
+  const nats = refusesOnce(new FakeNats(), MOVED_RELAY)
+  await inSessionMovedAtStart(
+    () => ({ connection: nats }),
+    async ({ session, notifier, registered, told, failedHeartbeat, nextHeartbeat, written }) => {
+      const state = () => ({
+        subscriptions: nats.liveSubscriptions(MOVED_RELAY),
+        isRegistered: registered.includes(MOVED_TO),
+        lines: written.filter((line) => line === INBOUND_RESTORED_LINES.refused.line).length,
+        notices: notices(notifier, "Envoy inbound restored").length,
+      })
+      await failedHeartbeat()
+      await session.follow([FOLLOWED])
+      expect(state()).toEqual({ subscriptions: 0, isRegistered: false, lines: 0, notices: 0 })
+
+      nextHeartbeat()
+      await waitFor(
+        async () => told().restored > 0,
+        "the end of the outage told",
+        () => JSON.stringify(state()),
+      )
+      expect(state()).toEqual({ subscriptions: 1, isRegistered: true, lines: 1, notices: 0 })
+    },
+  )
+}, 30_000)
+
+test("a session whose subscription a new connection refused once is subscribed at the next heartbeat, and its outage is told once and ended once", async () => {
+  useRowGuard(30_000)
+  const SESSION = "ses_redial_refused"
+  const RELAY = deliverSubject(SESSION)
+  const first = new FakeNats()
+  const second = refusesOnce(new FakeNats(), RELAY)
+  const notifier = new FakeNotifier()
+  const stderr = stderrLines()
+  const session = await startChannelSession(
+    sessionOptions(new SessionIdentity(SESSION, "/tmp"), scratchState(), {
+      connection: first,
+      notifier,
+      heartbeatMs: 25,
+      reopen: async () => ({ connection: second }),
+    }),
+  )
+  try {
+    await first.closeForGood(serverRefusal("Authorization Violation"))
+    await waitFor(
+      async () => stderrCount(stderr.written, RECEIVES_AGAIN) > 0,
+      "the end of the outage told on stderr",
+      () => JSON.stringify(stderr.written),
+    )
+    expect(second.liveSubscriptions(RELAY)).toBe(1)
+    expect(stderrCount(stderr.written, RECEIVES_NOTHING)).toBe(1)
+    expect(stderrCount(stderr.written, RECEIVES_AGAIN)).toBe(1)
+    expect(await second.settled(sendPeerMessage(second, SESSION))).toBe("done")
+    expect(shownPeerMessages(notifier)).toBe(1)
+  } finally {
+    stderr.restore()
     await session.shutdown()
   }
 }, 30_000)
@@ -298,6 +648,7 @@ test.each([
     const handoff = sessionHandoffFile(directory, 783)
     await writeSessionHandoff(handoff, SESSION)
     const notifier = new FakeNotifier()
+    const stderr = stderrLines()
     const refused = new Set<string>()
     const registered: string[] = []
     const session = await startChannelSession(
@@ -306,6 +657,7 @@ test.each([
         notifier,
         heartbeatMs: 25,
         handoffPid: 783,
+        hostRecords: recordsInMemory(directory),
         client: recordingClient([], {
           subscribe: async ({ sessionID }) => {
             registered.push(sessionID)
@@ -315,8 +667,10 @@ test.each([
         }),
       }),
     )
-    const told = () =>
-      ["unavailable", "restored"].map((word) => notices(notifier, `Envoy inbound ${word}`).length)
+    const told = () => [
+      stderrCount(stderr.written, RECEIVES_NOTHING),
+      stderrCount(stderr.written, RECEIVES_AGAIN),
+    ]
     const passes = (what: string, isOver: () => boolean) =>
       turnsUntil(what, isOver, {
         each: () => jest.advanceTimersByTime(1),
@@ -329,7 +683,7 @@ test.each([
     try {
       refused.add(SESSION)
       if (isTouched) refused.add(NEXT)
-      await passes("the first session to hear of the outage", () => told()[0] === 1)
+      await passes("the first session to hear of the outage on stderr", () => told()[0] === 1)
       await writeSessionHandoff(handoff, NEXT)
       await passes("the next session's registration", () => registered.includes(NEXT))
       await registersAgain()
@@ -338,7 +692,10 @@ test.each([
       refused.clear()
       await registersAgain()
       expect(told()).toEqual(isTouched ? [2, 1] : [1, 0])
+      expect(notices(notifier, "Envoy inbound unavailable")).toEqual([])
+      expect(notices(notifier, "Envoy inbound restored")).toEqual([])
     } finally {
+      stderr.restore()
       await session.shutdown()
     }
   },
@@ -415,7 +772,7 @@ test(
       sessionOptions(new SessionIdentity(SESSION, "/tmp"), directory, {
         connection: first,
         notifier: new FakeNotifier(),
-        heartbeatMs: 25,
+        heartbeatMs: 2 * WINDOW_ROW_MS,
         handoffPid: 781,
         scheduleRetry: (run) => {
           retries.push(run)
@@ -463,6 +820,7 @@ test(
       expect(registered).not.toContain(NEXT)
       held.resolve()
       expect((await unfollowed).removed).toEqual([TOPIC])
+      await writeSessionHandoff(handoff, NEXT)
       await row.completed()
       if (windowReads === 0) {
         throw new Error("no heartbeat read the /clear in the window: the row opened no window")
@@ -635,7 +993,7 @@ class SavingStore {
     const absent = async () => ({ kind: "absent" }) as const
     const records: DeliveryRecords = {
       capability: "confirmed",
-      read: absent,
+      read: async () => projectRecords(binding, this.saved),
       findRow: absent,
       findRepeat: absent,
       confirmRow: absent,
@@ -662,6 +1020,19 @@ class SavingStore {
   }
 }
 
+function recordsInMemory(directory: string) {
+  const stores = new Map<string, SavingStore>()
+  return {
+    file: (sessionId: string) => join(directory, `${sessionId}.records`),
+    open: (request: Parameters<OpenHostRecords>[0]) => {
+      const { sessionId } = request.binding
+      const store = stores.get(sessionId) ?? new SavingStore(sessionId, true)
+      stores.set(sessionId, store)
+      return store.open(request)
+    },
+  }
+}
+
 function pass(): void {
   jest.advanceTimersByTime(1_000)
 }
@@ -678,6 +1049,7 @@ interface RefusingStoreRig {
   readonly goTo: (sessionId: string, isFork?: boolean) => Promise<void>
   readonly openRelayOf: (sessionId: string, each?: () => void) => Promise<void>
   readonly messageWaits: (sessionId: string) => Promise<void>
+  readonly leaveAsMessageWaits: (sessionId: string, next: string) => Promise<void>
   readonly repliesTo: (sessionId: string) => readonly string[]
 }
 
@@ -697,10 +1069,16 @@ async function inSessionOfRefusingStore(
   const notifier = new FakeNotifier()
   const startedAt = Date.now()
   const identity = new SessionIdentity(LEFT, "/tmp")
+  let atLeave: ((sessionId: string) => Promise<void>) | undefined
   const session = await startChannelSession(
     optionsWithRecords(identity, directory, {
       connection: nats,
       notifier,
+      client: recordingClient([], {
+        unregisterSession: async ({ sessionID }) => {
+          await atLeave?.(sessionID)
+        },
+      }),
       heartbeatMs: HEARTBEAT_MS,
       scheduleRetry: () => () => undefined,
       handoffPid: process.pid,
@@ -738,8 +1116,7 @@ async function inSessionOfRefusingStore(
       turn: fileTurn,
     })
   const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
-  const messageWaits = async (sessionId: string): Promise<void> => {
-    await openRelayOf(sessionId)
+  const sendMessage = (sessionId: string): (() => boolean) => {
     const received = () => repliesTo(sessionId).filter((reply) => reply === "received").length
     const receivedBefore = received()
     nats.emitRelay(sessionId, {
@@ -756,7 +1133,26 @@ async function inSessionOfRefusingStore(
       }),
       reply: `_INBOX.${sessionId}`,
     })
-    await until(`the message taken by ${sessionId}`, () => received() > receivedBefore)
+    return () => received() > receivedBefore
+  }
+  const messageWaits = async (sessionId: string): Promise<void> => {
+    await openRelayOf(sessionId)
+    await until(`the message taken by ${sessionId}`, sendMessage(sessionId))
+  }
+  const goTo = (sessionId: string, isFork?: boolean): Promise<void> =>
+    writeSessionHandoff(handoff, sessionId, isFork)
+  const leaveAsMessageWaits = async (sessionId: string, next: string): Promise<void> => {
+    let isSent = false
+    atLeave = async (left) => {
+      if (left !== sessionId) return
+      atLeave = undefined
+      isSent = true
+      await turnsUntil(`the message taken by ${sessionId}`, sendMessage(sessionId), { state })
+    }
+    await goTo(next)
+    await openRelayOf(next, () => {
+      if (!isSent || identity.id === next) pass()
+    })
   }
   const end = async (): Promise<void> => {
     let isOver = false
@@ -773,14 +1169,15 @@ async function inSessionOfRefusingStore(
       session,
       left,
       next,
-      told: (heading) => notices(notifier, `Envoy inbound ${heading}`),
+      told: (heading) => notices(notifier, `Envoy inbound ${heading}`, true),
       hasRelay,
       passes,
       until,
       betweenHeartbeats,
-      goTo: (sessionId, isFork) => writeSessionHandoff(handoff, sessionId, isFork),
+      goTo,
       openRelayOf,
       messageWaits,
+      leaveAsMessageWaits,
       repliesTo,
     })
   } catch (error) {
@@ -833,24 +1230,21 @@ test("a save that the store of a left session takes at last ends no outage of th
 
 test("a message that waits in a left session is told of there once that session is open again, and not in the next one", async () => {
   useRowGuard(30_000)
-  await inSessionOfRefusingStore(
-    { nextAnswers: false },
-    async ({ session, next, goTo, messageWaits, openRelayOf, told, until, passes }) => {
-      await messageWaits(LEFT)
-      await goTo(NEXT)
-      await openRelayOf(NEXT)
-      void session.follow([FOLLOWED_LATER])
-      await until("a refused save of the next session", () => next.refusals > 0)
-      await passes(62)
-      expect(told("unavailable")).toEqual([])
+  await inSessionOfRefusingStore({ nextAnswers: false }, async (rig) => {
+    const { session, next, goTo, messageWaits, repliesTo, told, until, passes } = rig
+    await rig.leaveAsMessageWaits(LEFT, NEXT)
+    expect(repliesTo(LEFT)).toContain("received")
+    void session.follow([FOLLOWED_LATER])
+    await until("a refused save of the next session", () => next.refusals > 0)
+    await passes(62)
+    expect(told("unavailable")).toEqual([])
 
-      await goTo(LEFT)
-      await messageWaits(LEFT)
-      await passes(62)
-      expect(told("unavailable")).toHaveLength(1)
-      expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
-    },
-  )
+    await goTo(LEFT)
+    await messageWaits(LEFT)
+    await passes(62)
+    expect(told("unavailable")).toHaveLength(1)
+    expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
+  })
 }, 30_000)
 
 test("a session told that its records do not answer is told that they do once it is open again, and the next one is not", async () => {
@@ -871,6 +1265,27 @@ test("a session told that its records do not answer is told that they do once it
       await openRelayOf(LEFT)
       expect(told("restored")).toHaveLength(1)
       expect(told("unavailable")).toHaveLength(1)
+    },
+  )
+}, 30_000)
+
+test("a session opened again while its store still refuses the follow that it left keeps that follow, and saves its end at last", async () => {
+  useRowGuard(30_000)
+  await inSessionOfRefusingStore(
+    { nextAnswers: true },
+    async ({ session, left, goTo, openRelayOf, until }) => {
+      await goTo(NEXT)
+      await openRelayOf(NEXT)
+      expect(session.topics()).not.toContain(FOLLOWED)
+
+      await goTo(LEFT)
+      await openRelayOf(LEFT)
+      expect(session.topics()).toContain(FOLLOWED)
+      expect(left.saved).toEqual([])
+
+      void session.unfollow([FOLLOWED])
+      left.answers = true
+      await until("the end of the follow saved", () => left.follows()?.length === 0)
     },
   )
 }, 30_000)

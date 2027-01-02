@@ -35,11 +35,15 @@ func (s stub) ReadSubject(subject string) (identity.Subject, bool) {
 	return read, ok
 }
 
-type stubPods struct{ stub }
+type stubPods struct {
+	stub
+	issuers []string
+}
 
 func (stubPods) PodVerifier([]string) identity.PodVerifier          { return nil }
 func (stubPods) Registration(account, podUID, session string) error { return nil }
 func (stubPods) IssuerNamed(account, issuer string) error           { return nil }
+func (s stubPods) PodIssuers() []string                             { return s.issuers }
 
 func configured(name string) identity.TokenType {
 	return identity.TokenType{Name: name, Issuer: "https://issuer.example", Audience: "broker", Keys: keys{}, Tolerance: time.Hour}
@@ -67,10 +71,38 @@ func TestNewRegistryRefusesATokenTypeTwoProvidersRegister(t *testing.T) {
 	}
 }
 
-func TestNewRegistryRefusesTwoPodProviders(t *testing.T) {
-	_, err := identity.NewRegistry([]identity.Provider{stubPods{stub{kind: "one"}}, stubPods{stub{kind: "two"}}}, nil)
-	if err == nil || !strings.Contains(err.Error(), `"one"`) || !strings.Contains(err.Error(), `"two"`) {
-		t.Fatalf("NewRegistry(two pod providers) = %v, want a refusal naming both", err)
+func TestNewRegistryRefusesAPodIssuerTwoProvidersName(t *testing.T) {
+	const url = "https://issuer.example"
+	_, err := identity.NewRegistry([]identity.Provider{
+		stubPods{stub: stub{kind: "one"}, issuers: []string{url}},
+		stubPods{stub: stub{kind: "two"}, issuers: []string{"https://other.example", url}},
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), `"one"`) || !strings.Contains(err.Error(), `"two"`) || strings.Contains(err.Error(), url) {
+		t.Fatalf("NewRegistry(two pod providers naming one issuer) = %v, want a refusal naming both kinds and not the URL", err)
+	}
+}
+
+func TestPodsOfFindsTheProviderOfAnIssuerAndPodsIsTheFirst(t *testing.T) {
+	first := stubPods{stub: stub{kind: "first"}, issuers: []string{"https://cluster.example"}}
+	second := stubPods{stub: stub{kind: "second"}, issuers: []string{"https://actors.example", "https://workers.example"}}
+	registry, err := identity.NewRegistry([]identity.Provider{stub{kind: "plain"}, first, second}, nil)
+	if err != nil {
+		t.Fatalf("NewRegistry(two pod providers of distinct issuers) = %v, want it composed", err)
+	}
+	if pods := registry.Pods(); pods == nil || pods.Kind() != "first" {
+		t.Errorf("Pods() = %v, want the first pod provider, first", pods)
+	}
+	for issuer, want := range map[string]identity.Kind{
+		"https://cluster.example": "first", "https://actors.example": "second", "https://workers.example": "second",
+	} {
+		if pods, ok := registry.PodsOf(issuer); !ok || pods.Kind() != want {
+			t.Errorf("PodsOf(%s) = %v, %t; want %s", issuer, pods, ok, want)
+		}
+	}
+	for _, issuer := range []string{"", "https://cluster.example/", "https://elsewhere.example"} {
+		if pods, ok := registry.PodsOf(issuer); ok {
+			t.Errorf("PodsOf(%q) = %s, want none: an issuer is named by its exact URL", issuer, pods.Kind())
+		}
 	}
 }
 
@@ -133,6 +165,29 @@ func TestReadSubjectAsksEachProviderInTheOrderGivenAndAnswersOtherForNone(t *tes
 	}
 }
 
+type stubCloud struct{ stub }
+
+func (stubCloud) CloudProject(subject, host string) string { return subject + " on " + host }
+
+// Control: ask every provider rather than the one that claims the subject, and the subject both
+// claim is answered by the second.
+func TestCloudProjectIsAskedOfTheProviderThatClaimsTheSubject(t *testing.T) {
+	first := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "first", Address: "a"}}
+	second := identity.Subject{Kind: identity.SubjectMachine, Account: identity.Account{Kind: "second", Address: "a"}}
+	registry, err := identity.NewRegistry([]identity.Provider{
+		stub{kind: "first", subjects: map[string]identity.Subject{"both": first}},
+		stubCloud{stub{kind: "second", subjects: map[string]identity.Subject{"both": second, "second only": second}}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewRegistry: %v", err)
+	}
+	for subject, want := range map[string]string{"both": "", "second only": "second only on host", "nobody's": ""} {
+		if got := registry.CloudProject(subject, "host"); got != want {
+			t.Errorf("CloudProject(%q) = %q, want %q", subject, got, want)
+		}
+	}
+}
+
 func TestPolicyListsEveryProvidersListings(t *testing.T) {
 	listing := exchange.Listing{Where: "stub entry 1", Principal: "stub:listed", Person: "ada@example.com", Project: "ACME", Service: "fleet"}
 	registry, err := identity.NewRegistry([]identity.Provider{
@@ -180,5 +235,47 @@ func TestALauncherTypeNeedsAProviderThatWritesItsSubject(t *testing.T) {
 	}
 	if _, err := identity.NewRegistry([]identity.Provider{plain{kind: "plain", types: []identity.TokenType{configured("urn:example:plain")}}}, nil); err != nil {
 		t.Errorf("NewRegistry(a type that mints no launcher credential) = %v, want it taken", err)
+	}
+}
+
+// stubInstances is a pod provider whose workloads are instances: Instances answers verifier,
+// nil for one that lists no issuer.
+type stubInstances struct {
+	stubPods
+	verifier identity.InstanceVerifier
+}
+
+func (s stubInstances) Instances() identity.InstanceVerifier { return s.verifier }
+
+type stubInstanceVerifier struct{ iss string }
+
+func (v stubInstanceVerifier) Verify(context.Context, string) (identity.PodClaims, error) {
+	return identity.PodClaims{}, nil
+}
+
+func (v stubInstanceVerifier) VerifyAccount(context.Context, string) (identity.AccountClaims, error) {
+	return identity.AccountClaims{}, nil
+}
+
+func (v stubInstanceVerifier) TakesIssuer(iss string) bool { return iss == v.iss }
+
+// The pod-session route reads the instance verifiers from the registry, so a server needs no
+// setting of its own to take an OIDC workload's token.
+func TestTheRegistryGathersTheInstanceVerifiersOfItsProviders(t *testing.T) {
+	actors := stubInstanceVerifier{iss: "https://actors.example"}
+	registry, err := identity.NewRegistry([]identity.Provider{
+		stubPods{stub: stub{kind: "cluster"}, issuers: []string{"https://cluster.example"}},
+		stubInstances{stubPods: stubPods{stub: stub{kind: "actors"}, issuers: []string{actors.iss}}, verifier: actors},
+		stubInstances{stubPods: stubPods{stub: stub{kind: "unlisted"}}},
+	}, nil)
+	if err != nil {
+		t.Fatalf("NewRegistry = %v, want it composed", err)
+	}
+	if got := registry.Instances(); len(got) != 1 || !got[0].TakesIssuer(actors.iss) {
+		t.Fatalf("Instances() = %v, want the one verifier of the provider that lists an issuer", got)
+	}
+	var none *identity.Registry
+	if got := none.Instances(); got != nil {
+		t.Fatalf("a nil registry's Instances() = %v, want none", got)
 	}
 }

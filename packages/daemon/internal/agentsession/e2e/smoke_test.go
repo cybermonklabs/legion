@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,24 +26,21 @@ import (
 
 func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	forEachMode(t, func(t *testing.T, m mode) {
-		for _, role := range []string{"gateway", "driver"} {
-			t.Run(role, func(t *testing.T) {
+		for _, role := range []struct{ name, subscriber string }{{"gateway", "gateway"}, {"driver", "wake"}} {
+			t.Run(role.name, func(t *testing.T) {
 				r := newRig(t, m)
-				n, command := int32(1), role
+				command := role.name
 				if m == together {
 					command = "run"
-					if role == "driver" {
-						n++
-					}
 				}
-				dsn, blocked := holdListenerStartup(t, r.dsn, n)
+				dsn, blocked := holdListenerStartup(t, r.dsn, role.subscriber)
 				r.proxyDSNFile = r.file("held-listener-dsn", dsn+"\n")
 				if command == "gateway" {
 					r.dsnFile = r.proxyDSNFile
 				}
 				p := r.spawn(command)
 				testwait.ReceiveWithin(t, 30*time.Second, "the listener's startup packet", "the proxy must intercept the Postgres subscription", blocked)
-				if m == together && role == "driver" {
+				if m == together && role.name == "driver" {
 					r.waitListening(p, r.gatewayAddr)
 				}
 				if err := p.cmd.Process.Signal(syscall.SIGTERM); err != nil {
@@ -59,7 +58,7 @@ func TestASignalDuringListenerStartupExitsCleanly(t *testing.T) {
 	})
 }
 
-func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan struct{}) {
+func holdListenerStartup(t *testing.T, dsn, subscriber string) (string, <-chan struct{}) {
 	t.Helper()
 	u, err := url.Parse(dsn)
 	if err != nil {
@@ -76,7 +75,8 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 	params.Set("sslmode", "disable")
 	u.RawQuery = params.Encode()
 	blocked := make(chan struct{})
-	var seen atomic.Int32
+	target := []byte("\x00application_name\x00legion-harness listen " + subscriber + "\x00")
+	var held atomic.Bool
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -98,7 +98,7 @@ func holdListenerStartup(t *testing.T, dsn string, nth int32) (string, <-chan st
 				if _, err := io.ReadFull(conn, startup[4:]); err != nil {
 					return
 				}
-				if bytes.Contains(startup, []byte("\x00application_name\x00legion-harness listen\x00")) && seen.Add(1) == nth {
+				if bytes.Contains(startup, target) && held.CompareAndSwap(false, true) {
 					close(blocked)
 					_, _ = io.Copy(io.Discard, conn)
 					return
@@ -126,7 +126,7 @@ const smokePrompt = "Run the bash command `echo legion-smoke-$((6*7))`, then tel
 
 func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 	r := newRig(t, together)
-	callID := smokeTurn(t, r, 30*time.Second)
+	callID, logged := smokeTurn(t, r, 30*time.Second)
 	requests := r.model.requests(t)
 	if len(requests) != 2 {
 		t.Fatalf("the gateway got %d requests; want two", len(requests))
@@ -138,12 +138,50 @@ func TestASmokeTurnAgainstTheModelGateway(t *testing.T) {
 		t.Fatalf("the first gateway request already has tool results: %+v", results)
 	}
 	results := requests[1].toolResults()
-	if len(results) != 1 || results[0].call != callID || results[0].isError || strings.TrimSpace(results[0].text) != "legion-smoke-42" {
-		t.Fatalf("the second gateway request sent %+v; want the successful output legion-smoke-42 of bash call %s", results, callID)
+	if len(results) != 1 || results[0].call != callID || results[0].isError {
+		t.Fatalf("the second gateway request sent %+v; want one successful result of bash call %s", results, callID)
+	}
+	want := []event.Content{{Type: "text", Text: "legion-smoke-42\n"}}
+	if notice := r.groupOnlyNotice("run"); notice != "" {
+		want = append(want, event.Content{Type: "text", Text: event.HarnessNotice(notice)})
+	}
+	if !reflect.DeepEqual(logged.Result.Content, want) {
+		t.Fatalf("the logged bash result's content is %+v; want %+v", logged.Result.Content, want)
+	}
+	texts := make([]string, 0, len(want))
+	for _, item := range want {
+		texts = append(texts, item.Text)
+	}
+	if sent := []resultItem{{Type: "text", Text: strings.Join(texts, "\n")}}; !slices.Equal(results[0].items, sent) {
+		t.Fatalf("the model got the bash result as %+v; want %+v", results[0].items, sent)
 	}
 }
 
-func smokeTurn(t *testing.T, r *rig, limit time.Duration) string {
+func (r *rig) groupOnlyNotice(role string) string {
+	r.t.Helper()
+	r.mu.Lock()
+	p := r.procs[role]
+	r.mu.Unlock()
+	if p == nil {
+		r.t.Fatalf("no %s process", role)
+	}
+	data, err := os.ReadFile(p.log)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	const start, end = "Only process-group cleanup is available on this executor: ", " Tools that leave the group can survive a stop."
+	_, after, ok := strings.Cut(string(data), start)
+	if !ok {
+		return ""
+	}
+	reason, _, ok := strings.Cut(after, end)
+	if !ok || strings.Contains(reason, "\n") {
+		r.t.Fatalf("%s logged an unfinished group-only notice: %q", role, start+after)
+	}
+	return start + reason + end
+}
+
+func smokeTurn(t *testing.T, r *rig, limit time.Duration) (string, event.ToolResult) {
 	t.Helper()
 	r.startAll()
 	c := r.dial()
@@ -157,19 +195,20 @@ func smokeTurn(t *testing.T, r *rig, limit time.Duration) string {
 		t.Logf("model_reply seq %d: model %s, api %s, finish %s, usage %+v", ev.Seq, reply.Model, reply.API, reply.Finish, reply.Usage)
 	}
 	var bashCall string
+	var bashResult event.ToolResult
 	for _, ev := range ofKind(evs, event.KindToolPlanned) {
 		plan := decode[event.ToolPlanned](t, ev)
 		_, res, ok := resultOf(t, evs, plan.CallID)
 		t.Logf("%s %s: %s %q", plan.Name, plan.Args, res.Status, resultText(res))
 		if ok && plan.Name == "bash" && strings.Contains(resultText(res), "legion-smoke-42") {
-			bashCall = plan.CallID
+			bashCall, bashResult = plan.CallID, res
 		}
 	}
 	t.Logf("the turn ended %+v; the model said: %q", end, replies)
 	if end.Code != string(event.CodeDone) || bashCall == "" || !strings.Contains(strings.Join(replies, "\n"), "legion-smoke-42") {
 		t.Fatalf("the smoke turn ended %s, ran bash with the expected output: %v; want done, the command run, and its output reported", end.Code, bashCall != "")
 	}
-	return bashCall
+	return bashCall, bashResult
 }
 
 func text(items []event.Item) string {
@@ -203,10 +242,8 @@ func TestOneBinaryDefaultAndSplit(t *testing.T) {
   record_dir: %q
   output_dir: %q
   toolwrap: %q
-  executor:
-    workdir: %q
 `, strings.ReplaceAll(strings.TrimSuffix(string(models), "\n"), "\n", "\n    "),
-				r.agentsDir, r.recordDir, r.outputDir, binary(t, "legion-toolwrap"), r.workDir))
+				r.agentsDir, r.recordDir, r.outputDir, binary(t, "legion-toolwrap")))
 			executor = r.spawnCommand("executor", r.workDir, append(r.args("executor"), "--config", config))
 			driver = r.spawnCommand("driver", r.workDir, append(r.args("driver"), "--config", config))
 			gateway = r.spawnCommand("gateway", r.workDir, append(r.args("gateway"), "--config", config))

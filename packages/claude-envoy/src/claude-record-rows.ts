@@ -35,6 +35,7 @@ export interface ParsedClaudeRecordRow {
   readonly text: string
   readonly card?: { readonly identity: HandledIdentity }
   readonly marks?: readonly string[]
+  readonly isCopy?: true
   readonly at?: number
   readonly noteAt?: number
   readonly isPost?: true
@@ -94,6 +95,7 @@ export function parseClaudeRecordRow(
     text,
     ...(identity === undefined ? {} : { card: { identity } }),
     ...(marks === undefined ? {} : { marks }),
+    ...(object(value["forkedFrom"]) ? { isCopy: true } : {}),
     ...(Number.isFinite(at) ? { at } : {}),
     ...(isOwnNote ? { noteAt: at } : {}),
     ...(isPost ? { isPost } : {}),
@@ -231,10 +233,10 @@ export function createClaudeRecordRows(options: {
   async function refresh(
     sync: readonly RowReference[] = [],
   ): Promise<HostRead<ClaudeRecordSnapshot>> {
-    const addressed = await options.path()
+    const lookedUp = await options.path()
     const metadataPath =
       options.metadataFile ??
-      (addressed === undefined ? undefined : `${resolve(addressed)}.envoy-record-journal`)
+      (lookedUp === undefined ? undefined : `${resolve(lookedUp)}.envoy-record-journal`)
     if (options.journal === undefined && metadataPath === undefined) return { kind: "absent" }
     const update = async (): Promise<HostRead<ClaudeRecordSnapshot>> => {
       let checkpoint: Checkpoint | undefined
@@ -298,6 +300,11 @@ export function createClaudeRecordRows(options: {
           await directory.close()
         }
       }
+      // Another start can note a transcript in the checkpoint after the look above and before this
+      // lock. A transcript that the checkpoint or the cache knows is looked for once more here.
+      const addressed =
+        lookedUp ??
+        (cache !== undefined || checkpoint?.fileId !== undefined ? await options.path() : undefined)
       let fileId: string | undefined
       try {
         if (addressed !== undefined) fileId = await realpath(addressed)

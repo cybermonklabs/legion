@@ -9,6 +9,7 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_CODE,
 } from "@legion/contracts/dispatch-api-limits";
 import { Y } from "@legion/proof-editor/sync-wire";
+import type { JSHandle } from "@playwright/test";
 
 import {
   createProject,
@@ -28,8 +29,10 @@ import {
   documentTransport,
   editorMemory,
   installEditorHandles,
+  placeCaret,
   typeAtEnd,
 } from "./editor";
+import { nextFrames } from "./frames";
 import { inboxPane, selectRow } from "./inbox-pane";
 import {
   keptEditEntry,
@@ -89,7 +92,7 @@ async function breakHistory(id: string, broken: Broken): Promise<void> {
 
 async function rebuild(page: Page, id: string): Promise<void> {
   const origin = new URL(page.url()).origin;
-  const rebuilt = await page.request.post(`${origin}/api/v1/artifacts/${id}/rebuild`, {
+  const rebuilt = await page.request.post(`${origin}/api/v2/artifacts/${id}/rebuilds`, {
     data: {},
     headers: { "Content-Type": "application/json", Origin: origin },
   });
@@ -135,20 +138,33 @@ async function textTimes(id: string, pages: readonly Page[]) {
   };
 }
 
+interface OldPage {
+  readonly editor: JSHandle<Element>;
+  readonly transport: DocumentTransport;
+}
+
+async function oldPage(page: Page, transport: DocumentTransport): Promise<OldPage> {
+  return { editor: await documentEditor(page).evaluateHandle((dom): Element => dom), transport };
+}
+
 async function textStandsOnce(
   id: string,
   pages: readonly Page[],
-  open: readonly DocumentTransport[]
+  old: readonly OldPage[]
 ): Promise<void> {
   await expect
     .poll(
       async () => {
+        const gone = await Promise.all(
+          old.map(({ editor }) => editor.evaluate((dom) => !dom.isConnected))
+        );
         const { markdown, pages: shown, stored } = await textTimes(id, pages);
         const counts = [markdown, stored, ...shown];
         return (
           counts.some((count) => count > 1) ||
-          (counts.every((count) => count === 1) &&
-            open.every((transport) => rebuiltCloses(transport).length > 0) &&
+          (gone.every(Boolean) &&
+            counts.every((count) => count === 1) &&
+            old.every(({ transport }) => rebuiltCloses(transport).length > 0) &&
             (await Promise.all(pages.map((page) => connectedDot(page).isVisible()))).every(Boolean))
         );
       },
@@ -162,7 +178,7 @@ async function textStandsOnce(
     ).toEqual({ markdown: 1, pages: pages.map(() => 1), stored: 1 });
     await sleep(250);
   }
-  for (const transport of open) {
+  for (const { transport } of old) {
     expect(rebuiltCloses(transport), "the server closed the open page as rebuilt").toHaveLength(1);
   }
 }
@@ -192,7 +208,6 @@ for (const broken of HISTORIES) {
   test(`a document rebuilt after ${broken} broke holds its text once when four pages of the old history connect again`, async ({
     browser,
   }) => {
-    test.setTimeout(120_000);
     const document = await savedEditDocument("Rebuilt notes");
     if (broken === "the second of its updates") await editTwice(document.id, "Rebuilt notes");
     const unsentText = "Typed and not sent.";
@@ -221,6 +236,9 @@ for (const broken of HISTORIES) {
       const loadTimes = () =>
         Promise.all(pages.map((page) => page.evaluate(() => performance.timeOrigin)));
       const loaded = await loadTimes();
+      const opened = await Promise.all(
+        [idle, unsent].map(({ page, transport }) => oldPage(page, transport))
+      );
 
       await rebuild(idle.page, document.id);
       for (const { transport } of old) await transport.release();
@@ -234,11 +252,7 @@ for (const broken of HISTORIES) {
           "the page was already visible when its window gained the focus"
         ).toBe("visible");
       }
-      await textStandsOnce(
-        document.id,
-        pages,
-        [idle, unsent].map(({ transport }) => transport)
-      );
+      await textStandsOnce(document.id, pages, opened);
 
       const after = "Written after the rebuild.";
       await editArtifact(
@@ -261,6 +275,58 @@ for (const broken of HISTORIES) {
       await expect(copy).toContainText("This entry may hold the whole text of the document");
       await expect(copy.getByRole("button", { name: "Discard" })).toBeVisible();
       await expect(copy.getByRole("button", { name: "Apply to this document" })).toHaveCount(0);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
+for (const { quote, where } of [
+  { quote: SHOWS, where: "at the end of a line" },
+  { quote: "Written before", where: "inside a line" },
+]) {
+  // SLOW(>=2s): a page holds a cursor in a document whose history breaks, and connects again after its rebuild
+  test(`a page whose cursor stood ${where} writes no key into the rebuilt document until the person clicks into it`, async ({
+    browser,
+  }) => {
+    const document = await savedEditDocument("Rebuilt under a cursor");
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      await installEditorHandles(page);
+      const transport = await documentTransport(page);
+      await openWritable(page, document);
+      await placeCaret(page, "after", quote);
+      await expect(documentEditor(page)).toBeFocused();
+      transport.hold();
+      await transport.sever();
+      await breakHistory(document.id, "its one update");
+      const opened = await oldPage(page, transport);
+      await rebuild(page, document.id);
+      await transport.release();
+      await textStandsOnce(document.id, [page], [opened]);
+      const { markdown } = await getArtifactText(document.id);
+
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await nextFrames(page);
+      await expect(documentEditor(page)).not.toBeFocused();
+      await page.keyboard.type("c2 heldword");
+      await expect(
+        page.getByRole("status").filter({ hasText: "Click into the text to type on" })
+      ).toBeVisible();
+      await expect(page.locator("body")).not.toContainText("heldword");
+      await expect(page.getByRole("dialog")).toHaveCount(0);
+      await expect(
+        page.getByRole("button", { name: /^Priority of .* No priority$/u })
+      ).toBeVisible();
+      expect((await getArtifactText(document.id)).markdown).toBe(markdown);
+
+      await documentEditor(page).getByText(SHOWS).click();
+      await page.keyboard.press("End");
+      await page.keyboard.type(" Typed on.");
+      await expect
+        .poll(async () => (await getArtifactText(document.id)).markdown)
+        .toBe(markdown.replace(SHOWS, `${SHOWS} Typed on.`));
     } finally {
       await alice.close();
     }
@@ -302,7 +368,6 @@ async function editsAfterRebuild(
 test("a page opened after a rebuild edits, goes offline, edits and connects again, also after a second rebuild and where the new text is empty", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const document = await savedEditDocument("Fresh notes");
   const empty = { ...(await savedEditDocument("Emptied notes", "EMPTIED")), shows: "" };
   const alice = await asUser(browser, "alice");
@@ -388,7 +453,6 @@ async function insertRefusedList(page: Page, words: string): Promise<void> {
 test("a copy of the old document that only the tab's memory holds is set aside after a rebuild, unsaved", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const document = await savedEditDocument("Memory notes");
   const taken = "Typed and good.";
   const refused = "A list in a paragraph.";
@@ -510,7 +574,6 @@ test("a page names the saved version that a rebuild started from and says that l
 test("an Inbox pane that fell back to its question while its document could not load shows the rebuilt document when the window gets the focus", async ({
   browser,
 }) => {
-  test.setTimeout(120_000);
   const question = "Which window does the replay read?";
   await createProject({ key: "PANE", name: "Pane rebuild" });
   const decision = async (name: string, words: string) => {
@@ -545,6 +608,8 @@ test("an Inbox pane that fell back to its question while its document could not 
     await expect(documentEditor(page)).toHaveCount(0);
 
     await rebuild(page, broken.id);
+    await expect(failure).toBeVisible();
+    await expect(documentEditor(page)).toHaveCount(0);
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
 
     await expect(documentEditor(page)).toContainText(SHOWS);

@@ -7,6 +7,7 @@ import { type BrowserContext, expect, type Page, type Route, type Worker } from 
 import { devSignInPath } from "./api";
 import type { FakePushSubscription } from "./fake-push";
 import { tabTo } from "./focus";
+import { offerReload } from "./foot-floats";
 import { webDistOf } from "./harness-processes";
 import { afterPress, captureControl, expectRetainedFocus, holdRequests } from "./held-press";
 import {
@@ -23,7 +24,7 @@ import {
 } from "./push-browser-fixture";
 import { type PushRig, pushTest } from "./push-rig";
 import { openInboxFromRail } from "./rail";
-import { failBuildScript } from "./shell";
+import { failBuildScript, openSignOut } from "./shell";
 
 declare global {
   interface Window {
@@ -156,7 +157,7 @@ pushTest(
       await expect(toggle).toBeChecked();
       expect(await rig.sql("select login from push_subscriptions")).toBe("alice");
 
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
       expect(await subscriptionCount(rig)).toBe("0");
       const response = await context.request.get(new URL(devSignInPath("bob"), rig.origin).href, {
@@ -251,7 +252,7 @@ pushTest("sign-out revokes the session when push cleanup is refused", async ({ b
       await route.fulfill({ status: 503, json: { code: "UNAVAILABLE", error: "Try again later" } });
     });
 
-    await page.getByRole("button", { name: "Sign out" }).click();
+    await (await openSignOut(page)).click();
     await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     expect(await rig.sql("select generation from user_sessions where login = 'alice'")).toBe(
       String(Number(generation) + 1)
@@ -295,7 +296,7 @@ pushTest(
         return held.promise;
       });
       try {
-        await page.getByRole("button", { name: "Sign out" }).click();
+        await (await openSignOut(page)).click();
         await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
           timeout: 10_000,
         });
@@ -334,7 +335,7 @@ pushTest(
       const generation = await rig.sql(
         "select generation from user_sessions where login = 'alice'"
       );
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
         timeout: 10_000,
       });
@@ -364,7 +365,7 @@ pushTest(
       await page.route("**/assets/PushBrowser-*.js", (route) => route.abort());
       await page.goto(rig.origin, { waitUntil: "commit" });
       await expect(page.locator("html")).toHaveAttribute("data-push-download-failed", "true");
-      await page.getByRole("button", { name: "Sign out" }).click();
+      await (await openSignOut(page)).click();
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
     } finally {
       await context.close();
@@ -1010,10 +1011,7 @@ pushTest.describe("behind a cookie gate", () => {
         await symlink(join(source, "push-label.js"), join(dest, "push-label.js"));
         await rig.restart(dest);
         await page.clock.setFixedTime(Date.now() + 61_000);
-        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-        await expect(
-          page.getByRole("status", { name: "A new version is available" })
-        ).toBeVisible();
+        await offerReload(page);
         expect(responses.some((row) => row.path === "/api/v2/dashboard-builds")).toBe(true);
         expect(responses.filter((row) => row.fromWorker)).toEqual([]);
         const reload = page.waitForEvent("load");

@@ -47,7 +47,22 @@ func TestWindowGitHubFactReadsRetryGatewayFailures(t *testing.T) {
 		prepare           func(*testing.T, *WindowReconcile, *windowTestGitHub) windowRetryProbe
 	}{
 		{name: "queue-and-default-branch", path: "/graphql", query: "mergeQueue"},
-		{name: "branch-rules", path: "/repos/acme/widgets/rules/branches/main"},
+		// Each decision reads the rules through the shared reader, which retries a gateway's answer
+		// as the pass's reads do.
+		{name: "branch-rules", path: "/repos/acme/widgets/rules/branches/main", prepare: func(t *testing.T, r *WindowReconcile, _ *windowTestGitHub) windowRetryProbe {
+			var rules mergewindow.GitHubReadinessRules
+			return windowRetryProbe{
+				read: func() (err error) {
+					rules, err = r.branchRules().ReadBranchRules(t.Context(), "acme/widgets", "main")
+					return err
+				},
+				verify: func() {
+					if !slices.Equal(rules.Required, []string{"CodeQL", "ci-ok"}) {
+						t.Fatalf("the rules read after the retry = %+v, want the required CodeQL and ci-ok", rules)
+					}
+				},
+			}
+		}},
 		{name: "open-list", path: "/graphql", query: "pullRequests(states:OPEN"},
 		{name: "installation-lookup", path: "/repos/acme/widgets/installation"},
 		{name: "retained-batch", path: "/graphql", query: "p0:pullRequest(number:$n0)", prepare: func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) windowRetryProbe {

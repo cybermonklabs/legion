@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A task wait's deadline now ends the wait, with no message, when Dispatch records the scope of the
+  wait's launch as ended. Before, Dispatch refused that launch and the deadline finished, so the wait
+  stood and held the task's next launch. A wait whose deadline came while its issue was closed, or
+  while a close came between the deadline's read and its launch check, now gets its deadline when the
+  issue opens again. Before, the deadline finished and the wait that was current again had none.
+time: 2026-12-31T08:30:31Z
+custom:
+    Issue: INFRA-3570

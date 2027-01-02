@@ -10,6 +10,9 @@ import (
 // BaseRef and Base name the immediate GitHub merge target; Rules.Ref names the trunk for a
 // native stack. An empty Review is unread; NONE means GitHub explicitly returned null.
 // UNKNOWN is not affirmative conflict evidence. Nil rules or check sets were not read whole.
+// BaseBehindRead marks a Base that is the first parent of GitHub's test merge, a commit in the
+// history of the default branch older than the tip that the read saw: such a result counts only
+// where a result read before a push counts (PullRequest.ReadinessBeforePush), never for a landing.
 type GitHubReadiness struct {
 	Head                string                 `json:"head"`
 	BaseRef             string                 `json:"base_ref"`
@@ -26,6 +29,7 @@ type GitHubReadiness struct {
 	OpenReviewRequests  *int                   `json:"open_review_requests,omitempty"`
 	HeadChecks          *GitHubReadinessChecks `json:"head_checks"`
 	MergeCommit         string                 `json:"merge_commit,omitempty"`
+	BaseBehindRead      bool                   `json:"base_behind_read,omitempty"`
 	MergeChecks         *GitHubReadinessChecks `json:"merge_checks"`
 	ReadAt              time.Time              `json:"read_at"`
 }
@@ -34,7 +38,7 @@ func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
 	o.ReadAt = time.Time{}
 	if o.Rules != nil {
 		rules := *o.Rules
-		rules.ReadAt, rules.PolicyAt = time.Time{}, time.Time{}
+		rules.ReadAt = time.Time{}
 		o.Rules = &rules
 	}
 	return o
@@ -55,14 +59,15 @@ func SameGitHubEvidence(a, b *GitHubReadiness) bool {
 }
 
 // GitHubReadinessRules is the effective branch rule read, including the producer's own check.
-// The admission path, not the observation, decides which required check is its own.
+// The admission path, not the observation, decides which required check is its own. Checks.Version
+// names the rules this read found (BranchRules): the window and the merge bot read the rules again
+// when they decide, and an observation whose rules are not the ones they read then is not current.
 type GitHubReadinessRules struct {
 	Ref      string      `json:"ref"`
 	Required []string    `json:"required"`
 	Checks   BranchRules `json:"checks"`
 	Reviews  ReviewRules `json:"reviews"`
 	ReadAt   time.Time   `json:"read_at,omitzero"`
-	PolicyAt time.Time   `json:"policy_at,omitzero"`
 }
 
 // GitHubReadinessChecks keeps the commit and every observed producer of a required context.

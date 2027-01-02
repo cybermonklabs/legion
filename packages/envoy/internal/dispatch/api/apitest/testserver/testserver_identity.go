@@ -5,8 +5,9 @@ package testserver
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -25,12 +26,12 @@ func identityTestBrokerTokens(options IdentityTestOptions, database *store.Store
 	return options.BrokerTokens(database)
 }
 
-func identityTestInput(t testing.TB, options IdentityTestOptions, brokerTokens *ciphertoken.Verifier) api.IdentityDepsInput {
+func identityTestInput(t testing.TB, options IdentityTestOptions, brokerTokens *ciphertoken.Verifier) access.IdentityDepsInput {
 	agentSecretsTokenFile := ""
 	if options.AgentSecretsURL != "" {
 		agentSecretsTokenFile = apitest.AccountTokenFile(t, apitest.CredentialTestAccountToken)
 	}
-	return api.IdentityDepsInput{
+	return access.IdentityDepsInput{
 		OIDC:                  options.Oidc,
 		BrokerTokens:          brokerTokens,
 		AgentSecretsURL:       options.AgentSecretsURL,

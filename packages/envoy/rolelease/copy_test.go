@@ -4,6 +4,7 @@ import (
 	"errors"
 	"reflect"
 	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -21,6 +22,7 @@ var (
 	fromDispatch = rolelease.Sender{Kind: rolelease.CallerDispatch, Principal: "dispatch"}
 	fromDaemon   = rolelease.Sender{Kind: rolelease.CallerDaemon, Principal: "legion-daemon:ACME", Session: "legion-daemon:ACME"}
 	fromOperator = rolelease.Sender{Kind: rolelease.CallerOperator, Principal: "sam"}
+	fromUnnamed  = rolelease.Sender{Kind: rolelease.CallerUnnamed}
 )
 
 func answers(known map[string]rolelease.Answer) rolelease.Public {
@@ -101,6 +103,7 @@ func TestWhatACopyKeeps(t *testing.T) {
 		{"Dispatch's", toNoSession(fromDispatch), []string{"ACME"}, "notifications.envoy.kept.expired.legion-acme-acme-12-architect"},
 		{"a daemon's", toNoSession(fromDaemon), []string{"ACME"}, "notifications.legion.ACME.reports"},
 		{"an operator's", toNoSession(fromOperator), []string{"ACME"}, ""},
+		{"an unnamed sender's", toNoSession(fromUnnamed), []string{"ACME"}, ""},
 		{"an operator's for a session", message(operatorFor), []string{"ACME"}, "notifications.envoy.notice.ACME.s7"},
 	} {
 		c, err := rolelease.NewCopy(row.m)
@@ -145,14 +148,36 @@ func TestCopiesAreReadWholeOrNotAtAll(t *testing.T) {
 		return c
 	}
 	codec(t, rolelease.EncodeCopy, rolelease.DecodeCopy,
-		[]rolelease.CopyRecord{good, copyOf(t, unplaced), copyOf(t, message(fromDispatch)), copyOf(t, message(fromDaemon)), copyOf(t, message(fromOperator))},
+		[]rolelease.CopyRecord{
+			good, copyOf(t, unplaced), copyOf(t, message(fromDispatch)), copyOf(t, message(fromDaemon)), copyOf(t, message(fromOperator)),
+			copyOf(t, message(fromUnnamed)), copyOf(t, message(rolelease.Sender{Kind: rolelease.CallerUnnamed, Principal: "a-verified-one"})),
+		},
 		map[string]rolelease.CopyRecord{
 			"nothing":                    {},
 			"a sender whom nobody tells": changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "" }),
 			"a digest that is none":      changed(func(c *rolelease.CopyRecord) { c.Digest = "x" }),
 			"a lane with a wildcard":     changed(func(c *rolelease.CopyRecord) { c.NoticeTo = "notifications.>" }),
 			"projects out of order":      changed(func(c *rolelease.CopyRecord) { c.Projects = []string{"CORE", "ACME"} }),
+			"no form of a login's entry": changed(func(c *rolelease.CopyRecord) { c.Login = "CORE" }),
 		})
+	for _, asked := range []string{"login:", "login:ACME,CORE"} {
+		m := message(fromSession, "CORE")
+		m.Login = native.LoginEntry(asked)
+		kept := copyOf(t, m)
+		raw, err := rolelease.EncodeCopy(kept)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if back, err := rolelease.DecodeCopy(raw); err != nil || back.Login != m.Login || !reflect.DeepEqual(back, kept) {
+			t.Errorf("a copy that asks %q comes back as %+v, %v\nfrom %s", asked, back, err, raw)
+		}
+		for _, damaged := range []string{"", "ACME", "login:CORE,ACME", "login:ACME,"} {
+			text := strings.Replace(string(raw), `"login":"`+asked+`"`, `"login":"`+damaged+`"`, 1)
+			if back, err := rolelease.DecodeCopy([]byte(text)); text == string(raw) || !errors.Is(err, rolelease.ErrUnreadable) {
+				t.Errorf("a copy that asks %q instead of %q is read as %+v, %v\nfrom %s", damaged, asked, back, err, text)
+			}
+		}
+	}
 }
 
 func TestWhoSeesACopy(t *testing.T) {
@@ -183,6 +208,36 @@ func TestWhoSeesACopy(t *testing.T) {
 	}
 }
 
+func TestACopyAsksItsReadersLoginToNameAProject(t *testing.T) {
+	service := rolelease.Caller{Kind: rolelease.CallerDispatch, Principal: "dispatch", SeesAll: true}
+	throughEdge := session("s1", "CORE")
+	throughEdge.Ceiling = rolelease.Visibility{Known: true, Projects: []string{"ACME"}}
+	for _, row := range []struct {
+		what  string
+		login native.LoginEntry
+		names []string
+		by    rolelease.Caller
+		want  rolelease.Answer
+	}{
+		{"the login names the public project", "login:CORE", nil, session("s1", "CORE"), rolelease.Yes},
+		{"the login names another project", "login:CORE", nil, session("s1", "ACME"), rolelease.No},
+		{"the login names no project", "login:CORE", nil, session("s1"), rolelease.No},
+		{"the login names one of the two", "login:CORE,ZED", nil, session("s1", "ZED"), rolelease.Yes},
+		{"no login is enough", "login:", nil, session("s1", "ACME", "CORE", "ZED"), rolelease.No},
+		{"an entry in no known form", "CORE", nil, session("s1", "CORE"), rolelease.No},
+		{"a private project beside the entry, and the login names the entry's alone", "login:CORE", []string{"HIDE"}, session("s1", "CORE"), rolelease.No},
+		{"a private project beside the entry, and the login names that one alone", "login:CORE", []string{"HIDE"}, session("s1", "HIDE"), rolelease.No},
+		{"a private project beside the entry, and the login names both", "login:CORE", []string{"HIDE"}, session("s1", "CORE", "HIDE"), rolelease.Yes},
+		{"a service that sees every project and names none", "login:CORE", nil, service, rolelease.No},
+		{"a project that the edge listener does not serve", "login:CORE", nil, throughEdge, rolelease.No},
+	} {
+		public := answers(map[string]rolelease.Answer{"ACME": rolelease.Yes, "CORE": rolelease.Yes, "ZED": rolelease.Yes, "HIDE": rolelease.No})
+		if got := rolelease.MaySee(rolelease.Mentions{Projects: row.names, Placed: true, Login: row.login}, row.by, public); got != row.want {
+			t.Errorf("%s: %v, want %v", row.what, got, row.want)
+		}
+	}
+}
+
 func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 	for _, row := range []struct {
 		what    string
@@ -205,7 +260,9 @@ func TestWhatASenderIsToldOfAnEnd(t *testing.T) {
 			t.Errorf("%s: the listener refuses the id %s on %s", row.what, n.ID, n.Subject)
 		}
 	}
-	if n, told := rolelease.NoticeOf(copyOf(t, message(fromOperator)), rolelease.EndExpired); told {
-		t.Errorf("an operator without a session is told %+v", n)
+	for _, from := range []rolelease.Sender{fromOperator, fromUnnamed} {
+		if n, told := rolelease.NoticeOf(copyOf(t, message(from)), rolelease.EndExpired); told {
+			t.Errorf("a %s without a session is told %+v", from.Kind, n)
+		}
 	}
 }

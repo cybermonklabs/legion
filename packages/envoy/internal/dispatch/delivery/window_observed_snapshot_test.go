@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package delivery
 
 import (
@@ -12,15 +14,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type eligibilityAuditStore struct {
-	windowStore
+	store.Snapshots
 	legacy []string
 }
 
-func (s *eligibilityAuditStore) BeginTx(ctx context.Context, opts pgx.TxOptions) (pgx.Tx, error) {
-	tx, err := s.windowStore.BeginTx(ctx, opts)
+func (s *eligibilityAuditStore) Snapshot(ctx context.Context) (pgx.Tx, error) {
+	tx, err := s.Snapshots.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -31,6 +34,8 @@ type eligibilityAuditTx struct {
 	pgx.Tx
 	queries *[]string
 }
+
+func (tx eligibilityAuditTx) Unwrapped() pgx.Tx { return tx.Tx }
 
 func (tx eligibilityAuditTx) audit(sql string) {
 	for _, legacy := range []string{"pull_request_reviews", "approval_check_name", "merge_window_code_owners", "pull_request_window_files"} {
@@ -76,8 +81,8 @@ func TestObservedWindowSnapshotSkipsLegacyEligibilityReads(t *testing.T) {
 	}
 	primeReadiness(t, r)
 
-	audit := &eligibilityAuditStore{windowStore: r.pool}
-	tx, err := audit.BeginTx(ctx, windowSnapshotTx)
+	audit := &eligibilityAuditStore{Snapshots: r.pool}
+	tx, err := audit.Snapshot(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

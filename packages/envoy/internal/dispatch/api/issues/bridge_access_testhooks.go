@@ -8,5 +8,3 @@ package issues
 var FindWrittenNodeForTest = findWrittenNode
 
 var PointerEndForTest = pointerEnd
-
-var RefuseUncoveredCheckForTest = RefuseUncoveredCheck
