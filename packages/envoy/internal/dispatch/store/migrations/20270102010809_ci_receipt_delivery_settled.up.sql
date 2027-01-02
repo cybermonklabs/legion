@@ -42,11 +42,11 @@ begin
             or (old.answered_status_created_at is not null and (d.status_created_at < old.answered_status_created_at
                 or (d.status_created_at = old.answered_status_created_at
                     and (d.status_id is null or old.answered_status_id is null or d.status_id <= old.answered_status_id)))));
-    return null;
+    return old;
 end $$;
 revoke execute on function ci_receipt_debts_settle() from public;
 
-create trigger ci_receipt_debts_settle after delete on ci_receipt_debts
+create trigger ci_receipt_debts_settle before delete on ci_receipt_debts
     for each row when (old.raw_seq <= old.answered_through)
     execute function ci_receipt_debts_settle();
 
