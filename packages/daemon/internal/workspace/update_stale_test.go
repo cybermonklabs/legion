@@ -166,12 +166,14 @@ func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 		want      []string
 		refetched bool
 		outside   bool
+		reopens   bool
 	}{
 		{
 			name:      "the second try fails",
 			answers:   []string{lacked, "Error: the second cause"},
 			want:      []string{lacked, "the second try, with the clone up to date, failed", "Error: the second cause"},
 			refetched: true,
+			reopens:   true,
 		},
 		{
 			name:      "the fetch fails outside the volume",
@@ -193,23 +195,28 @@ func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 			name:    "control: the id is not whole",
 			answers: []string{lackedPrefix},
 			want:    []string{lackedPrefix},
+			reopens: true,
 		},
 		{
 			name:    "control: a different Jujutsu refusal",
 			answers: []string{"Error: sibling operation"},
 			want:    []string{"Error: sibling operation"},
+			reopens: true,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			run := newLocalRunner(t)
 			req := provisionRequest(t)
+			var logged []string
+			req.Log = func(line string) { logged = append(logged, line) }
 			req.Source = ForIssuePod(staticToken(testInstallationToken), t.TempDir(), "", "", newTestClock(), 0, procgroup.NoReaper, req.Log)
-			if _, err := Provision(t.Context(), run, req); err != nil {
+			working, err := Provision(t.Context(), run, req)
+			if err != nil {
 				t.Fatalf("first provision: %v", err)
 			}
 			tries, fetched, refetched := 0, false, false
-			_, err := Provision(t.Context(), answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
+			reopened, err := Provision(t.Context(), answeringRunner{Runner: run, answer: func(command Command) (Result, bool) {
 				switch {
 				case slices.Contains(command.Argv, "debug") && slices.Contains(command.Argv, "working-copy") && tries < len(tc.answers):
 					tries++
@@ -221,10 +228,24 @@ func TestProvisionRetriesOnlyWhenItCannotReadAFullObject(t *testing.T) {
 				}
 				return Result{}, false
 			}}, req)
-			if err == nil {
-				t.Fatal("the second provision succeeded")
+			var said string
+			if tc.reopens {
+				if err != nil || reopened.Dir != working.Dir {
+					t.Fatalf("the issue did not reopen after the repair failure: %q (%v)", reopened.Dir, err)
+				}
+				for _, line := range logged {
+					if strings.Contains(line, "after a Jujutsu repair failed") {
+						said = line
+						break
+					}
+				}
+			} else {
+				if err == nil {
+					t.Fatal("the second provision succeeded despite the clone fetch failure")
+				}
+				said = err.Error()
 			}
-			said, from := err.Error(), 0
+			from := 0
 			for _, want := range tc.want {
 				at := strings.Index(said[from:], want)
 				if at < 0 {
@@ -778,16 +799,7 @@ func TestProvisionRecoversCollectedMerges(t *testing.T) {
 					t.Errorf("the recovered merge's evolution %v lacks its original revision %s", revisions, merge)
 				}
 			}
-			after := readRecoveredFiles(t, copy.Dir)
-			if len(after) != len(files) {
-				t.Errorf("the working copy has %d files after launch, want %d", len(after), len(files))
-			}
-			for path, want := range files {
-				got, ok := after[path]
-				if !ok || got.body != want.body || got.info.Mode() != want.info.Mode() || !os.SameFile(want.info, got.info) {
-					t.Errorf("the launch changed the bytes, inode, or mode of %s", path)
-				}
-			}
+			assertRecoveredFiles(t, copy.Dir, files)
 		})
 	}
 }

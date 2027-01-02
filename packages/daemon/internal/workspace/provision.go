@@ -134,22 +134,65 @@ func updateCopyAndClone(ctx context.Context, run Runner, request Request, worksp
 		return nil
 	}
 	problem := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log, beforeJoin)
-	if problem == nil {
+	repairFailed := problem != nil
+	if !repairFailed {
 		problem = updateClone(ctx, run, request, workspace, steps, false)
 	}
-	if problem == nil || !lacksObject(problem.Error()) {
+	if problem == nil {
+		return nil
+	}
+	if lacksObject(problem.Error()) {
+		if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err == nil && cloned {
+			request.Log("the shared clone lacks an object; fetching its history and trying once more: " + flatLine(problem))
+			if err := updateClone(ctx, run, request, workspace, steps, true); err != nil {
+				return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", problem, err)
+			}
+			err := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log, beforeJoin)
+			if err == nil {
+				return nil
+			}
+			problem = fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", problem, err)
+			repairFailed = true
+		}
+	}
+	if !repairFailed || ctx.Err() != nil {
 		return problem
 	}
-	if cloned, err := pathExists(filepath.Join(workspace.Clone, ".jj")); err != nil || !cloned {
-		return problem
+	return reopenIssueCopyAfterRepair(ctx, run, request, workspace, problem)
+}
+
+func reopenIssueCopyAfterRepair(ctx context.Context, run Runner, request Request, workspace Workspace, problem error) error {
+	mismatch := func(err error) error {
+		return fmt.Errorf("checkout mismatch for issue %s in %s: %w", request.Issue, workspace.Dir, err)
 	}
-	request.Log("the shared clone lacks an object; fetching its history and trying once more: " + flatLine(problem))
-	if err := updateClone(ctx, run, request, workspace, steps, true); err != nil {
-		return fmt.Errorf("%w\nbringing the clone up to date for a second try failed: %w", problem, err)
+	if taskCheckoutLayoutMismatch(problem) {
+		return mismatch(problem)
 	}
-	if err := updateRetainedWorkspace(ctx, run, workspace, steps, request.Log, beforeJoin); err != nil {
-		return fmt.Errorf("%w\nthe second try, with the clone up to date, failed: %w", problem, err)
+	if _, err := CheckedOut(ctx, run, workspace); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return mismatch(errors.Join(err, problem))
 	}
+	copy := staleWorkspace{ctx, run, workspace}
+	revision := ""
+	if recorded, err := copy.checkoutOperation(); err == nil {
+		revision, _ = copy.commitAt(recorded)
+	}
+	if !commitid.Valid(revision) {
+		revision, _ = copy.read("log", "--no-graph", "-r", "present(@)", "-T", "commit_id")
+	}
+	if !commitid.Valid(revision) {
+		revision, _ = copy.worktreeGit("rev-parse", "--verify", "HEAD")
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	at := " at commit " + revision
+	if !commitid.Valid(revision) {
+		at = " with its recorded revision unavailable"
+	}
+	request.Log(fmt.Sprintf("%s: reopening working copy %s%s after a Jujutsu repair failed: %s", request.Issue, workspace.Dir, at, flatLine(problem)))
 	return nil
 }
 

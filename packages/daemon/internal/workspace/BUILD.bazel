@@ -101,6 +101,7 @@ go_test(
         "gittrace_test.go",
         "gitworktree_test.go",
         "isolation_test.go",
+        "issue_recovery_test.go",
         "keptdownload_test.go",
         "merged_heads_test.go",
         "origin_github_test.go",
