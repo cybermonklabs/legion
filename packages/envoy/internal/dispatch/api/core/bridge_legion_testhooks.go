@@ -24,10 +24,6 @@ func DeliveryHubNotePayloadForTest(v *deliveryHubNote) string { return v.payload
 
 func DeliveryLiveSpecIssueForTest(v *deliveryLiveSpec) string { return v.issue }
 
-func DeliverySubscriptionReaderEpochForTest(v *DeliverySubscription) *<-chan struct{} {
-	return &v.ReaderEpoch
-}
-
 type GoingMutationKeyForTest = GoingMutationKey
 
 const ReportSessionRefusalForTest = reportSessionRefusal

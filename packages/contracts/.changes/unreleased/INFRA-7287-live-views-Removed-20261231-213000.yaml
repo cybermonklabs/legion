@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  `DeliveryLiveView` is a `legion` or a `legion_issue` view alone: the live socket no longer serves `timeline`, `measures` and `pipeline`. `DeliveryLiveWindow`, `DeliveryLiveFreshness`, the item, map and count types of a delta and the response types of the three views are gone. `items`, `maps` and `counts` stay on `DeliveryLiveRevs` and `DeliveryLiveDelta`, always empty.
+  `DeliveryLiveView` is a `legion_issue` view alone: the live socket no longer serves `timeline`, `measures` and `pipeline`. `DeliveryLiveWindow`, `DeliveryLiveFreshness`, the item, map and count types of a delta and the response types of the three views are gone. `items`, `maps` and `counts` stay on `DeliveryLiveRevs` and `DeliveryLiveDelta`, always empty.
 time: 2026-12-31T21:30:00Z
 custom:
   Issue: INFRA-7287

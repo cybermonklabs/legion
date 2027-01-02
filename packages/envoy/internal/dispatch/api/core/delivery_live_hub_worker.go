@@ -112,10 +112,9 @@ func (g *hubGeneration) nextWakeLocked() (time.Time, bool) {
 }
 
 type deliveryViewRead struct {
-	body              deliveryLiveEncoded
-	issues, ancestors map[string]struct{}
-	times             deliveryRecomputeTimes
-	marks             map[string]int
+	body  deliveryLiveEncoded
+	times deliveryRecomputeTimes
+	marks map[string]int
 }
 
 func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause string) {
@@ -163,12 +162,11 @@ func (h *DeliveryHub) recompute(g *hubGeneration, view *deliveryView, cause stri
 		view.lastDirty, view.notBefore = now, now.Add(deliveryLiveRetry)
 		view.countMark(deliveryMarkRetry)
 	default:
-		view.body, view.issues, view.ancestors = &read.body, read.issues, read.ancestors
+		view.body = &read.body
 		sending := time.Now()
 		sent = h.sendLocked(g, view, checked, now)
 		read.times.diff = time.Since(sending)
 	}
-	h.recheckHeardLocked(g, view, now)
 	subscribers := len(view.subs)
 	h.mu.Unlock()
 	h.finishRecompute(spec, cause, started, subscribers, sent, read.times, read.marks)
@@ -194,16 +192,14 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	}
 	h.hooks.note(deliveryHubNote{what: "recompute position", view: spec.key})
 	h.mu.Lock()
-	view.reading = true
 	for sub := range view.subs {
 		sub.awaitsRead = false
 	}
 	view.dirty, view.immediate = false, false
 	read.marks, view.marks = view.marks, nil
 	h.mu.Unlock()
-	now := h.Clock.Now()
-	body, err := spec.classes().read(h, ctx, spec, now, &read)
-	read.times.read = time.Since(started) - read.times.compute
+	body, err := spec.classes().read(h, ctx, spec)
+	read.times.read = time.Since(started)
 	if err != nil {
 		return read, err
 	}
@@ -213,24 +209,7 @@ func (h *DeliveryHub) read(g *hubGeneration, view *deliveryView, spec deliveryLi
 	return read, err
 }
 
-func (h *DeliveryHub) readLegionBoardView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
-	ctx, content := spec.heldTo(WithHeldViewer(ctx, *model.ServerViewer)), h.contentPool(spec)
-	if _, err := h.Server.LoadProject(ctx, content, spec.project); err != nil {
-		return nil, err
-	}
-	board, err := h.Server.ReadLegionBoard(ctx, content, spec.project, spec.visible, now)
-	if err != nil {
-		return nil, err
-	}
-	read.issues, read.ancestors = board.issueKeys(), board.ancestors()
-	computing := time.Now()
-	body := LegionBoardCompute(board, now)
-	read.times.compute = time.Since(computing)
-	read.times.board = board.times
-	return body, nil
-}
-
-func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec, now time.Time, read *deliveryViewRead) (any, error) {
+func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLiveSpec) (any, error) {
 	ctx = spec.heldTo(ctx)
 	answer, err := h.Server.ReadLegionIssue(ctx, h.contentPool(spec), spec.issue, nil)
 	if err != nil {
@@ -240,18 +219,14 @@ func (h *DeliveryHub) readLegionIssueView(ctx context.Context, spec deliveryLive
 }
 
 type deliveryRecomputeTimes struct {
-	read, compute, encode, revision, diff time.Duration
-	board                                 legionBoardReadTimes
+	read, encode, revision, diff time.Duration
 }
 
 func (h *DeliveryHub) finishRecompute(spec deliveryLiveSpec, cause string, started time.Time, subscribers, sent int, times deliveryRecomputeTimes, marks map[string]int) {
 	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
-	board := times.board
-	other := times.read - board.cards - board.priority - board.telemetry
-	log.Printf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d subscribers=%d sent=%d read_ms=%.1f compute_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f read_cards_ms=%.1f read_priority_ms=%.1f read_telemetry_ms=%.1f read_wait_ms=%.1f read_other_ms=%.1f marks=%s",
+	log.Printf("dispatch: delivery live recompute view=%s cause=%s elapsed_ms=%d subscribers=%d sent=%d read_ms=%.1f encode_ms=%.1f revision_ms=%.1f diff_ms=%.1f marks=%s",
 		spec.kind, cause, time.Since(started).Milliseconds(), subscribers, sent,
-		ms(times.read), ms(times.compute), ms(times.encode), ms(times.revision), ms(times.diff),
-		ms(board.cards), ms(board.priority), ms(board.telemetry), ms(board.wait), ms(other),
+		ms(times.read), ms(times.encode), ms(times.revision), ms(times.diff),
 		recomputeMarks(marks))
 	h.hooks.note(deliveryHubNote{what: "recompute end", view: spec.key, cause: cause})
 }

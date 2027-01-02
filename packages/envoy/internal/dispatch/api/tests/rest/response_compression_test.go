@@ -262,11 +262,11 @@ func TestADownloadIsNotCompressed(t *testing.T) {
 func TestTheLiveSocketUpgradesForACallerThatTakesGzip(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	apitest.SeedLegionStates(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	header := apitest.AsUser("alice")
 	header.Set("Accept-Encoding", "gzip")
 	client := rig.DialBuild(t, "dev", header)
-	client.Send(t, testserver.DeliverySubscribe("live", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("live", testserver.LegionIssueView("HUB-4")))
 	client.Snapshot(t, "live")
 }
 

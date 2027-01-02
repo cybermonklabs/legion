@@ -20,8 +20,6 @@ var ServerQueueApprovalReviewsForTest = func(s *server, ctx context.Context, tx 
 	return documentkit.Of(s.Server).QueueApprovalReviews(ctx, tx, ledger, artifact, request, document, state, actor, reason, askID)
 }
 
-var ServerReadLegionBoardForTest = (*server).ReadLegionBoard
-
 func ServerSlowWritesForTest(v *server) *sync.Map { return &v.Hooks.SlowWrites }
 
 var ServerRouteLayersForTest = (*server).routeLayers

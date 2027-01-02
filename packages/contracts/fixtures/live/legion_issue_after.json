@@ -1,0 +1,47 @@
+{
+  "type": "snapshot",
+  "sub": "legion-issue-1",
+  "seq": "0",
+  "changed_at": null,
+  "body": {
+    "issue": "ACME-2",
+    "project": "ACME",
+    "configured": true,
+    "state": {
+      "phase": "reviewing",
+      "phase_since": "2026-10-03T01:29:00Z",
+      "phase_start_seen": true,
+      "roles": [
+        {
+          "role": "reviewer",
+          "state": "working",
+          "in_turn": true
+        }
+      ],
+      "slot": 0,
+      "waiting_line": null,
+      "blocked_by": [],
+      "needs": [],
+      "waiting_on": null
+    },
+    "read": {
+      "at": "2026-10-03T01:29:30Z",
+      "ok": true,
+      "error": null
+    },
+    "runs_revision": 7
+  },
+  "revs": {
+    "items": {},
+    "maps": {},
+    "counts": {},
+    "fields": {
+      "configured": "5b5c98ef514dbfa5",
+      "issue": "f611b2e3d5ba8f5a",
+      "project": "5d73b467ffbc21f7",
+      "read": "7f5689813a582cc6",
+      "runs_revision": "af63aa4c86019796",
+      "state": "7cc981457dee42df"
+    }
+  }
+}

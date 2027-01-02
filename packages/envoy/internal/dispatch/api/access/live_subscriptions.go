@@ -72,7 +72,7 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 	}
 	kind := frame.View.Kind
 	switch kind {
-	case "timeline", "measures", "pipeline":
+	case "timeline", "measures", "pipeline", "legion":
 		socket.Send(core.LiveRefusal(sub, apicode.UnknownView, "Dispatch no longer serves the view "+strconv.Quote(kind)))
 		return
 	}
@@ -125,9 +125,6 @@ func (s *Server) subscribeLive(socket *core.LiveSocket, frame LiveSubscribe) {
 		}
 		caller.Viewer = &viewer
 		subscription := core.DeliverySubscription{Sub: sub, View: frame.View.DeliveryLiveView, Resume: deliveryResume, Caller: caller, ReaderEpoch: readerEpoch}
-		if kind == core.LegionBoardView {
-			subscription.Visible = viewer.Sees
-		}
 		if s.DeliveryHub.Subscribe(socket, subscription) {
 			socket.Subs[sub] = &core.LiveSub{}
 		}

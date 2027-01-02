@@ -24,7 +24,6 @@ type liveFrame struct {
 		Type     string `json:"type"`
 		IssueKey string `json:"issue_key"`
 	}
-	titles map[string]string
 }
 
 type liveFrames struct {
@@ -75,23 +74,10 @@ func (l *liveFrames) read() error {
 		Type  string          `json:"type"`
 		Sub   string          `json:"sub"`
 		Event json.RawMessage `json:"event"`
-		Set   struct {
-			Columns []struct {
-				Cards []struct {
-					Key   string `json:"key"`
-					Title string `json:"title"`
-				} `json:"cards"`
-			} `json:"columns"`
-		} `json:"set"`
 	}
 	frame := liveFrame{at: time.Now()}
 	if json.Unmarshal(message, &read) == nil {
-		frame.kind, frame.sub, frame.titles = read.Type, read.Sub, map[string]string{}
-		for _, column := range read.Set.Columns {
-			for _, card := range column.Cards {
-				frame.titles[card.Key] = card.Title
-			}
-		}
+		frame.kind, frame.sub = read.Type, read.Sub
 		if read.Type == "event" {
 			_ = json.Unmarshal(read.Event, &frame.event)
 		}

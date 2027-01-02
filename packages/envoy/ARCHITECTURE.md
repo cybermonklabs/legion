@@ -2272,7 +2272,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - Only the triggers that fill them write `artifacts.ref_key` and the `search` columns.
 
 - Row-level security on `issues` is enabled without `FORCE`, with two all-command policies: the role `dispatch_app` reads and writes only projects named by `dispatch_viewer_projects()`, and every other database login keeps its access through `not (select dispatch_request_role())`.
-  The events view and the two Legion views of a live socket read content on a server's request pool for a reader who does not see every row.
+  The events view and the Legion view of a live socket read content on a server's request pool for a reader who does not see every row.
   What decides about a row, and what all views share, stays with the owner.
   The document socket reads all as the owner, because all sockets of a document share its text.
   A route whose declaration sets `OnRequestPool` reads and writes there for each of its callers.
@@ -4265,7 +4265,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The GitHub proxy (`/api/github/rest/`, `internal/dispatch/githubapi`) answers a path that names something hidden with the bytes that GitHub gives for something that does not exist, and a path in a repository that is hidden whole as it does where the App is not installed (`answeredUnseen`).
   It judges a pull request or an issue before it asks GitHub and again by GitHub's answer (`answeredSightOfNumber`): GitHub answers the old name of a renamed repository, and the old number of a transferred issue, with what stands under the new one.
 
-- While no project is private, all readers with no limit of their own share one live view of a Legion board or issue (`legion`, `legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
+- While no project is private, all readers with no limit of their own share one live view of an issue's Legion state (`legion_issue`; `deliveryLiveSpec.forReader`, `internal/dispatch/api/core/delivery_live_hub.go`).
   While one is private, and always for a limited member or a credential for some projects, each person or credential has a view of its own, which all its pages share.
   Before a body is read, and again before it is sent, the hub asks what each subscriber sees.
   After an access notice it asks for every open view at once.
@@ -4273,8 +4273,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A subscriber whose sight changed otherwise goes on in the view of what it sees now and gets it whole, because a delta from the old view would name what it no longer sees.
   Where access has changed again since the hub asked, that subscriber waits for the next read of the view, as one that joins does: what the hub learned can be out of date.
   The log of the deliveries has the changes of every project, so a subscriber who misses one is told `0` for its position and no time for its last change.
-  For a reader who does not see every row, the build of a view reads its cards, titles and waits on the request pool, as that reader (`contentPool`).
-  Which issue keys a view may name, what places a card, how many facts an issue's runs have and the priority of an issue, which can come from a hidden one, are read as the tables' owner, because a hidden row would change these answers for a row that the reader sees.
+  For a reader who does not see every row, the build of a view runs `ReadLegionIssue` on the request pool, as that reader (`contentPool`).
+  Which issue keys a view may name and how many facts an issue's runs have are read as the tables' owner, because a hidden row would change these answers for a row that the reader sees.
   A view of a reader who sees every row takes no connection of the request pool.
 
 - The reconcile's last error and the time of the last GitHub event can tell of any project, so `GET /api/v2/settings/delivery` gives a reader who misses a project a fixed sentence in place of the error's words, and no time.

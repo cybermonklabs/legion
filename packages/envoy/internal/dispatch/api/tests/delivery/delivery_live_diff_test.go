@@ -19,94 +19,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 var liveLegionAt = time.Date(2026, 10, 3, 0, 0, 0, 0, time.UTC)
 
-func liveLegionBoard(at time.Time, started bool) core.LegionBoardResponseForTest {
-	grown := at.Sub(liveLegionAt).Minutes()
-	cards := map[string][]core.LegionBoardCardForTest{
-		legion.ColumnImplementing: {{
-			Key: "ACME-2", Title: "The implementer's child", Priority: new(1), ResolvedPriority: new(1),
-			Phase: legion.PhaseImplementing, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Slot: new(0),
-			Roles: []string{"implementer"}, BlockedBy: []string{}, Needs: []string{}, SlotUse: new(legion.SlotUseWorking), Tree: "ACME-1",
-		}},
-		legion.ColumnAwaitingChildren: {{
-			Key: "ACME-1", Title: "The parent waiting on its child", Priority: new(1), ResolvedPriority: new(1),
-			Phase: legion.PhaseAwaitingChildren, PhaseSince: new(liveLegionAt.Add(-4 * time.Hour)), Roles: []string{},
-			BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
-			Waiting: &core.LegionBoardWaitingForTest{
-				Reason: legion.WaitingBlocked, Since: new(liveLegionAt.Add(-4 * time.Hour)),
-				BlockedBy: []string{"ACME-2"}, Needs: []string{"ACME-2"},
-			},
-			Tree: "ACME-1",
-		}},
-	}
-	queued := core.LegionBoardCardForTest{
-		Key: "ACME-3", Title: "The queued root", Priority: new(2), ResolvedPriority: new(2),
-		Phase: legion.PhaseAdmitted, PhaseSince: new(liveLegionAt.Add(-3 * time.Hour)), Roles: []string{},
-		BlockedBy: []string{}, Needs: []string{}, Tree: "ACME-3",
-	}
-	segments := []telemetry.IssueSegment{
-		{Project: "ACME", IssueKey: "ACME-1", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: new(120.0), ComputedAt: new(liveLegionAt.Add(-10 * time.Minute))},
-		{Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Kind: "stage", Segment: "implementing", Segments: 1, Minutes: new(180 + grown), Open: 1, ComputedAt: new(liveLegionAt.Add(-10 * time.Minute))},
-	}
-	slots := 1
-	if started {
-		queued.Slot, queued.Roles, queued.SlotUse = new(1), []string{"architect"}, new(legion.SlotUseWorking)
-		cards[legion.ColumnDesign] = []core.LegionBoardCardForTest{queued}
-		segments = append(segments, telemetry.IssueSegment{
-			Project: "ACME", IssueKey: "ACME-3", IssueType: "task", Kind: "stage", Segment: "design", Segments: 1, Minutes: new(15.0), Open: 1, ComputedAt: new(at.Add(-time.Minute)),
-		})
-		slots = 2
-	} else {
-		queued.WaitingPlace = new(1)
-		queued.Waiting = &core.LegionBoardWaitingForTest{Reason: legion.WaitingReady, Since: new(liveLegionAt.Add(-3 * time.Hour)), BlockedBy: []string{}, Needs: []string{}}
-		cards[legion.ColumnQueue] = []core.LegionBoardCardForTest{queued}
-	}
-	columns := make([]core.LegionBoardColumnForTest, 0, len(legion.Columns))
-	for _, column := range legion.Columns {
-		held := cards[column.ID]
-		if held == nil {
-			held = []core.LegionBoardCardForTest{}
-		}
-		columns = append(columns, core.LegionBoardColumnForTest{ID: column.ID, Label: core.LegionBoardColumnLabelsForTest[column.ID], Cards: held})
-	}
-	header := core.LegionBoardHeaderForTest{
-		SlotsInUse: slots, SlotCap: new(3), Trees: 2, QueueLength: len(cards[legion.ColumnQueue]),
-		ReadAt: new(at.Add(-30 * time.Second)), ReadOK: true,
-	}
-	numbers := core.LegionBoardTelemetryForTest{
-		State:    core.TelemetryConfiguredForTest,
-		Window:   delivery.DeliveryWindowView{From: at.AddDate(0, 0, -core.LegionBoardTelemetryDaysForTest), To: at},
-		Segments: segments,
-		Stages: []telemetry.IssueStage{{
-			Project: "ACME", IssueKey: "ACME-2", IssueType: "task", Stage: "implementing", Visits: 2, OpenVisits: 1,
-			Minutes: new(45.0), SendBacks: 1, RepeatVisits: 1, RepeatMinutes: new(0.0), OpenSince: new(liveLegionAt.Add(-3 * time.Hour)), ComputedAt: new(liveLegionAt.Add(-10 * time.Minute)),
-		}},
-		StageStats: []telemetry.StageStat{{
-			Project: "ACME", IssueType: "task", Kind: "stage", Segment: "implementing", Ended: 4,
-			P50Minutes: new(90.0), P90Minutes: new(240.0), Hours: new(9.5), Share: new(0.5),
-		}},
-		TypeSummaries: []telemetry.TypeSummary{{
-			Project: "ACME", IssueType: "task", Finished: 4, FinishedLast7Days: 4, P50HoursToFinish: new(20.0),
-			P90HoursToFinish: new(48.0), OpenVisits: 2, OldestOpenVisitMinutes: new(240.0), OpenVisitMinutes: []float64{240, 180},
-			LargestSegment: new("implementing"), LargestShare: new(0.5),
-		}},
-	}
-	return core.LegionBoardResponseForTest{
-		Project: "ACME", Header: header, Columns: columns, Telemetry: numbers,
-		Settings: map[string]json.RawMessage{"max_slots": json.RawMessage(`3`)}, ComputedAt: at,
+func liveLegionIssue(phase string, since time.Time, role string, readAt time.Time) core.LegionIssueResponse {
+	return core.LegionIssueResponse{
+		Issue: "ACME-2", Project: "ACME", Configured: true, RunsRevision: 7,
+		State: &core.LegionIssueStateForTest{
+			Phase: phase, PhaseSince: since, PhaseStartSeen: true, Roles: []legion.RoleClaim{{Role: role, State: "working", InTurn: true}},
+			Slot: new(0), BlockedBy: []string{}, Needs: []string{},
+		},
+		Read: &core.LegionIssueReadForTest{At: readAt, OK: true},
 	}
 }
 
 func liveDiff(t *testing.T, held, next core.DeliveryLiveEncodedForTest) (core.DeliveryLiveDelta, bool) {
 	t.Helper()
 	delta, ok := core.DiffDeliveryBodyForTest(next, core.DeliveryLiveEncodedRevsForTest(&held))
-	if got, want := testserver.LiveComparable(t, testserver.LiveApply(t, held, delta)), testserver.LiveComparable(t, next); !reflect.DeepEqual(got, want) {
+	if got, want := testserver.LiveApply(t, held, delta), testserver.LiveDecoded(t, next); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the delta does not land on the next body:\napplied: %v\nnext:    %v", got, want)
 	}
 	if got, want := liveRevsAfter(held, delta), core.DeliveryLiveEncodedRevsForTest(&next); !reflect.DeepEqual(got, want) {
@@ -121,29 +53,24 @@ func liveRevsAfter(held core.DeliveryLiveEncodedForTest, delta core.DeliveryLive
 	return core.DeliveryLiveRevs{Fields: fields}
 }
 
-func TestABoardReadAgainWithNothingMovedSendsNothing(t *testing.T) {
+func TestAnIssueReadAgainWithNothingMovedSendsNothing(t *testing.T) {
 	t.Parallel()
-	board := liveLegionBoard(liveLegionAt, false)
-	held := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, board)
-	if delta, ok := liveDiff(t, held, testserver.MustEncodeLive(t, core.LegionBoardViewForTest, board)); ok {
-		t.Fatalf("an unchanged board sent %+v", delta)
-	}
-	board.ComputedAt = liveLegionAt.Add(5 * time.Minute)
-	board.Telemetry.Window.To = board.ComputedAt
-	if delta, ok := liveDiff(t, held, testserver.MustEncodeLive(t, core.LegionBoardViewForTest, board)); ok {
-		t.Errorf("a board read again five minutes later, with nothing else moved, sent %+v", delta)
+	issue := liveLegionIssue(legion.PhaseImplementing, liveLegionAt, "implementer", liveLegionAt)
+	held := testserver.MustEncodeLive(t, core.LegionIssueViewForTest, issue)
+	if delta, ok := liveDiff(t, held, testserver.MustEncodeLive(t, core.LegionIssueViewForTest, issue)); ok {
+		t.Fatalf("an unchanged issue sent %+v", delta)
 	}
 }
 
 func TestAPageThatHoldsARevisionOfEachFieldIsSentOnlyTheOnesThatMoved(t *testing.T) {
 	t.Parallel()
-	board := liveLegionBoard(liveLegionAt, false)
-	page := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, board)
-	board.Settings = map[string]json.RawMessage{"max_slots": json.RawMessage(`4`)}
-	now := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, board)
+	issue := liveLegionIssue(legion.PhaseImplementing, liveLegionAt, "implementer", liveLegionAt)
+	page := testserver.MustEncodeLive(t, core.LegionIssueViewForTest, issue)
+	issue.RunsRevision++
+	now := testserver.MustEncodeLive(t, core.LegionIssueViewForTest, issue)
 	delta, ok := liveDiff(t, page, now)
-	if set := slices.Sorted(maps.Keys(delta.Set)); !ok || !slices.Equal(set, []string{"settings"}) {
-		t.Fatalf("a board whose settings alone moved sets %v, want the settings alone", set)
+	if set := slices.Sorted(maps.Keys(delta.Set)); !ok || !slices.Equal(set, []string{"runs_revision"}) {
+		t.Fatalf("an issue whose runs alone moved sets %v, want the runs' revision alone", set)
 	}
 	if more, ok := core.DiffDeliveryBodyForTest(now, liveRevsAfter(page, delta)); ok {
 		t.Errorf("after the delta the page is sent %+v more", more)
@@ -151,10 +78,10 @@ func TestAPageThatHoldsARevisionOfEachFieldIsSentOnlyTheOnesThatMoved(t *testing
 }
 
 // TestTheLiveFixturesAreWhatTheDiffWrites holds packages/contracts/fixtures/live, which the
-// contracts' and the dashboard's Bun tests read, to the frames this package writes: a Legion board's
-// snapshot, the delta of a root that starts, which sends the columns, the header and the event
-// store's numbers that moved, each whole, and the snapshot a page subscribing afterwards gets, whose
-// body the delta gives when it is applied to the first; an error, the event feed's start, one of its
+// contracts' and the dashboard's Bun tests read, to the frames this package writes: the
+// snapshot of one issue's Legion state, the delta of a phase that starts, which sends the state and
+// the daemon's read, each whole, and the snapshot a page subscribing afterwards gets, whose body the
+// delta gives when it is applied to the first; an error, the event feed's start, one of its
 // events and its end, and an agent view's responder verdict, the one agent frame whose data Dispatch
 // writes itself. `go test -tags testhooks -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
@@ -163,27 +90,29 @@ func TestAPageThatHoldsARevisionOfEachFieldIsSentOnlyTheOnesThatMoved(t *testing
 //
 //nolint:paralleltest // it sets pmdoc's block ID generator for the whole process (pmdoc.SetBlockIDGenerator in liveFixtureEventFrame).
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
-	legionHeld := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, liveLegionBoard(liveLegionAt, false))
 	legionNextAt := liveLegionAt.Add(90 * time.Minute)
-	legionNext := testserver.MustEncodeLive(t, core.LegionBoardViewForTest, liveLegionBoard(legionNextAt, true))
+	legionHeld := testserver.MustEncodeLive(t, core.LegionIssueViewForTest,
+		liveLegionIssue(legion.PhaseImplementing, liveLegionAt.Add(-3*time.Hour), "implementer", liveLegionAt.Add(-30*time.Second)))
+	legionNext := testserver.MustEncodeLive(t, core.LegionIssueViewForTest,
+		liveLegionIssue(legion.PhaseReviewing, legionNextAt.Add(-time.Minute), "reviewer", legionNextAt.Add(-30*time.Second)))
 	legionDelta, ok := liveDiff(t, legionHeld, legionNext)
 	if !ok {
-		t.Fatal("the Legion board's change sent no delta")
+		t.Fatal("the Legion issue's change sent no delta")
 	}
-	if set := slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(set, []string{"columns", "header", "telemetry"}) {
-		t.Fatalf("the Legion board's delta sends the fields %v, want the columns, the header and the telemetry", set)
+	if set := slices.Sorted(maps.Keys(legionDelta.Set)); !slices.Equal(set, []string{"read", "state"}) {
+		t.Fatalf("the Legion issue's delta sends the fields %v, want the read and the state", set)
 	}
-	legionDelta.Sub, legionDelta.Seq = "legion-1", "0"
+	legionDelta.Sub, legionDelta.Seq = "legion-issue-1", "0"
 
 	event := testserver.LiveFixtureEventFrame(t)
 	frames := map[string]any{
-		"legion_snapshot.json": core.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-1"),
-		"legion_delta.json":    legionDelta,
-		"legion_after.json":    core.DeliveryLiveEncodedSnapshotForTest(legionNext, "legion-1"),
-		"heartbeat.json":       core.LiveHeartbeatForTest,
+		"legion_issue_snapshot.json": core.DeliveryLiveEncodedSnapshotForTest(legionHeld, "legion-issue-1"),
+		"legion_issue_delta.json":    legionDelta,
+		"legion_issue_after.json":    core.DeliveryLiveEncodedSnapshotForTest(legionNext, "legion-issue-1"),
+		"heartbeat.json":             core.LiveHeartbeatForTest,
 		"error.json": dispatchwire.LiveError{
-			Type: "error", Sub: "legion-1", Code: "LEGION_NOT_CONFIGURED",
-			Message: core.LegionNotConfigured(core.ApiV2),
+			Type: "error", Sub: "legion-issue-1", Code: "NOT_FOUND",
+			Message: "not found",
 		},
 		"events_start.json": access.LiveEventsStartForTest("events-1", 41, true),
 		"event.json":        event,

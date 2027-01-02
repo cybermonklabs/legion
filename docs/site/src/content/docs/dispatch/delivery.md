@@ -68,15 +68,14 @@ Every client message is one JSON object:
 ```
 
 `sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
-A Legion view is `{"kind":"legion","project":"<KEY>"}`, the project's Legion board, or
-`{"kind":"legion_issue","issue":"<KEY>-<number>"}`, what Dispatch knows of Legion's work on one issue;
-it may resume with `{"revs":{…}}`, where Dispatch takes a `seq` and ignores it. An event-feed view is
+A Legion view is `{"kind":"legion_issue","issue":"<KEY>-<number>"}`, what Dispatch knows of Legion's
+work on one issue; it may resume with `{"revs":{…}}`, where Dispatch takes a `seq` and ignores it. An event-feed view is
 `{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
 `{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
 a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
 member a frame does not declare is ignored, so a page of a newer build can reach this build.
 
-A page of an older build can still ask for `timeline`, `measures` or `pipeline`. It is answered
+A page of an older build can still ask for `timeline`, `measures`, `pipeline` or `legion`. It is answered
 `UNKNOWN_VIEW`, and the socket stays open. Any other view that this build does not know is an
 `INVALID_FRAME` error, on which the page opens another socket, since a newer build can serve it.
 
@@ -85,8 +84,7 @@ Dispatch answers a Legion view with:
 - a `snapshot`: the view's body, and a revision for every field it holds (`revs.fields`). Its `seq`
   is always `"0"` and its `changed_at` always null, and so are those of each `delta`;
 - then only `delta` frames, with the fields that changed, whole (`set`), and their revisions;
-- `error`, with the code `INVALID_FRAME`, `INVALID_PROJECT`, `PROJECT_NOT_FOUND`, `NOT_FOUND` or
-  `LEGION_NOT_CONFIGURED`; and
+- `error`, with the code `INVALID_FRAME` or `NOT_FOUND`; and
 - `heartbeat`, every 15 seconds. While nothing the view shows changes, the heartbeat is the only
   frame sent.
 
@@ -169,7 +167,7 @@ a checkout:
 ```sh
 cd packages/dispatch
 bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
-  --view '{"kind":"legion","project":"<KEY>"}' --minutes 10 --compare
+  --view '{"kind":"legion_issue","issue":"<KEY>-<number>"}' --minutes 10
 ```
 
 It subscribes under the token in the file, writes one JSON line per frame (`at`, `type`, `bytes`,
@@ -186,11 +184,7 @@ open; without that flag it has the page's silence rule, `LIVE_SOCKET_SILENT_MS` 
 first connection does not open by then, or is refused, the probe ends with exit 1; a later
 connection that is refused or does not open is dialled again, as the page does. When `--minutes`
 is up, the probe writes an `end` line, `{ at, type: "end" }`; a signal, a refusal or a failure
-writes none. `--compare` takes a `legion` view alone. When the time is up, it reads the project's
-Legion board (`GET /api/v1/projects/<KEY>/legion/board`) and writes whether it equals what the
-probe holds, with the path of each value that differs in `differ`; it exits 1 when it does not, when no snapshot arrived to compare, or when a read
-receives nothing for `--read-within <seconds>`, a time that starts over as each piece of the answer
-arrives; without that flag a read has the page's own request deadline, `REQUEST_DEADLINE_MS` (30 s).
+writes none.
 `--body-file <file>` writes the body it holds.
 `--reconnect-spread-ms <n>` sets the window the probe's first reconnect attempt's wait is drawn
 from, uniformly in [0, n), in place of the page's own `RECONNECT_SPREAD_MS` of two seconds; a

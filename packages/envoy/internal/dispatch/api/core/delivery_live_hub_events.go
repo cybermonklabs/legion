@@ -139,7 +139,7 @@ func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.Event, error) {
 	newest, newestAt := log.taken.Newest()
 	rows, err := h.Server.Deps.Store.Pool.Query(ctx, `
-		select id, created_at, type, issue_key, case when type = 'project.access_changed' then payload end
+		select id, created_at, type, case when type = 'project.access_changed' then payload end
 		from events
 		where id > $1 and id not in (select unnest($2::bigint[]))
 		  and ($3::bigint = 0 or exists (select from events newest where newest.id = $3 and newest.created_at = $4))
@@ -152,7 +152,7 @@ func (h *DeliveryHub) eventPage(ctx context.Context, log *hubEventLog) ([]model.
 	page, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Event, error) {
 		var event model.Event
 		var payload []byte
-		err := row.Scan(&event.ID, &event.CreatedAt, &event.Type, &event.IssueKey, &payload)
+		err := row.Scan(&event.ID, &event.CreatedAt, &event.Type, &payload)
 		event.Payload = json.RawMessage(payload)
 		return event, err
 	})
@@ -171,64 +171,12 @@ func (h *DeliveryHub) receive(g *hubGeneration, event model.Event) {
 }
 
 func (h *DeliveryHub) applyEventLocked(g *hubGeneration, event model.Event, now time.Time) {
-	switch event.Type {
-	case "issue.created", "issue.updated", "issue.closed", "issue.claimed", "issue.released":
-		if event.IssueKey != nil {
-			h.dirtyIssueLocked(g, *event.IssueKey, now)
-		}
-	case "project.access_changed":
-		var access model.ProjectAccessEventPayload
-		payload, _ := event.Payload.(json.RawMessage)
-		if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
-			h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
-			h.dirtyBoardsShowingLocked(g, access.Project, now)
-		}
+	if event.Type != "project.access_changed" {
+		return
 	}
-}
-
-func (h *DeliveryHub) dirtyIssueLocked(g *hubGeneration, key string, now time.Time) {
-	for _, view := range g.views {
-		if view.showsIssue(key) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-		}
-		if view.reading {
-			if view.heardIssues == nil {
-				view.heardIssues = map[string]struct{}{}
-			}
-			view.heardIssues[key] = struct{}{}
-		}
+	var access model.ProjectAccessEventPayload
+	payload, _ := event.Payload.(json.RawMessage)
+	if err := json.Unmarshal(payload, &access); err == nil && access.Change == model.AccessVisibilityChanged {
+		h.dirtyLegionProjectLocked(g, access.Project, now, deliveryMarkEvent)
 	}
-}
-
-func (h *DeliveryHub) dirtyBoardsShowingLocked(g *hubGeneration, project string, now time.Time) {
-	for _, view := range g.views {
-		if view.spec.kind == LegionBoardView && view.spec.project != project && (view.reading || view.showsProject(project)) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-		}
-	}
-}
-
-func (h *DeliveryHub) recheckHeardLocked(g *hubGeneration, view *deliveryView, now time.Time) {
-	for key := range view.heardIssues {
-		if view.showsIssue(key) {
-			h.markDirtyLocked(g, view, now, deliveryMarkEvent)
-			break
-		}
-	}
-	view.reading, view.heardIssues = false, nil
-}
-
-func (view *deliveryView) showsIssue(key string) bool {
-	_, named := view.issues[key]
-	_, ancestor := view.ancestors[key]
-	return named || ancestor
-}
-
-func (view *deliveryView) showsProject(project string) bool {
-	for key := range view.issues {
-		if LegionProjectOf(key) == project {
-			return true
-		}
-	}
-	return false
 }

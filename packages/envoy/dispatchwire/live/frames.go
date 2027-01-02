@@ -5,10 +5,9 @@ import (
 	"time"
 )
 
-// DeliveryLiveView is one view a page shows of what Dispatch recorded of Legion. A legion view names
-// its Project and nothing else, since the board has no window; and a legion_issue view names its
-// Issue and nothing else, which is all GET /api/v2/issues/{key}?include=legion reads
-// for it.
+// DeliveryLiveView is one view a page shows of what Dispatch recorded of Legion. A legion_issue view
+// names its Issue and nothing else, which is all GET /api/v2/issues/{key}?include=legion reads for it.
+// No view names a Project: a view that carries one is refused.
 type DeliveryLiveView struct {
 	Kind    string          `json:"kind"`
 	Project *string         `json:"project,omitempty"`

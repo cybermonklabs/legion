@@ -2,7 +2,6 @@ package core
 
 import (
 	"encoding/json"
-	"strings"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -11,7 +10,7 @@ import (
 func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *dispatchwire.LiveError) {
 	classes, known := DeliveryLiveKinds[view.Kind]
 	if !known {
-		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "view.kind must be legion or legion_issue")
+		return deliveryLiveSpec{}, invalidLiveView(apicode.InvalidFrame, "view.kind must be legion_issue")
 	}
 	spec := deliveryLiveSpec{kind: view.Kind}
 	if refusal := classes.parse(&spec, view); refusal != nil {
@@ -23,19 +22,6 @@ func parseDeliveryLiveView(view DeliveryLiveView) (deliveryLiveSpec, *dispatchwi
 func invalidLiveView(code apicode.Code, message string) *dispatchwire.LiveError {
 	refusal := LiveRefusal("", code, message)
 	return &refusal
-}
-
-func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {
-	if view.Project == nil {
-		return invalidLiveView(apicode.InvalidFrame, "a legion view names its project")
-	}
-	project := strings.TrimSpace(*view.Project)
-	if !ProjectKeyPattern.MatchString(project) {
-		return invalidLiveView(apicode.InvalidProject, ProjectKeyProblem("project", project))
-	}
-	spec.project = project
-	spec.key = LegionBoardView + "|" + project + "|"
-	return nil
 }
 
 func parseLegionIssueLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError {

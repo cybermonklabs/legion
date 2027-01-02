@@ -11,14 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // TestAnIssueThatLeftTheDaemonsStateStaysTheTopOfItsTree: the daemon reports an issue that is in
@@ -392,42 +389,4 @@ func TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork(t *testing.T) {
 	if tree := testserver.LegionCard(t, testserver.LegionBoardOf(t, handler, "INFRA"), bottom).Tree; tree != top {
 		t.Errorf("after the title-less event the board puts %s in tree %q, want %s: the event gave %s phase work", bottom, tree, top, middle)
 	}
-}
-
-// TestAFailedBoardReadLeavesTheHubHearingEvents: the board's reads, its phase-work read among them
-// (legionBoardPopulation.readPhaseWork), are the board's own, and a read that fails is that view's
-// failure alone: the live hub retries the view (recompute), and the hub's own reading of the event
-// log, which every view hears (readEvents), never waits on it. Here the phase-work read cannot
-// succeed — the test's own database has its handoffs table renamed away — while a board is open. The
-// board's read fails, and the hub must still hear every event the test writes.
-//
-// So the hub makes no board's read where it starts in the event log (seedEvents): it tries that start
-// again until it succeeds, and while a read made there failed no view of any project would be read or
-// hear an event.
-func TestAFailedBoardReadLeavesTheHubHearingEvents(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewHubRig(t, nil)
-	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
-	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
-	now := time.Now().UTC()
-	top := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 870, "The top, which the daemon reports", "a", nil, "")
-	middle := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 871, "The tracking issue the daemon reports nothing of", "b", nil, top)
-	bottom := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 872, "The bottom, which the daemon reports", "c", nil, middle)
-	for _, key := range []string{top, bottom} {
-		apitest.SeedLegionObservation(t, rig.Database, "INFRA", key, legion.FieldPhase, `"implementing"`, now.Add(-time.Hour))
-	}
-	apitest.SeedLegionRead(t, rig.Database, "INFRA", now.Add(-time.Minute), "")
-	apitest.LegionExec(t, rig.Database, `alter table handoffs rename to handoffs_unreadable`)
-	if _, err := api.ServerReadLegionBoardForTest(api.DeliveryHubServerForTest(rig.Hub), t.Context(), rig.Database.Pool, "INFRA", []string{"INFRA"}, now); err == nil {
-		t.Fatal("the board's read succeeded with no handoffs table, so nothing here fails a Legion read")
-	}
-
-	board := testserver.NewFakeLiveConn()
-	rig.Hub.Subscribe(board, testserver.SubscribeFrame("board", testserver.LegionView("INFRA")))
-	testcleanup.Add(t, func() { rig.Hub.Close(board) })
-
-	seedSessionEvent(t, rig.Database, bottom, "s-870", "A person's own session", now)
-	head := apitest.EventHead(t, rig.Database)
-	apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
-	rig.WaitForEventCursor(t, head, "an event written while every read of the board fails")
 }

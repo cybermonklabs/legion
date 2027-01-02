@@ -32,7 +32,6 @@ import (
 func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	subscribe := func(t *testing.T, sub, view string) *testserver.SocketClient {
 		t.Helper()
 		client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
@@ -47,9 +46,6 @@ func TestAnIssuesLegionLiveViewAloneRefusesAnIssueThatIsNotAString(t *testing.T)
 	} {
 		t.Run("an events view with "+issue.what+" starts the feed", func(t *testing.T) {
 			testserver.EventsStart(t, subscribe(t, "e", `{"kind":"events"`+issue.member+`}`), "e")
-		})
-		t.Run("a legion view with "+issue.what+" is answered its snapshot", func(t *testing.T) {
-			subscribe(t, "b", `{"kind":"legion","project":"HUB"`+issue.member+`}`).Snapshot(t, "b")
 		})
 	}
 	for _, issue := range []struct{ what, member string }{
@@ -371,8 +367,8 @@ func takeOffUnheard(t *testing.T, database *store.Store, project, login string) 
 }
 
 // TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent: the private VAULT lists bob, and its issue
-// VAULT-1 blocks LIVE-1 and has a card on LIVE's board. Bob opens the live view of LIVE-1, or of the
-// board, and the hub is held once it has read the body for him. He is then taken off VAULT's access
+// VAULT-1 blocks LIVE-1. Bob opens the live view of LIVE-1, and the hub is held once it has read the
+// body for him. He is then taken off VAULT's access
 // list by a statement that raises no event, so only the check before the send can find it. Released,
 // the hub sends him nothing of the body: his first frame is a snapshot of a view that is read again,
 // which does not name VAULT-1, and so is that of a second view he opens after it. The HTTP route names
@@ -380,46 +376,35 @@ func takeOffUnheard(t *testing.T, database *store.Store, project, login string) 
 // holdSubsLocked and his first frame names VAULT-1.
 func TestALegionBodyReadBeforeItsReaderLostAProjectIsNotSent(t *testing.T) {
 	t.Parallel()
-	for name, row := range map[string]struct {
-		view  core.DeliveryLiveView
-		route string
-	}{
-		"one issue": {legionIssueSubscription("LIVE-1"), "/api/v2/issues/LIVE-1?include=legion"},
-		"the board": {testserver.LegionView("LIVE"), "/api/v1/projects/LIVE/legion/board"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			world := newIssueViewWorld(t)
-			held := holdHubAt(t, world.hub.Hub, "recompute read")
-			apitest.SeedLegionObservation(t, world.rig.Database, "LIVE", "VAULT-1", legion.FieldPhase, `"implementing"`, world.hub.Clock.Now())
-			world.hide(t, "VAULT")
-			testserver.SeedMember(t, world.rig.Database, world.hub.Deps, issueViewBob, "full", "VAULT")
+	world := newIssueViewWorld(t)
+	held := holdHubAt(t, world.hub.Hub, "recompute read")
+	world.hide(t, "VAULT")
+	testserver.SeedMember(t, world.rig.Database, world.hub.Deps, issueViewBob, "full", "VAULT")
 
-			held.armed.Store(true)
-			bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
-			bob.Send(t, testserver.DeliverySubscribe("first", row.view))
-			testwait.Receive(t, "the hub to have read "+name+" for bob", held.reached)
-			routed := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, row.route, nil, issueViewBob)
-			if routed.Code != http.StatusOK || !strings.Contains(routed.Body.String(), "VAULT-1") {
-				t.Fatalf("GET %s as bob while VAULT lists him: status=%d body=%s, want 200 and VAULT-1", row.route, routed.Code, routed.Body.String())
-			}
-			takeOffUnheard(t, world.rig.Database, "VAULT", issueViewBob)
-			held.release()
+	held.armed.Store(true)
+	bob := world.rig.DialBuild(t, "dev", apitest.AsUser(issueViewBob))
+	bob.Send(t, testserver.DeliverySubscribe("first", legionIssueSubscription("LIVE-1")))
+	testwait.Receive(t, "the hub to have read LIVE-1 for bob", held.reached)
+	const route = "/api/v2/issues/LIVE-1?include=legion"
+	routed := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, route, nil, issueViewBob)
+	if routed.Code != http.StatusOK || !strings.Contains(routed.Body.String(), "VAULT-1") {
+		t.Fatalf("GET %s as bob while VAULT lists him: status=%d body=%s, want 200 and VAULT-1", route, routed.Code, routed.Body.String())
+	}
+	takeOffUnheard(t, world.rig.Database, "VAULT", issueViewBob)
+	held.release()
 
-			for _, sub := range []string{"first", "second"} {
-				if sub == "second" {
-					bob.Send(t, testserver.DeliverySubscribe(sub, row.view))
-				}
-				if body := string(bob.Snapshot(t, sub).Body); strings.Contains(body, "VAULT-1") {
-					t.Errorf("bob's %s view of %s is sent VAULT-1 after he lost VAULT: %s", sub, name, body)
-				}
-			}
-		})
+	for _, sub := range []string{"first", "second"} {
+		if sub == "second" {
+			bob.Send(t, testserver.DeliverySubscribe(sub, legionIssueSubscription("LIVE-1")))
+		}
+		if body := string(bob.Snapshot(t, sub).Body); strings.Contains(body, "VAULT-1") {
+			t.Errorf("bob's %s view of LIVE-1 is sent VAULT-1 after he lost VAULT: %s", sub, body)
+		}
 	}
 }
 
 // TestOneAccessEventReadsEachCallersProjectsOnce: alice and bob each hold six live Legion
-// subscriptions over two sockets: twice LIVE-1, LIVE's board and VAULT's board. SEALED is private to
+// subscriptions over two sockets: twice LIVE-1, LIVE-2 and VAULT-1. SEALED is private to
 // alice, so each of the two has their own three views. OTHER, which none of the views shows, gets
 // another owner. The hub reads the projects of the two callers once each for that change, not once for
 // each of the twelve subscriptions or the six views, and reads no view again, since nobody's access
@@ -439,16 +424,15 @@ func TestOneAccessEventReadsEachCallersProjectsOnce(t *testing.T) {
 		apitest.NameLegionDaemon(t, rig.Handler, project, "http://legion-"+strings.ToLower(project)+".invalid:13370")
 		apitest.SeedLegionIssue(t, rig.Database, project, 1, "An open issue", "a", nil, "")
 	}
+	apitest.SeedLegionIssue(t, rig.Database, "LIVE", 2, "Another open issue", "b", nil, "")
 	testserver.SeedMember(t, rig.Database, hub.Deps, issueViewBob, "full", "")
 	notices.Run(t)
 	for _, login := range []string{"alice", issueViewBob} {
 		for range 2 {
 			client := rig.DialBuild(t, "dev", apitest.AsUser(login))
-			for sub, view := range map[string]core.DeliveryLiveView{
-				"issue": legionIssueSubscription("LIVE-1"), "live": testserver.LegionView("LIVE"), "vault": testserver.LegionView("VAULT"),
-			} {
-				client.Send(t, testserver.DeliverySubscribe(sub, view))
-				client.Snapshot(t, sub)
+			for _, key := range []string{"LIVE-1", "LIVE-2", "VAULT-1"} {
+				client.Send(t, testserver.DeliverySubscribe(key, legionIssueSubscription(key)))
+				client.Snapshot(t, key)
 			}
 		}
 	}

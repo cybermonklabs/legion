@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  While a project is private, and for a limited member at any time, the live views `legion` and `legion_issue` read their rows on the request pool. Once row security is on, or a person is limited, the row policies also decide what these views show: a title, a card or a wait that the policies hide is left out like one that does not exist. An issue keeps the priority that it takes from a hidden issue, and the board does not say whose it is. Each build of such a board reads the priorities with one more statement. While no project is private, a full member gets the same views with the same statements as before.
+  While a project is private, and for a limited member at any time, the live view `legion_issue` reads its rows on the request pool. Once row security is on, or a person is limited, the row policies also decide what this view shows: a wait or a read of the daemon that the policies hide is left out like one that does not exist. While no project is private, a full member gets the same view with the same statements as before.
 time: 2027-01-01T10:00:00Z
 custom:
   Issue: INFRA-10021

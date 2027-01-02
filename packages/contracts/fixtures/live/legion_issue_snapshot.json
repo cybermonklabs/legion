@@ -1,0 +1,47 @@
+{
+  "type": "snapshot",
+  "sub": "legion-issue-1",
+  "seq": "0",
+  "changed_at": null,
+  "body": {
+    "issue": "ACME-2",
+    "project": "ACME",
+    "configured": true,
+    "state": {
+      "phase": "implementing",
+      "phase_since": "2026-10-02T21:00:00Z",
+      "phase_start_seen": true,
+      "roles": [
+        {
+          "role": "implementer",
+          "state": "working",
+          "in_turn": true
+        }
+      ],
+      "slot": 0,
+      "waiting_line": null,
+      "blocked_by": [],
+      "needs": [],
+      "waiting_on": null
+    },
+    "read": {
+      "at": "2026-10-02T23:59:30Z",
+      "ok": true,
+      "error": null
+    },
+    "runs_revision": 7
+  },
+  "revs": {
+    "items": {},
+    "maps": {},
+    "counts": {},
+    "fields": {
+      "configured": "5b5c98ef514dbfa5",
+      "issue": "f611b2e3d5ba8f5a",
+      "project": "5d73b467ffbc21f7",
+      "read": "6d4b521315e721b2",
+      "runs_revision": "af63aa4c86019796",
+      "state": "d85b0adc10558a43"
+    }
+  }
+}

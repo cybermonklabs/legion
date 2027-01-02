@@ -19,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -586,4 +588,29 @@ func passLegionDue(t *testing.T, rig *testserver.HubRig) {
 		}
 		return dirty, len(dirty) == 0
 	})
+}
+
+// TestAFailedLegionReadLeavesTheHubHearingEvents renames a table that the Legion read of an issue needs, while a live view of the
+// issue is open. The view's read fails, and the hub still hears every event.
+func TestAFailedLegionReadLeavesTheHubHearingEvents(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewHubRig(t, nil)
+	apitest.SeedLegionProjects(t, rig.Handler, "INFRA")
+	apitest.NameLegionDaemon(t, rig.Handler, "INFRA", "http://legion-infra.invalid:13370")
+	now := time.Now().UTC()
+	key := apitest.SeedLegionIssue(t, rig.Database, "INFRA", 870, "An issue that the daemon reports", "a", nil, "")
+	apitest.SeedLegionObservation(t, rig.Database, "INFRA", key, legion.FieldPhase, `"implementing"`, now.Add(-time.Hour))
+	apitest.LegionExec(t, rig.Database, `alter table legion_reads rename to legion_reads_unreadable`)
+	if response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/issues/"+key+"?include=legion", nil, "alice"); response.Code != http.StatusInternalServerError {
+		t.Fatalf("the Legion read of %s: status=%d body=%s, want 500 with no legion_reads table", key, response.Code, response.Body.String())
+	}
+
+	issue := testserver.NewFakeLiveConn()
+	rig.Hub.Subscribe(issue, testserver.SubscribeFrame("issue", legionIssueSubscription(key)))
+	testcleanup.Add(t, func() { rig.Hub.Close(issue) })
+
+	seedSessionEvent(t, rig.Database, key, "s-870", "A person's own session", now)
+	head := apitest.EventHead(t, rig.Database)
+	apitest.NotifyChannel(t, rig.Database, events.EventsChannel, "")
+	rig.WaitForEventCursor(t, head, "an event written while every Legion read fails")
 }

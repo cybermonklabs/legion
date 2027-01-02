@@ -53,29 +53,29 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	apitest.SeedLegionProjects(t, rig.Handler, "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 
-	const boards = 4
+	const views = 4
 	var refused []string
-	for n := range boards {
+	for n := range views {
 		sub := "d" + strconv.Itoa(n)
 		refused = append(refused, sub)
-		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionView("HUB")))
+		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionIssueView("HUB-4")))
 	}
 	running := map[string]*testserver.FakeLiveSubscription{}
-	for n := range contracts.LiveSocketMaxSubscriptions - boards {
+	for n := range contracts.LiveSocketMaxSubscriptions - views {
 		client.Send(t, testserver.LiveSubscribe("e"+strconv.Itoa(n), testserver.EventsView(), ""))
 		started := events.Next(t, "events subscription "+strconv.Itoa(n))
 		running[started.Sub] = started
 	}
-	client.Refusals(t, "LEGION_NOT_CONFIGURED", refused...)
+	client.Refusals(t, "NOT_FOUND", refused...)
 
-	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LegionIssueView("HUB-4")))
 	client.Refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 	client.Send(t, testserver.LiveSubscribe("over-e", testserver.EventsView(), ""))
 	client.Refusal(t, "over-e", "TOO_MANY_SUBSCRIPTIONS")
 	sendMarker(t, client)
 	events.None(t, "a subscribe past the cap")
-	if held := hubSubs(api.ServerDeliveryHubForTest(rig.Served)); held != boards {
-		t.Fatalf("the hub holds %d subscriptions, want the %d under the cap", held, boards)
+	if held := hubSubs(api.ServerDeliveryHubForTest(rig.Served)); held != views {
+		t.Fatalf("the hub holds %d subscriptions, want the %d under the cap", held, views)
 	}
 
 	client.Send(t, testserver.LiveSubscribe("e0", testserver.EventsView(), ""))
@@ -88,7 +88,7 @@ func TestASubscriptionPastTheCapIsRefused(t *testing.T) {
 	running["e1"].Ended(t)
 	client.Send(t, testserver.LiveSubscribe("over-e", testserver.EventsView(), ""))
 	events.Next(t, "over-e, once e1 left")
-	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("over-d", testserver.LegionIssueView("HUB-4")))
 	client.Refusal(t, "over-d", "TOO_MANY_SUBSCRIPTIONS")
 }
 
@@ -110,7 +110,7 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	socket := rig.Sockets(t, 1)[0]
 	held.WaitHeld(t, socket)
 
-	client.Send(t, testserver.DeliverySubscribe("x", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("x", testserver.LegionIssueView("HUB-4")))
 	if err := first.Ended(t); !errors.Is(err, context.Canceled) {
 		t.Fatalf("the replaced events subscription's SendWait answered %v, want its context's end", err)
 	}
@@ -123,8 +123,8 @@ func TestARepeatedSubReplacesAnotherKind(t *testing.T) {
 	for {
 		frame := testserver.DecodeSocketFrame(t, client.Take(t, "the hub's answer for x"))
 		if refusal, ok := frame.(dispatchwire.LiveError); ok {
-			if refusal.Sub != "x" || refusal.Code != "LEGION_NOT_CONFIGURED" {
-				t.Fatalf("refusal = %+v, want LEGION_NOT_CONFIGURED for x", refusal)
+			if refusal.Sub != "x" || refusal.Code != "NOT_FOUND" {
+				t.Fatalf("refusal = %+v, want NOT_FOUND for x", refusal)
 			}
 			break
 		}
@@ -169,16 +169,16 @@ func TestAReplacedLegionViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testing
 	socket := rig.Sockets(t, 1)[0]
 	writer.WaitHeld(t)
 
-	client.Send(t, testserver.DeliverySubscribe("kept", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("kept", testserver.LegionIssueView("HUB-4")))
 	recomputes.awaitQueued(t, "the hub answers kept", socket, 1)
 	writer.holdNext()
 	writer.Release()
 	writer.WaitHeld(t)
-	client.Refusal(t, "kept", "LEGION_NOT_CONFIGURED")
+	client.Refusal(t, "kept", "NOT_FOUND")
 
 	for round := range rounds {
 		sub := "x" + strconv.Itoa(round)
-		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionView("HUB")))
+		client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionIssueView("HUB-4")))
 		recomputes.awaitQueued(t, "the hub answers "+sub, socket, 1)
 		client.Send(t, testserver.LiveSubscribe(sub, testserver.EventsView(), ""))
 		running := events.Next(t, sub+"'s events subscription")
@@ -197,8 +197,8 @@ func TestAReplacedLegionViewsAnswerGoesOutBeforeItsReplacementsFrames(t *testing
 		if event, ok := first.(core.LiveEventFrame); ok {
 			t.Fatalf("round %d: the first event of the events subscription that took %s (%+v) went out before the hub's answer to the Legion view it replaced", round, sub, event)
 		}
-		if refusal, ok := first.(dispatchwire.LiveError); !ok || refusal.Sub != sub || refusal.Code != "LEGION_NOT_CONFIGURED" {
-			t.Fatalf("round %d: the first frame for %s = %+v, want LEGION_NOT_CONFIGURED", round, sub, first)
+		if refusal, ok := first.(dispatchwire.LiveError); !ok || refusal.Sub != sub || refusal.Code != "NOT_FOUND" {
+			t.Fatalf("round %d: the first frame for %s = %+v, want NOT_FOUND", round, sub, first)
 		}
 		client.Event(t, sub)
 		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: sub})
@@ -295,13 +295,13 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	const session = "6f1c5b1e-8a3c-4b7e-9a51-0d2f3c4b5a69"
 	legionResume := `{"seq":"0","revs":{"items":{},"maps":{},"counts":{},"fields":{}}}`
 	eventsResume := `{"since":"7"}`
-	board := core.LiveView{DeliveryLiveView: testserver.LegionView("HUB")}
+	issue := core.LiveView{DeliveryLiveView: testserver.LegionIssueView("HUB-4")}
 
 	for _, test := range []struct {
 		name  string
 		frame access.LiveSubscribe
 	}{
-		{"an events resume on a Legion view", testserver.LiveSubscribe("a", board, eventsResume)},
+		{"an events resume on a Legion view", testserver.LiveSubscribe("a", issue, eventsResume)},
 		{"a Legion resume on an events view", testserver.LiveSubscribe("b", testserver.EventsView(), legionResume)},
 		{"an events resume on an agent view", testserver.LiveSubscribe("c", testserver.AgentView(session), eventsResume)},
 		{"a Legion resume on an agent view", testserver.LiveSubscribe("d", testserver.AgentView(session), legionResume)},
@@ -327,8 +327,8 @@ func TestAResumeOfTheWrongShapeIsAnInvalidFrame(t *testing.T) {
 	}
 	client.SendText(t, []byte(`{"type":"subscribe","sub":"h","view":{"kind":"agent","session_id":"`+session+`"},"resume":null}`))
 	agent.Next(t, "an agent view with a null resume")
-	client.Send(t, testserver.LiveSubscribe("i", board, legionResume))
-	client.Refusal(t, "i", "LEGION_NOT_CONFIGURED")
+	client.Send(t, testserver.LiveSubscribe("i", issue, legionResume))
+	client.Refusal(t, "i", "NOT_FOUND")
 }
 
 // If this test fails because it is brittle, delete it.

@@ -22,12 +22,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker: OPEN-1 waits for VAULT-1, whose project
-// is hidden from bob, so his live board of OPEN names no blocker. He is given VAULT and OPEN-1 changes
-// its title: the frame that shows the new title names the blocker.
-func TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker(t *testing.T) {
+// TestAnIssuesReaderWhoIsGivenABlockersProjectIsToldTheBlocker: OPEN-1 waits for VAULT-1, whose project
+// is hidden from bob, so his live view of OPEN-1 names no blocker. He is given VAULT, and a later read of
+// the daemon fails: the frame that shows the failure leaves him with a view that names the blocker.
+func TestAnIssuesReaderWhoIsGivenABlockersProjectIsToldTheBlocker(t *testing.T) {
 	t.Parallel()
-	const bob, sub, blocker = "bob@example.com", "board", "VAULT-1"
+	const bob, sub, blocker = "bob@example.com", "issue", "VAULT-1"
 	database := storetest.Open(t)
 	apitest.SeedPeople(t, database, bob)
 	notices := apitest.NewNoticeHub(database)
@@ -46,9 +46,10 @@ func TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker(t *testing.T) {
 	notices.Run(t)
 
 	client := rig.DialBuild(t, "dev", apitest.AsUser(bob))
-	client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionView("OPEN")))
-	if body := string(client.Snapshot(t, sub).Body); !strings.Contains(body, issue) || strings.Contains(body, blocker) {
-		t.Fatalf("the board of a reader outside VAULT = %s, want one that holds %s and does not name %s", body, issue, blocker)
+	client.Send(t, testserver.DeliverySubscribe(sub, testserver.LegionIssueView(issue)))
+	held := client.Snapshot(t, sub).Body
+	if strings.Contains(string(held), blocker) {
+		t.Fatalf("the issue for a reader outside VAULT = %s, want one that does not name %s", held, blocker)
 	}
 	hub.Settle(t)
 
@@ -59,20 +60,22 @@ func TestABoardsReaderWhoIsGivenABlockersProjectIsToldTheBlocker(t *testing.T) {
 	})
 	testwait.Receive(t, "the access notice to invalidate the socket epoch", epoch)
 
-	const retitled = "Held once bob sees why"
-	apitest.ChangeIssue(t, rig.Handler, issue, map[string]any{"title": retitled}, "alice")
+	const failure = "The daemon did not answer once bob sees why"
+	mark := hub.Mark()
+	apitest.RecordLegionRead(t, database, "OPEN", failure)
+	hub.WaitFor(t, mark, "the hub hearing of the daemon's read", testserver.NoteIs("notified"))
 	hub.PassQuiet(t)
-	for shown := ""; !strings.Contains(shown, retitled); {
-		switch frame := client.Next(t, "the board with "+issue+"'s new title").(type) {
+	for !strings.Contains(string(held), failure) {
+		switch frame := client.Next(t, "the view of "+issue+" with the daemon's failure").(type) {
 		case core.DeliveryLiveSnapshot:
-			shown = string(frame.Body)
+			held = frame.Body
 		case core.DeliveryLiveDelta:
-			shown = string(frame.Set["columns"])
+			held = testserver.ApplyLiveDelta(t, core.LegionIssueViewForTest, held, frame)
 		default:
-			t.Fatalf("frame = %+v; want the board", frame)
+			t.Fatalf("frame = %+v; want the issue", frame)
 		}
-		if strings.Contains(shown, retitled) && !strings.Contains(shown, blocker) {
-			t.Fatalf("the board after bob was given VAULT = %s, want it to name %s", shown, blocker)
-		}
+	}
+	if !strings.Contains(string(held), blocker) {
+		t.Fatalf("the issue after bob was given VAULT = %s, want it to name %s", held, blocker)
 	}
 }

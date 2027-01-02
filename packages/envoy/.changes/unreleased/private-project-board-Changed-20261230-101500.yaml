@@ -2,9 +2,8 @@ kind: Changed
 body: |-
   While a project is private, its Legion board reads nothing from the event store, and shows no time per stage and no averages.
   The board's `telemetry` answers `not_configured` with empty lists, and its `note` gives the private project as the reason.
-  A board that is open in a live view when its project becomes private or public follows the change without a new subscription.
   The rest of that board stays as it was.
-  The board of a public project changes as the entry `private-card-times` says, and a live view of it that another reader already has open gives its first picture at once, also just after the board changed.
+  The board of a public project changes as the entry `private-card-times` says.
 time: 2026-12-30T10:15:00.000000000Z
 custom:
     Issue: private-project-board

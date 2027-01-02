@@ -4,14 +4,14 @@
 ["TestADefineUseWithNoReplyNamesTheDeploymentWithLineFeeds"]	300
 ["TestAFollowerPathSessionWithALoneCRWarnsAndKeepsItsTrim"]	300
 ["TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays"]	300
-["TestALegionBoardsSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]	300
 ["TestALegionCardSaysWhatItsSlotHolds"]	300
 ["TestALegionCardSaysWhyItWaits"]	300
-["TestALimitedMemberIsRefusedAHiddenProjectsBoardAtBothDoors"]	300
+["TestALegionIssuesSubscriberWhoLosesItsProjectIsSentNothingMoreOfIt"]	300
+["TestALimitedMemberIsRefusedAHiddenProjectsBoard"]	300
 ["TestAMergedIssueWaitingForItsChecksStandsInTheVerifyingColumn"]	300
 ["TestARecordPostgresRefusesIsAFailedReadAndTheBoardKeepsTheLastGoodRead"]	300
 ["TestARetriedHandoffWriteReplaysItsAnswerAndRecordsOneVersion"]	300
-["TestASubscriberWhoJoinsALegionBoardWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead"]	300
+["TestASubscriberWhoJoinsALegionViewWhileItRecomputesIsAnsweredOnlyOnceItsAccessIsRead"]	300
 ["TestATitlelessEventOfARoleSessionGivesItsIssuePhaseWork"]	300
 ["TestAnActSessionWithALoneCRWarnsAndKeepsItsTrimAndNoOp"]	300
 ["TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit"]	300

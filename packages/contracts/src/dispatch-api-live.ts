@@ -1,10 +1,8 @@
 import type { AgentStreamResponder } from "./agent-stream";
-import type { LegionBoardResponse, LegionIssueResponse } from "./dispatch-api.generated";
+import type { LegionIssueResponse } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
 
-export type DeliveryLiveView =
-  | { readonly kind: "legion"; readonly project: string }
-  | { readonly kind: "legion_issue"; readonly issue: string };
+export type DeliveryLiveView = { readonly kind: "legion_issue"; readonly issue: string };
 
 export interface DeliveryLiveRevs {
   readonly items: Readonly<Record<string, never>>;
@@ -50,7 +48,7 @@ export interface LiveUnsubscribe {
 }
 export type LiveClientFrame = LiveSubscribe | LiveUnsubscribe;
 
-export type DeliveryLiveBody = LegionBoardResponse | LegionIssueResponse;
+export type DeliveryLiveBody = LegionIssueResponse;
 
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";

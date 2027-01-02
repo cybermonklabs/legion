@@ -7,18 +7,13 @@ import (
 	"errors"
 	"hash/fnv"
 	"reflect"
-	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/dispatchwire/live"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-const (
-	LegionBoardView = "legion"
-	legionIssueView = "legion_issue"
-)
+const legionIssueView = "legion_issue"
 
 // DeliveryLiveView is live.DeliveryLiveView: move 20261207223504-dispatch-live-frames put the declaration there.
 //
@@ -77,10 +72,7 @@ var liveHeartbeat = LiveHeartbeat{Type: "heartbeat"}
 
 func liveReadRefusal(err error) (code apicode.Code, message string, refused bool) {
 	var answered *apicode.Refused
-	switch {
-	case errors.Is(err, legion.ErrNoSettings):
-		return apicode.LegionNotConfigured, LegionNotConfigured(ApiV2), true
-	case errors.As(err, &answered):
+	if errors.As(err, &answered) {
 		return answered.Code, answered.Message, true
 	}
 	return code, "", false
@@ -88,27 +80,15 @@ func liveReadRefusal(err error) (code apicode.Code, message string, refused bool
 
 type deliveryLiveClasses struct {
 	Body  reflect.Type `json:"-" dispatch:"private"`
-	whole map[string][]string
-	out   []string
+	whole []string
 	parse func(spec *deliveryLiveSpec, view DeliveryLiveView) *dispatchwire.LiveError
-	read  func(h *DeliveryHub, ctx context.Context, spec deliveryLiveSpec, now time.Time, into *deliveryViewRead) (any, error)
+	read  func(h *DeliveryHub, ctx context.Context, spec deliveryLiveSpec) (any, error)
 }
 
 var DeliveryLiveKinds = map[string]deliveryLiveClasses{
-	LegionBoardView: {
-		Body: reflect.TypeFor[LegionBoardResponse](),
-		whole: map[string][]string{
-			"project": nil, "header": nil, "columns": nil, "telemetry": {"window"}, "settings": nil,
-		},
-		out:   []string{"computed_at"},
-		parse: parseLegionLiveView,
-		read:  (*DeliveryHub).readLegionBoardView,
-	},
 	legionIssueView: {
-		Body: reflect.TypeFor[LegionIssueResponse](),
-		whole: map[string][]string{
-			"issue": nil, "project": nil, "configured": nil, "state": nil, "read": nil, "runs_revision": nil,
-		},
+		Body:  reflect.TypeFor[LegionIssueResponse](),
+		whole: []string{"issue", "project", "configured", "state", "read", "runs_revision"},
 		parse: parseLegionIssueLiveView,
 		read:  (*DeliveryHub).readLegionIssueView,
 	},

@@ -153,25 +153,15 @@ func DeliveryHubNoteWhatForTest(v *deliveryHubNote) string { return v.what }
 
 func DeliveryHubObserveForTest(v *DeliveryHub) *func(deliveryHubNote) { return &v.hooks.observe }
 
-func DeliveryLiveClassesOutForTest(v *deliveryLiveClasses) []string { return v.out }
-
-func DeliveryLiveClassesWholeForTest(v *deliveryLiveClasses) map[string][]string { return v.whole }
-
 func DeliveryLiveEncodedBodyForTest(v *deliveryLiveEncoded) json.RawMessage { return v.body }
 
 type DeliveryLiveEncodedForTest = deliveryLiveEncoded
-
-func DeliveryLiveEncodedKindForTest(v *deliveryLiveEncoded) string { return v.kind }
-
-var DeliveryLiveKindsForTest = DeliveryLiveKinds
 
 func DeliveryLiveSpecKeyForTest(v *deliveryLiveSpec) string { return v.key }
 
 func DeliveryLiveSpecKindForTest(v *deliveryLiveSpec) string { return v.kind }
 
 func DeliveryLiveSpecProjectForTest(v *deliveryLiveSpec) string { return v.project }
-
-var DeliveryLiveSpecSeenByForTest = (*deliveryLiveSpec).seenBy
 
 type DeliverySubscriptionForTest = DeliverySubscription
 
@@ -261,8 +251,6 @@ type LegionBoardResponseForTest = LegionBoardResponse
 const LegionBoardTelemetryDaysForTest = legionBoardTelemetryDays
 
 type LegionBoardTelemetryForTest = legionBoardTelemetry
-
-const LegionBoardViewForTest = LegionBoardView
 
 type LegionIssueReadForTest = legionIssueRead
 

@@ -23,7 +23,7 @@ func (s *Server) getLegionBoard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.Clock().Now().UTC()
-	population, err := s.ReadLegionBoard(r.Context(), s.Deps.Store.Pool, project, scope.Visible, now)
+	population, err := s.ReadLegionBoard(r.Context(), project, scope.Visible, now)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
 			core.WriteError(w, r, apicode.LegionNotConfigured, core.LegionNotConfigured(core.RequestAPIVersion(r)))

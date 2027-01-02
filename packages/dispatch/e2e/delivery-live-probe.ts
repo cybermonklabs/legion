@@ -4,19 +4,16 @@ import {
   type DeliveryLiveBody,
   type DeliveryLiveRevs,
   type DeliveryLiveView,
-  type LegionBoardResponse,
   LIVE_SOCKET_MAX_AGE_CLOSE,
   type LiveServerFrame,
   type LiveSubscribe,
 } from "@legion/contracts";
 import { applyDelta, applyRevs } from "../web/src/api/applyDelta";
-import { REQUEST_DEADLINE_MS } from "../web/src/api/client";
 import {
   LIVE_SOCKET_SILENT_MS,
   RECONNECT_SPREAD_MS,
   reconnectDelayMs,
 } from "../web/src/api/live-socket";
-import { readUntilSilent } from "./silence-read";
 
 type DeliveryServerFrame = Extract<
   LiveServerFrame,
@@ -53,22 +50,7 @@ export interface ProbeEndLine {
   readonly type: "end";
 }
 
-export interface ProbeCompareLine {
-  readonly at: string;
-  readonly type: "compare";
-  readonly route: string;
-  readonly status: number;
-  readonly equal: boolean;
-  readonly differ: readonly string[] | null;
-  readonly error?: { readonly code: string; readonly message: string };
-}
-
-export type ProbeLine =
-  | ProbeFrameLine
-  | ProbeOpenLine
-  | ProbeCloseLine
-  | ProbeEndLine
-  | ProbeCompareLine;
+export type ProbeLine = ProbeFrameLine | ProbeOpenLine | ProbeCloseLine | ProbeEndLine;
 
 export interface ProbeHeld {
   readonly seq: string;
@@ -78,7 +60,7 @@ export interface ProbeHeld {
 }
 
 const USAGE =
-  "usage: bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> --view <json> --minutes <n> [--open-within <seconds>] [--read-within <seconds>] [--compare] [--body-file <file>] [--reconnect-spread-ms <n>]";
+  "usage: bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> --view <json> --minutes <n> [--open-within <seconds>] [--body-file <file>] [--reconnect-spread-ms <n>]";
 
 const SUB = "probe";
 export const MAX_TIMER_DELAY_MS = 2_147_483_647;
@@ -105,8 +87,6 @@ interface Options {
   readonly view: DeliveryLiveView;
   readonly minutesMs: number;
   readonly openWithinMs: number;
-  readonly readWithinMs: number;
-  readonly compareProject: string | undefined;
   readonly bodyFile: string | undefined;
   readonly reconnectSpreadMs: number;
 }
@@ -125,9 +105,6 @@ function isServerFrame(value: unknown): value is DeliveryServerFrame {
   );
 }
 
-const isLegionBoard = (body: DeliveryLiveBody): body is LegionBoardResponse =>
-  "columns" in body && "header" in body;
-
 export function reconnectWaitMs(
   attempt: number,
   spreadMs: number,
@@ -144,10 +121,8 @@ function readArgs(argv: readonly string[]) {
       allowPositionals: false,
       options: {
         "body-file": { type: "string" },
-        compare: { type: "boolean" },
         minutes: { type: "string" },
         "open-within": { type: "string" },
-        "read-within": { type: "string" },
         "reconnect-spread-ms": { type: "string" },
         "token-file": { type: "string" },
         url: { type: "string" },
@@ -191,30 +166,16 @@ function parseView(text: string): DeliveryLiveView {
     throw new UsageError("--view is a JSON object");
   }
   const kind = "kind" in value ? value.kind : undefined;
-  if (kind === "legion") {
-    if (!("project" in value) || typeof value.project !== "string" || value.project === "") {
-      throw new UsageError(
-        `a legion view's "project" is the key of the project whose board it shows`
-      );
-    }
-  } else if (kind === "legion_issue") {
-    if (!("issue" in value) || typeof value.issue !== "string" || value.issue === "") {
-      throw new UsageError(
-        `a legion_issue view's "issue" is the key of the issue whose Legion state it shows`
-      );
-    }
-  } else {
-    throw new UsageError(`--view's "kind" is legion or legion_issue, not ${String(kind)}`);
+  if (kind !== "legion_issue") {
+    throw new UsageError(`--view's "kind" is legion_issue, not ${String(kind)}`);
+  }
+  if (!("issue" in value) || typeof value.issue !== "string" || value.issue === "") {
+    throw new UsageError(
+      `a legion_issue view's "issue" is the key of the issue whose Legion state it shows`
+    );
   }
   const view = value as DeliveryLiveView;
   return view;
-}
-
-function comparedProject(view: DeliveryLiveView): string {
-  if (view.kind !== "legion") {
-    throw new UsageError(`--compare takes a legion view, not a ${view.kind} view`);
-  }
-  return view.project;
 }
 
 function parseOptions(argv: readonly string[]): Options {
@@ -230,7 +191,6 @@ function parseOptions(argv: readonly string[]): Options {
     throw new UsageError(`--url is Dispatch's http or https address, not ${rawUrl}`);
   }
   const rawOpenWithin = values["open-within"];
-  const rawReadWithin = values["read-within"];
   const rawSpread = values["reconnect-spread-ms"];
   const reconnectSpreadMs = rawSpread === undefined ? RECONNECT_SPREAD_MS : Number(rawSpread);
   if (
@@ -244,25 +204,17 @@ function parseOptions(argv: readonly string[]): Options {
         `${MAX_TIMER_DELAY_MS}, not ${rawSpread}`
     );
   }
-  const options = {
+  return {
     bodyFile: values["body-file"],
     minutesMs: duration("--minutes", required(values.minutes, "--minutes"), "minutes"),
     openWithinMs:
       rawOpenWithin === undefined
         ? LIVE_SOCKET_SILENT_MS
         : duration("--open-within", rawOpenWithin, "seconds"),
-    readWithinMs:
-      rawReadWithin === undefined
-        ? REQUEST_DEADLINE_MS
-        : duration("--read-within", rawReadWithin, "seconds"),
     reconnectSpreadMs,
     tokenFile: required(values["token-file"], "--token-file"),
     url,
     view: parseView(required(values.view, "--view")),
-  };
-  return {
-    ...options,
-    compareProject: values.compare === true ? comparedProject(options.view) : undefined,
   };
 }
 
@@ -472,84 +424,6 @@ async function watch(options: Options, token: string): Promise<ProbeHeld | null>
   return held;
 }
 
-function differences(a: unknown, b: unknown, path: string): string[] {
-  if (Object.is(a, b)) return [];
-  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return [path];
-  if (Array.isArray(a) !== Array.isArray(b)) return [path];
-  if (Array.isArray(a) && Array.isArray(b)) {
-    if (a.length !== b.length) return [path];
-    return a.flatMap((item, index) => differences(item, b[index], `${path}[${index}]`));
-  }
-  const left = new Map<string, unknown>(Object.entries(a));
-  const right = new Map<string, unknown>(Object.entries(b));
-  const keys = [...new Set([...left.keys(), ...right.keys()])].sort();
-  return keys.flatMap((key) => differences(left.get(key), right.get(key), `${path}.${key}`));
-}
-
-export function compareLegionBoards(
-  held: LegionBoardResponse,
-  answer: LegionBoardResponse
-): readonly string[] {
-  const without = (board: LegionBoardResponse) => {
-    const { computed_at: _computed, telemetry, ...rest } = board;
-    const { window: _window, ...kept } = telemetry;
-    return { ...rest, telemetry: kept };
-  };
-  return differences(without(held), without(answer), "board");
-}
-
-async function compareBoard(
-  options: Options,
-  token: string,
-  project: string,
-  held: DeliveryLiveBody
-): Promise<ProbeCompareLine> {
-  if (!isLegionBoard(held)) throw new Error("the legion view's snapshot is not a Legion board");
-  const route = `/api/v2/projects/${encodeURIComponent(project)}/legion/board`;
-  const { response, text } = await readUntilSilent(
-    route,
-    (signal) =>
-      fetch(new URL(route, options.url), {
-        headers: { Authorization: `Bearer ${token}` },
-        signal,
-      }),
-    options.readWithinMs
-  );
-  const refused = (code: string, reason: string): ProbeCompareLine => ({
-    at: now(),
-    differ: null,
-    equal: false,
-    error: { code, message: reason },
-    route,
-    status: response.status,
-    type: "compare",
-  });
-  let answer: unknown;
-  try {
-    answer = JSON.parse(text);
-  } catch {
-    return refused(response.ok ? "NOT_JSON" : `HTTP_${response.status}`, text.slice(0, 200));
-  }
-  if (!response.ok) {
-    if (typeof answer !== "object" || answer === null) {
-      return refused(`HTTP_${response.status}`, text.slice(0, 200));
-    }
-    return refused(
-      "code" in answer && typeof answer.code === "string" ? answer.code : `HTTP_${response.status}`,
-      "error" in answer && typeof answer.error === "string" ? answer.error : text.slice(0, 200)
-    );
-  }
-  const differ = compareLegionBoards(held, answer as LegionBoardResponse);
-  return {
-    at: now(),
-    differ,
-    equal: differ.length === 0,
-    route,
-    status: response.status,
-    type: "compare",
-  };
-}
-
 async function main(argv: readonly string[]): Promise<number> {
   let options: Options;
   let token: string;
@@ -566,14 +440,7 @@ async function main(argv: readonly string[]): Promise<number> {
     if (options.bodyFile !== undefined) {
       writeFileSync(options.bodyFile, `${JSON.stringify(held)}\n`);
     }
-    if (options.compareProject === undefined) return 0;
-    if (held === null) {
-      console.error("delivery-live-probe: nothing to compare: no snapshot arrived");
-      return 1;
-    }
-    const line = await compareBoard(options, token, options.compareProject, held.body);
-    write(line);
-    return line.equal ? 0 : 1;
+    return 0;
   } catch (error) {
     console.error(`delivery-live-probe: ${message(error)}`);
     return 1;

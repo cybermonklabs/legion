@@ -89,11 +89,11 @@ func (c *closeFrameConn) Write(p []byte) (int, error) {
 	return c.Conn.Write(p)
 }
 
-// A board's subscribe answers a fresh read's snapshot, and a change after it reaches the page as
+// An issue's subscribe answers a fresh read's snapshot, and a change after it reaches the page as
 // a delta that lands on a fresh read's body, while another write holds the event horizon. The hub
 // shares the server's fake through fakeHubClock, whose arm and move take the same lock, so the move
 // cannot split a timer's read and arm.
-func TestTheSocketAnswersABoardsSubscribeWithASnapshot(t *testing.T) {
+func TestTheSocketAnswersAnIssuesSubscribeWithASnapshot(t *testing.T) {
 	t.Parallel()
 	now := time.Now().UTC()
 	fake := clocktest.New(now)
@@ -102,23 +102,26 @@ func TestTheSocketAnswersABoardsSubscribeWithASnapshot(t *testing.T) {
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Clock: fake, Store: database, Notices: notices.Hub}, nil)
 	notices.Run(t)
 	hub := rig.HubOnClock(fake)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, now, "HUB")
+	apitest.SeedLegionStates(t, rig.Handler, rig.Database, now, "HUB")
 	apitest.HoldEventWrite(t, rig.Database)
 	apitest.ChangeIssue(t, rig.Handler, "HUB-5", map[string]any{"title": "Ship widgets"}, "alice")
 
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
-	client.Send(t, testserver.DeliverySubscribe("b", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("b", testserver.LegionIssueView("HUB-4")))
 	snapshot := client.Snapshot(t, "b")
-	apitest.RequireSameBody(t, "the socket's snapshot", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body))
-	if _, ok := snapshot.Revs.Fields["columns"]; !ok {
-		t.Fatalf("the snapshot's revisions %v hold no revision of the columns", snapshot.Revs.Fields)
+	apitest.RequireSameBody(t, "the socket's snapshot", snapshot.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionIssueViewForTest, snapshot.Body))
+	if _, ok := snapshot.Revs.Fields["state"]; !ok {
+		t.Fatalf("the snapshot's revisions %v hold no revision of the state", snapshot.Revs.Fields)
 	}
 
-	apitest.ChangeIssue(t, rig.Handler, "HUB-4", map[string]any{"title": "Ship the widgets"}, "alice")
+	mark := hub.Mark()
+	apitest.RecordLegionRead(t, rig.Database, "HUB", "The daemon did not answer")
+	hub.WaitFor(t, mark, "the hub hearing of the daemon's read", testserver.NoteIs("notified"))
 	hub.PassQuiet(t)
-	delta := client.Delta(t, "b")
-	testserver.RequireBoardTitles(t, "the change's delta", delta.Set["columns"], map[string]string{"HUB-4": "Ship the widgets"})
-	testserver.RequireLandsOnRead(t, rig.Handler, core.LegionBoardViewForTest, snapshot.Body, delta)
+	held := testserver.RequireLandsOnRead(t, rig.Handler, core.LegionIssueViewForTest, snapshot.Body, client.Delta(t, "b"))
+	if read := apitest.DecodeLegionIssue(t, held).Read; read.Error == nil || *read.Error != "The daemon did not answer" {
+		t.Fatalf("the issue after the change holds the daemon's read %+v, want its failure", read)
+	}
 }
 
 func TestAnUnauthenticatedUpgradeIsRefused(t *testing.T) {
@@ -156,12 +159,12 @@ func TestAForeignOriginIsRefused(t *testing.T) {
 func TestABearerMayReadTheSocket(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	apitest.SeedLegionStates(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	minted := apitest.MintAgentToken(t, rig.Handler)
 	for name, token := range map[string]string{"the shared token": "agent-token", "a personal token": minted.Token} {
 		t.Run(name, func(t *testing.T) {
 			client := rig.Dial(t, apitest.WithBearer(token))
-			client.Send(t, testserver.DeliverySubscribe("b", testserver.LegionView("HUB")))
+			client.Send(t, testserver.DeliverySubscribe("b", testserver.LegionIssueView("HUB-4")))
 			client.Snapshot(t, "b")
 		})
 	}
@@ -202,10 +205,10 @@ func TestARevokedBearerClosesItsSocketWithPolicyViolation(t *testing.T) {
 func TestASubscribeWithAMemberNoFrameDeclaresIsAnswered(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	apitest.SeedLegionStates(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 
-	client.SendText(t, []byte(`{"type":"subscribe","sub":"p","since":1,"view":{"kind":"legion","project":"HUB","density":"compact"}}`))
+	client.SendText(t, []byte(`{"type":"subscribe","sub":"p","since":1,"view":{"kind":"legion_issue","issue":"HUB-4","density":"compact"}}`))
 	client.Snapshot(t, "p")
 
 	client.SendText(t, []byte(`{"type":"resubscribe","sub":"q"}`))
@@ -214,25 +217,26 @@ func TestASubscribeWithAMemberNoFrameDeclaresIsAnswered(t *testing.T) {
 	client.Refusal(t, "r", "INVALID_FRAME")
 }
 
-// An open page of a build from before the views of the deliveries went asks for them again with the
+// An open page of a build from before a view went asks for it again with the
 // resume it holds. INVALID_FRAME would make it close its socket and ask on another one without end, so
 // each view answers a code of its own and the socket serves what the page asks next.
 func TestAViewThatWentIsUnknownAndKeepsTheSocketOpen(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	apitest.SeedLegionStates(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	for _, view := range []string{
 		`{"kind":"timeline","window":{"preset":7},"query":"repo=a%00b"}`,
 		`{"kind":"measures","window":{"from":"2026-10-01T00:00:00Z","to":"2026-10-08T00:00:00Z"},"query":""}`,
 		`{"kind":"pipeline"}`,
 		`{"kind":"pipeline","at":"not a time"}`,
+		`{"kind":"legion","project":"HUB"}`,
 	} {
 		client.SendText(t, []byte(`{"type":"subscribe","sub":"v","view":`+view+`,"resume":{"seq":"41","revs":{"items":{"prs":{"acme/widgets#1":"00"}},"maps":{},"counts":{},"fields":{},"lines":{}}}}`))
 		client.Refusal(t, "v", "UNKNOWN_VIEW")
 	}
 	rig.Sockets(t, 1)
-	client.Send(t, testserver.DeliverySubscribe("v", testserver.LegionView("HUB")))
+	client.Send(t, testserver.DeliverySubscribe("v", testserver.LegionIssueView("HUB-4")))
 	client.Snapshot(t, "v")
 }
 
@@ -272,8 +276,8 @@ func TestAMalformedFrameIsAnErrorFrameNotAClose(t *testing.T) {
 		}
 	}
 
-	client.Send(t, testserver.DeliverySubscribe("h", testserver.LegionView("HUB")))
-	client.Refusal(t, "h", "LEGION_NOT_CONFIGURED")
+	client.Send(t, testserver.DeliverySubscribe("h", testserver.LegionIssueView("HUB-4")))
+	client.Refusal(t, "h", "NOT_FOUND")
 }
 
 func readLimitDeadlines() (deadlines *clocktest.Fake, drain time.Time) {
@@ -382,10 +386,10 @@ func TestShutdownClosesEverySocketWithServiceRestart(t *testing.T) {
 	t.Parallel()
 	events := testserver.NewFakeLiveKind(0, 0)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{LiveKinds: map[string]core.LiveKindForTest{access.LiveEventsViewForTest: events.Kind(true)}}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, rig.Database, time.Now(), "HUB")
+	apitest.SeedLegionStates(t, rig.Handler, rig.Database, time.Now(), "HUB")
 	person := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	agent := rig.Dial(t, apitest.WithBearer("agent-token"))
-	person.Send(t, testserver.DeliverySubscribe("b", testserver.LegionView("HUB")))
+	person.Send(t, testserver.DeliverySubscribe("b", testserver.LegionIssueView("HUB-4")))
 	person.Snapshot(t, "b")
 	agent.Send(t, testserver.LiveSubscribe("e", testserver.EventsView(), ""))
 	running := events.Next(t, "the agent's events subscription")
@@ -474,7 +478,7 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 	subs := make([]string, answers)
 	for n := range answers {
 		subs[n] = "d" + strconv.Itoa(n)
-		client.Send(t, testserver.DeliverySubscribe(subs[n], testserver.LegionView("HUB")))
+		client.Send(t, testserver.DeliverySubscribe(subs[n], testserver.LegionIssueView("HUB-4")))
 	}
 	recomputes.awaitQueued(t, "the hub answers every Legion view", socket, answers)
 	if core.LiveSocketOverflowedForTest(socket) {
@@ -491,14 +495,14 @@ func TestHubFramesAreWrittenAheadOfAFullStreamQueue(t *testing.T) {
 			break
 		}
 	}
-	if first.Code != "LEGION_NOT_CONFIGURED" {
-		t.Fatalf("the first hub frame = %+v, want LEGION_NOT_CONFIGURED", first)
+	if first.Code != "NOT_FOUND" {
+		t.Fatalf("the first hub frame = %+v, want NOT_FOUND", first)
 	}
 	rest := slices.DeleteFunc(slices.Clone(subs), func(sub string) bool { return sub == first.Sub })
 	if len(rest) != answers-1 {
 		t.Fatalf("the first hub frame refuses %q, not one of the Legion views %v", first.Sub, subs)
 	}
-	client.Refusals(t, "LEGION_NOT_CONFIGURED", rest...)
+	client.Refusals(t, "NOT_FOUND", rest...)
 	client.Event(t, "busy")
 	if !client.Open() {
 		t.Fatalf("the socket ended: %v", client.Err)

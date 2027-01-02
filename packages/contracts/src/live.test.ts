@@ -4,9 +4,9 @@ import ended from "../fixtures/live/ended.json";
 import error from "../fixtures/live/error.json";
 import event from "../fixtures/live/event.json";
 import eventsStart from "../fixtures/live/events_start.json";
-import legionAfter from "../fixtures/live/legion_after.json";
-import legionDelta from "../fixtures/live/legion_delta.json";
-import legionSnapshot from "../fixtures/live/legion_snapshot.json";
+import legionIssueAfter from "../fixtures/live/legion_issue_after.json";
+import legionIssueDelta from "../fixtures/live/legion_issue_delta.json";
+import legionIssueSnapshot from "../fixtures/live/legion_issue_snapshot.json";
 import subscribeAgent from "../fixtures/live/subscribe_agent.json";
 import subscribeEvents from "../fixtures/live/subscribe_events.json";
 import subscribeLegionIssue from "../fixtures/live/subscribe_legion_issue.json";
@@ -24,8 +24,7 @@ import {
   type DispatchEvent,
   type EventsLiveResume,
   type EventsLiveView,
-  type LegionBoardResponse,
-  type LegionBoardTelemetry,
+  type LegionIssueResponse,
   type LiveAgentFrame,
   type LiveClientFrame,
   type LiveEnded,
@@ -99,29 +98,13 @@ const EVENT_KEYS = allOf<
 ]);
 const REVS_KEYS = allOf<keyof DeliveryLiveRevs>()(["items", "maps", "counts", "fields"]);
 const REV_CHANGE_KEYS = allOf<keyof DeliveryLiveRevChanges>()(["fields"]);
-const LEGION_BOARD_KEYS = allOf<keyof LegionBoardResponse>()([
+const LEGION_ISSUE_KEYS = allOf<keyof LegionIssueResponse>()([
+  "issue",
   "project",
-  "header",
-  "columns",
-  "telemetry",
-  "settings",
-  "computed_at",
-]);
-const LEGION_WHOLE = allOf<Exclude<keyof LegionBoardResponse, "computed_at">>()([
-  "project",
-  "header",
-  "columns",
-  "telemetry",
-  "settings",
-]);
-const LEGION_TELEMETRY_KEYS = allOf<keyof LegionBoardTelemetry>()([
+  "configured",
   "state",
-  "note",
-  "window",
-  "segments",
-  "stages",
-  "stage_stats",
-  "type_summaries",
+  "read",
+  "runs_revision",
 ]);
 
 const REVISION = /^[0-9a-f]{16}$/;
@@ -129,40 +112,33 @@ const REVISION = /^[0-9a-f]{16}$/;
 const sorted = (keys: readonly string[]) => [...keys].sort();
 const keysOf = (value: object) => sorted(Object.keys(value));
 
-test("a legion view's snapshot is the board's GET body with a revision for every field sent whole", () => {
-  for (const frame of [legionSnapshot, legionAfter]) {
+test("a legion_issue view's snapshot is the issue's Legion body with a revision for every field", () => {
+  for (const frame of [legionIssueSnapshot, legionIssueAfter]) {
     expect(keysOf(frame)).toEqual(sorted(SNAPSHOT_KEYS));
     expect(frame.type).toBe("snapshot");
     expect(frame.seq).toMatch(/^\d+$/);
-    expect(keysOf(frame.body)).toEqual(sorted(LEGION_BOARD_KEYS));
+    expect(keysOf(frame.body)).toEqual(sorted(LEGION_ISSUE_KEYS));
     expect(keysOf(frame.revs)).toEqual(sorted(REVS_KEYS));
     expect(frame.revs.items).toEqual({});
     expect(frame.revs.maps).toEqual({});
     expect(frame.revs.counts).toEqual({});
-    expect(keysOf(frame.revs.fields)).toEqual(sorted(LEGION_WHOLE));
-    const telemetry = frame.body.telemetry as LegionBoardTelemetry;
-    expect(keysOf(telemetry)).toEqual(sorted(LEGION_TELEMETRY_KEYS));
-    for (const row of [...telemetry.segments, ...telemetry.stages]) {
-      expect(row.issue_key.startsWith(`${row.project}-`)).toBe(true);
-    }
+    expect(keysOf(frame.revs.fields)).toEqual(sorted(LEGION_ISSUE_KEYS));
     for (const revision of Object.values(frame.revs.fields)) expect(revision).toMatch(REVISION);
   }
 });
 
-test("a legion view's delta sends whole each field that moved", () => {
-  expect(keysOf(legionDelta)).toEqual(sorted(DELTA_KEYS));
-  expect(legionDelta.type).toBe("delta");
-  expect(legionDelta.seq).toMatch(/^\d+$/);
-  expect(legionDelta.items).toEqual({});
-  expect(legionDelta.maps).toEqual({});
-  expect(legionDelta.counts).toEqual({});
-  for (const field of Object.keys(legionDelta.set)) {
-    expect(LEGION_WHOLE).toContain(field as (typeof LEGION_WHOLE)[number]);
-  }
-  expect(Object.keys(legionDelta.set).sort()).toEqual(["columns", "header", "telemetry"]);
-  expect(keysOf(legionDelta.revs)).toEqual(sorted(REV_CHANGE_KEYS));
-  expect(keysOf(legionDelta.revs.fields)).toEqual(keysOf(legionDelta.set));
-  for (const revision of Object.values(legionDelta.revs.fields)) expect(revision).toMatch(REVISION);
+test("a legion_issue view's delta sends whole each field that moved", () => {
+  expect(keysOf(legionIssueDelta)).toEqual(sorted(DELTA_KEYS));
+  expect(legionIssueDelta.type).toBe("delta");
+  expect(legionIssueDelta.seq).toMatch(/^\d+$/);
+  expect(legionIssueDelta.items).toEqual({});
+  expect(legionIssueDelta.maps).toEqual({});
+  expect(legionIssueDelta.counts).toEqual({});
+  expect(Object.keys(legionIssueDelta.set).sort()).toEqual(["read", "state"]);
+  expect(keysOf(legionIssueDelta.revs)).toEqual(sorted(REV_CHANGE_KEYS));
+  expect(keysOf(legionIssueDelta.revs.fields)).toEqual(keysOf(legionIssueDelta.set));
+  for (const revision of Object.values(legionIssueDelta.revs.fields))
+    expect(revision).toMatch(REVISION);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -170,10 +146,9 @@ test("an error frame names its code and its message", () => {
   expect(keysOf(error)).toEqual(sorted(SERVER_FRAME_KEYS.error));
   expect(error).toEqual({
     type: "error",
-    sub: "legion-1",
-    code: "LEGION_NOT_CONFIGURED",
-    message:
-      "this project has no Legion daemon; set one through PUT /api/v2/projects/{key}/legion/daemon",
+    sub: "legion-issue-1",
+    code: "NOT_FOUND",
+    message: "not found",
   });
 });
 
