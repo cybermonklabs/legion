@@ -1,0 +1,13 @@
+Fault: Dispatch verifies the ordinary task branch instead of the archival tag, so it never reads the retained tag
+Expect: Dispatch made 0 remote tag reads, archive submitted: true
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_archives.go b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+index d0a119cbe31..1c4549f9a10 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_archives.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_archives.go
+@@ -123,4 +123,4 @@ func (s *Server) verifyTaskArchives(ctx context.Context, issue string, selected
+ 		root := "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
+-		ref := "refs/tags/" + archive.Tag
+-		body, status, _, err := client.Read(ctx, token, root+"/git/ref/tags/"+url.PathEscape(archive.Tag))
++		ref := "refs/heads/" + archive.Tag
++		body, status, _, err := client.Read(ctx, token, root+"/git/ref/heads/"+url.PathEscape(archive.Tag))
+ 		var named struct {
