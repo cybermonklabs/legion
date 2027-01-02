@@ -695,7 +695,7 @@ cmd_live() {
 # the connections of the pools that requests use, or of the named ones. The other server keeps the shared proxy and stores
 # the new event.
 cmd_page() {
-  local build=$1 pools=${2:-} name dir env=$OV/server-0.env rc=0 own issue
+  local build=$1 pools=${2:-} name dir env=$OV/server-0.env rc=0 own issue document
   name=page-$build${pools:+-${pools//,/-}}
   dir=$RUNS/$name
   own=$(($(port pprof) + 60))
@@ -707,12 +707,12 @@ cmd_page() {
   [ -f "$env.shared" ] || cp -p "$env" "$env.shared"
   sed "s#^DATABASE_URL=.*#DATABASE_URL=postgres://postgres@127.0.0.1:$own/dispatch?sslmode=disable#" "$env.shared" >"$env"
   start_servers "$build"
-  issue=$(pg dispatch -At -c "select issue_key from comments order by created_at desc limit 1")
+  IFS='|' read -r issue document < <(pg dispatch -At -c "select c.issue_key, a.id from comments c join artifacts a on a.issue_key = c.issue_key and a.is_primary order by c.created_at desc limit 1")
   rm -rf "$dir"
   mkdir -p "$dir"
-  note "$name: a page on dispatch-0 of $build; the pools ${pools:-that requests use} are held for 20 s; issue $issue"
+  note "$name: a page on dispatch-0 of $build; the pools ${pools:-that requests use} are held for 20 s; issue $issue, document $document"
   "$LOADGEN" overload-page -page-url "http://127.0.0.1:$(server_port 0)" -write-url "http://127.0.0.1:$(server_port 1)" -proxy-control "http://127.0.0.1:$((own + 1))" \
-    -issue "$issue" -token-file "$OV/secrets/token" ${pools:+-pools "$pools"} -out "$dir" >"$dir/judge.log" 2>&1 || rc=$?
+    -issue "$issue" -document "$document" -token-file "$OV/secrets/token" ${pools:+-pools "$pools"} -out "$dir" >"$dir/judge.log" 2>&1 || rc=$?
   stop_servers
   end_background page-proxy
   mv "$env.shared" "$env"

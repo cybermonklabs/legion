@@ -11,16 +11,21 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/schemapage"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const (
 	pageSubNow     = "now"
 	pageSubResumed = "resumed"
+	pageSubLegion  = "legion"
 	pageReader     = "viewer-hold"
 	pageWriter     = "writer-hold"
 	pageAskers     = 64
@@ -45,6 +50,10 @@ type heldPage struct {
 func (p *heldPage) subscribe(sub string, since int64) error {
 	frame := liveSubscribe(since)
 	frame["sub"] = sub
+	return p.ask(frame)
+}
+
+func (p *heldPage) ask(frame map[string]any) error {
 	_ = p.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	return p.conn.WriteJSON(frame)
 }
@@ -88,6 +97,8 @@ func (p *heldPage) take(data []byte, at time.Time) {
 	switch m.Type {
 	case "events_start":
 		note(m.Sub + " started")
+	case "snapshot":
+		note(m.Sub + " shown")
 	case "ended", "error":
 		p.ended = append(p.ended, strings.TrimSpace(m.Type+" "+m.Sub+" "+m.Reason+" "+m.Code+" "+m.Message))
 	case "event":
@@ -135,6 +146,7 @@ type pageReading struct {
 	From, Thaw       time.Time
 	Asked, Written   time.Time
 	Resumed, New     time.Time
+	Legion           time.Time
 	Closed           time.Time
 	Why              string
 	Ended            []string
@@ -142,6 +154,10 @@ type pageReading struct {
 	Requests         int
 	Answers          map[string]int
 	AnsweredFromPool []string
+	// Document is the document whose socket was open beside the page, and is empty where none was.
+	Document       string
+	DocumentClosed time.Time
+	DocumentWhy    string
 }
 
 func (r pageReading) lines() []overloadLine {
@@ -164,21 +180,31 @@ func (r pageReading) lines() []overloadLine {
 		}
 		return l
 	}
-	open := overloadLine{Line: "live", Step: "the socket", Pass: r.Closed.IsZero() || r.Closed.After(r.Thaw), Named: r.Ended, Says: fmt.Sprintf("it stayed open for the %s of the hold", span)}
-	if !open.Pass {
-		open.Says = fmt.Sprintf("it closed %s into the hold: %s", r.Closed.Sub(r.From).Round(time.Millisecond), r.Why)
-	} else if !r.Closed.IsZero() {
-		open.Says += fmt.Sprintf(", and closed %s later: %s", r.Closed.Sub(r.Thaw).Round(time.Millisecond), r.Why)
+	stayed := func(step string, closed time.Time, why string) overloadLine {
+		l := overloadLine{Line: "live", Step: step, Pass: closed.IsZero() || closed.After(r.Thaw), Says: fmt.Sprintf("it stayed open for the %s of the hold", span)}
+		if !l.Pass {
+			l.Says = fmt.Sprintf("it closed %s into the hold: %s", closed.Sub(r.From).Round(time.Millisecond), why)
+		} else if !closed.IsZero() {
+			l.Says += fmt.Sprintf(", and closed %s later: %s", closed.Sub(r.Thaw).Round(time.Millisecond), why)
+		}
+		return l
 	}
+	open := stayed("the socket", r.Closed, r.Why)
+	open.Named = r.Ended
 	if len(r.Ended) > 0 {
 		open.Says += "; its subscriptions said " + strings.Join(r.Ended, "; ")
 	}
-	return []overloadLine{held, reached("the earlier event, resumed", r.Asked, r.Resumed), reached("the new event", r.Written, r.New), open}
+	lines := []overloadLine{held, reached("the earlier event, resumed", r.Asked, r.Resumed), reached("the new event", r.Written, r.New),
+		reached("the Legion view, asked for in the hold", r.Asked, r.Legion), open}
+	if r.Document != "" {
+		lines = append(lines, stayed("a document's socket", r.DocumentClosed, r.DocumentWhy))
+	}
+	return lines
 }
 
 type pageHold struct {
-	page, write, control, token, issue, out string
-	pools                                   []string
+	page, write, control, token, issue, document, out string
+	pools                                             []string
 	// span is the length of the hold. The page asks for its events after askAfter, and one that is
 	// missing at the end has late to come.
 	span, askAfter, late time.Duration
@@ -232,6 +258,15 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 		}
 	}
 
+	document, err := h.openDocument(ctx)
+	if err != nil {
+		return r, err
+	}
+	if document != nil {
+		r.Document = h.document
+		defer document.close()
+	}
+
 	hold := heldPools(h.control, h.pools, h.span)
 	if err := hold.begin(ctx); err != nil {
 		return r, err
@@ -278,37 +313,89 @@ func (h pageHold) run(ctx context.Context) (pageReading, error) {
 	p.mu.Lock()
 	since := p.ids[first]
 	p.mu.Unlock()
-	asked := p.subscribe(pageSubResumed, since)
+	asked := errors.Join(p.subscribe(pageSubResumed, since),
+		p.ask(map[string]any{"type": "subscribe", "sub": pageSubLegion, "view": map[string]string{"kind": "legion_issue", "issue": h.issue}}))
 	r.Written = time.Now()
 	written := comment(third)
 	sleepUntil(ctx, until)
 	r.Thaw = time.Now()
 	thawed := hold.end(context.WithoutCancel(ctx))
 	askers.Wait()
-	resumed, fresh := pageSubResumed+" "+second, pageSubNow+" "+third
+	resumed, fresh, legion := pageSubResumed+" "+second, pageSubNow+" "+third, pageSubLegion+" shown"
 	late, done := context.WithDeadline(ctx, r.Thaw.Add(h.late))
 	defer done()
-	_ = errors.Join(p.wait(late, resumed), p.wait(late, fresh))
+	_ = errors.Join(p.wait(late, resumed), p.wait(late, fresh), p.wait(late, legion))
+	if document != nil {
+		r.DocumentClosed, r.DocumentWhy = document.closed()
+	}
 	p.mu.Lock()
 	r.Closed, r.Why, r.Ended = p.closed, p.why, slices.Clone(p.ended)
 	p.mu.Unlock()
 	r.Resumed, _ = p.when(resumed)
 	r.New, _ = p.when(fresh)
+	r.Legion, _ = p.when(legion)
 	if r.Closed.IsZero() {
 		written = errors.Join(written, asked)
 	}
 	return r, errors.Join(written, thawed)
 }
 
+// heldDocument is a document's open socket beside the page.
+type heldDocument struct {
+	conn  *editorConn
+	stats *editorStats
+	at    time.Time
+	noted chan struct{}
+}
+
+func (h pageHold) openDocument(ctx context.Context) (*heldDocument, error) {
+	if h.document == "" {
+		return nil, nil
+	}
+	stats := newEditorStats()
+	url := "ws" + strings.TrimPrefix(h.page, "http") + "/ws/doc/" + h.document + "?" + schemapage.Query()
+	conn, err := dialEditor(ctx, url, pageReader, strconv.Itoa(pmdoc.SchemaVersion()), &editorDoc{key: h.issue, artifactID: h.document, editors: 1}, stats)
+	if err != nil {
+		return nil, fmt.Errorf("open the socket of document %s: %w", h.document, err)
+	}
+	d := &heldDocument{conn: conn, stats: stats, noted: make(chan struct{})}
+	go func() {
+		<-conn.ended
+		d.at = time.Now()
+		close(d.noted)
+	}()
+	for until := time.Now().Add(pageFrameWait); !conn.synced.Load(); sleepUntil(ctx, time.Now().Add(20*time.Millisecond)) {
+		if at, why := d.closed(); !at.IsZero() || !time.Now().Before(until) || ctx.Err() != nil {
+			d.close()
+			return nil, fmt.Errorf("document %s was not loaded in time: %s", h.document, cmp.Or(why, "its socket is open"))
+		}
+	}
+	return d, nil
+}
+
+func (d *heldDocument) closed() (at time.Time, why string) {
+	select {
+	case <-d.noted:
+	default:
+		return time.Time{}, ""
+	}
+	d.stats.mu.Lock()
+	defer d.stats.mu.Unlock()
+	return d.at, strings.Join(sortedKeys(d.stats.closes), ", ")
+}
+
+func (d *heldDocument) close() { d.conn.close() }
+
 func runOverloadPage(args []string) error {
 	fs := newCommandFlagSet("overload-page", "-page-url <url> -write-url <url> -proxy-control <url> -issue <key> -token-file <file> -out <dir>",
 		"Opens a live page and holds the connection pools that requests use on its server for -hold. Meanwhile the page's person sends requests, the page resumes from an earlier event,\n"+
-			"and another server stores a new event. Both events have to reach the page during the hold, and its socket has to stay open.\nExit 0: each line holds. Exit 3: a line fails. Exit 4: the pools were not held.")
+			"and another server stores a new event. Both events and the issue's Legion view have to reach the page during the hold. Its socket, and the one of -document, have to stay open.\nExit 0: each line holds. Exit 3: a line fails. Exit 4: the pools were not held.")
 	h := pageHold{askAfter: 2 * time.Second, late: 15 * time.Second}
 	fs.StringVar(&h.page, "page-url", "", "the server of the live page, whose database traffic passes the proxy of -proxy-control (required)")
 	fs.StringVar(&h.write, "write-url", "", "another server on the same database, which that proxy does not reach (required)")
 	fs.StringVar(&h.control, "proxy-control", "", "the control address of the page server's loadgen proxy (required)")
 	fs.StringVar(&h.issue, "issue", "", "the issue that gets the comments (required)")
+	fs.StringVar(&h.document, "document", "", "a document of that issue, whose socket is open beside the page")
 	fs.StringVar(&h.out, "out", "", "directory for the verdict (required)")
 	tokenFile := fs.String("token-file", "", "file with the servers' API token (required)")
 	pools := fs.String("pools", poolShared+",dispatch-horizon", "the pools to hold, by the application_name of their connections, "+poolShared+" for those without one")

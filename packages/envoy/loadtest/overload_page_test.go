@@ -17,6 +17,9 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/reearth/ygo/crdt"
+	"github.com/reearth/ygo/encoding"
+	ygsync "github.com/reearth/ygo/sync"
 )
 
 func pgStartup(fields ...string) []byte {
@@ -133,7 +136,11 @@ func (f *fakeLive) page(w http.ResponseWriter, r *http.Request) {
 	}
 	for {
 		var ask struct {
-			Sub    string `json:"sub"`
+			Sub  string `json:"sub"`
+			View struct {
+				Kind  string `json:"kind"`
+				Issue string `json:"issue"`
+			} `json:"view"`
 			Resume struct {
 				Since string `json:"since"`
 			} `json:"resume"`
@@ -147,6 +154,10 @@ func (f *fakeLive) page(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			if f.shared {
 				f.wait()
+			}
+			if ask.View.Kind == "legion_issue" {
+				send(map[string]any{"type": "snapshot", "sub": ask.Sub, "seq": "1", "data": map[string]string{"issue": ask.View.Issue}})
+				return
 			}
 			event := func(id int, body string) {
 				if f.shared {
@@ -167,6 +178,43 @@ func (f *fakeLive) page(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// document serves one document's socket, which closes during a hold where the page's server closes its
+// sockets.
+func (f *fakeLive) document(w http.ResponseWriter, r *http.Request) {
+	conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	room := r.PathValue("room")
+	go func() {
+		for f.closes && r.Context().Err() == nil {
+			time.Sleep(5 * time.Millisecond)
+			f.mu.Lock()
+			held := f.hold != nil
+			f.mu.Unlock()
+			if held {
+				_ = conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(4412, "credential check unanswered"), time.Now().Add(time.Second))
+				return
+			}
+		}
+	}()
+	for content := crdt.New(); ; {
+		_, message, err := conn.ReadMessage()
+		if err != nil {
+			return
+		}
+		decoder := encoding.NewDecoder(message)
+		_, _ = decoder.ReadVarString()
+		if tag, err := decoder.ReadVarUint(); err != nil || tag != hocuspocusSync {
+			continue
+		}
+		if reply, err := ygsync.ApplySyncMessage(content, decoder.RemainingBytes(), nil); err == nil && reply != nil {
+			_ = conn.WriteMessage(websocket.BinaryMessage, hocuspocusFrame(room, hocuspocusSync, reply))
+		}
+	}
+}
+
 func TestAPageGetsItsEventsWhileThePoolsOfRequestsAreHeld(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -175,15 +223,17 @@ func TestAPageGetsItsEventsWhileThePoolsOfRequestsAreHeld(t *testing.T) {
 		fails []string
 	}{
 		{"live pages with connections of their own", &fakeLive{}, nil},
-		{"live reads on the pools of requests", &fakeLive{shared: true}, []string{"the earlier event, resumed", "the new event"}},
+		{"live reads on the pools of requests", &fakeLive{shared: true}, []string{"the earlier event, resumed", "the new event", "the Legion view, asked for in the hold"}},
 		{"a pool that answers requests during the hold", &fakeLive{leaks: true}, []string{"the pools that requests use"}},
-		{"a server that closes the socket", &fakeLive{shared: true, closes: true}, []string{"the earlier event, resumed", "the new event", "the socket"}},
+		{"a server that closes the sockets", &fakeLive{shared: true, closes: true},
+			[]string{"the earlier event, resumed", "the new event", "the Legion view, asked for in the hold", "the socket", "a document's socket"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			f := row.live
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /ws/live", f.page)
+			mux.HandleFunc("GET /ws/doc/{room}", f.document)
 			mux.HandleFunc("GET /", func(w http.ResponseWriter, _ *http.Request) {
 				if !f.leaks {
 					f.wait()
@@ -216,7 +266,7 @@ func TestAPageGetsItsEventsWhileThePoolsOfRequestsAreHeld(t *testing.T) {
 			})
 			server := httptest.NewServer(mux)
 			defer server.Close()
-			r, err := pageHold{page: server.URL, write: server.URL, control: server.URL, token: "token", issue: "ACME-1", pools: []string{poolShared},
+			r, err := pageHold{page: server.URL, write: server.URL, control: server.URL, token: "token", issue: "ACME-1", document: "ab5fcf6e-e3cd-4c6a-8a41-9b9ac4d7a1b0", pools: []string{poolShared},
 				span: 600 * time.Millisecond, askAfter: 50 * time.Millisecond, late: time.Second}.run(t.Context())
 			if err != nil {
 				t.Fatal(err)
