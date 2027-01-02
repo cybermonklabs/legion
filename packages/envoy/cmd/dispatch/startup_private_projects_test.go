@@ -267,6 +267,21 @@ func (p *dispatchProcess) press(key, visibility string) <-chan pressAnswer {
 	return answered
 }
 
+func (p *dispatchProcess) pressAsThePage(t *testing.T, key string) pressAnswer {
+	t.Helper()
+	const pageAttempt = 15 * time.Second
+	sent := time.Now()
+	return testwait.UntilPolling(t, time.Second, "the answer to the page's switch of "+key, func() (pressAnswer, bool) {
+		ctx, cancel := context.WithTimeout(p.requestContext(), pageAttempt)
+		defer cancel()
+		answer, err := p.trySendWithin(ctx, http.MethodPut, "/api/v2/projects/"+key+"/access", `{"visibility":"private"}`, asKeyed(privateStartOwner, "switch-of-"+key))
+		if err != nil {
+			answer.body = []byte(err.Error())
+		}
+		return pressAnswer{httpAnswer: answer, took: time.Since(sent)}, err == nil && answer.code() != contracts.IdempotencyKeyInFlight
+	})
+}
+
 func (p *dispatchProcess) newestSwitch(t *testing.T, key string, asStore http.Header) (state string, revision int64) {
 	t.Helper()
 	answer := p.send(t, http.MethodGet, "/api/v2/projects/"+key+"/privacy-state", "", asStore)
@@ -315,7 +330,7 @@ func TestASwitchToPrivateWaitsForTheSessionDatabase(t *testing.T) {
 	})
 	t.Run("it confirms late", func(t *testing.T) {
 		t.Parallel()
-		answer := pressed(t, "the switch", process.press("LATE", model.ProjectPrivate))
+		answer := process.pressAsThePage(t, "LATE")
 		if answer.status != http.StatusConflict || answer.code() != "PRIVATE_STORE_BEHIND" || answer.took < limit || answer.took > limit+5*time.Second {
 			t.Errorf("the switch with no confirmation answers %d %s after %s, want 409 PRIVATE_STORE_BEHIND after %s", answer.status, answer.body, answer.took, limit)
 		}
