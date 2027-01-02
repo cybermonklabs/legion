@@ -1,0 +1,110 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestATestThatFailsInEachRunIsPartedFromItsNeighbours has two tests that share a process. One fails as long as a variable is missing, or
+// where the other one left something behind.
+func TestATestThatFailsInEachRunIsPartedFromItsNeighbours(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod": "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": `package m
+
+import (
+	"os"
+	"testing"
+)
+
+var left = false
+
+func TestGood(t *testing.T) { left = os.Getenv("LEAVES") != "" }
+
+func TestNeeds(t *testing.T) {
+	if os.Getenv("TOOL") == "" || left {
+		t.Fatal("there is no tool, or something was left")
+	}
+}
+`,
+	}, "-size=1000000")
+	h.expect("nothing was there", "program m", "failed m TestGood")
+	h.expect("one failure", "failed m TestGood")
+	h.expect("two failures after each other", "m TestGood", "failed m TestNeeds alone")
+	h.expect("no edit", "failed m TestNeeds alone")
+	env := h.env
+	h.env = append(env[:len(env):len(env)], "TOOL=here")
+	h.expect("the tool is there", "m TestNeeds alone")
+	h.expect("it shares the process again", "m TestGood")
+	h.expect("no edit, once more")
+
+	// A test that only its neighbours let fail must not look healed because it runs alone.
+	h.env = append(h.env, "LEAVES=1")
+	h.expect("something is left", "failed m TestGood")
+	h.expect("something is left again", "failed m TestGood")
+	h.expect("the two are parted", "m TestGood", "failed m TestNeeds alone")
+	if !strings.Contains(h.said, "TestNeeds passes alone, and not in one process with its neighbours") {
+		t.Error("nobody says that the test passes alone")
+	}
+	h.expect("no edit while it fails", "failed m TestNeeds alone")
+	h.env = append(env[:len(env):len(env)], "TOOL=here")
+	h.expect("nothing is left any more, and both have a result from before")
+}
+
+// TestAProcessThatEndedEarlyPartsNobody has a test that ends the process. Nobody knows then how the others would have ended.
+func TestAProcessThatEndedEarlyPartsNobody(t *testing.T) {
+	h := newHost(t, map[string]string{
+		"go.mod":    "module example.com/m\n\ngo 1.26\n",
+		"m_test.go": "package m\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestFails(t *testing.T) { t.Error(1) }\n\nfunc TestEnds(t *testing.T) { os.Exit(1) }\n\nfunc TestGood(t *testing.T) {}\n",
+	}, "-size=1000000")
+	h.expect("nothing was there", "program m", "failed m TestFails")
+	for range 3 {
+		h.expect("the same again", "failed m TestFails")
+	}
+}
+
+func TestAVariableOfOnePackage(t *testing.T) {
+	tools := t.TempDir()
+	if err := os.WriteFile(filepath.Join(tools, "thetool"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	test := func(name, wants string) string {
+		return "package " + name + "\n\nimport (\n\t\"os\"\n\t\"os/exec\"\n\t\"testing\"\n)\n\nfunc TestTool(t *testing.T) {\n" +
+			"\tif _, err := exec.LookPath(\"thetool\"); (err == nil) != " + wants + " || (os.Getenv(\"TOOL\") != \"\") != " + wants + " {\n\t\tt.Fatal(err, os.Getenv(\"TOOL\"))\n\t}\n}\n"
+	}
+	h := newHost(t, map[string]string{
+		"go.mod":      "module example.com/m\n\ngo 1.26\n",
+		"a/a_test.go": test("a", "true"),
+		"b/b_test.go": test("b", "false"),
+	})
+	h.pattern = "./..."
+	args := h.args
+	with := func(more ...string) { h.args = append(args[:len(args):len(args)], more...) }
+	path := "-set=example.com/m/a=PATH=" + tools
+	h.expect("no variable is set", "program m/a", "program m/b", "failed m/a TestTool", "m/b TestTool")
+	with(path, "-set=example.com/m/a=TOOL=one")
+	h.expect("the tool is set", "m/a TestTool")
+	h.expect("no edit")
+	with(path, "-set=example.com/m/a=TOOL=two")
+	h.expect("another value", "m/a TestTool")
+	with(path)
+	h.expect("one variable less", "failed m/a TestTool")
+	with(path, "-set=example.com/m/a=TOOL=two", "-where=TOOL")
+	h.expect("a variable that is left out", "m/a TestTool")
+	with(path, "-set=example.com/m/a=TOOL=three", "-where=TOOL")
+	h.expect("another value of a variable that is left out")
+}
+
+func TestWhatSetRefuses(t *testing.T) {
+	p := &plugin{set: map[string][]variable{}}
+	if err := p.setFlag("a/b=NAME=x=y"); err != nil || p.setFor("a/b") != "NAME=x=y" || p.setFor("a") != false {
+		t.Error(err, p.set)
+	}
+	for _, text := range []string{"", "a/b", "a/b=NAME", "=NAME=x", "a/b==x", "a/b=NAME=again", "a/b=TMPDIR=/x", "a/b=PWD=/x"} {
+		if p.setFlag(text) == nil {
+			t.Errorf("%q is taken", text)
+		}
+	}
+}

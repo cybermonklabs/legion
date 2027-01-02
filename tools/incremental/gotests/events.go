@@ -21,6 +21,12 @@ const (
 	wordPaused  = "the process ended before it went on"
 )
 
+// What a test binary says at the end of its tests.
+const (
+	allPassed  = "PASS"
+	someFailed = "FAIL"
+)
+
 // The bytes that a test binary run with -test.v=test2json adds to its output: before each line that the testing package writes, and
 // before and after the text of an error. Where a test logs one of them, the testing package puts escaped before it.
 const (
@@ -31,9 +37,9 @@ const (
 )
 
 // read follows what such a binary prints, and copies it without these bytes. A test that prints or logs a line of the same words, or
-// ends its output in the middle of a line, changes nothing here. It calls paused as a test calls t.Parallel. through is true where the binary
-// came to the end of its tests and says that all of them passed.
-func read(from io.Reader, copyTo io.Writer, paused func()) (tests map[string]outcome, through bool) {
+// ends its output in the middle of a line, changes nothing here. It calls paused as a test calls t.Parallel. verdict is PASS
+// or FAIL where the binary came to the end of its tests, and else empty.
+func read(from io.Reader, copyTo io.Writer, paused func()) (tests map[string]outcome, verdict string) {
 	tests = map[string]outcome{}
 	in := bufio.NewReader(from)
 	for {
@@ -42,14 +48,16 @@ func read(from io.Reader, copyTo io.Writer, paused func()) (tests map[string]out
 		if at >= 0 {
 			said := strings.TrimSpace(plain[at:])
 			note(tests, said)
-			through = through || said == "PASS"
+			if said == allPassed || said == someFailed {
+				verdict = said
+			}
 			if strings.HasPrefix(said, "=== PAUSE ") {
 				paused()
 			}
 		}
 		_, _ = io.WriteString(copyTo, plain)
 		if err != nil {
-			return tests, through
+			return tests, verdict
 		}
 	}
 }

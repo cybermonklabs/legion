@@ -33,11 +33,15 @@ Each line of the output is one process of tests, by its package and its first te
 `gotests -list ./...` prints which tests share a process.
 A test that the program itself leaves out, as where its `TestMain` sets `-test.skip`, passes here as it does with `go test`, and the line says how many such tests there are.
 `-says <file>` writes for a program what a run or a status tells a person at its end: for each process its tests, the commit of its run and the changed code that they can reach and that did not run in it, or why nobody knows that.
+A test that failed in two runs after each other gets a process of its own, `<package> <test> alone` in the output, so that its neighbours can be kept without it.
+Once it passes alone, `gotests` runs it with them in one process as well, and only then it counts as passed. In the next run it shares their process again, which then runs once.
 `gotests -help` names all options. You need these first:
 
 - `-tags` and `-race`, as with `go test`.
 - `-maker`, where the tests of a package copy something that one test makes first, such as a prepared database. Add `-made` with a command that lists what is there now.
   Without it, all tests that copy it run again whenever the maker does.
+- `-set <package>=<name>=<value>`, for a variable that only the tests of one package get, such as where a program is that only they start. A value for `PATH` comes before the others.
+  After another value, all tests of that package run.
 - `-where`, for variables and files that only say where something is, so that another port or another machine runs nothing again.
   In a container `/etc/hosts` holds its name and address, and every test that opens a network connection reads it: `-where /etc/hosts -where /etc/resolv.conf` lets results serve in the next container.
   The price: a test that looks up a name by these files is not run again when they change.
@@ -61,7 +65,7 @@ It runs again when one of these is another one than in its last run:
 
 - The first time, and once after each change of `gotests` itself.
 - After a change of code that runs before the first test: an `init` function, the first value of a package's variable, or the order in which packages start.
-- After a change of the Go version, of the version of any module in the program, of the build's tags or settings, of `-timeout` or of `-parallel`.
+- After a change of the Go version, of the version of any module in the program, of the build's tags or settings, of `-timeout`, of `-parallel` or of what `-set` gives the package.
 - After a change of `GODEBUG`, `GOGC`, `GOMAXPROCS`, `GOMEMLIMIT` or `GOTRACEBACK`, because Go reads them in each program.
 
 An edit that leaves the built test program the same file runs nothing, such as one in a function that the linker leaves out.
