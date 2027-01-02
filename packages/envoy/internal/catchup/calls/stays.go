@@ -90,7 +90,7 @@ func (m *moveEndCall) takeoverIsOpen(ctx context.Context, by asker, names lists.
 	var gone []string
 	for _, name := range names.Sessions {
 		back[name.Session], own[name.Session] = name.BackBy != 0, name.BackBy == 0
-		if name.BackBy == 0 && !name.Led && !noted[name.Session] {
+		if name.BackBy == 0 && !noted[name.Session] {
 			gone = append(gone, name.Session)
 		}
 	}

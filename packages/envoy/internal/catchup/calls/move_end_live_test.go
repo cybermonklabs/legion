@@ -161,26 +161,51 @@ func TestTheToolHearsWhatStaysOnTheNewPath(t *testing.T) {
 	require.Equal(t, want.Messages, left.Messages, "what the session has handled does not wait")
 }
 
+func (s *stocked) takesUntilTheNameIsGone(session, replaced string) {
+	s.t.Helper()
+	s.starts(session, replaced)
+	s.hearsLater(session, replaced)
+	s.leaves(replaced)
+	s.isGoneThrough(replaced)
+	s.isNotLookedFor(replaced)
+	s.fanoutPasses(s.lastNumber())
+	s.leavesAfterTwoLooks(session)
+	require.Equal(s.t, []string{replaced}, s.led(session))
+}
+
+func (s *stocked) signsInOverItsHandover(session string) {
+	s.t.Helper()
+	s.runs(session)
+	s.ask(session, native.SessionListStatusStored, startOn(s.base(session)))
+	require.Empty(s.t, s.leadsTo(session))
+}
+
 func TestTheToolHearsOfMailForASubagentOfAReplacedSession(t *testing.T) {
 	const session, first = "ses_s", "ses_a"
 	subagentOf := func(owner string) string {
 		return contracts.TaskSubagentPrefix + base64.RawURLEncoding.EncodeToString([]byte(owner)) + "~task"
 	}
+	takes := func(s *stocked) {
+		s.starts(session)
+		s.startsAndLeaves(first)
+		s.takes(session, first)
+	}
+	takesLongAgo := func(s *stocked) { s.takesUntilTheNameIsGone(session, first) }
 	for _, row := range []struct {
 		name, to string
+		takes    func(s *stocked)
 		want     uint64
 		of       []string
 	}{
-		{"the replaced session", first, 1, []string{first}},
-		{"a subagent of the replaced session", subagentOf(first), 1, []string{first}},
-		{"a subagent of the session, which the command names by itself", subagentOf(session), 0, []string{}},
+		{"the replaced session", first, takes, 1, []string{first}},
+		{"a subagent of the replaced session", subagentOf(first), takes, 1, []string{first}},
+		{"the replaced session, whose name has left the record", first, takesLongAgo, 1, []string{first}},
+		{"a subagent of the session, which the command names by itself", subagentOf(session), takes, 0, []string{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := startHandovers(t)
 			s.listsPrivate()
-			s.starts(session)
-			s.startsAndLeaves(first)
-			s.takes(session, first)
+			row.takes(s)
 			subject := contracts.LegacyAgentSubject(row.to)
 			at := s.holdsOf(session, subject, "", envelopeOn(subject, sentFrom), nil)
 			s.fanoutPasses(s.lastNumber())
@@ -228,6 +253,20 @@ func TestTheCountIsNotKnownWhileATakeoverIsOpen(t *testing.T) {
 			s.takes(session, first)
 			s.changeRecord(session, func(record *stores.Session) { record.Unfinished = nil })
 			s.isLookedFor(before, first)
+		}, native.MoveEndLeft{}},
+		{"it was resumed and closed again after its takeover was over", func(s *stocked) {
+			s.takesUntilTheNameIsGone(session, first)
+			s.signsInOverItsHandover(first)
+			s.leaves(first)
+		}, native.MoveEndLeft{}},
+		{"it took the session over for a while and is still there, and its name has left the record", func(s *stocked) {
+			s.takesUntilTheNameIsGone(session, first)
+			s.leaves(session)
+			s.signsInOverItsHandover(first)
+			s.takes(first, session)
+			s.signsInOverItsHandover(session)
+			s.hearsLater(session, first)
+			s.leavesAfterTwoLooks(session)
 		}, native.MoveEndLeft{}},
 		{"it is another person's", func(s *stocked) { s.starts(session); s.belongsToAnother(first); isUnknown(s) }, none},
 		{"it was never on the new path", func(s *stocked) { s.starts(session); isUnknown(s) }, none},
