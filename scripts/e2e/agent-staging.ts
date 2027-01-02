@@ -1603,7 +1603,8 @@ function spokenIn(words: string): string {
 }
 function scriptCommandsIn(script: unknown): string | undefined {
   if (typeof script !== "string") return;
-  const given = /tools\.exec_command\(\s*\{[^}]*?\bcmd"?\s*:\s*(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g;
+  const given =
+    /tools\.exec_command\(\s*\{[^}]*?\bcmd"?\s*:\s*(["'`])((?:\\[\s\S]|(?!\1)[^\\])*)\1/g;
   const found = [...script.matchAll(given)].map(([, quote, words]) =>
     quote === '"' ? spokenIn(words) : plain(words)
   );
@@ -3429,22 +3430,22 @@ async function selfTest() {
     ),
     ["message stop"]
   );
-  for (const path of ["one/codex/sessions/2027/01/02/rollout-1-s0", "place-2/codex/sessions/2027/01/02/rollout-1-s2", "place-2/codex/sessions/2027/01/02/rollout-1-s9"]) {
+  for (const path of [
+    "one/codex/sessions/2027/01/02/rollout-1-s0",
+    "place-2/codex/sessions/2027/01/02/rollout-1-s2",
+    "place-2/codex/sessions/2027/01/02/rollout-1-s9",
+  ]) {
     mkdirSync(join(volume, path, ".."), { recursive: true });
     writeFileSync(join(volume, `${path}.jsonl`), "");
   }
   const talks = await run(["sh", "-c", `cd '${volume}' && ${talksOf(["one"], ["s1", "s2"])}`]);
-  same(
-    "the files with the conversation of an agent",
-    talks.trimEnd().split("\n").sort(),
-    [
-      "./one/claude/projects/-work/s0.jsonl",
-      "./one/codex/sessions/2027/01/02/rollout-1-s0.jsonl",
-      "./place-1/claude/projects/-work/s1.jsonl",
-      "./place-2/claude/projects/-work/s2.jsonl",
-      "./place-2/codex/sessions/2027/01/02/rollout-1-s2.jsonl",
-    ]
-  );
+  same("the files with the conversation of an agent", talks.trimEnd().split("\n").sort(), [
+    "./one/claude/projects/-work/s0.jsonl",
+    "./one/codex/sessions/2027/01/02/rollout-1-s0.jsonl",
+    "./place-1/claude/projects/-work/s1.jsonl",
+    "./place-2/claude/projects/-work/s2.jsonl",
+    "./place-2/codex/sessions/2027/01/02/rollout-1-s2.jsonl",
+  ]);
   rmSync(volume, { recursive: true });
 
   const codexRows = [
@@ -3531,9 +3532,10 @@ async function selfTest() {
   });
   const yielded = (session: number, output: string) =>
     `Chunk ID: a1\nWall time: 1.0 seconds\nProcess running with session ID ${session}\nOutput:\n${output}`;
-  const ended = "Chunk ID: a2\nWall time: 5.0 seconds\nProcess exited with code 0\nOutput:\n";
+  const exited = "Chunk ID: a2\nWall time: 5.0 seconds\nProcess exited with code 0\nOutput:\n";
   const loop = 'tools.exec_command({\n  cmd: "count",\n  yield_time_ms: 1000,\n})';
-  const look = "do { r = await tools.write_stdin({session_id: 8, chars: ''}) } while (r.session_id)";
+  const look =
+    "do { r = await tools.write_stdin({session_id: 8, chars: ''}) } while (r.session_id)";
   same(
     "a command of Codex that runs on after its first answer",
     [
@@ -3543,7 +3545,7 @@ async function selfTest() {
         asks("write_stdin", "c2", { session_id: 7, chars: "" }),
         gives("c2", yielded(7, "")),
         asks("write_stdin", "c3", { session_id: 7, chars: "" }),
-        gives("c3", `${ended}2\n`),
+        gives("c3", `${exited}2\n`),
         asks("write_stdin", "c4", { session_id: 7, chars: "" }),
         gives("c4", "Unknown process id 7")
       ),
@@ -3567,7 +3569,7 @@ async function selfTest() {
     ],
     [
       ["c1", "call", "exec_command", '{"cmd":"count","command":"count"}'],
-      ["c1", "result", "exec_command", `${ended}1\n\n2\n`],
+      ["c1", "result", "exec_command", `${exited}1\n\n2\n`],
       ["c4", "call", "write_stdin", '{"session_id":7,"chars":""}'],
       ["c4", "result", "write_stdin", "Unknown process id 7"],
       ["c5", "call", "exec_command", '{"cmd":"count","command":"count"}'],
