@@ -588,7 +588,10 @@ func historyFault(err error) error {
 
 func (s *session) drain() error {
 	for !s.state.Lost {
-		if s.manual.seq != 0 && s.model == nil && !s.state.Compacting {
+		// A requested compaction starts only after a queued cancel is recorded: the cancel a
+		// reply at the cost limit queued must commit, and reach the state, before the compaction
+		// builds its summary call, or that call is built for a turn still running at its limit.
+		if s.manual.seq != 0 && s.model == nil && !s.state.Compacting && !cancelQueued(s.queue) {
 			started, err := s.startManualCompaction()
 			if err != nil {
 				return err
@@ -624,6 +627,14 @@ func runsBeside(eff core.Effect) bool {
 		return true
 	}
 	return false
+}
+
+// cancelQueued says whether the queue holds a cancel not yet applied.
+func cancelQueued(queue []core.Effect) bool {
+	return slices.ContainsFunc(queue, func(eff core.Effect) bool {
+		_, ok := eff.(core.ApplyCancel)
+		return ok
+	})
 }
 
 func (s *session) idle() bool {
