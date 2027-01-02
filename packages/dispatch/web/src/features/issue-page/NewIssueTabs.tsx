@@ -31,6 +31,7 @@ const OUTLINED: ReadonlySet<IssueTab> = new Set([
   "verification",
   "decisions",
   "plan",
+  "graph",
 ]);
 
 const CHORDS = tabBindings([{ keys: "t w", label: "Dashboard tab", tab: "dashboard" }]);
