@@ -157,3 +157,72 @@ jobs:
             ${{ runner.temp }}/kind-proof/scheduler-events.txt
           if-no-files-found: error
           retention-days: 14
+
+  bazel:
+    uses: ./.github/workflows/test-target-run.yaml
+    with:
+      tested_sha: ${{ inputs.tested_sha || github.sha }}
+      labels: //packages/daemon/internal/daemon:daemon_project_release_authority_test
+      evidence: go-cases
+      request_id: ${{ format('project-release-{0}-{1}', github.run_id, github.run_attempt) }}
+
+  count:
+    name: infra-3570/v-project-release
+    needs: [worker, proof, bazel]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      KIND_ARTIFACT: project-release-kind-${{ github.run_id }}-${{ github.run_attempt }}
+      BAZEL_LABEL: //packages/daemon/internal/daemon:daemon_project_release_authority_test
+      WORKER_IMAGE: ${{ needs.worker.outputs.image }}
+    steps:
+      - name: Require this attempt’s jobs
+        env:
+          WORKER_RESULT: ${{ needs.worker.result }}
+          KIND_RESULT: ${{ needs.proof.result }}
+          BAZEL_RESULT: ${{ needs.bazel.result }}
+        run: |
+          set -euo pipefail
+          test "$TESTED_SHA" = "$PROOF_HEAD"
+          [[ $WORKER_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
+          test "$WORKER_RESULT" = success
+          test "$KIND_RESULT" = success
+          test "$BAZEL_RESULT" = success
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: project-release-kind-${{ github.run_id }}-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/kind
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: test-target-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bazel
+      - name: Verify every receipt belongs to this run head and attempt
+        run: |
+          set -euo pipefail
+          for arm in positive old-reads direct-reader fallback-reader drop-waiting-hold drop-between-turn-hold suppress-deletion; do
+            at="$RUNNER_TEMP/kind/$KIND_ARTIFACT-$arm"
+            cmp "$at/input.txt" <(printf 'checkout=%s\nimage=%s\nworkerCommit=%s\nrun=%s\nattempt=%s\narm=%s\n' \
+              "$PROOF_HEAD" "$WORKER_IMAGE" "$PROOF_HEAD" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$arm")
+            grep -Fxq "project release daemon commit $PROOF_HEAD" "$at/proof.log"
+            if [[ $arm == positive ]]; then
+              for case in waiting between-turn eligible r36; do
+                grep -Fq -- "    --- PASS: TestInstalledProjectReleaseAuthority/$case (" "$at/proof.log"
+              done
+            else
+              grep -qF -- "RELEASE-CONTROL $arm detected " "$at/proof.log"
+              grep -qF -- "The control $arm reached " "$at/output.log"
+            fi
+          done
+          bazel="$RUNNER_TEMP/bazel"
+          events=$(jq -er --arg head "$PROOF_HEAD" --arg label "$BAZEL_LABEL" \
+            --arg request "project-release-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" '
+            select(.tested_sha == $head and .request_id == $request and .labels == [$label] and
+                   .evidence == "go-cases" and .execution_status == "passed" and .certification_status == "accepted" and
+                   .skipped_cases[$label] == 0 and (.report_evidence[$label] | length) == 1) |
+            .report_evidence[$label][0].events' "$bazel/proof.json")
+          jq -es '
+            [.[] | select(.Action == "pass") | .Test] as $passed |
+            ($passed | index("TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection")) != null and
+            ($passed | index("TestProjectReleaseTakesEachPodOfTheProject")) != null
+          ' "$bazel/$events" >/dev/null

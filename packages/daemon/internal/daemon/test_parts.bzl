@@ -137,6 +137,11 @@ _ATTESTATION = {
     "daemon_unplanned_default_tasks_test": "TestUnplannedIssueRunsTheDefaultTasksInOrder",
 }
 
+_PROJECT_RELEASE = [
+    "TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection",
+    "TestProjectReleaseTakesEachPodOfTheProject",
+]
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -158,6 +163,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _PROJECT_RELEASE
     + sorted(_ATTESTATION.values())
     + sorted(_MSGID_CLOSURE.values())
 )
@@ -543,6 +549,23 @@ def daemon_test_parts(daemon_test_env):
             "jj",
             "tmux",
         ],
+    )
+
+    go_test_part(
+        name = "daemon_project_release_authority_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_PROJECT_RELEASE),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["nats_jetstream", "postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(
