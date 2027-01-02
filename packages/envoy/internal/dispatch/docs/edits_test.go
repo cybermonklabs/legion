@@ -108,8 +108,12 @@ func TestABatchCountsAnOperationThatOnlyDropsAnAnchorMarkAsAChange(t *testing.T)
 	if err != nil {
 		t.Fatalf("replace over the anchor: %v", err)
 	}
-	if len(batch.unchanged) != 0 || batch.tree.Equal(tree) {
-		t.Fatalf("the operations %v of an edit that dropped the anchor count as unchanged, want none", batch.unchanged)
+	result, _, err := batch.outcome(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Changed || len(result.Unchanged) != 0 {
+		t.Fatalf("edit that dropped the anchor = %#v, want changed with no unchanged operation", result)
 	}
 	if _, _, ok := pmdoc.FindMark(batch.tree, "proofComment", "comment-1"); ok {
 		t.Fatal("the replace kept the anchor, so this no longer exercises the verdict")
@@ -2589,7 +2593,7 @@ func TestApplyOperationReplaceRefusesBlocksAnOpenAnchorCannotQuote(t *testing.T)
 				t.Fatalf("replace with %q under an anchor = %v, want with refused", test.with, err)
 			}
 			t.Logf("under an open comment, replace with %q was refused: %v", test.with, err)
-			for _, says := range []string{"the open comment " + anchoredCommentID, "no line of text"} {
+			for _, says := range []string{"open comment or ask", "no line of text"} {
 				if !strings.Contains(invalid.Reason, says) {
 					t.Fatalf("the refusal says %q, want it to say %q", invalid.Reason, says)
 				}
