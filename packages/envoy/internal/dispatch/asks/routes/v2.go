@@ -306,13 +306,7 @@ func (h *Routes) ListOfOwnerV2(w http.ResponseWriter, r *http.Request, owner Own
 		return
 	}
 	held := owner.Held
-	marks := slices.Contains(query.Include, marked)
-	if err := apiform.RefuseFormAtCut(r.Context(), marks && owner.ArtifactID != nil, "include=mark",
-		"a person's mark on an ask is kept for the present only, so a document's list at a past time gives none"); err != nil {
-		h.Kit.Refuse(w, r, err)
-		return
-	}
-	if marks {
+	if slices.Contains(query.Include, marked) {
 		if err := h.Asks.Check(r.Context(), held); err != nil {
 			h.Kit.Refuse(w, r, err)
 			return

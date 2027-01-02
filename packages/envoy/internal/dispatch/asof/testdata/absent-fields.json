@@ -426,6 +426,7 @@
     "/items/*/anchor/block_id",
     "/items/*/answer/id",
     "/items/*/approval/documents",
+    "/items/*/mark/snoozed_until",
     "/items/*/multiple",
     "/items/*/options",
     "/items/*/options/*/id",

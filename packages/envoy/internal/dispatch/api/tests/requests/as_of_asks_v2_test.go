@@ -123,24 +123,6 @@ func idsOf(asks []any) []string {
 	return ids
 }
 
-func requireSameMembers(t *testing.T, what string, was, is map[string]any, added []string) {
-	t.Helper()
-	for member, value := range was {
-		now, held := is[member]
-		switch {
-		case !held:
-			t.Errorf("%s: the new answer has no %s, which the old one gives as %s", what, member, apitest.AbbreviateValue(value))
-		case !reflect.DeepEqual(value, now):
-			t.Errorf("%s: %s is %s, want %s as the old route answers", what, member, apitest.AbbreviateValue(now), apitest.AbbreviateValue(value))
-		}
-	}
-	for member, value := range is {
-		if _, held := was[member]; !held && !slices.Contains(added, member) {
-			t.Errorf("%s: the new answer has %s as well: %s", what, member, apitest.AbbreviateValue(value))
-		}
-	}
-}
-
 func requireSameLeftOut(t *testing.T, what string, was, is []string, moved func(string) string) {
 	t.Helper()
 	want := make([]string, len(was))
@@ -153,8 +135,6 @@ func requireSameLeftOut(t *testing.T, what string, was, is []string, moved func(
 		t.Errorf("%s leaves out %v, want %v as the old route does", what, left, want)
 	}
 }
-
-var addedToAskRows = []string{"opened_event_id", "ref", "issue", "document", "priority", "resolved_priority", "priority_from", "last_reply", "scope_artifact_id"}
 
 func (w *pastAsks) requireOwnerThen(t *testing.T, ask string, is map[string]any) {
 	t.Helper()
@@ -208,9 +188,9 @@ func TestOneAskAtACutOnV2IsWhatV1Answers(t *testing.T) {
 				thread, _ := is["thread"].(map[string]any)
 				delete(was, "ask")
 				delete(is, "thread")
-				requireSameMembers(t, "the ask", row, is, addedToAskRows)
+				apitest.RequireSameMembers(t, "the ask", row, is, apitest.AddedToAskRows)
 				w.requireOwnerThen(t, ask, is)
-				requireSameMembers(t, "its thread", was, thread, nil)
+				apitest.RequireSameMembers(t, "its thread", was, thread, nil)
 				requireSameLeftOut(t, "the ask", leftOld, left, func(pointer string) string {
 					if rest, ofAsk := strings.CutPrefix(pointer, "/ask/"); ofAsk {
 						return "/" + rest
@@ -254,7 +234,7 @@ func TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers(t *testing.T) 
 				"open":     {w.answered, w.edited, w.replied, w.anchored, w.resolved},
 				"answered": {w.closedBefore}, "resolved": {w.resolvedBefore},
 			},
-			added: slices.DeleteFunc(slices.Clone(addedToAskRows), func(member string) bool { return member == "last_reply" }),
+			added: slices.DeleteFunc(slices.Clone(apitest.AddedToAskRows), func(member string) bool { return member == "last_reply" }),
 		},
 		"a document": {
 			owner: "artifacts/" + w.document,
@@ -262,7 +242,7 @@ func TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers(t *testing.T) 
 				"all":  {w.onProject, w.closedOnProject, w.resolvedOnProject},
 				"open": {w.onProject}, "answered": {w.closedOnProject}, "resolved": {w.resolvedOnProject},
 			},
-			added: addedToAskRows,
+			added: apitest.AddedToAskRows,
 		},
 	} {
 		for state, want := range list.want {
@@ -287,7 +267,7 @@ func TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers(t *testing.T) 
 						t.Fatalf("the old list holds the asks %v at the cut and the new one %v, want %v", idsOf(was), idsOf(is), want)
 					}
 					for index := range was {
-						requireSameMembers(t, "ask "+want[index], was[index].(map[string]any), is[index].(map[string]any), list.added)
+						apitest.RequireSameMembers(t, "ask "+want[index], was[index].(map[string]any), is[index].(map[string]any), list.added)
 					}
 					if state == held {
 						requireSameLeftOut(t, "the list", leftOld, left, func(pointer string) string { return "/items" + pointer })
@@ -297,9 +277,14 @@ func TestTheAsksOfAnIssueAndOfADocumentAtACutOnV2AreWhatV1Answers(t *testing.T) 
 			})
 		}
 	}
-	_, left := w.ReadAt(t, "/api/v2/issues/"+w.issue+"/asks?include=mark", w.cut)
-	if !slices.Contains(left, "/items/*/mark/snoozed_until") {
-		t.Errorf("the marks at the cut leave out %v, want /items/*/mark/snoozed_until among them", left)
+	for _, owner := range []string{"issues/" + w.issue, "artifacts/" + w.document} {
+		read, left := w.ReadAt(t, "/api/v2/"+owner+"/asks?include=mark", w.cut)
+		for _, row := range read.(map[string]any)["items"].([]any) {
+			ask := row.(map[string]any)
+			if mark, _ := ask["mark"].(map[string]any); mark["id"] != ask["id"] || !slices.Contains(left, "/items/*/mark/snoozed_until") {
+				t.Errorf("%s: the mark of ask %s at the cut is %s and the list leaves out %v, want /items/*/mark/snoozed_until among them", owner, ask["id"], apitest.AbbreviateValue(mark), left)
+			}
+		}
 	}
 }
 
@@ -343,7 +328,7 @@ func TestTheOpenAsksAtACutOnV2AreWhatV1Answers(t *testing.T) {
 				owner, _ := was["owner"].(map[string]any)
 				for kind, held := range owner {
 					stands, _ := is[kind].(map[string]any)
-					requireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, []string{"status"})
+					apitest.RequireSameMembers(t, "the "+kind+" of ask "+is["id"].(string), held.(map[string]any), stands, []string{"status"})
 				}
 				delete(was, "ref")
 				if reply, replied := was["last_reply"].(map[string]any); replied {
@@ -519,11 +504,13 @@ func TestWhatWasMadeAfterTheCutIsMissingOnV2(t *testing.T) {
 		status int
 		code   string
 	}{
-		"/api/v2/asks/" + w.late:                     {http.StatusNotFound, "ASK_NOT_FOUND"},
-		"/api/v2/asks/" + w.late + "?include=mark":   {http.StatusNotFound, "ASK_NOT_FOUND"},
-		"/api/v2/issues/" + issue + "/asks":          {http.StatusNotFound, "ISSUE_NOT_FOUND"},
-		"/api/v2/artifacts/" + document + "/asks":    {http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
-		"/api/v2/issues/" + w.issue + "/ask-threads": {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
+		"/api/v2/asks/" + w.late:                               {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/asks/" + w.late + "?include=mark":             {http.StatusNotFound, "ASK_NOT_FOUND"},
+		"/api/v2/issues/" + issue + "/asks":                    {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		"/api/v2/artifacts/" + document + "/asks":              {http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+		"/api/v2/issues/" + issue + "/asks?include=mark":       {http.StatusNotFound, "ISSUE_NOT_FOUND"},
+		"/api/v2/artifacts/" + document + "/asks?include=mark": {http.StatusNotFound, "ARTIFACT_NOT_FOUND"},
+		"/api/v2/issues/" + w.issue + "/ask-threads":           {http.StatusBadRequest, "QUERY_KEY_UNKNOWN"},
 	} {
 		if now := apitest.DispatchRequest(t, w.Handler, http.MethodGet, target, nil, "alice"); now.Code != http.StatusOK {
 			t.Errorf("GET %s now answers %d %s, want 200", target, now.Code, now.Body.String())

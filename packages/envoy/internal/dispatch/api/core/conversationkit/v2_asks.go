@@ -18,4 +18,8 @@ const AskRowText = "The ask's own fields at top level, ref (its dispatch:// addr
 	"on a project document. include=thread adds its thread and include=mark (the person scope) the " +
 	"caller's mark on it."
 
+const AsksAtACutText = "At a cut the route lists the asks that existed then, each at its newest state event at or before the cut, " +
+	"with its newest reply then; state keeps those in the state then, and total counts them. " +
+	"include=thread gives each thread as it stood at the cut. "
+
 var V2AskList = routing.ListBounds{}

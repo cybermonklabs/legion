@@ -11,8 +11,7 @@ body: |-
   Two things differ from the `/api/v1` list of an issue. An issue made after that time, or one that does
   not exist, is `404 ISSUE_NOT_FOUND`, where `/api/v1` answers an empty list. `document=` and
   `include_issue_open=1` of `/api/v1` have no counterpart at a past time: read the list of the issue, in
-  which each ask that stands in a document names it. The list of a document's asks refuses
-  `include=mark` at a past time with `400 AS_OF_NOT_SERVED`.
+  which each ask that stands in a document names it.
 time: 2027-01-02T03:45:00Z
 custom:
   Issue: INFRA-10469

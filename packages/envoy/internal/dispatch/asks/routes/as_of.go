@@ -40,14 +40,9 @@ func refuseListAtCut(ctx context.Context, query AskListV2Query) error {
 	return nil
 }
 
-// LeftOutV2 is UnmarkedLeftOutV2 for a read that answers include=mark at a past time.
-func LeftOutV2(place string) []asof.AbsentField {
-	return append(UnmarkedLeftOutV2(place), asof.AbsentField{Pointer: place + "/mark/snoozed_until", Reason: asof.ReasonNoEvent})
-}
-
-// UnmarkedLeftOutV2 are the members of the ask at place that an answer on /api/v2 can leave out at a
+// LeftOutV2 are the members of the ask at place that an answer on /api/v2 can leave out at a
 // past time.
-func UnmarkedLeftOutV2(place string) []asof.AbsentField {
+func LeftOutV2(place string) []asof.AbsentField {
 	thread := place + "/thread"
 	reply := thread + "/replies/*"
 	return slices.Concat(
@@ -57,5 +52,6 @@ func UnmarkedLeftOutV2(place string) []asof.AbsentField {
 			reply+"/body", reply+"/reply_block/text", reply+"/reply_block/removed", reply+"/anchor/orphaned", reply+"/anchor/block_id",
 			reply+"/deliveries/*/state", reply+"/deliveries/*/reply_id", reply+"/deliveries/*/envelope_id", reply+"/deliveries/*/resolve_error",
 			reply+"/deliveries/*/created_at", reply+"/deliveries/*/delivery", reply+"/deliveries/*/session_id"),
+		[]asof.AbsentField{{Pointer: place + "/mark/snoozed_until", Reason: asof.ReasonNoEvent}},
 	)
 }

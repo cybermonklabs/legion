@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -147,13 +146,12 @@ func requireEachCallerReadsAsInTheOldList(t *testing.T, list pastAskList) {
 							if is != list.refusal || len(pastAskRows(t, old)) != 0 {
 								t.Errorf("%s: the old list answers %s and the new one %s %s, want an empty list and %s", what, apitest.CutBody(old.Body.String()), is, apitest.CutBody(now.Body.String()), list.refusal)
 							}
-						case was != is || is == "200":
+						case was != is || is == "200" || asked.asks == nil && now.Code == http.StatusNotFound && is != list.refusal:
 							t.Errorf("%s: the old list answers %s %s and the new one %s %s, want the same", what, was, apitest.CutBody(old.Body.String()), is, apitest.CutBody(now.Body.String()))
 						}
 					}
 					for thing, answer := range answers {
-						seen := thing == madeAfterTheCut && answers[replacedPresent].Code == http.StatusOK
-						if thing == replacedMissing || seen || answer.Code != http.StatusNotFound {
+						if thing == replacedMissing || answer.Code != http.StatusNotFound {
 							continue
 						}
 						hidden++
@@ -184,10 +182,6 @@ func requireRowsOfTheOldList(t *testing.T, what string, was, is []map[string]any
 		if is[index]["id"] != id || was[index]["id"] != id {
 			t.Errorf("%s: ask %d is %v in the old list and %v in the new one, want %s", what, index, was[index]["id"], is[index]["id"], id)
 		}
-		for member, value := range was[index] {
-			if !reflect.DeepEqual(is[index][member], value) {
-				t.Errorf("%s: %s of ask %s is %v, want %v as in the old list", what, member, id, is[index][member], value)
-			}
-		}
+		apitest.RequireSameMembers(t, what+", ask "+id, was[index], is[index], apitest.AddedToAskRows)
 	}
 }

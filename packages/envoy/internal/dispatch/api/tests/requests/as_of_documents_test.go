@@ -404,13 +404,11 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 	rig := testserver.NewAsOfRig(t)
 	issue := apitest.CreateInteractionIssue(t, rig.Handler, "ASDF", "Documents listed at a cut", "The spec.\n").Key
 	apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "notes.md", "# Notes\n\nThe notes.\n")
-	handbook := apitest.UploadDocument(t, rig.Handler, "/api/v1/projects/ASDF", "handbook.md", "# Handbook\n").Artifact.ID
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	readers, token := rig.Callers(t), rig.CutCaller(t, cut)
+	reader, token := rig.Callers(t)[0], rig.CutCaller(t, cut)
 	ofIssue, ofProject := "/api/v2/issues/"+issue+"/artifacts", "/api/v2/projects/ASDF/artifacts"
-	asks := "/api/v2/artifacts/" + handbook + "/asks"
 	for _, form := range []struct{ target, named string }{
 		{ofIssue + "?include=text", "include=text"},
 		{ofIssue + "?include=text,blocks", "include=text"},
@@ -419,10 +417,7 @@ func TestAnAPIV2DocumentListRefusesAtACutWhatNoRecordAnswers(t *testing.T) {
 		{ofProject + "?issue=" + issue, "issue=<key>"},
 		{ofProject + "?reference=notes.md", "reference"},
 	} {
-		refusalsAtCut(t, rig, readers[0], token, cut, form.target, form.named)
-	}
-	for _, include := range []string{"mark", "thread,mark"} {
-		refusalsAtCut(t, rig, readers[1], token, cut, asks+"?include="+include, "include=mark")
+		refusalsAtCut(t, rig, reader, token, cut, form.target, form.named)
 	}
 }
 
