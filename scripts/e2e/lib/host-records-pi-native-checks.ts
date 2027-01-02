@@ -3,11 +3,11 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
-import { clearsTwice } from "./host-records-native-death";
+import { clearsTwice, deletesOnNative } from "./host-records-native-death";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
-import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
+import { clearsAndRegisters, marker, registersForThePodOf, servicesOf } from "./host-records-pi-real-native";
 import { piEntries, piRecords } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
 import { cleanEnvironment, type Json, jsonl, present, Process, Refusal, text, until } from "./host-records-runtime";
@@ -41,7 +41,7 @@ async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
 }
 
 /** Oh My Pi's program behind its RPC, with its journal in a file. */
-function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>): NativeSession & { readonly host: PiHost } {
+function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>): NativeSession & { readonly host: PiHost; readonly goesOnIn: (session: string) => Promise<number> } {
   servicesOf(scenarios);
   const { rig, relay, model, door } = scenarios;
   const host = scenarios.pi(dir, environment === undefined ? undefined : { environment });
@@ -64,6 +64,11 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
   };
   return {
     host,
+    goesOnIn: async (session) => {
+      earlier.push(now, session);
+      now = session;
+      return registersForThePodOf(rig.realServices!, host, session);
+    },
     rig,
     relay,
     dir: host.dir,
@@ -218,5 +223,55 @@ export const piClearsInPlace = (scenarios: PiScenarios, dir: string): Promise<vo
         isOver: () => void (host.inATerminal = false),
       }
     )
+  );
+};
+
+const NAMES_ITS_SESSION = /no registration for this pod's session ([0-9a-f-]{36}) yet/g;
+
+export const piDeletes = (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const session = piNative(scenarios, dir, UNHURRIED);
+  const { host } = session;
+  const { model, door } = scenarios;
+  const screen = async (): Promise<string> => String((await host.state().catch(() => ({ screen: "" }))).screen ?? "").slice(-1_500);
+  return savesItsLog(session, (opened) =>
+    deletesOnNative(opened, {
+      starts: async () => {
+        host.inATerminal = true;
+        await host.start(true, undefined, false).catch((error: unknown) => {
+          throw new Refusal(`Oh My Pi does not start in a terminal: ${String(error).slice(0, 1_500)}`);
+        });
+      },
+      heldTurn: async () => {
+        const busy = marker("holds-the-turn");
+        model.hold(busy);
+        const release = (): void => model.release(busy);
+        try {
+          await host.types(busy);
+          await Bun.sleep(2_000);
+          await host.types("\r");
+          await until("the agent in the terminal to be in a turn", () => (door.requests(busy).length > 0 ? true : undefined), 120_000, () => host.programLog().slice(-3_000));
+        } catch (error) {
+          release();
+          throw new Refusal(`The terminal began no turn: ${String(error).slice(0, 900)} ${await screen()}`);
+        }
+        return release;
+      },
+      deletes: async () => {
+        const named = async (): Promise<readonly string[]> => [...(await host.file("stderr")).matchAll(NAMES_ITS_SESSION)].map(([, id]) => id!);
+        const known = [host.id, ...(await named())];
+        const screens: string[] = [];
+        await host.types("/delete");
+        await Bun.sleep(2_000);
+        screens.push(await screen());
+        for (let presses = 1; presses <= 4; presses += 1) {
+          await host.types("\r");
+          const next = await until("the program to name its next session", async () => (await named()).find((id) => !known.includes(id)), 15_000).catch(() => undefined);
+          screens.push(await screen());
+          if (next !== undefined) return { presses, screens, registeredAt: await session.goesOnIn(next) };
+        }
+        throw new Refusal(`The terminal opened no other conversation at the /delete: ${JSON.stringify(screens)}`);
+      },
+      isGone: async (old) => (await host.journal(old).catch(() => "")) === "",
+    })
   );
 };

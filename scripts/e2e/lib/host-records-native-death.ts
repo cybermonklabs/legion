@@ -218,3 +218,60 @@ export async function goesBackToTheLeft(session: NativeSession): Promise<void> {
   assert.deepEqual(losses, [], "The agent is told of a loss although nothing was lost");
   assert.equal(frames, 0, "The relay carried a message");
 }
+
+/** The keys of a person in a terminal that shows the session's conversation. */
+export interface DeletingTerminal {
+  readonly starts: () => Promise<void>;
+  /** A person's words in the terminal, which begin a turn that the model keeps open until the answer is called. */
+  readonly heldTurn: () => Promise<() => void>;
+  /** The person deletes the conversation, and the program goes on in another one. */
+  readonly deletes: () => Promise<Json>;
+  readonly isGone: (session: string) => Promise<boolean>;
+}
+
+/** A message waits behind a turn in the terminal, and the person deletes the conversation. The message shows once, in the conversation that follows. */
+export async function deletesOnNative(session: NativeSession, terminal: DeletingTerminal): Promise<void> {
+  const { relay } = session;
+  await session.begin();
+  const old = session.id();
+  const stores = await storesOf(session);
+  const handled = marker("handled-before-the-delete");
+  await arrives(session, handled);
+  await asks(session);
+  await session.stopInOrder();
+  await aged();
+  await terminal.starts();
+  const again = marker("handled-in-the-terminal");
+  await relay.publish(old, again);
+  await shows(session, again, AFTER_A_KILL_MS);
+  await until("the agent to read it", () => (session.requests(again) > 0 ? true : undefined), MAIL_MS, session.log);
+  await Bun.sleep(REACHES_MS);
+  const unread = marker("unread-at-the-delete");
+  const goesOn = await terminal.heldTurn();
+  let deleted: Json;
+  try {
+    await waitsUnread(session, stores, unread);
+    deleted = await terminal.deletes();
+  } finally {
+    goesOn();
+  }
+  const last = session.id();
+  const from = Date.now();
+  const shownAfterMs = await until("the next conversation to show the unread message", async () => ((await rowsWith(session, last, unread)) > 0 ? Date.now() - from : undefined), AFTER_A_KILL_MS, session.log).catch(() => null);
+  const own = marker("for-the-next-conversation");
+  await relay.publish(last, own);
+  await shows(session, own, MAIL_MS).catch(() => undefined);
+  await until("the agent to read both", () => ([unread, own].every((words) => session.requests(words) > 0) ? true : undefined), MAIL_MS, session.log).catch(() => undefined);
+  await Bun.sleep(LATE_COPY_MS);
+  const isOldGone = await terminal.isGone(old);
+  const counts = { handled: await rowsWith(session, last, handled), again: await rowsWith(session, last, again), unread: await rowsWith(session, last, unread), own: await rowsWith(session, last, own) };
+  const losses = lossesIn(ANY_LOSS, await told(session, last));
+  const frames = relayFrames(session, [old, last], [handled, again, unread, own]);
+  judged(session, "deletes.jsonl", "native-deletes", { old, last, deleted, isOldGone, shownAfterMs, counts, read: { unread: session.requests(unread), own: session.requests(own) }, losses, frames });
+  if (!isOldGone) throw new Refusal("The older conversation is still there, so the program did not delete it");
+  assert(shownAfterMs !== null, "The unread message of the deleted conversation never shows, and nobody can open that conversation again");
+  assert.deepEqual(counts, { handled: 0, again: 0, unread: 1, own: 1 }, "A message does not show once in the next conversation");
+  assert(session.requests(unread) > 0, "The agent never read the unread message");
+  assert.deepEqual(losses, [], "The next session is told of a loss although nothing was lost");
+  assert.equal(frames, 0, "The relay carried a message");
+}
