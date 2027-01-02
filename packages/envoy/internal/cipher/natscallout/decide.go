@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -766,7 +765,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 	}
 	if entry == nil || !oidc.NamesIssuer(entry.Issuers, caller.Issuer) ||
-		(entry.Kind.RequiresKubernetes() && !boot.IsPodKind(caller.Account.Kind)) {
+		entry.Kind.CheckAccount(caller.Account.Kind) != nil {
 		reason := "service not listed: " + caller.Account.Address
 		if req.User != natscred.ServiceUser {
 			reason += " as user " + req.User

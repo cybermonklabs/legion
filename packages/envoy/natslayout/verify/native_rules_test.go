@@ -298,6 +298,9 @@ func nativeHoles() []nativeHole {
 		{"a-right-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
 			dropServiceImport(t, &in.Layout, readService, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES")
 		}, RuleRightWithoutCrossing, "$JS.API.STREAM.INFO.ENVOY_MAILBOXES"},
+		{"a-lane-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) {
+			dropServiceImport(t, &in.Layout, clients, "notifications.legion.*.worker")
+		}, RuleRightWithoutCrossing, "notifications.legion.*.worker"},
 		{"a-write-that-nothing-carries", rightWithoutCrossing, func(t *testing.T, in *Input) { dropServiceImport(t, &in.Layout, role, "$KV.envoy_role_outcomes.>") }, RuleRightWithoutCrossing, "$KV.envoy_role_outcomes.>"},
 		{"a-crossing-that-no-right-needs", crossingWithoutRight, service(readService, mailboxes, "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"), RuleCrossingWithoutRight, "$JS.API.STREAM.PURGE.ENVOY_ROLE_MAILBOXES_0"},
 		{"a-stream-that-no-right-needs", crossingWithoutRight, stream(sessions, clients, "notifications.envoy.deliver.*", natslayout.SameName()), RuleCrossingWithoutRight, "notifications.envoy.deliver.*"},

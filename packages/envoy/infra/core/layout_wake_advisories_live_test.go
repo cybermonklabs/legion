@@ -118,8 +118,12 @@ func wakeCreate(t *testing.T, consumer natsgrant.WakeAdvisoriesConsumer, deliver
 // again answers the same consumer. The subscriber hears the MSG_TERMINATED and MAX_DELIVERIES
 // advisories of legion-go-P1-wake, a reader the rig enrolls, when the reader terms a wake and when
 // its one delivery is spent, and an acknowledgement of that reader that a client of its account
-// sends. The hub refuses it consumer info, the subscription to the advisories of a reader it does
-// not enroll, and another client's inbox.
+// sends. The hub refuses it consumer info, a stored message, the durable create of a name of its
+// pool, the create of a name of its pool on a filter that is not the wake filter of that name's
+// form, the create that names legion-go-P1-wake on its filter (an update of a reader it enrolls),
+// and the create of wake-advisories-4-all, a name past its pool of twelve, on the shared wake
+// filter. The hub refuses it the subscription to the advisories and to the acknowledgements of a
+// reader it does not enroll, and another client's inbox.
 func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 	t.Parallel()
 	const (
@@ -137,6 +141,14 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 		require.NoError(t, err)
 		wakeOf[form] = subject
 	}
+	pool := natsgrant.WakeAdvisoriesPool()
+	filterOf := map[string]string{}
+	for _, consumer := range pool {
+		filterOf[consumer.Form] = consumer.Filter
+	}
+	shared := pool[0]
+	require.Equal(t, natsgrant.WakeFormAll, shared.Form, "the pool's first consumer")
+	thirteenth := natsgrant.WakeAdvisoriesConsumer{Generation: 4, Form: natsgrant.WakeFormAll, Name: natsgrant.KindWakeAdvisories + "-4-" + natsgrant.WakeFormAll, Filter: bus.LegionWakeTopic}
 	for _, step := range append([]natslayout.Step{natslayout.StepNone, natslayout.StepNative}, layoutSteps...) {
 		name := string(step)
 		if step == natslayout.StepNone {
@@ -183,20 +195,45 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 			}
 
 			terms, spent, acknowledged := subscribe(terminated+reader), subscribe(exceeded+reader), subscribe("$JS.ACK."+bus.Stream+"."+reader+".>")
-			for _, refused := range []string{terminated + other, "_INBOX.notifications.Fq3kZ.*"} {
+			for _, refused := range []string{terminated + other, "$JS.ACK." + bus.Stream + "." + other + ".>", "_INBOX.notifications.Fq3kZ.*"} {
 				before := wakes.LastError()
 				_, err := wakes.SubscribeSync(refused)
 				require.NoError(t, err)
 				requireNewViolation(t, wakes, before, "Subscription", refused)
 			}
-			_, err := jsRequest(t, wakes.Conn, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+reader, nil)
-			v, ok := violationOf(err)
-			require.True(t, ok && v == violation{operation: "Publish", subject: "$JS.API.CONSUMER.INFO." + bus.Stream + "." + reader}, "the consumer info was not refused: %v", err)
+			refusedCall := func(subject string, body []byte) {
+				t.Helper()
+				answer, err := jsRequest(t, wakes.Conn, subject, body)
+				var data []byte
+				if answer != nil {
+					data = answer.Data
+				}
+				v, ok := violationOf(err)
+				require.True(t, ok && v == violation{operation: "Publish", subject: subject}, "%s was not refused: %v %s", subject, err, data)
+			}
+			refusedCall("$JS.API.CONSUMER.INFO."+bus.Stream+"."+reader, nil)
+			refusedCall("$JS.API.STREAM.MSG.GET."+bus.Stream, []byte(`{"last_by_subj":"`+bus.LegionWakeTopic+`"}`))
+			durable, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
+				"durable_name": shared.Name, "deliver_subject": wakes.NewInbox(), "filter_subject": shared.Filter, "ack_policy": "none",
+			}})
+			require.NoError(t, err)
+			refusedCall("$JS.API.CONSUMER.DURABLE.CREATE."+bus.Stream+"."+shared.Name, durable)
+			for _, filter := range []string{"notifications.agent.>", filterOf[natsgrant.WakeFormProject], filterOf[natsgrant.WakeFormPrivate]} {
+				elsewhere := shared
+				elsewhere.Filter = filter
+				refusedCall(elsewhere.CreateSubject(), wakeCreate(t, elsewhere, wakes.NewInbox()))
+			}
+			refusedCall(thirteenth.CreateSubject(), wakeCreate(t, thirteenth, wakes.NewInbox()))
 
 			consumer, err := rigJetStream(t, r.side.Conn).CreateOrUpdateConsumer(rigContext(t), bus.Stream, jetstream.ConsumerConfig{
 				Durable: reader, FilterSubject: bus.LegionWakeTopic, AckPolicy: jetstream.AckExplicitPolicy, MaxDeliver: 1, DeliverPolicy: jetstream.DeliverNewPolicy,
 			})
 			require.NoError(t, err)
+			update, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "action": "update", "config": map[string]any{
+				"durable_name": reader, "name": reader, "filter_subject": bus.LegionWakeTopic, "ack_policy": "explicit", "max_deliver": 2, "deliver_policy": "new",
+			}})
+			require.NoError(t, err)
+			refusedCall("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+reader+"."+bus.LegionWakeTopic, update)
 			fetch := func(wait time.Duration) []jetstream.Msg {
 				batch, err := consumer.Fetch(1, jetstream.FetchMaxWait(wait))
 				require.NoError(t, err)
