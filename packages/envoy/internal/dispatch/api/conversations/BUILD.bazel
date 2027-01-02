@@ -4,6 +4,7 @@ go_library(
     name = "conversations",
     srcs = [
         "agent_interrupts.go",
+        "agent_setting_change.go",
         "agent_settings.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
@@ -204,5 +205,6 @@ go_library(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_swaggest_jsonschema_go//:jsonschema-go",
     ],
 )

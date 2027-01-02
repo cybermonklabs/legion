@@ -310,6 +310,16 @@ func threadsTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodPatch, Pattern: "/agents/{session_id}", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"session_id": apitest.InterruptTestSession},
+					Body: map[string]any{"model": "opus"}, As: alice,
+				}
+			},
+			RefusesUndeclared: true, UndeclaredCode: apicode.InvalidBody,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/broadcasts", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				tour.broadcast(t)

@@ -627,7 +627,8 @@ It differs in these points:
   There is nothing to send again.
 
 - **Model and thinking level.**
-  The view shows both, and cannot change them.
+  Choosing one changes the agent's setting directly and puts no message into the conversation.
+  If the agent refuses the change, the line under the message box gives its reason.
 
 - **After a restart of the program.**
   The page starts again with the conversation that the program loaded.
