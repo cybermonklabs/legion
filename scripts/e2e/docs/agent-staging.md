@@ -79,6 +79,11 @@ It writes with the field manager that applied the file before, because the next 
 It fails when the file changed between its reading and its writing.
 The daemon does not start with a role in `acp_roles` that does not run Claude Code, so the program refuses such a role before it writes.
 
+`project roles set [ROLE...] --lose ISSUE` also makes the daemon lose the open tasks of that issue.
+It stops the daemon, calls the function `public.agent_report_lose_task` in the daemon's database, which ends the open launches of the issue there, and starts the daemon.
+A daemon that runs would see the ended launch at once, and give the task again on the old way.
+The order fails when the issue has no open launch, and the daemon starts again in that case too.
+
 `project roles immovable ROLE...` prints those of the roles that do not run Claude Code, and writes nothing.
 
 ## The readings
@@ -99,7 +104,7 @@ Times are in Unix seconds.
   A call and its result have one `id`, and the text of a call is its input as JSON.
   Only Claude Code's conversations can be read.
 
-- `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with Dispatch's answer or null.
+- `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
 - `published`: each message about the issue that the daemon sent since the pass-through started, as `at`, `to`, `key`, `text`, `payload` and the `status` of Envoy's answer.
   `to` is a topic or a session.
@@ -146,5 +151,7 @@ The other calls need `AGENT_STAGING_NAMESPACE`, `AGENT_STAGING_DAEMON` (the name
 Outside the cluster they also need `AGENT_STAGING_CONTEXT`.
 Their account needs, in that namespace only: get, list and delete pods, `pods/exec` and `pods/log`, and get and patch the daemon's Deployment.
 `project roles` also needs get and patch of the daemon's ConfigMap.
+`--lose` needs `AGENT_STAGING_DATABASE`, a file with the URL of a login that may call that one function.
+Without the file it writes nothing.
 
 `agent-staging.ts --self-test` runs the pass-through between servers of its own, with each fault, and needs no cluster.

@@ -31,9 +31,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).listIssueStepTasksV2,
 		Resource: "step-tasks", Kind: routing.KindCollection, Key: "{task}",
-		Query:       issueStepTasksV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
-		Refusals:    core.ListRefusals(documentkit.IssueMissingRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    issueStepTasksV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.StepTask]{}},
+		Refusals: core.ListRefusals(documentkit.IssueMissingRefusal),
 	}
 })

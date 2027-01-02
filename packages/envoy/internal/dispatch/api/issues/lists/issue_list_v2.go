@@ -5,14 +5,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
@@ -61,16 +59,7 @@ func newIssueListPageV2(items []issueListItemV2, total int, query core.PageQuery
 	}
 }
 
-func newChangedAfterPageV2(items []issueListItemV2, query core.PageQuery, through int64, complete bool) IssueListPageV2 {
-	if items == nil {
-		items = []issueListItemV2{}
-	}
-	return IssueListPageV2{
-		LogPage:         core.LogPage[issueListItemV2]{Items: items, Limit: query.Limit, Offset: query.Offset},
-		ChangedThrough:  &through,
-		ChangedComplete: &complete,
-	}
-}
+//carry:part issue_list_v2_changed_after.go
 
 func (s *Server) writeIssueListPageV2(w http.ResponseWriter, r *http.Request, page IssueListPageV2, include apiissues.IssueListIncludes, link string) {
 	if include.BillingOwner && !include.InSnapshot() {
@@ -269,15 +258,7 @@ func issueKeySeenV2(key, viewerParam string) string {
 	return access.ProjectClause(access.KeyProjectSQL(key), viewerParam)
 }
 
-var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_descent", issuePriorityDescentSeedV2) + `, priority_inherited as (
-		select key, level as priority from priority_descent where depth > 0
-	), priority_none as (
-		select i.key from issues i
-		where $8::boolean and i.priority is null and ` + issueListProjectFilterV2 + ` and ` + IssueListOpenFilter + `
-		  and not exists (select 1 from priority_inherited p where p.key = i.key)
-	)`
-
-const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
+//carry:part issue_list_v2_plain.go
 
 var (
 	v2ReaderSeesEveryProject = access.EveryProjectClause("$19")
@@ -386,7 +367,7 @@ func priorityStoredSideV2(drops bool) string {
 
 const PriorityResolvedAskedV2 = `(r.priority = any($7::smallint[]) or ($8::boolean and r.priority is null))`
 
-var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
+//carry:part issue_list_v2_plain.go
 
 var issueListParentFilterV2 = `($3 = '' or i.parent_key = (select named_parent.key from issues named_parent where named_parent.key = $3 and ` +
 	issueSeenV2("$19")("named_parent") + `))`
@@ -430,10 +411,7 @@ var issueBoardFilterArmsV2 = `
 
 const issuePlainOneProjectFilterV2 = `i.project_key = ($1::text[])[1]`
 
-func issuePlainFiltersV2(oneProject bool) string {
-	return `where ` + issuePlainProjectFilterV2(oneProject) + `
-		  and ` + issuePlainFilterArmsV2
-}
+//carry:part issue_list_v2_plain.go
 
 func issuePlainProjectFilterV2(oneProject bool) string {
 	if oneProject {
@@ -442,14 +420,7 @@ func issuePlainProjectFilterV2(oneProject bool) string {
 	return issueListProjectFilterV2
 }
 
-var issuePlainFilterArmsV2 = IssueListStatusFilter + `
-		  and ` + issueListParentFilterV2 + IssueListFilterTermsAfterParent + `
-		  and ` + issueListUpdatedToFilter + `
-		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + IssueMovedTypeGuard
-
-func issuePlainStoredFilterArmsV2(drops bool) string {
-	return issuePlainStoredFilterArmsOver(drops, issueListArmsOnRow)
-}
+//carry:part issue_list_v2_plain.go
 
 func issuePlainStoredFilterArmsOver(drops bool, arms issueListArms) string {
 	test := `i.key in (select key from priority_keys)`
@@ -598,22 +569,7 @@ func v2IssueListText(key v2IssueListTextKey) (string, error) {
 
 //carry:part issue_list_v2_changed_after.go
 
-type v2IssueRouteCandidate struct {
-	key         string
-	route       *string
-	place       keyset.Place
-	lastEventID int64
-}
-
-func placeOfCandidate(candidate v2IssueRouteCandidate) keyset.Place { return candidate.place }
-
-func cutRouteCandidates(window keyset.Page, offset int, kept []v2IssueRouteCandidate) ([]v2IssueRouteCandidate, *string) {
-	if window.After != nil {
-		return keyset.Sort(window, kept, placeOfCandidate)
-	}
-	rest := kept[min(offset, len(kept)):]
-	return keyset.Cut(window, rest[:min(window.Fetch(), len(rest))], placeOfCandidate)
-}
+//carry:part issue_list_v2_route_status.go
 
 func dedupeTrimmedKeys(raw []string) []string {
 	out := make([]string, 0, len(raw))
@@ -646,29 +602,7 @@ func intersectKeySlices(a, b []string) []string {
 	return out
 }
 
-func scanIssueSummariesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any) ([]issueListItemV2, error) {
-	rows, err := q.Query(ctx, listQuery, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	issues := []issueListItemV2{}
-	actors := make(issuekit.ActorDecodeCache)
-	var row issueListRowV2
-	targets := row.targets()
-	for rows.Next() {
-		row = issueListRowV2{}
-		if err := rows.Scan(targets...); err != nil {
-			return nil, err
-		}
-		issue, err := row.resolve(actors)
-		if err != nil {
-			return nil, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, rows.Err()
-}
+//carry:part issue_list_v2_changed_after.go
 
 type v2FilteredPage struct {
 	items  []issueListItemV2
@@ -709,96 +643,42 @@ func scanIssuePageV2(ctx context.Context, q core.Queryer, listQuery string, argu
 	return page, rows.Err()
 }
 
-func scanPlacedKeysV2(ctx context.Context, q core.Queryer, keysQuery string, arguments []any, order v2Order, counted bool) (keys []v2PlacedKey, total int, err error) {
-	rows, err := q.Query(ctx, keysQuery, arguments...)
-	if err != nil {
-		return nil, 0, err
-	}
-	keys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (v2PlacedKey, error) {
-		var placed v2PlacedKey
-		var values []*string
-		targets := []any{&placed.key, &values}
-		if counted {
-			targets = append(targets, &total)
-		}
-		if err := row.Scan(targets...); err != nil {
-			return v2PlacedKey{}, err
-		}
-		var err error
-		placed.place, err = order.keyset().ReadPlace(values)
-		return placed, err
-	})
-	return keys, total, err
-}
+//carry:part issue_list_v2_plain.go
 
-func scanIssueRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any, order v2Order) ([]v2IssueRouteCandidate, error) {
-	rows, err := q.Query(ctx, listQuery, arguments...)
-	if err != nil {
-		return nil, err
-	}
-	return collectIssueRouteCandidatesV2(rows, order)
-}
-
-func collectIssueRouteCandidatesV2(rows pgx.Rows, order v2Order) ([]v2IssueRouteCandidate, error) {
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (v2IssueRouteCandidate, error) {
-		var candidate v2IssueRouteCandidate
-		var values []*string
-		if err := row.Scan(&candidate.key, &candidate.route, &values); err != nil {
-			return v2IssueRouteCandidate{}, err
-		}
-		var err error
-		candidate.place, err = order.keyset().ReadPlace(values)
-		return candidate, err
-	})
-}
+//carry:part issue_list_v2_route_status.go
 
 //carry:part issue_list_v2_changed_after.go
 
-func (s *Server) ReadListingRoster(ctx context.Context, routeStatus string) (core.RouteRoster, error) {
-	if routeStatus != "" && routeStatus != model.RouteUnknown {
-		return s.ReadRouteRosterOnArrival(ctx)
-	}
-	return s.RouteRosterOrUnknown(ctx), nil
-}
+//carry:part issue_list_v2_route_status.go
 
-func ListingRosterJudges(roster core.RouteRoster, err error, routeStatus string) bool {
-	return err == nil && (routeStatus == "" || routeStatus == model.RouteUnknown || roster.Answered)
-}
-
-func (s *Server) AdmitListingRoster(w http.ResponseWriter, r *http.Request, roster core.RouteRoster, err error, routeStatus string) bool {
-	switch {
-	case ListingRosterJudges(roster, err, routeStatus):
-		return true
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-		return false
-	case roster.Reason == model.RouteReasonRefilling:
-		core.WriteEnvoyRefilling(w, r, roster.RetryAfter)
-		return false
-	}
-	accesslog.ClosedByClient(w, roster.Err)
-	core.WriteError(w, r, apicode.EnvoyUnavailable,
-		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
-	return false
-}
-
-func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *core.RouteRoster) {
-	if !slices.ContainsFunc(items, func(item issueListItemV2) bool {
-		return item.Route != nil || item.Claim != nil && item.Claim.Actor.Kind == "session"
-	}) {
-		return
+func (s *Server) enrichIssueListV2(ctx context.Context, items []issueListItemV2, known *core.RouteRoster) error {
+	shown := routesAndClaimsOf(len(items), func(index int) *displaymodel.IssueSummary { return &items[index].IssueSummary })
+	if len(shown) == 0 {
+		return nil
 	}
 	var roster core.RouteRoster
-	if known != nil {
-		roster = *known
+	if known == nil {
+		roster = s.RouteRosterOrUnknown(ctx, shown)
 	} else {
-		roster = s.RouteRosterOrUnknown(ctx)
+		var err error
+		if roster, err = s.SeeAgentsOf(ctx, *known, shown); err != nil {
+			return err
+		}
 	}
 	now := s.Clock().Now()
 	for i := range items {
 		roster.Judge(&items[i].IssueSummary, now)
 	}
+	return nil
 }
+
+//carry:part issue_list_v2_filtered.go
+
+//carry:part issue_list_v2_changed_after.go
+
+//carry:part issue_list_v2_filtered.go
+
+//carry:part issue_list_v2_route_status.go
 
 //carry:part issue_list_v2_filtered.go
 

@@ -12,7 +12,34 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
+
+var issuePriorityFilterTermsV2 = refs.IssueInheritingLevelDescent("priority_descent", issuePriorityDescentSeedV2) + `, priority_inherited as (
+		select key, level as priority from priority_descent where depth > 0
+	), priority_none as (
+		select i.key from issues i
+		where $8::boolean and i.priority is null and ` + issueListProjectFilterV2 + ` and ` + IssueListOpenFilter + `
+		  and not exists (select 1 from priority_inherited p where p.key = i.key)
+	)`
+
+const issuePriorityDescentSeedV2 = `(cardinality($7::smallint[]) > 0 or $8::boolean) and c.priority is not null and (c.priority = any($7::smallint[]) or $8::boolean)`
+
+var issueAdvancesFilterTermsV2 = issueAdvancesFilterTermsJoining(advancesLiveNow, issueSeenV2("$19"))
+
+func issuePlainFiltersV2(oneProject bool) string {
+	return `where ` + issuePlainProjectFilterV2(oneProject) + `
+		  and ` + issuePlainFilterArmsV2
+}
+
+var issuePlainFilterArmsV2 = IssueListStatusFilter + `
+		  and ` + issueListParentFilterV2 + IssueListFilterTermsAfterParent + `
+		  and ` + issueListUpdatedToFilter + `
+		  and ` + issueListAccessFilterV2 + issueBoardFilterArmsV2 + IssueMovedTypeGuard
+
+func issuePlainStoredFilterArmsV2(drops bool) string {
+	return issuePlainStoredFilterArmsOver(drops, issueListArmsOnRow)
+}
 
 func issuePlainListingV2Query(k v2IssueListTextKey) string {
 	if k.order.ofColumns() && !k.pinned && !k.count && !k.routes {
@@ -183,6 +210,28 @@ func issueBoardWalkArmsV2(viewer, roots, holders, unclaimed, login, q string) st
 	  and ` + issueQArmV2(q, viewer, true)
 }
 
+func scanPlacedKeysV2(ctx context.Context, q core.Queryer, keysQuery string, arguments []any, order v2Order, counted bool) (keys []v2PlacedKey, total int, err error) {
+	rows, err := q.Query(ctx, keysQuery, arguments...)
+	if err != nil {
+		return nil, 0, err
+	}
+	keys, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (v2PlacedKey, error) {
+		var placed v2PlacedKey
+		var values []*string
+		targets := []any{&placed.key, &values}
+		if counted {
+			targets = append(targets, &total)
+		}
+		if err := row.Scan(targets...); err != nil {
+			return v2PlacedKey{}, err
+		}
+		var err error
+		placed.place, err = order.keyset().ReadPlace(values)
+		return placed, err
+	})
+	return keys, total, err
+}
+
 const plainReadWorkMem = "32MB"
 
 const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
@@ -319,17 +368,12 @@ func (s *Server) answerPlainIssueListV2(w http.ResponseWriter, r *http.Request, 
 		}
 		return s.addListedIssueFields(ctx, tx, items, read.include)
 	})
+	if err == nil {
+		err = s.enrichIssueListV2(ctx, items, read.listed)
+	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
-	}
-	if read.listed != nil {
-		now := s.Clock().Now()
-		for i := range items {
-			read.listed.Judge(&items[i].IssueSummary, now)
-		}
-	} else {
-		s.enrichIssueListV2(ctx, items, nil)
 	}
 	s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 }

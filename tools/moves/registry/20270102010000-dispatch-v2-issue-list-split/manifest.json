@@ -5,7 +5,8 @@
   "destinations": [
     "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_changed_after.go",
     "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_filtered.go",
-    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_plain.go"
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_plain.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_route_status.go"
   ],
   "splitter": [
     "go",
@@ -36,8 +37,9 @@
     "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_changed_after.go",
     "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_filtered.go",
     "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_plain.go",
+    "packages/envoy/internal/dispatch/api/issues/lists/issue_list_v2_route_status.go",
     "packages/envoy/internal/dispatch/api/issues/lists/BUILD.bazel"
   ],
   "patches": ["diffs/build.diff"],
-  "patches_base": "3a0fe6a3aa13cfa9fa81ad892c0f617520c4a86d"
+  "patches_base": "750766b914174612a2bb9614979a54d2dca9f76d"
 }

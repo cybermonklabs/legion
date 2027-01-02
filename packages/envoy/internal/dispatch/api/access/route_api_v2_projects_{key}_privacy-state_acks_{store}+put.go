@@ -27,6 +27,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, privacyStoreRefusal, privacyRevisionRefusal,
 			{Condition: apicode.PrivacyAckHeldInvalid, Code: apicode.InvalidBody},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })

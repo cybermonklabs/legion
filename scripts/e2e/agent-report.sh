@@ -6,8 +6,9 @@
 #
 # The name after --program must be the program that the implementer runs: only the conversations of Claude Code can
 # be read. CASE is through or other, the two controls, or lost-answer, killed, refused, replaced, lost-disk-counted,
-# lost-disk or lost-disk-unread; the guide scripts/e2e/docs/agent-report.md says what each does. AGENT_REPORT_HOLD is
-# the seconds of the fault, or of the watch after a lost pod.
+# lost-disk, lost-disk-unread, no-answer or no-answer-pull; the guide scripts/e2e/docs/agent-report.md says what each
+# does. AGENT_REPORT_HOLD is the seconds of the fault, of the watch after a lost pod, or of the watch after a save that
+# gets no final answer.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 #
@@ -206,6 +207,62 @@ judge_lost() {
             then "the new agent reports the pull request \(.facts[3]), not \($saved.facts[3]) of the lost one" else empty end),
           (if $g.status | IN("identical", "ahead") | not
             then "the commit of the new agent does not continue from the last pushed one (GitHub: \($g.status))" else empty end))
+      end
+    end'
+}
+
+# judge_late CASE DIR: the judge of the cases of a report with no final answer. Dispatch refused each connection of the
+# pod (no-answer), or the report named a pull request that does not exist (no-answer-pull). The daemon was read after the
+# watch and again after its restart.
+judge_late() {
+  local file files=()
+  for file in during later disk-during published-before published-after printed matched; do
+    files+=(--slurpfile "${file//-/_}" "$2/$file.json")
+  done
+  jq -rn --arg case "$1" "${files[@]}" '
+    def id: type == "string" and . != "";
+    def when: try (sub("[.][0-9]+"; "") | fromdateiso8601) catch null;
+    def unmet: ($matched[0] | type) != "object" or $matched[0] == {} or any($matched[0][]; . < 1);
+    def read: (.published | type) == "array" and (.at | type) == "number";
+    def notices: [.published[]? | select((.text | type) == "string" and (.text | contains("has no final answer yet")))];
+    ($during[0]) as $d | ($later[0]) as $l | ($published_before[0]) as $before | ($published_after[0]) as $after |
+    ([$disk_during[0].reports[]? | select(.answer == null and (.attempt | IN($d[]?.id)))] | first) as $saved |
+    ($saved.saved_at | if type == "string" then when else null end) as $at |
+    ($before | notices) as $first | ([$first[].key] | unique) as $keys |
+    [$after | notices | .[] | select(.key | IN($keys[]) | not)] as $second |
+    [$l[]? | select(.receipt != null)] as $receipts |
+    [
+      (if unmet then "UNKNOWN the fault met no request of the issue" else empty end),
+      (if ($saved.key | id | not) then "UNKNOWN the pod had no saved report without an answer"
+        elif $at == null then "UNKNOWN the time of the save is missing" else empty end),
+      (if ($before | read | not) or ($after | read | not) then "UNKNOWN nobody read what the daemon sent"
+        elif $at != null and $before.at < $at + 1800 then "UNKNOWN the daemon was read before 30 minutes after the save"
+        else empty end),
+      (if ($printed[0] | type) != "array" then "UNKNOWN nobody read what the command printed" else empty end),
+      (if any($d[]?; .receipt != null) then "UNKNOWN Dispatch had the report before the daemon restarted" else empty end),
+      (if any($receipts[]; .status == null or .from == null or (.facts | type) != "array")
+        then "UNKNOWN the status, the launch or the facts of a receipt are missing" else empty end)
+    ] as $missing |
+    if $missing != [] then $missing[]
+    else
+      (if $first == [] then "the architect heard nothing of the report in \(($before.at - $at) / 60 | floor) minutes after its save"
+        elif ($keys | length) > 1 then "the architect got \($keys | length) messages about the report, want one"
+        elif all($first[]; (.status | type) != "number" or .status < 200 or .status > 299)
+          then "Envoy took no message to the architect" else empty end),
+      ($first[] | select(.at < $at + 1770) | "the architect heard at \(.at | floor | todate), before 30 minutes after the save at \($saved.saved_at)"),
+      ($first[] | select(.text | test("The last try: [^ ]") | not) | "the message to the architect does not give the last error"),
+      (if $second != [] then "a second message about the report came after the daemon restarted" else empty end),
+      (if all($printed[0][]; contains("\"key\":\"\($saved.key)\"") and test("(^|\n)dispatch report: (?!refused [(])") | not)
+        then "dispatch report did not print the error when it saved the report" else empty end),
+      if $case == "no-answer" then
+        (if ($receipts | length) != 1 then "Dispatch has \($receipts | length) reports after the fault, want one" else empty end),
+        ($receipts[] |
+          (if .status | IN("accepted", "applied") | not then "Dispatch has the report as \(.status)" else empty end),
+          (if .id != $saved.attempt or .from != $saved.launch
+            then "the receipt is from launch \(.from) of \(.id), and the report from another" else empty end),
+          (if .facts != $saved.facts then "Dispatch has other facts than the report that was saved" else empty end))
+      else
+        (if any($receipts[]; .facts == $saved.facts) then "Dispatch took the report with a pull request that does not exist" else empty end)
       end
     end'
 }
@@ -475,6 +532,70 @@ self_test() {
   lost lost-disk-unread "UNKNOWN nobody read the agents" between.json "[{\"work\":$unsent,\"agents\":null}]"
   lost lost-disk-unread "UNKNOWN the fault met no request" matched.json '{"pod":2,"report":1,"read":0}'
   lost lost-disk-unread "2 agents started after the pod was lost" later.json "${anew/'"launches":2'/'"launches":3'}"
+  # late CASE WANTED-WORDS [FILE CONTENT]...: as expect, for the judge of a report with no final answer. The report is
+  # saved at 00:00:00Z, the message comes 31 minutes later, the daemon is read at 35 minutes and after its restart.
+  local zero=1798761600 saved2='{"key":"k","attempt":"a","launch":1,"saved_at":"2027-01-01T00:00:00.123Z","facts":["k"],"answer":null}'
+  local notice="The report for the attempt a of T-1, launch 1, that the implementer of T-1 saved at 2027-01-01T00:00:00Z has no final answer yet. The last try: dial tcp: connection refused"
+  local printed='{"key":"k","saved":true,"sent":false}'$'\n''dispatch report: connect ECONNREFUSED; the report is saved'
+  # message AT KEY [STATUS]: one message that the daemon sent, AT seconds after the save.
+  message() { jq -cn --argjson at "$((zero + $1))" --arg key "$2" --arg text "${4:-$notice}" --argjson status "${3:-200}" '{$at, to: "s", $key, $text, payload: null, $status}'; }
+  # published AT MESSAGE...: what the daemon sent, read AT seconds after the save.
+  published() { jq -cn --argjson at "$((zero + $1))" '{$at, published: $ARGS.positional | map(fromjson)}' --args "${@:2}"; }
+  late() {
+    local said of=$1 want=$2
+    put during "$unsent"
+    put later "$counts"
+    [ "$of" = no-answer ] || put later "$unsent"
+    put disk-during '{"pod":"p","agent":true,"reports":['"$saved2"']}'
+    put published-before "$(published 2100 "$(message 1860 unanswered/k)")"
+    put published-after "$(published 2460 "$(message 1860 unanswered/k)" "$(message 2200 unanswered/k)")"
+    put printed "$(jq -cn --arg text "$printed" '[$text]')"
+    put matched '{"pod":3,"report":1}'
+    shift 2
+    while [ $# -gt 0 ]; do
+      printf '%s' "$2" >"$work/$1"
+      shift 2
+    done
+    said=$(judge_late "$of" "$work")
+    if { [ -z "$want" ] && [ -n "$said" ]; } || [[ $said != *"$want"* ]]; then
+      printf 'FAIL self-test %s, want "%s", got "%s"\n' "$of" "$want" "$said" >&2
+      faults=1
+    fi
+  }
+  for each in no-answer no-answer-pull; do
+    late "$each" ""
+    late "$each" "" published-after.json "$(published 2460 "$(message 1860 unanswered/k)")"
+    late "$each" "the architect heard nothing of the report in 35 minutes" published-before.json "$(published 2100)" published-after.json "$(published 2460)"
+    late "$each" "the architect heard nothing" published-before.json "$(published 2100 "$(message 1860 other "" "T-1 waits")")"
+    late "$each" "the architect got 2 messages" published-before.json "$(published 2100 "$(message 1860 unanswered/k)" "$(message 1900 unanswered/l)")"
+    late "$each" "before 30 minutes after the save" published-before.json "$(published 2100 "$(message 900 unanswered/k)")"
+    late "$each" "" published-before.json "$(published 2100 "$(message 1790 unanswered/k)")"
+    late "$each" "does not give the last error" published-before.json "$(published 2100 "$(message 1860 unanswered/k 200 "${notice% The last try:*} The last try: ")")"
+    late "$each" "Envoy took no message" published-before.json "$(published 2100 "$(message 1860 unanswered/k 500)")"
+    late "$each" "Envoy took no message" published-before.json "$(published 2100 "$(message 1860 unanswered/k null)")"
+    late "$each" "" published-before.json "$(published 2100 "$(message 1860 unanswered/k 500)" "$(message 1870 unanswered/k)")"
+    late "$each" "a second message about the report came after the daemon restarted" published-after.json "$(published 2460 "$(message 1860 unanswered/k)" "$(message 2200 unanswered/k2)")"
+    late "$each" "did not print the error" printed.json '[]'
+    late "$each" "did not print the error" printed.json "$(jq -cn --arg text "${printed/'"k"'/'"l"'}" '[$text]')"
+    late "$each" "did not print the error" printed.json "$(jq -cn --arg text '{"key":"k","saved":true,"sent":true,"status":400}'$'\n''dispatch report: refused (400): REPORT_INVALID' '[$text]')"
+    late "$each" "" printed.json "$(jq -cn --arg text "$printed" '["other", $text]')"
+    late "$each" "UNKNOWN the fault met no request" matched.json '{"pod":3,"report":0}'
+    late "$each" "UNKNOWN the pod had no saved report" disk-during.json '{"pod":"p","reports":[]}'
+    late "$each" "UNKNOWN the time of the save is missing" disk-during.json '{"pod":"p","reports":['"${saved2/'"saved_at":"2027-01-01T00:00:00.123Z",'/}"']}'
+    late "$each" "UNKNOWN nobody read what the daemon sent" published-after.json null
+    late "$each" "UNKNOWN nobody read what the daemon sent" published-before.json '{"published":[]}'
+    late "$each" "UNKNOWN the daemon was read before 30 minutes" published-before.json "$(published 1700 "$(message 1600 unanswered/k)")"
+    late "$each" "UNKNOWN nobody read what the command printed" printed.json null
+    late "$each" "UNKNOWN Dispatch had the report before the daemon restarted" during.json "$counts"
+  done
+  late no-answer "Dispatch has 0 reports after the fault" later.json "$unsent"
+  late no-answer "Dispatch has 2 reports" later.json "${counts%]},${counts#[}"
+  late no-answer "as historical" later.json "${counts/applied/historical}"
+  late no-answer "the receipt is from launch 2" later.json "${counts/'"from":1'/'"from":2'}"
+  late no-answer "Dispatch has other facts" later.json "${counts/'"facts":["k"]'/'"facts":["other"]'}"
+  late no-answer "UNKNOWN the status, the launch" later.json "$(jq -c 'del(.[0].from)' <<<"$counts")"
+  late no-answer-pull "Dispatch took the report with a pull request that does not exist" later.json "$counts"
+  late no-answer-pull "" later.json "${counts/'"facts":["k"]'/'"facts":["own"]'}"
   rm -rf "$work"
   [ "$faults" = 0 ] || return 1
   echo "ok self-test"
@@ -491,12 +612,13 @@ while [ $# -gt 0 ]; do
     *) unknown "argument $1" ;;
   esac
 done
-control='' lost='' hold=900
+control='' lost='' late='' hold=900
 case $case in
   through | other) control=yes ;;
   lost-answer) hold=120 ;;
   killed | refused | replaced) ;;
   lost-disk-counted | lost-disk | lost-disk-unread) lost=yes hold=600 ;;
+  no-answer | no-answer-pull) late=yes hold=2100 ;;
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
@@ -518,6 +640,7 @@ on() {
   case $case in
     through | other) rules='pod daemon report' orders=('count --from pod' 'count --from daemon' 'count --match') ;;
     lost-answer) rules=report orders=('lose-answer --match') ;;
+    no-answer-pull) rules='pod report' orders=('count --from pod' 'count --match') ;;
     lost-disk-counted) rules='pod report' orders=('count --from pod' 'count --match') ;;
     # The fault on the daemon's reads starts just before the pod is lost, as the third.
     lost-disk-unread) rules='pod report read' orders=('refuse --from pod' 'refuse --match') ;;
@@ -550,6 +673,10 @@ gone() {
     jq -e --slurpfile old "$dir/pod-before.json" '. == null or .uid != $old[0].uid' "$dir/pod-after.json" >/dev/null
 }
 github() { gh api --hostname github.com "$@"; }
+# published NAME: what the daemon sent about the issue, and the time of the reading.
+published() { staging read "$issue" published | jq --argjson at "$(date +%s)" '{$at, published: .}' >"$dir/published-$1.json"; }
+# printed: each answer of a command in the conversation that tells of a saved report.
+printed() { staging read "$issue" conversation | jq '[.[] | select(.kind == "result" and (.text | contains("\"saved\":true"))) | .text]' >"$dir/printed.json"; }
 # watch SECONDS: reads Dispatch and the number of agents in the pod every 10 seconds, into between.json. A reading of
 # the agents that failed is null.
 watch() {
@@ -575,7 +702,8 @@ within 3600 "Dispatch has the start of an implementer" works || unknown "no impl
 within 900 "the implementer runs $program" runs || unknown "the implementer runs ${read_program:-no program that anybody saw}, not $program"
 within 900 "the implementer has its task" began || unknown "the implementer did not get its task"
 [ -n "$faulty" ] || on
-for file in during after disk-before disk-during disk-after disk-end seen held told pod-before pod-after between branch; do
+for file in during after disk-before disk-during disk-after disk-end seen held told pod-before pod-after between branch \
+  published-before published-after printed; do
   printf null >"$dir/$file.json"
 done
 if [ -n "$control" ]; then
@@ -603,6 +731,16 @@ elif [ -n "$lost" ]; then
   staging "do" "$issue" lose-pod >/dev/null || unknown "the pod was not deleted"
   within 300 "the pod is lost" gone || unknown "the pod is still there"
   if [ "$case" != lost-disk ]; then watch "$hold" || unknown "Dispatch cannot be read after the loss"; fi
+elif [ -n "$late" ]; then
+  within 3600 "a report is saved and has no answer" saved || unknown "the agent saved no report without an answer"
+  sleep "$hold"
+  work_now "$dir/during.json" || unknown "Dispatch cannot be read from here"
+  look during || unknown "the pod's disk cannot be read"
+  published before || unknown "nobody can read what the daemon sent"
+  staging "do" "$issue" daemon restart >/dev/null || unknown "the daemon did not restart"
+  sleep 300
+  published after || unknown "nobody can read what the daemon sent after its restart"
+  printed || unknown "nobody can read what the command printed"
 else
   within 3600 "a report is saved and has no answer" saved || unknown "the agent saved no report during the fault"
   if [ "$case" = killed ]; then staging "do" "$issue" kill agent >/dev/null || unknown "the agent program was not ended"; fi
@@ -621,6 +759,8 @@ if [ -n "$lost" ]; then
     sleep 120
     look end || printf null >"$dir/disk-end.json"
   fi
+elif [ -n "$late" ]; then
+  if [ "$case" = no-answer ]; then within 900 "every saved report has its answer" answered || true; fi
 elif [ -z "$control" ]; then
   within 900 "every saved report has its answer" answered || true
   work_now "$dir/after.json" || unknown "Dispatch cannot be read after the fault"
@@ -643,6 +783,8 @@ fi
 
 if [ -n "$lost" ]; then
   wrong=$(judge_lost "$case" "$dir") || unknown "the observations cannot be read"
+elif [ -n "$late" ]; then
+  wrong=$(judge_late "$case" "$dir") || unknown "the observations cannot be read"
 else
   wrong=$(judge "$case" "$dir") || unknown "the observations cannot be read"
 fi
@@ -651,6 +793,10 @@ if [ -n "$control" ] || [ "$case" = lost-disk ]; then
   :
 elif [ -n "$lost" ]; then
   label+=", watched for $hold seconds after the loss"
+elif [ "$case" = no-answer ]; then
+  label+=", with the fault for $hold seconds after the save and over a restart of the daemon"
+elif [ -n "$late" ]; then
+  label+=", watched for $hold seconds after the save and over a restart of the daemon"
 else
   label+=", with the fault for $hold seconds"
 fi

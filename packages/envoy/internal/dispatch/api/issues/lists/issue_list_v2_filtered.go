@@ -490,21 +490,6 @@ func (read v2IssueListRead) indexContinuedArguments(row issueContinuationRow) []
 	return append([]any{read.projects, read.statuses, read.viewer, read.page.Limit}, row.arguments()...)
 }
 
-func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
-	arguments := make([]any, 0, 6)
-	if read.filters.Ancestor {
-		arguments = append(arguments, read.anchor)
-	}
-	arguments = append(arguments, read.viewer)
-	if read.filters.Key {
-		arguments = append(arguments, read.keys)
-	}
-	if read.filters.ProjectScan {
-		arguments = append(arguments, read.projects)
-	}
-	return append(arguments, cursor, horizon)
-}
-
 func readPageSummaries(ctx context.Context, q core.Queryer, viewer []byte, moved bool, pageKeys []string, order v2Order) ([]issueListItemV2, error) {
 	text, err := v2IssueListText(v2IssueListTextKey{filters: v2IssueFilterSet{Key: true}, order: order})
 	if err != nil {
@@ -525,87 +510,6 @@ func readPageSummaries(ctx context.Context, q core.Queryer, viewer []byte, moved
 	}
 	page, err := scanIssuePageV2(ctx, q, text, arguments, order)
 	return page.items, err
-}
-
-func (s *Server) readRouteStatusSummaries(ctx context.Context, tx pgx.Tx, listed []v2IssueRouteCandidate, viewer []byte, moved bool, order v2Order) ([]issueListItemV2, error) {
-	keys := make([]string, len(listed))
-	for index, candidate := range listed {
-		keys[index] = candidate.key
-	}
-	s.Hooks.BeforeRouteStatusSummaries()
-	return readPageSummaries(ctx, tx, viewer, moved, keys, order)
-}
-
-func routedCandidate(candidate v2IssueRouteCandidate) bool { return candidate.route != nil }
-
-func keptRouteCandidates(candidates []v2IssueRouteCandidate, roster core.RouteRoster, routeStatus string, limit int) []v2IssueRouteCandidate {
-	kept := make([]v2IssueRouteCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if limit > 0 && len(kept) == limit {
-			break
-		}
-		reach := roster.Reach(candidate.route)
-		if reach.RouteStatus != nil && *reach.RouteStatus == routeStatus {
-			kept = append(kept, candidate)
-		}
-	}
-	return kept
-}
-
-func routeCandidateKeys(candidates []v2IssueRouteCandidate) []string {
-	keys := make([]string, len(candidates))
-	for index, candidate := range candidates {
-		keys[index] = candidate.key
-	}
-	return keys
-}
-
-func (s *Server) readRouteStatusPage(
-	w http.ResponseWriter, r *http.Request, routeStatus string, fetched *core.RouteRoster, fetchErr error,
-	inSnapshot func(ctx context.Context, read func(tx pgx.Tx) error) error,
-	candidatesOf func(tx pgx.Tx) ([]v2IssueRouteCandidate, error),
-	page func(tx pgx.Tx, candidates []v2IssueRouteCandidate, roster core.RouteRoster) ([]issueListItemV2, error),
-) ([]issueListItemV2, bool) {
-	ctx := r.Context()
-	var roster core.RouteRoster
-	var rosterErr error
-	if fetched != nil {
-		roster, rosterErr = *fetched, fetchErr
-	} else {
-		roster, rosterErr = s.ReadListingRoster(ctx, routeStatus)
-	}
-	judges := ListingRosterJudges(roster, rosterErr, routeStatus)
-	if !judges && ctx.Err() != nil {
-		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
-		return nil, false
-	}
-	var items []issueListItemV2
-	unjudged := false
-	err := inSnapshot(ctx, func(tx pgx.Tx) error {
-		candidates, err := candidatesOf(tx)
-		if err != nil {
-			return err
-		}
-		if !judges && slices.ContainsFunc(candidates, routedCandidate) {
-			unjudged = true
-			return nil
-		}
-		items, err = page(tx, candidates, roster)
-		return err
-	})
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil, false
-	}
-	if unjudged {
-		s.AdmitListingRoster(w, r, roster, rosterErr, routeStatus)
-		return nil, false
-	}
-	now := s.Clock().Now()
-	for i := range items {
-		roster.Judge(&items[i].IssueSummary, now)
-	}
-	return items, true
 }
 
 func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Request, read v2IssueListRead) {
@@ -641,11 +545,13 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 			}
 			return s.addListedIssueFields(ctx, tx, items, read.include)
 		})
+		if err == nil {
+			err = s.enrichIssueListV2(ctx, items, read.known)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(ctx, items, read.known)
 		s.writeIssueListPageV2(w, r.WithContext(ctx), newIssueListPageV2(items, total, read.page, next), read.include, "")
 		return
 	}

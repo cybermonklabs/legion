@@ -13,7 +13,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 )
+
+func newChangedAfterPageV2(items []issueListItemV2, query core.PageQuery, through int64, complete bool) IssueListPageV2 {
+	if items == nil {
+		items = []issueListItemV2{}
+	}
+	return IssueListPageV2{
+		LogPage:         core.LogPage[issueListItemV2]{Items: items, Limit: query.Limit, Offset: query.Offset},
+		ChangedThrough:  &through,
+		ChangedComplete: &complete,
+	}
+}
 
 const changedAfterExamined = 1000
 
@@ -150,6 +162,30 @@ func issueChangedAfterExaminedV2Query(f v2IssueFilterSet) string {
 `
 }
 
+func scanIssueSummariesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any) ([]issueListItemV2, error) {
+	rows, err := q.Query(ctx, listQuery, arguments...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	issues := []issueListItemV2{}
+	actors := make(issuekit.ActorDecodeCache)
+	var row issueListRowV2
+	targets := row.targets()
+	for rows.Next() {
+		row = issueListRowV2{}
+		if err := rows.Scan(targets...); err != nil {
+			return nil, err
+		}
+		issue, err := row.resolve(actors)
+		if err != nil {
+			return nil, err
+		}
+		issues = append(issues, issue)
+	}
+	return issues, rows.Err()
+}
+
 func scanChangedRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery string, arguments []any) ([]v2IssueRouteCandidate, error) {
 	rows, err := q.Query(ctx, listQuery, arguments...)
 	if err != nil {
@@ -160,6 +196,21 @@ func scanChangedRouteCandidatesV2(ctx context.Context, q core.Queryer, listQuery
 		err := row.Scan(&candidate.key, &candidate.route, &candidate.lastEventID)
 		return candidate, err
 	})
+}
+
+func (read v2IssueListRead) examinedArguments(cursor, horizon int64) []any {
+	arguments := make([]any, 0, 6)
+	if read.filters.Ancestor {
+		arguments = append(arguments, read.anchor)
+	}
+	arguments = append(arguments, read.viewer)
+	if read.filters.Key {
+		arguments = append(arguments, read.keys)
+	}
+	if read.filters.ProjectScan {
+		arguments = append(arguments, read.projects)
+	}
+	return append(arguments, cursor, horizon)
 }
 
 func changedAfterCursor(examined, largest, horizon int64) (through int64, complete bool) {
@@ -232,11 +283,13 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 			through, complete, err = readExamined(tx)
 			return err
 		})
+		if err == nil {
+			err = s.enrichIssueListV2(ctx, items, read.known)
+		}
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		s.enrichIssueListV2(r.Context(), items, read.known)
 		s.writeChangedAfterPageV2(w, r, read, items, through, complete)
 		return
 	}

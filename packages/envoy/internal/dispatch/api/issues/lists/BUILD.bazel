@@ -25,6 +25,7 @@ go_library(
         "issue_list_v2_changed_after.go",
         "issue_list_v2_filtered.go",
         "issue_list_v2_plain.go",
+        "issue_list_v2_route_status.go",
         "issue_list_v2_testhooks.go",
         "issue_page.go",
         "issue_queries.go",
