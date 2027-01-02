@@ -1,6 +1,7 @@
 import "./engine-polyfills.js";
 import type { BlockSchema } from "./block-schema.js";
 import { clock, EngineHost, type EngineRequest } from "./engine-host.js";
+import { readings } from "./trial-reading.js";
 
 type Op = (request: never, began: number) => unknown;
 
@@ -8,7 +9,13 @@ type Ops = Readonly<Record<string, Op>>;
 
 async function engineHostOps(blockSchema: BlockSchema): Promise<Ops> {
   const host = await EngineHost.create(blockSchema);
-  const call = (request: EngineRequest, began: number) => host.call(request, began);
+  const call = (request: EngineRequest, began: number) => {
+    Object.assign(readings, { count: 0, ms: 0 });
+    const answer = host.call(request, began) as { steps: Record<string, number> };
+    answer.steps["the writer's readings"] = readings.ms;
+    answer.steps["the number of the writer's readings"] = readings.count;
+    return answer;
+  };
   return { read: call, write: call, upload: call, "edit blocks": call };
 }
 

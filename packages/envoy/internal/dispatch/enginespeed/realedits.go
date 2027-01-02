@@ -121,6 +121,7 @@ func (r *realRun) tellCall(kind string, doc, number int, arm string, ch realChan
 	tell("TIME", field{"kind", word(kind)}, field{"doc", doc}, field{"start", r.start}, field{"change", number}, field{"arm", wordOf(arm)}, field{"bytes", len(ch.new)},
 		field{"ms", ms(took.wall)}, field{"cpu", ms(took.cpu)}, field{"engine", ms(took.parts["engine"])}, field{"read", ms(took.parts["(in engine) read"])},
 		field{"asked", took.notes["request bytes"]}, field{"find", ms(took.parts["find the change"] + took.parts["cut the parts"] + took.parts["put together"])}, field{"cut", ms(took.parts["(in engine) cut"])}, field{"write", ms(took.parts["(in engine) write"])}, field{"read_back", ms(took.parts["(in engine) read back"])},
+		field{"readings", int(ms(took.parts["(in engine) the number of the writer's readings"]))}, field{"readings_ms", ms(took.parts["(in engine) the writer's readings"])},
 		field{"windows", ms(took.parts["find the windows"] + took.parts["cut the cells"])}, field{"look_up", ms(took.parts["look the text up"])}, field{"request", ms(took.parts["request"] + took.parts["hand over"])}, field{"decode", ms(took.parts["decode"])}, field{"place", ms(took.parts["place"] + took.parts["splice"])}, field{"calls", took.notes["calls"]})
 }
 

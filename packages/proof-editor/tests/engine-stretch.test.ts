@@ -305,6 +305,22 @@ describe("a stretch of a paragraph", () => {
     expect(changeInside("upload", on, own, changes)).toBeUndefined();
   });
 
+  test("needs a block whose text the file writes with the same bytes", () => {
+    const bare = "alpha <beta 1c d> end";
+    const known = stored(bare);
+    expect(known.markdown).toBe("alpha \\<beta 1c d> end");
+    const both = ({ markdown, doc }: Stored) => {
+      const from = markdown.indexOf("1c");
+      const on = { markdown, doc };
+      const changes = [{ from, to: from + 2, with: "c" }];
+      const own = stretchOf(on, "beta", "d>");
+      return [changeWhole("upload", on, changes), changeInside("upload", on, own, changes)];
+    };
+    const tags = (one: Written | undefined) => one?.block.childCount === 3;
+    expect(both(known).map(tags)).toEqual([false, false]);
+    expect(both({ ...known, markdown: bare }).map(tags)).toEqual([true, false]);
+  });
+
   test.each([
     ["one ", "[ ] one ", false],
     ["one ", "<!-- c --> one ", false],

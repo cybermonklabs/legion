@@ -34,8 +34,9 @@ type inside struct {
 	Block    json.RawMessage `json:"block,omitempty"`
 }
 
-// windowsFrom is the size in bytes of a block from which its changes are handed over in windows.
-var windowsFrom = smallBlock
+// windowsFrom is the size in bytes of a block from which its changes are handed over in windows. The
+// engine writes a paragraph from that size with every backslash.
+var windowsFrom = 4096
 
 // moveBorders moves the borders that were found, for a comparison with wrong ones.
 var moveBorders func(e *edges, text string, change span, upload bool) bool

@@ -30,6 +30,7 @@ function writesSecondBlockOnMarkerLine(item: ProseMirrorNode): boolean {
   if (!opensWithEmptyParagraph(item)) return false;
   const second = item.maybeChild(1);
   if (second?.type.name === "heading") return true;
+  if (second?.type.name === "footnote_definition" && spreadAndOpensWithBlock(item)) return true;
   const first =
     second?.type.name === "bullet_list" ||
     (second?.type.name === "ordered_list" && second.attrs.order === 1)

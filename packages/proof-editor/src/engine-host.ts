@@ -1,10 +1,8 @@
 import { Fragment, Mark, type Node as ProseMirrorNode, Slice } from "@milkdown/prose/model";
-import { defaultHandlers, type Handle, type Info, type State } from "mdast-util-to-markdown";
-import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import type { BlockSchema } from "./block-schema.js";
 import { type DocumentJSON, documentFromJSON } from "./document-json.js";
-import { BLOCK_ID_NODES } from "./editor/schema/block-ids.js";
-import { createHeadlessProof, type HeadlessProofEditor } from "./lib-headless.js";
+import { createEngineWriting, type EngineWriting } from "./engine-writing.js";
+import type { HeadlessProofEditor } from "./lib-headless.js";
 
 export interface Inside {
   readonly starts: boolean;
@@ -93,49 +91,12 @@ interface Asked {
 
 type Reading<T> = Generator<Asked, T, readonly Read[]>;
 
-interface MdastNode {
-  readonly type: string;
-  readonly value?: string;
-  readonly children?: readonly MdastNode[];
-  readonly align?: readonly (string | null)[];
-}
-
-type WriterHandle = (
-  node: MdastNode,
-  parent: MdastNode | undefined,
-  state: State,
-  info: Info
-) => string;
-
 export const clock = (): number => {
   const scope = globalThis as { engineClock?: () => number; performance?: { now(): number } };
   return scope.engineClock?.() ?? scope.performance?.now() ?? 0;
 };
 
-const DELIMITERS: Record<string, string> = { left: ":---", center: ":---:", right: "---:" };
-
 const LAST = "z";
-
-function writeTable(node: MdastNode, state: State, info: Info): string {
-  const leaveTable = state.enter("table" as never);
-  const rows = (node.children ?? []).map((row) => {
-    const leaveRow = state.enter("tableRow" as never);
-    const cells = (row.children ?? []).map((cell) =>
-      (state.handle as unknown as WriterHandle)(cell, row, state, info)
-    );
-    leaveRow();
-    return cells;
-  });
-  leaveTable();
-  const width = Math.max(...rows.map((cells) => cells.length));
-  const line = (cells: readonly string[]) =>
-    `| ${Array.from({ length: width }, (_, column) => cells[column] ?? "").join(" | ")} |`;
-  const delimiters = Array.from(
-    { length: width },
-    (_, column) => DELIMITERS[node.align?.[column] ?? ""] ?? "---"
-  );
-  return [line(rows[0] ?? []), line(delimiters), ...rows.slice(1).map(line)].join("\n");
-}
 
 function childrenOf(node: ProseMirrorNode): ProseMirrorNode[] {
   const children: ProseMirrorNode[] = [];
@@ -301,72 +262,6 @@ function eachSame(
   );
 }
 
-const letterBeside = (outside: string, inside: string) =>
-  /[^\s\p{P}\p{S}]/u.test(outside) && /[\p{P}\p{S}]/u.test(inside);
-
-const writeStruck = Object.assign(
-  (node: MdastNode, _: unknown, state: State, info: Info): string => {
-    const tracker = state.createTracker(info);
-    const before = tracker.move("~~");
-    const exit = state.enter("strikethrough" as never);
-    const words = state.containerPhrasing(node as never, {
-      ...tracker.current(),
-      before,
-      after: "~",
-    });
-    exit();
-    state.attentionEncodeSurroundingInfo = {
-      before: letterBeside(info.before, words.slice(0, 1)),
-      after: letterBeside(info.after, words.slice(-1)),
-    };
-    return `~~${words}~~`;
-  },
-  { peek: () => "~" }
-);
-
-const besideStars = (write: Handle, sign: string): Handle =>
-  Object.assign(
-    (node: MdastNode, parent: unknown, state: State, info: Info): string => {
-      const written = (write as unknown as WriterHandle)(node, parent as MdastNode, state, info);
-      const words = written.slice(sign.length, -sign.length);
-      if (!info.before.endsWith("*") || !/^[\p{P}\p{S}]/u.test(words)) return written;
-      if (/[\p{L}\p{N}]/u.test(info.after)) {
-        state.attentionEncodeSurroundingInfo = { before: false, after: true };
-      }
-      const other = "_".repeat(sign.length);
-      return other + words + other;
-    },
-    { peek: () => "*" }
-  ) as unknown as Handle;
-
-const writeLink = Object.assign(
-  (node: MdastNode, parent: unknown, state: State, info: Info): string => {
-    const write = () =>
-      (defaultHandlers.link as unknown as WriterHandle)(node, parent as MdastNode, state, info);
-    const written = write();
-    if (!/^<(?:[^<>:]*@[^<>]*_|[^<>]*\\)/.test(written)) return written;
-    const { options } = state;
-    state.options = { ...options, resourceLink: true };
-    try {
-      return write();
-    } finally {
-      state.options = options;
-    }
-  },
-  { peek: defaultHandlers.link.peek }
-);
-
-const writeBreak = (node: MdastNode, parent: MdastNode, state: State, info: Info): string => {
-  const written = (defaultHandlers.break as unknown as WriterHandle)(node, parent, state, info);
-  const next = parent.children?.[parent.children.indexOf(node) + 1];
-  return written.endsWith("\n") && next?.type === "html" ? `${written} ` : written;
-};
-
-const bareInWords = (text: string) =>
-  text.replace(/(?<=[\p{L}\p{N}])(?:\\_)+(?=[\p{L}\p{N}])/gu, (escaped) =>
-    escaped.replaceAll("\\", "")
-  );
-
 const held = (text: string, { before, after }: Stretch) => before.text + text + after.text;
 
 const CELL_EDGES = ["| ", " |\n| --- |\n|  |"] as const;
@@ -454,54 +349,21 @@ function marksCovering(doc: ProseMirrorNode, from: number, to: number): readonly
 }
 
 export class EngineHost {
-  #engine: HeadlessProofEditor;
+  readonly #engine: HeadlessProofEditor;
+  readonly #writing: EngineWriting;
   #ids: readonly string[] = [];
   #taken = 0;
-  #lines: number[] = [];
   #table: ProseMirrorNode | undefined;
 
-  private constructor(engine: HeadlessProofEditor) {
-    this.#engine = engine;
+  private constructor(writing: EngineWriting) {
+    this.#engine = writing.editor;
+    this.#writing = writing;
   }
 
   static async create(blockSchema: BlockSchema): Promise<EngineHost> {
     let host: EngineHost | undefined;
-    const root: WriterHandle = (node, parent, state, info) => {
-      const handle = state.handle as unknown as WriterHandle;
-      const lines: number[] = [];
-      const traced: WriterHandle = (child, within, at, where) => {
-        if (within === node) lines.push((where as Info).now.line - 1);
-        return handle(child, within, at, where);
-      };
-      state.handle = Object.assign(traced, handle) as unknown as State["handle"];
-      try {
-        return (defaultHandlers.root as unknown as WriterHandle)(node, parent, state, info);
-      } finally {
-        state.handle = handle as unknown as State["handle"];
-        if (host !== undefined) host.#lines = lines;
-      }
-    };
-    const engine = await createHeadlessProof({
-      blockId: (type) =>
-        BLOCK_ID_NODES.some((name) => name === type.name) ? null : (host as EngineHost).#nextId(),
-      blockSchema,
-      writing: {
-        bullet: "-",
-        handlers: {
-          root: root as unknown as Handle,
-          break: writeBreak as unknown as Handle,
-          delete: writeStruck as unknown as Handle,
-          emphasis: besideStars(defaultHandlers.emphasis as unknown as Handle, "*"),
-          link: writeLink as unknown as Handle,
-          strong: besideStars(defaultHandlers.strong as unknown as Handle, "**"),
-          text: ((node: MdastNode, _: unknown, state: State, info: Info) =>
-            bareInWords(state.safe(node.value ?? "", info))) as unknown as Handle,
-          table: ((node: MdastNode, _: unknown, state: State, info: Info) =>
-            writeTable(node, state, info)) as unknown as Handle,
-        },
-      } as RemarkStringifyOptions,
-    });
-    host = new EngineHost(engine);
+    const writing = await createEngineWriting(blockSchema, () => (host as EngineHost).#nextId());
+    host = new EngineHost(writing);
     return host;
   }
 
@@ -520,7 +382,7 @@ export class EngineHost {
 
   write(doc: ProseMirrorNode): { markdown: string; lines: number[] } {
     const written = this.#engine.serializeMarkdown(doc);
-    return { markdown: written.replace(/\n$/, ""), lines: this.#lines };
+    return { markdown: written.replace(/\n$/, ""), lines: this.#writing.topLines() };
   }
 
   #readPart(part: Place, markdown: string): Read {

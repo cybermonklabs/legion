@@ -58,6 +58,44 @@ func uploadDocuments() []uploadDocument {
 	return append(out, uploadDocument{"1 MiB, typed blocks of 50 to 150 KB", markdown, longerThan(50_000)})
 }
 
+// signs are words with a sign that the engine's writer may write with a backslash and without one.
+var signs = []func(w *writer) string{
+	func(w *writer) string { return "[" + w.word() + "]" },
+	func(w *writer) string { return w.word() + "[0]" },
+	func(w *writer) string { return w.word() + "_" + w.word() },
+	func(w *writer) string { return "_" + w.word() },
+	func(w *writer) string { return "2*3" },
+	func(w *writer) string { return "* " + w.word() },
+	func(w *writer) string { return "**" + w.words(2) + "**" },
+	func(w *writer) string { return "`" + w.word() + "_" + w.word() + "`" },
+}
+
+// smallDocuments are documents of 68 KB whose changed paragraphs are read whole. In one of two these
+// hold signs, one in every ten words.
+func smallDocuments() []uploadDocument {
+	w := &writer{random: rand.New(rand.NewPCG(10564, 32))}
+	var out []uploadDocument
+	for _, size := range []int{1000, 2000, 4000} {
+		for _, with := range []bool{false, true} {
+			var blocks []string
+			for range 12 {
+				words := strings.Fields(w.paragraph(size - 100))
+				for at := 5; with && at < len(words); at += 10 {
+					words[at] = signs[w.random.IntN(len(signs))](w)
+				}
+				blocks = append(blocks, strings.Join(words, " "), w.paragraph(400))
+			}
+			markdown, _ := documentAround(strings.Join(blocks, "\n\n"), 68<<10, w)
+			name := fmt.Sprintf("paragraphs of %d bytes", size)
+			if with {
+				name += ", with signs"
+			}
+			out = append(out, uploadDocument{name, markdown, longerThan(size * 8 / 10)})
+		}
+	}
+	return out
+}
+
 var (
 	plainWord  = regexp.MustCompile(` [a-z]+( [a-z]+){2,}`)
 	markedWord = regexp.MustCompile("\\*\\*[a-z]+( [a-z]+)*\\*\\*|`[a-z_]+`|\\[[a-z]+( [a-z]+)*\\]\\(")
@@ -123,13 +161,13 @@ func (w *writer) rewritten(text string) (string, string) {
 }
 
 // measureUploads times uploads that change one block, in one process, which is one start of it.
-func measureUploads(engine *mdengine.Engine, only string, start, count int, compare bool) {
+func measureUploads(engine *mdengine.Engine, documents []uploadDocument, only string, start, count int, compare bool) {
 	w := &writer{random: rand.New(rand.NewPCG(uint64(start), 31)), plan: true}
 	arms := []struct {
 		name string
 		r    reader
 	}{{"engine", engineReader{engine}}, {"go 1", goReader{}}, {"go 2", goReader{}}}
-	for index, d := range uploadDocuments() {
+	for index, d := range documents {
 		if only != "" && !strings.Contains(","+only+",", fmt.Sprintf(",%d,", index+1)) {
 			continue
 		}

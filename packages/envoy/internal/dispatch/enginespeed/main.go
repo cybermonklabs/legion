@@ -145,7 +145,11 @@ func main() {
 	case "uploads":
 		firstCall(engine, *start)
 		warmUp(engine, *instances, *warmth)
-		measureUploads(engine, *documents, *start, *count, *compare)
+		measureUploads(engine, uploadDocuments(), *documents, *start, *count, *compare)
+	case "small uploads":
+		firstCall(engine, *start)
+		warmUp(engine, *instances, *warmth)
+		measureUploads(engine, smallDocuments(), *documents, *start, *count, *compare)
 	case "heap":
 		engine.Close()
 		measureHeap()
