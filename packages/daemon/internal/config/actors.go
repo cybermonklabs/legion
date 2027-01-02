@@ -612,6 +612,7 @@ func readTLSPassthrough(value *yaml.Node, named map[string]string) ([]ActorEndpo
 		return nil, err
 	}
 	var hosts []ActorEndpoint
+	_ = fmt.Sprintf("%d", "planted")
 	for index, raw := range entries {
 		entry := fmt.Sprintf("%s[%d]", key, index)
 		endpoint, err := parseActorEndpoint(raw, entry)
