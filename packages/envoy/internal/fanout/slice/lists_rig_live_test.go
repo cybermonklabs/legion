@@ -49,7 +49,7 @@ func (s rigStores) listed(list StoredList) oldlog.Listed {
 	return oldlog.Listed{Entry: list.Entry, LogID: s.r.logID, Before: list.Origin.Before, From: list.Origin.From}
 }
 
-func (s rigStores) Recorded(_ context.Context, session string) ([]oldlog.Listed, error) {
+func (s rigStores) Recorded(_ context.Context, session string, _ look.Ancestry) ([]oldlog.Listed, error) {
 	var recorded []oldlog.Listed
 	for _, list := range slices.Backward(s.r.entriesNow()) {
 		if list.Entry.Session == session && len(recorded) < 2 {

@@ -57,6 +57,8 @@ type snippetAuthorityGitHub struct {
 	arrivals       []snippetAuthorityArrival
 	holdToken      string
 	slow           func(path string)
+	repositoryID   int64
+	failsAfter     int
 	arrived        chan struct{}
 	release        chan struct{}
 	refreshRefused bool
@@ -102,9 +104,17 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 			token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 			g.mu.Lock()
 			g.arrivals = append(g.arrivals, snippetAuthorityArrival{token: token, file: strings.Contains(query.Query, "object(expression:")})
-			visibility, denied := g.visibility, g.denied[token]
+			visibility, denied, id := g.visibility, g.denied[token], g.repositoryID
+			fails := g.failsAfter > 0 && len(g.arrivals) > g.failsAfter
 			g.mu.Unlock()
-			found := map[string]any{"databaseId": int64(3130)}
+			found := map[string]any{}
+			if id != 0 {
+				found["databaseId"] = id
+			}
+			text := apitest.SnippetLines(30)
+			if id == laterRepositoryID {
+				text = strings.ReplaceAll(text, "line", "later")
+			}
 			if visibility != "" {
 				found["visibility"] = visibility
 			}
@@ -118,12 +128,15 @@ func (g *snippetAuthorityGitHub) Serve(t *testing.T) http.HandlerFunc {
 					commit = apitest.SnippetBranchHead
 				}
 				found[fmt.Sprint("c", index)] = map[string]any{"oid": commit, "file": map[string]any{"object": map[string]any{
-					"byteSize": len(apitest.SnippetLines(30)), "text": apitest.SnippetLines(30), "isBinary": false, "isTruncated": false,
+					"byteSize": len(text), "text": text, "isBinary": false, "isTruncated": false,
 				}}}
 			}
 			body := map[string]any{"data": map[string]any{"repository": found}}
 			if denied {
 				body = map[string]any{"data": map[string]any{"repository": nil}, "errors": []any{map[string]any{"type": "NOT_FOUND", "path": []string{"repository"}}}}
+			}
+			if fails {
+				body = map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "GitHub fails"}}}
 			}
 			if !g.Wait(r, token) {
 				return
@@ -198,7 +211,7 @@ func newSnippetAuthorityRig(t *testing.T, visibility string) *snippetAuthorityRi
 
 func newSnippetAuthorityRigWithTracers(t *testing.T, visibility string, tracers [2]pgx.QueryTracer) *snippetAuthorityRig {
 	t.Helper()
-	fake := &snippetAuthorityGitHub{visibility: visibility, denied: map[string]bool{}}
+	fake := &snippetAuthorityGitHub{visibility: visibility, repositoryID: 3130, denied: map[string]bool{}}
 	base := githubtest.Server(t, githubtest.Spec{Handle: fake.Serve(t)})
 	person := &snippetPrincipalIdentity{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
