@@ -416,8 +416,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Each can lock these rows and the claims of several trees in an order of its own, so a write outside both locks could wait for the pass while the pass waits for it.
   A claim's task request chooses its locks from a read before its transaction, so a request that read its issue as a child starts no root's architect, even when the issue has become a root meanwhile; the architect's next request does.
   One write needs neither lock: `parkDecision` keeps a single decision and locks no claim and no approval, so it never holds what a pass waits for while it waits for the pass.
-  A task write of the supervisor takes them only where its task or the stored one names some of these rows, or its claim holds some (`store.TransactTask`).
-  Such a task write can join a transaction only where that transaction took them itself, as those do that write owed worker events and the launch that a pause owes.
+  The boot takes them for the messages that the earlier release stored for its agents, whose kept decisions it releases (`store.TakeLeftMessages`).
   An outbox row that names some of these rows is deleted under both locks too, since its deletion ends its claim on them and so writes them (`record.NamesKept`).
 
 - A fact that asks for admission takes the lock of admission in the first handler of `admit.Handlers`, before a handler writes a row that a pass of admission writes too, such as Dispatch's copy of an issue.

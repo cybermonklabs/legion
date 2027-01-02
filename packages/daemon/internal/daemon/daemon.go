@@ -571,6 +571,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			workflow.outbox.now = o.outboxNow
 		}
 		st.PublishArchitectFailures(workflow.limits.LaunchFailures, workflow.queueArchitectFailure)
+		if err := workflow.outbox.carryLeftMessages(boot, st); err != nil {
+			abandonStart()
+			return err
+		}
 		if err := decideAgentRuns(ctx, *plan, s.supervisor, workflow, st); err != nil {
 			abandonStart()
 			return err

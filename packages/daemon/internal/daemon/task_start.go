@@ -88,11 +88,6 @@ func (s *taskStart) run(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	if s.facts.Left.Exists {
-		if err := s.w.bootStore.RetireLeftDelivery(ctx, s.c); err != nil {
-			return err
-		}
-	}
 	for range maxStartSteps {
 		step := taskgraph.NextStart(s.facts)
 		if over, err := s.take(ctx, step); over || err != nil {

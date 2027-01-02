@@ -1330,30 +1330,6 @@ func (s *Store) claimWhere(ctx context.Context, where string, arg any) (supervis
 	return c, true, nil
 }
 
-// RetireLeftDelivery deletes the message that an earlier release left for the claim, because the start of the claim brings its work
-// again. What a person decided and that message named is kept for the next start, and the news of a message that the agent never
-// took is looked at again.
-func (s *Store) RetireLeftDelivery(ctx context.Context, c supervise.Claim) error {
-	return s.TransactTask(ctx, c.Token, func(ctx context.Context, tx pgx.Tx) error {
-		var delivery string
-		var untaken bool
-		err := tx.QueryRow(ctx, `delete from pending_task_deliveries where claim_token = $1 returning delivery_id, confirmed_at is null`,
-			string(c.Token)).Scan(&delivery, &untaken)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("retire the message an earlier release left on %s: %w", c.Token, err)
-		}
-		if news := s.newsLookOf(c); news != nil && untaken {
-			if err := news(ctx, tx, c.Tree); err != nil {
-				return fmt.Errorf("retire the message an earlier release left on %s: queue the look at the news of tree %s: %w", c.Token, c.Tree, err)
-			}
-		}
-		return releaseKeptDecisions(ctx, tx, c.Token, delivery)
-	})
-}
-
 type storedWakePlace struct {
 	wakepace.SavedPlace
 	ClaimState      string `json:"claim_state"`
