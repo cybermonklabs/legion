@@ -79,8 +79,9 @@ func (r *roomRendering) forgetTree(block *roomBlock) {
 
 func (r *roomRendering) forgetBlocks() {
 	for index := range r.blocks {
-		r.forgetTree(&r.blocks[index])
+		r.blocks[index].tree = nil
 	}
+	r.tree.weight = 0
 }
 
 func (r *roomRendering) checkTree(live *crdt.Doc, kept keptBlocks, read *pmdoc.Node) {
