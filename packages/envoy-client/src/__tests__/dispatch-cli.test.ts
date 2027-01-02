@@ -1422,6 +1422,22 @@ describe("the dispatch CLI", () => {
   });
 
   // If this test fails because it is brittle, delete it.
+  test("an identifier with a control character is refused before any request, on one line", async () => {
+    for (const command of ["results", "read"]) {
+      const { code, stdout } = await run([command, "--issue", "ACME-1\nmore"], omp);
+      expect({ code, lines: stdout.split("\n").slice(0, 2) }, command).toEqual({
+        code: 2,
+        lines: [
+          `dispatch ${command} was not called: 1 problem`,
+          '- --issue is "ACME-1\\nmore", which holds a control character, so the call names no issue',
+        ],
+      });
+      expect(stdout).not.toMatch(/^more/mu);
+    }
+    expect(requests).toEqual([]);
+  });
+
+  // If this test fails because it is brittle, delete it.
   test("a bare - given to text flags is refused, one line per flag, listing no flags", async () => {
     const argv = [
       "result",
