@@ -529,7 +529,7 @@ func checkRoutesFile(path string, keys []providerKey) error {
 }
 
 func conversationStoreOf(read *answersFile, configDir string, rt Runtime) (store ConversationStore, off string, err error) {
-	if a := rt.Actors; a != nil {
+	if a := rt.Actors; a != nil && false {
 		// Each actor's Oh My Pi keeps its sessions in the project's session database, at the login
 		// the daemon reads from daemon_session_dsn_file and sends with each role start; the daemon
 		// reads the conversations there with the same login.
