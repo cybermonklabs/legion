@@ -196,7 +196,6 @@ function CommentBody({
   comment,
   elementTiming,
   owner,
-  sentence = null,
   showOrphan,
   showReference,
 }: {
@@ -205,7 +204,6 @@ function CommentBody({
   comment: ThreadComment;
   elementTiming?: string;
   owner: MarginOwner;
-  sentence?: ReactNode;
   showOrphan: boolean;
   showReference: boolean;
 }): ReactNode {
@@ -269,10 +267,9 @@ function CommentBody({
       ) : null}
       {suggestion !== null && anchor !== null ? (
         <div className="space-y-1 font-mono text-xs">
-          {sentence ?? (
+          {children ?? (
             <SuggestionDiff clamp={false} quote={anchor.quote} suggestion={suggestion} />
           )}
-          {children}
           {comment.body === "Suggested replacement." ? null : (
             <div className={`font-sans ${textSecondaryOnSurface}`}>
               <PostBody
@@ -876,10 +873,17 @@ export function ThreadCard({
                   comment={root}
                   elementTiming={elementtiming}
                   owner={owner}
-                  sentence={sentence}
                   showOrphan
                   showReference={showReference}
                 >
+                  {sentence ??
+                    (rootSuggestion === null ? null : (
+                      <SuggestionDiff
+                        clamp={false}
+                        quote={root.anchor?.quote}
+                        suggestion={rootSuggestion}
+                      />
+                    ))}
                   {failureUnderWords ? failureLine : null}
                 </CommentBody>
                 {rootDeleted === null ? null : <DeletedCommentEdit commentId={root.id} />}
