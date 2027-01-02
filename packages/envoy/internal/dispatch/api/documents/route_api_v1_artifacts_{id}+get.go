@@ -13,6 +13,7 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}",
+	Ended:   routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "Read a document's metadata and current version. " + DocumentRetiredText +

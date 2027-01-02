@@ -9,6 +9,7 @@ import (
 
 var RoutePostV1AgentsSessionIdArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
+	Ended:   routing.EndedV1,
 	Pattern: "/api/v1/agents/{session_id}/artifacts", ProjectOf: routing.ProjectPathSession,
 	Caller: routing.Caller{Kind: routing.CallerOwnSession},
 	Sight:  routing.SightPath,

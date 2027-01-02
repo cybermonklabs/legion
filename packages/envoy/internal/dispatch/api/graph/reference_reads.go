@@ -26,7 +26,6 @@ import (
 )
 
 var ReferenceReadRoutes = []string{
-	"GET /api/v1/agents/{session_id}/artifacts/{slug}",
 	"GET /api/v1/asks/{id}",
 	"GET /api/v1/comments/{id}",
 	"GET /api/v1/issues/{key}/messages/{id}",

@@ -12,7 +12,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Method: http.MethodPost, Pattern: "/markdown-file-round-trips", Ended: routing.EndedV2, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightDeployment,
 		Description: fmt.Sprintf("The markdown Dispatch would store for file, base64, the bytes of a file an upload "+
 			"sends as its file part and Dispatch stores as a markdown document: the checks, the parse and the render "+

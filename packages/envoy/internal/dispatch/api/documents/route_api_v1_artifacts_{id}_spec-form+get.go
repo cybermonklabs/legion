@@ -12,6 +12,7 @@ import (
 var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/spec-form",
+	Ended:   routing.EndedV1,
 	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:   routing.SightPath,
 	Description: "Read the form of The Spec in one version of a document, with no side effect: ?version=N, or the latest settled version. " + specFormText +
