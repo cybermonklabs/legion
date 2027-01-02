@@ -17,6 +17,7 @@ import { createPortal } from "react-dom";
 import { inboxKey } from "../../api/queries";
 import { readOut } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import type { MoreRowProps } from "../../components/BarAction";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
@@ -249,34 +250,35 @@ function useDrawnAssign(askId: string, issueKey: string): { held: boolean; write
   return { held, write };
 }
 
+function assignWords(issueKey: string, pending: boolean): { label: string; name: string } {
+  return pending
+    ? { label: "Assigning…", name: `Assigning ${issueKey} to you…` }
+    : { label: "Assign to me", name: `Assign ${issueKey} to me` };
+}
+
 function AssignButton({
   held,
-  inMenu,
   issueKey,
-  onPress,
   viewer,
   write,
 }: {
   held: boolean;
-  inMenu: boolean;
   issueKey: string;
-  onPress?: () => void;
   viewer: string;
   write: AskAssignWrite;
 }): ReactNode {
+  const { label, name } = assignWords(issueKey, write.pending);
   return (
     <Button
-      aria-label={write.pending ? `Assigning ${issueKey} to you…` : `Assign ${issueKey} to me`}
+      aria-label={name}
       data-inbox-assign=""
       onClick={(event) => {
         armHeldClick(event);
-        onPress?.();
         write.submit(viewer);
       }}
       pending={held}
-      role={inMenu ? "menuitem" : undefined}
     >
-      {write.pending ? "Assigning…" : "Assign to me"}
+      {label}
     </Button>
   );
 }
@@ -294,13 +296,7 @@ export function AssignToMe({
   return (
     <>
       <span className="inline-flex items-center xl:any-pointer-coarse:min-h-11">
-        <AssignButton
-          held={held}
-          inMenu={false}
-          issueKey={issueKey}
-          viewer={viewer}
-          write={write}
-        />
+        <AssignButton held={held} issueKey={issueKey} viewer={viewer} write={write} />
       </span>
       {write.failed ? (
         <div className="basis-full">
@@ -315,56 +311,59 @@ export function AssignToMe({
   );
 }
 
-export function HeadAssign({
-  askId,
-  inMenu = false,
-  issueKey,
-  onSettled,
-  unassigned,
-  viewer,
-}: AssignFacts & { inMenu?: boolean; onSettled?: () => void }): ReactNode {
-  const { held, write } = useDrawnAssign(askId, issueKey);
+export function useAssignRow(
+  facts: AssignFacts | undefined,
+  onSettled: (() => void) | undefined
+): MoreRowProps | undefined {
+  const writes = useContext(AskAssignWritesContext);
+  const write = facts === undefined ? undefined : writes?.of(facts.askId);
+  const pending = write?.pending ?? false;
+  const held = useHeldThroughAnswer(pending);
   const pressed = useRef(false);
   useEffect(() => {
-    if (write.pending || !pressed.current) return;
+    if (pending || !pressed.current) return;
     pressed.current = false;
     onSettled?.();
-  }, [onSettled, write.pending]);
+  }, [onSettled, pending]);
+  if (facts === undefined || write === undefined) return undefined;
+  if (!facts.unassigned && !pending && !write.failed) return undefined;
+  return {
+    ...assignWords(facts.issueKey, pending),
+    held,
+    id: "assign",
+    onPress: () => {
+      pressed.current = true;
+      write.submit(facts.viewer);
+    },
+    stays: true,
+  };
+}
+
+export function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): ReactNode {
+  const { held, write } = useDrawnAssign(askId, issueKey);
   const refusalHost = useContext(RefusalHost);
   if (!unassigned && !write.pending && !write.failed) return null;
   const message = write.error ?? `Could not assign ${issueKey} to you.`;
-  const note =
-    inMenu || !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
-      <KeptWriteNotice
-        alert
-        compact
-        message={message}
-        onDiscard={write.discard}
-        onRetry={write.retry}
-        retrying={held}
-      />
-    ) : (
-      <QueryError message={message} onRetry={write.retry} retrying={held} />
-    );
+  const note = !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
+    <KeptWriteNotice
+      alert
+      compact
+      message={message}
+      onDiscard={write.discard}
+      onRetry={write.retry}
+      retrying={held}
+    />
+  ) : (
+    <QueryError message={message} onRetry={write.retry} retrying={held} />
+  );
   return (
-    <span
-      className={`relative inline-flex shrink-0 items-center ${inMenu ? "xl:any-pointer-coarse:min-h-11" : ""}`}
-    >
-      <AssignButton
-        held={held}
-        inMenu={inMenu}
-        issueKey={issueKey}
-        onPress={() => {
-          pressed.current = true;
-        }}
-        viewer={viewer}
-        write={write}
-      />
+    <span className="relative inline-flex shrink-0 items-center">
+      <AssignButton held={held} issueKey={issueKey} viewer={viewer} write={write} />
       {note === null ? null : refusalHost !== null ? (
         createPortal(note, refusalHost)
       ) : (
         <span
-          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps the card's menu layer (z-30, as the head's More menu); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
+          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
           className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
         >
           {note}
