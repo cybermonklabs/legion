@@ -1,0 +1,16 @@
+Fault: a Backlog end_session that reaches an already queued claim releases its process again, so the launcher shuts the agent down twice
+Expect: the launcher shut the implementer down 2 times, want once
+diff --git a/packages/daemon/internal/daemon/outbox.go b/packages/daemon/internal/daemon/outbox.go
+index b59e7b0929d..0fbca977a12 100644
+--- a/packages/daemon/internal/daemon/outbox.go
++++ b/packages/daemon/internal/daemon/outbox.go
+@@ -4688,4 +4688,9 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
+ 		}
+ 		held, stoppable := claimToStop(machine)
++		if payload.Op == "end_session" && held.State == supervise.StateQueued {
++			if err := r.supervisor.deps.Runtime.Release(ctx, runtime.Known{Claim: token}); err != nil {
++				return err
++			}
++		}
+ 		if !stoppable && held.State != supervise.StateQueued {
+ 			return nil
