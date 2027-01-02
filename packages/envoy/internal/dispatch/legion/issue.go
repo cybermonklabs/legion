@@ -471,33 +471,44 @@ func ReadClaimRecord(ctx context.Context, db store.Queryer, key, role string) (C
 
 // ControllerProject reads which Dispatch project the controller of the Legion project token
 // works for, the <project> of a controller's token (legion-<project>-controller), and whether
-// Dispatch holds one, by the one rule a workflow token's project part is held to (ClaimRecord's
-// DaemonToken): the project whose Legion daemon (legion_settings) reports that token
-// (daemonTokenSQL). No other spelling stands in for it: a project that names no daemon, and one
-// whose daemon has reported no token or another one, is no project of the token, whatever its
-// key spells. Two projects of one token are a misconfiguration: the one of the lowest key among
-// them is read, so each read answers the same.
+// Dispatch holds one (controllerProjectSQL).
 func ControllerProject(ctx context.Context, db store.Queryer, token string) (project string, held bool, err error) {
-	err = db.QueryRow(ctx, `
-		select p.key from projects p
-		join legion_settings s on s.project = p.key
-		join legion_current st on st.project = s.project and st.issue_key = $2 and st.field = $3
-		where `+daemonTokenSQL("st")+` = $1
-		order by p.key
-		limit 1
-	`, token, AdmissionKey, FieldSettings).Scan(&project)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
+	var named *string
+	if err = db.QueryRow(ctx, `select `+controllerProjectSQL("$1::text"), token).Scan(&named); err != nil {
 		return "", false, fmt.Errorf("read the project of the Legion project token %s: %w", token, err)
 	}
-	return project, true, nil
+	if named == nil {
+		return "", false, nil
+	}
+	return *named, true, nil
+}
+
+// controllerProjectSQL is the key of the Dispatch project that the controller of the Legion project
+// token in the SQL expression part works for, or null where Dispatch holds none. It is the one rule a
+// workflow token's project part is held to (ClaimRecord's DaemonToken): the project whose Legion
+// daemon (legion_settings) reports that token (daemonTokenSQL), and a project that names no daemon
+// gets no project-part check, so where no daemon reports the token it is the project that names no
+// daemon and whose key the token spells. A project whose daemon has reported no token, or another
+// one, is no project of the token, whatever its key spells. Two projects of one token are a
+// misconfiguration: one whose daemon reports it comes first, then the lowest key, so each read
+// answers the same.
+func controllerProjectSQL(part string) string {
+	return `(select p.key from projects p
+		left join legion_settings s on s.project = p.key
+		left join legion_current st on st.project = s.project and st.issue_key = '` + AdmissionKey + `' and st.field = '` + FieldSettings + `'
+		where case when s.project is null then p.key = ` + upperSQL(part) + ` else ` + daemonTokenSQL("st") + ` = ` + part + ` end
+		order by s.project is null, p.key
+		limit 1)`
+}
+
+// upperSQL upper-cases the SQL text expression text the same in every locale.
+func upperSQL(text string) string {
+	return `translate(` + text + `, 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
 
 // HeldRoleProject reads whether token is a Legion role that Dispatch holds, and the Dispatch project it is a role of. A project
-// controller's token (legion-<project>-controller) is held where a project's daemon reports its project part, and is that
-// project's (ControllerProject). A workflow token (legion-<project>-<issue>-<role>) is its issue's project's, and is held where
+// controller's token (legion-<project>-controller) is held where Dispatch holds a project the token's project part names, and is
+// that project's (ControllerProject). A workflow token (legion-<project>-<issue>-<role>) is its issue's project's, and is held where
 // Dispatch holds that issue, where its project part is the token that the project's daemon reports if the project names a
 // daemon (ClaimRecord's DaemonToken), and where its role is one of Legion's six or one the daemon recorded a claim of on the
 // issue. Any other token is no Legion role, and reads as not held, with no project.
