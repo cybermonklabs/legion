@@ -8,7 +8,10 @@
       "type": "array"
     },
     "agent_name": {
-      "type": "string"
+      "type": [
+        "null",
+        "string"
+      ]
     },
     "alive": {
       "type": [

@@ -1,6 +1,10 @@
 {
   "additionalProperties": false,
   "properties": {
+    "active_ms": {
+      "format": "int64",
+      "type": "integer"
+    },
     "at": {
       "format": "date-time",
       "type": "string"
@@ -11,9 +15,6 @@
     "compactions": {
       "type": "integer"
     },
-    "model_calls": {
-      "type": "integer"
-    },
     "model_ms": {
       "format": "int64",
       "type": "integer"
@@ -22,10 +23,11 @@
       "format": "int64",
       "type": "integer"
     },
-    "tool_starts": {
+    "waiting_ms": {
+      "format": "int64",
       "type": "integer"
     },
-    "waiting_ms": {
+    "work_ms": {
       "format": "int64",
       "type": "integer"
     }
@@ -33,11 +35,11 @@
   "required": [
     "bucket",
     "at",
+    "active_ms",
+    "work_ms",
     "model_ms",
     "tool_ms",
     "waiting_ms",
-    "model_calls",
-    "tool_starts",
     "compactions"
   ],
   "type": "object"

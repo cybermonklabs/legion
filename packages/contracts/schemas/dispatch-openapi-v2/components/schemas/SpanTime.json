@@ -26,10 +26,15 @@
     "waiting_ms": {
       "format": "int64",
       "type": "integer"
+    },
+    "work_ms": {
+      "format": "int64",
+      "type": "integer"
     }
   },
   "required": [
     "active_ms",
+    "work_ms",
     "model_ms",
     "tool_ms",
     "waiting_ms",

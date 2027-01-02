@@ -112,7 +112,14 @@
       ]
     },
     "subagents": {
-      "$ref": "#/components/schemas/SubagentSum"
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/SubagentSum"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "time_by_part": {
       "anyOf": [

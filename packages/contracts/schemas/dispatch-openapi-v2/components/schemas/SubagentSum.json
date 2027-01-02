@@ -19,6 +19,13 @@
     "count": {
       "type": "integer"
     },
+    "last_step_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "time_by_part": {
       "$ref": "#/components/schemas/SpanTime"
     }
@@ -28,7 +35,8 @@
     "by_name",
     "activity",
     "compactions",
-    "time_by_part"
+    "time_by_part",
+    "last_step_at"
   ],
   "type": "object"
 }
