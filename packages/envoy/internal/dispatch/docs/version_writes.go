@@ -35,7 +35,7 @@ type versionWrite struct {
 	before           versions.TextBefore
 }
 
-type versionText struct {
+type storedVersionText struct {
 	markdown string
 	before   versions.TextBefore
 	sha256   []byte
@@ -211,7 +211,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		part = ofEdit
 	}
 
-	version, err := queueVersionInsert(ctx, tx, artifactID, versionText{markdown: markdown, before: spec.before}, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs, rendered.layout)
+	version, err := queueVersionInsert(ctx, tx, artifactID, storedVersionText{markdown: markdown, before: spec.before}, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, staged.stamp, staged.since, runs, rendered.layout)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -322,7 +322,7 @@ const moveReadingStatement = `
 	update document_version_totals set doc_update_version = $2
 	where artifact_id = $1 and doc_update_version = $2 - 1`
 
-func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID string, text versionText, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns, layout *pmdoc.Layout) (model.Version, error) {
+func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID string, text storedVersionText, authors []model.Actor, named bool, summary *string, docUpdateVersion *int64, stamp RenderStamp, schemaVersion int, runs versionTaskRuns, layout *pmdoc.Layout) (model.Version, error) {
 	number, createdAt, err := versionSlot(ctx, tx, artifactID)
 	if err != nil {
 		return model.Version{}, err
@@ -366,7 +366,7 @@ func queueVersionInsert(ctx context.Context, tx pgx.Tx, artifactID string, text 
 	return version, nil
 }
 
-func versionInsert(artifactID string, text versionText, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
+func versionInsert(artifactID string, text storedVersionText, authors []model.Actor, number int, createdAt time.Time, named bool, summary *string, docUpdateVersion int64, stamp RenderStamp, schemaVersion int, taskRunStarts map[string]int) (model.Version, writequeue.Step, error) {
 	encodedAuthors, err := json.Marshal(authors)
 	if err != nil {
 		return model.Version{}, nil, fmt.Errorf("encode document version authors: %w", err)

@@ -663,7 +663,7 @@ func requireKeepersAnswerTheSame(t *testing.T, seed uint64, seen map[string]int)
 		t.Fatalf("seed %d: the generated document is not valid: %v", seed, err)
 	}
 	current, err := editTree(valid, func() (*pmdoc.Node, error) { return tree, nil })
-	if err != nil || !current.distinctIDs {
+	if err != nil || current.distinctIDs == nil {
 		t.Fatalf("seed %d: the blocks of the generated document have no id of their own each: %v", seed, err)
 	}
 	valid, err = current.validated("test")

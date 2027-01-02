@@ -140,7 +140,7 @@ func TestAVersionMadeFromAnotherTextThanTheStoredOneIsRefused(t *testing.T) {
 	before := strings.Replace(stored, "stay", "STAY", 1)
 	after := strings.Replace(before, "First", "1st", 1)
 	sum := sha256.Sum256([]byte(after))
-	_, insert, err := versionInsert(artifactID, versionText{
+	_, insert, err := versionInsert(artifactID, storedVersionText{
 		markdown: after, before: versions.TextBefore{ArtifactID: artifactID, Number: number, Text: before}, sha256: sum[:],
 	}, []model.Actor{storedOrderBob}, number+1, time.Now(), false, nil, 0, RenderStamp{}, pmdoc.SchemaVersion(), nil)
 	if err != nil {
