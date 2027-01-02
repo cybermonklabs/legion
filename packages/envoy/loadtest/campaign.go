@@ -241,6 +241,7 @@ type campaignState struct {
 	CaseNone        []string                 `json:"case_none,omitempty"`
 	CopyRulings     []string                 `json:"copy_rulings,omitempty"`
 	KeepCopy        string                   `json:"keep_copy,omitempty"`
+	CopyJob         string                   `json:"copy_job,omitempty"`
 	RecallFixes     []string                 `json:"recall_fixes,omitempty"`
 	RecallVersions  []*campaignRecallVersion `json:"recall_versions,omitempty"`
 	SwapAgain       []string                 `json:"swap_again,omitempty"`
@@ -1179,9 +1180,16 @@ type campaignJobStatus struct {
 	Reason string
 }
 
+// campaignMadeJob is a Job that the campaign did not make: when it was made, and its cluster.sh arguments.
+type campaignMadeJob struct {
+	CreatedAt time.Time
+	Args      []string
+}
+
 type campaignCluster interface {
 	Create(ctx context.Context, name string, args []string, logRun string) error
 	Status(ctx context.Context, name string) (campaignJobStatus, error)
+	Made(ctx context.Context, name string) (campaignMadeJob, error)
 	Fetch(ctx context.Context, name string, from, to time.Time, dir string) error
 	FetchLog(ctx context.Context, name, dir string) error
 	Log(ctx context.Context, name string) (string, error)
@@ -2047,8 +2055,31 @@ func (c *campaign) copies(ctx context.Context, d *campaignDump) error {
 	return nil
 }
 
+var campaignCopyJobName = regexp.MustCompile(`^(c[0-9a-f]{4})-d1-c1$`)
+
+// takeCopy follows the Job that made the copy before the campaign began, with that Job's own arguments
+// and times: its instance ends at their --delete-after, and its files lie in the log from its making on.
+func (c *campaign) takeCopy(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
+	made, err := c.kube.Made(ctx, cp.Job)
+	if err != nil {
+		return nil, fmt.Errorf("-copy-job %s: %w", cp.Job, err)
+	}
+	prefix, sum := argAfterFlag(made.Args, "--dump-prefix"), argAfterFlag(made.Args, "--dump-manifest-sha256")
+	if cp.Role != campaignRolePrepare || len(made.Args) == 0 || made.Args[0] != campaignRolePrepare || prefix != d.Prefix || sum != d.ManifestSHA {
+		return nil, fmt.Errorf("-copy-job %s is no prepare of this campaign's copy %s and dump: it restores %q with the manifest's SHA-256 %q, and the dump is %q with %q", cp.Job, cp.Key, prefix, sum, d.Prefix, d.ManifestSHA)
+	}
+	j := &campaignJob{Name: cp.Job, Role: cp.Role, Dump: d.Index, Copy: cp.Key, Args: made.Args, LogRun: argAfterFlag(made.Args, "--log-run"),
+		Dir: c.path("dumps", strconv.Itoa(d.Index), "copies", cp.Key), State: jobRunning, CreatedAt: made.CreatedAt}
+	c.st.Jobs = append(c.st.Jobs, j)
+	c.say("took over the Job %s, made at %s: %s", j.Name, stampUTC(j.CreatedAt), j.what())
+	return j, c.save()
+}
+
 func (c *campaign) copyJob(ctx context.Context, d *campaignDump, cp *campaignCopy) (*campaignJob, error) {
 	j := c.job(cp.Job)
+	if j == nil && cp.Job == c.st.CopyJob {
+		return c.takeCopy(ctx, d, cp)
+	}
 	if j == nil {
 		if let, err := c.publicProjectsLet(d, fmt.Sprintf("dump %d's copy %s", d.Index, cp.Key), c.copyChecked(cp)); err != nil || !let {
 			return nil, err
@@ -8953,6 +8984,7 @@ A common defect stays held until -first-passed.`)
 	fs.Var(&swapAgain, "swap-again", "with -resume, INFRA-7302's architect's request on the issue for one more index swap under load, as the REFERENCE where it was posted: the next first or second run of n4-48-inrow at the head's build whose instance's life holds the servers' start's own bound and the swap's 2 hours runs it (repeated, one more swap each)")
 	var recallDecisions repeatedValues
 	fs.Var(&recallDecisions, "recall-decision", "with -resume, the decision by hand on a check that had no proof, or on one that missed on the campaign's server commit, as COPY@SNAPSHOT=pass:REFERENCE or COPY@SNAPSHOT=miss:REFERENCE: the copy's check on that dump, recorded with decided_by REFERENCE; a pass takes up a campaign that a miss stopped, a miss records that the miss stands (repeated)")
+	copyJob := fs.String("copy-job", "", "the Job c<4 hex digits>-d1-c1 with which cluster.sh run-job prepared this table's copy from the same dump before the campaign: the campaign takes its ID from it, follows it or reads its files where it has ended, and makes no such copy itself")
 	keepCopy := fs.String("keep-copy", "", "the one copy that this campaign prepares and another issue clones, as d<dump>-c<copy>, the end of its Job's name, given before its create. The campaign neither deletes it nor waits for it: who clones it deletes it, and its instance's delete time, -copy-life after its create, ends it at the latest. The clean-up Job spares it only where end-job.sh has the same name as --keep-copy. A second copy is refused")
 	var copyRulings repeatedValues
 	fs.Var(&copyRulings, "copy-ruling", "with -resume, the architect's ruling on a copy that was deleted on two dumps in a row (before it was ready, or before a run of it could clone it), as KEY@SNAPSHOT=REFERENCE, the copy's key (prepared, aprime, derive-N or restore-DISK) and the second dump's snapshot: the next dump waits for it (repeated)")
@@ -9089,6 +9121,9 @@ A common defect stays held until -first-passed.`)
 		if err := refuseRecallCheckFlags(given); err != nil {
 			return err
 		}
+	}
+	if given["copy-job"] && !campaignCopyJobName.MatchString(*copyJob) {
+		return fmt.Errorf("-copy-job %q is not c<4 hex digits>-d1-c1, the name of a campaign's first copy's Job", *copyJob)
 	}
 	if given["keep-copy"] && !campaignKeepCopyShape.MatchString(*keepCopy) {
 		return fmt.Errorf("-keep-copy %q is not d<dump>-c<copy>, the end of the name of a copy's Job", *keepCopy)
@@ -9468,7 +9503,7 @@ A common defect stays held until -first-passed.`)
 		if err := c.start(ctx, c.dir, given, campaignStart{
 			table: *tablePath, bucket: *dumpBucket, prefix: *dumpPrefix, claim: *dumpClaim, manifestSHA: *dumpManifestSHA256, acceptReason: *acceptDumpReason, snapshot: snapshot, seedManifest: *seedManifest, seedIssue: *seedIssue, titleColumns: *titleColumns,
 			upArgs: *upArgsFile, replayArgs: *replayArgsFile,
-			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun, keepCopy: *keepCopy,
+			prepareArgs: *prepareArgsFile, aprimeSQL: *aprimeSQL, neighbourProfile: *neighbourProfile, neighbourSchemaArgs: *neighbourSchemaArgs, secondRun: secondRun, keepCopy: *keepCopy, copyJob: *copyJob,
 			storageCap: *storageCap, storageCapSource: *storageCapSource,
 			config: campaignConfig{Project: *project, LogView: *logView, ProdInstance: *prodInstance, ProdAddress: *prodAddress, InstancePrefix: *instancePrefix,
 				ToolConfigMap: *toolConfigMap, ToolKey: *toolKey, ScratchSQLImage: *scratchSQLImage, SQLProxy: sqlProxy, Namespace: *namespace, Context: *kubeContext, ClusterSh: *clusterSh,
@@ -9528,7 +9563,7 @@ type campaignStart struct {
 	catalogStore, catalogSnapshots        string
 	storageCap, storageCapSource          string
 	secondRun                             []string
-	keepCopy                              string
+	keepCopy, copyJob                     string
 	values                                map[string]string
 	config                                campaignConfig
 }
@@ -10066,8 +10101,11 @@ func (c *campaign) start(ctx context.Context, dir string, given map[string]bool,
 	}
 	c.table = table
 	id, at := "c"+hex.EncodeToString(drawn), c.now()
+	if in.copyJob != "" {
+		id = campaignCopyJobName.FindStringSubmatch(in.copyJob)[1]
+	}
 	c.st = &campaignState{Schema: campaignSchema, ID: id, StartedAt: at, LogRun: firstLogRun(id, at), Config: cfg, RecallVersions: versions,
-		CatalogPair: pair, Dumps: []*campaignDump{dump}, SecondRun: in.secondRun, KeepCopy: in.keepCopy,
+		CatalogPair: pair, Dumps: []*campaignDump{dump}, SecondRun: in.secondRun, KeepCopy: in.keepCopy, CopyJob: in.copyJob,
 		FailureStops: map[string]string{}}
 	if cfg.FirstAuto {
 		c.st.FirstGate = &campaignFirstGate{Kind: firstGateReview, Dump: dump.Index, Since: c.now()}
@@ -10425,6 +10463,34 @@ func (k kubeCampaignCluster) Status(ctx context.Context, name string) (campaignJ
 		return k.recallStatus(ctx, name, args)
 	}
 	return k.jobStatus(ctx, name)
+}
+
+func (k kubeCampaignCluster) Made(ctx context.Context, name string) (campaignMadeJob, error) {
+	out, err := k.kubectl(ctx, "get", "job", name, "-o", "json")
+	if err != nil {
+		return campaignMadeJob{}, err
+	}
+	var job struct {
+		Metadata struct {
+			CreationTimestamp time.Time `json:"creationTimestamp"`
+		} `json:"metadata"`
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Args []string `json:"args"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := json.Unmarshal([]byte(out), &job); err != nil {
+		return campaignMadeJob{}, fmt.Errorf("the Job %s: %w", name, err)
+	}
+	if len(job.Spec.Template.Spec.Containers) != 1 || job.Metadata.CreationTimestamp.IsZero() {
+		return campaignMadeJob{}, fmt.Errorf("the Job %s is none of cluster.sh run-job: it has %d containers and was made at %s", name, len(job.Spec.Template.Spec.Containers), stampUTC(job.Metadata.CreationTimestamp))
+	}
+	return campaignMadeJob{CreatedAt: job.Metadata.CreationTimestamp, Args: job.Spec.Template.Spec.Containers[0].Args}, nil
 }
 
 func (k kubeCampaignCluster) jobStatus(ctx context.Context, name string) (campaignJobStatus, error) {

@@ -515,6 +515,14 @@ func (f *fakeCampaignCluster) Status(_ context.Context, name string) (campaignJo
 	return campaignJobStatus{State: jobSucceeded}, nil
 }
 
+func (f *fakeCampaignCluster) Made(_ context.Context, name string) (campaignMadeJob, error) {
+	j, ok := f.jobs[name]
+	if !ok {
+		return campaignMadeJob{}, fmt.Errorf("jobs.batch %q not found", name)
+	}
+	return campaignMadeJob{CreatedAt: j.createdAt, Args: slices.Clone(j.args)}, nil
+}
+
 func (f *fakeCampaignCluster) swapping(j *fakeCampaignJob) bool {
 	if mode := argAfter(j.args, "--swap-index"); mode == "" || (mode != swapModeFirst && !strings.HasPrefix(j.outcome, "swap-")) {
 		return false
