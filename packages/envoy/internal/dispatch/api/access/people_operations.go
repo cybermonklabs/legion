@@ -30,29 +30,32 @@ func (h peopleHandlers) list(ctx context.Context, in *people.ListInput) (*people
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.ReadyPool(); err != nil {
-		return nil, err
-	}
-	behind, place := page.Behind(2)
-	found, total, err := access.ListPeople(ctx, s.StoreOf(ctx).Pool, page.Fetch(), behind, place)
+	pool, err := s.ReadyPool()
 	if err != nil {
 		return nil, err
 	}
-	found, next := keyset.Cut(page.Page, found, access.Person.Place)
-	answer := people.People{List: dispatchwire.List[people.Person]{Items: make([]people.Person, len(found)), Total: total, Next: next}, LeftOut: []string{}}
-	if !seesKinds {
-		answer.LeftOut = append(answer.LeftOut, "member_kind")
+	rows, total, err := access.ListPeople(ctx, pool, page)
+	if err != nil {
+		return nil, err
 	}
-	for i, person := range found {
-		answer.Items[i] = people.Person(person)
-		if !seesKinds {
-			answer.Items[i].MemberKind = model.MemberNone
+	found := make([]people.Person, len(rows))
+	for i, row := range rows {
+		found[i] = people.Person(row)
+	}
+	leftOut := []string{}
+	if !seesKinds {
+		leftOut = append(leftOut, "member_kind")
+		for i := range found {
+			found[i].MemberKind = model.MemberNone
 		}
 	}
-	return &people.ListAnswer{Body: answer}, nil
+	items, next := keyset.Cut(page.Page, found, people.Person.Place)
+	return &people.ListAnswer{Body: people.People{
+		List:    dispatchwire.List[people.Person]{Items: items, Total: total, Next: next},
+		LeftOut: leftOut,
+	}}, nil
 }
 
-// administersHere is whether the caller is an administrator at their own sign-in. An agent of an administrator is not.
 func administersHere(ctx context.Context, s *core.Server, callers routing.Callers) (bool, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {

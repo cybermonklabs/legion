@@ -15,9 +15,6 @@ import (
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
 
-// ListRefusals are those of every list, for its policy.
-var ListRefusals = []apicode.Refusal{{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}}
-
 // Paging finds the pages of a list by the place of a row in the list's one order. PagedBy makes it.
 type Paging struct{ order keyset.Order }
 
@@ -38,7 +35,7 @@ func PagedBy(order keyset.Order) Paging {
 // Orders is the order of the list, for its policy.
 func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.order} }
 
-// Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
+// Refusals are those of a TokenPage, for the policy of a list.
 func (Paging) Refusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},

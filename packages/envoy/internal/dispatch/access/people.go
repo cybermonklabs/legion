@@ -7,7 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -18,22 +18,18 @@ type Person struct {
 	MemberKind model.MemberKind
 }
 
-// PeopleOrder is the order of the people. An email never changes, so it is fixed.
-var PeopleOrder = keyset.Order{Name: "email", Fixed: true, Columns: []keyset.Column{{SQL: "email", Type: keyset.Text}}}
-
-// Place is where the person stands in PeopleOrder.
-func (p Person) Place() keyset.Place { return keyset.Place{keyset.TextValue(p.Email)} }
-
-// ListPeople answers the first rows people behind the condition behind, whose parameters start at $2, in PeopleOrder, and how
-// many people there are. One statement reads both.
-func ListPeople(ctx context.Context, q store.Queryer, rows int, behind string, place []any) ([]Person, int, error) {
+// ListPeople answers the people of page, with one more where a next page follows, and how many people there are. One
+// statement reads both.
+func ListPeople(ctx context.Context, q store.Queryer, page resource.PlacePage) ([]Person, int, error) {
+	behind, place := page.Behind(2)
+	order := page.Order.Terms()
 	found, err := q.Query(ctx, `
 		select page.email, page.name, page.member_kind, tally.total
 		from (select count(*) as total from people) tally
 		left join (
-			select email, name, member_kind from people where `+behind+` order by `+PeopleOrder.Terms()+` limit $1
+			select email, name, member_kind from people where `+behind+` order by `+order+` limit $1
 		) page on true
-		order by `+PeopleOrder.Terms(), append([]any{rows}, place...)...)
+		order by `+order, append([]any{page.Fetch()}, place...)...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list the people: %w", err)
 	}

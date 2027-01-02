@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "humadoc",
@@ -30,16 +31,28 @@ go_test(
     timeout = "short",
     srcs = [
         "against_test.go",
+        "closure_test.go",
         "humadoc_test.go",
         "join_test.go",
         "key_order_test.go",
         "places_test.go",
     ],
+    data = [
+        ":listed_go_srcs",  # keep
+    ],
     embed = [":humadoc"],
+    tools = ["source_tree"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/app/humaconfig",
         "//packages/envoy/internal/dispatch/platform/refusalform",
         "//packages/envoy/internal/dispatch/platform/routing",
+        "//packages/envoy/testcheckout",
         "@com_github_danielgtaylor_huma_v2//:huma",
     ],
+)
+
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":humadoc"],
 )
