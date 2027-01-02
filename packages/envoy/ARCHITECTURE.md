@@ -796,10 +796,10 @@ The six share one module, which pins their dependency versions, and one image; t
   `core/wirekit` holds how a request is read, how an answer or a refusal is written, and the keys that make a repeated write safe; it needs no `Server`.
   `core/sightkit` holds who the caller is and what it may see; it needs no `Server`.
   `core/goingkit` holds what the command bar may change, and how its question runs; it needs no `Server`.
-  `core/answerkit` holds the texts of refusals that several subjects answer, and how a body of JSON is read and written; it needs no `Server`.
+  `core/answerkit` holds the texts of refusals that several subjects answer, how a body of JSON is read and written, and the forms that several subjects share: the record of a plan, the settings of a new issue, a reference to a route and the files of the dashboard; it needs no `Server`.
   `core/callerkit` holds what a caller's credential proves, what it may do, and the refusal where it may not; it needs no `Server`.
   `core/resultkit` holds how the results of a check are merged, compared and hidden, and what the close of an issue asks of them; it needs no `Server`.
-  `core/recoverykit` holds how a write that stopped halfway is ended or tried again, and the sweeps of maintenance; it needs no `Server`.
+  `core/recoverykit` holds how a write that stopped halfway is ended or tried again, the sweeps of maintenance, and what the merge bot reads; it needs no `Server`.
   `core/speckit` holds the rules of specs and their forms; it needs no `Server`.
   `core/eventkit` holds how a page of events is read, and what of an event its reader sees; it needs no `Server`.
   `core/messagekit` holds the shapes of comments, messages and reviews, and who reads them; it needs no `Server`.
