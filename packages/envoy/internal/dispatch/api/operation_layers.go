@@ -60,7 +60,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			r = r.WithContext(ctx)
+			_ = ctx
 			var answer any
 			if humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
 				answer, err = reread(ctx, request, id, status, stored)

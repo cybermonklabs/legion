@@ -22,7 +22,7 @@ func unstatedKeptAnswers(routes []core.ApiRoute) []string {
 func rereadsBesideUnaskedHooks(routes []core.ApiRoute) []string {
 	var refused []string
 	for _, route := range routes {
-		if route.Hooks.Reread != nil && (route.Hooks.WithholdsStoredSuccess != nil || route.Hooks.Recovery != nil) {
+		if route.Hooks.Reread != nil && route.Hooks.WithholdsStoredSuccess != nil {
 			refused = append(refused, route.Method+" "+route.Pattern)
 		}
 	}
