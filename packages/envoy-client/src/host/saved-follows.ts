@@ -134,8 +134,17 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
     }
     if (record?.kind !== "relay-position") continue;
-    const { consumer, sequence, follows, ended, gap_floor, gap_pending, gap_notice_id, drain } =
-      record.payload;
+    const {
+      consumer,
+      sequence,
+      follows,
+      ended,
+      gap_floor,
+      gap_pending,
+      waiting_gap,
+      gap_notice_id,
+      drain,
+    } = record.payload;
     const resume =
       consumer === UNBOUND_STREAM ? position?.resume : { stream_id: consumer, seq: sequence };
     if (follows === undefined) {
@@ -147,6 +156,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
           resume,
           ...(gap_floor === undefined ? {} : { gap_floor }),
           ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
           ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
         };
       } else {
@@ -157,6 +167,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
           resume,
           ...(gap_floor === undefined ? {} : { gap_floor }),
           ...(gap_pending === undefined ? {} : { gap_pending }),
+          ...(waiting_gap === undefined ? {} : { waiting_gap }),
           ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
         };
       }
@@ -175,6 +186,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       follows: times,
       ...(gap_floor === undefined ? {} : { gap_floor }),
       ...(gap_pending === undefined ? {} : { gap_pending }),
+      ...(waiting_gap === undefined ? {} : { waiting_gap }),
       ...(gap_notice_id === undefined ? {} : { gap_notice_id }),
       ended: ended && { ...ended },
       drain: drain && { ...drain, owed: [...drain.owed] },

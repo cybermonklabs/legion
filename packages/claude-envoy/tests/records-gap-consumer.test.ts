@@ -1,16 +1,19 @@
 import { expect, it } from "bun:test"
+import { existsSync, readFileSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { legacyAgentSubject } from "@legion/contracts"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import type { EnvoyGapKey, SubscribeInput, SubscribeResult } from "@legion/envoy-client/transport"
 import { claudeHostRecordsFile } from "../src/claude-session"
 import { startChannelSession } from "../src/envoy-channel-server"
+import { replayStateFile } from "../src/replay-state"
 import { SessionIdentity } from "../src/session-identity"
 import {
   FakeNats,
   heldNotifier,
   noInterest,
   optionsWithRecords,
+  PATHS,
   recordingClient,
   settled,
   useScratchState,
@@ -89,8 +92,8 @@ function confirmedRegistrations(regs: readonly SubscribeInput[]): SubscribeInput
   return regs.filter((r) => r.delivery.confirmed_gap !== undefined)
 }
 
-function confirmedGap(reg: SubscribeInput): EnvoyGapKey {
-  const cg = reg.delivery.confirmed_gap
+function confirmedGap(reg: SubscribeInput | undefined): EnvoyGapKey {
+  const cg = reg?.delivery.confirmed_gap
   if (cg === undefined) throw new Error("expected confirmed_gap on registration")
   return cg
 }
@@ -116,7 +119,7 @@ it("records: gap status eventId flows through records delivery at tell time", as
     await waitFor(async () => held.written.length >= 1, "gap status written at tell time")
     expect(held.written[0]?.content).toContain("72 hours")
     expect(held.written[0]?.status).toBe(true)
-    expect(held.written[0]?.eventId).toBe(`retention-gap:${STREAM}`)
+    expect(held.written[0]?.eventId).toMatch(new RegExp(`^retention-gap:${STREAM}:[0-9a-f-]{36}$`))
     held.pending[0]?.resolve()
     await settled()
   } finally {
@@ -144,7 +147,7 @@ it("records: unkeyed gap floor lifecycle — same floor suppressed, higher floor
     )
     try {
       await waitFor(async () => held.written.length >= 1, "s1: gap told")
-      expect(held.written[0]?.eventId).toBe(`retention-gap:${STREAM}`)
+      expect(held.written[0]?.eventId).toBe(`retention-gap:${STREAM}:150`)
       held.pending[0]?.resolve()
       await settled()
       session.observe({ kind: "turn-start", turnId: "s1-turn" })
@@ -267,7 +270,7 @@ it("records: durable gap with gap_key — stable identity, confirmed_gap, and st
       async () => confirmedRegistrations(registrations).length >= 1,
       "confirmed_gap registration",
     )
-    const cg = confirmedGap(confirmedRegistrations(registrations)[0]!)
+    const cg = confirmedGap(confirmedRegistrations(registrations)[0])
     expect(cg.stream_id).toBe(STREAM)
     expect(cg.sequence).toBe(150)
   } finally {
@@ -278,9 +281,9 @@ it("records: durable gap with gap_key — stable identity, confirmed_gap, and st
   const records = await readAllRecords(directory)
   const gapRecords = records.filter(isGapRecord)
   expect(gapRecords).toHaveLength(1)
-  expect(gapRecords[0]!.payload.gapId).toBe(expectedGapId)
-  expect(gapRecords[0]!.payload.detail).toContain("72 hours")
-  expect(gapRecords[0]!.sessionId).toBe(SESSION)
+  expect(gapRecords[0]?.payload.gapId).toBe(expectedGapId)
+  expect(gapRecords[0]?.payload.detail).toContain("72 hours")
+  expect(gapRecords[0]?.sessionId).toBe(SESSION)
 })
 
 it("records: same gap_key suppressed via stored record; new key fires on separate restart", async () => {
@@ -312,7 +315,7 @@ it("records: same gap_key suppressed via stored record; new key fires on separat
         async () => confirmedRegistrations(registrations).length >= 1,
         "s1: confirmed_gap A registration",
       )
-      const cg = confirmedGap(confirmedRegistrations(registrations)[0]!)
+      const cg = confirmedGap(confirmedRegistrations(registrations)[0])
       expect(cg.stream_id).toBe(STREAM)
       expect(cg.sequence).toBe(150)
     } finally {
@@ -324,7 +327,7 @@ it("records: same gap_key suppressed via stored record; new key fires on separat
   const recordsAfterS1 = await readAllRecords(directory)
   const gapsAfterS1 = recordsAfterS1.filter(isGapRecord)
   expect(gapsAfterS1).toHaveLength(1)
-  expect(gapsAfterS1[0]!.payload.gapId).toBe(expectedGapIdA)
+  expect(gapsAfterS1[0]?.payload.gapId).toBe(expectedGapIdA)
 
   {
     const nats = new FakeNats()
@@ -349,7 +352,7 @@ it("records: same gap_key suppressed via stored record; new key fires on separat
         async () => confirmedRegistrations(regs).length >= 1,
         "s2: confirmed_gap A registration (suppressed path)",
       )
-      const cg = confirmedGap(confirmedRegistrations(regs)[0]!)
+      const cg = confirmedGap(confirmedRegistrations(regs)[0])
       expect(cg.stream_id).toBe(STREAM)
       expect(cg.sequence).toBe(150)
       expect(held.written).toHaveLength(0)
@@ -362,7 +365,7 @@ it("records: same gap_key suppressed via stored record; new key fires on separat
   const recordsAfterS2 = await readAllRecords(directory)
   const gapsAfterS2 = recordsAfterS2.filter(isGapRecord)
   expect(gapsAfterS2).toHaveLength(1)
-  expect(gapsAfterS2[0]!.payload.gapId).toBe(expectedGapIdA)
+  expect(gapsAfterS2[0]?.payload.gapId).toBe(expectedGapIdA)
 
   {
     const nats = new FakeNats()
@@ -391,7 +394,7 @@ it("records: same gap_key suppressed via stored record; new key fires on separat
         async () => confirmedRegistrations(regs).length >= 1,
         "s3: confirmed_gap B registration",
       )
-      const cg = confirmedGap(confirmedRegistrations(regs)[0]!)
+      const cg = confirmedGap(confirmedRegistrations(regs)[0])
       expect(cg.stream_id).toBe(STREAM)
       expect(cg.sequence).toBe(250)
     } finally {
@@ -449,3 +452,52 @@ it("records: causal message after gap floor is delivered", async () => {
     await session.shutdown()
   }
 })
+
+for (const [path, optionsOn] of PATHS) {
+  it(`a frame's waiting gap is on disk at receipt (${path})`, async () => {
+    const directory = scratchState()
+    const file =
+      path === "with records"
+        ? claudeHostRecordsFile(directory, SESSION)
+        : replayStateFile(directory, SESSION)
+    const reply = "_INBOX.gap-at-receipt"
+    const snapshots: string[] = []
+    class InspectReceipt extends FakeNats {
+      override publish(subject: string, data: Uint8Array) {
+        if (subject === reply && new TextDecoder().decode(data) === "received") {
+          snapshots.push(existsSync(file) ? readFileSync(file, "utf8") : "")
+        }
+        super.publish(subject, data)
+      }
+    }
+    const nats = new InspectReceipt()
+    const held = heldNotifier()
+    const { client } = listener(() => ({
+      ...noInterest(),
+      delivery: { ...CONSUMER, consumer_start: 101 },
+    }))
+    const session = await startChannelSession(
+      optionsOn(new SessionIdentity(SESSION, "/tmp"), directory, {
+        connection: nats,
+        notifier: held.notifier,
+        client,
+      }),
+    )
+    try {
+      nats.emitRelay(SESSION, {
+        subject: DIRECT,
+        seq: 107,
+        raw: peerMessage("held").raw,
+        reply,
+        gap: true,
+      })
+      await waitFor(async () => snapshots.length > 0, "the gap receipt")
+      expect(snapshots).toHaveLength(1)
+      expect(snapshots[0]).toContain('"waiting_gap"')
+      expect(snapshots[0]).toContain(`retention-gap:${STREAM}:106`)
+    } finally {
+      for (const write of held.pending) write.resolve()
+      await session.shutdown()
+    }
+  })
+}

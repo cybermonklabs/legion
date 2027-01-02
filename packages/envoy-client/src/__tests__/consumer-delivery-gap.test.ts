@@ -283,7 +283,15 @@ describe("keyed gaps", () => {
     await turn();
 
     expect(started).toEqual([]);
-    expect(told).toEqual([{ kind: "retention_gap", message: expect.any(String) }]);
+    expect(told).toEqual([
+      {
+        kind: "retention_gap",
+        message: expect.any(String),
+        id: `retention-gap:${STREAM}:199`,
+        stream: STREAM,
+        floor: 199,
+      },
+    ]);
     expect(handed.map(({ streamSeq }) => streamSeq)).toEqual([200]);
     expect(replies).not.toContainEqual(["_INBOX.gap.200", "done"]);
     expect(registration().confirmed_gap).toBeUndefined();

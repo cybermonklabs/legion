@@ -16,7 +16,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -124,7 +123,7 @@ var goingRoutesRefusingUndeclared = map[string]func(*testing.T){
 
 func TestEveryV2GoingArgumentReachesAMemberItsRouteDeclares(t *testing.T) {
 	t.Parallel()
-	served := api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	served := servedRoutes()
 	catalogue := goingCatalogue(t)
 	routes := map[string]*core.ApiRouteForTest{}
 	for index := range served {

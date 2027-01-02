@@ -1,6 +1,6 @@
+import { deleteRelayCapturingStreams, sendRelayFrame } from "@legion/pi-shared/test/omp-harness"
 import { headers } from "@nats-io/nats-core"
 import { connect } from "@nats-io/transport-node"
-import { deleteRelayCapturingStreams, sendRelayFrame } from "@legion/pi-shared/test/omp-harness"
 import { type Cleanup, dispatchEnvelope, type PersonMessage } from "./real-answers-harness"
 
 export async function flooredRelay(session: string, cleanup: Cleanup, url: string, floor: number) {

@@ -65,7 +65,6 @@ export function writtenCardIdentity(message: unknown): LedgerIdentity | undefine
 export interface ReplayNotices {
   readonly held: readonly HeldReplayNotice[];
   readonly handed: ReadonlySet<string>;
-  readonly gapNoticeIds: ReadonlySet<string>;
 }
 
 export function writtenNoticeId(entry: unknown): string | undefined {
@@ -151,18 +150,11 @@ export function replayNotices(entries: readonly unknown[]): ReplayNotices {
       held.set(id, { id, content, once: Reflect.get(data, "once") === true });
     }
   }
-  const gapNoticeIds = new Set<string>();
   for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
     const id = writtenNoticeId(entry);
     if (id !== undefined) handed.add(id);
-    if (stringField(entry, "customType") !== ENVOY_MESSAGE) continue;
-    const { details } = storedFacts(entry);
-    if (details?.localNotice !== true) continue;
-    const noticeId = stringField(details, "noticeId");
-    if (noticeId !== undefined) gapNoticeIds.add(noticeId);
   }
-  return { held: [...held.values()].filter(({ id }) => !handed.has(id)), handed, gapNoticeIds };
+  return { held: [...held.values()].filter(({ id }) => !handed.has(id)), handed };
 }
 
 export function consumerSnapshot(
@@ -172,9 +164,6 @@ export function consumerSnapshot(
   const states = customEntries(entries, CONSUMER_STATE_ENTRY);
   let found = false;
   let resume: ConsumerDeliverySnapshot["resume"];
-  let gap_floor: ConsumerDeliverySnapshot["gap_floor"];
-  let gap_pending: ConsumerDeliverySnapshot["gap_pending"];
-  let gapResolved = false;
   let follows: ConsumerDeliverySnapshot["follows"] | undefined;
   for (let index = states.length - 1; index >= 0; index -= 1) {
     const state = states[index];
@@ -184,19 +173,9 @@ export function consumerSnapshot(
     if (!parsed.success) continue;
     found = true;
     if (resume === undefined) resume = parsed.data.resume;
-    if (!gapResolved) {
-      gap_floor = parsed.data.gap_floor;
-      gap_pending = parsed.data.gap_pending;
-      gapResolved = true;
-    }
     if (follows === undefined && "follows" in state) follows = parsed.data.follows;
-    if (resume !== undefined && follows !== undefined && gapResolved) break;
+    if (resume !== undefined && follows !== undefined) break;
   }
   if (!found) return undefined;
-  return {
-    ...(resume === undefined ? {} : { resume }),
-    ...(gap_floor === undefined ? {} : { gap_floor }),
-    ...(gap_pending ? { gap_pending: true } : {}),
-    follows: follows ?? {},
-  };
+  return { ...(resume === undefined ? {} : { resume }), follows: follows ?? {} };
 }

@@ -9,20 +9,18 @@ import { socketRoot } from "@legion/test-fixtures/socket-root"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { settled, until } from "@legion/test-fixtures/wait"
 import { resolveModSocketPath } from "../hooks/mod-protocol"
+import { writtenRow } from "../src/claude-rows"
 import { MOD_POLL_HOLD_VARIABLE } from "../src/mod-link"
 import { buildPlugin } from "./plugin-build"
 import {
   type Cleanup,
-  type ReferenceRoutes,
   personMessage,
+  type ReferenceRoutes,
+  recordReferenceEvidence,
   referenceNats,
   referenceRoutes,
-  recordReferenceEvidence,
 } from "./real-answers-harness"
 import { type Block, messageStream } from "./retention-claude-stream"
-import { flooredRelay } from "./retention-relay-harness"
-import { countText, noticeCopies } from "./retention-request-copies"
-import { writtenRow } from "../src/claude-rows"
 import {
   countDisplayedGapNotices,
   hostStoredGapId,
@@ -32,6 +30,8 @@ import {
   verifyGapCardIdentity,
   waitForSavedPosition,
 } from "./retention-codex-setup"
+import { flooredRelay } from "./retention-relay-harness"
+import { countText, noticeCopies } from "./retention-request-copies"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
@@ -205,7 +205,7 @@ function observeConsumer(setup: ObservableSetup) {
 const cleanup: Cleanup = []
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step()
-}, 150_000)
+}, 60_000)
 
 const ROOT_PREFIX = "claude-retention-live"
 const pluginDir = join(
@@ -595,363 +595,356 @@ describe.skipIf(skipped)("over NATS", () => {
     }
   }
 
-  test(
-    "private retention Claude live session",
-    async () => {
-      useRowGuard(WAIT_MS * 3)
-      const setup = await realSetUp()
-      const obs = observeConsumer(setup as unknown as ObservableSetup)
+  test("private retention Claude live session", async () => {
+    useRowGuard(WAIT_MS)
+    const setup = await realSetUp()
+    const obs = observeConsumer(setup as unknown as ObservableSetup)
 
-      let round2StoredId = ""
-      let round2CardMarks: readonly string[] = []
-      let round2GapRecord:
-        | { readonly gapId: string; readonly detail: string; readonly secret: string }
-        | undefined
+    let round2StoredId = ""
+    let round2CardMarks: readonly string[] = []
+    let round2GapRecord:
+      | { readonly gapId: string; readonly detail: string; readonly secret: string }
+      | undefined
 
-      for (const round of [1, 2, 3]) {
-        obs.arm(round)
-        const cut = setup.routes.requests.length
-        const n = setup.standin.messages.length
-        const child = streamSession(setup, [
-          round === 1 ? "--session-id" : "--resume",
-          setup.session,
+    for (const round of [1, 2, 3]) {
+      obs.arm(round)
+      const cut = setup.routes.requests.length
+      const n = setup.standin.messages.length
+      const child = streamSession(setup, [round === 1 ? "--session-id" : "--resume", setup.session])
+
+      if (round === 2) {
+        const sent = Promise.withResolvers<void>()
+        cleanup.push(async () => sent.resolve())
+        const send = personMessage("POST-GAP-CAUSAL-CLAUDE")
+        setup.routes.register(send)
+        const relay = await flooredRelay(setup.session, cleanup, natsUrl(), 99)
+        const prompt = `Private check ${round}`
+        setup.standin.respond = workUntilRead(prompt, sent.promise, [
+          send.body,
+          "messages may be missing",
         ])
+        const turn = child.turn(prompt)
+        await until("positive subscription", () => (obs.seen() ? true : undefined))
+        await modConnected(setup, cut)
 
-        if (round === 2) {
-          const sent = Promise.withResolvers<void>()
-          cleanup.push(async () => sent.resolve())
-          const send = personMessage("POST-GAP-CAUSAL-CLAUDE")
-          setup.routes.register(send)
-          const relay = await flooredRelay(setup.session, cleanup, natsUrl(), 99)
-          const prompt = `Private check ${round}`
-          setup.standin.respond = workUntilRead(prompt, sent.promise, [
-            send.body,
-            "messages may be missing",
-          ])
-          const turn = child.turn(prompt)
-          await until("positive subscription", () => (obs.seen() ? true : undefined))
-          await modConnected(setup, cut)
+        const firstSession = obs.firstSessionId()
+        expect(firstSession).toBe(setup.session)
 
-          const firstSession = obs.firstSessionId()
-          expect(firstSession).toBe(setup.session)
+        await until("held model", () =>
+          setup.standin.messages.slice(n).find((q) => carries(q, prompt)),
+        )
+        await relay.hold(send).release()
+        sent.resolve()
+        await turn
+        setup.standin.respond = undefined
 
-          await until("held model", () =>
-            setup.standin.messages.slice(n).find((q) => carries(q, prompt)),
-          )
-          await relay.hold(send).release()
-          sent.resolve()
-          await turn
-          setup.standin.respond = undefined
+        const received = setup.standin.messages.slice(n).some((q) => carries(q, send.body))
+        expect(received).toBe(true)
 
-          const received = setup.standin.messages.slice(n).some((q) => carries(q, send.body))
-          expect(received).toBe(true)
+        const transcript = await transcriptOf(setup)
+        const transcriptBefore = await readFile(transcript, "utf8")
+        const requestsBefore = setup.standin.messages.length
+        const noticesBefore = countGapNotices(transcriptBefore)
+        const attemptedBefore = obs.attemptedRegistrations()
+        const deniedBefore = obs.denied()
+        const aliveBefore = child.alive()
+        expect(aliveBefore).toBe(true)
 
-          const transcript = await transcriptOf(setup)
-          const transcriptBefore = await readFile(transcript, "utf8")
-          const requestsBefore = setup.standin.messages.length
-          const noticesBefore = countGapNotices(transcriptBefore)
-          const attemptedBefore = obs.attemptedRegistrations()
-          const deniedBefore = obs.denied()
-          const aliveBefore = child.alive()
-          expect(aliveBefore).toBe(true)
+        await relay.tick()
+        await relay.tick()
+        await until("heartbeat subscribe after idle ticks", () =>
+          obs.attemptedRegistrations() > attemptedBefore ? true : undefined,
+        )
+        const configDir = setup.env["CLAUDE_CONFIG_DIR"] as string
+        const hostFile = claudeHostRecordsPath(configDir, setup.session)
+        await waitForSavedPosition(hostFile, setup.session, 100)
+        const aliveAfter = child.alive()
+        const requestsAfter = setup.standin.messages.length
+        const transcriptAfter = await readFile(transcript, "utf8")
+        const noticesAfter = countGapNotices(transcriptAfter)
 
-          await relay.tick()
-          await relay.tick()
-          await until("heartbeat subscribe after idle ticks", () =>
-            obs.attemptedRegistrations() > attemptedBefore ? true : undefined,
-          )
-          const configDir = setup.env["CLAUDE_CONFIG_DIR"] as string
-          const hostFile = claudeHostRecordsPath(configDir, setup.session)
-          await waitForSavedPosition(hostFile, setup.session, 100)
-          const aliveAfter = child.alive()
-          const requestsAfter = setup.standin.messages.length
-          const transcriptAfter = await readFile(transcript, "utf8")
-          const noticesAfter = countGapNotices(transcriptAfter)
+        expect(aliveAfter).toBe(true)
+        expect(requestsAfter - requestsBefore).toBe(0)
+        expect(noticesAfter - noticesBefore).toBe(0)
 
-          expect(aliveAfter).toBe(true)
-          expect(requestsAfter - requestsBefore).toBe(0)
-          expect(noticesAfter - noticesBefore).toBe(0)
+        expect(obs.denied()).toBeGreaterThan(deniedBefore)
+        expect(obs.acknowledged()).toBe(false)
+        console.log(
+          "RETENTION_IDLE_DENIAL",
+          "claude",
+          round,
+          "attemptedBefore",
+          attemptedBefore,
+          "attemptedAfter",
+          obs.attemptedRegistrations(),
+          "deniedBefore",
+          deniedBefore,
+          "deniedAfter",
+          obs.denied(),
+        )
 
-          expect(obs.denied()).toBeGreaterThan(deniedBefore)
-          expect(obs.acknowledged()).toBe(false)
-          console.log(
-            "RETENTION_IDLE_DENIAL",
-            "claude",
-            round,
-            "attemptedBefore",
-            attemptedBefore,
-            "attemptedAfter",
-            obs.attemptedRegistrations(),
-            "deniedBefore",
-            deniedBefore,
-            "deniedAfter",
-            obs.denied(),
-          )
+        console.log(
+          "RETENTION_LIVE",
+          "claude",
+          round,
+          aliveBefore,
+          aliveAfter,
+          requestsAfter - requestsBefore,
+          noticesAfter - noticesBefore,
+        )
 
-          console.log(
-            "RETENTION_LIVE",
-            "claude",
-            round,
-            aliveBefore,
-            aliveAfter,
-            requestsAfter - requestsBefore,
-            noticesAfter - noticesBefore,
-          )
-
-          const tLines = transcriptAfter.split("\n").filter(Boolean)
-          const typeCounts: Record<string, number> = {}
-          const shapeCounts: Record<string, number> = {}
-          let noticeDisplayCount = 0
-          for (const tl of tLines) {
-            if (!tl.includes("messages may be missing")) continue
-            let pr: Record<string, unknown>
-            try {
-              pr = JSON.parse(tl)
-            } catch {
-              typeCounts["parse_error"] = (typeCounts["parse_error"] ?? 0) + 1
-              continue
-            }
-            const tk = typeof pr["type"] === "string" ? pr["type"] : "no_type"
-            typeCounts[tk] = (typeCounts[tk] ?? 0) + 1
-            const msg = pr["message"]
-            if (typeof msg === "object" && msg !== null) {
-              const c = (msg as Record<string, unknown>)["content"]
-              const cs =
-                c === undefined
-                  ? "undef"
-                  : typeof c === "string"
-                    ? "str"
-                    : Array.isArray(c)
-                      ? "arr"
-                      : typeof c
-              shapeCounts[`${tk}/${cs}`] = (shapeCounts[`${tk}/${cs}`] ?? 0) + 1
-            } else {
-              shapeCounts[`${tk}/no_msg`] = (shapeCounts[`${tk}/no_msg`] ?? 0) + 1
-            }
-            if (pr["type"] === "user") {
-              const mc =
-                typeof msg === "object" && msg !== null
-                  ? (msg as Record<string, unknown>)["content"]
-                  : undefined
-              if (typeof mc === "string" && mc.includes("messages may be missing"))
-                noticeDisplayCount++
-            } else if (pr["type"] === "attachment") {
-              if (pr["isCompactSummary"] !== true && pr["isMeta"] !== true) {
-                const written = writtenRow(pr)
-                if (written !== undefined && written.plugin === "claude-envoy" && !written.isHeld)
-                  noticeDisplayCount++
-              }
-            } else if (pr["type"] === "response_item") noticeDisplayCount++
+        const tLines = transcriptAfter.split("\n").filter(Boolean)
+        const typeCounts: Record<string, number> = {}
+        const shapeCounts: Record<string, number> = {}
+        let noticeDisplayCount = 0
+        for (const tl of tLines) {
+          if (!tl.includes("messages may be missing")) continue
+          let pr: Record<string, unknown>
+          try {
+            pr = JSON.parse(tl)
+          } catch {
+            typeCounts["parse_error"] = (typeCounts["parse_error"] ?? 0) + 1
+            continue
           }
-          const copies = noticeCopies(setup.standin.messages.slice(n))
-          console.log("CLAUDE_NOTICE_COPIES", round, copies.join(","))
-          expect(copies).toContain(1)
-          expect(copies.every((count) => count <= 1)).toBe(true)
-          console.log(
-            "RETENTION_BOUNDARY",
-            "claude",
-            round,
-            "display",
-            noticeDisplayCount,
-            "displayedNotices",
-            countGapNotices(transcriptAfter),
-            "requestContent",
-            countRequestContent(transcriptAfter),
-            "types",
-            JSON.stringify(typeCounts),
-            "shapes",
-            JSON.stringify(shapeCounts),
-          )
+          const tk = typeof pr["type"] === "string" ? pr["type"] : "no_type"
+          typeCounts[tk] = (typeCounts[tk] ?? 0) + 1
+          const msg = pr["message"]
+          if (typeof msg === "object" && msg !== null) {
+            const c = (msg as Record<string, unknown>)["content"]
+            const cs =
+              c === undefined
+                ? "undef"
+                : typeof c === "string"
+                  ? "str"
+                  : Array.isArray(c)
+                    ? "arr"
+                    : typeof c
+            shapeCounts[`${tk}/${cs}`] = (shapeCounts[`${tk}/${cs}`] ?? 0) + 1
+          } else {
+            shapeCounts[`${tk}/no_msg`] = (shapeCounts[`${tk}/no_msg`] ?? 0) + 1
+          }
+          if (pr["type"] === "user") {
+            const mc =
+              typeof msg === "object" && msg !== null
+                ? (msg as Record<string, unknown>)["content"]
+                : undefined
+            if (typeof mc === "string" && mc.includes("messages may be missing"))
+              noticeDisplayCount++
+          } else if (pr["type"] === "attachment") {
+            if (pr["isCompactSummary"] !== true && pr["isMeta"] !== true) {
+              const written = writtenRow(pr)
+              if (written !== undefined && written.plugin === "claude-envoy" && !written.isHeld)
+                noticeDisplayCount++
+            }
+          } else if (pr["type"] === "response_item") noticeDisplayCount++
+        }
+        const copies = noticeCopies(setup.standin.messages.slice(n))
+        console.log("CLAUDE_NOTICE_COPIES", round, copies.join(","))
+        expect(copies).toContain(1)
+        expect(copies.every((count) => count <= 1)).toBe(true)
+        console.log(
+          "RETENTION_BOUNDARY",
+          "claude",
+          round,
+          "display",
+          noticeDisplayCount,
+          "displayedNotices",
+          countGapNotices(transcriptAfter),
+          "requestContent",
+          countRequestContent(transcriptAfter),
+          "types",
+          JSON.stringify(typeCounts),
+          "shapes",
+          JSON.stringify(shapeCounts),
+        )
 
-          round2StoredId = await hostStoredGapId(hostFile)
-          const gapRec = await readHostGapRecord(hostFile)
-          round2GapRecord = gapRec
-          round2CardMarks = readGapNoticeCardMarks(transcriptAfter)
+        round2StoredId = await hostStoredGapId(hostFile)
+        const gapRec = await readHostGapRecord(hostFile)
+        round2GapRecord = gapRec
+        round2CardMarks = readGapNoticeCardMarks(transcriptAfter)
+        verifyGapCardIdentity(
+          round2CardMarks,
+          setup.session,
+          gapRec.gapId,
+          gapRec.detail,
+          gapRec.secret,
+        )
+        expect(() =>
           verifyGapCardIdentity(
             round2CardMarks,
-            setup.session,
+            `decoy-${setup.session}`,
             gapRec.gapId,
             gapRec.detail,
             gapRec.secret,
+          ),
+        ).toThrow("IDENTITY_MISMATCH")
+        expect(noticesAfter).toBe(1)
+
+        console.log(
+          "RETENTION_NOTICE",
+          "claude",
+          round,
+          "stored",
+          round2StoredId,
+          "marks",
+          round2CardMarks.length,
+          noticesAfter,
+        )
+
+        const relayPos = await readHostRelayPosition(
+          hostFile,
+          setup.session,
+          setup.session,
+          "standin-stream",
+        )
+        const resumeSeq = relayPos?.sequence ?? -1
+        console.log(
+          "RETENTION_RESUME",
+          "claude",
+          round,
+          resumeSeq,
+          "source",
+          relayPos !== undefined ? "host_record" : "absent",
+        )
+        expect(resumeSeq).toBe(100)
+
+        const decoyPos = await readHostRelayPosition(
+          hostFile,
+          `decoy-${setup.session}`,
+          `decoy-${setup.session}`,
+          "standin-stream",
+        )
+        expect(decoyPos).toBeUndefined()
+
+        const badJournal = await readHostRelayPosition(
+          hostFile,
+          setup.session,
+          `wrong-${setup.session}`,
+          "standin-stream",
+        )
+        expect(badJournal).toBeUndefined()
+
+        const badStream = await readHostRelayPosition(
+          hostFile,
+          setup.session,
+          setup.session,
+          "other-stream",
+        )
+        expect(badStream).toBeUndefined()
+
+        const subscriptionResume = obs.firstResumeSeq()
+        console.log("RETENTION_SUBSCRIPTION_RESUME", "claude", round, subscriptionResume)
+        const attemptResume2 = obs.firstAttemptResumeSeq()
+        expect(attemptResume2).toBeGreaterThanOrEqual(0)
+
+        expect(obs.denied()).toBeGreaterThan(0)
+        expect(obs.attemptedConfirmation()).toBe(true)
+        expect(obs.confirmed()).toBe(false)
+        expect(obs.acknowledged()).toBe(false)
+        console.log(
+          "RETENTION_REGISTER",
+          "claude",
+          round,
+          "denied",
+          obs.denied(),
+          "attemptedConfirm",
+          obs.attemptedConfirmation(),
+          "confirmed",
+          obs.confirmed(),
+          "acknowledged",
+          obs.acknowledged(),
+          "registrations",
+          obs.registrations(),
+          "attempted",
+          obs.attemptedRegistrations(),
+        )
+
+        const exitCode = await child.end()
+        expect(exitCode).toBe(0)
+        console.log("RETENTION_COMPLETION", "claude", round, exitCode)
+      } else {
+        await child.turn(`Private check ${round}`)
+        await modConnected(setup, cut)
+
+        if (round === 3) {
+          const transcript = await transcriptOf(setup)
+          const transcriptText = await readFile(transcript, "utf8")
+
+          const configDir3 = setup.env["CLAUDE_CONFIG_DIR"] as string
+          const hostFile3 = claudeHostRecordsPath(configDir3, setup.session)
+          const relayPos3 = await readHostRelayPosition(
+            hostFile3,
+            setup.session,
+            setup.session,
+            "standin-stream",
           )
-          expect(() =>
-            verifyGapCardIdentity(
-              round2CardMarks,
-              `decoy-${setup.session}`,
-              gapRec.gapId,
-              gapRec.detail,
-              gapRec.secret,
-            ),
-          ).toThrow("IDENTITY_MISMATCH")
-          expect(noticesAfter).toBe(1)
+          const resumeSeq3 = relayPos3?.sequence ?? -1
+          console.log(
+            "RETENTION_RESUME",
+            "claude",
+            round,
+            resumeSeq3,
+            "source",
+            relayPos3 !== undefined ? "host_record" : "absent",
+          )
+          expect(resumeSeq3).toBe(100)
+
+          const registrationResume = obs.firstResumeSeq()
+          expect(registrationResume).toBe(100)
+          const attemptResume = obs.firstAttemptResumeSeq()
+          expect(attemptResume).toBe(100)
+
+          const round3Stored = await hostStoredGapId(hostFile3)
+          expect(round3Stored).toBe(round2StoredId)
+          const round3Marks = readGapNoticeCardMarks(transcriptText)
+          expect(round3Marks).toEqual(round2CardMarks)
+          if (round2GapRecord === undefined) throw new Error("round2GapRecord missing")
+          verifyGapCardIdentity(
+            round3Marks,
+            setup.session,
+            round2GapRecord.gapId,
+            round2GapRecord.detail,
+            round2GapRecord.secret,
+          )
+
+          const copies = noticeCopies(setup.standin.messages.slice(n))
+          console.log("CLAUDE_NOTICE_COPIES", round, copies.join(","))
+          expect(copies.length).toBeGreaterThan(0)
+          expect(copies.every((count) => count <= 1)).toBe(true)
+          const noticeCount = countGapNotices(transcriptText)
+          expect(noticeCount).toBe(1)
 
           console.log(
             "RETENTION_NOTICE",
             "claude",
             round,
             "stored",
-            round2StoredId,
+            round3Stored,
             "marks",
-            round2CardMarks.length,
-            noticesAfter,
+            round3Marks.length,
+            noticeCount,
           )
 
-          const relayPos = await readHostRelayPosition(
-            hostFile,
-            setup.session,
-            setup.session,
-            "standin-stream",
-          )
-          const resumeSeq = relayPos?.sequence ?? -1
-          console.log(
-            "RETENTION_RESUME",
-            "claude",
-            round,
-            resumeSeq,
-            "source",
-            relayPos !== undefined ? "host_record" : "absent",
-          )
-          expect(resumeSeq).toBe(100)
+          expect(obs.confirmed()).toBe(true)
+          expect(obs.acknowledged()).toBe(true)
 
-          const decoyPos = await readHostRelayPosition(
-            hostFile,
-            `decoy-${setup.session}`,
-            `decoy-${setup.session}`,
-            "standin-stream",
-          )
-          expect(decoyPos).toBeUndefined()
-
-          const badJournal = await readHostRelayPosition(
-            hostFile,
-            setup.session,
-            `wrong-${setup.session}`,
-            "standin-stream",
-          )
-          expect(badJournal).toBeUndefined()
-
-          const badStream = await readHostRelayPosition(
-            hostFile,
-            setup.session,
-            setup.session,
-            "other-stream",
-          )
-          expect(badStream).toBeUndefined()
-
-          const subscriptionResume = obs.firstResumeSeq()
-          console.log("RETENTION_SUBSCRIPTION_RESUME", "claude", round, subscriptionResume)
-          const attemptResume2 = obs.firstAttemptResumeSeq()
-          expect(attemptResume2).toBeGreaterThanOrEqual(0)
-
-          expect(obs.denied()).toBeGreaterThan(0)
-          expect(obs.attemptedConfirmation()).toBe(true)
-          expect(obs.confirmed()).toBe(false)
-          expect(obs.acknowledged()).toBe(false)
           console.log(
             "RETENTION_REGISTER",
             "claude",
             round,
-            "denied",
-            obs.denied(),
-            "attemptedConfirm",
-            obs.attemptedConfirmation(),
             "confirmed",
             obs.confirmed(),
             "acknowledged",
             obs.acknowledged(),
             "registrations",
             obs.registrations(),
-            "attempted",
-            obs.attemptedRegistrations(),
           )
-
-          const exitCode = await child.end()
-          expect(exitCode).toBe(0)
-          console.log("RETENTION_COMPLETION", "claude", round, exitCode)
-        } else {
-          await child.turn(`Private check ${round}`)
-          await modConnected(setup, cut)
-
-          if (round === 3) {
-            const transcript = await transcriptOf(setup)
-            const transcriptText = await readFile(transcript, "utf8")
-
-            const configDir3 = setup.env["CLAUDE_CONFIG_DIR"] as string
-            const hostFile3 = claudeHostRecordsPath(configDir3, setup.session)
-            const relayPos3 = await readHostRelayPosition(
-              hostFile3,
-              setup.session,
-              setup.session,
-              "standin-stream",
-            )
-            const resumeSeq3 = relayPos3?.sequence ?? -1
-            console.log(
-              "RETENTION_RESUME",
-              "claude",
-              round,
-              resumeSeq3,
-              "source",
-              relayPos3 !== undefined ? "host_record" : "absent",
-            )
-            expect(resumeSeq3).toBe(100)
-
-            const registrationResume = obs.firstResumeSeq()
-            expect(registrationResume).toBe(100)
-            const attemptResume = obs.firstAttemptResumeSeq()
-            expect(attemptResume).toBe(100)
-
-            const round3Stored = await hostStoredGapId(hostFile3)
-            expect(round3Stored).toBe(round2StoredId)
-            const round3Marks = readGapNoticeCardMarks(transcriptText)
-            expect(round3Marks).toEqual(round2CardMarks)
-            if (round2GapRecord === undefined) throw new Error("round2GapRecord missing")
-            verifyGapCardIdentity(
-              round3Marks,
-              setup.session,
-              round2GapRecord.gapId,
-              round2GapRecord.detail,
-              round2GapRecord.secret,
-            )
-
-            const copies = noticeCopies(setup.standin.messages.slice(n))
-            console.log("CLAUDE_NOTICE_COPIES", round, copies.join(","))
-            expect(copies.length).toBeGreaterThan(0)
-            expect(copies.every((count) => count <= 1)).toBe(true)
-            const noticeCount = countGapNotices(transcriptText)
-            expect(noticeCount).toBe(1)
-
-            console.log(
-              "RETENTION_NOTICE",
-              "claude",
-              round,
-              "stored",
-              round3Stored,
-              "marks",
-              round3Marks.length,
-              noticeCount,
-            )
-
-            expect(obs.confirmed()).toBe(true)
-            expect(obs.acknowledged()).toBe(true)
-
-            console.log(
-              "RETENTION_REGISTER",
-              "claude",
-              round,
-              "confirmed",
-              obs.confirmed(),
-              "acknowledged",
-              obs.acknowledged(),
-              "registrations",
-              obs.registrations(),
-            )
-          }
-
-          const exitCode = await child.end()
-          expect(exitCode).toBe(0)
-          console.log("RETENTION_COMPLETION", "claude", round, exitCode)
         }
+
+        const exitCode = await child.end()
+        expect(exitCode).toBe(0)
+        console.log("RETENTION_COMPLETION", "claude", round, exitCode)
       }
-    },
-    WAIT_MS * 3,
-  )
+    }
+  }, 60_000)
 })

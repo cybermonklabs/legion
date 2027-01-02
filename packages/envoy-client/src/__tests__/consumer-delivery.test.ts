@@ -4143,6 +4143,8 @@ describe("gaps", () => {
     });
 
     expect(freshGaps).toHaveLength(1);
+    expect(fresh.snapshot().gap_pending).toBe(true);
+    fresh.gapDisplayed();
     expect(persisted.at(-1)!.gap_pending).toBeUndefined();
   });
 
@@ -4231,6 +4233,8 @@ describe("gaps", () => {
     });
 
     expect(freshGaps).toHaveLength(1);
+    expect(fresh.snapshot().gap_pending).toBe(true);
+    fresh.gapDisplayed();
     expect(persisted.at(-1)!.gap_pending).toBeUndefined();
   });
 
@@ -4607,6 +4611,8 @@ describe("gaps", () => {
 
     expect(freshGaps).toHaveLength(1);
     expect(freshGaps[0]!.kind).toBe("retention_gap");
+    expect(fresh.snapshot().gap_pending).toBe(true);
+    fresh.gapDisplayed();
     expect(freshPersisted.at(-1)!.gap_pending).toBeUndefined();
     expect(freshPersisted.at(-1)!.gap_floor).toBe(150);
   });

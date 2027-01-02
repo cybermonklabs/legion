@@ -141,8 +141,6 @@ export class UnwrittenFrames {
   readonly #unwrittenNotices = new Set<string>();
   #moments = 0;
   #cancelHandBack: (() => void) | undefined;
-  #gapNoticeIds: ReadonlySet<string> = new Set();
-  #lastNoticeId: string | undefined;
 
   constructor(host: UnwrittenFramesHost) {
     this.#host = host;
@@ -216,13 +214,11 @@ export class UnwrittenFrames {
     const held = this.#notices.includes(notice);
     if (held && onceAs === undefined) this.#saveNotice(notice);
     this.#syncHandBack();
-    if (onceAs === undefined) this.#lastNoticeId = id;
     if (notice.recorded) return "stored";
     return held ? undefined : "handed";
   }
 
-  restoreNotices({ held, handed, gapNoticeIds }: ReplayNotices): void {
-    this.#gapNoticeIds = gapNoticeIds;
+  restoreNotices({ held, handed }: ReplayNotices): void {
     const sessionID = this.#host.sessionID();
     for (const id of handed) this.#handedNotices.add(noticeKey(sessionID, id));
     for (const { id, content, once } of held) {
@@ -231,14 +227,6 @@ export class UnwrittenFrames {
       this.#notices.push({ id, sessionID, content, once, recorded: true, pending: false });
     }
     this.#syncHandBack();
-  }
-
-  get gapNoticeIds(): ReadonlySet<string> {
-    return this.#gapNoticeIds;
-  }
-
-  get lastNoticeId(): string | undefined {
-    return this.#lastNoticeId;
   }
 
   #heldNotice(sessionID: string, id: string): HeldNotice | undefined {

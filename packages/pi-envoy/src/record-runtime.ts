@@ -21,7 +21,7 @@ const PART_RECORDS = 200;
 export const noticeDetails = (sessionId: string, { id, content, once }: HeldReplayNotice) =>
   once
     ? { ...LOCAL_ENVOY_NOTICE, envoyIdentity: noticeIdentity(sessionId, id, content) }
-    : { ...LOCAL_ENVOY_NOTICE, noticeId: id };
+    : LOCAL_ENVOY_NOTICE;
 
 export interface EntryRuntimeOptions extends Omit<RecordRuntimeOptions, "journal"> {
   readonly host: RecordHost;

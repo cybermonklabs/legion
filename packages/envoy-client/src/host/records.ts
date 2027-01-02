@@ -23,6 +23,15 @@ import {
   NativeSessionPayloadSchema,
 } from "./records-native";
 
+export const WaitingGapSchema = /* @__PURE__ */ lazySchema("WaitingGapSchema", () =>
+  z.object({
+    id: z.string().min(1),
+    stream: z.string().optional(),
+    floor: z.number().int().nonnegative().optional(),
+  })
+);
+export type WaitingGap = z.infer<typeof WaitingGapSchema>;
+
 export type Binding = { readonly sessionId: string; readonly journalId: string };
 export type JournalIdentity = { readonly journalId: string; readonly incarnation: string };
 export type RowLocation =
@@ -252,6 +261,7 @@ export type HostRecordPayloads = {
     readonly ended?: FollowTimes | undefined;
     readonly gap_floor?: number | undefined;
     readonly gap_pending?: boolean | undefined;
+    readonly waiting_gap?: WaitingGap | undefined;
     readonly gap_notice_id?: string | undefined;
     readonly drain?:
       | {
@@ -901,6 +911,7 @@ const recordSchemas: Readonly<Record<HostRecordKind, z.ZodType>> = {
             ended: z.record(text, time).optional(),
             gap_floor: z.number().int().nonnegative().optional(),
             gap_pending: z.boolean().optional(),
+            waiting_gap: z.union([z.undefined(), z.lazy(() => WaitingGapSchema)]).optional(),
             gap_notice_id: z.string().optional(),
             drain: z
               .object({

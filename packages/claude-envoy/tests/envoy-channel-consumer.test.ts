@@ -1784,7 +1784,9 @@ test("a late notifier failure after recovery does not re-arm the new episode", a
       )
     }, "the stderr recovery log")
     refusing = true
-    lateFailures[0]!.reject(new Error("late failure"))
+    const firstFailure = lateFailures[0]
+    if (!firstFailure) throw new Error("expected a notice held by the notifier")
+    firstFailure.reject(new Error("late failure"))
     await settled()
     await settled()
     await waitFor(async () => delivered.length >= 2, "the new-episode notice through the notifier")
@@ -2298,7 +2300,7 @@ test("a gap the registration reports is told once, through the status path", asy
       for (const write of notifier.pending) write.resolve()
       return nats.repliesOn("_INBOX.gap").includes("done")
     }, "done")
-    const gapEventId = `retention-gap:${STREAM}`
+    const gapEventId = expect.stringMatching(new RegExp(`^retention-gap:${STREAM}:[0-9a-f-]{36}$`))
     expect(notifier.written.map((written) => written.eventId)).toEqual([gapEventId, message.id])
     const notices = notifier.written.filter((written) => written.status === true)
     expect(notices).toHaveLength(1)
@@ -3341,7 +3343,7 @@ it("retention gap: stream recreation at same floor produces different eventId", 
     await waitFor(async () => registrations.length > before, "new stream registration completed")
 
     await waitFor(async () => held.written.length >= 3, "new stream gap status written")
-    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2")
+    expect(held.written[2]?.eventId).toBe("retention-gap:stream-2:150")
     expect(held.written[2]?.eventId).not.toBe(held.written[0]?.eventId)
 
     held.pending[2]?.resolve()
@@ -3488,7 +3490,7 @@ it("retention gap: stream switch clears deferredGapStatus so stale status does n
       (row) => row.status === true && row.eventId === "retention-gap:stream-1:150",
     )
     expect(statusRows).toHaveLength(1)
-    expect(held.written.indexOf(statusRows[0]!)).toBe(0)
+    expect(held.written[0]).toBe(statusRows[0])
 
     const postSwitchStatus = held.written
       .slice(beforeSwitch)
@@ -3622,10 +3624,7 @@ it("retention gap: same-stream deferred gap status retries at next enqueue and c
       reply: "_INBOX.same",
     })
 
-    await waitFor(
-      async () => held.written.length > beforeEnqueue,
-      "deferred gap status write",
-    )
+    await waitFor(async () => held.written.length > beforeEnqueue, "deferred gap status write")
     held.pending[held.pending.length - 1]?.resolve()
 
     await waitFor(
@@ -3643,14 +3642,18 @@ it("retention gap: same-stream deferred gap status retries at next enqueue and c
     )
     expect(statusRows).toHaveLength(2)
 
-    const rejectedIndex = held.written.indexOf(statusRows[0]!)
-    const acceptedIndex = held.written.indexOf(statusRows[1]!)
+    const [rejected, accepted] = statusRows
+    if (!rejected || !accepted) throw new Error("expected both attempts to display the gap")
+    const rejectedIndex = held.written.indexOf(rejected)
+    const acceptedIndex = held.written.indexOf(accepted)
     expect(rejectedIndex).toBe(0)
     expect(acceptedIndex).toBeGreaterThan(rejectedIndex)
 
     const messageRows = held.written.filter((row) => row.eventId === message.id)
     expect(messageRows).toHaveLength(1)
-    const messageIndex = held.written.indexOf(messageRows[0]!)
+    const delivered = messageRows[0]
+    if (!delivered) throw new Error("expected the message after the gap")
+    const messageIndex = held.written.indexOf(delivered)
     expect(messageIndex).toBeGreaterThan(acceptedIndex)
 
     session.observe({ kind: "turn-start", turnId: "deferred-gap-turn" })
@@ -3700,14 +3703,17 @@ it("retention gap: same-stream re-registration does not duplicate deferred", asy
     session.capabilitiesChanged()
     await waitFor(async () => registrations.length >= 2, "re-registration")
     await waitFor(
-      async () => held.written.some(
-        (row) => row.status === true && row.eventId === "retention-gap:stream-1"
-          && held.written.indexOf(row) > 0,
-      ),
+      async () =>
+        held.written.some(
+          (row) =>
+            row.status === true &&
+            row.eventId === "retention-gap:stream-1:150" &&
+            held.written.indexOf(row) > 0,
+        ),
       "retell gap status from re-registration",
     )
     const retellIdx = held.written.findIndex(
-      (row, i) => i > 0 && row.status === true && row.eventId === "retention-gap:stream-1",
+      (row, i) => i > 0 && row.status === true && row.eventId === "retention-gap:stream-1:150",
     )
     held.pending[retellIdx]?.resolve()
     await settled()
@@ -3735,7 +3741,7 @@ it("retention gap: same-stream re-registration does not duplicate deferred", asy
     )
     expect(statusRows).toHaveLength(2)
     expect(statusRows[0]?.eventId).toBe("retention-gap:stream-1:150")
-    expect(statusRows[1]?.eventId).toBe("retention-gap:stream-1")
+    expect(statusRows[1]?.eventId).toBe("retention-gap:stream-1:150")
 
     const messageRows = held.written.filter((row) => row.eventId === message.id)
     expect(messageRows).toHaveLength(1)
@@ -3784,10 +3790,7 @@ it("retention gap: late successful deferred retry after higher same-stream floor
       raw: message.raw,
       reply: "_INBOX.trigger",
     })
-    await waitFor(
-      async () => held.written.length >= 2,
-      "deferred gap status write held",
-    )
+    await waitFor(async () => held.written.length >= 2, "deferred gap status write held")
     expect(held.written[1]?.status).toBe(true)
     expect(held.written[1]?.eventId).toBe("retention-gap:stream-1:150")
 
@@ -3803,15 +3806,13 @@ it("retention gap: late successful deferred retry after higher same-stream floor
     )
     const msgIdx = held.written.findIndex((row) => row.eventId === message.id)
     held.pending[msgIdx]?.resolve()
-    await waitFor(
-      async () => nats.repliesOn("_INBOX.trigger").includes("done"),
-      "message done",
-    )
+    await waitFor(async () => nats.repliesOn("_INBOX.trigger").includes("done"), "message done")
 
     await waitFor(
-      async () => held.written.some(
-        (row) => row.status === true && row.eventId === "retention-gap:stream-1:250",
-      ),
+      async () =>
+        held.written.some(
+          (row) => row.status === true && row.eventId === "retention-gap:stream-1:250",
+        ),
       "higher-floor gap notice written",
     )
 

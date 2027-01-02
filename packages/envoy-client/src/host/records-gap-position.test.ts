@@ -39,6 +39,7 @@ describe("relay-position gap field schema validation", () => {
         follows: { "topic-a": NOW - 1000 },
         gap_floor: 150,
         gap_pending: true,
+        waiting_gap: { id: "next-loss", stream: "lost-stream", floor: 300 },
         gap_notice_id: "notice-abc",
       },
       NOW
@@ -52,6 +53,7 @@ describe("relay-position gap field schema validation", () => {
     expect(position).toBeDefined();
     expect(position?.gap_floor).toBe(150);
     expect(position?.gap_pending).toBe(true);
+    expect(position?.waiting_gap).toEqual({ id: "next-loss", stream: "lost-stream", floor: 300 });
     expect(position?.gap_notice_id).toBe("notice-abc");
     expect(position?.resume).toEqual({ stream_id: "stream-1", seq: 42 });
   });
@@ -72,6 +74,7 @@ describe("relay-position gap field schema validation", () => {
     expect(position).toBeDefined();
     expect(position?.gap_floor).toBeUndefined();
     expect(position?.gap_pending).toBeUndefined();
+    expect(position?.waiting_gap).toBeUndefined();
     expect(position?.gap_notice_id).toBeUndefined();
   });
 
@@ -120,6 +123,15 @@ describe("relay-position gap field schema validation", () => {
 
   test("gap_floor: negative number is rejected as damaged", () => {
     const raw = rawRelayPosition({ gap_floor: -1 });
+    const decoded = decodeHostRecord(raw);
+    expect(decoded.kind).toBe("unavailable");
+    if (decoded.kind === "unavailable") {
+      expect(decoded.damaged).toBe(true);
+    }
+  });
+
+  test("waiting gap with a negative floor is rejected as damaged", () => {
+    const raw = rawRelayPosition({ waiting_gap: { id: "next-loss", floor: -1 } });
     const decoded = decodeHostRecord(raw);
     expect(decoded.kind).toBe("unavailable");
     if (decoded.kind === "unavailable") {

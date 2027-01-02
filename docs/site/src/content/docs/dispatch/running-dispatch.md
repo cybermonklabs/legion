@@ -543,6 +543,14 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/).
 
+## Comparing a new question with earlier answers
+
+Before `dispatch ask` creates a question, Dispatch can compare it with the questions that a person already answered, and refuse a likely repeat ([Comparing a new question with earlier answers](/legion/dispatch/server/ask-comparison/)).
+It is off until you set its model group, `DISPATCH_ASK_COMPARE_MODEL_*`, and on whenever it is set.
+The group takes the same settings as the one of [Rewrite and Define](#rewrite-and-define), and a group set in part stops Dispatch from starting.
+To switch the comparison off, unset the group and restart Dispatch.
+Where only this group uses the keyless Azure sign-in, unset the sign-in too, because Dispatch does not start with one that nothing uses.
+
 ## Command-bar runs
 
 Dispatch stores command-bar runs separately from short answers.
@@ -1087,7 +1095,9 @@ request it writes a request line for, labelled `method`, `route` and `code`: fro
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
 upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
 mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
-pattern the request line names, or `unmatched` or `refused`. `code` is the status class, `1xx` to
+pattern the request line names, or `unmatched` or `refused`. A comparison of a question, which is a
+dry run of its create, is counted under that pattern with `?dry_run=true` at its end, where
+the request line has `dry_run` set to true instead. `code` is the status class, `1xx` to
 `5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`
 and one whose handler panicked as `5xx`. Those two read the request as its handler left it, so
 they reach a reply; an answer that streams keeps the class it was counted under at its first byte.
@@ -1111,6 +1121,7 @@ A wait that grows on `requests` while `dispatch_db_pool_in_use_conns` stands at 
 It compares the clock of the server that committed the event with the clock of the server that delivered it, so keep the servers' clocks in step.
 A delivery counts above every bucket when the event's commit time did not arrive within 60 seconds, or before the server stopped, and `envoy_dispatch_live_delivery_unstamped_total` counts it too.
 A server can count such a delivery up to two minutes after it was made, so read both counts two minutes after the last delivery that you want to judge.
+A project's controller feed waits in Dispatch while no session holds the controller's role, and its delivery counts with that whole wait: after such an absence the 99th percentile of `bus` can read 60 seconds with no fault in the server.
 Commit times are lost while a server's Postgres listener reconnects, so when that counter grows, the slow deliveries can have been fast.
 The commands `project-owner`, `migrate`, `backfill-block-ids`, `backfill-anchor-blocks`, `restore-answered-asks` and `convert-decisions` send no commit times, so deliveries of the events that they write can raise that counter too.
 `envoy_dispatch_live_delivery_untimed_total` counts the deliveries that the histogram lacks, labelled `path` and `reason`: `replay`, an event that committed before its page subscribed; `no_bus_answer`, an event whose last acknowledgement by the bus has no known time, because the bus refused its sends, an earlier attempt had made them, one of its deliveries settled with nothing sent, another was made or still to be made apart from it, as a person's Retry is, or a copy of it went through Envoy's role service, which does not say when the bus acknowledged it; or `before_commit`, a delivery that the clocks put before its commit.
@@ -2074,8 +2085,7 @@ This version does none of the work that they finish, and reads what that work wr
 
 This version reads how far the delivery of an event is from `event_delivery_state` alone, and copies nothing there from older events.
 Where that copy has not ended, the migration `20270101185000_event_delivery_state_only` fails with `event <id> has no row in event_delivery_state` and changes nothing.
-Going back to an earlier release that has the table `event_delivery_rollout` needs no step.
-Going back further needs the steps under [Event delivery state](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#event-delivery-state) first, or the outbox of that release can record nothing.
+Going back to an earlier release that the [rollback floor](/legion/dispatch/server/processes/#running-more-than-one-process) allows needs no step for the delivery state.
 
 A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
 

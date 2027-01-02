@@ -845,12 +845,12 @@ describe("a replay notice", () => {
     const recordedHeld = noticeRecords.length;
     const held = [{ id: "notice-1", content: "retention gap", once: false }];
 
-    frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
-    frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
     expect(noticeRecords).toHaveLength(recordedHeld);
     state.settled = true;
     frames.handBackWithdrawn();
-    frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["stream recreated", "retention gap"]);
@@ -893,7 +893,7 @@ describe("a replay notice", () => {
         state.session = session;
         frames.releaseOtherSessions(session);
       }
-      frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
+      frames.restoreNotices({ held, handed: new Set() });
       frames.handBackWithdrawn();
     };
     frames.sendNotice("retention gap", LOSS);
@@ -923,7 +923,7 @@ describe("a replay notice", () => {
   test("of one loss that is restored from its entry waits for its row again, whatever its id looks like", async () => {
     const { frames, notices, noticeRecords } = harness();
     const saved = { id: LOSS, content: "retention gap", once: true };
-    frames.restoreNotices({ held: [saved], handed: new Set(), gapNoticeIds: new Set() });
+    frames.restoreNotices({ held: [saved], handed: new Set() });
     frames.handBackWithdrawn();
     expect(notices).toEqual(["retention gap"]);
     expect(noticeRecords).toEqual([]);
@@ -937,13 +937,13 @@ describe("a replay notice", () => {
     const held = [{ id, content: "retention gap", once: false }];
 
     state.session = "s2";
-    frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
-    frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
     frames.releaseOtherSessions("s2");
     state.settled = true;
     frames.handBackWithdrawn();
     expect(notices).toEqual(["retention gap"]);
-    frames.restoreNotices({ held, handed: new Set(), gapNoticeIds: new Set() });
+    frames.restoreNotices({ held, handed: new Set() });
     frames.handBackWithdrawn();
 
     expect(notices).toEqual(["retention gap"]);

@@ -99,10 +99,8 @@ function writtenNoticeIds(entries: readonly unknown[]): readonly string[] {
     if (e.customType !== "envoy-message") continue;
     const details = e.details;
     if (typeof details !== "object" || details === null) continue;
-    const d = details as Record<string, unknown>;
-    if (d.localNotice === true && typeof d.noticeId === "string") {
-      ids.push(d.noticeId);
-    }
+    const id = detailNoticeId(details);
+    if (id !== undefined) ids.push(id);
   }
   return ids;
 }
@@ -115,7 +113,10 @@ function gapDeliveries(
 
 function detailNoticeId(details: unknown): string | undefined {
   if (typeof details !== "object" || details === null) return undefined;
-  const id = (details as Record<string, unknown>).noticeId;
+  if (Reflect.get(details, "localNotice") !== true) return undefined;
+  const identity: unknown = Reflect.get(details, "envoyIdentity");
+  if (typeof identity !== "object" || identity === null) return undefined;
+  const id: unknown = Reflect.get(identity, "eventId");
   return typeof id === "string" ? id : undefined;
 }
 
@@ -142,6 +143,7 @@ test("gap fields survive a filesystem round-trip through JSONL write, disk read 
       follows: { "topic-fs": now - 10_000 },
       gap_floor: 200,
       gap_pending: true,
+      waiting_gap: { id: "next-loss", stream: "lost-stream", floor: 300 },
       gap_notice_id: "notice-disk-round-trip",
     },
     now
@@ -166,6 +168,7 @@ test("gap fields survive a filesystem round-trip through JSONL write, disk read 
   expect(position?.resume).toEqual({ stream_id: "gap-disk-stream", seq: 42 });
   expect(position?.gap_floor).toBe(200);
   expect(position?.gap_pending).toBe(true);
+  expect(position?.waiting_gap).toEqual({ id: "next-loss", stream: "lost-stream", floor: 300 });
   expect(position?.gap_notice_id).toBe("notice-disk-round-trip");
   expect(position?.follows).toEqual({ "topic-fs": now - 10_000 });
 });
@@ -326,7 +329,102 @@ test("later relay-position without gap updates the position after a gap record i
   expect(position?.follows).toEqual({ "topic-seq": now - 5_000 });
 });
 
+async function positionAfterLoss(consumer: string) {
+  const session = randomUUID();
+  const binding: Binding = { sessionId: session, journalId: session };
+  const first = journalEntry(
+    binding,
+    hostRecord(
+      binding,
+      "relay-position",
+      {
+        consumer: "one",
+        sequence: 150,
+        follows: { topic: 1 },
+        gap_floor: 150,
+        gap_pending: true,
+        gap_notice_id: "old-notice",
+        waiting_gap: { id: "old-receipt", stream: "one", floor: 150 },
+      },
+      10
+    )
+  );
+  const next = journalEntry(
+    binding,
+    hostRecord(
+      binding,
+      "relay-position",
+      {
+        consumer,
+        sequence: 150,
+        ...(consumer === "one" ? { follows: { topic: 1 }, gap_floor: 150 } : {}),
+      },
+      11
+    ),
+    first.id
+  );
+  const file = await writeJournal(`recovered-${consumer}`, [first, next]);
+  const entries = await readJournalEntries(file);
+  const records = entries.flatMap((entry) => hostRecordsFromEntry(entry) ?? []);
+  expect(records).toHaveLength(2);
+  const projected = projectRecords(binding, records as readonly HostRecord[]);
+  if (projected.kind !== "found") throw new Error("could not reopen the relay positions");
+  return savedFollows(projected.value).position;
+}
+
+test("gap fields come from the newest matching entry, not independently", async () => {
+  expect(await positionAfterLoss("one")).toEqual({
+    resume: { stream_id: "one", seq: 150 },
+    follows: { topic: 1 },
+    gap_floor: 150,
+  });
+});
+
+test("stream switch clears gap state from earlier stream", async () => {
+  expect(await positionAfterLoss("two")).toEqual({
+    resume: { stream_id: "two", seq: 150 },
+    follows: { topic: 1 },
+  });
+});
+
 describe("gap notice recovery from disk", () => {
+  test(
+    "binding a stream keeps the notice until a row for it reaches the journal",
+    inRow(async () => {
+      const binding: Binding = { sessionId: SESSION, journalId: SESSION };
+      const first = await bootConsumer("bind-stream", {
+        losesRow: (message) => message.content.includes("no longer holds some messages"),
+      });
+      const inbox = first.relay(7, peer("first-bound"), { gap: true });
+      await until(
+        "the first frame",
+        rowProbe(() => first.replies(inbox).includes("done"))
+      );
+      await first.tick();
+      await first.stop();
+      const path = await writeJournal("bind-stream", first.entries() as readonly JournalRow[]);
+      const entries = await readJournalEntries(path);
+      const position = projectPosition(binding, entries);
+      expect(position?.resume).toEqual({ stream_id: STREAM, seq: 7 });
+      expect(writtenNoticeIds(entries)).toEqual([]);
+      const held = noticeData(entries);
+      expect(held).toHaveLength(1);
+      expect(held[0]?.id).toBe(`retention-gap:${STREAM}:6`);
+
+      const next = await bootConsumer("bound-again", { entries });
+      await next.tick();
+      expect(gapDeliveries(next.fixture.deliveries)).toHaveLength(1);
+      await next.stop();
+      const saved = await writeJournal("bound-again", next.entries() as readonly JournalRow[]);
+      const reopened = await readJournalEntries(saved);
+      expect(writtenNoticeIds(reopened)).toEqual([held[0]?.id]);
+      const last = await bootConsumer("bound-last", { entries: reopened });
+      await last.tick();
+      expect(gapDeliveries(last.fixture.deliveries)).toHaveLength(0);
+      await last.stop();
+    })
+  );
+
   test(
     "a gap notice recorded in a streaming session is retold from disk with the same notice ID",
     inRow(async () => {
@@ -361,7 +459,10 @@ describe("gap notice recovery from disk", () => {
       )!;
       expect(delivery.display).toBe(true);
       expect(delivery.details).toEqual(
-        expect.objectContaining({ localNotice: true, noticeId: savedNotice.id })
+        expect.objectContaining({
+          localNotice: true,
+          envoyIdentity: expect.objectContaining({ eventId: savedNotice.id }),
+        })
       );
       expect(delivery.options).toEqual(expect.objectContaining({ triggerTurn: false }));
 
@@ -474,10 +575,13 @@ describe("gap notice with consumer_start and saved resume", () => {
 
       const displayedId = detailNoticeId(delivery.details);
       if (displayedId === undefined || displayedId.length === 0) {
-        throw new Error("the displayed gap notice must carry a nonempty noticeId");
+        throw new Error("the displayed gap notice must carry its event id");
       }
       expect(delivery.details).toEqual(
-        expect.objectContaining({ localNotice: true, noticeId: displayedId })
+        expect.objectContaining({
+          localNotice: true,
+          envoyIdentity: expect.objectContaining({ eventId: displayedId }),
+        })
       );
 
       const firstEntries = first.entries();
@@ -489,8 +593,7 @@ describe("gap notice with consumer_start and saved resume", () => {
         throw new Error("disk projection must produce a position after a gap response");
       }
       expect(diskPosition.gap_floor).toBe(9);
-      expect(diskPosition.gap_pending).toBe(true);
-      expect(diskPosition.gap_notice_id).toBe(displayedId);
+      expect(noticeData(diskEntries).map(({ id }) => id)).toEqual([displayedId]);
       expect(diskPosition.resume).toEqual({ stream_id: STREAM, seq: 9 });
 
       await first.tick();

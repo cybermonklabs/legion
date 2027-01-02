@@ -1,15 +1,17 @@
-import { readFileSync, cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs"
-import { readFile, readdir, stat } from "node:fs/promises"
-import { join } from "node:path"
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"
+import { readdir, readFile, stat } from "node:fs/promises"
 import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { marksOf, readCardMarks } from "@legion/envoy-client/host/card-correlation"
+import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import { runningBunFirst } from "@legion/test-fixtures/bun-child-environment"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { until } from "@legion/test-fixtures/wait"
-import { readCardMarks, marksOf } from "@legion/envoy-client/host/card-correlation"
-import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity"
 import type { Server } from "bun"
+import { writtenRow } from "../src/claude-rows"
+import { processStartedLater } from "../src/codex/codex-process-reads"
 import {
   type CodexSessionRecord,
   codexSessionRecordFile,
@@ -17,10 +19,8 @@ import {
   recordOfProcess,
   sharedCodexRecordFile,
 } from "../src/codex/codex-session-record"
-import { processStartedLater } from "../src/codex/codex-process-reads"
 import { buildPlugin } from "./plugin-build"
 import { recordReferenceEvidence } from "./real-answers-harness"
-import { writtenRow } from "../src/claude-rows"
 import { codexDisplayedCardTexts } from "./retention-turn-check"
 
 export const WAIT_MS = 60_000
@@ -494,9 +494,10 @@ export function readGapNoticeCardMarks(transcriptText: string): readonly string[
     throw new Error("MISSING_CARD_MARKS: no gap notice in displayed transcript content")
   if (displayCount > 1)
     throw new Error(`DUPLICATE_CARD_MARKS: ${displayCount} displayed gap notices, expected one`)
-  if (found.length === 0)
+  const marks = found[0]
+  if (marks === undefined)
     throw new Error("MISSING_CARD_MARKS: displayed gap notice has no card marks")
-  return found[0]!
+  return marks
 }
 
 export function verifyGapCardIdentity(
