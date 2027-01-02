@@ -1374,6 +1374,31 @@ for (const width of [1440, 390]) {
   });
 }
 
+test.describe("1440 px, by touch", () => {
+  test.use({ hasTouch: true });
+
+  // SLOW(>=2s): one request of two documents seeded, each with three versions, and one card read.
+  test("the tabs of two documents and the choice of a version under them each keep 8 px of their own to press", async ({
+    page,
+  }) => {
+    const { askId } = await seedTwoDocuments();
+    const card = await openCard(page, 1440, askId);
+    const tab = card.getByRole("tablist", { name: "Document shown" }).getByRole("tab").first();
+    const picker = card.locator("[data-approval-version]");
+    await expect(picker).toHaveText("Version 3");
+    const over = await boxOf(tab, "the first tab");
+    const under = await boxOf(picker, "the version choice");
+    const x = Math.max(over.left, under.left) + 12;
+    const reaches = (part: Locator, y: number) =>
+      part.evaluate((face, at) => face.contains(document.elementFromPoint(at.x, at.y)), { x, y });
+    expect({
+      tab: await reaches(tab, over.bottom + 7),
+      version: await reaches(picker, under.top - 7),
+    }).toEqual({ tab: true, version: true });
+    expect(under.top - over.bottom, "the gap between the two").toBe(16);
+  });
+});
+
 for (const { hasTouch, height, width } of [
   { hasTouch: false, height: 900, width: 1440 },
   { hasTouch: true, height: 664, width: 390 },

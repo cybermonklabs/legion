@@ -34,7 +34,10 @@ export function DocumentTabs({
   if (documents.length < 2) return null;
   return (
     <Tabs value={shown}>
-      <TabList aria-label={REQUEST_DOCUMENTS_LABEL} className="mb-2 border-b-0">
+      <TabList
+        aria-label={REQUEST_DOCUMENTS_LABEL}
+        className="mb-2 border-b-0 xl:any-pointer-coarse:mb-4"
+      >
         {documents.map((document) => {
           const version = ` v${document.artifact_id === shown ? (shownVersion ?? document.version) : document.version}`;
           return (
