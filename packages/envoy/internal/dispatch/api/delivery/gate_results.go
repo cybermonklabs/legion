@@ -34,7 +34,7 @@ type GateReader struct {
 	worker     *conflicts.Client
 	contentsMu sync.Mutex
 	contents   map[string]gateContentsToken
-	faults     map[string]error
+	testHooks  gateReaderTestHooks
 }
 
 type gateContentsToken struct {
@@ -110,7 +110,7 @@ func (g *GateReader) resultsAtOnce(ctx context.Context, issueKey, head, repo, ba
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
 	gate := newCIGate(repo, number)
-	body, _, err := Of(g.S).ReadIssueChecks(counted, issueKey, head, false, gate, nil)
+	body, _, err := Of(g.S).ReadIssueChecks(counted, issueKey, head, gate)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -221,16 +221,13 @@ func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, 
 }
 
 func (g *GateReader) pullHeadsOf(ctx context.Context, row delivery.AttributedHead) (map[string]bool, error) {
-	if err := g.faults["former heads"]; err != nil {
-		return nil, err
-	}
 	rows, err := g.S.Deps.Store.Pool.Query(ctx, `select head_sha from pull_request_former_heads
 		where lower(repo) = any(check_states_repo_spellings($1)) and number = $2`, row.RowRepo(), row.Number)
 	if err != nil {
 		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
 	}
 	former, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	if err = g.testHooks.runAfterRead("former heads", err); err != nil {
 		return nil, fmt.Errorf("read the former heads of %s#%d: %w", row.RowRepo(), row.Number, err)
 	}
 	heads := map[string]bool{strings.ToLower(row.HeadSHA): true}
@@ -289,7 +286,7 @@ func (g *GateReader) carryManualChecks(ctx context.Context, issue, repo, base, h
 			continue
 		}
 		delete(observed, prior)
-		previous, _, err := Of(g.S).ReadIssueChecks(ctx, issue, prior, false, &checkkit.CiGate{}, nil)
+		previous, _, err := Of(g.S).ReadIssueChecks(ctx, issue, prior, &checkkit.CiGate{})
 		if err != nil {
 			return err
 		}
@@ -367,10 +364,7 @@ func (g *GateReader) storedGateHead(ctx context.Context, issueKey, repo string, 
 	if err == nil {
 		heads, err = claims.Heads(ctx, g.S, issueKey, heads)
 	}
-	if err == nil {
-		err = g.faults["stored heads"]
-	}
-	if err != nil {
+	if err = g.testHooks.runAfterRead("stored heads", err); err != nil {
 		return delivery.AttributedHead{}, err
 	}
 	for i := range heads {
@@ -524,7 +518,7 @@ func gateResultsOf(atHead []displaymodel.CheckBlock, applicable []string, known 
 
 func restsOnCI(check displaymodel.CheckBlock) bool {
 	return checkkit.ValidCICheck(check, slices.ContainsFunc(check.Results, func(result displaymodel.CheckResult) bool {
-		return !result.CIAbsent && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
+		return checkkit.OrdinaryResult(result) && !strings.HasPrefix(result.ID, core.CiResultIDPrefix)
 	}))
 }
 

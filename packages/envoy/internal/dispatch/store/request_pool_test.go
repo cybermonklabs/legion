@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -22,6 +24,7 @@ import (
 
 const probeRule ownerrule.Rule = "a rule of this test"
 const probeRows = `select coalesce(array_agg(id order by id), '{}') from rls_probe`
+const probeLock = `lock table rls_probe in row share mode`
 
 func openRequestProbe(t *testing.T) (*Store, *Pool) {
 	t.Helper()

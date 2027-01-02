@@ -145,6 +145,7 @@ type GitHub struct {
 	servePulls                                     bool
 	pullReads                                      []PullRead
 	pullGates                                      map[int]chan struct{}
+	refusedPullState                               map[int]bool
 	queueFailures                                  int
 	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
@@ -447,6 +448,16 @@ func (g *GitHub) ServePullReads() {
 
 // Edit changes pull request n as the fake answers it, as a change on GitHub that sends no event.
 func (g *GitHub) Edit(n int, change func(*Pull)) { g.update(n, change) }
+
+// RefusePullState makes GitHub refuse the GraphQL state of pull request n until cleared.
+func (g *GitHub) RefusePullState(n int, refuse bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.refusedPullState == nil {
+		g.refusedPullState = make(map[int]bool)
+	}
+	g.refusedPullState[n] = refuse
+}
 
 // HoldPullReads holds each REST read of pull request n, once the fake has recorded it
 // (PullReads), until release is called or the read's request ends.
@@ -992,44 +1003,6 @@ func (h *Harness) Dependents(issue, project string, n int) {
 	h.Exec(`alter table issues enable trigger issues_embeddings_enqueue, enable trigger search_coverage_issues_rows`)
 }
 
-// DeliverRuleset delivers a change of a ruleset as the readiness App's webhook relays it
-// (contracts.GithubReadinessEnvelope) to the intake (delivery.ApplyWindowEnvelope): Repo's own
-// ruleset, or, with org, a ruleset of Repo's owner, which names no repository. The delivery carries
-// no rules. It fails the test unless the delivery wakes the evaluator for Repo
-// (mergewindow.MergeWindowChannel).
-func (h *Harness) DeliverRuleset(org bool) {
-	h.t.Helper()
-	ctx := h.t.Context()
-	owner, name, _ := strings.Cut(Repo, "/")
-	body := map[string]any{"action": "edited", "repository_ruleset": map[string]any{"id": float64(71), "target": "branch"}}
-	if org {
-		body["organization"] = map[string]any{"login": owner}
-	} else {
-		body["repository"] = map[string]any{"full_name": Repo, "name": name, "owner": map[string]any{"login": owner}}
-	}
-	e, ok := contracts.GithubReadinessEnvelope(contracts.GithubEnvelopeInput{Event: "repository_ruleset",
-		Delivery: "ruleset-delivery", EventID: "ruleset-event", TraceID: "ruleset-trace", Body: body})
-	if !ok {
-		h.t.Fatal("the ruleset delivery made no readiness envelope")
-	}
-	listener, err := h.Store.Pool.Listener(ctx)
-	if err != nil {
-		h.t.Fatal(err)
-	}
-	defer func() { _ = listener.Close(context.WithoutCancel(ctx)) }()
-	if _, err := listener.Exec(ctx, "listen "+mergewindow.MergeWindowChannel); err != nil {
-		h.t.Fatal(err)
-	}
-	if err := delivery.ApplyWindowEnvelope(ctx, h.Store.Pool, []string{Repo}, e); err != nil {
-		h.t.Fatalf("apply the ruleset delivery on %s: %v", e.Topic, err)
-	}
-	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if _, err := listener.WaitForNotification(wait); err != nil {
-		h.t.Fatalf("the ruleset delivery on %s woke no decision of %s: %v", e.Topic, Repo, err)
-	}
-}
-
 // SettleRulesetWake moves each ruleset wake of Repo an hour back, past its settle margin
 // (mergewindow.RulesSettle), as if the margin had passed: a readiness read and a record of the
 // rules after it are then current.
@@ -1405,6 +1378,16 @@ func (h *Harness) PushMain(before, after string) {
 	h.GitHub.base = after
 	h.GitHub.mu.Unlock()
 	h.Deliver(map[string]any{"kind": "push", "ref": "refs/heads/main", "before": before, "after": after})
+}
+
+// MoveMain moves the head of the default branch that the fake GitHub answers to head and delivers
+// no push. For a repository that the merge window does not read, Dispatch records no head of that
+// branch from its pushes, so a test of one needs none.
+func (h *Harness) MoveMain(head string) {
+	h.t.Helper()
+	h.GitHub.mu.Lock()
+	h.GitHub.base = head
+	h.GitHub.mu.Unlock()
 }
 
 // MergeGroup delivers the checks GitHub asks of a merge group at head.
@@ -2011,6 +1994,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	g.graphQLQueries = append(g.graphQLQueries, body.Query)
 	data := map[string]any{"rateLimit": map[string]any{"cost": 1, "remaining": 4999}}
 	var errs []any
+	refuse := func(path ...any) {
+		errs = append(errs, map[string]any{
+			"type": "FORBIDDEN", "message": "Resource not accessible by integration", "path": path,
+		})
+	}
 	switch {
 	case strings.Contains(body.Query, "mergeQueue"):
 		if g.queueFailures > 0 {
@@ -2038,6 +2026,10 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 		end := min(start+100, len(pulls))
 		nodes := make([]any, end-start)
 		for i, p := range pulls[start:end] {
+			if g.refusedPullState[p.Number] {
+				refuse("repository", "pullRequests", "nodes", i)
+				continue
+			}
 			nodes[i] = g.node(p, body.Query)
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo,
@@ -2058,6 +2050,11 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			alias := fmt.Sprintf("p%d", i)
+			if g.refusedPullState[int(n)] {
+				repository[alias] = nil
+				refuse("repository", alias)
+				continue
+			}
 			if p, found := g.pulls[int(n)]; found {
 				repository[alias] = g.node(p, body.Query)
 				continue

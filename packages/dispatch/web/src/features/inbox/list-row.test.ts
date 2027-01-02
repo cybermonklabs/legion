@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { MyReplyRow } from "../../api/types";
+import type { MyReplyRow } from "@legion/contracts";
 import { agentRow, replyRow } from "../threads/replies-fixture";
 import { answerEntry, answeredAsk, dismissedAskThread } from "./done-fixture";
 import { type InboxListRow, rowId, rowStatus, rowType } from "./list-row";
@@ -23,7 +23,7 @@ test.each([
   ],
   ["an ask's thread with no ask type", "question", replyRow("t", { kind: "ask" })],
   ["a comment thread", "comment", replyRow("t", { kind: "comment" })],
-  ["an issue message thread", "message", replyRow("t", { kind: "message" })],
+  ["an issue message thread", "comment", replyRow("t", { kind: "message" })],
   ["a direct message thread", "agent", agentRow("t")],
 ] as const)("%s is typed %p", (_name, type, thread) => {
   expect(rowType(threadRow(thread))).toBe(type);

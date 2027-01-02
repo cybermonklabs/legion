@@ -40,7 +40,7 @@ import (
 
 func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
 	httpanswer.DeclareReadBound(w, referencesReadBound)
-	actor, human, ok := s.AdmittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -64,7 +64,7 @@ func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
 	if nodeOnly {
 		core.NoteReadShape(r.Context(), core.ReadShape{Members: []core.ReadShapeMember{{Name: "view", Value: "node"}}})
 	}
-	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, human, nodeOnly)
+	answer, ok := s.readReferences(w, r, actor, query, ref, unknownKinds, nodeOnly)
 	if !ok {
 		return
 	}
@@ -72,7 +72,7 @@ func (s *Server) getReferences(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readReferences(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, human, nodeOnly bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, query refs.Query, ref text.Ref, unknownKinds []string, nodeOnly bool,
 ) (GraphReferencesRead, bool) {
 	r = core.RequestWithViewer(r, caller)
 	who, err := s.GraphReader(r.Context(), caller)
@@ -81,13 +81,23 @@ func (s *Server) readReferences(
 		return GraphReferencesRead{}, false
 	}
 	if query.Direction == "in" {
-		resolved, ok := s.wholeReference(w, r, ref, who, human)
+		resolved, ok := s.wholeReference(w, r, ref, who)
 		if !ok {
 			return GraphReferencesRead{}, false
 		}
 		ref = resolved
 		target, _ := refs.TargetOf(ref)
 		query.Kind, query.ID = target.Kind, target.ID
+	}
+	if query.Kind == graphstore.KindComment || query.Kind == graphstore.KindMessage {
+		owner, err := s.confirmedSuccessorOwner(r, who, query.ID)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return GraphReferencesRead{}, false
+		}
+		if owner != "" {
+			r = r.WithContext(refs.WithConfirmedSuccessorOf(r.Context(), owner))
+		}
 	}
 	var node model.GraphNode
 	if ref.Kind == "block" && query.Kind != graphstore.KindLensBlock {
@@ -198,7 +208,7 @@ func projectStatusReference(node *model.GraphNode, sees func(string) bool) {
 	}
 }
 
-func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor, human bool) (text.Ref, bool) {
+func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text.Ref, who model.Actor) (text.Ref, bool) {
 	block := ref.Kind == "block" && ref.Item == ""
 	kind, scope, written, ok := refs.PrefixScope(mentions.Prefix{Ref: ref, Block: block})
 	if !ok || !mentions.IsIDPrefix(written) {
@@ -209,8 +219,9 @@ func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 		s.WriteHandlerError(w, r, err)
 		return ref, false
 	}
-	viewer := refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects, Documents: true}
-	whole, err := s.WholeID(r.Context(), s.Deps.Store.Pool, kind, scope, written, who, viewer)
+	person, _ := refs.DirectPostReader(who)
+	viewer := refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects, Documents: true}
+	whole, err := s.RequestWholeID(r, kind, scope, written, who, viewer)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return ref, false
@@ -229,7 +240,7 @@ func (s *Server) wholeReference(w http.ResponseWriter, r *http.Request, ref text
 const sourceQuestionsVary = "Cookie"
 
 func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
-	actor, human, ok := s.AdmittedCaller(w, r)
+	actor, _, ok := s.AdmittedCaller(w, r)
 	if !ok {
 		return
 	}
@@ -270,7 +281,7 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id, human)
+	answer, tagState, ok := s.readQuestionMapWithTag(w, r, actor, kind, id)
 	if !ok {
 		return
 	}
@@ -286,10 +297,10 @@ func (s *Server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readQuestionMapWithTag(
-	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool,
+	w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string,
 ) (displaymodel.ReferenceQuestions, *core.QuestionMapTagState, bool) {
 	isPrefix := mentions.IsIDPrefix(id)
-	id, ok := s.QuestionSourceID(w, r, caller, kind, id, human)
+	id, ok := s.QuestionSourceID(w, r, caller, kind, id)
 	if !ok {
 		return displaymodel.ReferenceQuestions{}, nil, false
 	}
@@ -497,13 +508,9 @@ func postIsDeleted(ctx context.Context, q store.Queryer, kind refs.ItemKind, ite
 	if kind != refs.ItemComment && kind != refs.ItemMessage {
 		return false, nil
 	}
-	items, _, err := kind.ItemTable()
-	if err != nil {
-		return false, err
-	}
 	var deleted bool
 	if err := q.QueryRow(ctx, `
-		select deleted_at is not null from `+items+` where id = $1
+		select deleted_at is not null from comments where id = $1
 	`, itemID).Scan(&deleted); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -584,11 +591,7 @@ func (s *Server) inReferencesListRead(ctx context.Context, who model.Actor, quer
 	list := graphEdgeList{edges: []refs.Edge{}}
 	err := s.inJITOffRead(ctx, "", func(tx pgx.Tx) error {
 		var err error
-		read := refs.Edges
-		if query.Within {
-			read = refs.EdgesWithin
-		}
-		if list.edges, err = read(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
+		if list.edges, err = refs.Edges(ctx, oneTripTx{Tx: tx, pool: s.Deps.Store.Pool}, who, query); err != nil {
 			return err
 		}
 		if err = list.readExcerpts(ctx, tx, who, query); err != nil || !trees {
@@ -616,7 +619,7 @@ func (list *graphEdgeList) readExcerpts(ctx context.Context, tx pgx.Tx, who mode
 	return nil
 }
 
-func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string, human bool) (string, bool) {
+func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller model.Actor, kind, id string) (string, bool) {
 	if !mentions.IsIDPrefix(id) {
 		return id, true
 	}
@@ -626,7 +629,8 @@ func (s *Server) QuestionSourceID(w http.ResponseWriter, r *http.Request, caller
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}
-	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: human, Origins: s.Deps.Origins, Projects: projects})
+	person, _ := refs.DirectPostReader(caller)
+	whole, err := s.AskReads().SourceID(r.Context(), kind, id, caller.Recorded(), refs.Viewer{Human: person, Origins: s.Deps.Origins, Projects: projects})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false

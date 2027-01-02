@@ -1451,8 +1451,6 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 		{name: "a create on the list's path", route: v1List, method: http.MethodPost, target: "/api/v1/issues?project=text-one"},
 		{name: "a search with an unencoded &", route: "/api/v1/search", target: "/api/v1/search?q=text-one&text-two&project=P01"},
 		{name: "a bare search text", route: "/api/v1/search", target: "/api/v1/search?text-one"},
-		{name: "a related check with an unencoded &", route: "/api/v1/projects/{key}/related",
-			target: "/api/v1/projects/P01/related?title=text-one&text-two&text=text-three&text-four"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logged := capture(t)
@@ -1467,6 +1465,39 @@ func TestAnIssueListsLineNamesTheParametersItsQueryUsesAndNoTextOfTheCaller(t *t
 				t.Errorf("access-log line %q carries text of its query", got)
 			}
 			accesslogtest.Timings(t, got)
+		})
+	}
+}
+
+// A list's line names the keys that the decoder noted, and not the query's own text. The line of an
+// issue list's page that is read by a row's place names page_token and no page of a continued list.
+//
+//nolint:paralleltest // its rows swap the line's output (capture, SetOutput).
+func TestAListsLineNamesTheKeysThatItsDecoderNoted(t *testing.T) {
+	for _, row := range []struct {
+		name, route, target string
+		note                func(context.Context)
+		keys, page          string
+	}{
+		{name: "a list", route: "/api/v2/members", target: "/api/v2/members?limit=1&text-one=text-two",
+			note: func(ctx context.Context) { NoteListQuery(ctx, []string{"limit", "offset"}) }, keys: "limit,offset"},
+		{name: "a list asked for nothing", route: "/api/v2/members", target: "/api/v2/members?text-one",
+			note: func(ctx context.Context) { NoteListQuery(ctx, nil) }},
+		{name: "an issue list's page by place", route: "/api/v2/issues", target: "/api/v2/issues?page_token=text-one",
+			note: NotePlacePage, keys: "page_token"},
+		{name: "a later page of a kept list", route: "/api/v2/issues", target: "/api/v2/issues?page_token=text-one",
+			note: func(context.Context) {}, keys: "page_token", page: ContinuationLater},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			Handler(row.route, http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { row.note(r.Context()) }), nil).
+				ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, row.target, nil))
+			got := line(t, logged)
+			keys, _ := valueOf(got, "query_keys")
+			page, _ := valueOf(got, "continuation")
+			if keys != row.keys || page != row.page || strings.Contains(got, "text-") {
+				t.Errorf("access-log line %q names query_keys %q and continuation %q, want %q and %q, and no text of its query", got, keys, page, row.keys, row.page)
+			}
 		})
 	}
 }
@@ -2258,8 +2289,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
+		member{"edit_again_under_lock", text}, member{"edit_runs", number}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
+	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	check := func(t *testing.T, got string, rows []member) {
 		t.Helper()
@@ -2331,10 +2364,18 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		}()
 		check(t, line(t, logged), aborted)
 	})
+	t.Run("a dry run of a new question", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			NoteDryRun(r.Context())
+			NoteComparison(r.Context(), []slog.Attr{slog.Int64("embed_ms", 90), slog.Int64("search_ms", 210), slog.Int64("model_ms", 4100)})
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		check(t, line(t, logged), tried)
+	})
 	t.Run("a person's created request that notes everything it can", func(t *testing.T) {
 		logged := capture(t)
-		const route = "/api/v1/agents/{session_id}/messages"
-		request := httptest.NewRequest(http.MethodPost, "/api/v1/agents/session-0123456789abcdef/messages", nil)
+		const route = "/api/v2/agents/{session_id}/comments"
+		request := httptest.NewRequest(http.MethodPost, "/api/v2/agents/session-0123456789abcdef/comments", nil)
 		request.Header.Set(contracts.DispatchTimingHeader, "1")
 		Handler(route, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			Note(r.Context(), KindUser, "alice")
@@ -2362,6 +2403,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	t.Run("a document edit that reached every step", func(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			StartEdit(r.Context())
 			edit := StartEdit(r.Context())
 			edit.AskOperations(2)
 			edit.AwaitTurn()()
@@ -2371,6 +2413,9 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 			edit.Load()()
 			edit.AskServers()()
 			edit.WroteDocument(9)
+			edit.WorkedAgain(EditReplacedHistory)
+			edit.LoadsUnderLock()
+			edit.LoadsUnderLock()
 			edit.ReleaseLock()
 		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
 		check(t, line(t, logged), edited)

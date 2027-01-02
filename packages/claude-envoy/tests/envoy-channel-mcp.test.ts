@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { rm, stat, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
+import { pathGrant } from "@legion/envoy-client/test/native-modules"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
@@ -161,11 +161,11 @@ test("over MCP the server offers only the Envoy tools, refuses dispatch_ask, poi
         arguments: { issue: "DSP-3", question: "Ship?" },
       }),
     ).rejects.toThrow("Unsupported Envoy tool: dispatch_ask")
-    expect(
-      dispatchRequests.filter(
-        (request) => request !== "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
-      ),
-    ).toEqual([])
+    const sessionOwn = [
+      "GET /api/v2/agents/ses_mcp/unsubscribe-requests",
+      "PATCH /api/v2/agents/ses_mcp",
+    ]
+    expect(dispatchRequests.filter((request) => !sessionOwn.includes(request))).toEqual([])
   } finally {
     await client.close().catch(() => undefined)
     dispatch.stop(true)
@@ -260,13 +260,24 @@ test("the session advertises its delivery modes for a mod that polls and never s
   }
 })
 
-test("a tool call while the start waits for its broker token says what the start waits on", async () => {
+test.each([
+  {
+    what: "its broker token",
+    answer: () => new Response("the broker is away", { status: 503 }),
+    reason: "it waits for this session's broker token, and its stderr says what each trade came to",
+  },
+  {
+    what: "a path that it can use",
+    answer: () => Response.json(pathGrant(fixtureSecret("channel"), { envoy_path: "native" })),
+    reason: "No messages arrive now: this host has no server for Envoy's native path",
+  },
+])("a tool call while the start waits for $what says what the start waits on", async (row) => {
   const broker = Bun.serve({
     port: 0,
     hostname: loopbackHost(),
     fetch: async (request) => {
       await request.text()
-      return new Response("the broker is away", { status: 503 })
+      return row.answer()
     },
   })
   const stateDirectory = await modSocketScratch("claude-envoy-broker-wait-")
@@ -296,18 +307,18 @@ test("a tool call while the start waits for its broker token says what the start
   const { stderr, untilServed } = observeServer(client, transport)
   try {
     await connectedBeforeTheDeadline(client, transport, stderr)
-    await untilServed("the start's wait for the token", () => stderr().includes("trading again"))
-    const said = await toolAnswer(client, "the server's answer to envoy_whoami", {
-      name: "envoy_whoami",
-      arguments: {},
-    }).then(
-      () => {
-        throw new Error("the session started though its broker answers every trade 503")
-      },
-      (error: unknown) => String(error),
-    )
-    expect(said).toContain(
-      "Envoy channel server is still starting: it waits for this session's broker token, and its stderr says what each trade came to",
+    const refusal = (): Promise<string> =>
+      toolAnswer(client, "the server's answer to envoy_whoami", {
+        name: "envoy_whoami",
+        arguments: {},
+      }).then(
+        () => {
+          throw new Error("the session started though no answer of its broker names its path")
+        },
+        (error: unknown) => String(error),
+      )
+    await untilServed("the tool to say what the start waits on", async () =>
+      (await refusal()).includes(`Envoy channel server is still starting: ${row.reason}`),
     )
   } finally {
     await client.close().catch(() => undefined)
@@ -514,82 +525,6 @@ test("a broker token keeper's warning while the start registers leaves the tool 
     expect(answer).not.toContain("broker token")
   } finally {
     held.resolve()
-    await client.close().catch(() => undefined)
-    listener.stop(true)
-    tokens.stop(true)
-    await broker.stop()
-    await rm(stateDirectory, { recursive: true, force: true })
-  }
-})
-
-test("the plugin's token request names no path, and the session opens the relay also where the broker answers native", async () => {
-  const forms: URLSearchParams[] = []
-  const tokens = Bun.serve({
-    port: 0,
-    hostname: loopbackHost(),
-    fetch: async (request) => {
-      forms.push(new URLSearchParams(await request.text()))
-      return Response.json({
-        access_token: fixtureSecret("channel"),
-        issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
-        token_type: "DPoP",
-        expires_in: 900,
-        envoy_path: "native",
-      })
-    },
-  })
-  const broker = new FakeNatsServer({ nonce: "fake-nonce" })
-  const listener = Bun.serve({
-    port: 0,
-    hostname: loopbackHost(),
-    fetch: async (request) => {
-      if (request.method === "DELETE") return new Response(null, { status: 200 })
-      if (new URL(request.url).pathname !== "/v1/interests/subscribe") {
-        return Response.json({ error: "not found" }, { status: 404 })
-      }
-      const read = await readStandinBody(request)
-      if (read.refusal !== undefined) return read.refusal
-      const { session_id, topics } = read.body as { session_id: string; topics: string[] }
-      const delivery = consumerDelivery(session_id)
-      return Response.json({ session_id, machine_id: "test", dir: "/tmp", topics, delivery })
-    },
-  })
-  const stateDirectory = await modSocketScratch("claude-envoy-paths-")
-  const tokenFile = join(stateDirectory, "projected-token")
-  await writeFile(tokenFile, `${fixtureSecret("proj")}\n`)
-  const session = "ses_names_no_path"
-  const client = new Client({ name: "test", version: "0" })
-  const transport = new StdioClientTransport({
-    command: process.execPath,
-    args: [entry],
-    cwd: stateDirectory,
-    env: {
-      PATH: process.env["PATH"] ?? "",
-      HOME: stateDirectory,
-      ENVOY_NATS_URL: broker.url,
-      ENVOY_URL: listener.url.origin,
-      CLAUDE_CODE_SESSION_ID: session,
-      CLAUDE_PLUGIN_DATA: stateDirectory,
-      XDG_RUNTIME_DIR: stateDirectory,
-      NATS_AUTH: "broker",
-      AGENT_SECRETS_URL: tokens.url.origin,
-      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-      AGENT_SECRETS_MACHINE_TOKEN_FILE: tokenFile,
-      ...NO_TRANSPILER_CACHE,
-    },
-    stderr: "pipe",
-  })
-  const { stderr, untilServed } = observeServer(client, transport)
-  try {
-    await connectedBeforeTheDeadline(client, transport, stderr)
-    const naming = (): readonly URLSearchParams[] => forms.filter((form) => form.has("envoy_paths"))
-    await untilServed("the session's token request", () => forms.length > 0)
-    expect(naming()).toEqual([])
-    await untilServed("the session's relay to open", () =>
-      broker.subscribed.includes(deliverSubject(session)),
-    )
-    expect(naming()).toEqual([])
-  } finally {
     await client.close().catch(() => undefined)
     listener.stop(true)
     tokens.stop(true)

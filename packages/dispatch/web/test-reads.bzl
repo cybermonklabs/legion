@@ -6,7 +6,7 @@ _STYLES = ["web/src/styles.css"]
 
 WEB_WIDE_READS = {
     "web/src/__tests__/v2-write-keys.test.ts": ["web/src/", "../contracts/schemas/dispatch-openapi-v2/paths/"],
-    "web/src/features/shell/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
+    "web/src/hooks/keymap.test.ts": ["web/src/", "../proof-editor/src/"],
     "web/src/theme/no-raw-colors.test.ts": ["web/src/"],
     "web/src/theme/text-on-background.test.ts": ["web/src/"],
     "web/src/theme/theme-tokens.test.ts": ["web/src/"],
@@ -23,6 +23,7 @@ WEB_READS = WEB_WIDE_READS | {
     "../test-fixtures/src/row-clock.ts": [],
     "../test-fixtures/src/temporary-directories.ts": [],
     "../test-fixtures/src/timer-record.ts": [],
+    "web/scripts/contributions/render.ts": ["web/scripts/contributions/kinds/"],
     "web/src/__tests__/pmdoc-fixtures.ts": [
         _PMDOC + "fixtures.json",
         _PMDOC + "task-form-live.json",
@@ -37,10 +38,6 @@ WEB_READS = WEB_WIDE_READS | {
     "web/src/features/going/card/useGoingAnswer.test.ts": ["../envoy/going/testdata/answer-text.json"],
     "web/src/features/inbox/AskCard.test.tsx": ["../contracts/fixtures/decision-blocks/"],
     "web/src/features/inbox/inbox-counts.test.ts": [_API + "inbox-counts.json"],
-    "web/src/features/issue-page/plan-filter/gantt-chart.test.ts": [
-        "web/src/features/issue-page/plan-filter/plan-chart-fixture.json",
-        "web/src/features/issue-page/plan-filter/steps-fixtures/",
-    ],
     "web/src/features/issue-page/words-scroll-fixtures.ts": _STYLES,
     "web/src/features/issue/parent-status/status-change-fixtures.ts": [_API + "status-change/"],
     "web/src/features/issue/useIssueDrafts.exploration.test.ts": [],
@@ -84,6 +81,7 @@ WEB_DYNAMIC_READERS = sorted(WEB_WIDE_READS.keys()) + [
     "../test-fixtures/src/host-tools.ts",
     "../test-fixtures/src/remove-trees.ts",
     "../test-fixtures/src/temporary-directories.ts",
+    "web/scripts/contributions/render.ts",
     "web/src/features/push/browser-push.ts",
     "web/src/precompressed-assets.test.ts",
     "web/src/precompressed-assets.ts",

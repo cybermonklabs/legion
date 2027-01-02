@@ -2,9 +2,7 @@ package checkkit
 
 import (
 	"context"
-
 	"fmt"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -82,7 +80,7 @@ func (s *Server) settleCheckDefects(ctx context.Context, issue string, checks []
 				"Its fix is the next change of this issue: a task whose fixes_defect is `%s`, which starts once every current task is done.",
 			failed.CheckBlockID, defect, commit, defect)})
 	}
-	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, notices)
+	events, err := legionkit.AppendTaskNotices(bounded, tx, s.Deps.Events, issue, legionkit.TaskWorkflowActor, notices)
 	if err != nil {
 		return err
 	}

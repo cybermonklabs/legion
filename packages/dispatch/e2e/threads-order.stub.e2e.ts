@@ -11,10 +11,11 @@ import { expect, type Page } from "@playwright/test";
 
 import type { Body } from "../web/src/api/paths";
 import { answers, type Endpoint, UnmodelledRequest } from "./fake/endpoint";
+import { issueEndpoints } from "./fake/endpoints/issues";
 import { shellEndpoints } from "./fake/endpoints/shell";
 import { threadEndpoints } from "./fake/endpoints/threads";
 import { agentSession, askThread, person, project } from "./fake/world";
-import { inboxList, inboxPane, selectedRow } from "./inbox-pane";
+import { inboxList, inboxPane, openFootConversation, selectedRow } from "./inbox-pane";
 import { holdReadMarks, replyRowId, sessionActor, THREAD_SESSION } from "./inbox-threads";
 import { fixtured } from "./stub/fixtures/fixtured";
 import { FOLD_ORDERS, foldParts, REPLIES, setThreadOrder, verticalOrder } from "./threads-order";
@@ -121,10 +122,11 @@ async function openTarget(page: Page) {
   );
   await expect(firstThread).toHaveCount(0);
   await expect(targetThread).toBeVisible();
+  await openFootConversation(pane.locator("[data-held-foot]"));
   return targetThread;
 }
 
-const endpoints = [...shellEndpoints, ...threadEndpoints];
+const endpoints = [...shellEndpoints, ...threadEndpoints, ...issueEndpoints];
 const askTest = fixtured(
   [
     ...endpoints,

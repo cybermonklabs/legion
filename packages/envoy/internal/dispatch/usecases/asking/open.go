@@ -18,6 +18,7 @@ type NewAsk struct {
 	Multiple                bool
 	AskedOf                 *string
 	Quote                   *model.AnchorInput
+	Compared                Compared
 	Under                   *Under
 	// Sent is the actor that the request named, or nil.
 	Sent *model.Actor
@@ -47,7 +48,8 @@ type Quoted struct {
 // request whose answer was lost. It writes in b, after the other writes of the ask.
 type KeepOpened func(ctx context.Context, b *store.WriteBatch, opened Written) error
 
-// Open opens an ask of an issue or a document. Without a read back, the ask that it returns says whom
+// Open opens an ask of an issue or a document. It fails with asks.Unread where the ask would wait on a person who does not
+// read its project. Without a read back, the ask that it returns says whom
 // it waits on.
 func (a *Asks) Open(ctx context.Context, ask NewAsk, who model.Actor, read ReadBack, keep KeepOpened) (Written, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Written, error) {
@@ -78,6 +80,11 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 				return err
 			}
 		}
+		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
+		opening.Options, opening.Multiple, opening.Urgency, opening.AskedOf = ask.Options, ask.Multiple, ask.Urgency, ask.AskedOf
+		if err := opening.RefuseUnread(ctx, tx); err != nil {
+			return err
+		}
 		if read == nil {
 			waiting := asks.Ask{IssueKey: ask.Owner.IssueKey, ArtifactID: ask.Owner.ArtifactID, AskedOf: ask.AskedOf}
 			if waitsOn, err = asks.WaitsOn(ctx, tx, waiting); err != nil {
@@ -91,9 +98,8 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 		if err != nil {
 			return err
 		}
-		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
-		opening.Options, opening.Multiple, opening.Urgency = ask.Options, ask.Multiple, ask.Urgency
-		opening.AskedOf, opening.Anchor, opening.AnchorBefore = ask.AskedOf, quoted.Anchor, quoted.AnchorBefore
+		written.Comparison = a.tieComparison(ctx, tx, ask, opening.ID, who)
+		opening.Anchor, opening.AnchorBefore = quoted.Anchor, quoted.AnchorBefore
 		opening.Beside = func(opened asks.Ask) error {
 			return a.Server.Mention(ctx, tx, ledger, threads.Write{
 				ThreadID: opened.ID, Kind: "ask", ItemKind: "ask", IssueKey: opened.IssueKey, ArtifactID: opened.ArtifactID,
@@ -134,6 +140,7 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 	if err != nil {
 		return Written{}, err
 	}
+	a.Server.Comparisons(ask.Compared.ID).LogTied(ctx, written.Comparison)
 	written.Events, written.CommittedAt = stored(appended), committed
 	written.Ask.OpenedEventID = &openedEvent.ID
 	written.Ask.WaitingOnPerson = waitsOn

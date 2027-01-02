@@ -83,7 +83,10 @@ function review(version: number) {
 }
 
 async function dispatchAnswer(request: Request): Promise<Response> {
-  const { pathname } = new URL(request.url);
+  const { pathname, searchParams } = new URL(request.url);
+  if (searchParams.has("dry_run")) {
+    return Response.json({ id: (await request.json()).comparison, outcome: "passed" });
+  }
   switch (`${request.method} ${pathname}`) {
     case "GET /api/v1/projects/DSP/artifacts/runbook-md":
       return Response.json({ ...RUNBOOK, versions: [VERSION] });
@@ -117,13 +120,17 @@ async function dispatchAnswer(request: Request): Promise<Response> {
       );
     case "POST /api/v2/artifacts/runbook-3/asks":
       return Response.json(
-        routeAnswer("POST /api/v2/artifacts/{id}/asks", {
-          id: "ask-1",
-          artifact_id: RUNBOOK.id,
-          issue_key: null,
-          question: (await request.json()).question,
-          urgency: "med",
-        }),
+        routeAnswer(
+          "POST /api/v2/artifacts/{id}/asks",
+          {
+            id: "ask-1",
+            artifact_id: RUNBOOK.id,
+            issue_key: null,
+            question: (await request.json()).question,
+            urgency: "med",
+          },
+          201
+        ),
         { status: 201 }
       );
     case "POST /api/v2/artifacts/runbook-3/comments":
@@ -137,17 +144,19 @@ async function dispatchAnswer(request: Request): Promise<Response> {
         }),
         { status: 201 }
       );
-    case "POST /api/v1/artifacts/runbook-3/edits":
+    case "POST /api/v2/artifacts/runbook-3/edits": {
+      const { precondition } = await request.json();
       return Response.json(
-        routeAnswer("POST /api/v1/artifacts/{id}/edits", {
+        routeAnswer("POST /api/v2/artifacts/{id}/edits", {
           applied: 1,
           changed: true,
           lost_ops: [],
-          token: "sha256:edited",
+          ...(precondition?.document === undefined ? {} : { token: "sha256:edited" }),
           written: "",
           version: { ...VERSION, number: 3 },
         })
       );
+    }
   }
   return problemAnswer(404, {
     code: "NOT_FOUND",
@@ -233,7 +242,10 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     [
       "ask",
       ["ask", ...RUNBOOK_FLAGS, "--question", "The runbook is ready. How should we publish it?"],
-      ["POST /api/v2/artifacts/runbook-3/asks"],
+      [
+        "POST /api/v2/artifacts/runbook-3/asks?dry_run=true",
+        "POST /api/v2/artifacts/runbook-3/asks",
+      ],
       [
         "Asked ask-1 on DSP/runbook-md (urgency med): The runbook is ready. How should we publish it?",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'runbook ready should'",
@@ -283,12 +295,18 @@ describe("a document command sends its call to /api/v2 and prints what it printe
     ]);
   });
 
+  const removal = [
+    "doc-edit",
+    ...RUNBOOK_FLAGS,
+    "--ops-json",
+    JSON.stringify([{ op: "delete", block: "p-1" }]),
+  ];
+
   test("doc-edit reads the blocks that a delete takes away", async () => {
     const { code, stdout } = await run([
-      "doc-edit",
-      ...RUNBOOK_FLAGS,
-      "--ops-json",
-      JSON.stringify([{ op: "delete", block: "p-1" }]),
+      ...removal,
+      "--precondition-json",
+      JSON.stringify({ document: "sha256:read" }),
     ]);
 
     expect(stdout).toBe("Applied 1 ops (version 3)\nDocument token: sha256:edited\n");
@@ -305,16 +323,28 @@ describe("a document command sends its call to /api/v2 and prints what it printe
         : undefined
     );
 
-    const { code, stdout } = await run([
-      "doc-edit",
-      ...RUNBOOK_FLAGS,
-      "--ops-json",
-      JSON.stringify([{ op: "delete", block: "p-1" }]),
-    ]);
+    const { code, stdout } = await run(removal);
 
     expect(stdout).toContain("NOT_DOCUMENT: artifact is not a document");
     expect(code).toBe(1);
     expect(routes("POST ")).toEqual([]);
+  });
+
+  test("doc-edit prints which read gives the token that a 428 asks for, and sends the edit once, with no token of its own", async () => {
+    const bodies: unknown[] = [];
+    const words =
+      'operation 0: a delete of block "p-1" removes all that the block holds, so it needs the token of a read. Nothing was written. Read the document with dispatch doc-read.';
+    answers.push(async (request) => {
+      if (request.method !== "POST") return undefined;
+      bodies.push(await request.clone().json());
+      return problemAnswer(428, { code: "PRECONDITION_REQUIRED", error: words });
+    });
+
+    const { code, stdout } = await run(removal);
+
+    expect(stdout).toContain(`PRECONDITION_REQUIRED: ${words}`);
+    expect(code).toBe(1);
+    expect(bodies).toEqual([expect.not.objectContaining({ precondition: expect.anything() })]);
   });
 });
 
@@ -328,6 +358,11 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
   };
   const rename = (dispatch: DispatchClient) =>
     dispatch.renameArtifact("runbook-3", { name: "guide.md", actor });
+  const edit = (dispatch: DispatchClient) =>
+    dispatch.docEdit("runbook-3", {
+      ops: [{ op: "replace", find: "Runbook", with: "Guide" }],
+      actor,
+    });
   const message = (dispatch: DispatchClient) =>
     dispatch.message("DSP-1", { body: "It shipped.", actor });
   const corrections = {
@@ -444,6 +479,30 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
           "CAP_EXCEEDED: document too large to store: 300 KiB of text",
         ] as const
     ),
+    [
+      "an edit that makes a document too large to store",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "operation 0: document too large to store: 11 MiB of text"],
+      "CAP_EXCEEDED: operation 0: document too large to store: 11 MiB of text",
+    ],
+    [
+      "an edit past the bound of a request, whose codes are the same",
+      edit,
+      [413, "REQUEST_TOO_LARGE", "request body too large"],
+      "REQUEST_TOO_LARGE: request body too large",
+    ],
+    [
+      "an edit of a plan whose role another session holds",
+      edit,
+      [403, "RUN_REPORT_FORBIDDEN", "another session holds the role"],
+      "ROLE_HOLDER_FORBIDDEN: another session holds the role",
+    ],
+    [
+      "an edit of a plan that moved",
+      edit,
+      [409, "RUN_REPORT_CONFLICT", "the plan moved"],
+      "STATE_STALE: the plan moved",
+    ],
     [
       "a comment past the bound of a request, whose codes are the same",
       (dispatch) => dispatch.artifactComment("runbook-3", { body: "Looks good.", actor }),

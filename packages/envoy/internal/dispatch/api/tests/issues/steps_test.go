@@ -204,7 +204,7 @@ func TestStepsWithholdRosterOnlyConversation(t *testing.T) {
 					apitest.RequireRefused(t, get, http.StatusConflict, apicode.AgentHistoryNoAnswer.Name())
 				})
 			}
-			if want := []string{liveSession, firstSession, secondSession}; version == "/api/v1" && !slices.Equal(eligible, want) {
+			if want := []string{liveSession, firstSession, secondSession}; !slices.Equal(eligible, want) {
 				t.Errorf("conversation_sessions = %v, want %v; roster-only %s and unknown %s have empty destinations", eligible, want, rosterOnly, unknown)
 			}
 		})
@@ -254,7 +254,7 @@ func checkStepsWithholdPrivateExecutingTeamConversation(t *testing.T) {
 		if len(records) != 1 || records[0].ID != attempt || records[0].Session != session {
 			t.Fatalf("%s after granting team access returned %+v, want run %s for session %s", version, records, attempt, session)
 		}
-		if version == "/api/v1" && !slices.Equal(eligible, []string{session}) {
+		if !slices.Equal(eligible, []string{session}) {
 			t.Errorf("%s after granting team access: conversation_sessions = %v, want [%s]", version, eligible, session)
 		}
 		checkStepConversationDestination(t, source.Handler, version, login, records[0].Session, root)
@@ -297,19 +297,21 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 
 	check := func(t *testing.T, login string, want []string) {
 		t.Helper()
-		records, named := readStepConversations(t, rig.Handler, "/api/v1", issue, login)
-		if len(records) != 2 {
-			t.Fatalf("Steps as %s returned %+v, want the two runs", login, records)
-		}
-		if !slices.Equal(named, want) {
-			t.Errorf("Steps as %s names conversation_sessions %v, want %v", login, named, want)
-		}
-		for _, session := range []string{publicWorker, bothWorker} {
-			root := ""
-			if slices.Contains(want, session) {
-				root = roots[session]
+		for _, version := range stepRouteVersions {
+			records, named := readStepConversations(t, rig.Handler, version, issue, login)
+			if len(records) != 2 {
+				t.Fatalf("%s as %s returned %+v, want the two runs", version, login, records)
 			}
-			checkStepConversationDestination(t, rig.Handler, "/api/v1", login, session, root)
+			if !slices.Equal(named, want) {
+				t.Errorf("%s as %s names conversation_sessions %v, want %v", version, login, named, want)
+			}
+			for _, session := range []string{publicWorker, bothWorker} {
+				root := ""
+				if slices.Contains(want, session) {
+					root = roots[session]
+				}
+				checkStepConversationDestination(t, rig.Handler, version, login, session, root)
+			}
 		}
 	}
 	t.Run("while no project is private", func(t *testing.T) {
@@ -323,12 +325,52 @@ func TestStepsNameAConversationOnlyToAReaderWhoMayOpenIt(t *testing.T) {
 	})
 }
 
+// A conversation that began with a post of the comments alone is one that a reader can open: a direct
+// post to the run's session, and a comment on the issue that mentions it. A run whose session has
+// neither is not named.
+func TestStepsNameAConversationThatACommentBegan(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	issue := testserver.CreateTestIssue(t, handler, "LEG", "Runs whose conversations are comments")
+	const direct, mentioned, silent = "ses-direct", "ses-mentioned", "ses-silent"
+	for i, session := range []string{direct, mentioned, silent} {
+		apitest.PutStepOK(t, handler, issue, uuid.NewString(), apitest.WithFields(apitest.ImplementerStart(apitest.DaemonSessionOf("LEG")),
+			map[string]any{"session": session, "started_at": apitest.StepStart.Add(time.Duration(i) * time.Minute)}))
+	}
+	post := func(path string, body map[string]any) string {
+		t.Helper()
+		return testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice"))
+	}
+	roots := map[string]string{
+		direct: post("/api/v2/agents/"+direct+"/comments", map[string]any{"body": "Take the run.", "delivery": "btw"}),
+		mentioned: post("/api/v1/issues/"+issue+"/comments", map[string]any{
+			"body": "Take the other run.", "mentions": []map[string]any{{"target": "session:" + mentioned}}, "delivery": "btw",
+		}),
+	}
+	if _, named := readStepConversations(t, handler, "/api/v1", issue, "alice"); !slices.Equal(named, []string{direct, mentioned}) {
+		t.Errorf("conversation_sessions = %v, want %s, which a direct post was written to, and %s, which a comment mentions", named, direct, mentioned)
+	}
+	for _, session := range []string{direct, mentioned, silent} {
+		page := apitest.DecodeBody[core.PageForTest[model.Comment]](t, apitest.WantStatus(t, "read the conversation of "+session,
+			apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/agents/"+session+"/comments", nil, "alice"), http.StatusOK))
+		var ids []string
+		for _, comment := range page.Items {
+			ids = append(ids, comment.ID)
+		}
+		if root := roots[session]; root == "" && len(ids) != 0 || root != "" && !slices.Equal(ids, []string{root}) {
+			t.Errorf("the conversation of %s lists %v, want %q alone", session, ids, root)
+		}
+	}
+}
+
 func seedStepConversation(t *testing.T, database *store.Store, issue, session, body string) string {
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, database, "store the session's conversation root", `
 		insert into messages (id, issue_key, author, body, target)
 		values ($1, $2, '{"kind":"user","id":"alice"}', $3, $4)`, id, issue, body, "session:"+session)
+	apitest.SeedExec(t, database, "store the root's first delivery", `
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', $2, 'sent')`, id, session)
 	return id
 }
 
@@ -355,7 +397,14 @@ func readStepConversations(t *testing.T, handler http.Handler, version, issue, l
 	}) {
 		t.Fatalf("v2 Steps and step-tasks disagree on the recorded runs: %+v, %+v", steps, tasks)
 	}
-	return steps.Items, nil
+	runs := apitest.DecodeBody[apiissues.IssueRuns](t, get(base+"/runs?include=conversation_sessions"))
+	if got, want := sortedRunIDs(runs.Runs), sortedRunIDs(steps.Items); !slices.Equal(got, want) {
+		t.Fatalf("v2 runs answers the runs %v, want those of v2 Steps %v", got, want)
+	}
+	if runs.ConversationSessions == nil {
+		t.Fatalf("v2 runs with include=conversation_sessions answers no conversation_sessions: %+v", runs)
+	}
+	return steps.Items, *runs.ConversationSessions
 }
 
 func checkStepConversationDestination(t *testing.T, handler http.Handler, version, login, session, root string) {
@@ -1858,9 +1907,7 @@ func TestStepsNameEachRunsOwnReadableConversation(t *testing.T) {
 		minute++
 	}
 	for session, began := range map[string]string{"ses-first-run": issue, "ses-second-run": issue, "ses-private-run": source} {
-		apitest.SeedExec(t, database, "begin the conversation of "+session, `
-			insert into messages (issue_key, author, body, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Take the run.', 'session:' || $2)`, began, session)
+		seedStepConversation(t, database, began, session, "Take the run.")
 		apitest.SeedExec(t, database, "record that "+session+" works where its conversation began", `
 			insert into session_projects (session_id, project_key) values ($1, split_part($2, '-', 1))
 			on conflict do nothing`, session, began)

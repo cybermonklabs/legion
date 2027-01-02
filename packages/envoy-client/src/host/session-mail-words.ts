@@ -1,4 +1,9 @@
-import type { SessionMailPageGap, SessionTopicGap } from "@legion/contracts/envoy-native";
+import {
+  AGENT_INPUT_IN_FAMILY,
+  parseAgentInputSubject,
+  type SessionMailPageGap,
+  type SessionTopicGap,
+} from "@legion/contracts/envoy-native";
 import { inboundTimestamp as at } from "../delivery";
 import type { CiWithoutText, RoleName, RoleNotice } from "../native/host";
 import type { SessionMailNotice } from "../native/session-state";
@@ -18,6 +23,13 @@ export const HANDLED_ELSEWHERE =
 export const GIVEN_AGAIN = "An operator gives this message again. You may have handled it before.";
 export const COMMAND_NOT_RUN =
   "This command did not run now. It may have run before. Send it again to run it.";
+
+export function daemonLines(verifiedSubject: string): readonly string[] {
+  const parsed = parseAgentInputSubject(verifiedSubject);
+  return parsed.class === AGENT_INPUT_IN_FAMILY
+    ? [`Legion's daemon for ${parsed.input.project} sent this, and Envoy confirms it.`]
+    : [];
+}
 
 const REFUSED_BECAUSE: Readonly<Record<string, string>> = {
   not_a_topic: "it is not written as a topic",
@@ -125,6 +137,25 @@ export function lossWords(session: string, losses: readonly Loss[], reader: GapR
       `Messages to this session ${sinceWords(start)} may be missing.${lateOnes(start, "your")} ${LOOK_UP}`
     );
   return words.join(" ");
+}
+
+const ONE_LOSS_WITHIN_MS = 60_000;
+const LOSS = /^Messages to this session since (\S+)( or earlier)? may be missing\./;
+
+function saidStart(words: string): Start | undefined {
+  const [, since, orEarlier] = LOSS.exec(words) ?? [];
+  if (since === undefined) return undefined;
+  return { since: Date.parse(since), orEarlier: orEarlier !== undefined };
+}
+
+/** @internal Whether an agent that reads `told` needs no second line for the loss that `words` tell. */
+export function tellsLoss(told: string, words: string): boolean {
+  const before = saidStart(told);
+  const start = saidStart(words);
+  if (before === undefined || start === undefined) return false;
+  return before.orEarlier
+    ? before.since <= start.since + ONE_LOSS_WITHIN_MS
+    : before.since <= start.since && !start.orEarlier;
 }
 
 export function gapWords(gap: SessionMailPageGap, sessionId: string): string {

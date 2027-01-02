@@ -41,6 +41,7 @@ type Store struct {
 	searchItemsQueueFiles      atomic.Int64
 	searchItemsQueueFilesFirst atomic.Bool
 	searchIndexesMissing       atomic.Pointer[searchIndexesMissingSince]
+	longSearchIndexStep        atomic.Pointer[searchIndexStepStart]
 	recipientsCatchUp          recipientsCatchUp
 	processNamed               sync.Once
 	processName                string
@@ -130,6 +131,7 @@ type openOptions struct {
 	acquireWaits        *metrics.Histogram
 	decorators          []Decorator
 	identity            uuid.UUID
+	systemPart          bool
 	hooks               openHooks
 }
 
@@ -170,6 +172,13 @@ func WithIdentity(identity uuid.UUID) OpenOption {
 	return func(o *openOptions) { o.identity = identity }
 }
 
+// WithSystemPart opens the owner's pool with its part of the shared pool alone (Pool.SharedParts). A
+// process that opens a request pool beside it (OpenRequestStore) passes it, so that the two hold
+// together what the shared pool alone holds elsewhere.
+func WithSystemPart() OpenOption {
+	return func(o *openOptions) { o.systemPart = true }
+}
+
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	config, err := ReadConfig(databaseURL, opts...)
 	if err != nil {
@@ -202,6 +211,10 @@ func ReadConfig(databaseURL string, opts ...OpenOption) (*pgxpool.Config, error)
 		return nil, err
 	}
 	config.MaxConns = int32(sizes[sharedPool])
+	if options.systemPart {
+		_, system := divideShared(options.roles, sizes[sharedPool])
+		config.MaxConns = int32(system)
+	}
 	if _, own := declared[connLifetimeParam]; !own {
 		config.MaxConnLifetime = connLifetime
 		if _, own := declared[connLifetimeJitterParam]; !own {
@@ -384,8 +397,7 @@ func declaredParams(databaseURL string) (map[string]string, error) {
 // ensureReadRole makes dispatch_reader, where the role is absent, on a database that records
 // 20261224052013, before the runner applies a later migration, so a database restored into a
 // server without the role migrates; a login that may not make roles stops there, before any
-// migration. The runner does not make the role on a database that has not run 20261224052013:
-// that migration makes the role when it runs, and so does a baseline that covers it.
+// migration. On an empty database the newest baseline makes the role.
 //
 // If a run commits its baseline but fails or stops before finishing the subsequent vacuums,
 // rerunning migration does not repeat them because the versions are already recorded. With
@@ -431,21 +443,6 @@ func (s *Store) migrationSet() ([]pgmigrate.Migration, error) {
 	return s.migrationsFor(embedded), nil
 }
 
-func MigrationText(version int) (string, error) {
-	names, err := fs.Glob(migrationFiles, fmt.Sprintf("migrations/%d_*.up.sql", version))
-	if err != nil {
-		return "", fmt.Errorf("find migration %d: %w", version, err)
-	}
-	if len(names) != 1 {
-		return "", fmt.Errorf("find migration %d: %d embedded forward migrations carry it, want one", version, len(names))
-	}
-	text, err := migrationFiles.ReadFile(names[0])
-	if err != nil {
-		return "", fmt.Errorf("read migration %d: %w", version, err)
-	}
-	return string(text), nil
-}
-
 const versionTable = "schema_migrations"
 
 const migrationSchema = "public"
@@ -479,7 +476,8 @@ func (s *Store) loadSet(load func() ([]pgmigrate.Migration, error)) ([]pgmigrate
 func (s *Store) migrationRun() pgmigrate.Locking {
 	run := s.locking.ForRun()
 	run.GiveWayTo = IndexBuildApplication
-	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey}
+	run.GiveWayKeys = []int64{OwedIndexLockKey, SearchIndexLockKey, meaningVectorsIndexLockKey, MeaningGraphBuildsKey, IndexRetirementLockKey,
+		int64(advisorystore.HNSWFreezeWorkNamespace) << 32}
 	return run
 }
 
@@ -493,14 +491,14 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	}
 	openRoleServes := recorded[openRoleMigration]
 	if slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool {
-		return (m.Baseline == nil || len(recorded) == 0) && selected(m.Version) && createsTextsearch(m)
+		return selected(m.Version) && createsTextsearch(m)
 	}) {
 		if err := s.decideSearchRanking(ctx, s.inMigrationLockTx); err != nil {
 			return nil, err
 		}
 		migrations = withoutTextsearchCreation(migrations)
 	}
-	migrations = withVectorUpdateWhereAllowed(migrations)
+	migrations = withVectorUpdate(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
 	for plan.Baseline != nil {
@@ -558,16 +556,7 @@ func (r *runState) judgedTable() *pgmigrate.Judged {
 	return &r.judged
 }
 
-const migrationLockKey int64 = 8150001
-
-// deferredIndexKey is the advisory key under which a process of the release before this one builds
-// the six index migrations that release defers, in its migrate run or in a step-off process's
-// background startup job: "INBOXIDX" as a 64-bit key. No process of this release takes it. Such a
-// build's CREATE INDEX CONCURRENTLY runs with lock_timeout 0, so it can queue for its table's lock with no bound
-// and no progress row, holding a snapshot that a search index build's last wait would wait for:
-// a search index build reads this key before its first drop or build of each index and defers while a
-// session holds it, which a session does only while a process of that release runs.
-const deferredIndexKey int64 = 0x494e424f58494458
+const migrationLockKey = advisorystore.MigrationKey
 
 const (
 	KeyPollFirstPause = 50 * time.Millisecond
@@ -580,14 +569,14 @@ func NextKeyPollPause(pause time.Duration) time.Duration { return migrationLockB
 
 const migrationLockName = "the migration advisory lock"
 
-func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, name string) error {
+func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, lock advisorystore.Take, key int64, name string) error {
 	ensureMigrationRunKey(ctx)
 	started := time.Now()
 	pause := migrationLockBackoff.Next(0)
 	waited := false
 	for {
-		var granted bool
-		if err := conn.QueryRow(ctx, "select pg_try_advisory_lock($1)", pgx.QueryExecModeExec, key).Scan(&granted); err != nil {
+		granted, err := lock.PollTry(ctx, conn, started)
+		if err != nil {
 			return fmt.Errorf("take %s: %w", name, err)
 		}
 		if granted {
@@ -610,30 +599,30 @@ func (s *Store) pollSessionKey(ctx context.Context, conn *pgx.Conn, key int64, n
 }
 
 func (s *Store) inMigrationLockTx(ctx context.Context, fn func(context.Context, pgx.Tx) error) error {
-	return s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
+	return s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(ctx context.Context, conn *pgxpool.Conn) error {
 		return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error { return fn(ctx, tx) })
 	})
 }
 
-func (s *Store) withSessionKey(ctx context.Context, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
+func (s *Store) withSessionKey(ctx context.Context, lock advisorystore.Take, key int64, name string, fn func(context.Context, *pgxpool.Conn) error) error {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {
 		return err
 	}
 	ctx, unmark := poolguard.HoldsConnection(ctx)
 	defer unmark()
-	if err := s.pollSessionKey(ctx, conn.Conn(), key, name); err != nil {
+	if err := s.pollSessionKey(ctx, conn.Conn(), lock, key, name); err != nil {
 		closeAndDrop(ctx, conn, s.lockTimeout())
 		return err
 	}
-	defer unlockSessionKey(conn, key, name)
+	defer unlockSessionKey(conn, lock.Unlock(), key, name)
 	return fn(ctx, conn)
 }
 
 const keyUnlock = "select pg_advisory_unlock($1)"
 
-func unlockSessionKey(conn *pgxpool.Conn, key int64, name string) {
-	err := duty.FreeSessionLockThenReset(conn, resetLent, keyUnlock, pgx.QueryExecModeExec, key)
+func unlockSessionKey(conn *pgxpool.Conn, unlock advisorystore.Unlock, key int64, name string) {
+	err := duty.FreeSessionUnlockThenReset(conn, resetLent, unlock)
 	switch {
 	case err == nil:
 	case errors.Is(err, duty.ErrSessionClosed):
@@ -719,6 +708,12 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 			for _, row := range rows {
 				applied[row.Version] = true
 			}
+			if err := s.refuseUncovered(ctx, tx, migrations, applied); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, "delete from "+declarationsTable+" where version = any($1::bigint[])", pgmigrate.CoveredWithoutFile(migrations)); err != nil {
+				return fmt.Errorf("delete the declarations of the covered index builds: %w", err)
+			}
 			return nil
 		})
 	})
@@ -729,7 +724,39 @@ func (s *Store) prepareVersionTableWith(ctx context.Context, locking pgmigrate.L
 	return applied, nil
 }
 
-const documentBlockPositionMigration = "20261223223505_document_block_position.up.sql"
+// ReleasesWithCoveredFiles names, inside a sentence, the release that still holds the files that this build's baseline covers, and
+// that copies the delivery state of older events, which migration 20270101185000 requires.
+const ReleasesWithCoveredFiles = "legion-envoy-v91.0.0"
+
+// MissingCoversRefusal says, for a refusal, that the database lacks the versions missing, which this
+// build's baseline covers and it holds no file of, and which releases to run on it first.
+func MissingCoversRefusal(missing []int) string {
+	return coveredRefusal(fmt.Sprintf("%s lacks versions that this build's baseline covers (%d, the first %d)", versionTable, len(missing), missing[0]))
+}
+
+func coveredRefusal(what string) string {
+	return fmt.Sprintf("%s, and this build holds no file of it: if a release before legion-envoy-v79.6.0 created this database, first take the steps of \"To upgrade an existing database\" in the guide Running Dispatch; then run release %s on it until it owes no index build, search_upkeep_state.activated_at holds a time and event_delivery_rollout.seeded is true, then legion-envoy-v102.0.0 on every server, then this build", what, ReleasesWithCoveredFiles)
+}
+
+func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgmigrate.Migration, recorded map[int]bool) error {
+	gone := pgmigrate.CoveredWithoutFile(migrations)
+	if len(recorded) == 0 || len(gone) == 0 {
+		return nil
+	}
+	if missing := pgmigrate.MissingCovers(migrations, recorded); len(missing) > 0 {
+		return errors.New("migrations refused, none applied: " + MissingCoversRefusal(missing))
+	}
+	declared, err := s.declaredIndexes(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, index := range declared {
+		if slices.Contains(gone, index.Version) {
+			return errors.New("migrations refused, none applied: " + coveredRefusal(fmt.Sprintf("the database still owes the build of the index %s of version %d, which this build's baseline covers", index.Name(), index.Version)))
+		}
+	}
+	return nil
+}
 
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
 	var ran bool
@@ -737,10 +764,6 @@ func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Lockin
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
 		ran = ran || recorded
 		return err
-	}
-	if migration.Name == documentBlockPositionMigration {
-		err := locking.RetryTableLockTimeouts(ctx, "migration "+migration.Name, "document_blocks", attempt)
-		return ran, s.bm25BuildHoldingTable(ctx, migration, err)
 	}
 	err := locking.RetryLockTimeouts(ctx, migration.Name, attempt)
 	return ran, s.bm25BuildHoldingTable(ctx, migration, err)
@@ -766,30 +789,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		}
 		ran = true
 		if migration.Baseline != nil {
-			missing, err := pgmigrate.UnrecordedCovers(ctx, tx, versionTable, migration)
-			if err != nil {
-				return err
-			}
-			if len(missing) > 0 {
-				return fmt.Errorf("record baseline %s: %s records no row of the versions %v it covers, so the baseline is not recorded; the next run applies them and records it", migration.Name, versionTable, missing)
-			}
 			return pgmigrate.Record(ctx, tx, versionTable, migration)
-		}
-		if migration.Name == ownerLockGateContractMigration {
-			if err := s.awaitOwnerLockGateDrain(ctx, tx); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.owner_lock_gate_drained', 'on', true)`, pgx.QueryExecModeExec); err != nil {
-				return fmt.Errorf("attest that the owner-lock gate's old calls drained: %w", err)
-			}
 		}
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
-		}
-		if migration.Name == documentBlockPositionMigration {
-			if err := locking.LockTableGivingWay(ctx, tx, migration.Name, "document_blocks", pgmigrate.AccessExclusiveLock); err != nil {
-				return executeError{err}
-			}
 		}
 		if err := quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
@@ -824,7 +827,7 @@ func (e executeError) Unwrap() error { return e.err }
 
 func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
 	var ran bool
-	err := s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, pooled *pgxpool.Conn) error {
+	err := s.withSessionKey(ctx, advisorystore.LockMigration(), migrationLockKey, migrationLockName, func(ctx context.Context, pooled *pgxpool.Conn) error {
 		conn := pooled.Conn()
 		if err := locking.PinSession(ctx, conn); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)

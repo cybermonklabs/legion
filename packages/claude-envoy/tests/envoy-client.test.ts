@@ -59,7 +59,7 @@ function keyTaken(target: string): Record<string, unknown> {
 }
 
 const KEY_TAKEN_LINE =
-  "not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one"
+  "not delivered: another message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; send it again without an idempotency_key; Envoy gives it a new one"
 
 function storedSend(result: SentEnvoyMessage | KeyTakenResult): SentEnvoyMessage {
   if (result.keyTaken !== undefined) {
@@ -172,7 +172,7 @@ test("a send no attempt of which was answered says it may have arrived, naming t
   expect(unconfirmed.message).toContain(`idempotency_key ${unconfirmed.idempotencyKey}`)
 })
 
-test("a send whose key another sender's message holds answers key taken, not a stored send", async () => {
+test("a send whose key another message holds answers key taken, not a stored send", async () => {
   requests.length = 0
   answers.push(() => Response.json(keyTaken("ses_receiver")))
   expect(
@@ -189,7 +189,7 @@ test("a send whose key another sender's message holds answers key taken, not a s
   expect(requests).toHaveLength(1)
 })
 
-test("envoy-send whose key another sender's message holds says it was not delivered and exits 1", async () => {
+test("envoy-send whose key another message holds says it was not delivered and exits 1", async () => {
   requests.length = 0
   answers.push(() => Response.json(keyTaken("ses_receiver")))
   const run = await runEnvoySend(["ses_receiver", "bob's words"])

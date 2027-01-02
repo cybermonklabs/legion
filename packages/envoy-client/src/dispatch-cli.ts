@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isSessionMoveAPIPath } from "@legion/contracts/dispatch-tools";
+import { sessionMoveReservationMethod } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { cutText } from "@legion/contracts/text-cut";
+import { architectCommand, runArchitectCommand } from "./dispatch-architect-commands";
 import { askInputProblem } from "./dispatch-ask-input";
 import {
   commandHelp,
@@ -18,10 +19,11 @@ import { sendApiCall } from "./dispatch-commands/api";
 import { printsJson } from "./dispatch-commands/as-of";
 import {
   askOnceWithin,
-  type DispatchToolResult,
+  type DispatchText,
   DRY_RUN_DEADLINE_MS,
   defined,
 } from "./dispatch-commands/context";
+import { resolveIssueDocumentId } from "./dispatch-commands/document-targets";
 import { envoyCredentialCommand } from "./dispatch-commands/envoy-credential";
 import { OK, REFUSED, USAGE } from "./dispatch-commands/exit-codes";
 import { parentStatusConflictLines } from "./dispatch-commands/failures";
@@ -198,7 +200,8 @@ export function fitOutput(
   pictures: readonly string[],
   kept: readonly string[],
   limit: number,
-  writeFull: (full: string) => string
+  writeFull: (full: string) => string,
+  closing?: string
 ): string {
   const whole = [text, ...pictures, ...kept].join("\n");
   if (whole.length <= limit) return whole;
@@ -206,13 +209,14 @@ export function fitOutput(
   const marker = `(the full result, ${full.length} characters: ${writeFull(full)})`;
   const droppedLine = (left: number): string =>
     `(${left} more picture line${left === 1 ? "" : "s"} left out: see the full result)`;
-  const keptLength = kept.reduce((sum, line) => sum + line.length + 1, 0);
+  const last = closing === undefined ? kept : [closing, ...kept];
+  const lastLength = last.reduce((sum, line) => sum + line.length + 1, 0);
   let pictureLength = pictures.reduce((sum, line) => sum + line.length + 1, 0);
   let shown = pictures.length;
   const tailLength = (): number => {
     const left = pictures.length - shown;
     return (
-      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + keptLength
+      marker.length + pictureLength + (left === 0 ? 0 : droppedLine(left).length + 1) + lastLength
     );
   };
   while (shown > 0 && tailLength() + 1 > limit) {
@@ -224,15 +228,16 @@ export function fitOutput(
     marker,
     ...pictures.slice(0, shown),
     ...(left === 0 ? [] : [droppedLine(left)]),
-    ...kept,
+    ...last,
   ].join("\n");
   const room = limit - after.length - 1;
   return room >= 0 ? `${cutText(text, room)}\n${after}` : cutText(after, limit);
 }
 
-function printedText({ text, stored }: DispatchToolResult, terminal: boolean): string {
-  if (terminal || !stored) return visibleControls(text);
-  return text.split(stored).map(visibleControls).join(stored);
+function printedText({ text, stored }: DispatchText, terminal: boolean): string {
+  if (terminal || stored === undefined) return visibleControls(text);
+  const { start, end } = stored;
+  return `${visibleControls(text.slice(0, start))}${text.slice(start, end)}${visibleControls(text.slice(end))}`;
 }
 
 function commandHost(
@@ -493,6 +498,26 @@ export async function runDispatchCli(
     });
   }
 
+  const architect = architectCommand(argv);
+  if (architect !== undefined) {
+    return await runArchitectCommand(architect, argv, rawEnv, {
+      stdout: (text) => io.stdout(text),
+      stderr: (text) => io.stderr(text),
+      documentId: async (issue, reference) => {
+        const agent = isLauncherManaged(rawEnv) ? await launcherIdentity(rawEnv) : undefined;
+        if (agent !== undefined) env["DISPATCH_SESSION_ID"] = agent.session;
+        const resolved = await unhostedDispatch(env, architect);
+        if ("problem" in resolved) throw new Error(resolved.problem);
+        const { url, credential } = resolved.config;
+        const client = new DispatchClient(url, credential, dispatchFetch(credential), {
+          userAgent: io.userAgent,
+        });
+        return await resolveIssueDocumentId(client, issue, reference);
+      },
+      fetchImpl: io.fetchImpl,
+    });
+  }
+
   const job = isJobResult(argv);
   let parsed: ParsedCommand;
   try {
@@ -572,7 +597,7 @@ export async function runDispatchCli(
    * A refusal's code word does not always name one status: the server answers
    * FILE_STORE_UNAVAILABLE with 502 and with 503, and DOC_SCHEMA with 409 for a stored document
    * outside its schema and 500 for an internal failure. Standard output keeps the refusal's own
-   * words, unchanged; a reader that must decide whether to ask again reads the number from here.
+   * words; a reader that must decide whether to ask again reads the number from here.
    */
   const stateStatus = (error: unknown): void => {
     if (parsed.tool !== "dispatch_api") return;
@@ -586,9 +611,9 @@ export async function runDispatchCli(
       : programWithoutPlugin(program);
   const privateReservation =
     parsed.tool === "dispatch_api" &&
-    parsed.args["method"] === "POST" &&
     typeof parsed.args["path"] === "string" &&
-    isSessionMoveAPIPath(parsed.args["path"]);
+    parsed.args["method"] !== undefined &&
+    parsed.args["method"] === sessionMoveReservationMethod(parsed.args["path"]);
   const reservationDryRun = "Dispatch session move reservation not sent; request body omitted";
   if (hostless && parsed.tool === "dispatch_api") {
     const { problems, args } = await checkDispatchCall({
@@ -803,7 +828,7 @@ export async function runDispatchCli(
     }
   }
   const { tool, args } = parsed;
-  let text: string;
+  let answer: DispatchText;
   let body: Uint8Array | undefined;
   const pictures: string[] = [];
   const notes: string[] = [];
@@ -820,7 +845,7 @@ export async function runDispatchCli(
       onWritten: (line) => {
         if (line.length > outputMax / 2) return;
         print(line);
-        writtenLine = `${visibleControls(line)}\n`;
+        writtenLine = visibleControls(`${line}\n`);
       },
       onRunWait: ({ key, withinMs, toldRunning }) => {
         const seconds = Math.ceil(withinMs / 1_000);
@@ -836,7 +861,7 @@ export async function runDispatchCli(
         );
       },
     });
-    text = printedText(result, raw.terminal === true);
+    answer = result;
     body = result.body;
     for (const warning of result.warnings ?? []) {
       io.stderr(`${warning}\n`);
@@ -862,9 +887,9 @@ export async function runDispatchCli(
     entry = { tool, details: result.details };
     code = result.refused === true ? REFUSED : OK;
   } catch (error) {
-    text = visibleControls(
-      (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n")
-    );
+    answer = {
+      text: (parentStatusConflictLines(error, tool, args) ?? [messageFor(error)]).join("\n"),
+    };
     // Here, where the status is known, and not at a later return: a refusal leaves this command
     // by more than one path, and a reader needs the number from every one of them.
     stateStatus(error);
@@ -872,7 +897,7 @@ export async function runDispatchCli(
       entry = { tool, details: { landed_without_answer: error.code } };
       code = OK;
     } else {
-      entry = { tool, error: text };
+      entry = { tool, error: answer.text };
       code = error instanceof ToolInputError ? USAGE : REFUSED;
     }
   }
@@ -883,7 +908,7 @@ export async function runDispatchCli(
       problems.push(messageFor(error));
     }
   }
-  const kept = [...notes, ...problems.map(stateWriteFailed)].map(visibleControls);
+  const kept = [...notes, ...problems.map(stateWriteFailed)];
   if (body !== undefined) {
     writeBody(body, kept);
     return code;
@@ -897,7 +922,17 @@ export async function runDispatchCli(
     }
   };
   if (machineReadable) for (const line of kept) io.stderr(`${line}\n`);
-  const output = fitOutput(text, pictures, machineReadable ? [] : kept, outputMax, writeFull);
-  print(output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output, raw.stdout);
+  const output = fitOutput(
+    printedText(answer, raw.terminal === true),
+    pictures.map(visibleControls),
+    machineReadable ? [] : kept.map(visibleControls),
+    outputMax,
+    writeFull,
+    answer.closing === undefined ? undefined : visibleControls(answer.closing)
+  );
+  print(
+    output.startsWith(writtenLine) ? output.slice(writtenLine.length) : output,
+    answer.stored === undefined ? io.stdout : raw.stdout
+  );
   return code;
 }

@@ -31,7 +31,7 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
        envoy-infra topology check --servers <urls> (--token-file <path> | --seed-file <path>) [--set <set>] [--stores <names>] [--max-store-bytes <bytes>] [--admit-wait <duration>] [--webhook-intake]
        envoy-infra topology list --json [--set <set>] [--webhook-intake]
   apply makes missing stores and their declared consumers, and updates toward the declared
-    settings without deleting anything or lowering a limit. While every failure of a run is a
+    settings without deleting any of them or lowering a limit. While every failure of a run is a
     create, or an update that raises a stream's replicas, answered "no suitable peers for
     placement, peer offline" (error code 10005), as a hub answers after a member's route pool
     registers again until that member's next statistics reach the meta leader and while a member
@@ -49,9 +49,15 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   Except with --set native, both also take fan-out's readers of the notification stream, which the
     table does not declare:
     apply makes and updates each by its name, after the table's rows, and check compares it. Neither
-    reports or changes that stream's own configuration, but for the lanes below. Where the hub has no
-    such stream, apply makes none of them, says so on standard error and is not failed by it; check
-    reports each as missing.
+    reports or changes that stream's own configuration, but for the two settings and the lanes below.
+    Where the hub has no such stream, apply makes none of them, says so on standard error and is not
+    failed by it; check reports each as missing.
+  Where a run takes those readers, apply also sets deny_delete and deny_purge on that stream, under
+    which no client can delete or purge a message of it, and check prints each of the two that is off
+    as a difference. nats-server turns neither off again. apply sends both in one update, with the
+    rest of the configuration as the stream's leader holds it. It updates only under a leader that has
+    led for a minute, and runs again until then. Where the stream holds both, it sends no update and
+    prints a line that says so.
   ENVOY_TOPOLOGY_ADD_LANES names, comma-separated, lanes of that stream that apply adds and check
     wants, whatever --stores selects: notifications.envoy.list.*, notifications.envoy.notice.>,
     notifications.envoy.deadletter.*.* and notifications.envoy.brokerwake.>. Any other name ends the
@@ -62,7 +68,13 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
     such stream, apply says so on standard error and is not failed by it. check prints each named
     lane that the stream lacks as a difference. Unset or empty, neither looks at that stream's lanes.
     Set it only once the hub's login level denies these lanes to every login but their writers.
-  Beside those readers and lanes, apply and check act only on the selected rows.
+  Where a run takes fan-out's readers, it also looks for the stream ENVOY_CI_REVISIONS, a leftover of
+    earlier releases. apply deletes it if it was never used, and prints a line that says so or why it
+    stays: a message was once stored in it, a program waits on its consumer dispatch-ci-revisions, or
+    it has another consumer. check prints a line while it stands. Neither is failed by it, nor by an
+    auth service of an earlier release that refuses these calls: then one line on standard error says
+    so.
+  Beside those readers, those lanes and that stream, apply and check act only on the selected rows.
   list prints the selected rows as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), each store's name, kind, byte and
@@ -238,6 +250,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("selecting KV_envoy_webhook_handled requires --webhook-intake")
 		}
 	}
+	leftover := len(readers) > 0
 	rows, others, err := divideRows(*set, rows)
 	if err != nil {
 		stderrf(stderr, "%s: %v\n", program, err)
@@ -293,7 +306,15 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			printErrors(stderr, program, err)
 			return 1
 		}
+		if wait.denied {
+			if _, err := fmt.Fprintf(stdout, "stream %s holds deny_delete and deny_purge: nothing to set\n", bus.Stream); err != nil {
+				printOutputError(stderr, program, "that "+bus.Stream+" holds both settings", err)
+			}
+		}
 		nameStrays(wait.held.work, wait.held, *set, others, program, stdout, stderr)
+		if leftover {
+			clearLeftover(wait.held.work, wait.held, true, program, stdout, stderr)
+		}
 		return 0
 	}
 	held, err := admit(ctx, false)
@@ -307,6 +328,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		var ofReaders []reconcile.Difference
 		ofReaders, err = reconcile.CheckReaders(held.work, held, readers)
 		differences = append(differences, ofReaders...)
+	}
+	if err == nil && len(readers) > 0 {
+		var ofDenials []reconcile.Difference
+		ofDenials, err = reconcile.CheckDenials(held.work, held, bus.Stream)
+		differences = append(differences, ofDenials...)
 	}
 	if err == nil && len(lanes) > 0 {
 		var ofLanes []reconcile.Difference
@@ -325,6 +351,9 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 1
 	}
 	nameStrays(held.work, held, *set, others, program, stdout, stderr)
+	if leftover {
+		clearLeftover(held.work, held, false, program, stdout, stderr)
+	}
 	if len(differences) > 0 {
 		return 1
 	}
@@ -450,6 +479,7 @@ type grantWait struct {
 	stores      []topology.Store
 	readers     []topology.FixedReader
 	lanes       []string
+	denied      bool
 }
 
 func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
@@ -491,6 +521,12 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			if lanesErr == nil && !found {
 				stderrf(g.stderr, "%s added no lane to stream %s: the hub has no such stream; apply again once it stands\n", g.clock.Now().Format(time.RFC3339Nano), bus.Stream)
 			}
+		}
+		if len(readers) > 0 && reconcile.OnlyRefusals(err) {
+			changes, found, denialsErr := reconcile.ApplyDenials(g.held.work, g.held, bus.Stream)
+			made = append(made, changes...)
+			err = errors.Join(err, denialsErr)
+			g.denied = denialsErr == nil && found && len(changes) == 0
 		}
 		subject, refused := g.held.refused()
 		if err == nil || !refused {

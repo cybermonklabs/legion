@@ -3,6 +3,7 @@ import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isLegionProjectToken, type LegionStepRole, roleToken, roleTopic } from "@legion/contracts";
 import type { LegionOwed } from "@legion/contracts/legion-api";
+import { cutText } from "@legion/contracts/text-cut";
 import type { EnabledEnvoySettings } from "@legion/envoy-client/envoy-settings";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
@@ -442,8 +443,8 @@ function oneLine(text: string): string {
 export function boundedText(text: string, limit: number): string {
   if (text.length <= limit) return text;
   const marker = `… (${text.length} characters in all)`;
-  if (marker.length >= limit) return text.slice(0, limit);
-  return text.slice(0, limit - marker.length) + marker;
+  if (marker.length >= limit) return cutText(text, limit);
+  return cutText(text, limit - marker.length) + marker;
 }
 
 export function stallArgumentsDigest(

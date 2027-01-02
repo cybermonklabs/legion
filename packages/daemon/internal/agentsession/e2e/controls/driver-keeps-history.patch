@@ -1,15 +1,15 @@
 --- a/packages/daemon/internal/agentsession/driver/session.go
 +++ b/packages/daemon/internal/agentsession/driver/session.go
-@@ -23,6 +23,8 @@ import (
+@@ -24,6 +24,8 @@ import (
  
  const releaseBound = 5 * time.Second
  
 +var kept []*session
 +
  type session struct {
- 	d     *Driver
- 	entry *entry
-@@ -123,6 +125,7 @@ func (d *Driver) runSession(ctx context.Context, sid uuid.UUID, e *entry) error
+ 	d          *Driver
+ 	entry      *entry
+@@ -216,6 +218,7 @@ func (s *session) runHeld(run context.Context) (err error) {
  		}
  		if s.idle() {
  			if d.leave(e, s.fed) {

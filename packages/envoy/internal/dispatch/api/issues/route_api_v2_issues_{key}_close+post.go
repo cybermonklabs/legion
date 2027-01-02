@@ -8,7 +8,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const closeVerificationDescription = "Dispatch uses the live Verification checks for an issue with no parent in its project when the project gates no step. " +
@@ -18,6 +20,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/close", Caller: routing.Caller{Kind: routing.CallerIssueCloser}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
+		OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Description: "Close the issue with {request_id, expected_revision, reason?}. The request_id is a UUID and expected_revision " +
 			"is the issue's last_seq. A person or the issue's proven project daemon may request verified close without a reason. " +
 			"A reason asks to cancel unfinished work. It takes a person, or the proven architect session of the current managing parent or, when the issue " +
@@ -33,8 +36,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"An unauthorized caller gets 403 CLOSE_CALLER_FORBIDDEN. An invalid UUID, a missing or negative revision, or a reason " +
 			"with no visible character (a letter, digit, punctuation mark or symbol) gives 400 CLOSE_INPUT. " +
 			"Dispatch stores request IDs in lowercase. A repeat returns the first close record, and its reason names only what its caller sees. " +
-			"A repeat of a CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal is judged again, because a change to the project's gated steps changes which checks count " +
-			"without a new revision: when nothing blocks the close any more, the close's record replaces the refusal. When Dispatch cannot judge the repeat again, " +
+			"Dispatch rechecks a CLOSE_DELIVERY_MISSING, CLOSE_CHECK_FAILED or CLOSE_CHECK_PENDING refusal when the issue is still open at the expected revision. " +
+			"When every blocker clears, the close record replaces the refusal. When a blocker remains or Dispatch cannot judge the repeat again, " +
 			"it returns the stored record. When other writes end each of its three attempts, it answers 503 WRITE_CONFLICT and keeps the stored record. " +
 			"Changing the actor, revision, or reason of an existing request gives 409 CLOSE_REQUEST_REUSED. " +
 			closeVerificationDescription +
@@ -70,7 +73,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		NoRequestKey: true,
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ActingSessionMismatchRefusal, documentkit.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
 			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, ParentStatusConflictRefusal, GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},

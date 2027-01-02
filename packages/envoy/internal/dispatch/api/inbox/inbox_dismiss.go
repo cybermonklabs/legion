@@ -31,7 +31,7 @@ var (
 )
 
 var inboxDismissNamedThreads = `
-	select t.thread_id::text, t.issue_key, t.artifact_id::text, t.version
+	select t.thread_id::text, t.issue_key, t.artifact_id::text, t.version, t.project_key
 	from user_threads t
 	where t.login = $1 and t.thread_id = any($2::uuid[]) and ` + store.ProjectThreadPartSQL("t") + `
 	order by t.thread_id`
@@ -54,13 +54,16 @@ var (
 )
 
 const inboxDismissLockAgentRoots = `
-	select 1 from messages
+	select 1 from comments
 	where id = any($1::uuid[])
 	order by id
 	for update`
 
 func lockInboxAgentRoots(ctx context.Context, tx pgx.Tx, roots []string) error {
-	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
+	if len(roots) == 0 {
+		return nil
+	}
+	if _, err := store.LockRows(ctx, tx, inboxDismissLockAgentRoots, roots); err != nil {
 		return fmt.Errorf("lock the agent threads' roots: %w", err)
 	}
 	return nil
@@ -80,40 +83,46 @@ var (
 	update user_threads t
 	set dismissed_at = least($2::text::timestamptz, now()),
 	    read_through = greatest(t.read_through, least($2::text::timestamptz, now()))
-	from unnest($3::uuid[], $4::bigint[]) as seen(thread_id, version)
-	where t.login = $1 and t.thread_id = seen.thread_id and t.dismissed_at is null
-	  and t.version = seen.version and ` + store.ProjectThreadPartSQL("t") + `
+	from unnest($3::uuid[], $4::text[], $5::bigint[]) as seen(thread_id, project_key, version)
+	where t.login = $1 and t.thread_id = seen.thread_id and t.project_key = seen.project_key
+	  and t.dismissed_at is null and t.version = seen.version and ` + store.ProjectThreadPartSQL("t") + `
 	returning t.project_key`
 	inboxRestoreThreads = `
-	update user_threads set dismissed_at = null
-	where login = $1 and thread_id = any($2::uuid[]) and dismissed_at is not null
-	  and ` + store.ProjectThreadPartSQL("user_threads") + `
-	returning project_key`
+	update user_threads t set dismissed_at = null
+	from unnest($3::uuid[], $4::text[]) as found(thread_id, project_key)
+	where t.login = $1 and t.thread_id = found.thread_id and t.project_key = found.project_key
+	  and t.dismissed_at <= coalesce($2::text::timestamptz, 'infinity')
+	  and ` + store.ProjectThreadPartSQL("t") + `
+	returning t.project_key`
 )
 
 const (
 	inboxDismissMarkAgentThreads = `
-	insert into user_agent_thread_dismissed (login, message_id, dismissed_at)
+	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
 	select $1, named.root, least($2::text::timestamptz, now())
 	from unnest($3::uuid[]) with ordinality as named(root, position)
 	order by named.position
-	on conflict (login, message_id) do update
+	on conflict (comment_id, login) do update
 	  set dismissed_at = excluded.dismissed_at
-	  where user_agent_thread_dismissed.dismissed_at < excluded.dismissed_at
-	returning message_id::text, xmax = 0 as inserted`
+	  where user_agent_comment_thread_dismissed.dismissed_at < excluded.dismissed_at
+	returning comment_id::text, xmax = 0 as inserted`
 	inboxDismissLockAgentThreads = `
-	select 1 from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	order by message_id
+	select 1 from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($2::uuid[])
+	order by comment_id
 	for no key update`
 	inboxRestoreAgentThreadRows = `
-	delete from user_agent_thread_dismissed
-	where login = $1 and message_id = any($2::uuid[])
-	returning message_id::text, false`
+	delete from user_agent_comment_thread_dismissed
+	where login = $1 and comment_id = any($3::uuid[])
+	  and dismissed_at <= coalesce($2::text::timestamptz, 'infinity')
+	returning comment_id::text, false`
 )
 
 func lockInboxAgentThreads(ctx context.Context, tx pgx.Tx, login string, roots []string) error {
-	if err := store.ExecLockWait(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
+	if len(roots) == 0 {
+		return nil
+	}
+	if _, err := store.LockRows(ctx, tx, inboxDismissLockAgentThreads, login, roots); err != nil {
 		return fmt.Errorf("lock the caller's agent threads: %w", err)
 	}
 	return nil
@@ -161,13 +170,6 @@ func inboxDismissPlanOf(input inboxDismissRequest) inboxDismissPlan {
 	return plan
 }
 
-func (plan inboxDismissPlan) writeMark() []any {
-	if plan.restore {
-		return nil
-	}
-	return []any{plan.through}
-}
-
 func (plan inboxDismissPlan) seenReplies(read inboxReadThreads) []any {
 	if plan.restore {
 		return nil
@@ -204,18 +206,15 @@ func (s *Server) dismissInboxThreads(
 		return 0, nil, time.Time{}, err
 	}
 	scope.credential = credential
-	tx, err := s.Begin(ctx)
+	login := model.CanonicalLogin(actor.ID)
+	read, tx, err := s.beginInboxMarks(ctx, login, plan.through, &plan, func(ctx context.Context, tx pgx.Tx) (inboxReadThreads, error) {
+		return readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
+	})
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, s.boundInboxStatements()); err != nil {
-		return 0, nil, time.Time{}, fmt.Errorf("bound the dismissal's statements: %w", err)
-	}
-	if err := core.LockPersonMarks(ctx, tx, model.CanonicalLogin(actor.ID), core.MarksBesideTheInbox); err != nil {
-		return 0, nil, time.Time{}, err
-	}
-	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, rows, scope)
+	changed, dismissed, events, err := s.dismissInboxThreadsIn(ctx, tx, actor, plan, read, scope.credential)
 	if err != nil {
 		return 0, nil, time.Time{}, err
 	}
@@ -228,21 +227,11 @@ func (s *Server) dismissInboxThreads(
 }
 
 func (s *Server) dismissInboxThreadsIn(
-	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
+	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, read inboxReadThreads, credential []byte,
 ) (int, int, []model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
-	read, err := readInboxDismissThreads(ctx, tx, actor, login, plan, rows, scope)
-	if err != nil {
-		return 0, 0, nil, err
-	}
-	if err := lockInboxReadOwners(ctx, tx, read, store.LockOwnersShared); err != nil {
-		return 0, 0, nil, err
-	}
 	if !plan.restore && len(read.agentRoots) > 0 {
-		if err := lockInboxAgentRoots(ctx, tx, read.agentRoots); err != nil {
-			return 0, 0, nil, err
-		}
-		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read, scope.credential); err != nil {
+		if err := checkInboxDismissAgentRoots(ctx, tx, actor, &read, credential); err != nil {
 			return 0, 0, nil, err
 		}
 	}
@@ -251,7 +240,7 @@ func (s *Server) dismissInboxThreadsIn(
 	changed, dismissed := 0, 0
 	if len(read.threads) > 0 {
 		moved, err := writeInboxThreadMarks(
-			ctx, tx, login, read.threads, plan.markThreads, plan.writeMark(), plan.seenReplies(read)...)
+			ctx, tx, login, read, plan.markThreads, []any{plan.through}, plan.seenReplies(read)...)
 		if err != nil {
 			return 0, 0, nil, fmt.Errorf("dismiss the inbox's threads: %w", err)
 		}
@@ -290,23 +279,38 @@ func readInboxDismissThreads(
 		return read, err
 	}
 	read := newInboxReadThreads()
-	hidden := func(id string) bool { return access.HidesID(ctx, id) }
-	if threads := slices.DeleteFunc(slices.Clone(rows.threads), hidden); len(threads) > 0 {
-		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
-			login, threads); err != nil {
-			return read, err
-		}
+	if err := readInboxNamedThreads(ctx, tx, &read, login, rows.threads); err != nil {
+		return read, err
 	}
-	if roots := slices.DeleteFunc(slices.Clone(rows.roots), hidden); len(roots) > 0 {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, scope.credential)
-		if err := readInboxAgentRows(ctx, tx, &read, plan.agentByID, args); err != nil {
-			return read, err
+	err := readInboxNamedRoots(ctx, tx, actor, plan, rows, &read, scope.credential)
+	return read, err
+}
+
+func readInboxNamedThreads(ctx context.Context, tx pgx.Tx, read *inboxReadThreads, login string, named []string) error {
+	threads := seenByCaller(ctx, named)
+	if len(threads) == 0 {
+		return nil
+	}
+	return readInboxReplyRows(ctx, tx, read, inboxDismissNamedThreads, login, threads)
+}
+
+func readInboxNamedRoots(
+	ctx context.Context, tx pgx.Tx, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, read *inboxReadThreads, credential []byte,
+) error {
+	if roots := seenByCaller(ctx, rows.roots); len(roots) > 0 {
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots, credential)
+		if err := readInboxAgentRows(ctx, tx, read, plan.agentByID, args); err != nil {
+			return err
 		}
 	}
 	maps.Copy(read.replyVersions, rows.seenVersions)
 	maps.Copy(read.rootVersions, rows.seenNewest)
 	read.drawnUnread = rows.seenUnread
-	return read, nil
+	return nil
+}
+
+func seenByCaller(ctx context.Context, ids []string) []string {
+	return slices.DeleteFunc(slices.Clone(ids), func(id string) bool { return access.HidesID(ctx, id) })
 }
 
 func checkInboxDismissAgentRoots(
@@ -365,10 +369,7 @@ func (read *inboxReadThreads) keepAgentRoots(keep map[string]struct{}) {
 func (s *Server) dismissInboxAgentThreads(
 	ctx context.Context, tx pgx.Tx, login string, plan inboxDismissPlan, read inboxReadThreads,
 ) ([]string, int, int, error) {
-	if err := lockInboxAgentThreads(ctx, tx, login, read.agentRoots); err != nil {
-		return nil, 0, 0, err
-	}
-	args := inboxMarkArgs(login, plan.writeMark(), read.agentRoots)
+	args := inboxMarkArgs(login, []any{plan.through}, read.agentRoots)
 	rows, err := tx.Query(ctx, plan.markAgentThreads, args...)
 	if err != nil {
 		return nil, 0, 0, fmt.Errorf("dismiss the inbox's agent threads: %w", err)

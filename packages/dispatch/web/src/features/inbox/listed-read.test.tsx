@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
+import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "@legion/contracts";
 import {
   onlineManager,
   QueryClient,
@@ -10,23 +11,21 @@ import { act, fireEvent, render, renderHook, waitFor, within } from "@testing-li
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerAskSnoozes } from "../../__tests__/send-answers";
-import { askRefusals, keepAskRefusals } from "../../api/ask-refusals";
 import { ApiError, api, NetworkError, type WriteRequest } from "../../api/client";
+import { keepItemRefusals } from "../../api/item-refusals";
 import { askThreadQuery } from "../../api/queries";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
-import type { Ask, AskRead, IssueDetails, MyReplyThreadRow } from "../../api/types";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { THREAD_UNREAD_REFUSAL } from "../conversation/composer-words";
 import { ConversationPin } from "../issue-threads/ThreadActions";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readTogetherOptions } from "../refs/reference-queries";
 import type { ReadsTogether } from "../refs/reference-reads-together";
 import { askQuery } from "../refs/reference-target";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ListedAskContext, type ReadHold, ReadHoldContext } from "../writes/read-hold";
 import { useAskSubmitGuard } from "../writes/second-press";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -49,7 +48,7 @@ function newClient(retry: number | false = false): QueryClient {
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry, retryDelay: 10 } },
   });
-  keepAskRefusals(client);
+  keepItemRefusals(client);
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return client;
 }
@@ -208,7 +207,7 @@ function drawPane(client = newClient()): Pane {
       return attempt.promise;
     }),
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listUsers").mockResolvedValue([{ login: "alice" }, { login: "bob" }]),
   ];
   const view = render(
@@ -333,7 +332,7 @@ for (const status of [403, 404]) {
         });
       }
       expect(client.getQueryState(KEY)?.fetchStatus).toBe(readOut ? "fetching" : "idle");
-      expect(askRefusals(client).has("ask-1")).toBe(true);
+      expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
       const requests = mock(() => Promise.reject(new ApiError(500, { error: "failed again" })));
       const inbox = renderHook(
         () => useAskThreadRead({ ask: listed.ask, getAskThread: requests, initialThread: listed }),
@@ -359,7 +358,7 @@ for (const status of [403, 404]) {
         await waitFor(() =>
           expect(drawnCard(pane.container)?.textContent).toContain(listed.ask.question)
         );
-        expect(askRefusals(client).has("ask-1")).toBe(false);
+        expect(keepItemRefusals(client).askRefused("ask-1")).toBe(false);
       } finally {
         pane.unmount();
       }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"log/slog"
 	"math"
@@ -39,6 +40,12 @@ const driverDBPrefix = "legion_driver"
 var driverDB testdb.Template
 
 func TestMain(m *testing.M) {
+	if dir := os.Getenv("TEST_TMPDIR"); dir != "" {
+		if err := flag.Set("test.fuzzcachedir", filepath.Join(dir, "fuzzcache")); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	path, cleanup, err := resolveToolwrap()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -92,16 +99,20 @@ type rig struct {
 }
 
 type rigOptions struct {
-	lease     time.Duration
-	operators []string
-	poll      time.Duration
+	lease                time.Duration
+	operators            []string
+	maxActiveDescendants int
+	poll                 time.Duration
+	deferRegistration    bool
 }
 
 func newRig(t *testing.T, opts rigOptions) *rig {
 	t.Helper()
 	ctx := testwait.Context(t)
 	dsn := driverDB.Clone(t, driverDBPrefix)
-	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{Lease: opts.lease, Operators: opts.operators})
+	l, err := sessionlog.Open(ctx, dsn, sessionlog.Config{
+		Lease: opts.lease, Operators: opts.operators, MaxActiveDescendants: opts.maxActiveDescendants,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,12 +127,15 @@ func newRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatal(err)
 	}
 	r.execCfg = executor.Config{
-		ID: "driver-test", Dir: r.execDir, Workdir: t.TempDir(), Toolwrap: toolwrapBin,
+		ID: "driver-test", Dir: r.execDir, Toolwrap: toolwrapBin,
 		Resolve: registry.Resolver(), Log: l, Start: procgroup.NoReaper,
 		Grace: 300 * time.Millisecond, Poll: opts.poll, Logf: t.Logf,
 	}
 	r.openExecutor()
 	t.Cleanup(func() { _ = r.exec.Close() })
+	if !opts.deferRegistration {
+		r.registerExecutor("http://127.0.0.1:1", "token")
+	}
 	return r
 }
 
@@ -132,6 +146,17 @@ func (r *rig) openExecutor() {
 		r.t.Fatal(err)
 	}
 	r.exec = ex
+}
+
+func (r *rig) registerExecutor(url, token string) {
+	r.t.Helper()
+	incarnation, err := r.log.RegisterExecutor(testwait.Context(r.t), sessionlog.Executor{
+		ID: r.ws.ExecutorID, URL: url, Token: token,
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.exec.BindRegistration(incarnation)
 }
 
 func (r *rig) agent(name, prompt string, models ...string) {
@@ -169,6 +194,9 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	if tweak != nil {
 		tweak(&cfg)
 	}
+	if cfg.CostLimit > 0 {
+		r.priceSyntheticModels(&cfg.Deployment)
+	}
 	d, err := New(cfg, opts...)
 	if err != nil {
 		r.t.Fatal(err)
@@ -187,6 +215,35 @@ func (r *rig) start(owner string, tweak func(*Config), opts ...Option) (*Driver,
 	}
 	r.t.Cleanup(stop)
 	return d, stop
+}
+
+func (r *rig) priceSyntheticModels(deployment *agentdef.Deployment) {
+	r.t.Helper()
+	p := deployment.Providers["fake"]
+	if p.Models == nil {
+		p.Models = make(map[string]agentdef.ModelEntry)
+	}
+	for _, body := range r.agents {
+		def, err := agentdef.Parse(body)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		routes, err := deployment.Resolve(def)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for _, route := range routes {
+			if route.Provider != "fake" {
+				continue
+			}
+			entry := p.Models[route.Model]
+			if entry.Price.Input == 0 && entry.Price.Output == 0 {
+				entry.Price = agentloop.Price{Input: 1, Output: 1}
+				p.Models[route.Model] = entry
+			}
+		}
+	}
+	deployment.Providers["fake"] = p
 }
 
 type testWriter struct {
@@ -311,17 +368,18 @@ type model struct {
 }
 
 type request struct {
-	system string
-	model  string
-	tools  []string
-	msgs   []agentloop.Message
+	system      string
+	model       string
+	tools       []string
+	toolChanges []agentloop.ToolChange
+	msgs        []agentloop.Message
 }
 
 func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.CallResult, error) {
 	if req.OutputTokens <= 0 || req.Time <= 0 {
 		return agentloop.CallResult{}, errors.New("agentloop: the call has no output token or time bound")
 	}
-	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input)}
+	r := request{system: req.System, model: req.Model.ID, msgs: slices.Concat(req.History, req.Input), toolChanges: req.ToolChanges}
 	for _, t := range req.Tools {
 		r.tools = append(r.tools, t.Name)
 	}
@@ -329,6 +387,8 @@ func (m *model) call(ctx context.Context, req agentloop.CallRequest) (agentloop.
 	m.requests = append(m.requests, r)
 	script := m.script
 	m.mu.Unlock()
+	ctx, cancel := context.WithTimeout(ctx, req.Time)
+	defer cancel()
 	res, err := script(ctx, r)
 	if err == nil && res.Step.Model == "" {
 		res.Step.Model = req.Model.ID
@@ -372,7 +432,7 @@ func (r request) userText() string {
 			continue
 		}
 		for _, block := range msg.Blocks {
-			b.WriteString(block.Text + "\n")
+			b.WriteString(block.Text + strings.Join(block.Pieces, "") + "\n")
 		}
 	}
 	return b.String()
@@ -403,7 +463,7 @@ func (r request) lastUser() string {
 		}
 		var b strings.Builder
 		for _, block := range r.msgs[i].Blocks {
-			b.WriteString(block.Text)
+			b.WriteString(block.Text + strings.Join(block.Pieces, ""))
 		}
 		return b.String()
 	}

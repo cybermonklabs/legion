@@ -1,5 +1,12 @@
 /** @stack real a file reaches the server from the upload area, the server answers the private switch, and it orders the priorities */
-import { createPriority, createProject } from "./api";
+import {
+  createAsk,
+  createIssue,
+  createPriority,
+  createProject,
+  createProjectDocument,
+} from "./api";
+import { type Box, drawnBox } from "./head-note";
 import { readPresses } from "./press-areas";
 import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
@@ -16,7 +23,100 @@ async function expectOneClearPress(control: Locator, width: number) {
   expect(faults, `what the press of ${size} lies over`).toEqual([]);
 }
 
+const middle = (box: Box) => (box.top + box.bottom) / 2;
+
 for (const width of WIDTHS) {
+  // SLOW(>=2s): a project with a waiting question and a document, its page opened by touch.
+  test(`at ${width} px New document stands ${width < 768 ? "in a row of its own under the tabs" : "at the right of the tabs' row"}, its form opens in a row under the head, and one line parts the upload area from the documents`, async ({
+    browser,
+  }) => {
+    await createProject({ key: "CORE", name: "Core" });
+    const waiting = await createIssue({ project: "CORE", title: "Needs an answer" });
+    await createAsk(
+      waiting.key,
+      { question: "Does this need review?" },
+      { actor: { id: "e2e-project-controls", kind: "session" }, as: "agent" }
+    );
+    await createProjectDocument("CORE", { content: "# Runbook\n", name: "Runbook" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      await page.goto("/projects/CORE/documents");
+      const create = page.getByRole("button", { exact: true, name: "New document" });
+      const blocked = page.getByRole("link", { exact: true, name: "Blocked on you · 1" });
+      const document = page.getByRole("link", { exact: true, name: "Runbook" });
+      const documents = page.getByRole("region", { exact: true, name: "Project documents" });
+      await expect(create).toBeVisible();
+      await expect(blocked).toBeVisible();
+      await expect(document).toBeVisible();
+      await expectOneClearPress(create, width);
+
+      const button = await drawnBox(create, "New document");
+      const pill = await drawnBox(blocked, "Blocked on you");
+      const tabs = await drawnBox(
+        page.getByRole("tablist", { exact: true, name: "Project" }),
+        "the tabs"
+      );
+      const panel = await drawnBox(documents, "the panel");
+      if (width < 768) {
+        expect(button.top, "New document under the tabs").toBeGreaterThanOrEqual(tabs.bottom);
+        expect(button.left, "New document at the start of its row").toBeCloseTo(panel.left, 0);
+        expect(pill.bottom, "Blocked on you over the tabs").toBeLessThanOrEqual(tabs.top);
+      } else {
+        expect(middle(button), "New document in the tabs' row").toBeGreaterThan(tabs.top);
+        expect(middle(button), "New document in the tabs' row").toBeLessThan(tabs.bottom);
+        expect(middle(pill), "one row").toBeCloseTo(middle(button), 0);
+        expect(pill.left - button.right, "New document beside Blocked on you").toBeCloseTo(8, 0);
+        expect(pill.right, "the end of the row").toBeCloseTo(panel.right, 0);
+      }
+      expect(button.bottom, "New document over the panel").toBeLessThanOrEqual(panel.top);
+
+      const area = await drawnBox(
+        page.getByText("Drop a file here, or choose one to upload.").locator(".."),
+        "the upload area"
+      );
+      const row = await drawnBox(document, "the first document");
+      const lines = await documents.evaluate(
+        (region, [from, to]) =>
+          [...region.querySelectorAll("*")]
+            .flatMap((element) => {
+              const { bottom, top } = element.getBoundingClientRect();
+              const { borderBottomWidth, borderTopWidth } = getComputedStyle(element);
+              return [
+                ...(Number.parseFloat(borderTopWidth) > 0 ? [top] : []),
+                ...(Number.parseFloat(borderBottomWidth) > 0 ? [bottom] : []),
+              ];
+            })
+            .filter((y) => y > from + 1 && y < to),
+        [area.bottom, row.top] as const
+      );
+      expect(lines, "the lines between the upload area and the first document").toHaveLength(1);
+
+      await create.tap();
+      const form = page.getByRole("form", { exact: true, name: "New document" });
+      await expect(form.getByRole("textbox", { name: "Title" })).toBeFocused();
+      const opened = await drawnBox(form, "the form");
+      expect(opened.left, "the form from the start of its row").toBeCloseTo(panel.left, 0);
+      expect(opened.right, "the form to the end of its row").toBeCloseTo(panel.right, 0);
+      expect(opened.top, "the form under the button").toBeGreaterThanOrEqual(button.bottom);
+      expect(await drawnBox(blocked, "Blocked on you, the form open")).toEqual(pill);
+      expect(await drawnBox(create, "New document, the form open")).toEqual(button);
+      await expectOneClearPress(create, width);
+      await form.getByRole("button", { exact: true, name: "Cancel" }).tap();
+      await expect(create).toBeFocused();
+      expect(await drawnBox(documents, "the panel, the form closed")).toEqual(panel);
+      await create.tap();
+      await expect(form).toBeVisible();
+      await create.tap();
+      await expect(form).toHaveCount(0);
+    } finally {
+      await context.close();
+    }
+  });
+
   // SLOW(>=2s): three uploads, each listed once the server has it.
   test(`by touch at ${width} px, Choose file and the area around it each open one file chooser, the area leaves the focus on Choose file, and a dropped file uploads`, async ({
     browser,
@@ -141,3 +241,66 @@ for (const width of WIDTHS) {
     }
   });
 }
+
+// SLOW(>=2s): a project with a waiting question, its Issues and Documents opened at one width.
+test("where a long project name leaves the tabs' row no room, a tab's own controls and Blocked on you go to the next row together, at its right end", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "A project whose name fills half of its head" });
+  const waiting = await createIssue({ project: "CORE", title: "Needs an answer" });
+  await createAsk(
+    waiting.key,
+    { question: "Does this need review?" },
+    { actor: { id: "e2e-project-controls", kind: "session" }, as: "agent" }
+  );
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 820 } });
+  try {
+    const page = await context.newPage();
+    const blocked = page.getByRole("link", { exact: true, name: "Blocked on you · 1" });
+    for (const [tab, control] of [
+      ["Issues", page.getByRole("group", { exact: true, name: "Issue view" })],
+      ["Documents", page.getByRole("button", { exact: true, name: "New document" })],
+    ] as const) {
+      await page.goto(`/projects/CORE/${tab.toLowerCase()}`);
+      const pill = await drawnBox(blocked, `${tab}: Blocked on you`);
+      const own = await drawnBox(control, `${tab}: the tab's own control`);
+      const tabs = await drawnBox(
+        page.getByRole("tablist", { exact: true, name: "Project" }),
+        `${tab}: the tabs`
+      );
+      const panel = await drawnBox(
+        page.getByRole("tabpanel", { exact: true, name: tab }),
+        `${tab}: the panel`
+      );
+      expect(own.top, `${tab}: the control under the tabs`).toBeGreaterThanOrEqual(tabs.bottom);
+      expect(middle(pill), `${tab}: one row`).toBeCloseTo(middle(own), 0);
+      expect(pill.left - own.right, `${tab}: side by side`).toBeCloseTo(8, 0);
+      expect(pill.right, `${tab}: the end of the row`).toBeCloseTo(panel.right, 0);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): a priority of its own, and the page of priorities read at three widths.
+test("with a mouse, the handle that moves a priority is 28 px high from a width of 768 px and 36 px below it", async ({
+  browser,
+}) => {
+  await createPriority({ owner: "alice", title: "First" });
+  const context = await asUser(browser, "alice", { viewport: { height: 900, width: 1280 } });
+  try {
+    const page = await context.newPage();
+    await page.goto("/priorities");
+    const handle = page.getByRole("button", { name: "Move #1 First: drag it" });
+    for (const [width, height] of [
+      [1280, 28],
+      [768, 28],
+      [390, 36],
+    ] as const) {
+      await page.setViewportSize({ height: 900, width });
+      await expect.soft(handle, `at ${width} px`).toHaveCSS("height", `${height}px`);
+    }
+  } finally {
+    await context.close();
+  }
+});

@@ -74,13 +74,13 @@ func (r *conversationRules) write(nodes []Node, tuples []Tuple) error {
 
 func (r *conversationRules) node(id, state string, who model.Actor) Node {
 	return Node{
-		Kind: KindRequirement, ID: id, Supertag: KindRequirement, Visibility: VisibilityProject, State: state,
+		Type: TypeRequirement, ID: id, Visibility: VisibilityProject, State: state,
 		Project: conversationRulesProject, Attributes: NoAttributes{}, MadeAt: r.at, MadeBy: who, SourceEvent: NoEvent, Changed: true,
 	}
 }
 
 func (r *conversationRules) tuple(id, kind, toKind, toID string, asserted bool, who model.Actor) Tuple {
-	return Tuple{FromKind: KindRequirement, FromID: id, Kind: kind, ToKind: toKind, ToID: toID, At: r.at, Who: who, SourceEvent: NoEvent, Asserted: asserted}
+	return named(kind, Tuple{FromKind: KindRequirement, FromID: id, ToKind: toKind, ToID: toID, At: r.at, Who: who, SourceEvent: NoEvent, Asserted: asserted})
 }
 
 func (r *conversationRules) checkTuple(id, kind, toKind, toID string, asserted bool) Tuple {
@@ -220,7 +220,7 @@ func TestTheGuardsStateIsTheStateAWriteStores(t *testing.T) {
 		{StateGone, StateGone, true, StateGone},
 	} {
 		node := Node{
-			Kind: authorOnlyTestKind, ID: fmt.Sprintf("STATE-%s-%s-%t", row.held, row.written, row.restates), Supertag: authorOnlyTestKind,
+			Type: NodeType{kind: authorOnlyTestKind, supertag: authorOnlyTestKind}, ID: fmt.Sprintf("STATE-%s-%s-%t", row.held, row.written, row.restates),
 			Visibility: VisibilityProject, State: row.held, Project: "CORE", MadeAt: at, MadeBy: model.Actor{Kind: "user", ID: "alice"},
 			SourceEvent: NoEvent,
 		}
@@ -228,7 +228,7 @@ func TestTheGuardsStateIsTheStateAWriteStores(t *testing.T) {
 		node.State, node.Restates, node.MadeAt = row.written, row.restates, at.Add(time.Minute)
 		writeNode(t, ctx, database, node)
 		var stored string
-		if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Kind, node.ID).Scan(&stored); err != nil {
+		if err := database.Pool.QueryRow(ctx, `select state from graph_nodes where kind = $1 and id = $2`, node.Type.Kind(), node.ID).Scan(&stored); err != nil {
 			t.Fatal(err)
 		}
 		if stored != row.stored {
@@ -411,10 +411,6 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 		return seed(`insert into comments (issue_key, author, body, reply_to, answers)
 			values ($1, $2::jsonb, 'Keep the order.', $3::uuid, $4::uuid) returning id::text`, r.issue(1), author, replyTo, answers)
 	}
-	message := func(author string, inReplyTo any) string {
-		return seed(`insert into messages (issue_key, author, body, in_reply_to)
-			values ($1, $2::jsonb, 'Keep the order.', $3::uuid) returning id::text`, r.issue(1), author, inReplyTo)
-	}
 	for _, source := range []struct {
 		name, kind string
 		post       func(author string) string
@@ -431,10 +427,10 @@ func TestAPostAnAgentWroteForAPersonIsNoSourceOfARequirement(t *testing.T) {
 			comment(author, head, answered)
 			return answered
 		}},
-		{"a message", KindMessage, func(author string) string { return message(author, nil) }},
-		{"an agent's message replied to", KindMessage, func(author string) string {
-			root := message(alone, nil)
-			message(author, root)
+		{"a comment under its message address", KindMessage, func(author string) string { return comment(author, nil, nil) }},
+		{"an agent's comment under its message address, replied to", KindMessage, func(author string) string {
+			root := comment(alone, nil, nil)
+			comment(author, root, nil)
 			return root
 		}},
 	} {
@@ -473,10 +469,10 @@ func TestTheStatementArmsRefuseRequirementsAndChecks(t *testing.T) {
 	}{
 		{"a requirement", []Node{r.node(id, StateSettled, alice)}, nil, nil},
 		{"a requirement's tuple", nil, []Tuple{r.tuple(id, AttributeText, KindValue, "A rule.", true, alice)}, nil},
-		{"a check's claim", nil, nil, []Claim{{FromKind: KindCheck, FromID: id, Kind: TupleServes, ToKind: KindRequirement, ToID: id, At: r.at, Who: alice}}},
+		{"a check's claim", nil, nil, []Claim{{FromKind: KindCheck, FromID: id, Kind: LinkServes, ToKind: KindRequirement, ToID: id, At: r.at, Who: alice}}},
 	} {
 		_, _, armsErr := WriteArms(1, write.nodes, write.tuples, write.claims)
-		_, _, _, uncausedErr := WriteArmsUncaused(1, write.nodes, write.tuples, write.claims)
+		_, _, _, uncausedErr := writeArms(1, write.nodes, write.tuples, write.claims, ConditionalTuples{}, false)
 		for _, err := range []error{armsErr, uncausedErr} {
 			if err == nil || !strings.Contains(err.Error(), "never by the arms of a caller's statement") {
 				t.Errorf("%s in a caller's statement arms: %v, want the refusal that sends it to Write", write.name, err)
@@ -493,7 +489,7 @@ func TestEveryWriteLeavesEachCheckServingARequirement(t *testing.T) {
 	first, second := r.requirement(r.comment(), StateSettled, alice), r.requirement(r.comment(), StateSettled, alice)
 	check := func(id string, tuples ...Tuple) error {
 		node := r.node(id, StateSettled, alice)
-		node.Kind, node.Supertag = KindCheck, KindCheck
+		node.Type = TypeCheck
 		return r.write([]Node{node}, append([]Tuple{r.checkTuple(id, TupleOfIssue, KindIssue, r.issue(1), true)}, tuples...))
 	}
 	under, serves := func(id, requirement string) Tuple {

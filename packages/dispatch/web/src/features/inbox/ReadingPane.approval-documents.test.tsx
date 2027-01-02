@@ -1,22 +1,4 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import type { ChangeDecorations } from "@legion/proof-editor";
-import type { ProseMirrorNode } from "@legion/proof-editor/display";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-import type { ReactNode } from "react";
-import { MemoryRouter } from "react-router-dom";
-
-import { disarm } from "../../__tests__/armed-press";
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { pressWithoutConnection } from "../../__tests__/held-press";
-import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
-import { keptBeforeReload } from "../../__tests__/reloaded-write";
-import { answerAskAnswers } from "../../__tests__/send-answers";
-import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
-import { inboxQuery } from "../../api/queries";
 import type {
   Actor,
   Artifact,
@@ -28,15 +10,33 @@ import type {
   InboxRow,
   IssueDetails,
   Version,
-} from "../../api/types";
+} from "@legion/contracts";
+import type { ChangeDecorations } from "@legion/proof-editor";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { MemoryRouter } from "react-router-dom";
+import { disarm } from "../../__tests__/armed-press";
+import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { fileVersion } from "../../__tests__/document-rows";
+import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { pressWithoutConnection } from "../../__tests__/held-press";
+import { waitOutTheSecondOfANewVersion } from "../../__tests__/press-places";
+import { keptBeforeReload } from "../../__tests__/reloaded-write";
+import { answerAskAnswers } from "../../__tests__/send-answers";
+import { ApiError, answerAskRequest, api, type MyInboxRead } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, type MarkdownEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
+import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { DOCUMENT_READ_FAILED } from "./ApprovalDocumentPicks";
 import { AskAssignWritesProvider } from "./AssignToMe";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -1140,9 +1140,7 @@ const CLOSED_APPROVALS: readonly (readonly [string, Partial<InboxRow>])[] = [
 test("a pick of a version that holds a file, not text, says it could not open and keeps the drawn document", async () => {
   const user = userEvent.setup();
   getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-    number === 3
-      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
-      : seededText(id, number)
+    number === 3 ? fileVersion(3, "application/pdf") : seededText(id, number)
   );
   const { view } = renderApproval(unmarkedSpecApproval());
 
@@ -1168,9 +1166,7 @@ test("a pick of a version that holds a file, not text, retried without a connect
   const user = userEvent.setup();
   let file = true;
   getArtifactVersion.mockImplementation(async (id: string, number: number) =>
-    number === 3 && file
-      ? { blob: new Blob(["%PDF"]), mime: "application/pdf", version: 3 }
-      : seededText(id, number)
+    number === 3 && file ? fileVersion(3, "application/pdf") : seededText(id, number)
   );
   const stopFocusFixup = emulateChromiumFocusFixup();
   const { view } = renderApproval(unmarkedSpecApproval(), undefined, PaneInMain);
@@ -2293,7 +2289,7 @@ function withReply(row: InboxRow): InboxRow {
 }
 
 for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
-  test(`an approval whose ask is ${state} draws its conversation above the documents it names, and the documents stand right after the thread whose line they repeat`, async () => {
+  test(`an approval whose ask is ${state} draws its conversation in the pane's foot, under the documents it names`, async () => {
     const { view } = renderApproval(withReply({ ...twoDocumentApproval(), ...settled }));
 
     try {
@@ -2303,14 +2299,12 @@ for (const [state, settled] of [["open", {}], ...CLOSED_APPROVALS] as const) {
         "[data-ask-documents]"
       );
       if (documents === null) throw new Error("the card draws the document outside its documents");
-      const before = documents.previousElementSibling;
       expect({
-        after: before === thread || thread.parentElement === before,
+        inFoot: thread.closest("[data-held-foot]") !== null,
         nested: thread.contains(documents) || documents.contains(thread),
-        ruled: thread.hasAttribute("data-ask-thread-ruled"),
         threadFirst:
           (thread.compareDocumentPosition(documents) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0,
-      }).toEqual({ after: true, nested: false, ruled: true, threadFirst: true });
+      }).toEqual({ inFoot: true, nested: false, threadFirst: false });
     } finally {
       view.unmount();
     }

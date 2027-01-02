@@ -1,15 +1,15 @@
-diff --git a/packages/dispatch/web/src/features/agents/AgentsPage.tsx b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-index 724cf189fbcee21ba47dcae4787595ed348f2f4d..d687db623241448ac347b0ca1e715b7320b9af51 100644
---- a/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-+++ b/packages/dispatch/web/src/features/agents/AgentsPage.tsx
-@@ -1092,6 +1092,11 @@
-         ],
+diff --git a/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx b/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx
+index 1a7464fd41601..0ab99489c25af 100644
+--- a/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx
++++ b/packages/dispatch/web/src/features/agents/ui/AgentFilterBar.tsx
+@@ -131,6 +131,11 @@ export function AgentFilterBar({
+         open: filterOpen,
        }}
        keyScope="agents"
 +      main={{
 +        icon: "close",
 +        label: "Clear machine filter",
-+        onPress: () => onFilters({ machines: [] }),
++        onPress: () => write({ machines: [] }),
 +      }}
        search={{
          "data-testid": "agents-filter-search",

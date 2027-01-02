@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -153,7 +154,7 @@ func (c cvSeed) constraint(standard string, at time.Time) string {
 	c.t.Helper()
 	id := uuid.NewString()
 	testserver.WriteReasoningAs(c.t, c.database, c.issue, model.BrowserActor("alice"), *issuekit.NewReasoningNodeForTest(core.ReasoningNodeFieldsForTest{
-		Kind: graphstore.KindConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
+		Type: graphstore.TypeConstraint, Id: id, ParentKind: graphstore.KindIssue, ParentID: c.issue,
 		Attributes: graphstore.ConstraintAttributes{Standard: standard, Reference: "the date and time format"},
 	}))
 	apitest.SeedExec(c.t, c.database, "date the constraint", `update graph_nodes set made_at = $2 where kind = $3 and id = $1`, id, at, graphstore.KindConstraint)
@@ -180,8 +181,8 @@ func (c cvSeed) node(n cvNode) string {
 		n.by = cvAgentActor
 	}
 	tuple := func(kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{FromKind: n.kind, FromID: id, Kind: kind, ToKind: toKind, ToID: toID,
-			At: n.at, Who: n.by, SourceEvent: graphstore.NoEvent, Asserted: true}
+		return graphseedtest.Named(kind, graphstore.Tuple{FromKind: n.kind, FromID: id, ToKind: toKind, ToID: toID,
+			At: n.at, Who: n.by, SourceEvent: graphstore.NoEvent, Asserted: true})
 	}
 	tuples := []graphstore.Tuple{
 		tuple("of_issue", graphstore.KindIssue, c.issue),
@@ -198,7 +199,7 @@ func (c cvSeed) node(n cvNode) string {
 		tuples = append(tuples, tuple("serves", "requirement", served))
 	}
 	c.write([]graphstore.Node{{
-		Kind: n.kind, ID: id, Supertag: n.kind, Visibility: graphstore.VisibilityProject, State: n.state, Project: c.project,
+		Type: graphseedtest.Type(n.kind, n.kind), ID: id, Visibility: graphstore.VisibilityProject, State: n.state, Project: c.project,
 		Attributes: graphstore.NoAttributes{}, MadeAt: n.at, MadeBy: n.by, SourceEvent: graphstore.NoEvent,
 	}}, tuples)
 	return id
@@ -207,7 +208,7 @@ func (c cvSeed) node(n cvNode) string {
 func (c cvSeed) restate(kind, id, state string, by model.Actor, at time.Time) {
 	c.t.Helper()
 	c.write([]graphstore.Node{{
-		Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: state, Project: c.project,
+		Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: state, Project: c.project,
 		Attributes: graphstore.NoAttributes{}, MadeAt: at, MadeBy: by, SourceEvent: graphstore.NoEvent, KeepsCause: true, Changed: true,
 	}}, nil)
 }
@@ -226,7 +227,7 @@ func (c cvSeed) goneUnguarded(kind, id string, by model.Actor, at time.Time) {
 
 func (c cvSeed) value(kind, id, name, value string, at time.Time) {
 	c.t.Helper()
-	c.write(nil, []graphstore.Tuple{{FromKind: kind, FromID: id, Kind: name, ToKind: graphstore.KindValue, ToID: value,
+	c.write(nil, []graphstore.Tuple{{FromKind: kind, FromID: id, Attribute: name, ToKind: graphstore.KindValue, ToID: value,
 		At: at, Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
 }
 
@@ -1441,6 +1442,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	apitest.SeedExec(t, c.database, "take the ask from the issue", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		values ('ask', $1, 'part_of', 'issue', $2, statement_timestamp(), $3::jsonb, 0, false)`, ids["moved"], c.issue, cvAgent)
 	c.place(graphstore.KindAsk, ids["moved"], graphstore.KindComment, ids["c"])
+	c.place(graphstore.KindAsk, ids["a-m"], graphstore.KindComment, ids["m"])
 
 	address := func(kind, name string) string { return "dispatch://" + c.issue + "/" + kind + "/" + ids[name] }
 	type place struct{ parent, under string }
@@ -1448,7 +1450,7 @@ func TestConversationSaysWhereEachPlacedAskAndCommentStands(t *testing.T) {
 	want := map[string]place{
 		"c": issue, "c-reply": {parent: "c"}, "a-c": {"c", address("comment", "c")}, "moved": {"c", address("comment", "c")},
 		"a": issue, "a-a": {"a", address("ask", "a")},
-		"m": {}, "a-m": {"m", address("message", "m")}, "m-r": {parent: "m"},
+		"m": {}, "a-m": {"m", address("comment", "m")}, "m-r": {parent: "m"},
 		"c-r": {"m-r", "dispatch://requirement/" + ids["m-r"]}, "m-r-ch": {parent: "m-r"}, "a-ch": {"m-r-ch", "dispatch://check/" + ids["m-r-ch"]},
 		"private": issue, "a-p": {"private", address("comment", "private")}, "d": issue, "a-d": {"d", address("comment", "d")},
 	}
@@ -1683,13 +1685,15 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 		return name
 	}
 	inform := func(name string, asserted bool, minute int) {
-		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: "informed_by", ToKind: kindOf(name),
+		c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: graphstore.LinkInformedBy, ToKind: kindOf(name),
 			ToID: ids[name], At: cvAt(minute), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: asserted}})
 	}
 	for minute, name := range []string{graphstore.KindMessage, "dropped", graphstore.KindAsk, graphstore.KindConstraint, "private", "deleted", graphstore.KindComment} {
 		inform(name, true, 12+minute)
 	}
 	inform("dropped", false, 20)
+	c.write(nil, []graphstore.Tuple{{FromKind: "requirement", FromID: informed, Kind: graphstore.LinkInformedBy, ToKind: graphstore.KindComment,
+		ToID: ids[graphstore.KindMessage], At: cvAt(21), Who: cvAgentActor, SourceEvent: graphstore.NoEvent, Asserted: true}})
 	c.deletePost("comments", ids["deleted"], cvPerson)
 	addresses := func(names ...string) []string {
 		out := make([]string, len(names))
@@ -1697,7 +1701,7 @@ func TestConversationNamesWhatInformedARequirementWhereItsReaderSeesIt(t *testin
 			if kindOf(name) == graphstore.KindConstraint {
 				out[i] = "dispatch://constraint/" + ids[name]
 			} else {
-				out[i] = "dispatch://" + c.issue + "/" + kindOf(name) + "/" + ids[name]
+				out[i] = "dispatch://" + c.issue + "/" + graphstore.PostKind(kindOf(name)) + "/" + ids[name]
 			}
 		}
 		return out
@@ -1801,8 +1805,21 @@ func TestConversationCarriesTheNewestFailedAttemptOfEachMentionOfAComment(t *tes
 	c.attempt(ids["deleted"], marlin, 1, model.DeliveryStateFailed, refused)
 	ids["under-deleted"] = c.comment(cvPerson, "A reply that keeps the deleted post listed.", cvAt(9), ids["deleted"])
 	c.deletePost("comments", ids["deleted"], cvPerson)
+	const marlinActor = `{"kind":"session","id":"marlin-session"}`
+	root("answered", "Is the index built? [@Marlin](dispatch://agent/marlin-session)", 10)
+	c.attempt(ids["answered"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["its-answer"] = c.comment(marlinActor, "It is built.", cvAt(11), ids["answered"])
+	root("answered-below", "The copy starts at noon.", 12)
+	ids["asked-below"] = c.comment(cvPerson, "Is the copy done? [@Marlin](dispatch://agent/marlin-session)", cvAt(13), ids["answered-below"])
+	c.attempt(ids["asked-below"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["answer-below"] = c.comment(marlinActor, "It is done.", cvAt(14), ids["answered-below"])
+	apitest.SeedExec(t, c.database, "the comment that the agent answers", `update comments set answers = $2::uuid where id = $1::uuid`, ids["answer-below"], ids["asked-below"])
+	root("another's", "Is the cache warm? [@Marlin](dispatch://agent/marlin-session)", 15)
+	c.attempt(ids["another's"], marlin, 1, model.DeliveryStateFailed, refused)
+	ids["another's-answer"] = c.comment(`{"kind":"session","id":"kestrel-session"}`, "I do not know.", cvAt(16), ids["another's"])
 
-	wanted := map[string][]string{"failed": {marlin + "#1"}, "twice": {marlin + "#2"}, "two": {kestrel + "#1"}, "reply": {marlin + "#1"}}
+	wanted := map[string][]string{"failed": {marlin + "#1"}, "twice": {marlin + "#2"}, "two": {kestrel + "#1"}, "reply": {marlin + "#1"},
+		"another's": {marlin + "#1"}}
 	for _, login := range []string{"alice", "bob"} {
 		nodes := c.rawNodes(login)
 		for name, id := range ids {

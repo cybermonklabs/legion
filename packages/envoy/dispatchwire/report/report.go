@@ -24,6 +24,31 @@ const TaskDependencyChangedEvent = "workflow.task.dependency_changed"
 
 const TaskGitHubReadinessChangedEvent = "workflow.task.github_readiness.changed"
 
+// IssueUpdate is what an issue.updated event says of a change of its issue's work.
+type IssueUpdate struct {
+	Changed           []string `json:"changed"`
+	Status            string   `json:"status"`
+	StatusRights      *bool    `json:"status_rights"`
+	LegionLabelChange string   `json:"legion_label_change"`
+}
+
+// ChangesIssueTasks reports whether an event of an issue can end, stop or ready a task of it. The daemon
+// that holds such a task for an issue of another project does not read the event, so Dispatch wakes that
+// issue at each of them.
+func ChangesIssueTasks(event string, update IssueUpdate) bool {
+	switch event {
+	case TaskChangedEvent, TaskGitHubReadinessChangedEvent, Event, "plan.recorded", "pull_request.finalized",
+		"issue.closed", contracts.DispatchIssueStopped, "issue.pull_request_attribution_changed",
+		"check.state_changed", "artifact.approved", "artifact.changes_requested":
+		return true
+	case "issue.updated":
+		repeatedPark := update.Status == "backlog" && update.StatusRights != nil && *update.StatusRights
+		return slices.Contains(update.Changed, "status") || slices.Contains(update.Changed, "blocked_by") ||
+			update.LegionLabelChange == "removed" || repeatedPark
+	}
+	return false
+}
+
 const (
 	GitHubReadinessYes     = "YES"
 	GitHubReadinessNo      = "NO"
@@ -94,6 +119,7 @@ type Binding struct {
 	ReadinessRevision int64     `json:"readiness_revision,omitempty" minimum:"1"`
 	RoleType          string    `json:"role_type,omitempty"`
 	TaskText          *TaskText `json:"task_text,omitempty" description:"For a task: the text that the launch's worker reads. A launch that has a text keeps it, and the answer gives it."`
+	WorkerKey         *string   `json:"worker_key_thumbprint,omitempty" pattern:"^[A-Za-z0-9_-]{43}$" description:"The worker key thumbprint that the broker confirmed for this session. Omit it when reserving a launch or confirming a legacy worker."`
 }
 
 // TaskText is the text of a task for one launch, with the plan and the review inputs that the
@@ -105,6 +131,9 @@ type TaskText struct {
 	ReviewBase       string            `json:"review_base,omitempty" description:"The review_base of the confirmation that the text was written from."`
 	ReviewComparison *ReviewComparison `json:"review_comparison,omitempty" description:"The review_comparison of the confirmation that the text was written from."`
 }
+
+// TaskTextStale is Dispatch's refusal of a text that the launch's plan or review inputs have outgrown. Nothing was bound.
+const TaskTextStale = "the task text was written from a plan or from review inputs that this launch does not have now"
 
 // SavedTaskText is what Dispatch holds of a launch's task text. It is empty for a launch that has none.
 type SavedTaskText struct {
@@ -137,6 +166,9 @@ type Placement struct {
 }
 
 const DurableWriteRoute = "reports"
+
+// WorkerKeyWriteRoute is a confirmation request value, not a report receiver route.
+const WorkerKeyWriteRoute = "reports-worker-key"
 
 type Confirmation struct {
 	Placement        *Placement        `json:"placement,omitempty"`
@@ -223,10 +255,11 @@ type LaunchExecutionReceipt struct {
 }
 
 type Submission struct {
-	Launch       uint64 `json:"launch" required:"true" minimum:"1"`
-	BindingID    string `json:"binding_id" required:"true"`
-	AfterReceipt string `json:"after_receipt,omitempty"`
-	Session      string `json:"session,omitempty"`
+	Launch       uint64          `json:"launch" required:"true" minimum:"1"`
+	BindingID    string          `json:"binding_id" required:"true"`
+	AfterReceipt string          `json:"after_receipt,omitempty"`
+	Session      string          `json:"session,omitempty"`
+	SavedAt      json.RawMessage `json:"saved_at,omitempty" description:"When the worker saved the report. It does not change the report's facts."`
 	Facts
 }
 
@@ -241,6 +274,9 @@ type Receipt struct {
 	Status         string `json:"status" enum:"accepted,returned,applied,historical"`
 	Reason         string `json:"reason,omitempty"`
 	Notice         string `json:"notice,omitempty" description:"What Dispatch tells the reporting agent about how it used the report. A tester that gives a verdict learns that the recorded checks decide its task."`
+	// ReceivedAt is nil where Dispatch sends no time: json decodes a missing key to nil, and
+	// omitempty encodes nil as no key, so a reader never takes a zero time for a receipt time.
+	ReceivedAt *time.Time `json:"received_at,omitempty" description:"When Dispatch received the report (workflow_run_reports.received_at), the time from which its tester wait notice counts. Dispatch sets it when it stores the report and ignores a value that a write, such as an import, sends. The workflow snapshot sends it with each attempt's report. An older Dispatch and the other answers that carry a receipt send none: a reader takes its absence as no known time, never as a zero time."`
 	Facts
 }
 
@@ -409,4 +445,14 @@ func IsReviewTaskRole(role, roleType string) bool {
 	default:
 		return role == "reviewer" || roleType == "review" || roleType == "reviewing"
 	}
+}
+
+// IsProducerTask reports whether a task is assigned to produce work.
+func IsProducerTask(role, roleType string, attests []string) bool {
+	return len(attests) == 0 && (role == "implementer" || role == "joiner" || roleType == "implementation" || roleType == "joining")
+}
+
+// IsLegacyProducerLaunch reports whether an older daemon launched a built-in producer without a role type.
+func IsLegacyProducerLaunch(role, roleType string) bool {
+	return roleType == "" && IsProducerTask(role, "", nil)
 }

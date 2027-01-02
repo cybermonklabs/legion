@@ -4,6 +4,7 @@ package routes
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"time"
 
@@ -31,12 +32,13 @@ type Routes struct {
 
 // Kit is what the routes take from the web server.
 type Kit interface {
+	comparisonKit
+
 	// Decode reads the JSON body of a request into input.
 	Decode(r *http.Request, input any) error
 	Answer(w http.ResponseWriter, status int, body any)
 	Refuse(w http.ResponseWriter, r *http.Request, err error)
-	// LogUnread logs why what could not be read, which the refusal with code leaves unsaid.
-	LogUnread(r *http.Request, what string, code apicode.Code, err error)
+	ReadBody(r *http.Request) ([]byte, error)
 
 	// Caller is who the server admitted.
 	Caller(r *http.Request) (Caller, error)
@@ -58,6 +60,8 @@ type Kit interface {
 	UnderReader(r *http.Request) (model.Actor, error)
 	// MayNameSession refuses a session that person names and that acts for somebody else or is a Legion daemon's.
 	MayNameSession(ctx context.Context, person model.Actor, session string) error
+	// MayFollow refuses a new follower of the ask that the path names, which what its limited writer says there does not reach.
+	MayFollow(r *http.Request, session string) error
 	// Viewer is what the caller may see, read once for the whole request.
 	Viewer(ctx context.Context, caller model.Actor) (model.Viewer, error)
 	// ViewerOf is what the caller may see now, for an answer that goes on after Viewer was read.
@@ -70,6 +74,7 @@ type Kit interface {
 	// MayBeAsked returns the canonical login of a person whom the caller may ask something in a
 	// project, and refuses any other. project is read only where the answer needs it.
 	MayBeAsked(ctx context.Context, login string, project func() (string, error)) (string, error)
+	MayNotBeAsked(ctx context.Context, named *string, person string) error
 	// SignedIn returns the canonical login of a person who has signed in, and refuses any other.
 	SignedIn(ctx context.Context, login string) (string, error)
 
@@ -258,4 +263,12 @@ func textOf(text *string) string {
 		return ""
 	}
 	return *text
+}
+
+func (h *Routes) unreadRefused(ctx context.Context, named *string, err error) error {
+	var unread asks.Unread
+	if errors.As(err, &unread) {
+		return h.Kit.MayNotBeAsked(ctx, named, unread.Person)
+	}
+	return err
 }

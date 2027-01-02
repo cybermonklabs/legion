@@ -193,6 +193,7 @@ func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]tree
 		if err := json.Unmarshal(links, &issue.ExternalLinks); err != nil {
 			return nil, err
 		}
+		issue.Parent, issue.PriorityFrom = core.ShownIssueKey(ctx, issue.Parent), core.ShownIssueKey(ctx, issue.PriorityFrom)
 		issue.Components = components.Resolve(issue.Key)
 		issues = append(issues, issue)
 	}

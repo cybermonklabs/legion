@@ -16,81 +16,83 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (w *callerWorld) hidesTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
+func callerWorldHidesTarget(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, presented *http.Request, call callerCall) bool {
 	t.Helper()
-	if mount.socket || access.SeesEveryRow(call.viewer) {
+	if mount.Socket || access.SeesEveryRow(call.viewer) {
 		return false
 	}
 	asked := presented.Clone(presented.Context())
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	if mount.rule().Kind == core.CallerResultSupersession {
-		found, sees, err := core.ReadSightRow(asof.WithoutCut(presented.Context()), w.database.Pool, core.ProjectPathResultForTest, asked, call.viewer)
+	if callerMountRule(mount).Kind == routing.CallerResultSupersession {
+		found, sees, err := core.ReadSightRow(asof.WithoutCut(presented.Context()), w.Database.Pool, routing.ProjectPathResult, asked, call.viewer)
 		if err != nil {
 			t.Fatalf("read whether %s's caller sees the result its path names: %v", mount.Name(), err)
 		}
 		return !found || !sees
 	}
-	hides, _ := api.ServerSeenTargetOfForTest(w.served, mount.route, nil)
+	hides, _ := api.ServerSeenTargetOfForTest(w.Served, mount.Route, nil)
 	if hides == nil {
 		return false
 	}
-	hidden, err := hides(asof.WithoutCut(presented.Context()), w.database.Pool, asked, call.viewer)
+	hidden, err := hides(asof.WithoutCut(presented.Context()), w.Database.Pool, asked, call.viewer)
 	if err != nil {
 		t.Fatalf("read whether %s's caller sees what its path names: %v", mount.Name(), err)
 	}
 	return hidden
 }
 
-func (w *callerWorld) readsTarget(t *testing.T, mount callerMount, presented *http.Request, call callerCall) bool {
+func callerWorldReadsTarget(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, presented *http.Request, call callerCall) bool {
 	t.Helper()
-	if mount.socket || mount.rule().Kind != core.CallerResultSupersession {
+	if mount.Socket || callerMountRule(mount).Kind != routing.CallerResultSupersession {
 		return true
 	}
 	asked := presented.Clone(presented.Context())
 	for name, value := range call.path {
 		asked.SetPathValue(name, value)
 	}
-	reads, err := core.ServerCallerReadsRowForTest(w.served.Server, asked, call.actor, core.ProjectPathResultForTest)
+	reads, err := core.ServerCallerReadsRowForTest(w.Served.Server, asked, call.actor, routing.ProjectPathResult)
 	if err != nil {
 		t.Fatalf("read whether %s's caller reads what its path names: %v", mount.Name(), err)
 	}
 	return reads
 }
 
-func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCaller, send callerSend, target callerTarget) (callerCall, bool) {
+func callerWorldCallOf(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, send callerfixture.CallerSend, target callerfixture.CallerTarget) (callerCall, bool) {
 	t.Helper()
-	presented := kind.present(t, w, send.rekeyed(), target)
+	presented := kind.Present(t, w, callerSendRekeyed(send.AtEntry()), target)
 	var (
 		actor model.Actor
 		human bool
 		err   error
 	)
 	resolve := func(_ http.ResponseWriter, r *http.Request) {
-		actor, human, err = api.ServerOptionalActorForTest(w.served, r)
+		actor, human, err = api.ServerOptionalActorForTest(w.Served, r)
 	}
-	if mount.socket {
+	if mount.Socket {
 		resolve(nil, presented)
 	} else {
-		api.WithMountedRouteForTest(mount.route, core.LoneCRWarnerForTest{}, resolve)(httptest.NewRecorder(), presented)
+		api.WithMountedRouteForTest(mount.Route, core.LoneCRWarnerForTest{}, resolve)(httptest.NewRecorder(), presented)
 	}
 	if err != nil {
 		return callerCall{}, false
 	}
-	viewer, err := api.ServerViewerAtForTest(w.served, presented.Context(), actor)
+	viewer, err := api.ServerViewerAtForTest(w.Served, presented.Context(), actor)
 	if err != nil {
-		t.Fatalf("read what %s sees on %s: %v", kind.id, mount.Name(), err)
+		t.Fatalf("read what %s sees on %s: %v", kind.Id, mount.Name(), err)
 	}
-	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.pathValues(send.target)}
+	call := callerCall{actor: actor, human: human, viewer: viewer, path: mount.PathValues(send.Target)}
 	_, call.dpop = ciphertoken.Presented(presented)
-	call.hidden = w.hidesTarget(t, mount, presented, call)
-	call.reads = w.readsTarget(t, mount, presented, call)
+	call.hidden = callerWorldHidesTarget(w, t, mount, presented, call)
+	call.reads = callerWorldReadsTarget(w, t, mount, presented, call)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
 			Actor                *model.Actor `json:"actor"`
@@ -104,8 +106,8 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 	return call, true
 }
 
-func (call callerCall) admission(w *callerWorld, mount callerMount) callerAdmission {
-	if rule, stated := callerRuleTable[mount.rule().Kind]; stated {
+func (call callerCall) admission(w *callerfixture.CallerWorld, mount callerfixture.CallerMount) callerAdmission {
+	if rule, stated := callerRuleTable[callerMountRule(mount).Kind]; stated {
 		return rule(w, mount, call)
 	}
 	return callerRefusesEarly
@@ -161,7 +163,7 @@ func (call callerCall) Holds(scope string) bool { return call.actor.Credential.H
 func (call callerCall) listedServiceAccount() bool {
 	credential := call.Credential()
 	return call.actor.Service != nil && call.actor.Owner == nil && credential.ServiceAccount &&
-		slices.Contains(callerProjectRepositoryReaders, core.ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service})
+		slices.Contains(callerfixture.CallerProjectRepositoryReaders, core.ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service})
 }
 
 func (call callerCall) Project() string {
@@ -185,111 +187,119 @@ func (call callerCall) Writer() (string, bool) {
 	return call.supplied.ID, true
 }
 
-var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount callerMount, call callerCall) callerAdmission{
-	core.CallerNoneForTest:          func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerSignedInForTest:      func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerPersonForTest:        func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerPersonApproveForTest: func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerSignInPersonForTest:  callerSignedRunRule,
-	core.CallerSignInApproveForTest: callerSignedRunRule,
-	core.CallerThePersonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission{
+	routing.CallerNone: func(*callerfixture.CallerWorld, callerfixture.CallerMount, callerCall) callerAdmission {
+		return callerAdmits
+	},
+	routing.CallerSignedIn: func(*callerfixture.CallerWorld, callerfixture.CallerMount, callerCall) callerAdmission {
+		return callerAdmits
+	},
+	routing.CallerPerson: func(*callerfixture.CallerWorld, callerfixture.CallerMount, callerCall) callerAdmission {
+		return callerAdmits
+	},
+	routing.CallerPersonApprove: func(*callerfixture.CallerWorld, callerfixture.CallerMount, callerCall) callerAdmission {
+		return callerAdmits
+	},
+	routing.CallerSignInPerson:  callerSignedRunRule,
+	routing.CallerSignInApprove: callerSignedRunRule,
+	routing.CallerThePerson: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.Credential().PersonPod, false)
 	},
-	core.CallerPersonalCredentialForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerPersonalCredential: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		personal := !call.human && credential.TokenID != "" && call.actor.Owner != nil &&
 			(call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
 		return callerExpect(personal && credential.Holds(model.ScopePerson), true)
 	},
-	core.CallerBearerForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerBearer: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(!call.human, false)
 	},
-	core.CallerBrowserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerBrowser: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.human, false)
 	},
-	core.CallerBrowserSignInForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerBrowserSignIn: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.human, false)
 	},
-	core.CallerPrivacyStoreForTest: func(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerPrivacyStore: func(w *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		if call.actor.Service == nil || call.actor.Owner != nil || !credential.ServiceAccount {
 			return callerRefusesLate
 		}
-		listed := w.deps.PrivacyStores[core.ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service}]
+		listed := w.Deps.PrivacyStores[core.ServiceSubject{Issuer: credential.ServiceAccountIssuer, Subject: *call.actor.Service}]
 		named, names := call.path["store"]
 		return callerExpect(listed != "" && (!names || named == listed), true)
 	},
-	core.CallerProvenSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerProvenSession: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.dpop && call.actor.Kind == "session" && call.actor.Proven && call.actor.ID != "", true)
 	},
-	core.CallerResultSupersession: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerResultSupersession: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		session := call.dpop && call.proves() != "" && call.actor.Proven && !call.attestsLegacyBranches
 		return callerExpect(call.reads && (call.human || session), true)
 	},
-	core.CallerWorkflowWaitSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerWorkflowWaitSession: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		session := call.proves()
 		credential := call.Credential()
 		return callerExpect(call.dpop && call.actor.Proven && session != "" && credential.Session == session && !credential.Delegated, true)
 	},
-	core.CallerOwnSessionForTest: func(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
+	routing.CallerOwnSession: func(_ *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission {
 		proved := call.proves()
 		switch {
 		case proved != "" && call.path["session_id"] != proved:
 			return callerRefusesEarly
-		case proved != "" && !core.ApiRouteDecodedForTest(mount.route) && call.json:
+		case proved != "" && !core.ApiRouteDecodedForTest(mount.Route) && call.json:
 			if _, ok := call.Writer(); !ok {
 				return callerRefusesLate
 			}
 		}
 		return callerAdmits
 	},
-	core.CallerFenceRaiserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerFenceRaiser: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.proves() == core.LegionDaemonSessionPrefixForTest+call.path["key"] && call.Holds(model.ScopeLegionStatus) &&
 			!call.Holds(model.ScopePerson), true)
 	},
-	core.CallerLegionDaemonForTest:     callerDaemonRule,
-	core.CallerRoleHolderDaemonForTest: callerDaemonRule,
-	core.CallerNoticeDaemonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerLegionDaemon:     callerDaemonRule,
+	routing.CallerRoleHolderDaemon: callerDaemonRule,
+	routing.CallerNoticeDaemon: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project := call.Project()
 		return callerExpect(project != "" && call.proves() == core.LegionDaemonSessionPrefixForTest+project, false)
 	},
-	core.CallerResultsTokenForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerResultsToken: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Credential().ResultsOnly && call.Credential().CI != nil, true)
 	},
-	core.CallerAuthorForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerAuthor: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		recorded := call.actor.Recorded()
 		author := recorded.Owner != nil && *recorded.Owner != "" || recorded.Kind == "user" && recorded.ID != "" ||
 			recorded.ID != "" && (recorded.Kind != "session" || recorded.Proven) || recorded.Service != nil && *recorded.Service != ""
 		return callerExpect(author, false)
 	},
-	core.CallerFollowerForTest:            callerPathSessionRule,
-	core.CallerSubscriptionRemoverForTest: callerSubscriptionRemoverRule,
-	core.CallerProjectRepositoryReaderForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerFollower:            callerPathSessionRule,
+	routing.CallerSubscriptionRemover: callerSubscriptionRemoverRule,
+	routing.CallerProjectRepositoryReader: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), false)
 	},
-	core.CallerAccessAccountForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerAccessAccount: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), true)
 	},
-	core.CallerSessionMoveConsumerForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerSessionMoveConsumer: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.listedServiceAccount(), true)
 	},
-	core.CallerBoxSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerBoxSession: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		box := call.actor.Kind == "session" && call.actor.Proven && call.actor.Owner != nil && model.CanonicalLogin(*call.actor.Owner) != "" && call.actor.ID != "" &&
 			credential.Session == call.actor.ID && credential.BoxMachine != "" && !credential.Delegated && !credential.PersonPod &&
 			call.Holds(model.ScopePerson)
 		return callerExpect(box, true)
 	},
-	core.CallerServiceAloneForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerServiceAlone: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		service := call.actor.Service != nil && *call.actor.Service != "" && call.actor.Owner == nil && call.actor.Credential != nil &&
 			(credential.ServiceAccount || credential.ProjectScope == cipheroauth.ProjectScopeNamed && len(credential.Projects) == 0)
 		return callerExpect(service, false)
 	},
-	core.CallerUnscopedForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerUnscoped: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Project() == "", false)
 	},
-	core.CallerProjectControllerForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerProjectController: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		if _, writes := call.Writer(); !call.human && !writes {
 			return callerRefusesLate
 		}
@@ -298,73 +308,75 @@ var callerRuleTable = map[core.CallerKindForTest]func(w *callerWorld, mount call
 			call.Holds(model.ScopeLegionStatus)
 		return callerExpect(call.Holds(model.ScopePerson) || daemon, true)
 	},
-	core.CallerIssueCreatorForTest: func(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		return callerExpect(!w.server.issueCreateScope || call.Holds(model.ScopePerson) || call.Holds(model.ScopeIssueCreate), false)
+	routing.CallerIssueCreator: func(w *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
+		return callerExpect(!w.Server.IssueCreateScope || call.Holds(model.ScopePerson) || call.Holds(model.ScopeIssueCreate), false)
 	},
-	core.CallerStepWriterForTest: func(w *callerWorld, mount callerMount, call callerCall) callerAdmission {
+	routing.CallerStepWriter: func(w *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission {
 		if call.Holds(model.ScopePerson) {
 			return callerAdmits
 		}
 		return callerDaemonRule(w, mount, call)
 	},
-	core.CallerProjectDaemonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerProjectDaemon: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		key := call.path["key"]
 		daemon := !call.Holds(model.ScopePerson) && call.proves() == core.LegionDaemonSessionPrefixForTest+key && call.actor.Proven &&
 			call.Project() == key && call.Holds(model.ScopeLegionStatus)
 		return callerExpect(daemon, true)
 	},
-	core.CallerPageOrBrokerTokenForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerPageOrBrokerToken: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		credential := call.Credential()
 		limited := credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly || credential.Delegated
 		personal := !call.human && !call.dpop && credential.TokenID != "" && credential.Holds(model.ScopePerson) &&
 			credential.Cut.IsZero() && !credential.ResultsOnly && !credential.ApproveOnly
 		return callerExpect(call.human || call.dpop && !limited || personal, false)
 	},
-	core.CallerExclusionRosterReaderForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-		credential, reader := call.Credential(), callerExclusionRosterReaders[call.path["key"]]
+	routing.CallerExclusionRosterReader: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
+		credential, reader := call.Credential(), callerfixture.CallerExclusionRosterReaders[call.path["key"]]
 		listed := reader != "" && call.actor.Owner == nil && call.actor.Service != nil && *call.actor.Service == reader &&
 			credential.ReadOnly && !credential.ServiceAccount && credential.ProjectScope == cipheroauth.ProjectScopeNone &&
 			credential.Session == reader
 		return callerExpect(listed, true)
 	},
-	core.CallerReportSessionForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerReportSession: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.provesReportSession(), true)
 	},
-	core.CallerReportDaemonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerReportDaemon: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		return callerExpect(call.provesReportSession() && !call.Holds(model.ScopePerson) && call.Holds(model.ScopeLegionStatus) &&
 			call.proves() == core.LegionDaemonSessionPrefixForTest+project && call.Project() == project, true)
 	},
-	core.CallerNamedSessionForTest: func(_ *callerWorld, mount callerMount, call callerCall) callerAdmission {
+	routing.CallerNamedSession: func(_ *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission {
 		if call.human {
 			return callerRefusesLate
 		}
 		session := call.proves()
 		if session == "" {
 			session = call.path["session_id"]
-			if writer, ok := call.Writer(); ok && mount.method != http.MethodGet {
+			if writer, ok := call.Writer(); ok && mount.Method != http.MethodGet {
 				session = writer
 			}
 		}
 		return callerExpect(session == call.path["session_id"], true)
 	},
-	core.CallerIssuePlanForTest: callerDaemonRule,
-	core.CallerTaskExecutionDaemonForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerIssuePlan: callerDaemonRule,
+	routing.CallerTaskExecutionDaemon: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.provesProjectDaemon(call.Project()), true)
 	},
-	core.CallerIssueCloserForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerIssueCloser: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.Credential()
 		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
 	},
-	core.CallerTaskReleaseForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerTaskRelease: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		return callerExpect(call.human && call.actor.Kind == "user" || call.provesProjectDaemon(project), true)
 	},
-	core.CallerAdminForTest:        callerAdminRule,
-	core.CallerAdminApproveForTest: callerAdminRule,
-	core.CallerSettingsForTest:     func(*callerWorld, callerMount, callerCall) callerAdmission { return callerAdmits },
-	core.CallerSettingsOrControllerForTest: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+	routing.CallerAdmin:        callerAdminRule,
+	routing.CallerAdminApprove: callerAdminRule,
+	routing.CallerSettings: func(*callerfixture.CallerWorld, callerfixture.CallerMount, callerCall) callerAdmission {
+		return callerAdmits
+	},
+	routing.CallerSettingsOrController: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.Holds(model.ScopeSettings), true)
 	},
 }
@@ -379,13 +391,13 @@ func (call callerCall) provesProjectDaemon(project string) bool {
 		call.provesReportSession() && !call.Holds(model.ScopePerson) && call.Holds(model.ScopeLegionStatus)
 }
 
-func callerAdminRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
-	return callerExpect(call.human && !call.viewer.Restricted && slices.Contains(callerAdmins, call.viewer.Person), true)
+func callerAdminRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
+	return callerExpect(call.human && !call.viewer.Restricted && slices.Contains(callerfixture.CallerAdmins, call.viewer.Person), true)
 }
 
-func callerSignedRunRule(w *callerWorld, _ callerMount, call callerCall) callerAdmission {
+func callerSignedRunRule(w *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 	allowed := false
-	switch w.deps.Identity.(type) {
+	switch w.Deps.Identity.(type) {
 	case identity.CookieIdentity, identity.IAPIdentity, identity.HeaderIdentity:
 		allowed = call.human && (call.actor.Act == nil || call.actor.Act.Agent != model.ActAgentCommandBar)
 	}
@@ -402,7 +414,7 @@ func callerExpect(admits, late bool) callerAdmission {
 	return callerRefusesEarly
 }
 
-func callerDaemonRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+func callerDaemonRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 	if call.Holds(model.ScopePerson) {
 		return callerRefusesEarly
 	}
@@ -424,7 +436,7 @@ func callerDaemonRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmi
 	return callerRefusesLate
 }
 
-func callerPathSessionRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+func callerPathSessionRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 	if call.human || call.Holds(model.ScopePerson) {
 		return callerAdmits
 	}
@@ -435,7 +447,7 @@ func callerPathSessionRule(_ *callerWorld, _ callerMount, call callerCall) calle
 	return callerExpect(!ok || writer == strings.TrimSpace(call.path["session_id"]), true)
 }
 
-func callerSubscriptionRemoverRule(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+func callerSubscriptionRemoverRule(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 	if call.human || call.Holds(model.ScopePerson) {
 		return callerAdmits
 	}

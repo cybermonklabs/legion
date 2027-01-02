@@ -1,10 +1,9 @@
 // Package workflowstore is the one place in the tree that writes `workflow_nodes` and
-// `workflow_tuples`: the record of each run of each step of an issue's workflow, and the plan each
-// run of the issue ran from. A run is one node of kind KindStep and a plan one node of kind
-// KindPlan, each part of its issue by one `part_of` relation; each of its fields is an attribute,
-// stated by one value tuple and held on the node row, which is the projection of its tuples
-// (store/migrations/20261116235202_workflow_nodes.up.sql). Nothing here updates a tuple and
-// nothing deletes one.
+// `workflow_tuples`: an issue's steps, plans and milestones. A run is one node of kind KindStep,
+// a plan one node of kind KindPlan, and a milestone one node of kind KindMilestone. A `part_of`
+// relation places each node under its issue. Each field is an attribute, stated by one value tuple
+// and held on the node row, which is the projection of its tuples. Nothing here updates a tuple
+// and nothing deletes one.
 //
 // The Legion daemon writes a run twice, at its start and at its end, under one id, and the two
 // writes can arrive in either order, or more than once; the rating of a retro is a third write of
@@ -13,10 +12,12 @@
 // put in an experiment's group, it also writes the run's identity with the experiment and the
 // variant after each of the run's own writes, in any order with them too. It writes a run's plan
 // under one id too, when the work starts and again at each later version of the owner's plan that
-// Legion takes. So a write never refuses for its order, and makes the node when none exists. A
-// run's write sets each field the node does not hold yet, but returned_to, which only the write
-// that sets the result sets, and leaves each field it holds (PutStep); it sets the experiment and
-// the variant together or neither. A plan's source, document, version and tasks are one fact.
+// Legion takes. So a write makes the node when none exists and never refuses for its order, but
+// for an edit of a plan's text: it names the version it edits, and is refused ErrTaskStale where
+// the plan holds another. A run's write sets each field the node does not hold yet, but
+// returned_to, which only the write that sets the result sets, and leaves each field it holds
+// (PutStep); it sets the experiment and the variant together or neither. A plan's source,
+// document, version and tasks are one fact.
 // A higher version replaces it whole. The same version of the same source and document can fill
 // missing block IDs or attesters without replacing recorded fields (PutPlan). The reads
 // of an issue answer each run with its attempt, which no write stores (IssueSteps), and the plan of
@@ -27,6 +28,9 @@
 // same of the issues it is given by key. A run's write that appends a tuple signals its issue on
 // RunsChannel at its commit, and IssueRunsRevision counts the tuples of an issue's runs, which each
 // such commit raises.
+//
+// People and sessions write milestones through the issue API. The store dates each write
+// and removal so IssueMilestones can read the milestones at an earlier time.
 //
 // A run of role acceptance has a second writer beside the daemon: the issue's assignee, or a
 // session acting with the assignee's person-scoped token, records an acceptance under an id of its
@@ -52,16 +56,18 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The workflow node kinds and the kinds their relations reach.
 const (
-	KindStep                   = "step"
-	KindPlan                   = "plan"
-	KindAttestation            = "attestation"
-	KindPullRequestAttestation = "pull_request_attestation"
-	KindAttestationRun         = "attestation_run"
+	KindStep                   = graphstore.KindStep
+	KindPlan                   = graphstore.KindPlan
+	KindMilestone              = graphstore.KindMilestone
+	KindAttestation            = graphstore.KindAttestation
+	KindPullRequestAttestation = graphstore.KindPullRequestAttestation
+	KindAttestationRun         = graphstore.KindAttestationRun
 	KindIssue                  = "issue"
 	KindHandoff                = "handoff"
 )
@@ -89,11 +95,9 @@ const (
 	StateLive         = "live"
 )
 
-// NoEvent is the source_event of every row this store writes: no event of Dispatch's log causes a
-// write here, since the Legion daemon makes each one through the steps and plans routes. The event
-// of a run's or a plan's write, `step.recorded` or `plan.recorded`, is appended by that route
-// inside the write's own transaction (api/issues/steps.go, commitRecordWrite). `events.id` is a
-// bigserial, so no event ever carries 0.
+// NoEvent is the source_event of every row this store writes. A route writes the store directly:
+// the daemon writes steps and plans, and people and sessions write milestones. The route appends
+// the record's event in the same transaction. Dispatch event ids start above zero.
 const NoEvent int64 = 0
 
 // The three kinds of a run. StepKindStep is a step a plan names, at its place from 1; the retro and
@@ -248,10 +252,7 @@ type Step struct {
 // JSON names are the ones the node row holds. It has the fields of model.StepAnswer and of the
 // step write's body, which the routes convert between. So a field added to one alone fails the
 // build rather than being dropped.
-type StepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
-}
+type StepAnswer = graphstore.StepAnswer
 
 // StepRating is the rating the agent that did a retro gave the plan its issue ran, 1 to 5, with
 // its reason: one value, so a rating is never held or written without its reason, nor a reason

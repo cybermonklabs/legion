@@ -306,3 +306,14 @@ test("the reminder text says what to do when handoff_complete is refused HANDOFF
     expect(reminderText("Pushed the change.", work)).toBe(reminder);
   }
 });
+
+test("a record's last message does not split a surrogate pair at the limit", () => {
+  const emoji = String.fromCodePoint(0x1f600);
+  const prefix = "a".repeat(LAST_MESSAGE_LIMIT - 1);
+  const text = `${prefix}${emoji}rest`;
+  const entry = phaseStallEntryFrom({ state: "active", count: 1, lastMessage: text });
+  expect(entry?.lastMessage).toBeDefined();
+  expect(entry!.lastMessage!).not.toMatch(/[\uD800-\uDFFF]/u);
+  expect(entry!.lastMessage!.length).toBeLessThanOrEqual(LAST_MESSAGE_LIMIT);
+  expect(entry!.lastMessage!).toContain(prefix);
+});

@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -17,11 +18,14 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -153,7 +157,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 		t.Run(fixture.name, func(t *testing.T) {
 			listener := agentPodTestServer(t, `[{"session_id":"`+visible+`","host":"`+hiddenPod+`","machine_label":"control-devpods"}]`)
 			reader := agentPodTestReader(t, fixture.bindings, nil)
-			f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
 				apitest.SeedExec(t, f.Rig.Database, "place the visible session in SEEN",
 					`insert into session_projects (session_id, project_key) values ($1, $2)`, visible, apitest.SightSeen)
 			})
@@ -199,7 +203,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 		apitest.AgentPodBinding(usedHidden, "hidden-pod", "outsider"),
 		apitest.AgentPodBinding(public, "public-pod", "nobody"),
 	}, nil)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
 		testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, foreignOwner, "full", "")
 		apitest.SeedExec(t, f.Rig.Database, "record the second session's owner",
 			`insert into session_owners (session_id, login) values ($1, $2)`, byStoredOwner, apitest.SightControl)
@@ -286,7 +290,7 @@ func TestSubscribersShowALimitedMembersTokenTheirOwnPodOnlyWhileNothingIsPrivate
 	const ofLimited = "limited-pod-session"
 	listenerURL, listener := testserver.NewFakeListener(t, nil, []map[string]any{{"session_id": ofLimited, "title": ofLimited, "last_seen": 200}})
 	reader := agentPodTestReader(t, []map[string]string{apitest.AgentPodBinding(ofLimited, "limited-pod", "restricted")}, nil)
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listenerURL, PodView: reader}), nil)
 	listener.Mu.Lock()
 	listener.Interests[ofLimited] = []string{"notifications.dispatch.issue." + f.Seen.Issue + ".>"}
 	listener.Mu.Unlock()
@@ -346,7 +350,7 @@ func TestEachReadThatWaitsOnThePodViewOutlivesTheDefault(t *testing.T) {
 	listener := agentPodTestServer(t, `[{"session_id":"`+own+`","host":"wrong-pod","machine_label":"control-devpods","topics":["notifications.dispatch.issue.>"]}]`)
 	reader := &slowPodReader{clock: clocktest.New(time.Now())}
 	reader.BindingsField = map[string]podview.Binding{own: {Pod: "fresh-pod", Owner: apitest.SightControl}}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), nil)
 	daemon := testserver.NewBrokerCaller(t)
 	daemonToken := "steps-daemon-" + daemon.Jkt
 	f.Rig.Broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, apitest.SightSeen))
@@ -436,7 +440,7 @@ func TestAgentsBindingFailureLogsNoRefusal(t *testing.T) {
 	}
 	logs := new(logtest.Recorder)
 	listener := agentPodTestServer(t, `[{"session_id":"fresh-pod-session","host":"fresh-pod","machine_label":"control-devpods"}]`)
-	fixture := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
+	fixture := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		EnvoyURL: listener.URL, PodView: reader, Logger: slog.New(logs),
 	}), nil)
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
@@ -530,6 +534,12 @@ func agentPodTestServer(t *testing.T, body string) *httptest.Server {
 
 func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.HandlerFunc) *podview.Reader {
 	t.Helper()
+	return heldPodTestReader(t, bindings, series, func(string) {})
+}
+
+// heldPodTestReader calls hold inside each query of Monitoring, with "bindings" or "series".
+func heldPodTestReader(t *testing.T, bindings []map[string]string, series http.HandlerFunc, hold func(read string)) *podview.Reader {
+	t.Helper()
 	now := time.Now()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -540,6 +550,7 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 		query := r.PostForm.Get("query")
 		switch {
 		case strings.Contains(query, "kube_customresource_sandbox_info"):
+			hold("bindings")
 			items = append(items, map[string]any{
 				"metric": map[string]string{"project_id": "example-project", "cluster": "example-cluster", "namespace": "pod-owner-metrics", "job": "pod-owner-metrics", "podview_exporter_health": "1"},
 				"value":  []any{now.Unix(), "1"},
@@ -557,6 +568,7 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 				items = append(items, map[string]any{"metric": labels, "value": []any{now.Unix(), "1"}})
 			}
 		default:
+			hold("series")
 			if series != nil {
 				series(w, r)
 				return
@@ -571,6 +583,27 @@ func agentPodTestReader(t *testing.T, bindings []map[string]string, series http.
 		Project: "example-project", Locations: []podview.Location{{Cluster: "example-cluster", Namespace: "example-sessions"}},
 		MonitoringAPI: server.URL, PersonDomain: "example.com",
 	}, server.Client(), func() time.Time { return now }, nil)
+}
+
+func agentsAnswered(t *testing.T, handler http.Handler, path, query, login string) []string {
+	t.Helper()
+	target := path
+	if !strings.HasSuffix(path, "/agents") {
+		target += query
+	}
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
+		items = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
+	}
+	var ids []string
+	for _, item := range items {
+		ids = append(ids, item["session_id"].(string))
+	}
+	return ids
 }
 
 // An owner label cannot override the project's restrictions on any of the three surfaces.
@@ -592,7 +625,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 		apitest.SightHiddenSession: {Pod: hiddenPod, Owner: apitest.SightOutsider},
 		seenSession:                {Pod: "example-pod-seen"},
 	}}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
 		for _, session := range []string{seenSession, impostorSession} {
 			apitest.SeedExec(t, f.Rig.Database, "place "+session+" in SEEN",
 				`insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)
@@ -601,23 +634,7 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 	query := "?id=" + apitest.SightHiddenSession + "&id=" + seenSession + "&id=" + impostorSession
 	answered := func(t *testing.T, path, login string) []string {
 		t.Helper()
-		target := path
-		if !strings.HasSuffix(path, "/agents") {
-			target += query
-		}
-		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, target, nil, login)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s as %s: %d %s", path, login, response.Code, response.Body.String())
-		}
-		var items []map[string]any
-		if err := json.Unmarshal(response.Body.Bytes(), &items); err != nil {
-			items = apitest.DecodeBody[core.PageForTest[map[string]any]](t, response).Items
-		}
-		var ids []string
-		for _, item := range items {
-			ids = append(ids, item["session_id"].(string))
-		}
-		return ids
+		return agentsAnswered(t, f.Rig.Handler, path, query, login)
 	}
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		for _, row := range []struct {
@@ -688,10 +705,77 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 	}
 }
 
+// TestARequestListsAgentsByTheirPlaces serves the lists of agents from handlers that work in the request's role, which may
+// not read where a session worked. The outsider also sees the session of their own pod, which no project places.
+func TestARequestListsAgentsByTheirPlaces(t *testing.T) {
+	t.Parallel()
+	const (
+		seenSession = "session-of-SEEN-0001"
+		ownSession  = "session-of-nowhere-0001"
+	)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`[` +
+			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"example-pod-hidden","machine_label":"example-devpods","last_seen":300},` +
+			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"` + ownSession + `","title":"own","machine_id":"example-listener","host":"example-pod-own","machine_label":"example-devpods","last_seen":100}]`))
+	}))
+	testcleanup.Add(t, listener.Close)
+	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
+		apitest.SightHiddenSession: {Pod: "example-pod-hidden"},
+		seenSession:                {Pod: "example-pod-seen"},
+		ownSession:                 {Pod: "example-pod-own", Owner: apitest.SightOutsider},
+	}}
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
+		apitest.SeedExec(t, f.Rig.Database, "place "+seenSession+" in SEEN",
+			`insert into session_projects (session_id, project_key) values ($1, $2)`, seenSession, apitest.SightSeen)
+	})
+	var paths, routes []string
+	for _, prefix := range []string{"/api/v1", "/api/v2"} {
+		for _, route := range []string{"/agents", "/agents/states", "/agents/pods"} {
+			paths, routes = append(paths, prefix+route), append(routes, "GET "+prefix+route)
+		}
+	}
+	handler := testserver.RoutesOnRequests(t, f.Rig.Database, f.Rig.Served, routes...)
+	query := "?id=" + apitest.SightHiddenSession + "&id=" + seenSession + "&id=" + ownSession
+	for _, path := range paths {
+		for login, want := range map[string][]string{
+			apitest.SightOutsider: {seenSession, ownSession},
+			apitest.SightControl:  {apitest.SightHiddenSession, seenSession},
+		} {
+			got := agentsAnswered(t, handler, path, query, login)
+			slices.Sort(got)
+			slices.Sort(want)
+			if !slices.Equal(got, want) {
+				t.Errorf("GET %s as %s answered sessions %v, want %v", path, login, got, want)
+			}
+		}
+	}
+}
+
+// TestAnOwnerQuestionOfSightGivesBackIdsAlone: the statement runs as the tables' owner, so it answers only an id that it was
+// asked about.
+func TestAnOwnerQuestionOfSightGivesBackIdsAlone(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	person := model.Viewer{Person: "alice@example.com", Open: true, AnyPrivate: true}
+	rows, err := database.Pool.Query(t.Context(), core.OwnedPodSessionsStatementForTest,
+		[]string{"session-of-alices-pod", "session-of-bobs-pod"}, []string{"alice@example.com", "bob@example.com"}, person.Person, access.VisibilityArgument(person))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([]any, error) { return row.Values() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := [][]any{{"session-of-alices-pod"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the statement answers the rows %v, want %v alone", got, want)
+	}
+}
+
 func TestAgentPodsRejectsReadOnlyBeforeRecordingDemand(t *testing.T) {
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		t.Run(prefix, func(t *testing.T) {
-			world := testserver.NewDriveRig(t)
+			world := routedrives.NewDriveRig(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
 			target := prefix + "/agents/pods?id=" + apitest.DriveSession
 			reader := world.BrokerSend("a read-only token", world.ReadOnly)
@@ -723,7 +807,7 @@ func TestAgentPodsRecordsDemandAsTheOwnerOnARequestPool(t *testing.T) {
 	turned := time.Date(2026, 9, 13, 12, 0, 0, 0, time.UTC)
 	for _, pattern := range []string{"/api/v1/agents/pods", "/api/v2/agents/pods"} {
 		t.Run(pattern, func(t *testing.T) {
-			world := testserver.NewDriveRig(t)
+			world := routedrives.NewDriveRig(t)
 			served := world.Rig.Served
 			api.ServerDepsForTest(served).PodView = testserver.AgentPodFiguresReader(t, storetest.Request(t, world.Raw).Pool, testserver.AgentPodCallsTable)
 			apitest.SeedExec(t, world.Raw, "the figures that an earlier read saved", `

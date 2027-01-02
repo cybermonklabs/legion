@@ -15,7 +15,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/issues/{key}/runs/{run}/reports", Caller: routing.Caller{Kind: routing.CallerReportSession}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
+		Internal: core.InternalAddress{Programs: []core.Program{core.LegionTool, core.LegionWorker, core.Launcher, core.LegionDaemon}, Method: http.MethodPost},
+		Sight:    routing.SightPath,
 		Description: "Submit a report for a launch bound for durable reports and its binding_id under a required Idempotency-Key. " +
 			"The worker's credential must prove the bound session. " +
 			"Only the issue's own proven daemon supplies session, when forwarding that worker's report. " +
@@ -39,7 +40,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		AnswerHoldsSecret:   true,
 		RequiresRequestKey:  true,
 		NoWriteRecipients:   true,
+		AuthorizeBeforeRun:  (&Server{Server: s}).authorizeRunReportKey,
 		AuthorizeRequestKey: (&Server{Server: s}).authorizeRunReportKey,
+		KeepsDecision:       (&Server{Server: s}).keepsRunReportDecision,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal, core.IssueClosedRefusal,
 			legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, legionkit.RunReportMissingRefusal, legionkit.RunReportConflictRefusal,
 			core.ProjectNotCoveredRefusal,

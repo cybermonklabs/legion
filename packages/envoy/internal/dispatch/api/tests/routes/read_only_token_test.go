@@ -87,7 +87,7 @@ func readOnlyAnswer(route core.ApiRouteForTest, token testserver.ReadOnlyWalkTok
 			return contracts.DispatchReadOnlyToken
 		}
 		name := route.Method + " " + route.Pattern
-		read := testserver.DeclaredClass(route)
+		read := route.Read
 		switch {
 		case read.Writes != core.ReadWritesNothingForTest:
 			return contracts.DispatchReadOnlyToken
@@ -204,6 +204,28 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 		change.change(&planted[index])
 	}
 	return testserver.RegisterRefusalOf(t, testserver.WithRouteRegistry(planted))
+}
+
+func changedRowRefusal(t *testing.T, row string, change func(*core.RouteRow)) string {
+	t.Helper()
+	registries := testserver.WithRouteRegistry(core.RouteRegistriesDeclarationsForTest(core.PackageRegistriesForTest()))
+	rows := core.RouteRegistryRowsForTest(core.RouteRegistriesApiForTest(&registries))
+	planted := slices.Clone(*rows)
+	index := slices.IndexFunc(planted, func(build func(*core.Server) core.RouteRow) bool {
+		declared := build(&core.Server{})
+		return declared.Method+" "+declared.Pattern == row
+	})
+	if index < 0 {
+		t.Fatalf("no row file declares %s", row)
+	}
+	build := planted[index]
+	planted[index] = func(s *core.Server) core.RouteRow {
+		declared := build(s)
+		change(&declared)
+		return declared
+	}
+	*rows = planted
+	return testserver.RegisterRefusalOf(t, registries)
 }
 
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
@@ -362,8 +384,8 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 		public       bool
 	}{
 		{http.MethodGet, "/api/v1", "", true},
-		{http.MethodGet, "/api/v2/block-schema", "", true},
 		{http.MethodGet, "/api/v2/openapi", "", true},
+		{http.MethodGet, "/api/v2/schema", "", false},
 		{http.MethodGet, "/api/v1/limits", "", false},
 		{http.MethodGet, "/api/v1/issues/" + issue, "", false},
 		{http.MethodPost, "/api/v1/issues", `{"project":"TEST","title":"Never created"}`, false},

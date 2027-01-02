@@ -10,6 +10,7 @@ go_library(
         "ci_repair.go",
         "ci_repair_filter.go",
         "commit_id.go",
+        "cutoff.go",
         "decode_fault.go",
         "dedupe.go",
         "dispatch_actor_json.go",
@@ -21,6 +22,7 @@ go_library(
         "dispatch_issue_event.go",
         "dispatch_issue_status.go",
         "dispatch_reference.go",
+        "dispatch_source_projects.go",
         "dispatch_status_comment.go",
         "dispatch_stop_event.go",
         "generated.go",
@@ -66,6 +68,8 @@ go_test(
         "ci_reference_test.go",
         "ci_repair_test.go",
         "ci_unattributed_test.go",
+        "comment_relay_key_test.go",
+        "cutoff_test.go",
         "decode_fault_test.go",
         "dedupe_test.go",
         "dispatch_actor_json_test.go",
@@ -93,6 +97,8 @@ go_test(
         "per_session_form_test.go",
         "plan_rating_test.go",
         "push_subject_test.go",
+        "release_one_frames_test.go",
+        "session_send_test.go",
         "status_answer_test.go",
         "status_event_test.go",
         "step_answers_test.go",
@@ -105,21 +111,25 @@ go_test(
         "envelope-contracts.md",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
+        "//packages/contracts:fixtures/base-dispatch-frame-schema.json.txt",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep
         "//packages/contracts:fixtures/subject-project.json",  # keep
         "//packages/daemon/internal/daemon:testdata/flow-membership.json",  # keep
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",  # keep
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":contracts"],
     deps = [
         "//packages/envoy/checknames",
+        "//packages/envoy/internal/dispatch/releaseonepin",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire/native",
         "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
     ],
 )
 

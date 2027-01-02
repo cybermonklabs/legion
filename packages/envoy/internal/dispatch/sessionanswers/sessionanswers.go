@@ -1,18 +1,17 @@
 // Package sessionanswers is the read model of what people wrote that Dispatch addressed to one
 // session: the read of GET /api/v1/agents/{session_id}/answers and of GET
-// /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through
-// too. It lists an item from the rows of event_recipients: those that a marked event's write
-// records at its commit, those that the outbox's lookup path records for an event with no mark once
-// a copy reached the session, and those that the catch-up pass records for an event that an older
-// build wrote or published. It lists it from the commit of its write by the delivery intents that a
-// mention's or a message's own write commits to the session, until an attempt's receipt decides
-// them, a message's through a Retry in another mode (attemptKind.unsettled). The
-// read finds the session's rows in the window through the partial index event_recipients_session,
-// keyed by the addressee and the event's time, so it reads no row of another session and no row
-// before the window (query). List reads the list the current state decides; a read that hands out a
-// cursor reads it as of its position (ListAsOf), and an after read (Changes) answers what changed in
-// that list since an earlier read's position, rendering the items that changed as List renders
-// them.
+// /api/v2/agents/{session_id}/answers alike (List), which the outbox's tests read back through too.
+// It lists an item from the rows of event_recipients: those that a marked event's write records at
+// its commit, those that the outbox's lookup path records for an event with no mark once a copy
+// reached the session, and those that the catch-up pass records for an event that an older build
+// wrote or published. It lists it from the commit of its write by the delivery intents that a post's
+// own write commits to the session, until an attempt's receipt decides them, an older message's
+// through a Retry in another mode (unsettled). The read finds the session's rows in the window
+// through the partial index event_recipients_session, keyed by the addressee and the event's time,
+// so it reads no row of another session and no row before the window (queries). List reads the list
+// the current state decides; a read that hands out a cursor reads it as of its position (ListAsOf),
+// and an after read (Changes) answers what changed in that list since an earlier read's position,
+// rendering the items that changed as List renders them.
 package sessionanswers
 
 import (
@@ -67,42 +66,46 @@ const Window = 72 * time.Hour
 //carry:part session_sight.go
 
 // List lists what people wrote that Dispatch addressed to session since since, newest first by
-// time, then by id descending: an ask's current answer, a comment or a message at its current
-// body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
-// At a cut it reads cutQuery.
+// time, then by id descending: an ask's current answer, a comment at its current body with the
+// mark of a delete, or a person's decline of an ask, each (kind, id) once (queries). A message a
+// build before release 1 writes is listed once, as the comment of the same id. At a cut it reads
+// cutQueries.
 // Readers that declare commandOutcomes also receive failed accepted commands with a recorded
 // outcome or the exact stopped receipt. Other readers omit them unless another source lists them.
-// A message that has a target, which reaches a session only through a delivery attempt to it, is
-// marked Targeted, whatever its target names and however else it reached the list, at the present
-// and at a cut alike (model.SessionAnswer.Targeted).
-// A session that a session_projects pair, a session_reached_projects pair, a credential it used
-// (agent_sessions) or the listener's stored list places in a private project viewer does not see
-// lists nothing, unless viewer is that session; one that none of them places there keeps its list but
-// for the messages with no issue that viewer may not read (readableMessage).
+// A reader that declares targetedComments gets each item that the session's own attempt reached, or
+// that its own intent lists, as a comment marked Targeted. Without it, an item that a message frame
+// brought to the session comes as a build before release 1 gives it, a message marked Targeted, and
+// every other post as a comment with no mark, since the session saw it as a mention or has not seen
+// it yet (itemRows).
+// A session that a session_projects pair, a session_reached_projects pair or a credential it used
+// (agent_sessions) places in a private project viewer does not see lists nothing, unless viewer is
+// that session; one that none of them places there keeps its list but for the direct posts that
+// viewer may not read (readableComment).
 // A post on a file of such a session's conversation is left out of every other session's list by
 // the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
 // are of the same moment.
 //
-// An item reached several ways carries one relation, the most specific to the session, in this
-// order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
-// only an owner is told that an ask is its own. A comment is replied_on_your_ask when it is in the
-// thread of an ask the session owns, else mentioned_you when a mention reached the session (it
-// named this session in particular), else replied_in_a_comment_thread when it replies to
-// another comment, else commented_on_a_document when it is on a document (anchored on one, or on
-// a project document), else commented_on_an_issue. A message is replied_to_your_message when it
-// replies to a message the session wrote, else sent_you_a_message. An answer is answered_your_ask
-// for an owner and answered_an_ask for any other session. A decline is declined_your_ask for an
-// owner, with the words Dispatch wrote for the asking agent, and declined_an_ask, without those
-// words, for any other session. The follower route delivers an ask's answer, decline and replies
-// to its followers; the session route, the claimant route and a credit on the issue's primary
-// document each deliver some of them to sessions that do not own the ask.
-// List reads the list the current state decides (query); a read that hands out a cursor reads it as
-// of its position instead (ListAsOf).
-func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
+// An item reached several ways carries one relation, the most specific to the session, in this order
+// of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and only an
+// owner is told that an ask is its own. A comment is replied_on_your_ask when it is in the thread of
+// an ask the session owns. Else a message, or a comment with no issue and no document (a post of a
+// direct conversation), is replied_to_your_message when it answers a post the session wrote and
+// sent_you_a_message otherwise, as a direct message is. Else a comment is mentioned_you when a
+// mention delivered it to the session (it named this session in particular), else
+// replied_in_a_comment_thread when it replies to another comment, else commented_on_a_document when
+// it is on a document (anchored on one, or on a project document), else commented_on_an_issue. An
+// answer is answered_your_ask for an owner and answered_an_ask for any other session. A decline is
+// declined_your_ask for an owner, with the words Dispatch wrote for the asking agent, and
+// declined_an_ask, without those words, for any other session. The follower route delivers an ask's
+// answer, decline and replies to its followers; the session route, the claimant route and a credit
+// on the issue's primary document each deliver some of them to sessions that do not own the ask.
+// List reads the list the current state decides (queries); a read that hands out a cursor reads it
+// as of its position instead (ListAsOf).
+func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes, targetedComments bool) ([]model.SessionAnswer, error) {
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
 		var err error
-		items, err = list(ctx, tx, viewer, session, since, nil, commandOutcomes)
+		items, err = list(ctx, tx, viewer, session, since, nil, readerFlags{commandOutcomes: commandOutcomes, targetedComments: targetedComments})
 		return err
 	})
 	if err != nil {
@@ -121,7 +124,7 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 // gave this list (Changes). The posts that receipts after the position name (movedAfter) and the
 // list are read in the same snapshot, under their generic plans (listAsOfPlan). A session out of
 // viewer's sight (OutOfSight) lists nothing, and its position is the one any other session gets.
-func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
+func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes, targetedComments bool) (Position, []model.SessionAnswer, error) {
 	var position Position
 	var items []model.SessionAnswer
 	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
@@ -136,7 +139,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		if err != nil {
 			return err
 		}
-		items, err = list(ctx, tx, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, commandOutcomes)
+		items, err = list(ctx, tx, viewer, session, since, &asOfPosition{id: position.ID, moved: moved}, readerFlags{commandOutcomes: commandOutcomes, targetedComments: targetedComments})
 		return err
 	})
 	if err != nil {
@@ -153,7 +156,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 // it is at the horizon, so it would plan the list afresh on every run, about 16 ms.
 const listAsOfPlan = `set local plan_cache_mode = force_generic_plan`
 
-// asOfPosition is the position a list is read as of (asOfQuery): its event id, and the posts that
+// asOfPosition is the position a list is read as of (asOfQueries): its event id, and the posts that
 // receipts after it name (movedAfter).
 type asOfPosition struct {
 	id    int64
@@ -169,10 +172,10 @@ func movedAfter(ctx context.Context, db queryRower, bound int64) ([]string, erro
 	return moved, nil
 }
 
-// list reads the list at a cut as of the cut (cutQuery), else as of the position asOf (asOfQuery),
-// or as the current state decides it where asOf is nil (query). A session out of viewer's sight
-// (OutOfSight) lists nothing.
-func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
+// list reads the list at a cut as of the cut (cutQueries), else as of the position asOf
+// (asOfQueries), or as the current state decides it where asOf is nil (queries). A session out of
+// viewer's sight (OutOfSight) lists nothing.
+func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, reader readerFlags) ([]model.SessionAnswer, error) {
 	hidden, err := OutOfSight(ctx, q, viewer, session)
 	if err != nil {
 		return nil, err
@@ -181,21 +184,11 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 		return []model.SessionAnswer{}, nil
 	}
 	seen := access.VisibilityArgument(viewer)
-	statement, arguments := query, []any{session, since, seen}
-	if commandOutcomes {
-		statement = commandQuery
-	}
+	statement, arguments := queries.of(reader), []any{session, since, seen}
 	if cut, atCut := asof.CutFrom(ctx); atCut {
-		statement = cutQuery
-		if commandOutcomes {
-			statement = commandCutQuery
-		}
-		arguments = []any{session, since, cut.Time(), seen}
+		statement, arguments = cutQueries.of(reader), []any{session, since, cut.Time(), seen}
 	} else if asOf != nil {
-		statement, arguments = asOfQuery, append(arguments, asOf.id, asOf.moved)
-		if commandOutcomes {
-			statement = commandAsOfQuery
-		}
+		statement, arguments = asOfQueries.of(reader), append(arguments, asOf.id, asOf.moved)
 	}
 	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
@@ -222,14 +215,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		body, dispatchWords, askID, askQuestion            *string
 		issueKey, issueTitle, docProject, docSlug, docName *string
 		mentioned, inCommentThread, onDocument             bool
-		repliesToSession, owns                             bool
+		repliesToSession, owns, direct                     bool
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
-		&item.CommandOutcome, &item.Targeted,
+		&item.CommandOutcome, &direct, &item.Targeted,
 	); err != nil {
 		return model.SessionAnswer{}, err
 	}
@@ -294,9 +287,7 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		}
 		item.Text = *body
 		switch {
-		case item.Kind == model.SessionAnswerKindMessage && repliesToSession:
-			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
-		case item.Kind == model.SessionAnswerKindMessage:
+		case item.Kind == model.SessionAnswerKindMessage && !repliesToSession:
 			item.Relation = model.SessionAnswerRelationSentYouMessage
 		// A reply in the thread of an ask the session owns outranks a mention: it is a reply on
 		// the session's own ask however it arrived. owns is false for a comment outside an ask's
@@ -304,6 +295,10 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		// the comment is in such a thread. Any other session reads the reason that delivered it.
 		case owns:
 			item.Relation = model.SessionAnswerRelationRepliedOnYourAsk
+		case repliesToSession:
+			item.Relation = model.SessionAnswerRelationRepliedToYourMessage
+		case direct:
+			item.Relation = model.SessionAnswerRelationSentYouMessage
 		case mentioned:
 			item.Relation = model.SessionAnswerRelationMentionedYou
 		case inCommentThread:
@@ -330,18 +325,14 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 
 // place is where an item lives: its owner, its dispatch:// address and its relative deep link, in
 // the shapes DISPATCH_HREF_REFERENCES (packages/contracts/src/dispatch-href.ts) lists - under its
-// issue, or under the project document holding it. A message on no issue is a direct message to
-// the session: it has no owner and no address, and links to the session's conversation.
+// issue, or under the project document holding it. A comment on no issue and no document is a
+// post of the session's direct conversation: it has no owner and no address, and links to the
+// session's conversation.
 func place(kind, id, session string, issueKey, issueTitle, docProject, docSlug, docName *string) (*model.OpenAskOwner, *string, string) {
-	var segment string
-	switch kind {
+	segment := kind
 	// A decline is about an ask, as an answer is, so it lives at that ask's address.
-	case model.SessionAnswerKindAnswer, model.SessionAnswerKindDeclined:
+	if kind == model.SessionAnswerKindAnswer || kind == model.SessionAnswerKindDeclined {
 		segment = "ask"
-	case model.SessionAnswerKindComment:
-		segment = "comment"
-	case model.SessionAnswerKindMessage:
-		segment = "message"
 	}
 	switch {
 	case issueKey != nil:

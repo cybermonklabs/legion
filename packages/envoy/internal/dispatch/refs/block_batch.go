@@ -370,7 +370,7 @@ func droppedByBlock(index BlockIndex, types map[string]string, links linkChoice,
 }
 
 func compareLinks(a, b blockPairKey) int {
-	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind, b.kind),
+	return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind.String(), b.kind.String()),
 		cmp.Compare(a.target.Kind, b.target.Kind), cmp.Compare(a.target.ID, b.target.ID))
 }
 
@@ -470,7 +470,7 @@ func (b BlockIndexing) QueueStampPlanned(batch *store.WriteBatch) {
 	}
 	blockIDs, kinds, toKinds, toIDs := pairColumns(waiting)
 	store.QueueAsOwner(batch, store.OwnerWritesTextReferences, func(batch *store.WriteBatch) {
-		batch.Queue(fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
+		batch.QueueList(len(waiting), fmt.Sprintf("stamp the block mentions a batch of version %d of %s wrote", b.version, b.artifactID), `
 		`+namedLinks("", "")+`
 		update block_refs r set source_seq = `+store.LatestEventID+`
 		from p

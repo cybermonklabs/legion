@@ -23,10 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 PRIORITY_NOT_FOUND for an id no priority carries.",
 		Handler:  (&Server{Server: s}).listPriorityActsV2,
 		Resource: "acts", Kind: routing.KindCollection,
-		Query:       priorityActsV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.PriorityAct]{}},
-		IDs:         &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals:    core.ListRefusals(priorityMissingRefusal),
-		RefusalForm: routing.RefusalProblem,
+		Query:    priorityActsV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.PriorityAct]{}},
+		IDs:      &routing.IDRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals: core.ListRefusals(priorityMissingRefusal),
 	}
 })

@@ -66,6 +66,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 			case ofNobody:
 				placeAnswersSessionNowhere(t, f)
 			case nowhere:
+				placeAnswersSessionNowhere(t, f)
 				tieAnswersSession(t, f)
 			}
 			read := func(t *testing.T, path string) *httptest.ResponseRecorder {
@@ -98,7 +99,7 @@ func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
 							t.Errorf("comment lost its text: %+v", item)
 						}
 					case message:
-						f.IssuePlace(t, item, "message")
+						f.IssuePlace(t, item, "comment")
 						if item.Text != "The private queue needs a vacuum." {
 							t.Errorf("message lost its text: %+v", item)
 						}
@@ -154,12 +155,6 @@ func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing
 	for placed, seeds := range map[string][]string{
 		"by a recorded project":        {`insert into session_projects (session_id, project_key) values ($1, 'ANS')`},
 		"by a project that it reached": {tie, `insert into session_reached_projects (session_id, project_key) values ($1, 'ANS')`},
-		"by the listener's list": {
-			tie,
-			`insert into route_roster (answered, sessions, sent_at, expires_at) values (true,
-				jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', jsonb_build_array('ANS'))), now(), now() + interval '1 hour')`,
-			`delete from session_reached_projects where session_id = $1`,
-		},
 		"by a credential that names the project": {`insert into agent_sessions (id, target_project_keys) values ($1, '{ANS}')
 			on conflict (id) do update set target_project_keys = excluded.target_project_keys`},
 		"by the project of its first use": {`insert into agent_sessions (id, project_key, placed_by_broker) values ($1, 'ANS', true)
@@ -187,6 +182,39 @@ func TestSessionAnswersGiveANonmemberNothingOfAPrivateProjectsSession(t *testing
 				})
 			}
 		})
+	}
+}
+
+// TestARequestReadsAnAgentsAnswersByItsPlace serves both answers routes from handlers that work in the request's role, which
+// may not read where the session worked. Each read names max_chars, so it asks for no cursor: the server reads that on a
+// pool that a request has none of.
+func TestARequestReadsAnAgentsAnswersByItsPlace(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAnswersFixture(t)
+	for _, login := range []string{"alice", "bob"} {
+		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+	}
+	f.Write(t, http.MethodPost, "/api/v1/agents/"+apitest.AnswersSession+"/messages",
+		map[string]any{"body": "Review the private transfer.", "delivery": "btw"}, "alice")
+	f.PublishOutbox(t)
+	makeAnswersProjectPrivate(t, f)
+	apitest.SeedExec(t, f.Database, "mark the session pairs filled", `insert into session_projects_filled default values on conflict do nothing`)
+	apitest.SeedExec(t, f.Database, "place the session in ANS",
+		`insert into session_projects (session_id, project_key) values ($1, 'ANS') on conflict do nothing`, apitest.AnswersSession)
+	const route = "/agents/{session_id}/answers"
+	handler := testserver.RoutesOnRequests(t, f.Database, f.Served, "GET /api/v1"+route, "GET /api/v2"+route)
+	for login, want := range map[string]int{"alice": 1, "bob": 0} {
+		for _, prefix := range []string{"/api/v1", "/api/v2"} {
+			answer := apitest.DispatchRequest(t, handler, http.MethodGet, prefix+"/agents/"+apitest.AnswersSession+"/answers?max_chars=100000", nil, login)
+			apitest.RequireTaken(t, login+" reads the answers of "+prefix, answer, http.StatusOK)
+			read := apitest.DecodeBody[struct {
+				Total int              `json:"total"`
+				Items []map[string]any `json:"items"`
+			}](t, answer)
+			if read.Total != want || len(read.Items) != want {
+				t.Errorf("%s reads %s from %s, want %d items", login, answer.Body, prefix, want)
+			}
+		}
 	}
 }
 
@@ -224,7 +252,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 			t.Fatalf("resolve the viewer of %s: %v", login, err)
 		}
 		t.Run("the list itself judges the session "+login, func(t *testing.T) {
-			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false)
+			items, err := sessionanswers.List(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, time.Now().Add(-time.Hour), false, false)
 			if err != nil || len(items) != want {
 				t.Fatalf("the list gives %s %d items (%v), want %d: %+v", login, len(items), err, want, items)
 			}
@@ -235,7 +263,7 @@ func TestASessionOfAPrivateProjectListsItsPublicItemsToNoNonmember(t *testing.T)
 				t.Fatalf("parse the cursor %q: %v", cursor, err)
 			}
 			newest, _ := f.NewestEvent(t)
-			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false)
+			change, err := sessionanswers.Changes(t.Context(), f.Database.Pool, viewer, apitest.AnswersSession, false, after, newest, time.Now().Add(-conversations.SessionAnswersOldestForTest), false, false)
 			if err != nil || len(change.Changed) != want {
 				t.Fatalf("the changes give %s %d items (%v), want %d: %+v", login, len(change.Changed), err, want, change.Changed)
 			}
@@ -257,7 +285,7 @@ func TestSessionAnswersAtACutListOnlyWhatTheReaderMayRead(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsAtCommit: session.recordedAtCommit})
+			rig := testserver.NewTracedAsOfRig(t, testserver.TestServerOptions{RecipientsByLookup: !session.recordedAtCommit})
 			issue := apitest.CreateInteractionIssue(t, rig.Handler, "ANS", "Private publication", "The issue's spec.")
 			f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served, Issue: issue.Key}
 			testserver.SeedMember(t, f.Database, f.Deps, "bob", "full", "")

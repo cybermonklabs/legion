@@ -3,11 +3,8 @@
 package store
 
 import (
-	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 
@@ -46,47 +43,6 @@ func RowSecurityErrorAuthorMarkDownSQL() (string, error) {
 	return beforeDirectPosts(RowSecurityClasses).commentSideTableWatermarkSQL(commentSideTables, nil), nil
 }
 
-func functionsAhead(sql string, replaced []string) (added, rest string) {
-	starts := functionStart.FindAllStringSubmatchIndex(sql, -1)
-	if len(starts) == 0 {
-		return "", sql
-	}
-	rest = sql[:starts[0][0]]
-	for index, start := range starts {
-		end := len(sql)
-		if index+1 < len(starts) {
-			end = starts[index+1][0]
-		}
-		if part := sql[start[0]:end]; sql[start[2]:start[3]] == "alter" || slices.Contains(replaced, sql[start[4]:start[5]]) {
-			rest += part
-		} else {
-			added += part
-		}
-	}
-	return added, rest
-}
-
-var functionStart = regexp.MustCompile(`(?m)^(create|alter) (?:or replace )?function (?:public\.)?(\w+)`)
-
-const nodeChangedKeysHead = `-- 20261230165500_node_changed_event_keys.up.sql: an event about an issue's requirements and checks takes the keys of its issue.
--- node.changed names nodes of the event's own issue alone, so it joins the event types that events_row_security_stamp judges.
--- An event of a type outside that list is for readers of every project. This replaces the function's body and locks no table.
-`
-
-const nodeChangedKeysDownHead = `-- Puts back events_row_security_stamp as 20261229080210 made it: a node.changed written after this is for readers of every
--- project alone. Run it only once no process serves a build that writes node.changed.
-`
-
-// RowSecurityNodeChangedSQL replaces the stamp of events by one that judges node.changed.
-func RowSecurityNodeChangedSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysHead, beforeOnePlan(beforeRoleFailed(beforeDirectPosts(RowSecurityClasses))))
-}
-
-// RowSecurityNodeChangedDownSQL puts back the stamp of events that stood before.
-func RowSecurityNodeChangedDownSQL() (string, error) {
-	return eventsStampSQL(nodeChangedKeysDownHead, contentFinalRegistry())
-}
-
 func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	stamp, err := classes.stampSQL("events")
 	if err != nil {
@@ -96,189 +52,11 @@ func eventsStampSQL(head string, classes RowSecurityList) (string, error) {
 	return head + strings.TrimRight(function, "\n") + "\n", nil
 }
 
-var contentStampsAlone = tableStage{
-	Step: "content_row_security", First: "20261229080212", Wait: "1500ms",
-	About: "The stored keys of %s are stamped from here on. One table alone can wait for its writers.",
-}
-
-// RowSecurityContentMigrations renders the functions and the triggers that fill the key columns, in that order.
-func RowSecurityContentMigrations() ([]RowSecurityMigration, error) {
-	classes := contentSQLRegistry()
-	statements, err := rowSecuritySQL(classes, contentSQLTables(), contentStampedLater...)
-	if err != nil {
-		return nil, err
-	}
-	goingLocks, err := rowSecurityGoingLocks(classes)
-	if err != nil {
-		return nil, err
-	}
-	writerKeys, err := writerKeysSQL(classes)
-	if err != nil {
-		return nil, err
-	}
-	functions, triggers, alone := contentStamps(statements.Stamps + goingLocks)
-	stamps, err := classes.tableMigrations(contentStampsAlone, alone)
-	if err != nil {
-		return nil, err
-	}
-	return append([]RowSecurityMigration{
-		{Name: "20261229080205_content_writer_keys", Up: writerKeys},
-		{Name: "20261229080210_content_row_security_functions", Up: functions},
-		{Name: "20261229080211_content_row_security", Up: triggers},
-	}, stamps...), nil
-}
-
-var contentReplacedFunctions = []string{"comment_list_marks_guard", "comment_side_table_watermark", "comment_watermarks_guard", "comments_watermark"}
-
-var contentStampedAlone = []string{
-	"doc_updates", "document_block_versions", "embedding_window_states", "embeddings", "events", "search_items", "write_suggestions",
-}
-
-func contentStamps(sql string) (functions, triggers string, alone map[string]string) {
-	var installed strings.Builder
-	alone = map[string]string{}
-	sql = installedTrigger.ReplaceAllStringFunc(sql, func(trigger string) string {
-		if table := installedTrigger.FindStringSubmatch(trigger)[1]; slices.Contains(contentStampedAlone, table) {
-			alone[table] += trigger
-		} else {
-			installed.WriteString(trigger)
-		}
-		return ""
-	})
-	added, rest := functionsAhead(sql, contentReplacedFunctions)
-	return contentFunctionsHeader + added, triggersAtOnce(contentStampsHeader + rest + installed.String()), alone
-}
-
-const (
-	contentFunctionsHeader = "-- The functions of the next file's triggers. They lock no table, so a refused try of its locks makes none of them again.\n"
-	contentStampsHeader    = "-- Stored content keys are stamped and propagated only after all protection columns exist.\nset local lock_timeout = '500ms';\n"
-)
-
-// copyKeys updates the live parent and target keys of rows below one row of parent, and the rows
-// below each row it changes, in q's transaction. The registry defines those relationships.
-// Copied words retain the keys stored with them. row names each identifying column and its value as text.
-// Where parent holds no such row, as for a repository that no project owns, the rows below take
-// what they hold without it. The caller writes the parent's own key first.
-//
-// A trigger that copies a key at an insert must lock the parent's row for share, so that the insert
-// commits before the parent's key changes, or reads the new key. Stored keys are kept current only
-// for writers at read committed: a writer with a fixed snapshot can keep a key its parent has left.
-func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
-	if err := l.validateCopyKeys(parent, row); err != nil {
-		return err
-	}
-	if tx, ok := q.(pgx.Tx); ok {
-		return l.copyKeysInTx(ctx, tx, parent, row)
-	}
-	pool, ok := q.(*Pool)
-	if !ok {
-		return fmt.Errorf("copy keys: %T is neither a transaction nor a pool", q)
-	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	if err := l.copyKeysInTx(ctx, tx, parent, row); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
-func copyStaleKeys(ctx context.Context, tx pgx.Tx, statement string, identity []byte) (bool, error) {
-	changed := false
-	for {
-		var stale int64
-		if err := tx.QueryRow(ctx, statement, "(0,0)", "(4294967295,0)", identity).Scan(&stale); err != nil {
-			return false, err
-		}
-		if stale == 0 {
-			return changed, nil
-		}
-		changed = true
-	}
-}
-
-func (l RowSecurityList) validateCopyKeys(parent string, row map[string]string) error {
-	table, found := l[parent]
-	if !found || !table.Keyed() || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 || !l.givesKeys(parent) {
-		return fmt.Errorf("copy keys: %q is not a keyed parent table", parent)
-	}
-	if len(row) == 0 {
-		return fmt.Errorf("copy keys: name the row of %s whose key moved", parent)
-	}
-	return nil
-}
-
-func (l RowSecurityList) givesKeys(parent string) bool {
-	live := func(from RowSecurityParent) bool { return from.Table == parent && !from.Copy }
-	for _, table := range l {
-		if slices.ContainsFunc(table.edges(), live) {
-			return true
-		}
-	}
-	return false
-}
-
-func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]string) error {
-	identity, err := json.Marshal(row)
-	if err != nil {
-		return fmt.Errorf("name the row of %s whose key moved: %w", parent, err)
-	}
-	matches := make([]string, 0, len(row))
-	for _, column := range slices.Sorted(maps.Keys(row)) {
-		name := pgx.Identifier{column}.Sanitize()
-		matches = append(matches, `standing.`+name+` = (named.given).`+name)
-	}
-	rows := `select (coalesce(standing, named.given)).*
-		from (select jsonb_populate_record(null::public.` + parent + `, $3::jsonb) as given) named
-		left join public.` + parent + ` standing on ` + strings.Join(matches, " and ")
-
-	var below func(parent, rows string, path []string) error
-	below = func(parent, rows string, path []string) error {
-		path = append(slices.Clone(path), parent)
-		for _, child := range slices.Sorted(maps.Keys(l)) {
-			table := l[child]
-			seen := 0
-			for _, passed := range path {
-				if passed == child {
-					seen++
-				}
-			}
-			if !table.installed() || len(table.CustomKeyColumns) != 0 || seen > 1 {
-				continue
-			}
-			for _, from := range table.edges() {
-				if from.Table != parent || from.Copy || l[parent].TargetOnly && !from.Second {
-					continue
-				}
-				on := from.On
-				if from.Lookup != "" {
-					on = from.Lookup + " and (" + on + ")"
-				}
-				children := `select t.ctid as row_place, t.* from (` + rows + `) p join public.` + child + ` t on ` + on
-				statement, err := l.keyStatement(child, children, true)
-				if err != nil {
-					return err
-				}
-				changed, err := copyStaleKeys(ctx, tx, statement, identity)
-				if err != nil {
-					return fmt.Errorf("copy the key of a row of %s to %s: %w", parent, child, err)
-				}
-				if changed {
-					if err := below(child, children, path); err != nil {
-						return err
-					}
-				}
-			}
-		}
-		return nil
-	}
-	return below(parent, rows, nil)
-}
-
 func (l RowSecurityList) keysOfRow(name string, copying bool) (string, error) {
-	return l.keysOfRowFrom(name, copying, copying, true, false, nil)
+	if copying {
+		return l.keysOfRowFrom(name, asStored{inPlace{}})
+	}
+	return l.keysOfRowFrom(name, unplaced{})
 }
 
 func (t RowSecurityTable) sourceRuled() bool {
@@ -294,7 +72,7 @@ end if;
 `
 
 func contentSQLTables() []string {
-	names := slices.Clone(contentRelations)
+	names := append(slices.Clone(contentRelations), "answer_agreements")
 	for name, table := range droppedTables {
 		if table.Surface == "content" {
 			names = append(names, name)
@@ -328,10 +106,6 @@ func contentOnlyRegistry(source RowSecurityList) RowSecurityList {
 		}
 	}
 	return classes
-}
-
-func contentSQLRegistry() RowSecurityList {
-	return contentOnlyRegistry(contentMigrationRegistry())
 }
 
 // contentFinalRegistry is what the files up to 20261229080306_doc_room_state_keys install.
@@ -572,29 +346,8 @@ var droppedTables = RowSecurityList{
 
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
-	classes := beforeLaterStages(beforeDirectPosts(RowSecurityClasses))
+	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
 	maps.Copy(classes, droppedTables)
-	return classes
-}
-
-// contentMigrationRegistry is the registry that the files of the content stages are rendered from.
-func contentMigrationRegistry() RowSecurityList {
-	classes := beforeDirectPosts(RowSecurityClasses)
-	for name, table := range classes {
-		table.ParentGuard = false
-		classes[name] = table
-	}
-	for _, name := range retainedDocumentRevisionTables {
-		table, declared := classes[name], declaredRowSecurityClasses[name]
-		table.Parents, table.Owner, table.Unfound = declared.Parents, declared.Owner, declared.Unfound
-		classes[name] = table
-	}
-	classes = beforeLaterStages(beforeIssueNames(classes))
-	delete(classes, "check_ins")
-	maps.Copy(classes, droppedTables)
-	classes[documentRoomState] = RowSecurityTable{Class: RowSecurityOpen}
-	classes["check_result_supersessions"] = RowSecurityTable{Class: RowSecurityOpen}
-	classes[roleHolderRevisions] = RowSecurityTable{Class: RowSecurityOpen}
 	return classes
 }
 
@@ -645,27 +398,28 @@ func cloneRowSecurityClasses(source RowSecurityList) RowSecurityList {
 }
 
 func beforeNodeChanged(classes RowSecurityList) RowSecurityList {
-	classes = beforeCheckIns(classes)
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(slices.DeleteFunc(withoutCheckInEvents(judgedEventTypes), func(kind string) bool {
-		return kind == "node.changed" || kind == roleFailedEventType
-	}), withoutCheckInEvents(ownerlessEventTypes))
-	classes["events"] = events
-	return classes
+	return beforeCheckIns(classes, "node.changed", roleFailedEventType)
 }
 
 var checkInEventTypes = []string{"check_in.changed", "check_in.reminded"}
 
-func beforeCheckIns(classes RowSecurityList) RowSecurityList {
-	events := classes["events"]
-	events.EveryProjectWhen = eventsOfEveryProject(withoutCheckInEvents(judgedEventTypes), withoutCheckInEvents(ownerlessEventTypes))
-	events.Parents = withRecordParent(events.Parents, withoutCheckInEvents(recordEventTypes))
-	classes["events"] = events
-	return classes
+func beforeCheckIns(classes RowSecurityList, other ...string) RowSecurityList {
+	return beforeEventTypes(classes, slices.Concat([]string{milestoneRecordType}, checkInEventTypes, other)...)
 }
 
-func withoutCheckInEvents(types []string) []string {
-	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(checkInEventTypes, kind) })
+func beforeEventTypes(classes RowSecurityList, kinds ...string) RowSecurityList {
+	without := func(types []string) []string {
+		return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return slices.Contains(kinds, kind) })
+	}
+	ownerless := ownerlessEventTypes
+	if classes.holdDirectPosts() {
+		ownerless = slices.Concat(ownerless, directPostEventTypes)
+	}
+	events := classes["events"]
+	events.EveryProjectWhen = eventsOfEveryProject(without(judgedBeforeCommentActs()), without(ownerless))
+	events.Parents = withRecordParent(events.Parents, without(recordEventTypes))
+	classes["events"] = events
+	return classes
 }
 
 const checkInTableMigration = "20270101114856_check_ins"
@@ -710,6 +464,22 @@ func RowSecurityCheckInEventsDownSQL() (string, error) {
 	const head = "-- Restores events_row_security_stamp as 20261231093547 made it, including issue.role_failed.\n" +
 		"-- Run it only once no process serves a build that writes check-in events.\n"
 	return eventsStampSQL(head, beforeCheckIns(beforeDirectPosts(RowSecurityClasses)))
+}
+
+const milestoneEventsMigration = "20270102002730_events_milestone_judged"
+
+// RowSecurityMilestoneEventsSQL renders the stamp that takes the project of a milestone record from the issue it names.
+func RowSecurityMilestoneEventsSQL() (string, error) {
+	const head = "-- " + milestoneEventsMigration + ".up.sql: a milestone record takes the project of the issue in its payload.\n" +
+		"-- This replaces the stamp function and takes no locks on tables.\n"
+	return eventsStampSQL(head, contentBeforeCommentActs())
+}
+
+// RowSecurityMilestoneEventsDownSQL restores the stamp installed by the reply preview migration.
+func RowSecurityMilestoneEventsDownSQL() (string, error) {
+	const head = "-- Restores events_row_security_stamp as " + replyPreviewKeysMigration + ".up.sql made it.\n" +
+		"-- Run it only once no process serves a build that writes milestone.recorded.\n"
+	return eventsStampSQL(head, beforeEventTypes(contentBeforeCommentActs(), milestoneRecordType))
 }
 
 func withRecordParent(parents from, types []string) from {

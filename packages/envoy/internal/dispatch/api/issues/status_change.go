@@ -412,7 +412,7 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 		return nil
 	}
 	if body == "" {
-		tx, err := s.Begin(ctx)
+		tx, err := s.Begin(store.WithSystemWork(ctx))
 		if err != nil {
 			return err
 		}
@@ -430,7 +430,7 @@ func (run *StatusChangeRun) finishUnderSchema(ctx context.Context, issue model.I
 	}
 	defer tx.Rollback(ctx)
 	writes := writequeue.New(tx, writequeue.Hooks{})
-	commented, stored, err := conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(run.Key), core.ParentStatusRuleActor, body)
+	commented, stored, err := conversationkit.Of(s).QueueIssueComment(ctx, tx, writes, core.IssueOwner(run.Key), core.ParentStatusRuleActor.After(run.Writer.Actor), body)
 	if err != nil {
 		return err
 	}
@@ -467,7 +467,7 @@ func (run *StatusChangeRun) Call(step core.StatusChangeStep, fence *core.IssueWr
 	if step.Option == "" {
 		return call
 	}
-	call.Comment = &core.IssueComment{Author: core.ParentStatusRuleActor}
+	call.Comment = &core.IssueComment{Author: core.ParentStatusRuleActor.After(run.Writer.Actor)}
 	named := core.IssueBelowForComment(core.LegionProjectOf(step.Key), run.Key)
 	status := run.Change.Status
 	because := run.because(named, step.Option)

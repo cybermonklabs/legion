@@ -108,6 +108,7 @@ go_test(
         "auth_service_grant_test.go",
         "backlog_test.go",
         "bind_test.go",
+        "claim_failed_time_test.go",
         "commit_id_forms_test.go",
         "commit_outcome_test.go",
         "consumer_lag_held_test.go",
@@ -189,6 +190,7 @@ go_test(
         "stream_info_refused_test.go",
         "task_closed_period_test.go",
         "task_dependency_wake_test.go",
+        "task_holder_events_test.go",
         "task_parked_reopen_test.go",
         "task_reopen_anchor_test.go",
         "task_reopen_latest_admission_test.go",
@@ -225,6 +227,7 @@ go_test(
         "postgres",
     ],
     shard_count = 2,  # keep
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = ["x86_64"],  # keep
     deps = [
@@ -256,6 +259,7 @@ go_test(
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchwire/report",
         "//packages/envoy/eventline",
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/listenerwire",

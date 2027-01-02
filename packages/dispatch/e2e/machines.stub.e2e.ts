@@ -4,9 +4,9 @@
  *  rows that test pane state, drawing age and the `iphone` project stay on the real stack in
  *  `machines.e2e.ts`.
  */
-import { expect, type Locator, type Page } from "@playwright/test";
 
-import type { TmuxPlace } from "../web/src/api/types";
+import type { TmuxPlace } from "@legion/contracts";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { agentFilter, openAgentFilters } from "./agents";
 import { agentEndpoints } from "./fake/endpoints/agents";
 import { shellEndpoints } from "./fake/endpoints/shell";
@@ -363,7 +363,7 @@ test.describe("@machines-honesty", () => {
     await toAgents.click();
     await expect(page).toHaveURL(/\/agents\?machine=cluster-pool$/);
     await openAgentFilters(page);
-    await expect(agentFilter(page, "machine")).toContainText("1");
+    await expect(agentFilter(page, "machine")).toHaveText(`Machine${host}`);
     await expect(page.locator(`[data-agent-row="${scene.elsewhere}"]`)).toBeHidden();
     await expect(page.locator(`[data-agent-row="${scene.kubeOne}"]`)).toBeAttached();
   });

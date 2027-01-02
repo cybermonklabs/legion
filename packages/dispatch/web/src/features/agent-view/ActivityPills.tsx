@@ -13,7 +13,7 @@ import {
 } from "react";
 
 import { TruncatedText } from "../../components/TruncatedText";
-import { useCloseOnNavigation } from "../shell/useDialog";
+import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { PLAN_LOOKS, StateMark, SUBAGENT_LOOKS, SubagentList, TodoList } from "./ActivityLists";
 import {
   type Activity,
@@ -219,8 +219,8 @@ function ActivityPill<Frame>({
             </span>
           )}
         </TruncatedText>
-        <span className={`flex ${open ? "text-accent" : `rotate-180 ${PALE}`}`}>
-          <Icon name="chevron-down" />
+        <span className={`flex ${open ? "text-accent" : PALE}`}>
+          <Icon name={open ? "chevron-down" : "chevron-up"} />
         </span>
       </PopoverTrigger>
       <PopoverPopup

@@ -25,13 +25,13 @@ func DependentTaskPlans(ctx context.Context, q store.Queryer, source string) ([]
 }
 
 // DependentTaskPlansOfSources reads selected plans for all sources with one candidate and one plan query.
+// Offset 0 keeps the candidate search of each source a step of its own: in one join with the tuples,
+// Postgres expects few plans behind those of issues, starts there and reads every plan.
 func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources []string) (map[string][]Plan, error) {
 	found := map[string][]Plan{}
 	if len(sources) == 0 {
 		return found, nil
 	}
-	// Offset 0 keeps the search for the plans of each source a step of its own. In one join with the
-	// tuples, Postgres expects few plans behind those of issues, starts there and reads every plan.
 	rows, err := q.Query(ctx, `
 		select distinct source.key collate "C", membership.to_id collate "C"
 		from unnest($1::text[]) source(key)
@@ -113,17 +113,21 @@ func (p *Plan) taskByID(id string) *PlanTask {
 }
 
 func (p *Plan) SeparatelyMerges(task PlanTask) bool {
+	return p.separatelyMerges(task, PlanTask.ProducesWork)
+}
+
+func (p *Plan) separatelyMerges(task PlanTask, producesWork func(PlanTask) bool) bool {
 	if task.Merges != nil {
 		return *task.Merges
 	}
-	if task.ChildIssue != "" || !task.ProducesWork() {
+	if task.ChildIssue != "" || !producesWork(task) {
 		return false
 	}
 	return !slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
-		return other.ChildIssue == "" && other.ProducesWork() && (slices.Contains(taskNeeds(other), task.ID) ||
+		return other.ChildIssue == "" && (slices.Contains(taskNeeds(other), task.ID) ||
 			slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool {
 				return need.Issue == p.Issue && need.TaskKey == task.TaskKey()
-			}))
+			})) && (producesWork(other) || other.checksAndMerges())
 	})
 }
 
@@ -301,11 +305,9 @@ func (g *DependencyGraph) prerequisites(node DependencyNode) []DependencyNode {
 		}
 		addTask(*task, TaskResult)
 		if plan.SeparatelyMerges(*task) {
-			contributors := plan.mergeContributors(*task)
-			for _, check := range plan.Tasks {
-				if check.Checking() && slices.ContainsFunc(check.Attests, func(id string) bool { return contributors[id] }) {
-					addTask(check, TaskResult)
-				}
+			_, checks := mergePlanTasks(plan, *task)
+			for _, check := range checks {
+				addTask(check, TaskResult)
 			}
 		}
 	}
@@ -346,36 +348,6 @@ func taskPrerequisites(plan *Plan, task PlanTask) []DependencyNode {
 		inputs = append(inputs, DependencyNode{Issue: need.Issue, TaskKey: need.TaskKey, Milestone: milestone})
 	}
 	return inputs
-}
-
-func (p *Plan) mergeContributors(task PlanTask) map[string]bool {
-	included := make(map[string]bool)
-	var visit func(PlanTask)
-	visit = func(held PlanTask) {
-		if included[held.ID] {
-			return
-		}
-		included[held.ID] = true
-		for _, id := range taskNeeds(held) {
-			if input := p.taskByID(id); input != nil && p.mergeIncludes(held, *input) {
-				visit(*input)
-			}
-		}
-		for _, need := range held.QualifiedNeeds {
-			if need.Issue != p.Issue || need.TaskKey == "" {
-				continue
-			}
-			if input := p.TaskByKey(need.TaskKey); input != nil && p.mergeIncludes(held, *input) {
-				visit(*input)
-			}
-		}
-	}
-	visit(task)
-	return included
-}
-
-func (p *Plan) mergeIncludes(consumer, input PlanTask) bool {
-	return input.ProducesWork() && (consumer.Joins() || consumer.Checking() || !p.SeparatelyMerges(input))
 }
 
 var ErrDependencyPathDepth = errors.New("dependency path exceeds the issue link limit")
