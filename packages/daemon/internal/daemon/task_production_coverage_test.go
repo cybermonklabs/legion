@@ -612,3 +612,120 @@ func (s *prodCovStory) sameHistory(is *prodCovIssue, stage string, before []stri
 		t.Errorf("prodcov %s: the history of %s changed:\nbefore %q\nafter  %q", stage, is.key, before, after)
 	}
 }
+
+// TestAJointPassNeedsTheCaseOfEachSubjectBeforeItCovers keeps one joint build of two named merges,
+// runs the case of only one subject at a time, and requires the partial run to publish no pass
+// before the run of both subjects publishes one pass and one verified close follows.
+func TestAJointPassNeedsTheCaseOfEachSubjectBeforeItCovers(t *testing.T) {
+	t.Parallel()
+	s := newProdCovStory(t, 1)
+	r := s.r
+	key := r.issues[0].key
+	r.on(key)
+	is := &prodCovIssue{key: key, base: r.repo.Head(t, "main"), architect: r.worker(claim.RoleArchitect).session,
+		a: &prodCovDelivery{name: "first", task: "work-a"}, b: &prodCovDelivery{name: "second", task: "work-b"}}
+	link := "dispatch://" + key + "/artifact/plan-md#b-"
+	is.plan = s.selectPlan(fmt.Sprintf(`:::plan_task{#work-a role="implementer" workspace="worktree"}
+Implement the first change.
+:::
+
+:::plan_task{#work-b role="implementer" workspace="worktree"}
+Implement the second change.
+:::
+
+:::plan_task{#review-a role="reviewer" needs=%[1]q attests=%[1]q}
+Review the first change independently.
+:::
+
+:::plan_task{#review-b role="reviewer" needs=%[2]q attests=%[2]q}
+Review the second change independently.
+:::
+
+:::plan_task{#deliver-a role="merger" merge_of="work-a" needs=%[3]q}
+Merge the first change.
+:::
+
+:::plan_task{#deliver-b role="merger" merge_of="work-b" needs=%[4]q}
+Merge the second change.
+:::
+`, link+"work-a", link+"work-b", link+"review-a", link+"review-b"))
+	s.work(is, is.a)
+	s.work(is, is.b)
+	s.review(is, is.a)
+	s.review(is, is.b)
+	subjects := map[*prodCovDelivery]string{is.a: "example.com/delivery:TestProtected/a", is.b: "example.com/delivery:TestProtected/b"}
+	verification := r.document("verification.md", fmt.Sprintf(":::check{#cov-joint when=\"after_merge\"}\n"+
+		"At one built revision each delivered change passes its own case.\n\n"+
+		"Joint delivery case %[1]s#%[2]d %[3]s\n\nJoint delivery case %[1]s#%[4]d %[5]s\n:::\n", liveRepo, is.a.pull, subjects[is.a], is.b.pull, subjects[is.b]))
+	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	s.merge(is, is.a)
+	s.merge(is, is.b)
+	joint := is.b.merge
+	if !r.ancestor(is.a.merge, joint) || !r.ancestor(is.b.merge, joint) {
+		t.Fatalf("prodcov joint: the joint build %s does not hold both merges", joint)
+	}
+	delivery := func(d *prodCovDelivery) map[string]any {
+		return map[string]any{"repository": liveRepo, "pull_request": d.pull, "merge_commit": d.merge}
+	}
+	run := func(portion []*prodCovDelivery) []map[string]any {
+		t.Helper()
+		var receipts []map[string]any
+		for _, d := range portion {
+			file := strings.ToLower(key) + "-" + d.task + ".txt"
+			if got := r.git.Run(r.repo.Dir(), "git", "show", joint+":"+file); !strings.Contains(got, "the "+d.name+" change") {
+				t.Fatalf("prodcov joint: the case of %s found %q in %s at %s", subjects[d], got, file, joint)
+			}
+			receipts = append(receipts, map[string]any{"delivery": delivery(d), "case": subjects[d], "commit": joint, "verdict": "pass"})
+		}
+		return receipts
+	}
+	publish := func(receipts []map[string]any) (int, []byte) {
+		t.Helper()
+		return s.signed.provenAs(is.architect, http.MethodPost, "/api/v2/issues/"+key+"/results", map[string]any{
+			"check": "cov-joint", "verdict": "pass", "commit": joint, "observed": "Each subject's case ran on the joint build.",
+			"negative_control": "Revert either delivered change and see its case fail.",
+			"deliveries":       []map[string]any{delivery(is.a), delivery(is.b)}, "case_receipts": receipts})
+	}
+	for _, portion := range [][]*prodCovDelivery{{is.a}, {is.b}} {
+		stage := "joint-only-" + portion[0].name
+		status, answer := publish(run(portion))
+		if status != http.StatusBadRequest || refusalCode(answer) != "RESULT_INPUT" {
+			t.Fatalf("prodcov %s: the pass with only the %s subject's case answered %d %s, want the joint pass withheld by 400 RESULT_INPUT", stage, portion[0].name, status, answer)
+		}
+		if got := s.readResults(key); len(got) != 0 {
+			t.Fatalf("prodcov %s: the withheld joint pass reached Dispatch: %+v", stage, got)
+		}
+		s.pending(is, stage, "cov-joint", is.a, "cov-joint", is.b)
+	}
+	status, answer := publish(run([]*prodCovDelivery{is.a, is.b}))
+	if status != http.StatusCreated {
+		t.Fatalf("prodcov joint-both: the pass with both subjects' cases answered %d %s, want 201", status, answer)
+	}
+	var read struct {
+		Checks []struct {
+			Results []struct {
+				CommitSHA    string `json:"commit_sha"`
+				Verdict      string `json:"verdict"`
+				CaseReceipts []struct {
+					Case   string `json:"case"`
+					Commit string `json:"commit"`
+				} `json:"case_receipts"`
+			} `json:"results"`
+		} `json:"checks"`
+	}
+	if err := r.personRead("/api/v1/issues/"+key+"/results", &read); err != nil || len(read.Checks) != 1 || len(read.Checks[0].Results) != 1 {
+		t.Fatalf("prodcov joint-both: want one published joint pass, read %+v (%v)", read, err)
+	}
+	published := read.Checks[0].Results[0]
+	var cases []string
+	for _, receipt := range published.CaseReceipts {
+		if receipt.Commit == joint {
+			cases = append(cases, receipt.Case)
+		}
+	}
+	slices.Sort(cases)
+	if published.CommitSHA != joint || published.Verdict != "pass" || !slices.Equal(cases, []string{subjects[is.a], subjects[is.b]}) {
+		t.Fatalf("prodcov joint-both: the published pass %+v lacks the case of each subject at %s", published, joint)
+	}
+	s.verifiedOnce(key)
+}
