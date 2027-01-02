@@ -127,6 +127,23 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102095900_deleted_copies_stand_in_the_graph": {},
+		"20270102100000_drop_asks_answer_and_resolution": {
+			"asks": {"AccessExclusiveLock"},
+		},
+		"20270102100100_drop_short_answer_copies": {
+			"going_events":   {"AccessExclusiveLock"},
+			"going_requests": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
+			"key_fills":      {"RowExclusiveLock"},
+		},
+		"20270102100200_drop_ask_followers_node_key": {
+			"ask_followers": {"AccessExclusiveLock"},
+			"graph_nodes":   {"AccessExclusiveLock"},
+		},
+		"20270102100300_drop_ask_followers": {
+			"ask_followers": {"AccessExclusiveLock"},
+			"asks":          {"AccessExclusiveLock"},
+		},
 	}
 
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
@@ -305,8 +322,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		dropped := droppedRelations(t, ctx, runnerConn, standing)
-		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
+		released := droppedRelations(t, ctx, runnerConn, standing)
+		for relation := range unlinkedRelations(standing, readStandingRelations(t, ctx, runnerConn)) {
+			released[relation] = true
+		}
+		for _, relation := range heldRelationLockErrors(locks, existing, released, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -357,7 +377,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
-		standing = readStandingRelations(t, ctx, db)
+		standing = readStandingRelations(t, ctx, db.Pool)
 
 		if !m.NonTransactional {
 			if slices.Contains(lockForms, m.Name) {

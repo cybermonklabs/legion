@@ -88,8 +88,8 @@ const oneSourceCopies = `
 		union all
 		select 'user_threads', u.thread_id, v.*
 		from user_threads u
-		left join asks answered on answered.id = u.thread_id and answered.id = u.last_reply_id
-		left join graph_nodes n on answered.id is null and n.id = coalesce(u.last_reply_id, u.thread_id)::text
+		left join ask_answers answered on answered.ask_id = u.thread_id and answered.ask_id = u.last_reply_id
+		left join graph_nodes n on answered.ask_id is null and n.id = coalesce(u.last_reply_id, u.thread_id)::text
 			and n.kind = case when u.kind = 'ask' and u.last_reply_id is not null then 'comment' else u.kind end
 		cross join lateral (values (coalesce((answered.answer->>'at')::timestamptz, n.made_at))) item (at)
 		cross join lateral (values

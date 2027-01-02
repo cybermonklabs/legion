@@ -36,12 +36,11 @@ func TestAPassStoppedAtItsCutoffStillAnswersARunsStatementFailure(t *testing.T) 
 		var failing, next string
 		for _, run := range []struct {
 			id      *string
-			overdue float64
-		}{{&failing, 2}, {&next, 1}} {
-			facts.Row(t, database.Pool, run.id, `
-				insert into going_requests (author, project, words, ends_at)
-				values ('{"kind":"user","id":"alice"}', 'OPEN', 'answer this', now() - make_interval(secs => $1))
-				returning id::text`, run.overdue)
+			overdue time.Duration
+		}{{&failing, 2 * time.Second}, {&next, time.Second}} {
+			*run.id = facts.AddRequest(t, database.Pool, facts.Request{
+				Author: `{"kind":"user","id":"alice"}`, Project: "OPEN", Words: "answer this", CreatedAt: time.Now(), EndsAt: time.Now().Add(-run.overdue),
+			})
 		}
 		if _, err := database.Pool.Exec(ctx, fmt.Sprintf(`
 			create function going_sweep_test_time_out() returns trigger language plpgsql as $$

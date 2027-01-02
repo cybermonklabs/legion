@@ -54,10 +54,7 @@ func seedPreStoreFollowers(t *testing.T, writes addressingWrites) model.Event {
 		t.Fatalf("write the ask: %v", err)
 	}
 	for _, follower := range []string{preStoreAsker, preStoreFollower} {
-		if _, err := writes.database.Pool.Exec(ctx,
-			`insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask, follower); err != nil {
-			t.Fatalf("write the follower %s: %v", follower, err)
-		}
+		facts.FollowAsk(t, writes.database.Pool, ask, follower)
 	}
 	facts.LetRowsDiffer(t, writes.database.Pool)
 	if err := pgx.BeginFunc(ctx, writes.database.Pool, func(tx pgx.Tx) error {

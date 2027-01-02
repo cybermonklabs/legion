@@ -213,7 +213,10 @@ func standingContentTables() []string {
 // changedStatements are the functions and the triggers of the content tables that later renders in another form than earlier.
 func changedStatements(earlier, later RowSecurityList) (string, error) {
 	parts := func(classes RowSecurityList) (functions, triggers []string, err error) {
-		rendered, err := rowSecuritySQL(classes, standingContentTables())
+		rendered, err := rowSecuritySQL(classes, slices.DeleteFunc(standingContentTables(), func(name string) bool {
+			_, stands := classes[name]
+			return !stands
+		}))
 		if err != nil {
 			return nil, nil, err
 		}

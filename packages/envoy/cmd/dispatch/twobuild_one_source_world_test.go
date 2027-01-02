@@ -47,7 +47,11 @@ type oneSourceServers struct {
 
 func newOneSourceServers(t *testing.T) *oneSourceServers {
 	t.Helper()
-	builds := newTwoBuildsOf(t, openReleaseBeforeBuild(t))
+	return oneSourceServersOf(t, newTwoBuildsOf(t, openReleaseBeforeBuild(t)))
+}
+
+func oneSourceServersOf(t *testing.T, builds *twoBuilds) *oneSourceServers {
+	t.Helper()
 	dispatchSlots.reserve(t, 2)
 	answers := &oneSourceModel{held: map[string]chan struct{}{}}
 	service := httptest.NewServer(answers)

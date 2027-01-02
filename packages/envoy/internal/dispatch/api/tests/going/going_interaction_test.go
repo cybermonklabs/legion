@@ -244,9 +244,7 @@ func TestARunWithNoNodeGetsNoneFromItsRow(t *testing.T) {
 	pool := rig.Database.Pool
 	var id string
 	facts.RowWithoutFacts(t, pool, &id, `
-		insert into going_requests (author, project, words, created_at, ends_at)
-		values ('{"kind":"user","id":"alice@example.com"}'::jsonb, 'TEST', 'Who made this row?', now(), now() + interval '1 minute')
-		returning id::text
+		insert into going_requests (author, project) values ('{"kind":"user","id":"alice@example.com"}'::jsonb, 'TEST') returning id::text
 	`)
 	if _, err := apigoing.AppendGoingEventForTest(ctx, pool, id, going.Text("A word.")); !errors.Is(err, apigoing.ErrGoingRunGoneForTest) {
 		t.Errorf("a frame of a run with no node: %v, want %v", err, apigoing.ErrGoingRunGoneForTest)

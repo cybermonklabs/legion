@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -157,32 +159,36 @@ func (f *agentRoutesFixture) plantOnIssue(t *testing.T, sight *routedrives.Sight
 
 func (f *agentRoutesFixture) plantPosts(t *testing.T, sight *routedrives.SightFixture, agent string, issue, artifact *string, words string) {
 	t.Helper()
+	answered, declined := uuid.NewString(), uuid.NewString()
+	apitest.SeedExec(t, sight.Rig.Database, words+" questions of "+agent, `
+		insert into asks (id, issue_key, artifact_id, author, question)
+		select ask.id::uuid, $1, $2::uuid, jsonb_build_object('kind', 'session', 'id', $3::text), ask.question
+		from (values ($4, $6::text || ' question'), ($5, $6::text || ' declined question')) ask (id, question)
+	`, issue, artifact, agent, answered, declined, words)
+	facts.Settle(t, sight.Rig.Database.Pool, answered, "answered", map[string]any{"user": "alice", "text": words + " answer", "at": time.Now()}, nil)
+	facts.Settle(t, sight.Rig.Database.Pool, declined, "resolved", nil,
+		map[string]any{"kind": "declined", "reason": words + " decline", "actor": model.Actor{Kind: "user", ID: "alice"}, "at": time.Now()})
 	apitest.SeedExec(t, sight.Rig.Database, words+" posts delivered to "+agent, `
-		with answered as (
-			insert into asks (issue_key, artifact_id, author, question, state, answer)
-			values ($1, $2::uuid, jsonb_build_object('kind', 'session', 'id', $3::text), $4::text || ' question', 'answered',
-				jsonb_build_object('user', 'alice', 'text', $4::text || ' answer', 'at', now())) returning *
-		), declined as (
-			insert into asks (issue_key, artifact_id, author, question, state, resolution)
-			values ($1, $2::uuid, jsonb_build_object('kind', 'session', 'id', $3::text), $4::text || ' declined question', 'resolved',
-				jsonb_build_object('kind', 'declined', 'reason', $4::text || ' decline', 'actor', '{"kind":"user","id":"alice"}'::jsonb, 'at', now())) returning *
+		with settled as (
+			select a.id::text, to_jsonb(a) || jsonb_build_object('answer', given.answer, 'resolution', given.resolution) as payload
+			from asks a join ask_answers given on given.ask_id = a.id
 		), said as (
 			insert into comments (issue_key, artifact_id, author, body)
-			values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $4::text || ' comment') returning *
+			values ($1, $2::uuid, '{"kind":"user","id":"alice"}', $3::text || ' comment') returning *
 		), written as (
 			insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
 			select $1, $2::uuid, coalesce((select max(seq) from events where issue_key = $1 or artifact_id = $2::uuid), 0) + number, kind,
 				'{"kind":"user","id":"alice"}', payload, true
 			from (
-				select 1000 as number, 'ask.answered' as kind, to_jsonb(answered) as payload from answered
+				select 1000 as number, 'ask.answered' as kind, payload from settled where id = $4
 				union all
-				select 1001, 'ask.resolved', to_jsonb(declined) from declined
+				select 1001, 'ask.resolved', payload from settled where id = $5
 				union all
 				select 1002, 'comment.created', to_jsonb(said) from said
 			) written
 			returning id
 		)
-		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$5::text] from written`, issue, artifact, agent, words, contracts.LegacyAgentSubject(agent))
+		insert into event_delivery_state (id, published_at, published_destinations) select id, now(), array[$6::text] from written`, issue, artifact, words, answered, declined, contracts.LegacyAgentSubject(agent))
 }
 
 func (f *agentRoutesFixture) get(t *testing.T, path, login string) *httptest.ResponseRecorder {

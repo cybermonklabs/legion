@@ -5,13 +5,13 @@ import (
 	_ "embed"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// HandWrittenRows gives each comment, question and follower that a statement inserts by hand its
-// node and its facts, and holds what the helpers of this package call. The databases that
+// HandWrittenRows gives each comment and question that a statement inserts by hand its node and its facts, and holds what the helpers of this package call. The databases that
 // storetest.Open gives have it.
 //
 //go:embed hand_written_rows.sql
@@ -61,7 +61,7 @@ func LendHandWrittenRows(ctx context.Context, database Execer) (takeBack func(co
 	}, nil
 }
 
-// Settle puts a question in state with this answer and this resolution, each a JSON text or a value
+// Settle makes the graph say that a question is in state with this answer and this resolution, each a JSON text or a value
 // that encodes as one, or nil for none.
 func Settle(t testing.TB, database Execer, askID, state string, answer, resolution any) {
 	t.Helper()
@@ -79,6 +79,12 @@ func SetAuthor(t testing.TB, database Execer, kind, id string, author any) {
 func FollowAsk(t testing.TB, database Execer, askID, sessionID string) {
 	t.Helper()
 	byHand(t, database, `select by_hand.follow($1, $2)`, askID, sessionID)
+}
+
+// FollowAskSince is FollowAsk for a session that has followed the question since a time.
+func FollowAskSince(t testing.TB, database Execer, askID, sessionID string, since time.Time) {
+	t.Helper()
+	byHand(t, database, `select by_hand.follow($1, $2, $3)`, askID, sessionID, since)
 }
 
 // UnfollowAsk ends what FollowAsk began.
@@ -118,7 +124,7 @@ func TryExecItems(ctx context.Context, database Database, statement string, args
 // waits for another.
 func LetRowsDiffer(t testing.TB, database Execer) {
 	t.Helper()
-	for _, table := range []string{"asks", "comments", "ask_followers", "artifacts", "graph_nodes", "graph_tuples"} {
+	for _, table := range []string{"asks", "comments", "artifacts", "graph_nodes", "graph_tuples"} {
 		for _, trigger := range []string{
 			"a_hand_written_facts", "item_guard_insert", "item_guard_update", "item_guard_delete",
 			"item_guard_state", "item_guard_state_insert", "item_guard_state_update", "item_guard_state_delete",
@@ -126,15 +132,4 @@ func LetRowsDiffer(t testing.TB, database Execer) {
 			byHand(t, database, "drop trigger if exists "+trigger+" on public."+table)
 		}
 	}
-}
-
-// EmptyAnswers takes the answer and the resolution out of the row of every question and leaves them in
-// the graph, so a test can show that a read takes them from there. It also drops the checks that hold a
-// row's state to them.
-func EmptyAnswers(t testing.TB, database Execer) {
-	t.Helper()
-	byHand(t, database, `
-		alter table public.asks disable trigger user;
-		update public.asks set answer = null, resolution = null;
-		alter table public.asks enable trigger user`)
 }

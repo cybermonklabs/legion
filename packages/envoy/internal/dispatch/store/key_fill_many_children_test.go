@@ -49,7 +49,7 @@ var manyChildrenCases = []manyChildren{
 		`insert into messages (target, author, body, broadcast_id) select 'session:reader-' || n, '{"kind":"user","id":"carol"}', 'words', $1::uuid`,
 		[]string{"messages", "broadcasts"}},
 	{"posts of a Going request", "going_requests", 200,
-		`insert into going_requests (id, author, project, words, ends_at) values ($1, '{"kind":"user","id":"carol"}', 'SEEDA', 'words', now())`,
+		`insert into going_requests (id, author, project) values ($1, '{"kind":"user","id":"carol"}', 'SEEDA')`,
 		`with post as (insert into comments (issue_key, author, body) select 'KEYCASE-1', '{"kind":"user","id":"dave"}', 'words' from generate_series(1, 200) returning id)
 			insert into going_request_posts (request_id, comment_id) select $1::uuid, id from post`,
 		[]string{"comments", "going_requests", "going_request_posts"}},

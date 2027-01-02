@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -36,7 +37,7 @@ func RequestForRun(t *testing.T, handler http.Handler, method, target string, bo
 
 func RunWindowAhead(t *testing.T, database *store.Store, run string) {
 	t.Helper()
-	facts.Exec(t, database.Pool, `update going_requests set ends_at = now() + interval '1 hour' where id = $1::uuid`, run)
+	facts.EndRequest(t, database.Pool, run, time.Now().Add(time.Hour))
 }
 
 func ChangedByRunCount(t *testing.T, database *store.Store, kind, id, run string) int {

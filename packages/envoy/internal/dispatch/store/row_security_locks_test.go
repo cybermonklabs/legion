@@ -10,7 +10,7 @@ import (
 )
 
 func TestEachBusyTableIsATableOfTheSchema(t *testing.T) {
-	names := slices.Sorted(maps.Keys(RowSecurityClasses))
+	names := slices.Sorted(maps.Keys(beforeDroppedCopies(RowSecurityClasses)))
 	for index, busy := range busyTables {
 		prefix, begins := strings.CutSuffix(busy, "*")
 		if !slices.ContainsFunc(names, func(name string) bool { return name == busy || begins && strings.HasPrefix(name, prefix) }) {

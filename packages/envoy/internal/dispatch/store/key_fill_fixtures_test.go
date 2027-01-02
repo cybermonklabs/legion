@@ -399,7 +399,7 @@ func keyFillFixtureOf(fill keyFill, place int) keyFillFixture {
 		fixture.row = map[string]string{"request_id": keyFillSource("going_requests", "n"), "comment_id": `null`, "message_id": keyFillSource("messages", "n")}
 		fixture.sources = 2
 	case "going_requests":
-		fixture.row = map[string]string{"id": keyFillID("going_requests", "n"), "words": keyFillWords}
+		fixture.row = map[string]string{"id": keyFillID("going_requests", "n")}
 		fixture.named = []keyFillClone{{relation: "going_request_posts", rows: keyFillPosts, row: map[string]string{
 			"request_id": keyFillID("going_requests", fmt.Sprint(place)),
 			"comment_id": `null`,

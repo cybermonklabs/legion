@@ -256,6 +256,7 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the documents", documentsStatement, []any{corpus.AnchorDocument, corpus.BigDocument, ID("document", 2), Epoch, markDocuments}},
 	}, versionSteps, []seedStep{
 		{"the asks", asksStatement, []any{sessionIDs, sizes.Asks, Epoch, corpus.AskDocuments}},
+		{"the ends of the asks", askEndsStatement, []any{sizes.Asks, Epoch}},
 		{"the asks the comment threads are in", threadAsksStatement, []any{corpus.IssueAsk, corpus.DocumentAsk, threadAsker, Epoch, corpus.BigDocument}},
 		{"the asks' ask.opened events", askOpenedEventsStatement, []any{asks}},
 		{"the ask.opened events' own ids", askOpenedIdentityStatement, []any{asks}},
@@ -453,10 +454,8 @@ func documentVersionSteps(documents []documentName) ([]seedStep, error) {
 	return steps, nil
 }
 
-const askEnded = `to_char(($3::timestamptz + k * interval '1 minute' + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`
-
 const asksStatement = `
-	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
+	insert into asks (id, issue_key, artifact_id, author, question, created_at)
 	select md5('` + idPrefix + `ask/' || k)::uuid,
 	       case k % 5 when 0 then '` + ListsProject + `-2' when 1 then '` + SecondProject + `-1'
 	                  when 2 then '` + ListsProject + `-3' when 3 then '` + SecondProject + `-2' end,
@@ -464,16 +463,22 @@ const asksStatement = `
 	       case when k % 10 = 9 then '{"kind":"user","id":"` + AskingPerson + `"}'::jsonb
 	            else jsonb_build_object('kind', 'session', 'id', ($1::text[])[((k / 2) * 11 + 1) % cardinality($1::text[]) + 1]) end,
 	       'Question ' || k,
-	       case (k / 5) % 4 when 0 then 'open' when 1 then 'answered' else 'resolved' end,
+	       $3::timestamptz + k * interval '1 minute'
+	from generate_series(0, $2::int - 1) k`
+
+const askEnded = `to_char(($2::timestamptz + k * interval '1 minute' + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+
+const askEndsStatement = `
+	select by_hand.settle(md5('` + idPrefix + `ask/' || k)::uuid, case (k / 5) % 4 when 1 then 'answered' else 'resolved' end,
 	       case when (k / 5) % 4 = 1 then jsonb_build_object('user', '` + Answerer + `', 'selected', '[]'::jsonb,
 	            'text', 'Yes.', 'at', ` + askEnded + `) end,
 	       case (k / 5) % 4
 	            when 2 then jsonb_build_object('kind', 'resolved', 'reason', 'Settled.',
 	                 'actor', '{"kind":"user","id":"` + Answerer + `"}'::jsonb, 'at', ` + askEnded + `)
 	            when 3 then jsonb_build_object('kind', 'withdrawn', 'reason', '',
-	                 'actor', '{"kind":"user","id":"` + Author + `"}'::jsonb, 'at', ` + askEnded + `) end,
-	       $3::timestamptz + k * interval '1 minute'
-	from generate_series(0, $2::int - 1) k`
+	                 'actor', '{"kind":"user","id":"` + Author + `"}'::jsonb, 'at', ` + askEnded + `) end)
+	from generate_series(0, $1::int - 1) k
+	where (k / 5) % 4 <> 0`
 
 const threadAsksStatement = `
 	insert into asks (id, issue_key, artifact_id, author, question, created_at)

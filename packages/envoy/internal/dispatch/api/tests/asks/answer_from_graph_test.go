@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func askingProject(t *testing.T) (*testserver.BrokerTokenRig, apitest.ProjectFixture) {
@@ -33,7 +32,6 @@ func TestReopenedIssueIsRepairedFromTheGraph(t *testing.T) {
 	apitest.WantStatus(t, "close", apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"), http.StatusOK)
 	testserver.AwaitIssueWake(t, f, issue.Key, handled)
 	testserver.ReopenWithoutRestoring(t, f, issue.Key, "in_progress", model.Actor{Kind: "user", ID: "bob"})
-	facts.EmptyAnswers(t, f.Database.Pool)
 
 	if repair := testserver.RepairNow(t, f); repair.Restored == 0 || repair.Withdrawn != 0 {
 		t.Errorf("the repair did %+v, want it to open the withdrawn questions again", repair)

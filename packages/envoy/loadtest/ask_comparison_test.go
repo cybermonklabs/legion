@@ -49,9 +49,9 @@ func seedAskComparison(t *testing.T) askComparisonFixture {
 		  from generate_series(1, $2::int) n`
 	f.exec(t, issues, "DEMO", askComparisonTestIssues+1, askComparisonTestIssues)
 	f.exec(t, issues, "OTHER", 3, 3)
-	f.exec(t, `insert into asks (issue_key, author, question, state, answer)
-		select key, '{"kind":"session","id":"earlier"}', 'Keep the old export of ' || key || '?', 'answered', '{"text":"Yes"}'
-		  from issues where key in ('DEMO-1', 'DEMO-2', 'OTHER-1')`)
+	f.exec(t, `insert into asks (issue_key, author, question)
+		select key, '{"kind":"session","id":"earlier"}', 'Keep the old export of ' || key || '?' from issues where key in ('DEMO-1', 'DEMO-2', 'OTHER-1')`)
+	f.exec(t, `select by_hand.settle(id, 'answered', '{"text":"Yes"}') from asks`)
 	f.exec(t, `insert into embeddings (kind, id, text_snapshot, content_hash)
 		select 'ask_part', 'ask/' || id || '#q', question, md5(question) from asks on conflict do nothing`)
 	f.exec(t, `update embeddings set embedding = array_fill(0.01::real, array[1536])::vector, model = $1, embedded_hash = content_hash, embedded_at = now()`, askComparisonTestEmbedder)

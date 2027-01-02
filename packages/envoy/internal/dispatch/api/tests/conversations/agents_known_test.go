@@ -87,7 +87,7 @@ func knownSessionsFixture(t *testing.T, database *store.Store) {
 				values ('KNOWN-1', '{"kind":"user","id":"alice"}', 'Which option?', 'open')
 				returning id
 			)
-			insert into ask_followers (ask_id, session_id) select id, $1 from ask`,
+			select by_hand.follow(id, $1) from ask`,
 			[]any{knownFollower}},
 		{"a pending mention of a session and one given up with no answer", `with comment as (
 				insert into comments (issue_key, author, body)

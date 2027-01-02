@@ -388,8 +388,6 @@ func TestMarkdownFieldWritesStoreLineFeeds(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		apitest.SeedExec(t, database, "the ask's row with a raw CR in its resolution's reason",
-			`update asks set resolution = $2::jsonb where id = $1`, askID, value)
 		apitest.SeedExec(t, database, "the ask's node with a raw CR in its resolution's reason", `
 			update graph_tuples set to_id = $2
 			where seq = (
