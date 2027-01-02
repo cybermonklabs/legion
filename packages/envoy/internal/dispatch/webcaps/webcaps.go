@@ -41,7 +41,7 @@ func RequestNamesPageBuild(r *http.Request) bool {
 }
 
 func pageLacks(r *http.Request, capability string) bool {
-	return RequestNamesPageBuild(r) && !RequestHasCapability(r, capability)
+	return RequestNamesPageBuild(r) && !HeaderHasCapability(r.Header, capability)
 }
 
 // DocumentSocketIsEarlierPage reports whether no value of a document socket's
@@ -51,9 +51,9 @@ func DocumentSocketIsEarlierPage(query url.Values) bool {
 	return !holdsCapability(query[contracts.WebCapabilitiesParam], contracts.WebCapabilityDocumentDelete)
 }
 
-// RequestHasCapability reports whether any value of Dispatch-Web-Capabilities names capability.
-func RequestHasCapability(r *http.Request, capability string) bool {
-	return holdsCapability(r.Header.Values(contracts.DispatchWebCapabilitiesHeader), capability)
+// HeaderHasCapability reports whether any value of Dispatch-Web-Capabilities among the headers of a request names capability.
+func HeaderHasCapability(headers http.Header, capability string) bool {
+	return holdsCapability(headers.Values(contracts.DispatchWebCapabilitiesHeader), capability)
 }
 
 func holdsCapability(values []string, capability string) bool {

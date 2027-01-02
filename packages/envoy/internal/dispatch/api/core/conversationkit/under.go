@@ -3,7 +3,6 @@ package conversationkit
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -40,19 +39,6 @@ func (p *underPlace) address() string {
 		return ""
 	}
 	return p.ref
-}
-
-func (s *Server) underReader(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
-	caller, ok := s.ActingReader(w, r)
-	if !ok {
-		return model.Actor{}, false
-	}
-	reader, err := s.UnderReaderOf(r.Context(), caller)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return model.Actor{}, false
-	}
-	return reader, true
 }
 
 func (s *Server) UnderReaderOf(ctx context.Context, caller model.Actor) (model.Actor, error) {

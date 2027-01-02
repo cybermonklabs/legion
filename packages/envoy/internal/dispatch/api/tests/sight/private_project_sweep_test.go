@@ -119,6 +119,12 @@ var sweepLeftOut = []struct {
 	},
 	{
 		sweeps: []string{publicSweep, privateSweep},
+		reason: "its body names what the comment goes to and its path no object; " +
+			"TestAHiddenTargetAnswersAsAMissingOne of tests/access sends it each kind of row of a private project",
+		routes: []string{"POST /api/v2/comments"},
+	},
+	{
+		sweeps: []string{publicSweep, privateSweep},
 		reason: "it is a test hook, which the sweep's server does not mount",
 		routes: []string{
 			"DELETE /api/v1/artifacts/{id}/_test/compaction-pauses/{point}",

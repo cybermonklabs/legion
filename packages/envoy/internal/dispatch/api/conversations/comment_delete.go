@@ -94,7 +94,7 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 		if rejectedInsert {
 			artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), tx, comment.Anchor.ArtifactID)
 			if err == nil {
-				err = documentkit.Of(s.Server).RequirePlanDocumentWrite(r, tx, artifact, actor)
+				err = documentkit.Of(s.Server).RequirePlanDocumentWrite(r.Context(), tx, artifact, actor)
 			}
 			if err != nil {
 				return model.Comment{}, err

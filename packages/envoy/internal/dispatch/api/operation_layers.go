@@ -20,6 +20,7 @@ func (s *server) operationChain(facts routing.OperationFacts) func(http.Handler)
 	}
 	return func(next http.Handler) http.Handler {
 		route.Handler = humaserve.Handler(route, facts, next)
+		s.operations[name] = route
 		if slices.Contains(referenceReadRoutes(), route.Method+" "+route.Pattern) {
 			s.mountReferenceRead(s.ReferenceReads, route)
 		}
@@ -42,11 +43,33 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 			return answer, allowed
 		}
 	}
+	if reread := route.Hooks.Reread; reread != nil {
+		route.Reread = func(_ *core.Server, w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+			var answer any
+			if humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+				answer, err = reread(ctx, request, id, status, stored)
+				return err
+			}, s.answersBrokerLookup) {
+				s.WriteRefreshed(w, r, status, stored, answer)
+			}
+		}
+	}
+	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
+		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
+			return withholds(r.Context(), s.requestValue(r), stored)
+		}
+	}
+	if selects := route.Hooks.KeyedFor; selects != nil {
+		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
+			rule, selected := selects(r.Context(), s.requestValue(r))
+			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected
+		}
+	}
 	return route
 }
 
 // OperationNeeds is the hooks that the layers of an operation read, by its policy. facts are as the
-// operation's module declares them, and every operation is served at /api/v2.
+// operation's module declares them, and every operation is served at version 2.
 func OperationNeeds(facts routing.OperationFacts) routing.HookNeeds {
 	route, _ := humaserve.RouteAt(facts, core.ApiV2)
 	return humaserve.NeedsOf(route, usecases.HoldsHiddenDocuments(route))

@@ -45,7 +45,10 @@ go_library(
         "window.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/mergewindow",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
@@ -119,7 +122,6 @@ go_test(
         "named_test.go",
         "observed_rank_test.go",
         "pass_retry_test.go",
-        "project_owner_window_test.go",
         "publication_adoption_test.go",
         "publication_lost_failure_test.go",
         "publication_observation_test.go",
@@ -189,7 +191,6 @@ go_test(
         "//packages/envoy/internal/dispatch/deliveryrank",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
-        "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",

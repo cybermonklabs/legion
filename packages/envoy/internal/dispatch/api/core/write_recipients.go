@@ -529,7 +529,7 @@ func (s *Server) recoveredPostRecipients(ctx context.Context, fresh any, current
 	}
 	from := created("comment.created")
 	switch fresh.(type) {
-	case displaymodel.ShapedComment, model.Comment, ReplayedComment:
+	case displaymodel.ShapedComment, displaymodel.PostedComment, model.Comment, ReplayedComment:
 	case ShapedMessage, model.Message:
 		from += " union all " + created("message.created")
 	default:

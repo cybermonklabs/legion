@@ -44,7 +44,7 @@ func (s *Server) RoomReadBy(w http.ResponseWriter, r *http.Request, reader model
 
 func (s *Server) callerReadsRoom(ctx context.Context, caller model.Actor, room string) (bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	project, _, err := artifactProject(ctx, s.Deps.Store.Pool, room)
+	project, _, err := ArtifactProject(ctx, s.Deps.Store.Pool, room)
 	if err != nil {
 		return false, err
 	}

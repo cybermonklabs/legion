@@ -25,7 +25,7 @@ func delegationOperations(prefix string, scene apitest.DelegationScene) []apites
 		resolveMethod, resolvePath = http.MethodPut, prefix+"/comments/"+scene.Comment+"/state"
 		resolveBody["state"] = "resolved"
 	}
-	return []apitest.DelegationOperation{
+	operations := []apitest.DelegationOperation{
 		{Name: "issue comment", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "A text-only answer with **Markdown**."}},
 		{Name: "issue anchored comment", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On that passage.", "anchor": map[string]any{"artifact": "spec", "quote": "A passage."}}},
 		{Name: "comment thread reply", Method: http.MethodPost, Path: prefix + "/issues/" + scene.Issue + "/comments", Kind: "comment", Event: "comment.created", Body: map[string]any{"body": "On that remark.", "reply_to": scene.Comment, "reply_to_block": "b1", "quote": "A remark", "occurrence": 0}},
@@ -38,6 +38,13 @@ func delegationOperations(prefix string, scene apitest.DelegationScene) []apites
 		{Name: "message delivery reply", Method: http.MethodPost, Path: prefix + "/messages/" + scene.Delivered + messageReply, Kind: "comment", Event: "comment.answered", Body: map[string]any{"body": "The delivered subject answers.", "attempt": 1, "in_reply_to_block": "b1", "quote": "An issue delivery.", "occurrence": 0}},
 		{Name: "resolve thread", Method: resolveMethod, Path: resolvePath, Kind: "resolution", Event: "comment.resolved", Body: resolveBody},
 	}
+	if prefix == "/api/v2" {
+		operations = append(operations, apitest.DelegationOperation{
+			Name: "comment", Method: http.MethodPost, Path: prefix + "/comments", Kind: "comment", Event: "comment.created",
+			Body: map[string]any{"issue": scene.Issue, "body": "A text at the address of every comment."},
+		})
+	}
+	return operations
 }
 
 func TestDelegationAllowedOperations(t *testing.T) {

@@ -35,6 +35,7 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"ArtifactReviewRead.state":        "a review's verdict",
 	"ArtifactReviewV2Input.state":     "a review's verdict",
 	"AskThread.route_status":          "how far a route reaches",
+	"AttemptItem.state":               "a delivery attempt's state",
 	"BlockPin.state":                  "how a pinned block stands now",
 	"BlockPinRead.state":              "how a pinned block stands now",
 	"BuildTestCase.status":            "a Bazel test case's status",
@@ -111,9 +112,11 @@ func TestEveryMemberOfAClosedSetListsTheValuesTheServerTakes(t *testing.T) {
 	listsOfTheirOwn := map[string]bool{
 		"InvocationStep.state": true, "IssueCloseState.state": true, "IssuePullRequest.state": true,
 		"TimelineOutput/oneOf/0.state": true, "TimelineChildStatusSpan.status": true,
+		"PostedComment.state": true,
 	}
 	alsoLists := map[string]any{
 		"InboxThreadFilters.urgency": core.QueryNone,
+		"CommentPost.urgency":        nil,
 		"CreateMessageInput.urgency": nil,
 		"DirectPostInput.urgency":    nil,
 		"DecisionEntry.answer_state": nil,

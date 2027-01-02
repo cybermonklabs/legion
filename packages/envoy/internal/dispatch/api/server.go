@@ -415,10 +415,11 @@ func (s *server) background() Background {
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
-		Mux:     s.mux,
-		Server:  s.Server,
-		Chain:   s.operationChain,
-		Request: s.requestValue,
+		DeclaredRoutes: s.declared,
+		Mux:            s.mux,
+		Server:         s.Server,
+		Chain:          s.operationChain,
+		Request:        s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -435,6 +436,8 @@ func (s *server) background() Background {
 // of the table. Chain is the layers that each row of the table has, around the handler that Huma's
 // policy layer gives, for the operation of facts at the version served, which the composition that
 // the server registered with holds. Request is what the handler of an operation reads of r.
+// DeclaredRoutes is the address of each route of the server, those operations among them, and of each
+// route that Dispatch mounts beside them.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
 // which joins the work in flight, and closes the pools last.
@@ -524,6 +527,7 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	DeclaredRoutes   []MountedRoute
 	Mux              RouteMux
 	// Server is the server itself, for the operations whose handlers are still in a package under api.
 	Server  *core.Server
@@ -704,6 +708,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
+	s.declared = mountedRoutes(routes)
 	s.operations = operationsByName(routes)
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
@@ -745,7 +750,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers
@@ -796,6 +801,10 @@ func (s *server) startRefusals(routes []core.ApiRoute) []string {
 	refuse("api.Register: the route table holds a route whose request declarations the decoder cannot read: ", apiusecases.UndecodableRoutes(routes))
 	refuse("api.Register: the route table holds a route that states TargetsPathIssue and is no comment create: ", requestkit.MisplacedIssueTargets(routes))
 	refuse("api.Register: the route table holds a write that doesn't say what its kept answer names (KeptAnswer): ", unstatedKeptAnswers(routes))
+	statingWhatNoneCan, leavingOut := s.rowRulesNotStated()
+	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes which no operation can state, so the row must stay: ", statingWhatNoneCan)
+	refuse("api.Register: an operation takes the place of a row that states a rule for repeated writes, and leaves that rule out: ", leavingOut)
+	refuse("api.Register: an operation gives Reread beside a hook that judges the kept answer, which the server would then never ask: ", rereadPastJudge(routes))
 	refuse("api.Register: the route table holds a write whose kept answer names an issue or a project and that answers from a record too: ", recoveredNamingWrites(routes))
 	return refused
 }
@@ -865,7 +874,23 @@ func (s *server) answers(route core.ApiRoute) http.HandlerFunc {
 	if route.HasCases() {
 		return s.switchHandler(route)
 	}
+	if route.DryRunKey != "" {
+		return s.writeOrDryRun(route)
+	}
 	return s.routeLayers(route)
+}
+
+func (s *server) writeOrDryRun(route core.ApiRoute) http.HandlerFunc {
+	trial := route.ForDryRuns()
+	write := s.routeLayers(route)
+	dryRun := withMountedRoute(trial, core.LoneCRWarner{Callers: &s.LoneCRCallers, Clock: s.Clock()}, s.routeLayers(trial))
+	return func(w http.ResponseWriter, r *http.Request) {
+		if route.AsksDryRun(r) {
+			dryRun(w, r)
+			return
+		}
+		write(w, r)
+	}
 }
 
 func (s *server) throughLayers(layers []routeLayer, route core.ApiRoute) http.HandlerFunc {

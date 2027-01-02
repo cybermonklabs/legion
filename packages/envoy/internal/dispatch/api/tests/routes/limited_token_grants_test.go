@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 type limitedTokenGrant struct {
@@ -36,6 +37,7 @@ var limitedTokenGrantsV2 = map[string]limitedTokenGrant{
 	"PUT /api/v2/issues/{key}/decisions/{block_id}/state": {approveOnly: true, approveStates: "kept"},
 
 	"POST /api/v2/artifacts/{id}/comments":      {delegation: core.DelegationDocumentComment},
+	"POST /api/v2/comments":                     {delegation: routing.DelegationComment},
 	"POST /api/v2/comments/{id}/direct-replies": {delegation: core.DelegationDirectReply},
 	"POST /api/v2/comments/{id}/replies":        {delegation: core.DelegationCommentReply},
 	"POST /api/v2/issues/{key}/comments":        {delegation: core.DelegationIssueComment},

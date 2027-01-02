@@ -57,6 +57,15 @@ var PostWriters = []postWriter{
 	{http.MethodPost, "/api/v2/artifacts/{id}/comments", func(t *testing.T, rig *ReleaseOneRig) {
 		rig.Answered(t, "a document comment", rig.Alice(t, http.MethodPost, "/api/v2/artifacts/"+rig.Document+"/comments", apitest.Mentioning("A document comment of the capture", "role:"+apitest.ReleaseOneRole)))
 	}},
+	{http.MethodPost, "/api/v2/comments", func(t *testing.T, rig *ReleaseOneRig) {
+		for owner, id := range map[string]string{"issue": rig.Issue, "artifact": rig.Document} {
+			body := apitest.Mentioning("A comment of the capture", "session:s-alpha")
+			body[owner] = id
+			rig.Answered(t, "a comment by its "+owner, rig.Alice(t, http.MethodPost, "/api/v2/comments", body))
+		}
+		rig.Sent(t, rig.AnsweredID(t, "a direct post to s-alpha", rig.Alice(t, http.MethodPost, "/api/v2/comments",
+			map[string]any{"agent": "s-alpha", "body": apitest.InventoryBody("A direct post of the capture"), "delivery": "steer"})))
+	}},
 	{http.MethodPatch, "/api/v1/comments/{id}", func(t *testing.T, rig *ReleaseOneRig) {
 		comment := rig.Comment(t, "")
 		rig.Answered(t, "the comment's edit", rig.Alice(t, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": apitest.InventoryBody("An edited comment")}))

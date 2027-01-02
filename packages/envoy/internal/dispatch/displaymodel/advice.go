@@ -43,7 +43,7 @@ type SuggestionsOnlyAdvice struct {
 }
 
 type DocumentBlocks struct {
-	DecisionBlocks  int              `json:"decision_blocks"`
+	DecisionBlocks  int              `json:"decision_blocks" required:"false"`
 	UnparsedOpeners *UnparsedOpeners `json:"unparsed_openers,omitempty"`
 }
 
@@ -53,7 +53,7 @@ type UnparsedOpeners struct {
 }
 
 type EditBlocks struct {
-	DecisionBlocksAdded   int                  `json:"decision_blocks_added"`
+	DecisionBlocksAdded   int                  `json:"decision_blocks_added" required:"false"`
 	DecisionBlockChecks   []DecisionBlockCheck `json:"decision_block_checks,omitempty"`
 	AnsweredAsksReverting []AdviceAsk          `json:"answered_asks_reverting,omitempty" description:"The answered asks whose question, options, urgency or multiple this edit changed in their blocks. The next settlement of the document writes back what the person answered, so the change does not last. A different question needs a new ask."`
 }

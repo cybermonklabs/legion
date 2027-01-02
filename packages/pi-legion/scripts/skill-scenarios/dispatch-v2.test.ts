@@ -445,12 +445,14 @@ test("the reads the skills name are answered from the addresses a recording hold
     root: "DEMO-1",
   };
   const answered = {
+    answer: { user: "alice", selected: [], text: "Yes.", at },
     ask_id: "ask-1",
     ask_kind: "decision",
     ask_state: "answered",
     at,
     current: true,
     edited_at: null,
+    event_id: 7,
     kind: "answer",
     labels: ["dispatch"],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
@@ -479,7 +481,8 @@ test("the reads the skills name are answered from the addresses a recording hold
   expect(await body("/api/v2/artifacts/art-1/reviews?limit=200")).toEqual(
     page([review, { ...review, id: "rev-1" }], 200)
   );
-  expect(await body("/api/v2/me/answers")).toEqual(page([answered]));
+  const unstated = { agreement: null, through_token: null, waiting_on_person: null };
+  expect(await body("/api/v2/me/answers")).toEqual(page([{ ...answered, ...unstated }]));
   for (const [name, row] of [
     ["answers", answered],
     ["reviews", listedReview],
@@ -492,12 +495,14 @@ test("the reads the skills name are answered from the addresses a recording hold
 
 test("a recorded row without labels is refused, unless it stands in no issue", async () => {
   const answer = {
+    answer: { user: "alice", selected: [], text: "Yes.", at },
     ask_id: "ask-1",
     ask_kind: "decision",
     ask_state: "answered",
     at,
     current: true,
     edited_at: null,
+    event_id: 7,
     kind: "answer",
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",

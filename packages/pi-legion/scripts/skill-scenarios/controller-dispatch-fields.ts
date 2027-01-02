@@ -111,6 +111,10 @@ const UPLOAD_FORM = exclusions(
 
 const SCOPED_BODY = [
   {
+    match: routes([["POST", "/api/v2/comments"]]),
+    fields: exclusions(["ask", "references to other records"]),
+  },
+  {
     match: routes([
       ["POST", "/api/v1/artifacts/{id}/asks"],
       ["POST", "/api/v1/issues/{key}/asks"],
@@ -140,6 +144,7 @@ const SCOPED_BODY = [
         "milestones.map_key.issues.[] milestones.map_key.waits_for.asks.[] milestones.map_key.waits_for.issues.[] milestones.map_key.waits_for.milestones.[]",
         "references to other records",
       ],
+      ["milestones.map_key.status", "state or routing tags"],
       ["milestones.map_key.tasks.[]", "task keys in the issue's selected plan"]
     ),
   },

@@ -9,11 +9,14 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/comments"
+	"github.com/sjawhar/envoy/dispatchwire/posts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -225,11 +228,44 @@ func delegationV1Body(operation routing.DelegationWrite, data []byte) (any, erro
 	return nil, nil
 }
 
+// delegatedBodyType is the type as which delegatedTargetRefusal reads the body of operation, nil where
+// it reads none.
+func delegatedBodyType(operation routing.DelegationWrite) reflect.Type {
+	switch operation {
+	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
+		return reflect.TypeFor[core.CommentInput]()
+	case routing.DelegationIssueMessage:
+		return reflect.TypeFor[core.CreateMessageInput]()
+	case routing.DelegationMessageReply:
+		return reflect.TypeFor[conversations.MessageReplyInput]()
+	}
+	return nil
+}
+
 func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, covers, subject string, route *core.ApiRoute, path core.PathValues, body any) (*requestkit.DelegatedDelivery, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	switch route.Delegation {
 	case routing.DelegationIssueComment, routing.DelegationDocumentComment:
-		return nil, s.delegatedCommentRefusal(ctx, q, covers, route.Delegation, path, body.(core.CommentInput))
+		owner := core.Owner{IssueKey: new(path.PathValue("key"))}
+		if route.Delegation == routing.DelegationDocumentComment {
+			owner = core.Owner{ArtifactID: new(path.PathValue("id"))}
+		}
+		return nil, s.delegatedCommentRefusal(ctx, q, covers, owner, body.(core.CommentInput))
+	case routing.DelegationComment:
+		sent := body.(comments.CommentPost)
+		if sent.Issue != nil {
+			if err := requestkit.DelegatedTargetOutside(ctx, q, core.IssueProject, covers, strings.TrimSpace(*sent.Issue)); err != nil {
+				return nil, err
+			}
+		}
+		if sent.Artifact != nil {
+			if err := requestkit.DelegatedTargetOutside(ctx, q, requestkit.ArtifactProject, covers, strings.TrimSpace(*sent.Artifact)); err != nil {
+				return nil, err
+			}
+		}
+		return nil, s.delegatedCommentRefusal(ctx, q, covers, core.Owner{IssueKey: sent.Issue, ArtifactID: sent.Artifact}, core.CommentInput{
+			CommentCreate: posts.CommentCreate{Body: sent.Body, ReplyTo: sent.ReplyTo, AskID: sent.Ask, Anchor: sent.Anchor},
+		})
 	case routing.DelegationIssueMessage:
 		if input := body.(core.CreateMessageInput); input.InReplyTo != nil {
 			return nil, requestkit.DelegatedTargetOutside(ctx, q, conversations.CommentProject, covers, strings.TrimSpace(*input.InReplyTo))
@@ -247,7 +283,7 @@ func (s *Server) delegatedTargetRefusal(ctx context.Context, q core.Queryer, cov
 	return nil, nil
 }
 
-func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, covers string, operation routing.DelegationWrite, path core.PathValues, input core.CommentInput) error {
+func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, covers string, owner core.Owner, input core.CommentInput) error {
 	if requestkit.BodyNamesDeliveredParty(pmdoc.ReadBodyPartyReferences(pmdoc.LineFeeds(input.Body), s.Deps.Origins)) {
 		return core.DelegationRefusal("its body names a session or role outside code, and a delegated write delivers to no party")
 	}
@@ -263,12 +299,6 @@ func (s *Server) delegatedCommentRefusal(ctx context.Context, q core.Queryer, co
 	}
 	if input.Anchor == nil {
 		return nil
-	}
-	var owner core.Owner
-	if operation == routing.DelegationIssueComment {
-		owner.IssueKey = new(path.PathValue("key"))
-	} else {
-		owner.ArtifactID = new(path.PathValue("id"))
 	}
 	outside := core.DelegationRefusal("the anchor does not resolve within this write's project")
 	outside.Input = "anchor.artifact"

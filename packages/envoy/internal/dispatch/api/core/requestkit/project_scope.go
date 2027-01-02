@@ -30,10 +30,10 @@ func (s *Server) ProjectOfProject(ctx context.Context, q core.Queryer, path core
 }
 
 func (s *Server) ProjectOfArtifact(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
-	return artifactProject(ctx, q, path.PathValue("id"))
+	return ArtifactProject(ctx, q, path.PathValue("id"))
 }
 
-func artifactProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
+func ArtifactProject(ctx context.Context, q core.Queryer, id string) (string, bool, error) {
 	if _, ok := access.CanonicalID(id); !ok {
 		return "", false, nil
 	}
