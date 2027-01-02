@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1217,7 +1219,14 @@ type bucketOfClaims struct {
 }
 
 func (kv bucketOfClaims) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
-	return kv.claims[kv.reads.Add(1)%int64(len(kv.claims))], nil
+	claims, read := kv.claims, kv.reads.Add(1)
+	if os.Getenv("TWO") != "" {
+		claims = []natsgo.KeyValueEntry{kv.claims[len(kv.claims)-1], kv.claims[0]}
+	}
+	if skip, _ := strconv.Atoi(os.Getenv("GIVEN_UP")); skip != 0 && read == int64(skip) {
+		read = kv.reads.Add(1)
+	}
+	return claims[read%int64(len(claims))], nil
 }
 
 func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
