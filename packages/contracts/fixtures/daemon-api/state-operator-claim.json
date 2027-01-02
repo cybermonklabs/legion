@@ -27,7 +27,7 @@
       "order": [],
       "readAt": null,
       "unread": {
-        "reason": "No delivery rank decision has been read since the daemon started.",
+        "reason": "The daemon has read no order of its project since it started.",
         "since": "0001-01-01T00:00:00Z"
       }
     },

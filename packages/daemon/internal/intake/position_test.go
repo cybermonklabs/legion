@@ -401,7 +401,7 @@ func TestDispatchPositionRejectsFiltersChangedDuringCoverage(t *testing.T) {
 		t.Fatalf("control: the original filters counted a delivery: %+v", old)
 	}
 	consumers.js = &afterConsumerInfo{JetStream: consumers.js, run: func() {
-		if _, err := js.UpdateConsumer(ctx, notificationStream, hearing(dispatchConsumerConfig(spec), "ACME")); err != nil {
+		if _, err := js.UpdateConsumer(ctx, notificationStream, hearing(consumerInfo(t, stream, name).Config, "ACME")); err != nil {
 			t.Fatal(err)
 		}
 		awaitWaiting(t, stream, name, 1)

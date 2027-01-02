@@ -86,6 +86,24 @@ func TestWaitingLinePartAndKeyReachTheProjectedView(t *testing.T) {
 		}
 	}
 
+	olderDaemons := record.RankDecision{Project: "LEGION", Setting: record.PriorityFirst, Bands: []record.RankBand{
+		{Returned: []string{"LEGION-10", "LEGION-12", "LEGION-40"}, Starting: []string{"LEGION-11", "LEGION-20"}}}}
+	store.rank = record.RankState{Decision: &olderDaemons}
+	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
+	if err != nil {
+		t.Fatalf("Project by an order that an older daemon stored: %v", err)
+	}
+	if !reflect.DeepEqual(got.Admission.Waiting, line) {
+		t.Fatalf("by an order that an older daemon stored the line is %v, want %v", got.Admission.Waiting, line)
+	}
+	for _, member := range line {
+		byPriority := want[member]
+		byPriority.Priority = new(api.PriorityView(record.NoPriority))
+		if view := got.Issues[member].WaitingLine; view == nil || !reflect.DeepEqual(*view, byPriority) {
+			t.Errorf("by priority first %s's waitingLine = %+v, want %s", member, view, lineViewSaid(byPriority))
+		}
+	}
+
 	store.rank = record.RankState{}
 	got, err = Project(context.Background(), Inputs{Store: store, Project: "LEGION", Now: projectedAt})
 	if err != nil {

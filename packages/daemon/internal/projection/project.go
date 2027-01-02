@@ -375,6 +375,9 @@ func render(ctx context.Context, in Inputs, rows stateRows, showIssue func(strin
 		}
 		if entry.PartPlace > 0 {
 			view.WaitingLine.PartLength = parts[entry.Part]
+			if judged.Block.Rank.Setting == record.PriorityFirst {
+				view.WaitingLine.Priority = new(api.PriorityView(entry.Issue.AdmissionPriority()))
+			}
 		}
 		if entry.Part == record.PartStarting {
 			view.WaitingLine.OwnRank, view.WaitingLine.RootKey = entry.Issue.Rank, entry.Issue.Tree

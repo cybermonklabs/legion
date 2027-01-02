@@ -13,10 +13,10 @@ func init() {
 		entry: deliveryRankContract,
 		states: func(*testing.T) []State {
 			at := time.Date(2026, 12, 1, 14, 0, 0, 0, time.UTC)
-			boardOnly := AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{
-				Setting: record.BoardRankAlone, ReadAt: &at,
-			}})
-			return []State{{Admission: unreadRankAdmission()}, {Admission: boardOnly}}
+			ordered := func(setting record.RankSetting) State {
+				return State{Admission: AdmissionOf(record.AdmissionBlock{Rank: record.AdmissionRank{Setting: setting, ReadAt: &at}})}
+			}
+			return []State{{Admission: unreadRankAdmission()}, ordered(record.BoardRankAlone), ordered(record.PriorityFirst)}
 		},
 	})
 }

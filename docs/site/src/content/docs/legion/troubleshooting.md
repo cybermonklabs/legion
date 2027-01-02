@@ -682,7 +682,7 @@ A `400` with `POSITION_INVALID` means that `<id - 1>` is above every event id Di
 An empty global-log page proves neither a hit nor a gap, because the log stops at its safe horizon.
 The daemon treats it as a failed read and retries until the event becomes readable or the intake gives up at its bound.
 Retries and the give-up write no `processed_events` row.
-The real cue of that id can still invalidate the rank decision when Dispatch stores and delivers it.
+The real cue of that id can still make the daemon read the order again when Dispatch stores and delivers it.
 
 Dispatch publishes an event only after it stores it, so an event that Dispatch published never reads as not stored.
 For a confirmed miss, find which NATS users can publish on `notifications.dispatch.issue.>` or `notifications.dispatch.project.>`.

@@ -342,7 +342,7 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 			WaitingLine: &WaitingLineView{
 				Place: i + 1, Length: len(phaseWords),
 				Part: partWords[i%len(partWords)].String(), Kind: kindWords[i%len(kindWords)].String(),
-				PartPlace: 1, PartLength: 1, HoldsSlot: &notSlot,
+				PartPlace: 1, PartLength: 1, HoldsSlot: &notSlot, Priority: new(PriorityView(record.P1)),
 				Reason: "It stands in the line so that the body carries this kind and this part.",
 			},
 			Why:            &WhyView{State: whyWords[i%len(whyWords)], Reason: "The body carries this state."},

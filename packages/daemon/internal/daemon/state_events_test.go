@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -775,7 +776,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 				r.waiting(t, first, "A")
 				r.mirror(t, first, "todo")
 			},
-			change: func(t *testing.T, r *admissionStateRig) { r.apply(t, "controller", "tick", intake.ControllerTick{}) },
+			change: func(t *testing.T, r *admissionStateRig) { testrank.Drain(t, r.pool, r.handlers...) },
 		},
 		{
 			name: "a Dispatch rank moved",
@@ -786,10 +787,12 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 				r.waiting(t, second, "B")
 				r.mirror(t, first, "todo")
 				r.mirror(t, second, "todo")
+				testrank.Drain(t, r.pool, r.handlers...)
 			},
 			change: func(t *testing.T, r *admissionStateRig) {
 				r.apply(t, "dispatch", "rank", intake.DispatchIssue{Key: second, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
 					Status: "todo", Title: second, Rank: "0", HandedOver: true})
+				testrank.Drain(t, r.pool, r.handlers...)
 			},
 		},
 		{

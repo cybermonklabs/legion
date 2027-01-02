@@ -368,7 +368,7 @@ func TestAnOpenEventOnNoneOfTheFiltersLeavesTheDispatchTargetUnknown(t *testing.
 	js, stream := testJetStream(t)
 	spec := specRedeliveringOnlyWhatIsNaked()
 	consumers := openLagConsumers(t, js, migratedPool(t), spec)
-	config := dispatchConsumerConfig(spec)
+	config := consumerInfo(t, stream, dispatchConsumerName(spec.Project)).Config
 	if _, err := js.UpdateConsumer(ctx, notificationStream, hearing(config, "ACME")); err != nil {
 		t.Fatal(err)
 	}

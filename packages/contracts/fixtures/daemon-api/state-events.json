@@ -124,11 +124,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -542,11 +542,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -979,11 +979,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1418,11 +1418,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -1859,11 +1859,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2304,11 +2304,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -2722,11 +2722,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -2765,11 +2765,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3183,11 +3183,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3226,11 +3226,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -3644,11 +3644,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3687,11 +3687,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -4095,11 +4095,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -4138,11 +4138,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8, which is not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -4573,11 +4573,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -4616,11 +4616,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -5058,11 +5058,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -5101,11 +5101,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -5543,11 +5543,11 @@
               "kind": "answered",
               "holdsSlot": true,
               "since": "2026-11-18T16:12:00Z",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "waitingOn": {
               "kind": "ask",
@@ -5586,11 +5586,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
@@ -6075,11 +6075,11 @@
               "holdsSlot": false,
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch."
             },
             "why": {
               "state": "waiting",
-              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no issue from the line until it reads the project's order in Dispatch. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "phaseEntryRole": "architect",
             "treeMovedAt": "2026-11-18T15:59:00Z",
