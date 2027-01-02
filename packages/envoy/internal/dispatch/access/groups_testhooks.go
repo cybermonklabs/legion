@@ -155,9 +155,6 @@ func roomForAGroup(ctx context.Context, tx pgx.Tx, owner string) error {
 // members are read before the delete, which takes them with the group.
 // It refuses names reserved for the Workspace group set with ErrPrincipalInput.
 func DeleteGroup(ctx context.Context, tx pgx.Tx, ev *events.Broker, name string, by model.Actor) ([]model.Event, error) {
-	if err := rejectWorkspaceGroupWrite(name); err != nil {
-		return nil, err
-	}
 	if err := LockGroupName(ctx, tx, name); err != nil {
 		return nil, err
 	}
