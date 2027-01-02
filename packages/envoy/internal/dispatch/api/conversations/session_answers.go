@@ -52,7 +52,7 @@ const targetedCommentsText = "targeted_comments=true gives each item that the se
 // for the start of the window.
 func sessionAnswersAtACut(start string) string {
 	return "At a cut the window counts from the cut: " + start + " defaults to 72 hours before the cut, a " + start +
-		" more than 7 days before the cut is 400 INVALID_QUERY, and a " + start + " after the cut answers no items. Each item has its words at the cut. " +
+		" more than 7 days before the cut is 400 INVALID_QUERY, and a " + start + " after the cut answers no items. Each item has its words at the cut. A post that was deleted after the cut comes back as deleted, with an empty text. " +
 		"A recipient that a write recorded at its commit counts where its event was written by the cut; any other recipient counts only where its event's published_at is at or before the cut, whenever it was recorded. " +
 		"A delivery that a post's own write committed counts where it was committed by the cut and had by the cut no receipt, or none but those of attempts that a Retry of the message in another mode replaced, whatever it ended in; a delivery the listener took counts where its receipt is at or before the cut, and a delivery that any other Retry or an older build opened counts only so; with command_outcomes=true, an accepted command whose attempt had failed by the cut with a recorded outcome or a recognized stopped receipt counts too."
 }
