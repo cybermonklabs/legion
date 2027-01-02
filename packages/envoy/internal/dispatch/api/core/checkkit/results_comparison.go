@@ -309,7 +309,7 @@ func (c *ComparisonReader) comparedWith(ctx context.Context, check displaymodel.
 				compared = c.branchBases(ctx, check)
 			}
 		}
-		answer := c.withLiveDeploy(ctx, check, compared)
+		answer := compared
 		if generation != c.Fills.Generation {
 			continue
 		}
