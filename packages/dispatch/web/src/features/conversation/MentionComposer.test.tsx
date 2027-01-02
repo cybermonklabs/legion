@@ -1497,7 +1497,7 @@ test.each<{
     mode: "btw",
     name: "says before the Send that the agent takes no message",
     notices: [
-      "Worker advertises no delivery mode, so sending it records a failed attempt. A session advertises none while its plugin cannot reach its conversation.",
+      "Worker advertises no delivery mode, so sending it records a failed attempt. An agent advertises none while its plugin cannot reach its conversation.",
     ],
     party: everyMode,
     sent: "btw",
