@@ -43,7 +43,6 @@ import { compareTimestamps } from "../../../lib/timestamps";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import {
-  GATE_REFUSAL,
   MARLIN,
   MARLIN_MENTION,
   MARLIN_TARGET,
@@ -1144,7 +1143,12 @@ describe("a mention that could not be delivered", () => {
   const ANSWERED = asksThreadBody.threads.find((row) => (row.thread.replies ?? []).length > 0);
   const refused = <Reply extends { readonly id: string }>(reply: Reply | undefined, at: Reply) =>
     at.id === reply?.id
-      ? { ...at, body: MARLIN_MENTION, body_tree: undefined, deliveries: [refusedMention(at.id)] }
+      ? {
+          ...at,
+          body: MARLIN_MENTION,
+          body_tree: undefined,
+          deliveries: [refusedMention(at.id, { error: `no live session ${MARLIN.session}` })],
+        }
       : at;
   for (const { kind, pages, read, root, target } of [
     {
@@ -1226,7 +1230,9 @@ describe("a mention that could not be delivered", () => {
             name: "Mention deliveries",
           });
         await waitFor(() =>
-          expect(line()?.textContent).toBe(`${MARLIN.title} · failed · ${GATE_REFUSAL} Retry`)
+          expect(line()?.textContent).toBe(
+            `${MARLIN.title} · failed · no live agent ${MARLIN.session} Retry`
+          )
         );
         expect(screen.getAllByRole("list", { name: "Mention deliveries" })).toHaveLength(1);
         again = spyOn(api, read).mockImplementation(() => new Promise<never>(() => {}));
