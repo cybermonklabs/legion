@@ -30,11 +30,8 @@
 ["TestARebuildOfARetiredDocumentIsRefusedAndWritesNothing"]	300
 ["TestAReconnectCatchesUpWhatTheListenerMissed"]	300
 ["TestARecordedDeployWakesEachOpenIssueThatHoldsALiveResult"]	300
-["TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored"]	300
 ["TestAReopenCarriesAnApprovalToTheApprovedTextAClosedSettlementWroteBack"]	300
-["TestAReopenKeepsTheRequestWithThePersonOverATextAnotherRendererVersionStored"]	300
 ["TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsText"]	300
-["TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAttributes"]	300
 ["TestAReopenMovesNoApprovalRequestOntoTheClosedVersionOfARetiredDocument"]	300
 ["TestAReopenWithNoClosedVersionMovesAndCarriesNothing"]	300
 ["TestAReopenWritesNoSecondReviewForAnApprovalAlreadyCarriedToTheLatestVersion"]	300
@@ -66,7 +63,6 @@
 ["TestAdvancesRelation"]	300
 ["TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites"]	300
 ["TestAdvancesToAGonePriorityReadAsNone"]	300
-["TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved"]	300
 ["TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen"]	300
 ["TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead"]	300
 ["TestAnEventAnotherTaskCommittedReachesThisHub"]	300
@@ -129,7 +125,6 @@
 ["TestMergeWindowDecisionsRouteAnswersTheRepositorysEventsOfTheDayOldestFirst"]	300
 ["TestMergeWindowDecisionsRouteRefusesAsTheMergeBotDayReads"]	300
 ["TestOnOneBuildACloseAndAReopenEachWriteOneVersionAndOnlyTheReopensCarries"]	300
-["TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson"]	300
 ["TestResumeWithRevsGetsOnlyWhatChanged"]	300
 ["TestRetireDocument"]	300
 ["TestSettlingAnIssuesDocumentsSettlesARetiredOneWithNoErrorAndNoVersion"]	300

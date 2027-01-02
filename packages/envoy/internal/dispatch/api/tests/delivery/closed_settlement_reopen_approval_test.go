@@ -55,66 +55,14 @@ func TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSett
 	}
 }
 
-func TestAReopenKeepsTheRequestWithThePersonWhenItsVersionDiffersOnlyInTheAskAttributes(t *testing.T) {
-	t.Parallel()
-	handler, database, documentService := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-	ctx := context.Background()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reopen over an earlier release's form", reopenDecisionSpec)
-	spec := issue.PrimaryArtifactID
-	settle := func(what string) {
-		t.Helper()
-		if err := documentService.SettleIssueDocuments(ctx, issue.Key); err != nil {
-			t.Fatalf("settle %s: %v", what, err)
-		}
-		testserver.AwaitSettled(t, database, spec)
-	}
-	settle("the spec")
-	apitest.AwaitIndexedAskBlock(t, handler, spec, "reopen-decision", "Ship it?")
-	apitest.SetLiveBlockAttributes(t, documentService, spec, "reopen-decision", map[string]any{"state": "open"})
-	apitest.StoreAsTheLatestVersion(t, database, spec, apitest.LiveTree(t, documentService, spec))
-	request := apitest.RequestApproval(t, handler, spec)
-	named := request.Approval.Version
-	if _, text := testserver.DocumentTexts(t, handler, spec); !strings.Contains(text, `#reopen-decision urgency="med" multiple="false" state="open"}`) {
-		t.Fatalf("the version the request names (%d) reads:\n%s\nwant the open decision's block holding state=\"open\", as an earlier release wrote it", named, text)
-	}
-
-	apitest.CloseArtifactIssue(t, handler, issue.Key)
-	settle("the closed issue's spec")
-	seq := apitest.LatestIssueSeq(t, database, issue.Key)
-	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
-	settle("the reopened issue's spec")
-	reopened := apitest.LatestVersion(t, database, spec).Number
-	if _, text := testserver.DocumentTexts(t, handler, spec); reopened <= named || !strings.Contains(text, `#reopen-decision urgency="med" multiple="false"}`) {
-		t.Fatalf("the reopened issue's spec is at version %d reading:\n%s\nwant a version past %d whose open decision's block holds no state", reopened, text, named)
-	}
-	moved := apitest.ReadCarriedAsk(t, handler, request.ID)
-	if ask := testserver.ReadBlockAsk(t, handler, request.ID); ask.State != "open" || ask.WaitingOn != "human" ||
-		moved.Approval.Version != reopened || moved.Approval.RequestedVersion != reopened {
-		t.Errorf("the version the reopen's settlement wrote moved the approval request to its agent: the request reads %s waiting on %q at version %d requested at %d, want it waiting on the person at version %d requested at %d",
-			ask.State, ask.WaitingOn, moved.Approval.Version, moved.Approval.RequestedVersion, reopened, reopened)
-	}
-	var edits []apitest.LoggedEvent
-	for _, event := range apitest.IssueEventsAfter(t, database, issue.Key, seq) {
-		if event.Kind == "ask.edited" && event.Id == request.ID {
-			edits = append(edits, event)
-		}
-	}
-	if len(edits) == 0 || slices.ContainsFunc(edits, func(edit apitest.LoggedEvent) bool { return !edit.Quiet || edit.Notify }) {
-		t.Errorf("the reopen moved the request with the ask.edited events %+v, want each quiet and notifying nobody", edits)
-	}
-}
-
-func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T) {
+func TestARoutesVersionOfTheRequestedTextHandsTheRequestToItsAgent(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name      string
-		spec      string
-		write     func(t *testing.T, c reopenCarryCase)
-		keepsTurn bool
+		name  string
+		write func(t *testing.T, c reopenCarryCase)
 	}{
 		{
 			name: "a person's named version",
-			spec: "Context\n",
 			write: func(t *testing.T, c reopenCarryCase) {
 				if named := apitest.DispatchRequest(t, c.handler, http.MethodPost, "/api/v1/artifacts/"+c.spec+"/versions", map[string]any{"summary": "checkpoint while reviewing"}, "alice"); named.Code != http.StatusCreated {
 					t.Fatalf("name a version: status=%d body=%s", named.Code, named.Body.String())
@@ -123,7 +71,6 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 		},
 		{
 			name: "an upload of the unchanged text",
-			spec: "Context\n",
 			write: func(t *testing.T, c reopenCarryCase) {
 				_, text := testserver.DocumentTexts(t, c.handler, c.spec)
 				if text == "" {
@@ -137,22 +84,11 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				}
 			},
 		},
-		{
-			name:      "a settlement's version after a reopen",
-			spec:      reopenDecisionSpec,
-			keepsTurn: true,
-			write: func(t *testing.T, c reopenCarryCase) {
-				apitest.CloseArtifactIssue(t, c.handler, c.issue)
-				c.Settle(t, "the closed issue's spec")
-				apitest.ChangeIssue(t, c.handler, c.issue, map[string]string{"status": "todo"}, "alice")
-				c.Settle(t, "the reopened issue's spec")
-			},
-		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A version of the requested text: "+test.name, test.spec)
+			issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A version of the requested text: "+test.name, "Context\n")
 			c := reopenCarryCase{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
 			c.Settle(t, "the spec")
 			request := apitest.RequestApproval(t, handler, c.spec)
@@ -181,12 +117,7 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				t.Fatalf("after version %d the request names version %d with ask.edited events %+v, and the approval reads %s; want the request moved to version %d and awaiting approval",
 					latest, moved.Approval.Version, edits, apitest.DescribeApproval(read), latest)
 			}
-			if test.keepsTurn {
-				if read.Approval.WaitingOn != "human" || moved.Approval.RequestedVersion != latest || !edits[len(edits)-1].Quiet {
-					t.Fatalf("after a settlement's version of the named text the request waits on %q requested at version %d, last move %+v; want it waiting on the person, requested at version %d, moved quietly",
-						read.Approval.WaitingOn, moved.Approval.RequestedVersion, edits[len(edits)-1], latest)
-				}
-			} else if read.Approval.WaitingOn != "agent" || moved.Approval.RequestedVersion != named || edits[len(edits)-1].Quiet {
+			if read.Approval.WaitingOn != "agent" || moved.Approval.RequestedVersion != named || edits[len(edits)-1].Quiet {
 				t.Fatalf("after a route's version of the named text the request waits on %q requested at version %d, last move %+v; want it waiting on its agent, requested at version %d, moved with a move that is not quiet",
 					read.Approval.WaitingOn, moved.Approval.RequestedVersion, edits[len(edits)-1], named)
 			}
@@ -281,49 +212,70 @@ func artifactReviewCount(t *testing.T, database *store.Store, document string) i
 	return count
 }
 
-const reopenDecisionSpec = "Context\n\n" +
-	":::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-
-func TestAnApprovalGivenBetweenTheReopenAndItsSettlementStaysApproved(t *testing.T) {
+func TestACloseAndAReopenLeaveTheApprovalAndTheRequestOfASpecWhereTheyStand(t *testing.T) {
 	t.Parallel()
-	handler, database, documentService := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-	ctx := context.Background()
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "An approval between the reopen and its settlement", reopenDecisionSpec)
-	spec := issue.PrimaryArtifactID
-	settle := func(what string) {
-		t.Helper()
-		if err := documentService.SettleIssueDocuments(ctx, issue.Key); err != nil {
-			t.Fatalf("settle %s: %v", what, err)
+	for _, form := range []struct {
+		name  string
+		store func(t *testing.T, c reopenCarryCase)
+	}{
+		{name: "a version of this build", store: func(*testing.T, reopenCarryCase) {}},
+		{name: "a version that an earlier release saved with the state", store: func(t *testing.T, c reopenCarryCase) {
+			apitest.SetLiveBlockAttributes(t, c.documents, c.spec, "reopen-decision", map[string]any{"state": "open"})
+			apitest.StoreAsTheLatestVersion(t, c.database, c.spec, apitest.LiveTree(t, c.documents, c.spec))
+			if _, text := testserver.DocumentTexts(t, c.handler, c.spec); !strings.Contains(text, `#reopen-decision urgency="med" multiple="false" state="open"}`) {
+				t.Fatalf("the latest version reads:\n%s\nwant the decision's state in it, as an earlier release wrote it", text)
+			}
+		}},
+		{name: "a version that another renderer version spelled", store: func(t *testing.T, c reopenCarryCase) {
+			another := pmdoc.RendererVersion - 1
+			apitest.RespellVersion(t, c.database, c.spec, apitest.LatestVersion(t, c.database, c.spec).Number, &another)
+		}},
+	} {
+		for _, stands := range []struct {
+			state, waitingOn string
+			give             func(t *testing.T, c reopenCarryCase)
+		}{
+			{state: "approved", give: func(t *testing.T, c reopenCarryCase) {
+				apitest.ReviewDocument(t, c.handler, c.spec, "alice", "approved", "")
+			}},
+			{state: "awaiting", waitingOn: "human", give: func(t *testing.T, c reopenCarryCase) { apitest.RequestApproval(t, c.handler, c.spec) }},
+		} {
+			t.Run(form.name+"/"+stands.state, func(t *testing.T) {
+				t.Parallel()
+				handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
+				issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A close and a reopen over "+form.name, respellDecisionSpec)
+				c := reopenCarryCase{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
+				c.Settle(t, "the spec")
+				apitest.AwaitIndexedAskBlock(t, handler, c.spec, "reopen-decision", "Ship it?")
+				form.store(t, c)
+				stands.give(t, c)
+				number := apitest.LatestVersion(t, database, c.spec).Number
+				seq := apitest.LatestIssueSeq(t, database, c.issue)
+				require := func(what string) {
+					t.Helper()
+					read := apitest.ReadApproval(t, handler, c.spec)
+					latest := apitest.LatestVersion(t, database, c.spec).Number
+					if latest != number || read.Approval == nil || read.Approval.State != stands.state || read.Approval.WaitingOn != stands.waitingOn ||
+						stands.state == "approved" && (read.Approval.Version == nil || *read.Approval.Version != number) {
+						t.Fatalf("%s: the spec is at version %d and its approval reads %s, want it %s at version %d", what, latest, apitest.DescribeApproval(read), stands.state, number)
+					}
+				}
+				require("before the close")
+
+				apitest.CloseArtifactIssue(t, handler, c.issue)
+				c.Settle(t, "the closed issue's spec")
+				apitest.ChangeIssue(t, handler, c.issue, map[string]string{"status": "todo"}, "alice")
+				c.Settle(t, "the reopened issue's spec")
+
+				require("after the reopen")
+				for _, event := range apitest.IssueEventsAfter(t, database, c.issue, seq) {
+					if event.Kind == "ask.edited" && (!event.Quiet || event.Notify) {
+						t.Errorf("the close and the reopen edited a question with %+v, want each such event quiet and notifying nobody", event)
+					}
+				}
+			})
 		}
-		testserver.AwaitSettled(t, database, spec)
 	}
-	settle("the spec")
-	apitest.AwaitIndexedAskBlock(t, handler, spec, "reopen-decision", "Ship it?")
-	before := apitest.LatestVersion(t, database, spec).Number
-
-	apitest.CloseArtifactIssue(t, handler, issue.Key)
-	settle("the closed issue's spec")
-	closed := apitest.LatestVersion(t, database, spec).Number
-	if _, written := testserver.DocumentTexts(t, handler, spec); closed != before+1 || !strings.Contains(written, `#reopen-decision urgency="med" multiple="false" state="resolved"}`) {
-		t.Fatalf("the closed issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the withdrawn decision resolved, the one version the close wrote", closed, written, before+1)
-	}
-	apitest.RequireLiveText(t, handler, spec, `#reopen-decision state="resolved"`)
-
-	apitest.ChangeIssue(t, handler, issue.Key, map[string]string{"status": "todo"}, "alice")
-	if !apitest.DocumentOwesSettlement(t, database, spec) {
-		t.Fatal("the reopen left the spec owing no settlement: this test is for the window before that settlement")
-	}
-	if review := apitest.ReviewDocument(t, handler, spec, "alice", "approved", ""); review.Version != closed {
-		t.Fatalf("alice's approval from the spec's header reviews version %d, want %d, the latest version while the reopen's settlement is owed", review.Version, closed)
-	}
-
-	settle("the reopened issue's spec")
-	reopened := apitest.LatestVersion(t, database, spec).Number
-	if _, written := testserver.DocumentTexts(t, handler, spec); reopened != closed+1 || !strings.Contains(written, `#reopen-decision urgency="med" multiple="false"}`) {
-		t.Fatalf("the reopened issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the restored decision open, with no state on its opener, the one version the reopen wrote", reopened, written, closed+1)
-	}
-	apitest.RequireLiveText(t, handler, spec, `#reopen-decision state="open"`)
-	apitest.RequireCarriedTo(t, handler, spec, closed, reopened, "after the reopen's settlement")
 }
 
 const closeReopenSpec = "Context\n\n" +
@@ -415,86 +367,3 @@ func (c reopenCarryCase) Settle(t *testing.T, what string) {
 
 const respellDecisionSpec = "Context\n\n- first\n\n- second\n\n- third\n\n" +
 	":::ask{#reopen-decision urgency=\"med\" multiple=\"false\"}\nShip it?\n\n- Yes: Now.\n- No: Later.\n:::\n"
-
-func TestAReopenCarriesAnApprovalOfAClosedVersionAnotherRendererVersionStored(t *testing.T) {
-	t.Parallel()
-	handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A reopen carry over another renderer version's text", respellDecisionSpec)
-	c := reopenCarryCase{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
-	c.Settle(t, "the spec")
-	apitest.AwaitIndexedAskBlock(t, handler, c.spec, "reopen-decision", "Ship it?")
-
-	apitest.CloseArtifactIssue(t, handler, c.issue)
-	c.Settle(t, "the closed issue's spec")
-	closed := apitest.LatestVersion(t, database, c.spec).Number
-	another := pmdoc.RendererVersion - 1
-	stored := apitest.RespellVersion(t, database, c.spec, closed, &another)
-	if !strings.Contains(stored, `#reopen-decision urgency="med" multiple="false" state="resolved"`) {
-		t.Fatalf("the closed issue's settlement left the spec at version %d reading:\n%s\nwant the withdrawn decision resolved", closed, stored)
-	}
-
-	apitest.ChangeIssue(t, handler, c.issue, map[string]string{"status": "todo"}, "alice")
-	if !apitest.DocumentOwesSettlement(t, database, c.spec) {
-		t.Fatal("the reopen left the spec owing no settlement: this test is for the window before that settlement")
-	}
-	if review := apitest.ReviewDocument(t, handler, c.spec, "alice", "approved", ""); review.Version != closed {
-		t.Fatalf("alice's approval from the spec's header reviews version %d, want %d, the latest version while the reopen's settlement is owed", review.Version, closed)
-	}
-
-	c.Settle(t, "the reopened issue's spec")
-	reopened := apitest.LatestVersion(t, database, c.spec).Number
-	if _, written := testserver.DocumentTexts(t, handler, c.spec); reopened != closed+1 || !strings.Contains(written, `#reopen-decision urgency="med" multiple="false"}`) {
-		t.Fatalf("the reopened issue's settlement left the spec at version %d reading:\n%s\nwant version %d showing the restored decision open, with no state on its opener", reopened, written, closed+1)
-	}
-	read := apitest.ReadApproval(t, handler, c.spec)
-	want := apitest.AttributeRemovalSentence(closed)
-	if carried := read.Approval; carried == nil || carried.State != "approved" || carried.LatestVersion != reopened || carried.Version == nil || *carried.Version != reopened ||
-		carried.By == nil || carried.By.ID != "alice" || carried.Reason == nil || *carried.Reason != want {
-		t.Fatalf("the spec's approval after the reopen's settlement = %s, want approved by alice at version %d with the reason %q", apitest.DescribeApproval(read), reopened, want)
-	}
-}
-
-func TestAReopenKeepsTheRequestWithThePersonOverATextAnotherRendererVersionStored(t *testing.T) {
-	t.Parallel()
-	handler, database, documents := testserver.SettlingCarryDocuments(t, apitest.PastTheRun)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A kept turn over another renderer version's text", respellDecisionSpec)
-	c := reopenCarryCase{handler: handler, database: database, documents: documents, issue: issue.Key, spec: issue.PrimaryArtifactID}
-	c.Settle(t, "the spec")
-	apitest.AwaitIndexedAskBlock(t, handler, c.spec, "reopen-decision", "Ship it?")
-	request := apitest.RequestApproval(t, handler, c.spec)
-	named := request.Approval.Version
-	_, namedText := testserver.DocumentTexts(t, handler, c.spec)
-	another := pmdoc.RendererVersion - 1
-	stored := apitest.RespellVersion(t, database, c.spec, named, &another)
-	if before := apitest.ReadApproval(t, handler, c.spec); before.Approval == nil || before.Approval.WaitingOn != "human" {
-		t.Fatalf("before the close the spec's approval = %s, want the request waiting on the person", apitest.DescribeApproval(before))
-	}
-	seq := apitest.LatestIssueSeq(t, database, c.issue)
-
-	apitest.CloseArtifactIssue(t, handler, c.issue)
-	c.Settle(t, "the closed issue's spec")
-	apitest.ChangeIssue(t, handler, c.issue, map[string]string{"status": "todo"}, "alice")
-	c.Settle(t, "the reopened issue's spec")
-
-	_, written := testserver.DocumentTexts(t, handler, c.spec)
-	latest := apitest.LatestVersion(t, database, c.spec).Number
-	if latest <= named || written != namedText || written == stored {
-		t.Fatalf("the spec's latest version is %d reading:\n%s\nwant a version above %d holding this build's spelling of its text:\n%s", latest, written, named, namedText)
-	}
-	moved := apitest.ReadCarriedAsk(t, handler, request.ID)
-	read := apitest.ReadApproval(t, handler, c.spec)
-	var edits []apitest.LoggedEvent
-	for _, event := range apitest.IssueEventsAfter(t, database, c.issue, seq) {
-		if event.Kind == "ask.edited" {
-			edits = append(edits, event)
-		}
-	}
-	if len(edits) == 0 || read.Approval == nil || read.Approval.State != "awaiting" || moved.Approval.Version != latest {
-		t.Fatalf("after version %d the request names version %d with ask.edited events %+v, and the approval reads %s; want the request moved to version %d and awaiting approval",
-			latest, moved.Approval.Version, edits, apitest.DescribeApproval(read), latest)
-	}
-	if read.Approval.WaitingOn != "human" || moved.Approval.RequestedVersion != latest || !edits[len(edits)-1].Quiet {
-		t.Fatalf("after a settlement's version of the named text the request waits on %q requested at version %d, last move %+v; want it waiting on the person, requested at version %d, moved quietly",
-			read.Approval.WaitingOn, moved.Approval.RequestedVersion, edits[len(edits)-1], latest)
-	}
-}
