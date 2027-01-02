@@ -1,6 +1,7 @@
 package store
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -60,10 +61,12 @@ func TestTheMigrationsStopAtADecisionsDocumentThatItsSlugDoesNotName(t *testing.
 	execFixture(t, ctx, database, "give the document another slug", `update artifacts set slug = 'choices-md' where role = 'decisions'`)
 
 	err := database.migrate(ctx, migrationsThrough(t, artifactsRoleCheckValidVersion))
-	if state := ReadSQLState(err); !state.Is(pgerrcode.CheckViolation) || state.PgError().ConstraintName != "artifacts_role_check" {
-		t.Fatalf("the migration over a decisions document at another slug answers %v, want the refusal of artifacts_role_check", err)
+	if state := ReadSQLState(err); !state.Is(pgerrcode.RaiseException) ||
+		!strings.Contains(state.PgError().Message, "a0000000-0000-4000-8000-000000000001") {
+		t.Fatalf("the migration over a decisions document at another slug answers %v, want its stop with the document's id", err)
 	}
-	contentWant(t, database, `select role from artifacts where slug = 'choices-md'`, "decisions")
+	execFixture(t, ctx, database, "rename the document as the release before does", `update artifacts set name = 'choices.md' where slug = 'choices-md'`)
+	contentWant(t, database, `select name || ' ' || role from artifacts where slug = 'choices-md'`, "choices.md decisions")
 	execFixture(t, ctx, database, "name the document by its slug", `update artifacts set slug = 'decisions-md', role = null where slug = 'choices-md'`)
 	if err := database.migrate(ctx, migrationsThrough(t, artifactsRoleCheckValidVersion)); err != nil {
 		t.Fatalf("migrate once the slug names the document: %v", err)
