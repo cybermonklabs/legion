@@ -1,0 +1,22 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "reviewer": {
+      "description": "Who is asked to review. Dispatch's record does not name a requested reviewer, so this is null until it does.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "since": {
+      "description": "When the pull request's current head commit was pushed, from which it waits on review.",
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "reviewer",
+    "since"
+  ],
+  "type": "object"
+}

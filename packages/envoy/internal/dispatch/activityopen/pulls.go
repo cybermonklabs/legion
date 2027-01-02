@@ -20,7 +20,7 @@ import (
 const creditedPulls = `
 	with credited as materialized (
 		select h.repo, h.number, h.issue_key, h.state, h.head_sha, h.head_before_sha, h.event_at, h.checked_at,
-			h.opened_at, coalesce(h.merged_at, h.closed_at) as ended_at
+			h.opened_at, coalesce(h.merged_at, h.closed_at) as ended_at, h.title, h.url, h.merged_at, h.closed_at
 		from pull_request_heads h
 		where h.issue_key = any($1::text[]) and ` + delivery.HeadWinsItsSpellings + `
 	), placed as materialized (
@@ -45,7 +45,9 @@ const creditedPulls = `
 		coalesce(facts.queued, false), coalesce(facts.queue_head, ''), coalesce(facts.unread, '{}'::text[]),
 		facts.updated_at, coalesce(drafted.kind, ''),
 		coalesce(queued.kind, ''), queued.event_at,
-		coalesce(decision.verdict, ''), coalesce(decision.head, ''), staging.started_at, ready.first_ready_at
+		coalesce(decision.verdict, ''), coalesce(decision.head, ''), staging.started_at, ready.first_ready_at,
+		c.title, c.url, c.merged_at, c.closed_at,
+		exists (select from merge_window_repositories w where w.repo = lower(c.repo))
 	from placed c
 	left join lateral (
 		select max(f.event_at) as at from pull_request_former_heads f
@@ -155,6 +157,11 @@ type pullFacts struct {
 	VerdictHead   string
 	StagingAt     *time.Time
 	ReadyAt       *time.Time
+	Title         string
+	URL           string
+	MergedAt      *time.Time
+	ClosedAt      *time.Time
+	WindowRead    bool
 }
 
 type review struct {
@@ -211,9 +218,12 @@ func readPulls(ctx context.Context, read activity.Read, cut time.Time, facts *pa
 	if len(open) == 0 {
 		return answer, nil
 	}
-	reviews, err := readReviews(ctx, read, open, cut, facts)
+	reviews, replaced, err := readReviews(ctx, read, open, cut)
 	if err != nil {
 		return PullReads{}, err
+	}
+	if len(replaced) > 0 {
+		facts.note(reviewsReplaced)
 	}
 	checks, err := readChecks(ctx, read, open, cut, facts)
 	if err != nil {
@@ -254,7 +264,7 @@ func readCredited(ctx context.Context, read activity.Read, cut time.Time) ([]pul
 			&pull.Unread, &pull.OpenedAt, &pull.EndedAt, &pull.HeadMovedAt, &pull.HeadArrivedAt, &pull.ReviewAt,
 			&pull.CheckAt, &pull.Draft, &pull.FactsHead, &pull.Queued, &pull.QueueHead, &pull.FactsUnread,
 			&pull.FactsAt, &pull.DraftKind, &pull.QueueKind, &pull.QueueAt, &pull.Verdict, &pull.VerdictHead,
-			&pull.StagingAt, &pull.ReadyAt)
+			&pull.StagingAt, &pull.ReadyAt, &pull.Title, &pull.URL, &pull.MergedAt, &pull.ClosedAt, &pull.WindowRead)
 		return pull, err
 	})
 	if err != nil {
@@ -342,13 +352,13 @@ func listed(pulls []pullFacts, cut time.Time, facts *pageFacts) []pullFacts {
 	return open
 }
 
-func readReviews(ctx context.Context, read activity.Read, pulls []pullFacts, cut time.Time, facts *pageFacts) (map[string][]review, error) {
+func readReviews(ctx context.Context, read activity.Read, pulls []pullFacts, cut time.Time) (map[string][]review, map[string]bool, error) {
 	repos, numbers := askedPulls(pulls)
 	rows, err := read.DB.Query(ctx, creditedReviews, repos, numbers, cut)
 	if err != nil {
-		return nil, fmt.Errorf("activityopen: read the reviews of %d pull requests: %w", len(pulls), err)
+		return nil, nil, fmt.Errorf("activityopen: read the reviews of %d pull requests: %w", len(pulls), err)
 	}
-	reviews := map[string][]review{}
+	reviews, replaced := map[string][]review{}, map[string]bool{}
 	defer rows.Close()
 	for rows.Next() {
 		var repo string
@@ -356,19 +366,19 @@ func readReviews(ctx context.Context, read activity.Read, pulls []pullFacts, cut
 		var held review
 		var later bool
 		if err := rows.Scan(&repo, &number, &held.State, &held.CommitSHA, &held.At, &later); err != nil {
-			return nil, fmt.Errorf("activityopen: read a review of a credited pull request: %w", err)
-		}
-		if later {
-			facts.note(reviewsReplaced)
-			continue
+			return nil, nil, fmt.Errorf("activityopen: read a review of a credited pull request: %w", err)
 		}
 		key := pullKey(repo, number)
+		if later {
+			replaced[key] = true
+			continue
+		}
 		reviews[key] = append(reviews[key], held)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("activityopen: read the reviews of %d pull requests: %w", len(pulls), err)
+		return nil, nil, fmt.Errorf("activityopen: read the reviews of %d pull requests: %w", len(pulls), err)
 	}
-	return reviews, nil
+	return reviews, replaced, nil
 }
 
 func readChecks(ctx context.Context, read activity.Read, pulls []pullFacts, cut time.Time, facts *pageFacts) (map[string]*hold, error) {
@@ -536,13 +546,7 @@ func pullWait(pull pullFacts, reviews []review, check *hold, cut time.Time) hold
 }
 
 func approvalWait(pull pullFacts, reviews []review) hold {
-	var approval *review
-	for i, held := range reviews {
-		if held.State == "APPROVED" && (approval == nil || held.At.After(approval.At)) {
-			approval = &reviews[i]
-		}
-	}
-	if approval != nil && approval.CommitSHA == pull.Head {
+	if approval := headApproval(pull, reviews); approval != nil {
 		at := approval.At.UTC()
 		return hold{Kind: holdMerge, At: &at}
 	}
@@ -552,6 +556,19 @@ func approvalWait(pull pullFacts, reviews []review) hold {
 		held.At = &at
 	}
 	return held
+}
+
+func headApproval(pull pullFacts, reviews []review) *review {
+	var approval *review
+	for i, held := range reviews {
+		if held.State == "APPROVED" && (approval == nil || held.At.After(approval.At)) {
+			approval = &reviews[i]
+		}
+	}
+	if approval == nil || approval.CommitSHA != pull.Head {
+		return nil
+	}
+	return approval
 }
 
 func changesRequested(reviews []review) *hold {

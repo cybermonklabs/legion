@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Each item of `GET /api/v2/issues/{key}/pull-requests` carries `title`, `url`, `merged_at`,
+  `closed_at`, `approved`, `review_wait` and `review_wait_unknown`. `title` is null where the record
+  holds none, and to a caller who does not see an issue that the title or the branch names or
+  that links the pull request. `url` is the saved link, else the one its repository and number
+  make. `closed_at` of a merged pull request is its merge time where the record holds no other.
+  `approved` is true where the newest approval names the current head and no reviewer's newest
+  review requests changes, and null where no head is saved, the merge window does not read the
+  repository, or a review was replaced during the read. `review_wait` is `{reviewer, since}` while
+  an open pull request waits on review, decided as the Activity page decides it, with `since` the
+  time its current head commit was pushed; `reviewer` is null, since no record names a requested
+  reviewer. `review_wait_unknown` says why the records cannot give the wait. The Activity page and
+  this route read these facts with one reader, and the Activity page's answers are unchanged.
+time: 2027-01-02T14:27:05Z
+custom:
+    Issue: INFRA-9398
