@@ -78,6 +78,8 @@ type judgeInput struct {
 	AnswerSizes             []routeAnswerSize
 	HourAnswers             *hourAnswers
 	NoAddress               *noAddressReading
+	SendingSessions         *sendingSessionsReading
+	SessionSpread           *sessionSpread
 	SetAside                *setAsideSummary
 	RouteCalls              []runRouteCalls
 	Explained               explainedRoutes
@@ -2024,6 +2026,7 @@ type requestLines struct {
 	treeFill         []treeFillLine
 	calls            callTallies
 	noAddress        noAddressReading
+	sessions         sessionTally
 }
 
 type searchMinuteLines struct {
@@ -2091,6 +2094,7 @@ func (rl *requestLines) read(r io.Reader) error {
 		rl.dbMs.add(line, fields)
 		rl.calls.addReplayed(line)
 		rl.noAddress.add(line)
+		rl.sessions.add(line)
 		if class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
 			if class.Family == familySearch {
@@ -2702,6 +2706,7 @@ type judgeInputJSON struct {
 	AnswerSizes             []routeAnswerSize        `json:"answer_sizes"`
 	HourAnswers             *hourAnswers             `json:"hour_answers,omitempty"`
 	NoAddress               *noAddressReading        `json:"no_address,omitempty"`
+	SendingSessions         *sendingSessionsReading  `json:"sending_sessions,omitempty"`
 	RouteCalls              []runRouteCalls          `json:"route_calls,omitempty"`
 	IO                      *pgIOWindow              `json:"io,omitempty"`
 	HotSet                  *pgHotSet                `json:"hot_set,omitempty"`
@@ -2805,6 +2810,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		AnswerSizes:             j.AnswerSizes,
 		HourAnswers:             j.HourAnswers,
 		NoAddress:               j.NoAddress,
+		SendingSessions:         j.SendingSessions,
 		SetAside:                j.Run.SetAside,
 		RouteCalls:              j.RouteCalls,
 		IO:                      j.IO,

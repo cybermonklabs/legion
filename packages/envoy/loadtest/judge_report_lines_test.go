@@ -21,10 +21,10 @@ type judgedStep struct {
 	Production reportProduction `json:"production"`
 }
 
-func judgeStep(t *testing.T, dir string) (judgedStep, string, int) {
+func judgeStep(t *testing.T, dir string, flags ...string) (judgedStep, string, int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code, _ := runLoadgen([]string{"judge", "-step", dir}, &stdout, &stderr)
+	code, _ := runLoadgen(append([]string{"judge", "-step", dir}, flags...), &stdout, &stderr)
 	if code == exitJudgeInputError || code == exitJudgeUsage {
 		t.Fatalf("loadgen judge exits %d, having judged nothing: %s", code, &stderr)
 	}

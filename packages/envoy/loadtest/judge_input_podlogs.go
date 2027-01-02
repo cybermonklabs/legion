@@ -48,6 +48,7 @@ type stepPodLogs struct {
 	dbMs      *dbMsReading
 	treeFill  *treeFillReading
 	noAddress *noAddressReading
+	sessions  *sendingSessionsReading
 }
 
 type dbMsReading struct {
@@ -86,7 +87,8 @@ func readStepPodLogs(step string, window reportWindow, driverAgent string) (step
 	if len(logs) == 0 {
 		rl.unread = "the step holds no " + finalLogPrefix + "<pod>" + finalLogSuffix + ", the Dispatch pods' logs the run followed"
 		return stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: rl.unread}, recounts: &upkeepRecountReading{Unmeasured: rl.unread},
-			treeFill: &treeFillReading{WindowStart: window.From, WindowEnd: window.To, Unmeasured: rl.unread}, noAddress: &noAddressReading{Unmeasured: rl.unread}}, nil
+			treeFill: &treeFillReading{WindowStart: window.From, WindowEnd: window.To, Unmeasured: rl.unread}, noAddress: &noAddressReading{Unmeasured: rl.unread},
+			sessions: &sendingSessionsReading{Unmeasured: rl.unread}}, nil
 	}
 	var sweepUnread, recountUnread string
 	for _, path := range logs {
@@ -107,12 +109,13 @@ func readStepPodLogs(step string, window reportWindow, driverAgent string) (step
 			recountUnread = filepath.Base(path) + "'s " + rl.recountUnread
 		}
 	}
+	sessions := rl.sessions.reading(window)
 	if !rl.held {
 		rl.unread = noRequestLine(logs, window)
-		rl.noAddress.Unmeasured = rl.unread
+		rl.noAddress.Unmeasured, sessions.Unmeasured = rl.unread, rl.unread
 	}
 	read := stepPodLogs{requests: rl, sweep: &compactionSweepReading{Unmeasured: sweepUnread}, recounts: &upkeepRecountReading{Unmeasured: recountUnread},
-		batches: rl.sentBatches, dbMs: &rl.dbMs, treeFill: &treeFillReading{Lines: rl.treeFill, WindowStart: window.From, WindowEnd: window.To}, noAddress: &rl.noAddress}
+		batches: rl.sentBatches, dbMs: &rl.dbMs, treeFill: &treeFillReading{Lines: rl.treeFill, WindowStart: window.From, WindowEnd: window.To}, noAddress: &rl.noAddress, sessions: sessions}
 	slices.SortStableFunc(read.treeFill.Lines, func(a, b treeFillLine) int { return a.At.Compare(b.At) })
 	if recountUnread == "" {
 		read.recounts = rl.upkeepRecountsIn(window)

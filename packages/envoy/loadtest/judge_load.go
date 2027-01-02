@@ -220,6 +220,7 @@ func loadMeasures(in judgeInput) []measure {
 	out = append(out, in.routeCallsMeasures(line)...)
 	out = append(out, in.noAddressMeasures()...)
 	out = append(out, in.notServedMeasures()...)
+	out = append(out, in.sendingSessionMeasures()...)
 	if f.Offered > 0 {
 		share := float64(f.Sent) / float64(f.Offered)
 		out = append(out, line(measureLoadSentOverOffered, unitRatio, compareAtLeast, tenfoldSentOverOffered, &share,

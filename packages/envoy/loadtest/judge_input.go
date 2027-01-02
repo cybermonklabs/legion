@@ -341,6 +341,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		NATSMemory:            readStepNATSMemory(step, ws, we),
 		TreeFill:              logs.treeFill,
 		NoAddress:             logs.noAddress,
+		SendingSessions:       logs.sessions,
 	}
 	if stmts != nil {
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))

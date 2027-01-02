@@ -68,14 +68,15 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	fs.Float64Var(&limits.ReadMiBps, "read-limit-mibps", 0, "the read throughput the shape's disk allows, in MiB/s (with -read-limit-iops)")
 	fs.Float64Var(&limits.WriteIOPS, "write-limit-iops", 0, "the regional write IOPS limit of the shape's disk type and vCPUs, from Cloud SQL's storage page: a minute above it, or above -write-limit-mibps, fails "+measureVoidDiskWriteLimit+" and voids the run (with -write-limit-mibps; default: none, "+measureVoidDiskWriteLimit+" unmeasured)")
 	fs.Float64Var(&limits.WriteMiBps, "write-limit-mibps", 0, "the regional write throughput limit of the shape's disk type and vCPUs, in MiB/s, for example 600 for PD-SSD at 32 to 63 vCPU (with -write-limit-iops)")
+	spread := fs.String(sessionSpreadFlag, "", "the spread of production's requests over its sessions in the replayed hour, numbers alone, JSON {hour, sessions_that_sent, requests, by_caller_kind, requests_by_session}: "+measureLoadSendingSessions+" is held to its sessions and "+measureLoadBusiestSessionShare+" to its busiest one, each by the load's multiple of sessions (default: none, both reported without a limit)")
 	projection := fs.Int64("projection-bytes", 0, "the projection of the database's size at ten times, in bytes, where it exists: "+measureDiskTenfoldGiB+" is the disk that holds the larger of it and the copy's size with 30% free (default: none, the copy's size alone)")
 	explained := explainedRoutes{}
 	fs.Var(explained, "explained", "a `'<METHOD> <route>=<reason>'`: why the run's requests of a route are not as production's, repeatable; the reason stands beside the route. "+
 		"It is for a route whose answers are under half or over twice production's size, and for a route of the report's table whose requests are lighter than production's in db_calls or answer bytes, or have none beside production's median: "+
 		"the pass of such a lighter route counts with a reason (default: it reads \""+string(measureLighter)+"\" and does not count)")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -view <view> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-session-spread <file>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -view <view> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-session-spread <file>] [-floors tenfold] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 with no fail and none unmeasured or not yet explained, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured or not yet explained, or for a run that is set aside (summary.json set_aside), 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
@@ -215,6 +216,9 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		return usage(fmt.Errorf("-floors %s holds the measured hour to ten times the load, and this step was %s: it is a step after that hour; judge it without -floors", floorsTenfold, in.Schedule.MeanRate))
 	}
 	if in.Plan, err = readMixPlan(*step, *mix); err != nil {
+		return err
+	}
+	if in.SessionSpread, err = readSessionSpread(*spread, in.Plan); err != nil {
 		return err
 	}
 	if err := in.checkExplained(explained); err != nil {
