@@ -412,6 +412,7 @@ func TestARoleMarkedSendWhoseHandoffMeetsItsOwnStoredHandoffIsAnsweredIt(t *test
 
 	send := callerKeyPost(t, rig.deps, "send", map[string]any{
 		"target_session": original, "role": entry.RoleToken, "source": "dispatch", "message": "for the role's recipient",
+		"controller_delivery": contracts.ControllerDeliveryDeliberate,
 	}, callerKeyCredential{principal: rigDispatchPrincipal})
 	answer := decodedSendAnswer(t, send)
 	requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, actual, original)
