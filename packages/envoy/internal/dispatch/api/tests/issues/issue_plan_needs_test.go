@@ -302,6 +302,8 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		waiter, target, _ := storedQualifiedNeed(t, tour)
 		hidden := target.Issue.Key
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
+		v1 := "/api/v1/issues/" + waiter.Issue.Key
+		requireNoPlanNeedMembers(t, "GET "+v1+" as bob, who cannot see "+hidden, readV1Issue(t, tour, v1, "bob"))
 		v2 := "/api/v2/issues/" + waiter.Issue.Key + "?exclude=artifacts&include=plan_needs"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		wantPlanNeeds(t, "GET "+v2+" plan_needs as bob, who cannot see "+hidden, read.PlanNeeds)
@@ -313,6 +315,8 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		waiter, target, _ := storedQualifiedNeed(t, tour)
 		hidden := waiter.Issue.Key
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
+		v1 := "/api/v1/issues/" + target.Issue.Key
+		requireNoPlanNeedMembers(t, "GET "+v1+" as bob, who cannot see "+hidden, readV1Issue(t, tour, v1, "bob"))
 		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include=blocks"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		wantPlanNeeds(t, "GET "+v2+" plan_needed_by as bob, who cannot see "+hidden, read.PlanNeededBy)
@@ -327,6 +331,8 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 			map[string]string{"parent": parent.Key}), http.StatusOK)
 		hidden := target.Issue.Key
 		testserver.MakeDependencyNoticeProjectPrivate(t, tour, core.LegionProjectOfForTest(hidden))
+		v1 := "/api/v1/issues/" + parent.Key
+		requireNoPlanNeedMembers(t, "GET "+v1+" as bob, who cannot see "+hidden, readV1Issue(t, tour, v1, "bob"))
 		v2 := "/api/v2/issues/" + parent.Key + "?exclude=artifacts&include=children"
 		read, body := readPlanNeedsBody(t, tour, v2, "bob")
 		if len(read.Children) != 1 || read.Children[0].Key != waiter.Issue.Key || len(read.Children[0].PlanNeeds) != 0 {
@@ -409,7 +415,9 @@ func TestIssueReadsNameStoredQualifiedPlanNeeds(t *testing.T) {
 		v1 := "/api/v1/issues/" + target.Issue.Key
 		v2 := "/api/v2/issues/" + target.Issue.Key + "?exclude=artifacts&include="
 		want := servedPlanNeed{Issue: waiter.Issue.Key, Task: original.Task, Reference: reference}
-		requireNoPlanNeedMembers(t, "GET "+v1+" as alice", readV1Issue(t, tour, v1, "alice"))
+		for _, login := range []string{"alice", "bob"} {
+			requireNoPlanNeedMembers(t, "GET "+v1+" as "+login, readV1Issue(t, tour, v1, login))
+		}
 		if _, body := readPlanNeedsBody(t, tour, v1, "bob"); namesIssue(body, waiter.Issue.Key) {
 			t.Errorf("GET %s as bob names the private waiter %s: %s", v1, waiter.Issue.Key, body)
 		}

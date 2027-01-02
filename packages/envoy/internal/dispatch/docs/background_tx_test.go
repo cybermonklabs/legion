@@ -810,7 +810,7 @@ func skippedAfterFailure(statements []storetest.SentStatement, observed []int, q
 		return false
 	}
 	for k, i := range observed {
-		if statements[i].SQL != queued[k] {
+		if statements[i].SQL != queued[k] || k < len(observed)-1 && statements[i].Failed {
 			return false
 		}
 	}
@@ -829,6 +829,7 @@ func TestTheCensusExcusesOnlyTheStatementsAFailedPipelineSkips(t *testing.T) {
 		{"a statement before the failed one is missing", []storetest.SentStatement{{SQL: "select 2", Failed: true}}, false},
 		{"a statement is missing after one that did not fail", []storetest.SentStatement{{SQL: "select 1"}, {SQL: "select 2"}}, false},
 		{"the statements arrived out of order", []storetest.SentStatement{{SQL: "select 2"}, {SQL: "select 1", Failed: true}}, false},
+		{"a statement failed before the last one", []storetest.SentStatement{{SQL: "select 1", Failed: true}, {SQL: "select 2", Failed: true}}, false},
 		{"no statement is missing", []storetest.SentStatement{{SQL: "select 1"}, {SQL: "select 2"}, {SQL: "select 3", Failed: true}}, false},
 	} {
 		observed := make([]int, len(c.wire))

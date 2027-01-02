@@ -90,7 +90,9 @@ func TestTwoBuildsReadTheBlocksOfEachOthersDocumentsAlike(t *testing.T) {
 					return string(held)
 				}
 				before, now := answer(previous), answer(current)
-				now = withoutDeleteOffUnknownTo(before, now)
+				if strings.HasPrefix(path, text) {
+					now = withoutDeleteOffUnknownTo(before, now)
+				}
 				answers[path] = now
 				if strings.Contains(path, "/references?to=") && !strings.Contains(now, "/comment/") {
 					t.Errorf("GET %s names no comment, so it compares no reference to a block: %s", path, now)
