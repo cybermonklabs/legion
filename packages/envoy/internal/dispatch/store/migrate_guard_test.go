@@ -114,8 +114,6 @@ const threeAttempts = 10 * time.Second
 
 const threeAttemptCount = 3
 
-const runnerGivesUpAfter = threeAttemptCount*pgmigrate.LockTimeout + ((1<<(threeAttemptCount-1))-1)*pgmigrate.LockTimeoutRetryPause
-
 //nolint:paralleltest // it holds migrate's give-up to a bound on the database's clock, every attempt's lock_timeout and 10 s more, which the package's tests beside it could stretch. Every attempt waits out the lock timeout, which the server counts from the moment that attempt's wait began; the pauses between them run on the store's fake clock.
 func TestMigrateBoundsTheWaitForALockAnotherTransactionHolds(t *testing.T) {
 	gaveUp := threeAttemptCount * pgmigrate.LockTimeout

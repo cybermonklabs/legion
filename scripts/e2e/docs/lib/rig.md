@@ -142,6 +142,10 @@ Each item below names a function, then what it does.
 
   waits, bounded, for CMD to succeed while PID lives, and fails naming NAME's log the moment PID exits
 
+- `start_event_bus NATSD STORE`
+
+  starts NATSD (`packages/envoy/internal/testnats/cmd/natsd`) as the service `nats` on a port of its own choice, with its JetStream store in STORE, waits until it has provisioned `ENVOY_NOTIFICATIONS`, and sets `nats_url`
+
 - `stop_pid PID` (in [`lib/process-tree.sh`](./process-tree.md#libprocess-treesh), which this rig sources)
 
   TERM, then KILL after 10 s, each sent through `freeze_if` held to the start time recorded for PID when the run learned it (`record_start`; `start_process` records each service, and a script records each `$!` and pid file it reads), so a pid whose process ended and passed to another process since, another user's or another run's, gets no signal; best effort, so a failed cleanup never hides the check that failed.

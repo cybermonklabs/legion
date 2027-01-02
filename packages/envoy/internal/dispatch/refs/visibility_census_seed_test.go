@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -76,15 +77,15 @@ func seedReasoning(t *testing.T, ctx context.Context, database *store.Store) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	node := func(kind, id string) graphstore.Node {
 		return graphstore.Node{
-			Kind: kind, ID: id, Supertag: kind, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
+			Type: graphseedtest.Type(kind, kind), ID: id, Visibility: graphstore.VisibilityProject, State: graphstore.StateLive,
 			Project: "CENSUS", MadeAt: at, MadeBy: alice, SourceEvent: graphstore.NoEvent,
 		}
 	}
 	tuple := func(fromKind, fromID, kind, toKind, toID string) graphstore.Tuple {
-		return graphstore.Tuple{
-			FromKind: fromKind, FromID: fromID, Kind: kind, ToKind: toKind, ToID: toID,
+		return graphseedtest.Named(kind, graphstore.Tuple{
+			FromKind: fromKind, FromID: fromID, ToKind: toKind, ToID: toID,
 			At: at, Who: alice, SourceEvent: graphstore.NoEvent, Asserted: true,
-		}
+		})
 	}
 	nodes := []graphstore.Node{
 		node(graphstore.KindConstraint, constraint),

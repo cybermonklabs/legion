@@ -152,8 +152,27 @@ const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on 
 const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
 	then b.default_branch else r.default_branch end`
 
+// RecordedDefaultBranchTip is the head of h's default branch that Dispatch recorded last, with the
+// joins of PullRequestDefaultBranchJoins (RecordedDefaultBranchTipOf).
+var RecordedDefaultBranchTip = RecordedDefaultBranchTipOf("r", "b")
+
+// RecordedDefaultBranchTipOf is the head of a repository's default branch that Dispatch recorded
+// last, where window names the repository's row of merge_window_repositories and branches its row
+// of repository_default_branches: the window's base_sha where the window reads the repository, and
+// otherwise the newest commit of the default branch that Dispatch knows
+// (workflow_task_readiness_base_tips), which the settle of a joined delivery reads from GitHub. With
+// neither row it is null, and no carry matches it.
+func RecordedDefaultBranchTipOf(window, branches string) string {
+	return `case when ` + window + `.repo is not null then ` + window + `.base_sha else (select t.sha from workflow_task_readiness_base_tips t
+	where t.repo = ` + branches + `.repo and t.base_ref = ` + branches + `.default_branch) end`
+}
+
 var ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough
+
+// BoundPullObservationOrder chooses the latest spelling for a pull's recorded GitHub IDs.
+const BoundPullObservationOrder = `p.event_at desc nulls last, p.checked_at desc nulls last,
+	(p.base_ref <> '') desc, p.repo collate "C"`
 
 // PullRequestRepositoryProof describes whether the observation at h belongs
 // to its own repository. A false value records a negative observation, and

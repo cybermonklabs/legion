@@ -98,9 +98,9 @@ func TestEveryPodReportsALapsedSessionsLastSeenAlike(t *testing.T) {
 
 // Every pod answers a lapsed session's last-seen time out of the bucket's `seen.` record alone,
 // so a pod that watched the session answers exactly what a pod that never saw it answers for as
-// long as the window lasts, and nothing once the record is gone. A bucket that keeps the record for
-// the whole window and more leaves a live deployment in the second case only for a record that
-// could not be read or that a bucket with a shorter MaxAge dropped.
+// long as the window lasts, and nothing once the record is gone. The listener keeps the record for
+// the whole window and more (cmd/listener's lastSeenAge), so a live deployment reaches the
+// second case for a record that could not be read or that a bucket with a shorter MaxAge dropped.
 // A pod that kept an answer of its own would go on reporting the session after the bucket's
 // record was gone, and two pods would answer GET /v1/interests/ differently for one session.
 func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
@@ -131,9 +131,9 @@ func TestEveryPodAnswersAlikeOnceTheBucketsLastSeenRecordIsGone(t *testing.T) {
 
 // A registry's LastSeenWindow is the span seenUntil adds to a registration write at the TTL and
 // retention the registry runs with: one TTL and then the retention, never less than that TTL, and
-// DefaultLastSeenWindow on a registry opened with no option over a bucket it created. A last-seen
-// bucket whose age is at least this window keeps a `seen.` record for as long as any pod reports
-// it.
+// DefaultLastSeenWindow on a registry opened with no option over a bucket it created. The
+// listener sizes the last-seen bucket's age by it (cmd/listener's lastSeenAge), so a `seen.`
+// record stands for as long as any pod reports it.
 func TestLastSeenWindowIsWhereSeenUntilEndsALapsedSessionsAnswer(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -466,12 +466,8 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 		t.Fatalf("connect as the listener's user: %v", err)
 	}
 	t.Cleanup(conn.Close)
-	admin := testnats.Connect(t, granted.AdminURL)
-	t.Cleanup(admin.Close)
-	if err := bustest.ProvisionOn(t, admin, 1); err != nil {
-		t.Fatalf("create the listener's buckets: %v", err)
-	}
 	var logs syncBuffer
+	bustest.ProvisionURL(t, granted.AdminURL, 1)
 	reg, err := OpenSessionRegistry(t.Context(), conn, WithSessionReplicas(1),
 		WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 	if err != nil {
@@ -483,6 +479,8 @@ func TestARegistrationUnderTheListenersGrantRecordsItsLastSeen(t *testing.T) {
 		t.Fatalf("register %s: %v", sessionID, err)
 	}
 
+	admin := testnats.Connect(t, granted.AdminURL)
+	t.Cleanup(admin.Close)
 	js, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("jetstream: %v", err)
@@ -964,4 +962,70 @@ func TestALastSeenReadBackThatACopyBehindAnswersIsReadAgainFromTheLeader(t *test
 			t.Fatalf("no WARN naming the read back that got no answer:\n%s", got)
 		}
 	})
+}
+
+// A write of the gap mark alone (SetRepositoryGap, ClearRepositoryGap) leaves the session's
+// last-seen time where its last registration put it, and a renewal of the stored entry
+// (RenewWithin) moves it to the renewal's stamp: the mark says nothing of whether the session
+// answers, and a renewal stands for the heartbeats a repository outage refuses. The registry has
+// no last-seen bucket, as the edge listener's has none (it opens none), so once the session lapses
+// LastSeen answers the stamp of the last entry its copy held (lastSeenLocked), and the test reads
+// that stamp from the entry the copy holds. Its clock moves on a second before each write, so a
+// write that stamped the entry would show. Control: with SetRepositoryGap stamping the entry as
+// RenewWithin does, the mark's write moves the last-seen time and the row fails.
+func TestAGapMarkWriteLeavesTheSessionsLastSeenAndARenewalMovesIt(t *testing.T) {
+	t.Parallel()
+	const sessionID, mark = "ses_mark_last_seen", "a-mark"
+	var clock atomic.Int64
+	clock.Store(time.Now().UnixMilli())
+	client := setupNATS(t)
+	reg, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1),
+		WithSessionClock(func() time.Time { return time.UnixMilli(clock.Load()) }))
+	if err != nil {
+		t.Fatalf("open the session registry: %v", err)
+	}
+	t.Cleanup(reg.StopWatch)
+	if err := reg.Put(sessionID, SessionEntry{MachineID: "box-a"}); err != nil {
+		t.Fatalf("register %s: %v", sessionID, err)
+	}
+	stamp := func(after string) int64 {
+		entry, err := reg.Get(sessionID)
+		if err != nil {
+			t.Fatalf("UNKNOWN: read %s's entry after %s: %v", sessionID, after, err)
+		}
+		return entry.UpdatedAt
+	}
+	registered := clock.Load()
+	if seen := stamp("its registration"); seen != registered {
+		t.Fatalf("UNKNOWN: %s's last-seen time after its registration is %d, not the registration's stamp %d, so the row reads nothing", sessionID, seen, registered)
+	}
+
+	for _, write := range []struct {
+		what  string
+		write func() error
+		mark  string
+	}{
+		{"a gap mark (SetRepositoryGap)", func() error { return reg.SetRepositoryGap(t.Context(), sessionID, mark, nil) }, mark},
+		{"the mark's clear (ClearRepositoryGap)", func() error { return reg.ClearRepositoryGap(t.Context(), sessionID, mark, nil) }, ""},
+	} {
+		clock.Add(time.Second.Milliseconds())
+		if err := write.write(); err != nil {
+			t.Fatalf("%s: %v", write.what, err)
+		}
+		if entry, err := reg.Get(sessionID); err != nil || entry.RepositoryGap != write.mark {
+			t.Fatalf("UNKNOWN: after %s %s's entry is %+v (%v), not marked %q, so the write did not land and the row holds nothing", write.what, sessionID, entry, err, write.mark)
+		}
+		if seen := stamp(write.what); seen != registered {
+			t.Fatalf("%s moved %s's last-seen time to %d from the registration's %d: a write of the mark alone says nothing of whether the session answers",
+				write.what, sessionID, seen, registered)
+		}
+	}
+
+	clock.Add(time.Second.Milliseconds())
+	if _, err := reg.RenewWithin(t.Context(), sessionID, func(SessionEntry) bool { return true }, nil); err != nil {
+		t.Fatalf("renew %s: %v", sessionID, err)
+	}
+	if seen, renewed := stamp("the renewal"), clock.Load(); seen != renewed {
+		t.Fatalf("after the renewal %s's last-seen time is %d, want the renewal's stamp %d", sessionID, seen, renewed)
+	}
 }

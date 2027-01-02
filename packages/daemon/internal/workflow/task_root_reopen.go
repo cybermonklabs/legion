@@ -162,6 +162,9 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err := e.EndOpenRetro(ctx, tx, started, record.RetroEndNextChange); err != nil {
 		return nil, err
 	}
+	if err := record.ForgetPodFailures(ctx, tx, key); err != nil {
+		return nil, err
+	}
 	if err := e.store.ClearChangeGeneration(ctx, tx, key, issue.Generation); err != nil {
 		return nil, err
 	}

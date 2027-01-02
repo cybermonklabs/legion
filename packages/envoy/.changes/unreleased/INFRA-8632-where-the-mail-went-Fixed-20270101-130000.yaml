@@ -6,7 +6,7 @@ body: |-
   takes the mail later, the session that had it in between now hears `went_to`. It heard nothing.
   While the service ends a request for such mail, the list of the session that asked can pass to another
   person. That session now hears that mail was `lost`, and no longer the name of the one that has it.
-  No deployment runs the service yet.
+  No session gets its mail from the service yet.
 time: 2027-01-01T13:00:00Z
 custom:
   Issue: INFRA-8632

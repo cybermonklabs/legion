@@ -1,12 +1,15 @@
 package asks
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestReadRefusesEachValueOfTheNodeThatDoesNotParse(t *testing.T) {
@@ -72,7 +75,7 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		answer := model.AskAnswer{User: "alice", Text: new("Ship it."), Selected: []string{}, At: at}
 		change := Answered(answer)
 		change.Who, change.At = actor, at
-		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked, state: StateOpen})
+		settled, err := planSettle("queued-ask", change, heldAnswer{marked: marked})
 		if err != nil {
 			t.Fatalf("plan a new ask's answer (marked %t): %v", marked, err)
 		}
@@ -98,15 +101,70 @@ func TestANewAsksAnswerPlanNeedsNoStoredRowAndKeepsItsMark(t *testing.T) {
 		}
 		var clearedAnswer, clearedResolution bool
 		for _, tuple := range reopened.Held.Tuples {
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleAnswer && tuple.ToID == "Ship it." {
 				clearedAnswer = true
 			}
-			if !tuple.Asserted && tuple.Kind == graphstore.TupleResolution {
+			if !tuple.Asserted && tuple.Name() == graphstore.TupleResolution {
 				clearedResolution = true
 			}
 		}
 		if marked && (!clearedAnswer || !clearedResolution) {
 			t.Fatalf("reopening lost queued answer or resolution retractions: %+v", reopened.Held.Tuples)
 		}
+	}
+}
+
+func TestAnAnswerIsThePersonsOwnOnlyWhereItsRowConfirmsThatNoAgentGaveIt(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	seedIssues(t, database)
+	for _, test := range []struct {
+		name string
+		act  *model.ActorAct
+		then string
+		want bool
+	}{
+		{name: "the person's answer", want: true},
+		{name: "a session's answer for the person", act: &model.ActorAct{Session: "worker"}},
+		{name: "a token's answer for the person", act: &model.ActorAct{TokenID: "t1", TokenName: "laptop"}},
+		{name: "the person's answer on an ask with no node", then: `update asks set node_kind = null, node_address = null where id = $1`, want: true},
+		{
+			name: "a session's answer on an ask with no node", act: &model.ActorAct{Session: "worker"},
+			then: `update asks set node_kind = null, node_address = null where id = $1`,
+		},
+		{
+			name: "a node's answer where the row holds one of another time", act: &model.ActorAct{Session: "worker"},
+			then: `update asks set answer = (answer - 'act') || '{"at": "2026-11-19T09:00:00Z"}' where id = $1`,
+		},
+		{
+			name: "a node's answer where the row holds none", act: &model.ActorAct{Session: "worker"},
+			then: `update asks set state = 'open', answer = null where id = $1`,
+		},
+		{name: "an answer that only the row still holds", then: `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select from_kind, from_id, kind, to_kind, to_id, at, who, source_event, false from graph_tuples
+			where from_kind = 'ask' and from_id = $1::uuid::text and kind in ('answer_state', 'answer', 'selected', 'answered_at', 'answered_by')`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			id := seedAsk(t, database, question("Who follows?"))
+			words := "The crew."
+			settleAsk(t, database, id, NowAnswered(model.AskAnswer{
+				User: alice.ID, Selected: []string{}, Text: &words, At: followLockAt, Act: test.act,
+			}, alice, nil))
+			if test.then != "" {
+				if _, err := database.Pool.Exec(ctx, test.then, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var state string
+			var answer, nodeAnswer []byte
+			if err := database.Pool.QueryRow(ctx, `select a.row_state, a.row_answer, a.node_answer from `+
+				rows.Judged(rows.ID, rows.RowState, rows.RowAnswer, rows.NodeAnswer)+` a where a.id = $1`, id).Scan(&state, &answer, &nodeAnswer); err != nil {
+				t.Fatal(err)
+			}
+			if own, err := PersonsOwn(id, state, answer, nodeAnswer); err != nil || own != test.want {
+				t.Errorf("PersonsOwn = %t, %v, want %t; the row holds %s %s and the node %s", own, err, test.want, state, answer, nodeAnswer)
+			}
+		})
 	}
 }

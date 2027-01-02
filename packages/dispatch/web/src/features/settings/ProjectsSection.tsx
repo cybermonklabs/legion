@@ -17,6 +17,7 @@ import type {
 } from "../../api/types";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { listFieldLabel } from "../../components/list-field-look";
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -39,13 +40,7 @@ import {
 import { stoppedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { type KeyedPress, useKeyedWrite } from "../writes/useKeyedWrite";
-import {
-  NOT_OWNER_NAME,
-  settingsFieldLabel,
-  settingsFormListTrigger,
-  settingsListText,
-  settingsListTrigger,
-} from "./classes";
+import { NOT_OWNER_NAME } from "./classes";
 
 export function ProjectsSection(): ReactNode {
   const queryClient = useQueryClient();
@@ -200,15 +195,15 @@ export function ProjectsSection(): ReactNode {
                 value={projectName}
               />
             </Field>
-            <div className={settingsFieldLabel}>
+            <div className={listFieldLabel}>
               {}
               <span aria-hidden="true">Default assignee</span>
               {}
               <PersonSelect
-                className={`w-full min-w-0 ${settingsFormListTrigger}`}
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
+                sizing="fill"
                 value={newProjectAssignee === "" ? undefined : newProjectAssignee}
               />
             </div>
@@ -407,7 +402,6 @@ function DefaultAssigneeSelect({
 }): ReactNode {
   return (
     <PersonSelect
-      className={settingsListTrigger}
       disabled={unread !== null}
       label={`Default assignee of ${project}`}
       onPick={onPick}
@@ -417,16 +411,16 @@ function DefaultAssigneeSelect({
 }
 
 function PersonSelect({
-  className,
   disabled,
   label,
   onPick,
+  sizing = "content",
   value,
 }: {
-  className: string;
   disabled: boolean;
   label: string;
   onPick: (login: string) => void;
+  sizing?: "content" | "fill";
   value: string | undefined;
 }): ReactNode {
   const [open, setOpen] = useState(false);
@@ -445,8 +439,7 @@ function PersonSelect({
         }}
         open={open}
         rows={(logins) => peopleWith(value, logins)}
-        triggerClassName={className}
-        triggerTextClassName={settingsListText}
+        triggerSizing={sizing}
         value={value}
         wanted={wanted}
       />

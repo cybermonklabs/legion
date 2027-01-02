@@ -15,7 +15,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
 const (
@@ -327,12 +326,12 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 		fault   string
 		nul     bool
 	}{
-		{"matching_attempt", 1, incidentPart, 0, "PASS: goal", true},
+		{"matching_attempt", 1, incidentPart, 0, "", true},
 		{service, 1, incidentPart, 3, "failed target //:evicted_test failed to build for a fault of the build service, and the landed record holds no member change", false},
 		{serviceIncomplete, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base", false},
 		{baseService, 1, incidentPart, 3, "has no complete failed-target file after comparison with the base", false},
 		{"different_failure", 1, "another hunk", 1, "added failed target //:gazelle_test", false},
-		{retained, 1, "another hunk", 0, "PASS: goal", false},
+		{retained, 1, "another hunk", 0, "", false},
 		{newFailure, 1, "another hunk", 1, "added failed target //:gazelle_test at input key " + goalNewTestKey, false},
 		{"later_attempt_not_substituted", 2, incidentPart, 3, "recorded base run 51269423827 attempt 1", false},
 		{"artifact_unreadable", 0, "", 3, "recorded base run 51269423827 attempt 1", false},
@@ -368,9 +367,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 				file.Targets = append(file.Targets, known)
 			}
 			if tc.name == retained {
-				goalMainRecord(func(main *mergebotgithub.MainRecord) {
-					main.FailingOnMain = append(main.FailingOnMain, mergebotgithub.MainFailure{Target: incidentTarget, InputKey: goalNewTestKey, SinceRun: 190})
-				})(r)
+				goalOnMainRecord(incidentTarget, goalNewTestKey, goalFixOwner)(r)
 			}
 			got := replayGoal(t, r, func(raw map[string]any) {
 				staging := raw["stagings"].([]any)[0].(map[string]any)
@@ -388,7 +385,7 @@ func TestGoalUsesOnlyRecordedBaseAttempts(t *testing.T) {
 					}
 				}
 			})
-			checkGoalReplay(t, got, fixtureCase{tc.name, tc.code, tc.fault})
+			checkGoalWeekReplay(t, r, got, fixtureCase{tc.name, tc.code, tc.fault})
 		})
 	}
 }

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
+import type { CheckBlock, Decision } from "@legion/contracts";
 import { renderHook } from "@testing-library/react";
-
-import type { CheckBlock, Decision } from "../../../api/types";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
 import { firstSentenceOf } from "../first-line";
