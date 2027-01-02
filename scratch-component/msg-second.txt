@@ -1,0 +1,8 @@
+docs(envoy): how to run the NATS hub's login as a program
+
+The infra guide lists the inputs of gcp:EnvoyLogin, the Secret that the
+operator makes, and the order of a first deploy with Cipher and without
+it. The hub's guide compares the auth service inside Cipher with the
+program and says how a hub changes from one to the other. The deploy
+guide has the whole file of a hub and the settings of both ways for a
+setup without the component.

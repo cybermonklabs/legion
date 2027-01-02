@@ -1,0 +1,6 @@
+packages/envoy/infra/core/envoy_login.go
+packages/envoy/infra/core/envoy_login_test.go
+packages/envoy/infra/gcp/envoy_login.go
+packages/envoy/infra/core/testdata/mutants/nats-login-component-takes-any-setting.patch
+packages/envoy/infra/core/testdata/mutants/nats-login-component-migrates-beside-cipher.patch
+packages/envoy/infra/core/testdata/mutants/nats-login-component-names-the-login-user.patch
