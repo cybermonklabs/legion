@@ -14,7 +14,7 @@ Each run starts with a stored decision at H1 that passes with every record at H1
 
 Each row runs three times, with the window's readiness:
 
-- `absent`: the window stand-in does not hold the pull request, and the window runs nothing at H1.
+- `absent`: the pull request is a draft and the window stand-in does not hold it; the merge bot's window judges every open pull request that is not a draft, so the window runs nothing at H1.
 - `held`: the row `holder` opens, first, an issue whose pull request ranks above every run, changes `carry/contested.txt`, and passes the window; each held run's H1 changes that file too, and the window's run at H1 is titled `Held by #<holder>`.
 - `ready`: the stand-in holds the pull request approved at its head, and the window's run at H1 is a success.
 
@@ -36,9 +36,13 @@ Each decision is read through `GET /api/v2/verification`, and each run through t
 | `old-worker` | H2 is the merge of `carry-clean`, read by the worker built at `a28e45060da25a728d72016f478d9ae1c6783778`, which answers with no `conflict_merges` list. | The same three items, each naming `the conflict worker's answer has no conflict_merges list`. |
 | `retro-push` | H2 is an ordinary commit with no new records. | The same three items, each naming that the record at H1 does not reach H2. |
 | `worker-unread` | H2 merges `main` cleanly but is not in the origin, so the worker answers the range with an error. A second run stops the worker before its H2 merge reaches Dispatch. | The same three items, each naming the carry unread: `the conflict worker answered <error>`, then `the conflict worker did not answer`. |
+| `needed-task-own-pr` | Not the shared start: a plan whose own task `t1` of #70 needs `t2`, attested by step 1 of task `test` (tester) and of task `r` (reviewer). #71 opens at H3 and a daemon run of `t2` names it; `main` moves; #70 opens at H1, a two-parent merge of `main` into H3, and a daemon run of `t1` names it. `t2`'s attestations name #71 at H3, `t1`'s name #70 at H1; the architect accepts H1, `k1` passes and CI passes at H1. | The first decision at H1 passes: `t2/test.1` and `t2/r.1` are at H3, carried from H3 by `forward_merge_only`; `t1/test.1`, `t1/r.1`, the acceptance, `k1` and `k3` are at H1. The first run at H1 reads success. |
+| `needed-task-own-pr/third-task` | As `needed-task-own-pr`, but the daemon run that names #71 is of `t3`, a task no own task needs. | The decision at H1 misses exactly `t2`'s two attestations (`task t2: step 1 of task test has no attestation record at H1`, and the same for task `r`), and the run at H1 reads failure. |
+| `own-task-other-pr` | As `needed-task-own-pr`, but the daemon run that names #71 is of `t1`; `t2`'s attestations and `t1`'s reviewer attestation name #70 at H1, and `t1`'s tester attestation names #71 at H3. | The decision at H1 misses exactly `task t1: step 1 of task test has no attestation record at H1`, and the run at H1 reads failure. |
 
 In every run, the run at each new head is the writer's own run at that head, with its own id.
 `report-no-carry` belongs to another task's change and is not in this group.
+The last three rows start with no run at H1, so the first decision at H1 is the one under test.
 
 ## Controls
 
@@ -59,3 +63,6 @@ Plant each fault alone in product code; do not change the driver or its fixtures
 | `merge-needs-a-record` | Let the check read count `k1`'s pass at H1 at H2 where the worker answers `forward_merge_only`, as `carryManualChecks` in `packages/envoy/internal/dispatch/api/gate_results.go` does at main af7f83d9. | `h2-needs-k1` finds the decision passing. |
 | `merge-needs-a-record` | Let Dispatch write a copy of the newest pass of each manual check at the head it reads, where the head has no result of it. | `h2-needs-k1` finds the decision passing. |
 | `merge-needs-a-record` | Let the merge of `main` drop the records of H1: count an attestation or acceptance only at the head. | `h2-needs-k1` finds the attestations and the acceptance missing. |
+| `needed-task-own-pr` | Count a needed task's attestation only where it names #70, as for an own task. | `h1-pass` finds `t2`'s attestations missing. |
+| `needed-task-own-pr/third-task` | Count a needed task's attestation that names any pull request. | `h1-fail` finds the decision passing. |
+| `own-task-other-pr` | Count an own task's attestation on the pull request a daemon run of that task names, as for a needed task. | `h1-fail` finds the decision passing. |

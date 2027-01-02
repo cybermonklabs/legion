@@ -193,7 +193,8 @@ func (g *statesGitHub) serve(w http.ResponseWriter, req *http.Request) {
 	windowRequest := g.window != nil && maker != statesMakerDaemon &&
 		(path == "/graphql" || strings.HasPrefix(path, "/repos/acme/legion/") ||
 			strings.HasPrefix(path, "/repos/acme/infra/") || path == "/repos/acme/legion" || path == "/repos/acme/infra") &&
-		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesCIResultsWorkflow.MatchString(path)
+		!strings.HasSuffix(path, "/installation") && !statesCIResultsListing.MatchString(path) && !statesCIResultsWorkflow.MatchString(path) &&
+		!statesPullCIRead.MatchString(path)
 	if !handled && windowRequest {
 		recorder := httptest.NewRecorder()
 		req.Body = io.NopCloser(bytes.NewReader(body))
@@ -414,6 +415,11 @@ var statesWorkflowRunRead = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs
 
 var statesWorkflowRunsListing = regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/runs$`)
 
+// statesPullCIRead is the merge bot's read of a pull request's own ci: the pull_request runs of
+// ci.yaml at a head, and the jobs of a run's first attempt. Without an answer the bot reads a
+// holder's own ci as unread, and the window holds no pull request behind it.
+var statesPullCIRead = regexp.MustCompile(`^/repos/(acme/legion|acme/infra)/actions/(?:workflows/ci\.yaml/runs|runs/([0-9]+)/attempts/1/jobs)$`)
+
 func (g *statesGitHub) installationAnswer(method, path string, query url.Values) (int, any) {
 	if method != http.MethodGet {
 		return http.StatusNotFound, map[string]any{"message": "Not Found"}
@@ -435,6 +441,12 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 	}
 	if statesCIResultsWorkflow.MatchString(path) {
 		return http.StatusOK, map[string]any{"state": "active"}
+	}
+	if match := statesPullCIRead.FindStringSubmatch(path); match != nil {
+		if match[2] == "" {
+			return g.pullRunsAnswer(match[1], query)
+		}
+		return g.runJobsAnswer(match[1], match[2])
 	}
 	later := query.Get("page") != "" && query.Get("page") != "1"
 	if match := statesCommitRead.FindStringSubmatch(path); match != nil {
@@ -522,6 +534,47 @@ func (g *statesGitHub) installationAnswer(method, path string, query url.Values)
 		return http.StatusOK, []any{}
 	}
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
+}
+
+func (g *statesGitHub) pullAt(repo, head string) bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for at, pull := range g.pulls {
+		if at.repo == repo && pull.head == head {
+			return true
+		}
+	}
+	return false
+}
+
+func (g *statesGitHub) pullRunsAnswer(repo string, query url.Values) (int, any) {
+	head := query.Get("head_sha")
+	held, branch := g.heldAt(head)
+	if query.Get("event") != "pull_request" || !g.pullAt(repo, head) {
+		held = nil
+	}
+	runs := []any{}
+	for _, run := range held {
+		object := statesWorkflowRunObject(head, branch, run)
+		object["created_at"] = object["run_started_at"]
+		object["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", repo, run.workflowRunID())
+		object["repository"] = statesRepository(repo)
+		runs = append(runs, object)
+	}
+	return http.StatusOK, map[string]any{"total_count": len(runs), "workflow_runs": runs}
+}
+
+func (g *statesGitHub) runJobsAnswer(repo, runID string) (int, any) {
+	id, _ := strconv.ParseInt(runID, 10, 64)
+	head, run, _, held := g.heldRun(func(run statesRun) bool { return run.workflowRunID() == id })
+	if !held || !g.pullAt(repo, head) {
+		return http.StatusNotFound, map[string]any{"message": "Not Found"}
+	}
+	return http.StatusOK, map[string]any{"total_count": 1, "jobs": []any{map[string]any{
+		"id": run.id, "run_id": id, "run_attempt": 1, "name": run.name, "head_sha": head, "status": run.status, "conclusion": run.conclusion,
+		"check_run_url": fmt.Sprintf("%s/repos/%s/check-runs/%d", g.url, repo, run.id),
+		"steps":         []any{map[string]any{"name": "Build and test", "status": run.status, "conclusion": run.conclusion}},
+	}}}
 }
 
 func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {

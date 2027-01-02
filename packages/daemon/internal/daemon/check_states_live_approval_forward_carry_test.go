@@ -67,7 +67,7 @@ const statesCarryCIJob = "carry-unit"
 
 func init() {
 	registerStatesCase(statesCase{
-		Name: statesCarryGroup, Order: 40, Bound: 170 * time.Minute, Project: "ACME", Repo: statesCarryRepo,
+		Name: statesCarryGroup, Order: 40, Bound: 220 * time.Minute, Project: "ACME", Repo: statesCarryRepo,
 		Stack: []string{statesMergeWindowStack, statesWriterStack},
 		Run:   (*statesProof).approvalForwardCarry,
 	})
@@ -185,8 +185,8 @@ func (r *statesProof) approvalForwardCarry() {
 	defer c.close(c.holder)
 	rows := map[string]func(string){
 		"carry-clean":             c.carryClean,
-		"carry-resolved-conflict": func(readiness string) { c.baseMerge("carry-resolved-conflict", readiness, c.conflictMerge) },
-		"edited-merge":            func(readiness string) { c.baseMerge("edited-merge", readiness, c.editedMerge) },
+		"carry-resolved-conflict": func(readiness string) { c.baseMerge("carry-resolved-conflict", readiness, true, c.conflictMerge) },
+		"edited-merge":            func(readiness string) { c.baseMerge("edited-merge", readiness, false, c.editedMerge) },
 		"three-parents":           c.threeParents,
 		"merge-needs-a-record":    c.mergeNeedsARecord,
 		"agent-pass":              c.agentPass,
@@ -198,6 +198,18 @@ func (r *statesProof) approvalForwardCarry() {
 	for _, name := range statesCarryRows {
 		for _, readiness := range statesCarryReadiness {
 			r.row(name+"/"+readiness, func() { rows[name](readiness) })
+		}
+	}
+	needed := []statesCarryNeeded{
+		{row: "needed-task-own-pr", runner: "t2", onOwn: map[string]bool{"t2/test.1": true, "t2/r.1": true}, pass: true},
+		{row: "needed-task-own-pr/third-task", runner: "t3", onOwn: map[string]bool{"t2/test.1": true, "t2/r.1": true},
+			missing: []string{"t2/test.1", "t2/r.1"}},
+		{row: "own-task-other-pr", runner: "t1", onOwn: map[string]bool{"t1/test.1": true}, missing: []string{"t1/test.1"}},
+	}
+	for _, n := range needed {
+		for _, readiness := range statesCarryReadiness {
+			n.readiness = readiness
+			r.row(n.row+"/"+readiness, func() { c.neededTask(n) })
 		}
 	}
 	if len(r.failed) > failed {
@@ -439,13 +451,16 @@ func (c *statesCarryRig) pull(p *statesCarryPull) statesPull {
 }
 
 // pullEvent posts a signed pull_request delivery of p at its head with action; a synchronize names
-// before, the head it moves from.
+// before, the head it moves from. Where p's readiness is absent the pull request is a draft: the
+// merge bot's window judges every open pull request that is not a draft, approved or not, so a
+// draft is the one open pull request at whose head the window writes no state.
 func (c *statesCarryRig) pullEvent(action string, p *statesCarryPull, before string) {
 	repository := c.repository()
 	pull := statesPullObject(c.pull(p))
 	pull["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 	pull["base"] = map[string]any{"ref": "main", "repo": repository}
 	pull["head"] = map[string]any{"ref": p.branch, "sha": p.head(), "repo": repository}
+	pull["draft"] = p.readiness == "absent"
 	body := map[string]any{"action": action, "number": p.number, "pull_request": pull,
 		"repository": repository, "sender": map[string]any{"login": "check-states-author", "type": "User"}}
 	if action == "synchronize" {
@@ -526,21 +541,12 @@ func (c *statesCarryRig) daemonStep(p *statesCarryPull, id, task, role, kind, se
 }
 
 // attest writes a reviewer run of task r naming the pull request, and its passing attestations of
-// tasks a and b at p's head, each at a newer attempt than the one before.
+// tasks a and b at p's head.
 func (c *statesCarryRig) attest(p *statesCarryPull) {
 	step := uuid.NewString()
 	c.daemonStep(p, step, "r", "reviewer", "review", p.session("reviewer"))
-	c.attempts++
 	for _, task := range []string{"a", "b"} {
-		path := fmt.Sprintf("/api/v2/issues/%s/pull-request-attestations/1/%s/r/1/%s/%d", p.issue, task, statesCarryRepo, p.number)
-		status, answer := c.asDaemon(http.MethodPut, path, map[string]any{
-			"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(p.issue)},
-			"step":  step, "entry": c.attempts, "attempt": c.attempts, "source_head": p.head(), "read_head": p.head(),
-			"verdict": "pass", "report": uuid.NewString(),
-		})
-		if status != http.StatusOK {
-			c.fail("attestation", "attest task %s of %s at %.12s: %d %s", task, p.issue, p.head(), status, answer)
-		}
+		c.attestPull(p.issue, p.number, p.head(), task, "r", step)
 	}
 	p.reviewer = step
 }
@@ -626,6 +632,11 @@ func (c *statesCarryRig) ci(p *statesCarryPull, conclusion string) {
 		suite["repository"] = repository
 		suite["check_suite"].(map[string]any)["repository"] = repository
 		c.listener.post("check_suite", suite)
+		if name == statesWindowCIJob {
+			// The merge bot reads a pull request's own ci from GitHub's runs and jobs, not from
+			// the deliveries.
+			c.github.holds(p.head(), run)
+		}
 	}
 }
 
@@ -1028,12 +1039,17 @@ func (c *statesCarryRig) carryClean(readiness string) {
 
 // baseMerge is carry-resolved-conflict and edited-merge: H2 merges main with a merge whose
 // re-merge conflicts or writes another tree, a CI failure at H2 fails k3 alone, and CI's pass there
-// then makes H2 pass from H1 by base_merges_only.
-func (c *statesCarryRig) baseMerge(row, readiness string, merge func(*statesCarryPull, string, string) string) {
+// then makes H2 pass from H1 by base_merges_only. Where conflicting, H1 and the new main both write
+// the run's shared file; otherwise main leaves it alone, so the merge itself is clean.
+func (c *statesCarryRig) baseMerge(row, readiness string, conflicting bool, merge func(*statesCarryPull, string, string) string) {
 	p := c.open(row, readiness, statesCarrySharedFile)
 	defer c.close(p)
 	h1 := p.head()
-	base := c.moveMain(row+" "+p.issue, map[string]string{statesCarryShared(p.issue): "main\n"})
+	var onMain map[string]string
+	if conflicting {
+		onMain = map[string]string{statesCarryShared(p.issue): "main\n"}
+	}
+	base := c.moveMain(row+" "+p.issue, onMain)
 	c.advance(p, merge(p, h1, base))
 	c.carry(p, "k1", h1, statesCarryNoChange)
 	c.ci(p, "failure")
@@ -1251,6 +1267,147 @@ func (c *statesCarryRig) oldWorker(readiness string) {
 	d := c.await("h2-unread-answer", p, false, c.unreached(p, "is unread: the conflict worker's answer has no conflict_merges list"), nil)
 	c.awaitRun("h2-failure-run", p, d)
 	c.note("old-worker/%s: the worker at %.12s answers H2 %.12s with no conflict_merges list, which is unread", readiness, statesCarryWorkerNoConflicts, h2)
+}
+
+// statesCarryNeededPlan is the plan of the rows needed-task-own-pr and own-task-other-pr: #70's
+// own task t1 needs t2, the tester's step of task test and the reviewer's step of task r attest
+// both, and t3 is a task no own task needs.
+func statesCarryNeededPlan() dispatch.PlanWrite {
+	list := func(tasks ...string) *[]string { return &tasks }
+	attested := &[]dispatch.PlanAttester{{Task: "test", Place: 1}, {Task: "r", Place: 1}}
+	none := &[]dispatch.PlanAttester{}
+	return dispatch.PlanWrite{Generation: 1, Source: "default", Tasks: []dispatch.PlanTask{
+		{ID: "t1", Steps: []string{"implementer"}, Needs: list("t2"), Attesters: attested},
+		{ID: "t2", Steps: []string{"implementer"}, Needs: &[]string{}, Attesters: attested},
+		{ID: "t3", Steps: []string{"implementer"}, Needs: &[]string{}, Attesters: none},
+		{ID: "test", Steps: []string{"tester"}, Needs: list("t1", "t2"), Attesters: none},
+		{ID: "r", Steps: []string{"reviewer"}, Needs: list("t1", "t2"), Attesters: none},
+		{ID: "accept", Steps: []string{"architect"}, Needs: list("r"), Attesters: none},
+	}}
+}
+
+// statesCarryNeeded is one run of the rows needed-task-own-pr and own-task-other-pr.
+type statesCarryNeeded struct {
+	row, readiness string
+	// runner is the task a daemon run of names #71, so Dispatch attributes #71 to it.
+	runner string
+	// onOwn names, as task/attester.place, the attestations that name #71 at H3; every other
+	// attestation of t1 and t2 names #70 at H1.
+	onOwn map[string]bool
+	pass  bool
+	// missing is the attestations the decision at H1 lists as missing, as task/attester.place.
+	missing []string
+}
+
+// neededTask opens #71 at H3, which a daemon run of n.runner names, moves main, and opens #70 at H1,
+// a two-parent merge of main into H3, whose own task t1 needs t2. Each attestation of t1 and t2
+// names #71 at H3 where n.onOwn says so and #70 at H1 otherwise. With every check passing and the
+// architect's acceptance at H1, the first decision at H1 counts the attestations at H3 carried
+// by the worker's answer for H3 to H1 and lists n.missing, and the writer's run at H1 reads it.
+func (c *statesCarryRig) neededTask(n statesCarryNeeded) {
+	key := c.createIssue(fmt.Sprintf("Carry %s with the window's readiness %s", n.row, n.readiness))
+	ctx := c.t.Context()
+	open := true
+	if err := c.daemon.PutDesignGates(ctx, key, nil, &open); err != nil {
+		c.fail("design-gate", "open the design gate of %s: %v", key, err)
+	}
+	if err := c.daemon.PutPlan(ctx, key, uuid.NewString(), statesCarryNeededPlan()); err != nil {
+		c.fail("plan", "write the plan of %s: %v", key, err)
+	}
+	files := map[string]string{"carry/" + key + ".txt": "h3\n"}
+	if n.readiness == "held" {
+		if c.holder == nil {
+			c.fail("holder", "the row holder did not open the holder, so no run can be held")
+		}
+		files[statesCarryContested] = key + "\n"
+	}
+	statesCarryNumbers++
+	own := &statesCarryPull{readiness: "absent", issue: key, number: statesCarryNumbers, branch: "members/" + strings.ToLower(key) + "-" + n.runner,
+		title: key + ": " + n.runner + "'s own pull request"}
+	own.heads = []string{c.w.commit(c.w.base, key+": H3", files)}
+	c.github.pull(c.pull(own))
+	c.pullEvent("opened", own, "")
+	c.awaitHead(own)
+	defer c.close(own)
+	h3 := own.head()
+	c.daemonStep(own, uuid.NewString(), n.runner, "implementer", "implementation", "")
+
+	base := c.moveMain(n.row+" "+key, nil)
+	statesCarryNumbers++
+	p := &statesCarryPull{readiness: n.readiness, issue: key, number: statesCarryNumbers, branch: "legion/" + key, title: key + ": carry " + n.row}
+	p.heads = []string{c.cleanMerge(h3, base, true)}
+	h1 := p.head()
+	if n.readiness != "absent" {
+		c.putWindow(p)
+	}
+	c.github.pull(c.pull(p))
+	c.pullEvent("opened", p, "")
+	if n.readiness != "absent" {
+		c.review(p)
+	}
+	c.awaitHead(p)
+	defer c.close(p)
+	c.daemonStep(p, uuid.NewString(), "t1", "implementer", "implementation", "")
+
+	steps := map[*statesCarryPull]map[string]string{}
+	for _, pull := range []*statesCarryPull{own, p} {
+		steps[pull] = map[string]string{"test": uuid.NewString(), "r": uuid.NewString()}
+		c.daemonStep(pull, steps[pull]["test"], "test", "tester", "test", pull.session("tester"))
+		c.daemonStep(pull, steps[pull]["r"], "r", "reviewer", "review", pull.session("reviewer"))
+	}
+	var want []statesCarryWant
+	for _, task := range []string{"t1", "t2"} {
+		for _, attester := range []string{"test", "r"} {
+			id := task + "/" + attester + ".1"
+			at, from, answer := p, "", ""
+			if n.onOwn[id] {
+				at, from, answer = own, h3, "forward_merge_only"
+			}
+			c.attestPull(key, at.number, at.head(), task, attester, steps[at][attester])
+			if !slices.Contains(n.missing, id) {
+				want = append(want, statesCarryWant{"attestation", id, at.head(), from, answer})
+			}
+		}
+	}
+	c.accept(p)
+	c.record(p, "k1", "pass", h1)
+	c.ci(p, "success")
+	c.awaitReadiness(p)
+	want = append(want, statesCarryWant{"acceptance", p.acceptance, h1, "", ""},
+		statesCarryWant{"check", "k1", h1, "", ""}, statesCarryWant{"check", "k3", h1, "", ""})
+	var missing []statesCarryMiss
+	for _, id := range n.missing {
+		task, attester, _ := strings.Cut(strings.TrimSuffix(id, ".1"), "/")
+		missing = append(missing, statesCarryMiss{"attestation", fmt.Sprintf("task %s: step 1 of task %s has no attestation record at %.10s", task, attester, h1), ""})
+	}
+	assertion := "h1-fail"
+	if n.pass {
+		assertion = "h1-pass"
+	}
+	d := c.await(assertion, p, n.pass, missing, want)
+	run := c.awaitRun(assertion+"-run", p, d)
+	if n.readiness == "absent" {
+		if runs := c.w.github.created(h1); len(runs) > 0 {
+			c.fail("no-readiness", "the window ran at H1 %.12s of #%d, which its stand-in does not hold: %s", h1, p.number, statesCarryRuns(runs))
+		}
+	}
+	c.note("%s/%s: #%d's task t1 needs t2, #%d at H3 %.12s is %s's; the first run %d at H1 %.12s reads %s, decision %d: %s",
+		n.row, n.readiness, p.number, own.number, h3, n.runner, run.ID, h1, run.Conclusion, d.Revision, statesCarryWords(d))
+}
+
+// attestPull writes a passing attestation of task by step 1 of the task attester, the run step,
+// under the pull request number at head, at a newer attempt than the one before.
+func (c *statesCarryRig) attestPull(issue string, number int, head, task, attester, step string) {
+	c.attempts++
+	path := fmt.Sprintf("/api/v2/issues/%s/pull-request-attestations/1/%s/%s/1/%s/%d", issue, task, attester, statesCarryRepo, number)
+	status, answer := c.asDaemon(http.MethodPut, path, map[string]any{
+		"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(issue)},
+		"step":  step, "entry": c.attempts, "attempt": c.attempts, "source_head": head, "read_head": head,
+		"verdict": "pass", "report": uuid.NewString(),
+	})
+	if status != http.StatusOK {
+		c.fail("attestation", "attest task %s by task %s of %s under #%d at %.12s: %d %s", task, attester, issue, number, head, status, answer)
+	}
 }
 
 // restoreWorker serves the origin again with the worker built from the tree under test.
