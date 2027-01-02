@@ -102,10 +102,10 @@ var rankNeighboursSeenStatement = `with writer as materialized (select ` + acces
 	where n.key = any($1::text[])
 		and (n.project_key = (select m.project_key from issues m where m.key = $2) or ` + access.IssueProjectClause("n.key", "writer.arg") + `)`
 
-func requireRankNeighboursSeen(ctx context.Context, q core.Queryer, call core.IssueWriteCall, refusal error) error {
+func rankNeighboursSeen(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (bool, error) {
 	move := call.Fields.Rank
 	if call.RankVisibility == nil || move == nil {
-		return refusal
+		return true, nil
 	}
 	var named []string
 	for _, neighbour := range []*string{move.After, move.Before} {
@@ -114,15 +114,21 @@ func requireRankNeighboursSeen(ctx context.Context, q core.Queryer, call core.Is
 		}
 	}
 	credential, err := access.CredentialArgument(call.Writer.Caller)
-	if err == nil {
-		defer core.AuthTimeOf(ctx).Span()()
-		var seen int
-		if err = q.QueryRow(ctx, rankNeighboursSeenStatement, named, call.Key, credential).Scan(&seen); err == nil && seen != len(named) {
-			return refuseBoardRank(boardrank.ErrMissingNeighbour)
-		}
+	if err != nil {
+		return false, err
 	}
-	if refusal != nil {
-		return refusal
+	defer core.AuthTimeOf(ctx).Span()()
+	var seen int
+	if err := q.QueryRow(ctx, rankNeighboursSeenStatement, named, call.Key, credential).Scan(&seen); err != nil {
+		return false, err
+	}
+	return seen == len(named), nil
+}
+
+func requireRankNeighboursSeen(ctx context.Context, q core.Queryer, call core.IssueWriteCall) error {
+	seen, err := rankNeighboursSeen(ctx, q, call)
+	if err == nil && !seen {
+		err = refuseBoardRank(boardrank.ErrMissingNeighbour)
 	}
 	return err
 }
@@ -136,10 +142,10 @@ func ProbeEqualMove(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if err != nil || !plan.Equal {
 		return nil
 	}
-	if refusal := refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q)); refusal != nil {
-		return requireRankNeighboursSeen(ctx, q, call, refusal)
+	if seen, err := rankNeighboursSeen(ctx, q, call); err != nil || !seen {
+		return err
 	}
-	return nil
+	return refuseBoardRank(boardrank.ProbeOlderRelease(ctx, q))
 }
 
 func PlanBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall) (boardrank.Plan, error) {
@@ -148,13 +154,15 @@ func PlanBoardMove(ctx context.Context, q core.Queryer, call core.IssueWriteCall
 		return boardrank.Plan{}, nil
 	}
 	plan, err := boardrank.PlanMove(ctx, q, call.RankVisibility, call.Key, move.After, move.Before)
+	if err == nil || errors.Is(err, boardrank.ErrUnordered) {
+		if err := requireRankNeighboursSeen(ctx, q, call); err != nil {
+			return plan, err
+		}
+	}
 	if err == nil && plan.Equal {
 		err = boardrank.ProbeOlderRelease(ctx, q)
 	}
-	if err != nil {
-		return plan, requireRankNeighboursSeen(ctx, q, call, refuseBoardRank(err))
-	}
-	return plan, nil
+	return plan, refuseBoardRank(err)
 }
 
 func (s *Server) appendRankRunEvents(

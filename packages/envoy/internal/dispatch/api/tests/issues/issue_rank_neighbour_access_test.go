@@ -4,7 +4,6 @@ package issues_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"strings"
 	"sync"
@@ -85,15 +84,11 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 			testserver.SeedMember(t, database, deps, "bob", "full", "")
 			move := func(neighbours map[string]string) (int, string, string) {
 				resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+open[0], map[string]any{"rank": neighbours}, "bob")
-				var problem struct {
-					Detail string `json:"detail"`
+				if resp.Code == http.StatusOK {
+					return resp.Code, "", ""
 				}
-				if resp.Code != http.StatusOK {
-					if err := json.Unmarshal(resp.Body.Bytes(), &problem); err != nil {
-						t.Fatalf("decode the refusal %s: %v", resp.Body.String(), err)
-					}
-				}
-				return resp.Code, apitest.ResponseCode(t, resp), problem.Detail
+				code, text := testserver.RefusalOf(t, resp)
+				return resp.Code, code, text
 			}
 			rank := func() string {
 				var rank string
@@ -103,10 +98,10 @@ func TestARankMoveReadsItsNeighbourWithTheAccessOfItsTransaction(t *testing.T) {
 				return rank
 			}
 			unknownStatus, unknownCode, unknownDetail := move(map[string]string{"before": "VAULT-999"})
-			if unknownStatus != http.StatusBadRequest || unknownDetail != "rank neighbor does not exist" {
-				t.Fatalf("a move above VAULT-999 answers %d %s %q, want 400 rank neighbor does not exist", unknownStatus, unknownCode, unknownDetail)
+			if unknownStatus != http.StatusBadRequest || unknownCode != "RANK_INPUT" || unknownDetail != "rank neighbor does not exist" {
+				t.Fatalf("a move above VAULT-999 answers %d %s %q, want 400 RANK_INPUT rank neighbor does not exist", unknownStatus, unknownCode, unknownDetail)
 			}
-			neighbours := map[string]string{"before": vault[1]}
+			neighbours := map[string]string{"before": vault[0]}
 			if tc.unordered {
 				neighbours = map[string]string{"after": vault[1], "before": vault[0]}
 				if status, code, detail := move(neighbours); status != http.StatusBadRequest || detail != "rank neighbors are not ordered" {

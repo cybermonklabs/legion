@@ -488,7 +488,7 @@ func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, err
 		if w.columns.rankPlaced, err = boardrank.Allocate(ctx, tx, call.RankVisibility, w.locks.rankPlan); err != nil {
 			return nil, err
 		}
-		if err = requireRankNeighboursSeen(ctx, tx, call, nil); err != nil {
+		if err = requireRankNeighboursSeen(ctx, tx, call); err != nil {
 			return nil, err
 		}
 		set("rank", w.columns.rankPlaced.Rank)
