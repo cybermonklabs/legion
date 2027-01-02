@@ -1,0 +1,12 @@
+# A normal program whose refused completion requests do not show the token whole leaves the
+# leak check not shown to see the token there, and the case fails UNKNOWN. The refusals that are
+# not completion requests still show the token.
+! conformance sensitive cmd/good -normalx main.completion=quiet
+stdout '__complete secret "t0k\\"n with space" '''': the normal program''s output shows neither the token nor its Go-quoted form, so the leak check is not shown to see the token there: UNKNOWN'
+stdout '__completeNoDesc "t0k\\"n with space" '''': the normal program''s output shows neither'
+! stdout ' secret "t0k\\"n with space": the normal program''s output shows neither'
+
+# cobra's fixed note for a refused completion request, "Completion ended with directive", holds
+# "with", a word of the token, but not the token: the case still fails UNKNOWN.
+! conformance sensitive cmd/good -normalx main.completion=noted
+stdout '__complete secret "t0k\\"n with space" '''': the normal program''s output shows neither the token nor its Go-quoted form'

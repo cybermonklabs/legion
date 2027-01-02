@@ -1,0 +1,4 @@
+# A read of HOME planted in the help template, in the dynamic, external link.
+
+! conformance read-boundary cmd/planted -mode dynamic -x main.plant=help-template:home
+stdout 'planted-help-template-home -h before it exited, made calls beyond the baseline: .*openat [^;]*/home/\.clitest-fixture'

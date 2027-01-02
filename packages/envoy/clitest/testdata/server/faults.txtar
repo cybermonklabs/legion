@@ -1,0 +1,27 @@
+# Each planted server fault fails ServerConformance in a child test.
+
+# A server that reads its database setting and contacts it before it checks --nonsense.
+! conformance server server/mutant -x main.mutant=early
+stdout 'server-mutant-early --nonsense: made 1 request\(s\), want none'
+
+# A server that starts on an unknown word or on --nonsense.
+! conformance server server/mutant -x main.mutant=loose
+stdout 'server-mutant-loose clitest-positional: exit 0, want 2'
+stdout 'server-mutant-loose --nonsense: exit 0, want 2'
+
+# A server that takes help extra and --version extra.
+! conformance server server/mutant -x main.mutant=help-word
+stdout 'server-mutant-help-word help clitest-positional: exit 0, want 2'
+stdout 'server-mutant-help-word --version clitest-positional: exit 0, want 2'
+
+# An empty ordinary Case still fails UNKNOWN: the server case does not weaken it.
+! conformance ordinary server/good
+stdout 'Case.Commands lists no command, so there is nothing to check: UNKNOWN'
+
+# A server case with no endpoint, or whose Env sets an endpoint's variable, fails UNKNOWN
+# before the server runs.
+! conformance server server/good -edit no-endpoints
+stdout 'ServerCase.Endpoints is empty, so neither a contact nor the server''s start can be observed: UNKNOWN'
+! stdout '--- (PASS|FAIL): TestChildConformance/help'
+! conformance server server/good -edit env-names-endpoint
+stdout 'ServerCase.Env sets FIXTURE_DATABASE_URL.*: UNKNOWN'

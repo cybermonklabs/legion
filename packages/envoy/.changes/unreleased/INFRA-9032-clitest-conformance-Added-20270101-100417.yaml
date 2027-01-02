@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `clitest` checks three more shapes of a program against fixtures: `SensitiveConformance` plants a token in every position of a sensitive program's command line and requires that no byte of it comes back and that a valid completion offers exactly the commands, flags or values that the caller declares for it, after the same calls on the program with sensitive mode off show the whole token in each refusal; `ServerConformance` runs help, the version and refused words on a `serverentry` server and requires that only its declared options start it; and `ReadBoundaryConformance` traces each call under strace against an empty-main baseline of the same build, keeps each trace in the test's artifact directory, and requires that help and refusals read nothing and that an ordinary call reads nothing before serverentry's marker and then reads bytes of the file that the harness wrote for it. An input that cannot prove conformance, such as a missing strace, fails UNKNOWN.
+time: 2027-01-01T10:04:17Z
+custom:
+  Issue: INFRA-9032

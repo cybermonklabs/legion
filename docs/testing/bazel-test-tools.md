@@ -193,6 +193,13 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   In each manifest entry without the metadata-only flag it zeroes the inode and modification time (the size stays), and it fails on a manifest it cannot parse, so the same key gives the same bytes in any exec root or output base; Zig hashes a file again when its stat differs from the entry's, and keeps the entry when the digest matches.
   The wrapper copies the Zig seed, links dereferenced and with `--reflink=auto`, into `$TEST_TMPDIR/zig-cache/global`, the global cache `zig-cc.sh` names, and makes the copy writable: Zig creates and rewrites manifests there, and a sandboxed test sees each file of a tree output as its own link to Bazel's read-only output.
 
+- `zig_cache` seeds Zig's global cache as `go_stdlib_cgo` does, and gives go no seed: it sets `LEGION_ZIG_CACHE` to `//bazel/tools:go_cgo_stdlib_zig_cache`, and `tool_attributes` refuses it without `cc`.
+  `bazel/tools/BUILD.bazel` makes that filegroup visible to the packages that read it, and a test in another package first widens that list.
+  A cgo test whose go builds without `-trimpath` names `zig_cache` beside `go_stdlib`, as the dynamic fixture tests of `//packages/envoy/clitest` do.
+  `go_stdlib_cgo`'s Go seed holds only `-trimpath` builds, which go keys apart, so such a build takes nothing from it.
+  A pure-Go standard package has the same key with cgo on and off, so `go_stdlib`'s seed serves those packages to the cgo build.
+  Without the Zig seed, the first external link of a clitest fixture built Zig's runtime libraries, and the build took 27 s instead of 10 s with `GOMAXPROCS=4`.
+
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
   Bazel shares the SDK's `packages.txt` across Go settings that do not affect the list (`patches/rules_go-sdk-package-list.patch`).
   The list comes from the SDK's source directories.

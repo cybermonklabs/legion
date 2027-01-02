@@ -1,0 +1,4 @@
+# A link mode that cannot be built here fails UNKNOWN.
+! conformance read-boundary cmd/good -mode dynamic -childenv CC=clitest-no-such-compiler
+stdout 'did not build the baseline in link mode external: .*: UNKNOWN'
+stdout 'clitest-no-such-compiler'

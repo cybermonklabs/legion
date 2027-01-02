@@ -1,0 +1,10 @@
+# A fixture that reads a setting through serverentry's accessor in init panics before it parses
+# anything. The panic fails conformance; its exit 2 does not count as a usage refusal.
+
+! conformance read-boundary cmd/planted -x main.plant=accessor-init:home
+stdout 'planted-accessor-init-home clitest-unknown-word the Go runtime ended it, with a panic or a fatal error'
+stdout 'serverentry: read of HOME before argument parsing ended'
+
+! conformance server server/mutant -x main.mutant=accessor-init
+stdout 'server-mutant-accessor-init --nonsense: the Go runtime ended it, with a panic or a fatal error, which exits 2 as a usage refusal does'
+stdout 'serverentry: read of FIXTURE_DATABASE_URL before argument parsing ended'

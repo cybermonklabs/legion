@@ -5186,6 +5186,13 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   It imports the standard library alone, so a server links no cobra.
   It also holds what a program with commands shares with a server: the parse state and the settings accessor that refuses a read before parsing ends in a `testhooks` build, the logger constructor over the program's own handler, and the build identity.
 
+- `clitest`, at this module's root, checks a command-line program against the CLI contract from a Go test: `Conformance` for a command tree, `SensitiveConformance` for a program in sensitive mode, `ServerConformance` for a server on `serverentry`, and `ReadBoundaryConformance`, which traces a program with strace on Linux and fails when it reads a file or opens a connection before its arguments are parsed.
+  A host that cannot prove conformance, such as one with no strace, fails the test with UNKNOWN.
+  Each traced run has `GLIBC_TUNABLES=glibc.malloc.arena_max=8`.
+  Without it, glibc's allocator in an external link reads `/sys/devices/system/cpu/online` once it holds more than eight arenas, at a time that the runtime's threads decide, so a program and its empty-main baseline could differ by that read.
+  Its fixture programs under `testdata` import cobra and pflag, and `go mod tidy` reads no package under `testdata`, so the test file `fixture_modules_test.go` imports both and keeps them in this module's requirements; no build of the package itself links them.
+  Bazel builds strace from pinned source (`//bazel/tools:strace`) and gives it to the test as `LEGION_STRACE`.
+
 - `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the push that tells it of mail, the calls of session mail, the reference of a CI event, the read of its text and of stored messages, the form of a message that a session sends itself, the role service's send, its hand-over to a listener, its question to one who holds a role, and its chain request and answer) and imports the standard library alone.
   Fan-out's copy headers and bodies, gap entries and checkpoint values are generated from `packages/contracts`, with shared vectors that both languages read.
   `presence` writes presence records by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.

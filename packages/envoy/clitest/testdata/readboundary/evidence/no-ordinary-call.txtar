@@ -1,0 +1,4 @@
+# A case with no valid ordinary call cannot show that the trace sees a command's reads, and fails
+# UNKNOWN.
+! conformance read-boundary cmd/good -edit no-ordinary-call
+stdout 'Calls holds no ordinary call: UNKNOWN'

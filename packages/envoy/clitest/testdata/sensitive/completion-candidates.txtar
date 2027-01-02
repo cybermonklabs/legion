@@ -1,0 +1,17 @@
+# A valid completion request that prints its directive and no candidate fails.
+! conformance sensitive cmd/mutant -x main.mutant=directive-only
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-root '
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-enum '
+stdout 'a valid completion request printed no candidate before its directive, so it is not shown to complete'
+
+# A valid completion request that offers a word the tree does not declare fails.
+! conformance sensitive cmd/mutant -x main.mutant=lookup-candidate
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-nodesc-group '
+stdout 'it offers the candidates \["clitest-stored-secret" "ping"\], want the declared \["ping"\]'
+
+# A valid completion request that offers a word of a command's description, which the help
+# prints but the tree does not declare as a command, flag or value, fails.
+! conformance sensitive cmd/mutant -x main.mutant=prose-candidate
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-root '
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-flags '
+stdout 'it offers the candidates \["store"\], want the declared \["--format" "--help" "--quiet" "--verbose"\]'

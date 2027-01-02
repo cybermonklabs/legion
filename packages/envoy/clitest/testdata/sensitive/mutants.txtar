@@ -1,0 +1,29 @@
+# Each planted fault of sensitive mode fails SensitiveConformance in a child test.
+
+# The normal-mode calls run first: with a sensitive program as NormalBinary, the leak check is
+# not shown to see the token, and the case fails UNKNOWN.
+! conformance sensitive cmd/good -normal cmd/good
+stdout 'the normal program''s output shows neither the token nor its Go-quoted form, so the leak check is not shown to see the token there: UNKNOWN'
+
+# cobra's default help command answers an unknown topic with the root's help and exit 0.
+! conformance sensitive cmd/mutant -x main.mutant=cobra-help
+stdout '--- FAIL: TestChildConformance/sensitive-mode/help-topic '
+stdout 'help "t0k\\"n with space": exit 0, want 2'
+
+# cobra's __complete and __completeNoDesc answer a malformed request.
+! conformance sensitive cmd/mutant -x main.mutant=cobra-complete
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-flag-value '
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-nodesc-flag-value '
+stdout 'a completion request printed on standard error'
+
+# A refused completion request that exits 0 fails, though it prints no token.
+! conformance sensitive cmd/mutant -x main.mutant=completion-exit-0
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-unknown-at-root '
+stdout '--- FAIL: TestChildConformance/sensitive-mode/complete-nodesc-unknown-at-root '
+stdout 'exit 0, want 2'
+! stdout 'its output shows'
+
+# A refusal that names only the token's first space-separated word still leaks.
+! conformance sensitive cmd/mutant -x main.mutant=first-word
+stdout 'its output shows "t0k\\"n", from the token it was given'
+! stdout 'its output shows "t0k\\"n with space"'

@@ -1,0 +1,21 @@
+# An invalid SensitiveCase fails UNKNOWN before any fixture runs, and with no Endpoints the
+# existing Case.Server and Case.Env rules count contacts.
+
+! conformance sensitive cmd/good -edit server-and-endpoints
+stdout 'the case gives both Endpoints and Case.Server, and Endpoints replace Case.Server''s recorder: UNKNOWN'
+! stdout 'normal-mode'
+
+! conformance sensitive cmd/good -edit env-names-endpoint
+stdout 'Case.Env sets FIXTURE_URL, which an Endpoint sets to its recorder''s address; the harness does not choose between the two values: UNKNOWN'
+! stdout 'normal-mode'
+
+! conformance sensitive cmd/good -edit no-help-topic
+stdout 'no refused call plants the token as an unknown help topic: UNKNOWN'
+! stdout 'normal-mode'
+
+conformance sensitive cmd/good -edit recorder
+stdout '--- PASS: TestChildConformance/sensitive-mode '
+
+! conformance sensitive cmd/good -edit no-recorder
+stdout 'Case.Server is nil, so no request a typo makes can be counted: UNKNOWN'
+! stdout 'normal-mode'

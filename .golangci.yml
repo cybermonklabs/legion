@@ -6,12 +6,29 @@ linters:
   enable:
     - paralleltest
     - nolintlint
+    - forbidigo
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^os\.(Getenv|LookupEnv|Environ|ExpandEnv)$
+          msg: A program reads each setting through its settings accessor alone.
+        - pattern: ^syscall\.(Getenv|Environ)$
+          msg: A program reads each setting through its settings accessor alone.
     paralleltest:
       ignore-missing-subtests: true
     nolintlint:
       require-explanation: true
       allow-no-explanation: [staticcheck]
+  exclusions:
+    rules:
+      - linters: [forbidigo]
+        path-except: '^(packages/envoy/)?(serverentry|clitest/testdata/(baseline|cmd/good|cmd/mutant|cmd/normal|cmd/planted|command|environment|lint/forbidden|server/good|serverfixture))/[^/]+\.go$'
+      - linters: [forbidigo]
+        path: _test\.go$
+      - linters: [forbidigo]
+        path: ^(packages/envoy/)?serverentry/settings\.go$
+        text: os\.(LookupEnv|Environ)
 issues:
   max-issues-per-linter: 0
   max-same-issues: 0

@@ -1,0 +1,3 @@
+# An incomplete build declaration fails UNKNOWN.
+! conformance read-boundary cmd/good -edit no-go-command
+stdout 'Target\.GoCommand is empty, so the build is not declared: UNKNOWN'

@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+# gazelle:prefix github.com/sjawhar/legion/bazel/tools/stracebuild
+
+go_library(
+    name = "stracebuild_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/bazel/tools/stracebuild",
+    visibility = ["//visibility:private"],
+)
+
+go_binary(
+    name = "stracebuild",
+    embed = [":stracebuild_lib"],
+    visibility = ["//bazel/tools:__pkg__"],
+)
+
+go_test(
+    name = "stracebuild_test",
+    size = "small",
+    srcs = ["main_test.go"],
+    embed = [":stracebuild_lib"],
+)

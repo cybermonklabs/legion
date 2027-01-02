@@ -1,0 +1,3 @@
+# No strace on PATH fails UNKNOWN.
+! conformance read-boundary cmd/good -strace none
+stdout 'strace is not on PATH .*, so no call can be traced: UNKNOWN'

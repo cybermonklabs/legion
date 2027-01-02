@@ -1,3 +1,11 @@
+// Package clitest checks a command-line program against the CLI contract, from a Go test.
+//
+// Conformance runs the help, refusals and completion of an ordinary command tree.
+// SensitiveConformance checks that a program in sensitive mode prints no word that its caller
+// gave. ServerConformance checks a program that takes no commands, such as a serverentry server.
+// ReadBoundaryConformance traces a program on Linux and checks that it reads nothing until its
+// arguments are parsed. An input or a host that cannot prove conformance fails the test with
+// UNKNOWN; it never passes.
 package clitest
 
 import (
@@ -29,7 +37,10 @@ type Case struct {
 	Server   *Recorder
 }
 
-const runTimeout = time.Minute
+const (
+	runTimeout = time.Minute
+	groupPoll  = 10 * time.Millisecond
+)
 
 const (
 	positional   = "clitest-positional"
@@ -64,17 +75,22 @@ func newHarness(t *testing.T, bin string, c Case) *harness {
 	if err != nil {
 		t.Fatalf("clitest: %v", err)
 	}
+	h := newRunner(t, path, filepath.Base(bin), c.Env, []contactRecorder{c.Server})
+	h.commands, h.hidden = c.Commands, c.Hidden
+	return h
+}
+
+func newRunner(t *testing.T, path, name string, env []string, servers []contactRecorder) *harness {
+	t.Helper()
 	home := t.TempDir()
 	return &harness{
-		waits:    testwait.Context(t),
-		bin:      path,
-		name:     filepath.Base(bin),
-		dir:      home,
-		env:      append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, c.Env...),
-		outputs:  t.TempDir(),
-		server:   c.Server,
-		commands: c.Commands,
-		hidden:   c.Hidden,
+		waits:   testwait.Context(t),
+		bin:     path,
+		name:    name,
+		dir:     home,
+		env:     append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "TMPDIR=" + t.TempDir()}, env...),
+		outputs: t.TempDir(),
+		servers: servers,
 	}
 }
 
@@ -82,6 +98,13 @@ func (c Case) validate() error {
 	if len(c.Commands) == 0 {
 		return errors.New("Case.Commands lists no command, so there is nothing to check: UNKNOWN")
 	}
+	if err := c.validateServer(); err != nil {
+		return err
+	}
+	return c.validateCommands()
+}
+
+func (c Case) validateServer() error {
 	if c.Server == nil {
 		return errors.New("Case.Server is nil, so no request a typo makes can be counted: UNKNOWN")
 	}
@@ -91,6 +114,10 @@ func (c Case) validate() error {
 	}) {
 		return fmt.Errorf("Case.Env holds no value that names Case.Server's address %s, so no contact a run makes can be counted: UNKNOWN", addr)
 	}
+	return nil
+}
+
+func (c Case) validateCommands() error {
 	visible := map[string]bool{}
 	listed := map[string]bool{}
 	for _, list := range [][][]string{c.Commands, c.Hidden} {
@@ -132,9 +159,14 @@ type harness struct {
 	dir      string
 	env      []string
 	outputs  string
-	server   *Recorder
+	servers  []contactRecorder
 	commands [][]string
 	hidden   [][]string
+}
+
+type contactRecorder interface {
+	marks() (requests, connections int)
+	contactsSince(ctx context.Context, requests, connections int) ([]string, int, error)
 }
 
 func (h *harness) help(t *testing.T) {
@@ -364,7 +396,7 @@ func (h *harness) run(args ...string) result {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
-	requests, connections := h.server.marks()
+	marks := h.marks()
 	cmd := h.command(ctx, h.bin, args...)
 	inOwnGroup(cmd)
 	cmd.Stdout, cmd.Stderr = stdout.file, stderr.file
@@ -388,11 +420,32 @@ func (h *harness) run(args ...string) result {
 	default:
 		r.failed = err.Error()
 	}
-	r.requests, r.connections, err = h.server.contactsSince(h.waits, requests, connections)
+	r.requests, r.connections, err = h.contactsSince(marks)
 	if err != nil && r.failed == "" {
 		r.failed = fmt.Sprintf("the recorder's count after the run could not be read: %v: UNKNOWN", err)
 	}
 	return r
+}
+
+func (h *harness) marks() [][2]int {
+	marks := make([][2]int, len(h.servers))
+	for i, server := range h.servers {
+		marks[i][0], marks[i][1] = server.marks()
+	}
+	return marks
+}
+
+func (h *harness) contactsSince(marks [][2]int) ([]string, int, error) {
+	var requests []string
+	var connections int
+	for i, server := range h.servers {
+		got, count, err := server.contactsSince(h.waits, marks[i][0], marks[i][1])
+		if err != nil {
+			return nil, 0, err
+		}
+		requests, connections = append(requests, got...), connections+count
+	}
+	return requests, connections, nil
 }
 
 func (h *harness) command(ctx context.Context, path string, args ...string) *exec.Cmd {

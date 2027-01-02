@@ -1,0 +1,7 @@
+# In the dynamic, external link, a read planted at each site before parsing ends fails
+# ReadBoundaryConformance in a child test. The locations rotate over the sites from another
+# start than in the static link, so each location is planted in this link mode too.
+# Each site has a script of its own, and the scripts run in parallel.
+
+! conformance read-boundary cmd/planted -mode dynamic -x main.plant=init:etc
+stdout 'made calls beyond the baseline: .*openat /etc/clitest-fixture\.conf'

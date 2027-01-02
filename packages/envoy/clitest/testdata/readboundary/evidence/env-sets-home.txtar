@@ -1,0 +1,5 @@
+# A case whose Env sets a directory that the harness makes new for each call fails UNKNOWN, since
+# the harness would check the emptiness of a directory the program does not use.
+! conformance read-boundary cmd/good -edit env-sets-home
+stdout 'ReadBoundaryCase\.Env sets HOME, which the harness makes new and empty for each call and checks: UNKNOWN'
+! stdout 'baseline calls \('
