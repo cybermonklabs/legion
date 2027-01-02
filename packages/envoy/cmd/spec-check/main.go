@@ -232,3 +232,5 @@ func noSpecFile(j judged, err error) (string, bool) {
 	}
 	return "", false
 }
+
+func plantedBroken() int { return plantedUndefined }
