@@ -71,6 +71,7 @@ import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import type { AgentText } from "../refs/AgentName";
+import * as draftPartyReader from "../refs/draft-party-reader";
 import { loadDraftParties } from "../refs/draft-party-reader";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -3507,6 +3508,48 @@ test("a draft entering a channel that owes a mention is seeded in front of it", 
   } finally {
     view.unmount();
     createComment.mockRestore();
+  }
+});
+
+test("a Send pressed before the names are read puts the channel's mention in front of the draft", async () => {
+  const names = await loadDraftParties();
+  const loading = Promise.withResolvers<typeof names>();
+  const drawn = spyOn(draftPartyReader, "useDraftPartyReader").mockReturnValue(undefined);
+  const loaded = spyOn(draftPartyReader, "loadedDraftPartyReader").mockReturnValue(undefined);
+  const load = spyOn(draftPartyReader, "loadDraftParties").mockReturnValue(loading.promise);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const user = userEvent.setup();
+  const { rerender, view } = renderComposer({
+    agents: [planner, worker],
+    seedMentions: [workerMention],
+  });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("hello");
+    rerender({ agents: [planner, worker], seedMentions: [plannerMention] });
+    expect(field.value).toBe(`${workerLink} hello`);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    expect(createComment).not.toHaveBeenCalled();
+    await act(async () => {
+      loading.resolve(names);
+      await loading.promise;
+    });
+
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: `${plannerLink} ${workerLink} hello`, delivery: "steer" },
+        keyedAttempt
+      )
+    );
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+    load.mockRestore();
+    loaded.mockRestore();
+    drawn.mockRestore();
   }
 });
 
