@@ -1,5 +1,6 @@
 import { newSendKey } from "../../../lib/send-key";
 import { pageStorage, readEntry, removeEntry, shape } from "../../writes/tab-storage";
+import { resumesOnItsOwn } from "../../writes/write-storage";
 import type { RunPlace } from "../plan-card/run-api";
 import type { KeptRun } from "../plan-card/run-store";
 import type { RunLine } from "../plan-card/usePlanBar";
@@ -27,6 +28,7 @@ export interface PanelKept {
 export type PanelTakeOver = PanelAsk | PanelKept;
 
 export interface PanelState {
+  readonly draft?: string | undefined;
   readonly generation: number;
   readonly open: boolean;
   readonly taking: PanelTakeOver | undefined;
@@ -61,6 +63,7 @@ const placeShape = shape.record({
 const storedShape = shape.record({
   ask: shape.optional(
     shape.record({
+      at: shape.optional(shape.number),
       key: shape.string,
       level: shape.oneOf("deep", "fast", "standard"),
       line: shape.oneOf("ask", "do"),
@@ -81,7 +84,7 @@ const storedShape = shape.record({
   width: shape.oneOf("side", "wide"),
 });
 
-type StoredAsk = Omit<PanelAsk, "kind"> & { readonly login: string };
+type StoredAsk = Omit<PanelAsk, "kind"> & { readonly at: number; readonly login: string };
 
 let state: PanelState = CLOSED;
 
@@ -144,24 +147,30 @@ export function resumePanel(login: string): void {
   }
   const run = kept.run;
   const ask = run === undefined ? kept.ask : undefined;
+  const pressed = ask?.at;
+  const fresh =
+    ask !== undefined && pressed !== undefined && resumesOnItsOwn(pressed)
+      ? { ...ask, at: pressed }
+      : undefined;
   shows = run;
-  asking = ask;
+  asking = fresh;
   told({
+    draft: fresh === undefined ? ask?.words : undefined,
     generation: state.generation + 1,
     open: true,
     taking:
       run !== undefined
         ? { key: newSendKey(), kind: "run", run: { ...run, draft: "", typed: "" } }
-        : ask === undefined
+        : fresh === undefined
           ? undefined
           : {
-              key: ask.key,
+              key: fresh.key,
               kind: "ask",
-              level: ask.level,
-              line: ask.line,
-              mode: ask.mode,
-              place: ask.place,
-              words: ask.words,
+              level: fresh.level,
+              line: fresh.line,
+              mode: fresh.mode,
+              place: fresh.place,
+              words: fresh.words,
             },
     width: kept.width,
   });
@@ -196,9 +205,12 @@ export function askInPanel({
   shows = undefined;
   const key = newSendKey();
   asking =
-    signedIn === undefined ? undefined : { key, level, line, login: signedIn, mode, place, words };
+    signedIn === undefined
+      ? undefined
+      : { at: Date.now(), key, level, line, login: signedIn, mode, place, words };
   told({
     ...state,
+    draft: undefined,
     open: true,
     taking: { key, kind: "ask", level, line, mode, place, words },
   });
@@ -210,19 +222,25 @@ export function keepAtSide(run: KeptRun): void {
       ? undefined
       : { earlier: run.earlier ?? [], id: run.id, login: run.login, place: run.place };
   asking = undefined;
-  told({ ...state, open: true, taking: { key: newSendKey(), kind: "run", run } });
+  told({ ...state, draft: undefined, open: true, taking: { key: newSendKey(), kind: "run", run } });
 }
 
 export function newConversation(): void {
   shows = undefined;
   asking = undefined;
-  told({ ...state, generation: state.generation + 1, open: true, taking: undefined });
+  told({
+    ...state,
+    draft: undefined,
+    generation: state.generation + 1,
+    open: true,
+    taking: undefined,
+  });
 }
 
 export function closePanel(): void {
   shows = undefined;
   asking = undefined;
-  told({ ...state, open: false, taking: undefined });
+  told({ ...state, draft: undefined, open: false, taking: undefined });
 }
 
 export function widenPanel(): void {
