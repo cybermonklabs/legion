@@ -245,10 +245,8 @@ func declaringResolve(input reflect.Type) []reflect.Type {
 
 func (shape inputShape) readByHuma(facts OperationFacts) error {
 	switch {
-	case facts.Policy.Versions != OnlyV2 && !facts.HumaReadsV2:
-		return errors.New("its policy does not say OnlyV2, and nothing served its address before: /api/v1 has none of the codes that Huma's refusals take, so a new address is /api/v2's alone")
 	case facts.Policy.Undecoded:
-		return errors.New("its policy states Undecoded, which only an address that was served before takes")
+		return errors.New("its policy states Undecoded and OnlyV2, where Huma reads each request")
 	case facts.Generated:
 		return errors.New("it is generated, and its handler takes what the server's decoder read")
 	case facts.Huma.RequestBody != nil:

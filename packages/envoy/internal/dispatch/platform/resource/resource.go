@@ -48,8 +48,7 @@ var OffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.ValuePastBound, Code: apicode.CapExceeded},
 }
 
-// DecodedOffsetRefusals are those of an OffsetPage at an address that the server served before its
-// operation, whose requests the server's decoder goes on reading (app.Module's Served).
+// DecodedOffsetRefusals are those of an OffsetPage at /api/v1, whose requests the server's decoder reads.
 var DecodedOffsetRefusals = []apicode.Refusal{
 	{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidLimit},
 	{Condition: apicode.OffsetOutOfBounds, Code: apicode.InvalidOffset},
