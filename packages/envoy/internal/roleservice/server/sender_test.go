@@ -66,7 +66,7 @@ func TestASendThatTheServiceServesIsCountedByItsOutcome(t *testing.T) {
 	engine.Refuse(t.Context(), holder, native.RoleRefuseRequest{
 		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: held, Copy: page.Copies[0].Copy, Seq: page.Copies[0].Seq},
 		Reason:             native.DeadLetterReason{Kind: "unreadable"},
-	})
+	}, nil)
 	counts("publish.refused", seriesOf("session", "ended", "recipient_refused"))
 	engine = world.EngineOn(storetest.Around(world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
 		if call.Name == "Outcomes.Write" {

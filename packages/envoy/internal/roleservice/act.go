@@ -21,6 +21,12 @@ const ClockLimit = 10 * time.Second
 
 const answerAge = 10 * time.Second
 
+// StopWait is how long a call waits for the end of a stop. Its caller waits five seconds, and the call needs some of
+// them for the answer.
+const StopWait = 4 * time.Second
+
+const notePace = 200 * time.Millisecond
+
 // ErrListenerServes says that a listener serves the role. The program passes a send and a read of the
 // holder on to one.
 var ErrListenerServes = errors.New("a listener serves the role")
@@ -29,6 +35,14 @@ var (
 	errMoving = errors.New("nobody serves the role now")
 	errClock  = errors.New("the clocks of this replica and of a store are too far apart")
 )
+
+// A stop ends within seconds, and a group without a record stays without one until somebody writes it. So a call waits
+// for the first alone.
+type stopped struct{ group contracts.CutoffGroup }
+
+func (stopped) Error() string { return errMoving.Error() }
+
+func (stopped) Unwrap() error { return errMoving }
 
 type kept[T any] struct {
 	ask       func(ctx context.Context) (T, error)
@@ -80,6 +94,10 @@ func keptTime(ask func(ctx context.Context) (time.Time, error), now func() time.
 }
 
 func (k *kept[T]) read(ctx context.Context) (answer T, asked time.Time, clockOK bool, err error) {
+	return k.younger(ctx, answerAge)
+}
+
+func (k *kept[T]) younger(ctx context.Context, limit time.Duration) (answer T, asked time.Time, clockOK bool, err error) {
 	select {
 	case k.turn <- struct{}{}:
 		defer func() { <-k.turn }()
@@ -88,7 +106,7 @@ func (k *kept[T]) read(ctx context.Context) (answer T, asked time.Time, clockOK 
 	}
 	said := k.last.Load()
 	if said != nil {
-		if age := k.now().Sub(said.askedAt); age >= 0 && age < answerAge {
+		if age := k.now().Sub(said.askedAt); age >= 0 && age < limit {
 			return said.answer, said.askedAt, said.clockOK, nil
 		}
 	}
@@ -194,6 +212,8 @@ func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool
 		}
 	case group.Side == SideListener:
 		err = ErrListenerServes
+	case group.Side == SideMoving:
+		err = stopped{group.name}
 	default:
 		err = errMoving
 	}
@@ -203,4 +223,31 @@ func (e *Engine) beginOn(ctx context.Context, role rolelease.Role, usesTime bool
 	}
 	act, end := context.WithTimeout(ctx, ActLimit-e.now().Sub(asked))
 	return act, func() { end(); cancel() }, group, nil
+}
+
+// afterStop does an act, and does it again once a stop that it met is over. The second try finds what the first one
+// wrote, like the try of a caller that asks again.
+func afterStop[T any](ctx context.Context, e *Engine, act func() (T, error)) (T, error) {
+	waits, end := context.WithTimeout(ctx, e.stopWait)
+	defer end()
+	for {
+		answer, err := act()
+		stop, met := errors.AsType[stopped](err)
+		if !met || !e.stopEnds(waits, stop.group) {
+			return answer, err
+		}
+	}
+}
+
+func (e *Engine) stopEnds(ctx context.Context, group contracts.CutoffGroup) bool {
+	for ctx.Err() == nil {
+		if groups, _, _, err := e.groups.younger(ctx, notePace); err == nil && groups.named(group).Side != SideMoving {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(notePace):
+		}
+	}
+	return false
 }

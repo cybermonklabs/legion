@@ -992,9 +992,9 @@ func (r *orders) receipt(a *client, refuse bool) {
 	r.begin(a, what+" of "+c.Copy[:6], &ask, func(ctx context.Context, e *roleservice.Engine) func() {
 		var got native.RoleEndAnswer
 		if refuse {
-			got = e.Refuse(ctx, a.by, native.RoleRefuseRequest{RoleReceiptRequest: ask, Reason: native.DeadLetterReason{Kind: "agent_input_refused", Case: "unreadable"}})
+			got = e.Refuse(ctx, a.by, native.RoleRefuseRequest{RoleReceiptRequest: ask, Reason: native.DeadLetterReason{Kind: "agent_input_refused", Case: "unreadable"}}, noListener)
 		} else {
-			got = e.Receipt(ctx, a.by, ask)
+			got = e.Receipt(ctx, a.by, ask, noListener)
 		}
 		return func() {
 			r.judge(a, what, got.Result, native.RoleEndResultDone, ask.HolderEpoch, started)
