@@ -26,7 +26,7 @@ func main() {
 	replay := flag.Bool("replay", false, "run previous daemon storage tests after applying the candidate migrations")
 	static := flag.Bool("static", false, "check without PostgreSQL, and leave to --replay each index check that only the replay can make")
 	apply := flag.String("apply-migrations", "", "apply candidate migrations to the isolated test template given by the replay")
-	columns := flag.String("read-columns", "", "append the columns of the isolated test template given by the replay to this file")
+	columns := flag.String("read-columns", "", "append the columns and relations of the isolated test template given by the replay to this file")
 	records := flag.Bool("records", false, "check only that the candidate has the file of each accepted-migration record")
 	release := flag.Bool("release", false, "with --records: the candidate is a release of main, so a record whose file it lacks fails the check")
 	flag.Usage = func() {

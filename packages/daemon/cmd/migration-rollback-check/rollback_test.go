@@ -2929,7 +2929,8 @@ func TestTheReplayReadsTheColumnsOfEachUntouchedTemplateAsQuotedNames(t *testing
 // --read-columns, as the template hook runs it, on a PostgreSQL database that holds a table with a
 // live and a dropped column, a table with no column, a table in another schema, a view, an index and
 // a sequence. The file gets each live column of each table as its quoted schema, table and column,
-// each relation of any kind as its quoted schema and name, and nothing else.
+// each relation of any kind as its quoted schema and name, and nothing else, each line ending in a
+// newline, since the replay refuses a file whose last line has none.
 func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	t.Parallel()
 	testdb.RequireUnderBazel(t)
@@ -2970,7 +2971,11 @@ func TestTheReadColumnsHookWritesEachLiveColumnAndEachRelation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n")
+	lines, found := strings.CutSuffix(string(contents), "\n")
+	if !found {
+		t.Fatalf("migration-rollback-check --read-columns wrote %q, which does not end in a newline", contents)
+	}
+	got := strings.Split(lines, "\n")
 	slices.Sort(got)
 	want := []string{`"public" "empty"`, `"public" "kept"`, `"public" "kept" "id"`, `"public" "kept" "note"`, `"public" "kept_ids"`, `"public" "kept_mark"`, `"public" "kept_note"`, `"public" "kept_pkey"`, `"other" "remote"`, `"other" "remote" "value"`}
 	slices.Sort(want)
