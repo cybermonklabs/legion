@@ -91,7 +91,7 @@ func (c *Current) policyAge() float64 {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), policyAgeRead)
 	defer cancel()
-	head, err := c.loader.Revisions.PolicyIdentity(ctx)
+	head, err := c.loader.Revisions.PolicyIdentityBeside(ctx)
 	if err != nil || head.Revision != adopted || head.ValidatedRevision != adopted {
 		return math.NaN()
 	}

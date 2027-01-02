@@ -2,7 +2,7 @@ kind: Changed
 body: |-
   The auth service keeps Postgres connections of its own for the end of rights: one for a loss of access that
   Dispatch tells, one for the look that finds ended rights, one for its beat, and two for what a sign-in at the
-  Envoy hub reads and for `GET /healthz`. Count eight connections per pod beside the pool, three before. They open
+  Envoy hub reads, for `GET /healthz` and for the policy's age in `GET /metrics`. Count eight connections per pod beside the pool, three before. They open
   when they are first needed, and there is no setting for them. The pool itself holds ten connections where
   `BROKER_DATABASE_URL` names no `pool_max_conns`; before, the number of processors decided.
   Writing a token's mail path no longer takes the lock that the clean-up of tokens takes, since it changes none of
