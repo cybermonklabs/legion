@@ -419,9 +419,9 @@ function storedMatches(base, entry, bucket) {
 }
 
 // The candidates newest first, one per generation, each with its sources in the order to try them: the store's base
-// when its record matches the selected entry (the first bucket's, regional first, that lists the generation), then the
-// generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to the
-// next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
+// when its record matches the generation's entry in the bucket that the record names (tried as that bucket's source),
+// then the generation's entry in each bucket that lists it, regional first. An object failure in one source moves on to
+// the next. A generation that a readable index withdraws is no candidate. tryOrder puts them in the order to try.
 async function candidates({ backend, order, repo, repositoryId, engineHash, repoDir }) {
   const name = indexName(repo, repositoryId, engineHash);
   const indexes = [];
@@ -452,9 +452,9 @@ async function candidates({ backend, order, repo, repositoryId, engineHash, repo
     if (withdrawn(base.generation) || base.entry?.withdrawn) continue;
     const c = byGeneration.get(base.generation);
     if (c) {
-      const selected = c.sources[0];
-      if (storedMatches(base, selected.entry, selected.bucket))
-        c.sources.unshift({ ...selected, kind: "store", base });
+      const own = c.sources.find((s) => s.bucket === base.bucket);
+      if (own && storedMatches(base, own.entry, own.bucket))
+        c.sources.unshift({ ...own, kind: "store", base });
     } else if (storedMatches(base, base.entry, base.bucket))
       byGeneration.set(base.generation, {
         generation: base.generation,
