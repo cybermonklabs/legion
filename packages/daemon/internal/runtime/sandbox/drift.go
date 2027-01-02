@@ -576,6 +576,36 @@ func (r *Runtime) PodLacks(issue string, slot claim.Agent, role claim.Role) (str
 	return string(pod.UID), lack
 }
 
+func (r *Runtime) IssuePodSlots(issue string) ([]claim.Agent, bool) {
+	own, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil, false
+	}
+	building := r.turnHeld(own)
+	name, _ := r.issueSandbox(issue)
+	building = building || r.turnHeld(name)
+	s, err := r.storedSandbox(name)
+	if err != nil || s == nil {
+		return nil, building
+	}
+	if pod := r.storedPod(name); r.livePod(s, pod) {
+		return agentSlotsOf(pod.Spec), false
+	}
+	if coming := agentSlotsOf(s.Spec.PodTemplate.Spec); s.mode() != modeSuspended && slices.ContainsFunc(coming, claim.IsPodPlace) {
+		return coming, false
+	}
+	return nil, building
+}
+
+func agentSlotsOf(pod corev1.PodSpec) []claim.Agent {
+	built := builtRoles(pod)
+	slots := make([]claim.Agent, len(built))
+	for i, role := range built {
+		slots[i] = slotOf(role)
+	}
+	return slots
+}
+
 func podLack(pod *corev1.Pod, slot claim.Agent, role claim.Role) runtime.PodLack {
 	built := builtRoles(pod.Spec)
 	return runtime.PodLacks(func(name claim.Role) bool { return len(lackedRoles(built, []claim.Role{name})) > 0 }, slot, role)

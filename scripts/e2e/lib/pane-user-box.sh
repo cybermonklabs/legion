@@ -139,7 +139,7 @@ EOF
   chmod 0755 "$legion_binary" "$(dirname "$legion_binary")/legiond"
   note "legion is $legion_binary, with legiond beside it, built from the disposable checkout $root"
 
-  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *\n' "$daemon_user" "$pane_account" "$legion_binary" \
+  printf '%s ALL=(%s) NOPASSWD:SETENV: %s worker-shim *, %s pane-host *\n' "$daemon_user" "$pane_account" "$legion_binary" "$legion_binary" \
     >"$sudoers_file"
   chmod 0440 "$sudoers_file"
   visudo -c >>"$evidence/logs/sudoers.log" 2>&1 ||

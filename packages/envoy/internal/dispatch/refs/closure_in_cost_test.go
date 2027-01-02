@@ -47,20 +47,17 @@ func TestTheLinkStatementsJoinsKeepTheRowsTheyRead(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		words, changed, value := "body", "changed_revision", "1"
-		switch item {
-		case ItemAsk:
+		words := "body"
+		if item == ItemAsk {
 			words = "question"
-		case ItemMessage:
-			changed, value = "made_at", "now()"
 		}
 		steps = append(steps,
 			step{"create 60 " + tables.items + " of JOIN-1 and one of each other issue", `
 				insert into ` + tables.items + ` (id, issue_key, author, ` + words + `)
 				select md5('join-' || n)::uuid, 'JOIN-' || greatest(n - 59, 1), '{"kind":"user","id":"alice"}', 'Item ' || n from generate_series(1, 160) n`},
 			step{"write their blocks", `
-				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, ` + changed + `, changed_at)
-				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', ` + value + `, now() from ` + tables.items + ` x`},
+				insert into ` + tables.blocks + ` (` + tables.item + `, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
+				select x.id, 'b1', '` + string(item) + `/' || x.id || '#b1', 0, 'paragraph', 'sha', 'Block', 1, now() from ` + tables.items + ` x`},
 			link(item.BlockKind(), `'`+string(item)+`/' || md5('join-' || n)::uuid`))
 		fences[item.BlockKind()] = "x.id = b." + tables.item + " offset 0)"
 	}

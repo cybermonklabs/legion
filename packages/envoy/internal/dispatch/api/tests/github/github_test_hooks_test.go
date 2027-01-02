@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	dispatchgithub "github.com/sjawhar/envoy/internal/dispatch/github"
 )
 
 func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
@@ -24,6 +25,20 @@ func TestGitHubAuthorityHooksAreAbsentWithoutTestHooks(t *testing.T) {
 		response := apitest.DispatchRequest(t, handler, target.method, target.path, nil, "alice")
 		if response.Code != http.StatusNotFound {
 			t.Fatalf("disabled hook %s: %d", target.path, response.Code)
+		}
+	}
+}
+
+func TestTheReadClaimHookEndsEachClaimOnce(t *testing.T) {
+	t.Parallel()
+	rig := newSnippetAuthorityRig(t, "PUBLIC")
+	if _, won, err := dispatchgithub.Claim(t.Context(), rig.database.Pool, apitest.SnippetRepository, "file"); err != nil || !won {
+		t.Fatalf("claim a read: %t %v", won, err)
+	}
+	for _, want := range []int{http.StatusNoContent, http.StatusNotFound} {
+		response := apitest.DispatchRequest(t, rig.handlers[0], http.MethodPost, "/api/v1/github/_test/age", map[string]string{"kind": "read_claim"}, "alice")
+		if response.Code != want {
+			t.Errorf("the hook that ends the claims answers %d %s, want %d", response.Code, response.Body, want)
 		}
 	}
 }

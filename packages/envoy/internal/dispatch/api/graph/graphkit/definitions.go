@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -216,92 +215,11 @@ func defineFailure(failed *reviewer.ModelError) string {
 	return "the model gave no definition: the model's provider answered " + answered
 }
 
-func sideQuestionFrame(id, writer, question string) systemFrame {
-	return systemFrame{
-		id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
-	}
-}
-
-const SideQuestionClaimBound = 2 * dispatchenvoy.CallWindow
-
-const SideQuestionClaimable = `(question_owed or
-	(side_question_claimed_at is not null and side_question_claimed_at + $3::interval <= now()))`
-
-type SideQuestionClaim struct {
-	id, writer, question string
-	at                   time.Time
-	protected            access.ProtectedProjects
-}
-
-func (s *Server) ClaimSideQuestion(ctx context.Context, id string) (SideQuestionClaim, error) {
-	claim := SideQuestionClaim{id: id}
-	err := s.Deps.Store.Pool.QueryRow(ctx, `
-		with `+access.HiddenProjectsCTE+`, `+access.LimitedPeopleCTE+`
-		update definitions set question_owed = false, side_question_claimed_at = clock_timestamp()
-		where id = $1::uuid and agent_answer is null and created_at + $2::interval > now()
-		  and `+SideQuestionClaimable+`
-		returning coalesce(writer, ''), coalesce(agent_question, ''), side_question_claimed_at,
-		  `+access.ProtectedProjectsSQL("definitions.subject_project", "definitions.owner", "definitions.target_project_keys", "definitions.copied_project_keys")+`,
-		  `+access.LoginProjectsSQL("array[public.user_threads_login(definitions.person)]", "definitions.subject_project"),
-		id, conversationkit.IntervalOf(core.SideQuestionWait), conversationkit.IntervalOf(SideQuestionClaimBound)).
-		Scan(&claim.writer, &claim.question, &claim.at, &claim.protected.Keys, &claim.protected.Undecided, &claim.protected.Login)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return claim, nil
-	}
-	if err != nil {
-		return SideQuestionClaim{}, fmt.Errorf("claim definition %s's side question: %w", id, err)
-	}
-	return claim, nil
-}
-
-const SettleUnsentSideQuestionSet = `question_owed = false, side_question_claimed_at = null,
-			writer = case when agent_answer is null then null else writer end,
-			agent_question = case when agent_answer is null then null else agent_question end`
-
-const settleSentSideQuestionSQL = `update definitions set side_question_claimed_at = null
-	where id = $1::uuid and side_question_claimed_at = $2`
-
-func (s *Server) SettleSideQuestion(claim SideQuestionClaim, sent bool) error {
-	ctx, cancel := context.WithTimeout(conversationkit.Of(s.Server).PostContext(), dispatchenvoy.CallWindow)
-	defer cancel()
-	if sent {
-		_, err := s.Deps.Store.Pool.Exec(ctx, settleSentSideQuestionSQL, claim.id, claim.at)
-		return err
-	}
-	_, err := s.Deps.Store.Pool.Exec(ctx, `update definitions set `+SettleUnsentSideQuestionSet+`
-		where id = $1::uuid and side_question_claimed_at = $2`, claim.id, claim.at)
-	return err
-}
-
-func (s *Server) ResumeSideQuestion(ctx, sending context.Context, id string) error {
-	send, cancel := context.WithTimeout(sending, dispatchenvoy.CallWindow)
-	defer cancel()
-	deadline, _ := send.Deadline()
-	claiming, stopClaiming := context.WithDeadline(ctx, deadline)
-	defer stopClaiming()
-	claim, err := s.ClaimSideQuestion(claiming, id)
-	if err != nil || claim.at.IsZero() {
-		return err
-	}
-	if core.SweepStopped(ctx) {
-		return cmp.Or(ctx.Err(), core.ErrSweepCutoff)
-	}
-	frame := sideQuestionFrame(id, claim.writer, claim.question)
-	frame.protected = claim.protected
-	err = s.sendSystemFrame(send, frame)
-	if err != nil {
-		slog.Warn("dispatch: send a definition's side question", append([]any{"definition", id, "session", claim.writer}, apirefusal.LogFields(err)...)...)
-	}
-	if err := s.SettleSideQuestion(claim, err == nil); err != nil {
-		return core.OwnTime(fmt.Errorf("settle definition %s's side question: %w", id, err))
-	}
-	return nil
-}
-
 type systemFrame struct {
-	id, body, writer, key, mode string
-	expects                     contracts.ExpectsReply
-	protected                   access.ProtectedProjects
+	id, body, writer, key, mode, project string
+	private                              bool
+	expects                              contracts.ExpectsReply
+	protected                            access.ProtectedProjects
 }
 
 func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
@@ -309,14 +227,13 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 		return errors.New("no listener reaches the writer session")
 	}
 	target := "session:" + frame.writer
-	message := model.Message{
-		ID: frame.id, Author: conversationkit.ReviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC(),
-		Deliveries: []model.MessageDelivery{},
+	question := model.Comment{
+		ID: frame.id, DirectSessionID: &frame.writer, Author: conversationkit.ReviewerActor, Body: frame.body, CreatedAt: time.Now().UTC(),
+		Mentions: []model.Mention{{Target: target, Delivery: frame.mode, SessionID: &frame.writer}},
 	}
 	encoded, err := json.Marshal(model.DeliveryFrame{
-		Event: conversationkit.MessageEvent(message, model.MessageCreated, conversationkit.ReviewerActor,
-			conversationkit.MessageReplyThread{}.Payload(message, model.ReferenceChanges{})),
-		Delivery: model.FrameDelivery{Attempt: 1, Mode: frame.mode},
+		Event:    model.Event{Type: model.CommentCreated.Type(), Actor: conversationkit.ReviewerActor, Payload: core.DirectPostPayloadOf(question)},
+		Delivery: model.FrameDelivery{Attempt: 1, CommentID: frame.id, Mode: frame.mode, Target: target},
 	})
 	if err != nil {
 		return fmt.Errorf("encode the frame: %w", err)
@@ -327,7 +244,7 @@ func (s *Server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.Deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
-		ExpectsReply: frame.expects,
+		ExpectsReply: frame.expects, Project: frame.project, Private: frame.private,
 	})
 	return err
 }

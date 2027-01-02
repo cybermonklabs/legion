@@ -16,7 +16,6 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`ten-pods`|The pod is replaced ten times, each time after its agent got the message about the task and before it read the task|Each launch is announced with one message, and the agent does its task in the eleventh pod|
 |`no-report`|The implementer ends its turn with an open task, no report and no declared wait, and does so again when it is asked|It is asked once, within 5 seconds, and its architect gets one message; after a third such turn nobody gets another one|
 |`task-start`|The agent reads its task, reads it twice more while the daemon is stopped, and asks again after its report|Each reading gives the same text, and the last one says that no task is ready|
-
 |`busy`|The plan has two tasks for one implementer; in one turn it reports the first one and runs eight more commands of 6 seconds, while a person writes to it|Both the message of the person and the message of the second task stand in that turn, before a later call or answer of it; the second task is launched once, and the first one keeps its one report|
 |`busy-held`|The control of `busy`: the message of the second task is held until the turn has ended|The judge of `busy` must say that the message is missing in that turn|
 |`next-task`|Dispatch takes the report of the first task, and its answer is lost until the agent has started the second one|The first start after the message gives the second task, while the report of the first one still waits for its answer on the disk|
@@ -24,6 +23,10 @@ The issue texts are in `scripts/e2e/agent-tasks-texts/`, and `scripts/e2e/agent-
 |`cancelled`|The report of a task is refused and stays saved, and the message about its launch stays in Envoy; the task is cancelled and planned again, and then both come|The new task has one launch and the report of that launch, and nothing else starts|
 |`pause`|The project is paused during a turn; the agent goes on, reports its first task, and the second one is ready for five minutes|In the pause there is no launch and no message about a task; after it the second task is launched once|
 |`pause-kept`|The control of `pause`: the run notes an end of the pause and does not order it|The judge of `pause` must say that the second task did not start|
+|`live-child`|The agent starts a process that leaves its process group and takes no request to end, and only the agent program is killed while that process writes the time into a file five times each second|That process writes on after the end of the agent program; the work has one more launch, which comes after the last line of that process, and the task has a report|
+|`live-child-unseen`|The control of `live-child`: the run also starts such a process beside the agents, where the launcher does not see it, and that one writes on after the kill|The judge of `live-child` must say that the launch came while a process still ran|
+|`idle`|The plan has a task for the implementer `one`, then one for the implementer `two`, and then a second one for `one`|The message about each task of `one` starts a turn of `one` within a minute, before its first turn and after at least 30 seconds without one; that turn gets the task, which has one launch and a report|
+|`idle-dropped`|The control of `idle`: Envoy confirms the message about each of the two tasks of `one`, and nobody gets it for five minutes, in which `one` runs|The judge of `idle` must say both times that `one` stays idle|
 
 `busy` prints for each of the two messages whether it stood in the turn.
 When the daemon sent the message of the second task only after the turn, the result names the cause: the daemon gives an agent no new launch while it is in a turn.
@@ -41,7 +44,7 @@ The other cases hold for one issue each and can run side by side.
 The run starts the daemon, ends its pause and ends its fault also when it breaks off.
 When somebody else has paused the project, the run exits 2 and leaves that pause as it is.
 
-The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes and `pause-kept` 3 hours.
+The sums of the limits in the script are the longest times of the new cases: `busy` 3 hours 50 minutes, `busy-held` 3 hours, `next-task` 4 hours, `told-by-others` 2 hours 15 minutes, `cancelled` 5 hours 12 minutes, `pause` 3 hours 51 minutes, `pause-kept` 3 hours, `live-child` 3 hours 30 minutes, `live-child-unseen` 2 hours 31 minutes, `idle` 4 hours 30 minutes and `idle-dropped` 6 hours 40 minutes.
 
 ## What a run does not show
 
@@ -73,6 +76,23 @@ Repeat such a run.
 - In `cancelled`, the cancellation ends the agent program, so the launcher sends the late report and not the agent.
   The architect gives the new task another name, so no run shows a second attempt under the same name.
   A late report that leaves the disk before the run has read its answer gives UNKNOWN.
+
+- In `live-child`, the end of the agent program makes the launcher's own process for that agent end every other process of it.
+  It first asks each one to end, and it kills those that are left about two seconds later.
+  So the process outlives the agent program only for these seconds, and no run shows a launch that waits for minutes.
+  The run prints how long the process wrote on, and a run in which it did not outlive the agent program exits 2.
+  The run kills the first process that the launcher started for the agent.
+  For Claude Code that is the ACP adapter and not `claude` itself, which can live on until the launcher ends it.
+  So the run measures how long the process outlives the adapter.
+
+- The second agent of `live-child` is the agent program that starts after the kill, with the same role and the same conversation.
+  Dispatch gives no time for the start of a launch, only for its end.
+  The daemon saves the next launch of a task only after it has saved the end of the launch before.
+  So the run exits 0 only when that end is not earlier than the last line of the process, and it exits 2 when the end is earlier or is not there.
+  The end is a time of the daemon's clock, and the last line is a time of the pod's clock.
+  The run exits 1 when it saw the launch, or the daemon sent the message about it, before that last line.
+
+- `live-child-unseen` shows that the judge sees a launch that came too early, and not that the launcher would miss a process of an agent.
 
 - A commit that `told-by-others` did not push is not seen.
 

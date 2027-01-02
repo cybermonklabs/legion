@@ -21,7 +21,7 @@ func TestEveryWrittenEmbeddingRowCarriesItsProject(t *testing.T) {
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: embedder})
 	issue := apitest.CreateInteractionIssue(t, handler, project, "A labelled issue", "Body text.")
 	apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to window."}, "alice")
-	apitest.CreateIssueMessage(t, handler, issue.Key, map[string]any{"body": "A message to window."}, "alice")
+	baseIssueMessage(t, database, issue.Key, "alice", "A message to window.")
 	apitest.CreateIssueAsk(t, handler, issue.Key, "A question to window?")
 	testserver.UploadSearchDocument(t, handler, issue.Key, "notes.md", "A document to window.\n")
 	loose := testserver.CreateProjectDocument(t, handler, project, "Design notes", "# Design notes\n\nA passage to window.\n")

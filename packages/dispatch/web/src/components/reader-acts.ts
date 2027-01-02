@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
 
-import { watchFocusLeaving } from "../features/shell/roving";
+import { watchFocusLeaving } from "../lib/roving";
 
 export const READER_ACTS = ["keydown", "pointerdown", "wheel", "touchstart"] as const;
 

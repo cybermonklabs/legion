@@ -152,14 +152,19 @@ func (e *Engine) RecordDefect(ctx context.Context, tx pgx.Tx, issue record.Issue
 	if err != nil {
 		return err
 	}
-	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
-		"Legion recorded defect %d of %s at head %s: the %s's failure names work already on main, which no return can take back. %s The next change of %s carries it; withdraw it with withdraw_defect where it is no defect.",
-		id, issue.Key, head, role, strings.TrimSpace(text), issue.Key)}); err != nil {
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "defect-reported", Role: claim.RoleArchitect,
+		Reason: defectRecordedWords(id, issue.Key, head, role, text)}); err != nil {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a defect of the change was recorded", "issue", issue.Key, "defect", id, "role", role,
 		"phase", issue.Phase, "generation", issue.Generation)
 	return nil
+}
+
+func defectRecordedWords(id int64, issue, head string, role claim.Role, text string) string {
+	return fmt.Sprintf(
+		"Legion recorded defect %d of %s at head %s: the %s's failure names work already on main, which no return can take back. %s The next change of %s carries it; withdraw it with withdraw_defect where it is no defect.",
+		id, issue, head, role, strings.TrimSpace(text), issue)
 }
 
 func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, id string, place record.TaskPlace, to phase.Phase,

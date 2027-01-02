@@ -26,6 +26,9 @@ const (
 
 	TypeLauncherAdmission       = "launcher_admission"
 	TypeLauncherAdmissionAnswer = "launcher_admission_answer"
+
+	TypeLauncherTaskWaits       = "launcher_task_waits"
+	TypeLauncherTaskWaitsAnswer = "launcher_task_waits_answer"
 )
 
 // The programs of a run that the launcher speaks to itself: Claude Code and Codex, each behind its
@@ -37,12 +40,13 @@ const (
 	AgentProgramOhMyPi     = "oh-my-pi"
 )
 
-// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact
-// and LauncherAdmission.
+// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn, LauncherCompact,
+// LauncherAdmission and LauncherTaskWaits.
 const (
 	LauncherOrderCancelTurn = "cancel-turn"
 	LauncherOrderCompact    = "compact"
 	LauncherOrderAdmission  = "admission"
+	LauncherOrderTaskWaits  = "task-waits"
 )
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
@@ -61,27 +65,32 @@ const LauncherExitConversationUnknown = -4
 // empty in a pod that mounts none. NewTries is how many times in a row the launcher tries again
 // after a model error.
 //
+// Effort is how much the model thinks, in the program's own words, and is empty for the program's own
+// choice. ModelGateway is where the program reaches its model, for a program that takes it from the order.
+//
 // Beside are the commands of programs that run beside the agent and join it as ACP clients (package
 // legionacp). They run outside the role's namespaces, start again when they end, and end with the run.
 //
 // CallLimits says when the launcher cancels a turn because of a call in it that has not ended.
 type LauncherAgentOrder struct {
-	Program        string               `json:"program"`
-	Issue          string               `json:"issue,omitempty"`
-	Role           string               `json:"role"`
-	RoleType       string               `json:"roleType"`
-	Directory      string               `json:"directory"`
-	Conversation   string               `json:"conversation,omitempty"`
-	Executable     string               `json:"executable,omitempty"`
-	Model          string               `json:"model,omitempty"`
-	RoleTextFile   string               `json:"roleTextFile,omitempty"`
-	PluginDirs     []string             `json:"pluginDirs,omitempty"`
-	ToolServers    []LauncherToolServer `json:"toolServers,omitempty"`
-	SkillInstaller string               `json:"skillInstaller,omitempty"`
-	ProviderEnvDir string               `json:"providerEnvDir,omitempty"`
-	NewTries       int                  `json:"newTries,omitempty"`
-	Beside         [][]string           `json:"beside,omitempty"`
-	CallLimits     LauncherCallLimits   `json:"callLimits,omitzero"`
+	Program        string                `json:"program"`
+	Issue          string                `json:"issue,omitempty"`
+	Role           string                `json:"role"`
+	RoleType       string                `json:"roleType"`
+	Directory      string                `json:"directory"`
+	Conversation   string                `json:"conversation,omitempty"`
+	Executable     string                `json:"executable,omitempty"`
+	Model          string                `json:"model,omitempty"`
+	Effort         string                `json:"effort,omitempty"`
+	ModelGateway   *LauncherModelGateway `json:"modelGateway,omitempty"`
+	RoleTextFile   string                `json:"roleTextFile,omitempty"`
+	PluginDirs     []string              `json:"pluginDirs,omitempty"`
+	ToolServers    []LauncherToolServer  `json:"toolServers,omitempty"`
+	SkillInstaller string                `json:"skillInstaller,omitempty"`
+	ProviderEnvDir string                `json:"providerEnvDir,omitempty"`
+	NewTries       int                   `json:"newTries,omitempty"`
+	Beside         [][]string            `json:"beside,omitempty"`
+	CallLimits     LauncherCallLimits    `json:"callLimits,omitzero"`
 }
 
 // LauncherCallLimits is how long a tool call, a tool call that waits for a subagent or a job, and a call
@@ -90,6 +99,16 @@ type LauncherCallLimits struct {
 	ToolSeconds  int `json:"toolSeconds,omitempty"`
 	WaitSeconds  int `json:"waitSeconds,omitempty"`
 	ModelSeconds int `json:"modelSeconds,omitempty"`
+}
+
+// LauncherModelGateway is a server of models at URL. The program gets its key from one of two files, which
+// the order names as the role sees them. TokenFile holds the key, which can change while the program runs.
+// CommandFile holds a shell command that prints the key: it is one of the start's private files, and the
+// program runs it again while it runs.
+type LauncherModelGateway struct {
+	URL         string `json:"url"`
+	TokenFile   string `json:"tokenFile,omitempty"`
+	CommandFile string `json:"commandFile,omitempty"`
 }
 
 type LauncherToolServer struct {
@@ -278,6 +297,24 @@ type LauncherCompactAnswer struct {
 	Error     *LauncherOrderError `json:"error,omitempty"`
 }
 
+// LauncherTaskWaits says that Envoy took the daemon's notice that Launch waits for the agent of Session. The
+// agent's own Envoy plugin can deliver that notice, so the launcher does not always see it. It treats the
+// launch as one that it heard of itself: a turn that the agent ends by itself without a start of that launch
+// gets one question about it, and the next such turn names it as silent.
+type LauncherTaskWaits struct {
+	ID         string             `json:"id"`
+	Generation uint64             `json:"generation"`
+	Session    string             `json:"session"`
+	Launch     LauncherTaskLaunch `json:"launch"`
+}
+
+// LauncherTaskWaitsAnswer has either Heard or an Error.
+type LauncherTaskWaitsAnswer struct {
+	ID    string              `json:"id"`
+	Heard *bool               `json:"heard,omitempty"`
+	Error *LauncherOrderError `json:"error,omitempty"`
+}
+
 // LauncherAdmission orders the agent's runner of Generation to close or open its turn admission, or
 // asks for it. Legion's daemon closes it before it suspends the actor, and opens it after the resume or
 // when it calls the suspend off. While it is closed the agent starts no turn and takes no new message;
@@ -361,6 +398,8 @@ func (LauncherCompact) FrameType() string          { return TypeLauncherCompact 
 func (LauncherCompactAnswer) FrameType() string    { return TypeLauncherCompactAnswer }
 func (LauncherAdmission) FrameType() string        { return TypeLauncherAdmission }
 func (LauncherAdmissionAnswer) FrameType() string  { return TypeLauncherAdmissionAnswer }
+func (LauncherTaskWaits) FrameType() string        { return TypeLauncherTaskWaits }
+func (LauncherTaskWaitsAnswer) FrameType() string  { return TypeLauncherTaskWaitsAnswer }
 
 func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
 	type plain LauncherCancelTurn
@@ -390,6 +429,16 @@ func (f LauncherAdmission) MarshalJSON() ([]byte, error) {
 func (f LauncherAdmissionAnswer) MarshalJSON() ([]byte, error) {
 	type plain LauncherAdmissionAnswer
 	return marshalFrame(TypeLauncherAdmissionAnswer, plain(f))
+}
+
+func (f LauncherTaskWaits) MarshalJSON() ([]byte, error) {
+	type plain LauncherTaskWaits
+	return marshalFrame(TypeLauncherTaskWaits, plain(f))
+}
+
+func (f LauncherTaskWaitsAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherTaskWaitsAnswer
+	return marshalFrame(TypeLauncherTaskWaitsAnswer, plain(f))
 }
 
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
@@ -441,6 +490,8 @@ func (f LauncherStart) validateAgent() error {
 		return malformed(fmt.Sprintf("directory %q is not an absolute path", order.Directory))
 	case order.ProviderEnvDir != "" && !filepath.IsAbs(order.ProviderEnvDir):
 		return malformed(fmt.Sprintf("providerEnvDir %q is not an absolute path", order.ProviderEnvDir))
+	case order.ModelGateway != nil && (order.ModelGateway.TokenFile == "") == (order.ModelGateway.CommandFile == ""):
+		return malformed("modelGateway carries not exactly one of tokenFile and commandFile")
 	case order.NewTries < 0:
 		return malformed(fmt.Sprintf("newTries is %d", order.NewTries))
 	case min(order.CallLimits.ToolSeconds, order.CallLimits.WaitSeconds, order.CallLimits.ModelSeconds) < 0:
@@ -540,6 +591,20 @@ func (f LauncherAdmissionAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_admission_answer error code is %q", ErrMalformedFrame, f.Error.Code)
 	}
 	return nil
+}
+
+func (f LauncherTaskWaits) Validate() error {
+	if err := validateAgentRequest(TypeLauncherTaskWaits, f.ID, f.Generation, f.Session); err != nil {
+		return err
+	}
+	if !f.Launch.whole() {
+		return fmt.Errorf("%w: launcher_task_waits has a launch that lacks a field", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherTaskWaitsAnswer) Validate() error {
+	return validateOrderAnswer(TypeLauncherTaskWaitsAnswer, f.ID, "heard", f.Heard, f.Error)
 }
 
 func validateOrderAnswer(kind, id, field string, outcome *bool, failure *LauncherOrderError) error {

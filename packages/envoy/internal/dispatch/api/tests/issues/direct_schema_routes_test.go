@@ -69,6 +69,8 @@ var directSchemaRoutes = []string{
 	"POST /api/v2/comments/{id}/replies",
 	"POST /api/v2/issues/{key}/messages",
 	"POST /api/v2/agents/{session_id}/messages",
+	"POST /api/v2/agents/{session_id}/comments",
+	"POST /api/v2/comments/{id}/direct-replies",
 	"PATCH /api/v2/messages/{id}",
 	"POST /api/v2/messages/{id}/replies",
 	"POST /api/v2/broadcasts",
