@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -200,7 +201,7 @@ func TestOnlyADeploymentWithoutABusHasNoOwners(t *testing.T) {
 	require.NotErrorIs(t, unreachable, roombus.ErrOwnerGone)
 }
 
-//nolint:paralleltest // it publishes and asks before the client finds its frozen socket cut, about 2 s after the freeze.
+//nolint:paralleltest // it publishes and asks before the client finds its frozen socket cut, about 2 s after the freeze, and it reads every goroutine of the process.
 func TestAFrozenServerHoldsNoPublishAndNoAsk(t *testing.T) {
 	_, url := testnats.Start(t)
 	proxy := testnats.StartProxy(t, url, testnats.ProxySmallClientWindow())
@@ -212,14 +213,28 @@ func TestAFrozenServerHoldsNoPublishAndNoAsk(t *testing.T) {
 	for range 40 {
 		a.bus.PublishRelay(big)
 	}
-	testwait.Eventually(t, "a write to the frozen socket to hold the connection's lock", func() bool {
-		read := make(chan struct{})
+	require.True(t, a.bus.Connected(), "the large publishes waited until the client left the frozen connection")
+	read := make(chan struct{}, 1)
+	readUnderTheLock := func() (reader uint64) {
+		started := make(chan uint64, 1)
 		go func() {
+			started <- goroutinetest.ID()
 			a.rooms.MaxPayload()
-			close(read)
+			read <- struct{}{}
 		}()
-		_, answered := testwait.Within(read, 50*time.Millisecond)
-		return !answered
+		return <-started
+	}
+	reader := readUnderTheLock()
+	testwait.Until(t, "a write to the frozen socket to hold the connection's lock", func() (held struct{ Writing, Waiting bool }, holds bool) {
+		require.True(t, a.bus.Connected(), "the client left the frozen connection before a write to it was seen to hold its lock")
+		select {
+		case <-read:
+			reader = readUnderTheLock()
+		default:
+		}
+		_, held.Writing = goroutinetest.AnyWaitsAt(".(*natsWriter).flush(", "IO wait", ".(*natsWriter).flush(")
+		_, held.Waiting = goroutinetest.WaitsIn(reader, "sync.RWMutex.RLock", ".(*Conn).MaxPayload")
+		return held, held.Writing && held.Waiting
 	})
 	for n := range 2000 {
 		a.bus.PublishRelay(roombus.Relay{Room: document, Generation: 1, Head: uint64(n)})

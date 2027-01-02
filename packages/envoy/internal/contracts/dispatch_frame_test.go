@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -94,7 +95,7 @@ func TestDispatchPlanProjectionKeepsVisibleTaskInputs(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &fields); err != nil {
 		t.Fatal(err)
 	}
-	projected, err := ProjectableDispatchEvent("plan.recorded").Apply(json.RawMessage(raw), fields, func(project string) bool { return project == "PUB" }, nil, nil)
+	projected, err := ProjectableDispatchEvent("plan.recorded").Apply(json.RawMessage(raw), fields, func(project string) bool { return project == "PUB" }, nil, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func TestDispatchPlanProjectionKeepsVisibleTaskInputs(t *testing.T) {
 		if err := json.Unmarshal([]byte(invalid), &fields); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ProjectableDispatchEvent("plan.recorded").Apply(json.RawMessage(invalid), fields, func(string) bool { return true }, nil, nil); err == nil {
+		if _, err := ProjectableDispatchEvent("plan.recorded").Apply(json.RawMessage(invalid), fields, func(string) bool { return true }, nil, nil, nil); err == nil {
 			t.Fatalf("invalid plan target was accepted: %s", invalid)
 		}
 	}
@@ -169,7 +170,7 @@ func TestEveryReferenceEventProjectsItsNamedItems(t *testing.T) {
 				}
 				projected, err := ProjectableDispatchEvent(event.kind).Apply(original, fields,
 					func(project string) bool { return project != "PRIV" || authorized }, func() bool { return authorized },
-					func() bool { return authorized })
+					func() bool { return authorized }, func(DispatchReference) bool { return authorized })
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -210,15 +211,16 @@ func TestEveryReferenceEventProjectsItsNamedItems(t *testing.T) {
 	}
 }
 
-func TestAnItemWithoutAProjectIsNamedOnlyToAReaderOfEverything(t *testing.T) {
+func TestAnItemWithoutAProjectIsNamedOnlyToAReaderWhoSeesIt(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name  string
-		every bool
-		want  []string
+		name string
+		sees []string
+		want []string
 	}{
-		{"a reader who misses a project", false, []string{"PUB-1"}},
-		{"a reader of everything", true, []string{"known-projectless", "old-file", "old-ask", "PUB-1"}},
+		{"a reader who sees none of them", nil, []string{"PUB-1"}},
+		{"a reader who sees one of them", []string{"old-ask"}, []string{"old-ask", "PUB-1"}},
+		{"a reader who sees each", []string{"known-projectless", "old-file", "old-ask"}, []string{"known-projectless", "old-file", "old-ask", "PUB-1"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var fields map[string]json.RawMessage
@@ -227,7 +229,7 @@ func TestAnItemWithoutAProjectIsNamedOnlyToAReaderOfEverything(t *testing.T) {
 				t.Fatal(err)
 			}
 			projected, err := ProjectableDispatchEvent("message.created").Apply(stored, fields,
-				func(project string) bool { return project == "PUB" }, func() bool { return test.every }, func() bool { return test.every })
+				func(project string) bool { return project == "PUB" }, nil, nil, func(item DispatchReference) bool { return slices.Contains(test.sees, item.ID) })
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -259,7 +261,7 @@ func TestReferenceProjectionRejectsMalformedMetadata(t *testing.T) {
 	t.Parallel()
 	for _, raw := range []string{`{}`, `["not-an-item"]`, `[{"kind":"artifact","id":"file","project":[]}]`} {
 		fields := map[string]json.RawMessage{"references_changed": json.RawMessage(raw)}
-		if _, err := ProjectableDispatchEvent("message.created").Apply(nil, fields, func(string) bool { return true }, nil, nil); err == nil {
+		if _, err := ProjectableDispatchEvent("message.created").Apply(nil, fields, func(string) bool { return true }, nil, nil, nil); err == nil {
 			t.Fatalf("malformed references were accepted: %s", raw)
 		}
 	}
@@ -280,7 +282,7 @@ func TestAReferenceGoesWhenAnyOfItsFieldsNamesAHiddenProject(t *testing.T) {
 		{"every field names a visible project", `{"kind":"block","id":"PUB-2/artifact/plan#b1","issue_key":"PUB-2","ref":"dispatch://PUB/artifact/plan#b1","project":"PUB"}`, true},
 	} {
 		fields := map[string]json.RawMessage{"references_changed": json.RawMessage(`[` + row.entry + `]`)}
-		if _, err := ProjectableDispatchEvent("message.created").Apply(json.RawMessage(`{}`), fields, func(project string) bool { return project == "PUB" }, nil, nil); err != nil {
+		if _, err := ProjectableDispatchEvent("message.created").Apply(json.RawMessage(`{}`), fields, func(project string) bool { return project == "PUB" }, nil, nil, nil); err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
 		if _, stays := fields["references_changed"]; stays != row.stays {
@@ -298,7 +300,7 @@ func TestAReviewOfAVisibleDocumentLosesOnlyItsHiddenParentIssue(t *testing.T) {
 			if err := json.Unmarshal([]byte(stored), &fields); err != nil {
 				t.Fatal(err)
 			}
-			got, err := ProjectableDispatchEvent(kind).Apply(json.RawMessage(stored), fields, func(asked string) bool { return asked == project }, nil, nil)
+			got, err := ProjectableDispatchEvent(kind).Apply(json.RawMessage(stored), fields, func(asked string) bool { return asked == project }, nil, nil, nil)
 			if err != nil || string(got) != want {
 				t.Errorf("%s for a reader of %s: %q, %v, want %q", kind, project, got, err, want)
 			}

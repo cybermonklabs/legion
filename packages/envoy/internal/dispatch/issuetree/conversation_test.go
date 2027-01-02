@@ -3,7 +3,6 @@ package issuetree
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,189 +11,16 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-const (
-	conversationScaleIssue = "CONV-1"
-	conversationScaleReads = 30
-	conversationScaleAgent = `{"kind":"session","id":"scale-agent"}`
-)
+const conversationPostRowsPerNode = 4
 
-type conversationScale struct {
-	name                 string
-	personEvery, chain   int
-	listed, agentThreads int
-	firstBound           time.Duration
-}
-
-var (
-	agentThreadsScale  = conversationScale{name: "agent threads", personEvery: 10, listed: 800, agentThreads: 900, firstBound: time.Second}
-	personThreadsScale = conversationScale{name: "person threads with a thread of 100 levels", personEvery: 1, chain: 100,
-		listed: 5400, agentThreads: 0, firstBound: 200 * time.Millisecond}
-)
-
-func seedConversationScale(t *testing.T, ctx context.Context, tx pgx.Tx, scale conversationScale) {
-	t.Helper()
-	exec := func(what, sql string, args ...any) {
-		t.Helper()
-		if _, err := tx.Exec(ctx, sql, args...); err != nil {
-			t.Fatalf("%s: %v", what, err)
-		}
-	}
-	exec("turn jit off", `set local jit = off`)
-	exec("the project", `insert into projects (key, name, default_assignee) values ('CONV', 'Conversation scale', 'alice')`)
-	exec("the issues", `insert into issues (key, project_key, number, title, created_by, rank)
-		select 'CONV-' || n, 'CONV', n, 'Issue ' || n, '{"kind":"user","id":"alice"}'::jsonb, lpad(n::text, 8, '0')
-		from generate_series(1, 51) n`)
-	exec("the roots", fmt.Sprintf(`create temp table conversation_roots on commit drop as
-		select n, gen_random_uuid() as id, case when n %% 4 = 0 then 'message' else 'comment' end as kind,
-			(case when n %% %d = 0 then '{"kind":"user","id":"alice"}' else '%s' end)::jsonb as author,
-			timestamptz '2026-12-01 00:00:00+00' + n * interval '1 minute' as at
-		from generate_series(1, 1000) n`, scale.personEvery, conversationScaleAgent))
-	exec("the root comments", `insert into comments (id, issue_key, author, body, created_at)
-		select id, $1, author, 'Root ' || n || repeat(' words', 24), at from conversation_roots where kind = 'comment'`, conversationScaleIssue)
-	exec("the root messages", `insert into messages (id, issue_key, author, body, created_at)
-		select id, $1, author, 'Root ' || n || repeat(' words', 24), at from conversation_roots where kind = 'message'`, conversationScaleIssue)
-	exec("the comment replies", `insert into comments (issue_key, author, body, created_at, reply_to)
-		select $1, $2::jsonb, 'Reply ' || k || repeat(' words', 24), r.at + k * interval '1 second', r.id
-		from conversation_roots r cross join generate_series(1, 4) k where r.kind = 'comment'`, conversationScaleIssue, conversationScaleAgent)
-	exec("the message replies", `insert into messages (issue_key, author, body, created_at, in_reply_to)
-		select $1, $2::jsonb, 'Reply ' || k || repeat(' words', 24), r.at + k * interval '1 second', r.id
-		from conversation_roots r cross join generate_series(1, 4) k where r.kind = 'message'`, conversationScaleIssue, conversationScaleAgent)
-	exec("a thread of many levels", `with chain as (
-			select n, gen_random_uuid() as id from generate_series(1, $2::int) n
-		), root as (
-			select id, at from conversation_roots where n = 1
-		)
-		insert into comments (id, issue_key, author, body, created_at, reply_to)
-		select chain.id, $1, '{"kind":"user","id":"alice"}'::jsonb, 'Level ' || chain.n || repeat(' words', 24),
-			root.at + interval '50 seconds' + chain.n * interval '10 milliseconds',
-			coalesce((select above.id from chain above where above.n = chain.n - 1), root.id)
-		from chain cross join root`, conversationScaleIssue, scale.chain)
-	exec("the issue's requirements and checks", `create temp table conversation_nodes on commit drop as
-		with requirements as (
-			select gen_random_uuid()::text as id, p.kind as parent_kind, p.id::text as parent_id,
-				p.at + interval '30 seconds' + k * interval '1 second' as at, row_number() over (order by p.n, k) as n
-			from (select * from conversation_roots where author->>'kind' = 'user' order by n limit 100) p
-			cross join generate_series(1, 2) k
-		)
-		select id, 'requirement'::text as kind, parent_kind, parent_id, at, null::text as serves from requirements
-		union all
-		select gen_random_uuid()::text, 'check', 'requirement', id, at + interval '10 seconds', id from requirements where n <= 100`)
-	exec("the other issues' requirements and checks", `create temp table conversation_others on commit drop as
-		select gen_random_uuid()::text as id, case when n % 3 = 0 then 'check' else 'requirement' end as kind,
-			'CONV-' || (2 + n % 50) as issue, timestamptz '2026-12-01 00:00:00+00' + n * interval '1 second' as at
-		from generate_series(1, 50000) n`)
-	exec("the nodes' rows", `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
-		select kind, id, kind, 'project', 'proposed', '{}'::jsonb, at, $1::jsonb, 0, 'CONV' from conversation_nodes
-		union all
-		select kind, id, kind, 'project', 'proposed', '{}'::jsonb, at, $1::jsonb, 0, 'CONV' from conversation_others`, conversationScaleAgent)
-	exec("the nodes' tuples", `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select n.kind, n.id, v.kind, v.to_kind, v.to_id, n.at, $2::jsonb, 0, true
-		from conversation_nodes n cross join lateral (values
-			('of_issue', 'issue', $1::text), ('part_of', n.parent_kind, n.parent_id), ('text', 'value', 'A spec line of ' || n.id),
-			('rank', 'value', 'a0'), ('state', 'value', 'proposed'), ('visibility', 'value', 'project'), ('project', 'value', 'CONV')
-		) v(kind, to_kind, to_id)
-		union all
-		select n.kind, n.id, v.kind, v.to_kind, v.to_id, n.at, $2::jsonb, 0, true
-		from conversation_nodes n cross join lateral (values
-			('serves', 'requirement', n.serves), ('when', 'value', 'pre-merge'), ('run', 'value', 'go test ./...'),
-			('negative_control', 'value', 'Break the export and see the check fail.')
-		) v(kind, to_kind, to_id)
-		where n.kind = 'check'
-		union all
-		select o.kind, o.id, v.kind, v.to_kind, v.to_id, o.at, $2::jsonb, 0, true
-		from conversation_others o cross join lateral (values
-			('of_issue', 'issue', o.issue), ('part_of', 'issue', o.issue), ('text', 'value', 'Another issue''s line ' || o.id),
-			('state', 'value', 'proposed'), ('visibility', 'value', 'project'), ('project', 'value', 'CONV')
-		) v(kind, to_kind, to_id)`, conversationScaleIssue, conversationScaleAgent)
-	for _, table := range []string{"comments", "messages", "asks", "graph_nodes", "graph_tuples"} {
-		exec("analyze "+table, "analyze "+table)
-	}
-}
-
-func conversationScaleSource(tx pgx.Tx) *StoreSource {
-	return NewStoreSource(tx, conversationScaleIssue, model.Actor{Kind: "user", ID: "alice"}, model.Viewer{Person: "alice", Open: true, Sees: []string{"CONV"}})
-}
-
-func percentile(sorted []time.Duration, percent int) time.Duration {
-	return sorted[min(len(sorted)*percent/100, len(sorted)-1)]
-}
-
-//nolint:paralleltest // it times reads in wall-clock time, which parallel tests' load on the same server would stretch.
-func TestConversationReadsAnIssueOfAgentThreadsInTime(t *testing.T) {
-	readConversationScaleInTime(t, agentThreadsScale)
-}
-
-//nolint:paralleltest // it times reads in wall-clock time, which parallel tests' load on the same server would stretch.
-func TestConversationReadsAnIssueOf5000PersonPostsInTime(t *testing.T) {
-	readConversationScaleInTime(t, personThreadsScale)
-}
-
-func readConversationScaleInTime(t *testing.T, scale conversationScale) {
-	t.Helper()
-	db := storetest.Open(t)
-	ctx := t.Context()
-	tx, err := db.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback(ctx)
-	seedConversationScale(t, ctx, tx, scale)
-	source := conversationScaleSource(tx)
-	read := func(after *displaymodel.IssueTreeEnd) (ConversationPage, time.Duration) {
-		t.Helper()
-		start := time.Now()
-		page, err := source.Conversation(ctx, after, ConversationLimit, keepConversationText)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := json.Marshal(page.Nodes); err != nil {
-			t.Fatal(err)
-		}
-		return page, time.Since(start)
-	}
-	first, _ := read(nil)
-	if first.Listed != scale.listed || first.AgentThreads != scale.agentThreads || len(first.Nodes) != ConversationLimit {
-		t.Fatalf("the first page lists %d nodes with %d agent threads and holds %d, want %d, %d and %d",
-			first.Listed, first.AgentThreads, len(first.Nodes), scale.listed, scale.agentThreads, ConversationLimit)
-	}
-	var late *displaymodel.IssueTreeEnd
-	seen := len(first.Nodes)
-	for page := first; page.Listed > len(page.Nodes); {
-		last := page.Nodes[len(page.Nodes)-1]
-		late = &displaymodel.IssueTreeEnd{Kind: last.Kind, ID: last.ID}
-		page, _ = read(late)
-		seen += len(page.Nodes)
-	}
-	if seen != scale.listed {
-		t.Fatalf("the pages hold %d nodes, want %d", seen, scale.listed)
-	}
-	var took [2][]time.Duration
-	for range conversationScaleReads {
-		for index, after := range []*displaymodel.IssueTreeEnd{nil, late} {
-			_, elapsed := read(after)
-			took[index] = append(took[index], elapsed)
-		}
-	}
-	for index, name := range []string{"first page", "last page"} {
-		slices.Sort(took[index])
-		p50, p90 := percentile(took[index], 50), percentile(took[index], 90)
-		bound := time.Second
-		if index == 0 {
-			bound = scale.firstBound
-		}
-		t.Logf("%s, %s: reads=%d p50=%s p90=%s", scale.name, name, len(took[index]), p50, p90)
-		if p90 > bound {
-			t.Errorf("%s, %s: p90 %s, past the bound of %s", scale.name, name, p90, bound)
-		}
-	}
-}
-
-func TestTheConversationWalkReadsTuplesByIndex(t *testing.T) {
+func TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	ctx := t.Context()
@@ -203,14 +29,15 @@ func TestTheConversationWalkReadsTuplesByIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	seedConversationScale(t, ctx, tx, personThreadsScale)
+	seedConversationScale(t, ctx, tx, conversationTreeScale)
 	source := conversationScaleSource(tx)
 	statement := func(sql string) explaintest.Statement {
-		return explaintest.Statement{SQL: sql, Args: []any{source.issue, source.actor, source.viewer, nil, nil, ConversationLimit}}
+		return explaintest.Statement{SQL: sql, Args: []any{source.issue, source.actor, source.viewer}}
 	}
+	budget := float64(conversationPostRowsPerNode * conversationTreeScale.listed)
 	check := func(tb testing.TB, mode string, plan json.RawMessage) {
 		tb.Helper()
-		for _, relation := range []string{"graph_tuples", "graph_nodes"} {
+		for _, relation := range []string{"graph_tuples", "graph_nodes", "comments", "messages"} {
 			if explaintest.SeqScansRelation(tb, plan, relation) {
 				tb.Errorf("under %s the walk scans all of %s:\n%s", mode, relation, explaintest.Outline(tb, plan))
 			}
@@ -221,7 +48,7 @@ func TestTheConversationWalkReadsTuplesByIndex(t *testing.T) {
 				strings.Contains(scan.Cond, "'issue'") {
 				issueTuples = true
 			}
-			if scan.Relation == "graph_tuples" && strings.Contains(scan.Cond, "from_id") && strings.Contains(scan.Cond, "'rank'") {
+			if scan.Relation == "graph_tuples" && strings.Contains(scan.Cond, "from_id") && strings.Contains(scan.Cond, "'"+graphstore.AttributePlace+"'") {
 				rankTuples = true
 			}
 		}
@@ -229,12 +56,29 @@ func TestTheConversationWalkReadsTuplesByIndex(t *testing.T) {
 			tb.Errorf("under %s the walk reads the tuples into the issue by no index of tuples into a node:\n%s", mode, explaintest.Outline(tb, plan))
 		}
 		if !rankTuples {
-			tb.Errorf("under %s the walk reads the ranks by no index of a node's own tuples:\n%s", mode, explaintest.Outline(tb, plan))
+			tb.Errorf("under %s the walk reads the places by no index of a node's own tuples:\n%s", mode, explaintest.Outline(tb, plan))
+		}
+		var posts float64
+		for _, read := range explaintest.ScanReads(tb, plan) {
+			if read.Relation == "comments" || read.Relation == "messages" || read.Relation == "asks" {
+				posts += read.RowsRead
+			}
+		}
+		if posts > budget {
+			tb.Errorf("under %s the walk reads %.0f rows of posts for a tree of %d nodes in an issue of %d items, past %.0f:\n%s",
+				mode, posts, conversationTreeScale.listed, conversationScaleItems, budget, explaintest.Outline(tb, plan))
 		}
 	}
 	controls := map[string]string{
 		"its issue read by an expression": strings.ReplaceAll(conversationWalk, `t.to_kind = 'issue' and t.to_id = $1`, `t.to_kind || '' = 'issue' and t.to_id = $1`),
-		"its rank read by an expression":  strings.ReplaceAll(conversationWalk, `v.kind = 'rank'`, `v.kind || '' = 'rank'`),
+		"its place read by an expression": strings.ReplaceAll(conversationWalk, `v.kind = 'place'`, `v.kind || '' = 'place'`),
+		"its replies read by an expression": strings.ReplaceAll(conversationWalk, `from comments r where r.reply_to = `,
+			`from comments r where coalesce(r.reply_to, r.answers) = `),
+	}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "json"))
+		t.Logf("the walk's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "text"))
+		check(t, mode, plan)
 	}
 	for name, unindexed := range controls {
 		if unindexed == conversationWalk {
@@ -242,13 +86,10 @@ func TestTheConversationWalkReadsTuplesByIndex(t *testing.T) {
 		}
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		plan := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "json"))
-		t.Logf("the walk's plan under %s:\n%s", mode, explaintest.ExplainBuffered(t, ctx, tx, statement(conversationWalk), mode, "text"))
-		check(t, mode, plan)
 		for name, unindexed := range controls {
 			control := json.RawMessage(explaintest.ExplainBuffered(t, ctx, tx, statement(unindexed), mode, "json"))
 			explaintest.RequireControlFails(t, "the walk with "+name+" under "+mode, "the control",
-				"a read of the tuples by their index from one by another path", control,
+				"a read of the tree by its indexes from one by another path", control,
 				func(tb testing.TB) { check(tb, mode, control) })
 		}
 	}
@@ -298,7 +139,7 @@ func seedRankedConversation(t *testing.T, ctx context.Context, tx pgx.Tx) map[st
 		ids[n.name] = n.id
 		exec("the node "+n.name, `insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
 			values ($1, $2, $1, 'project', 'proposed', '{}'::jsonb, $3, $4::jsonb, 0, 'CONV')`, n.kind, n.id, start.Add(n.at), conversationScaleAgent)
-		for _, value := range [][2]string{{"text", "The line " + n.name + "."}, {"rank", n.rank}, {"state", "proposed"}, {"visibility", "project"}, {"project", "CONV"}} {
+		for _, value := range [][2]string{{"text", "The line " + n.name + "."}, {graphstore.AttributePlace, n.rank}, {"state", "proposed"}, {"visibility", "project"}, {"project", "CONV"}} {
 			tuple(n.kind, n.id, value[0], "value", value[1], true)
 		}
 		tuple(n.kind, n.id, "of_issue", "issue", conversationScaleIssue, true)
@@ -309,7 +150,7 @@ func seedRankedConversation(t *testing.T, ctx context.Context, tx pgx.Tx) map[st
 	}
 	tuple("requirement", ids["moved"], "part_of", "comment", ids["other"], false)
 	tuple("requirement", ids["moved"], "part_of", "comment", ids["post"], true)
-	tuple("requirement", ids["moved"], "rank", "value", "b", true)
+	tuple("requirement", ids["moved"], graphstore.AttributePlace, "value", "b", true)
 	return ids
 }
 
@@ -370,6 +211,41 @@ func TestConversationOrdersNodesByRankOnEveryPage(t *testing.T) {
 		if !slices.Equal(got, order) {
 			t.Fatalf("pages of %d read %v, want %v", limit, got, order)
 		}
+	}
+}
+
+func TestTheConversationAsksForTheWriterOnlyOfAStateThatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	ctx := t.Context()
+	var ids map[string]string
+	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
+		ids = seedRankedConversation(t, ctx, tx)
+		if _, err := tx.Exec(ctx, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('requirement', $1, 'state', 'value', 'gone', statement_timestamp(), $2::jsonb, 0)`, ids["r1"], conversationScaleAgent); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update graph_nodes set state = 'gone' where kind = 'requirement' and id = $1`, ids["r1"])
+		return err
+	}); err != nil {
+		t.Fatalf("seed a requirement that its writer withdrew: %v", err)
+	}
+	storetest.LeaveWritersToEvents(t, db, graphstore.AttributeState)
+	storetest.HideRowsWithoutWriters(t, db)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	viewer := model.Viewer{Person: "alice", Open: true, Sees: []string{"CONV"}}
+	gone := []conversationRow{{kind: graphstore.KindRequirement, id: ids["r1"], aboveKind: graphstore.KindComment, aboveID: ids["post"]}}
+	server := NewStoreSource(db.Pool, conversationScaleIssue, alice, viewer)
+	if _, err := server.conversationNodes(ctx, gone, keepConversationText); err == nil || !strings.Contains(err.Error(), storetest.HiddenWriterAsked) {
+		t.Errorf("the conversation read by the server, which sees the state: %v, want it to ask for the writer", err)
+	}
+	request := NewStoreSource(storetest.Request(t, db).Pool, conversationScaleIssue, alice, viewer)
+	nodes, err := request.conversationNodes(store.WithViewer(ctx, store.Viewer{Person: "alice", Sees: []string{"CONV"}}), gone, keepConversationText)
+	if err != nil {
+		t.Fatalf("the conversation read by a reader who does not see the state: %v, want no question for its writer", err)
+	}
+	if nodes[0].State != stateRejected {
+		t.Errorf("a gone requirement whose last state the reader does not see is %s, want %s", nodes[0].State, stateRejected)
 	}
 }
 

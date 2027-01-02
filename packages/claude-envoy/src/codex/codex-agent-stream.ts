@@ -77,10 +77,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     string,
     { readonly path: string; readonly source: AgentStreamHistorySource<unknown> }
   >()
-  const hold = new WorkHold((plan, subagents) => {
+  const hold = new WorkHold((plan, subagents, kept) => {
     const listed = new Set(subagents.map(({ id }) => id))
     for (const id of childRecords.keys()) if (!listed.has(id)) childRecords.delete(id)
-    publisher.setPlan(framesSubject(), plan)
+    publisher.setPlan(framesSubject(), plan, kept)
     publisher.setSubagents(
       framesSubject(),
       subagents.map((subagent) => {
@@ -89,12 +89,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           ? subagent
           : { ...subagent, transcriptCursor: childPages.cursor(record.path, record.source) }
       }),
+      kept,
     )
   })
   const hostStarted = now()
-  const work = new CodexWork({ publish: hold.publish, startedAt: options.startedAt ?? hostStarted })
+  const processStarted = options.startedAt ?? hostStarted
+  const work = new CodexWork({ publish: hold.publish, startedAt: processStarted })
   let children: ChildFollowers | undefined
   let firstRead: (() => void) | undefined
+  let earlierEnded = false
   const childEvent = (id: string, event: CodexTranscriptEvent): void => {
     if (control.stopped) return
     try {
@@ -155,6 +158,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     children?.follow([])
     children = undefined
     firstRead = undefined
+    earlierEnded = false
     drawing.forget()
     toolFacts.clear()
     childRecords.clear()
@@ -167,6 +171,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   return {
     event(event, read, owner) {
       if (control.stopped || (owner !== undefined && owner !== rollout)) return
+      if (!earlierEnded && "at" in event && event.at >= processStarted) {
+        earlierEnded = true
+        publisher.turnEnded(framesSubject())
+      }
       try {
         work.event(event)
       } catch (error) {
@@ -175,12 +183,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (firstRead === undefined) children?.follow(work.listed())
       toolFacts.event(event)
       drawing.event(event, read)
+      if (event.kind === "turn-started" || event.kind === "turn-ended") {
+        publisher.turnEnded(framesSubject())
+      }
     },
     attachRollout(next, codexHome) {
       if (control.stopped) return () => undefined
       work.reset()
       hold.release()
-      const read = hold.hold()
+      const read = hold.holdFirstRead()
       forget()
       firstRead = read
       publisher.resetConversation()
@@ -217,6 +228,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
         if (rollout !== next) return
         children?.follow(work.listed())
         firstRead = undefined
+        if (!earlierEnded) publisher.turnEnded(framesSubject())
+        earlierEnded = true
         read()
       }
     },

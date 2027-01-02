@@ -6,7 +6,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
 import { stubFailedCopy } from "../../__tests__/clipboard";
-import { jump, realClock } from "../../__tests__/fake-clock";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import {
   keptLongAgo,
   keptTab,
@@ -14,18 +14,31 @@ import {
   sameKeyRetryWords,
 } from "../../__tests__/kept-sends-harness";
 import { watchMoves } from "../../__tests__/laid-out-rows";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import { keptWriteOf } from "../../__tests__/reloaded-write";
 import { answerSends } from "../../__tests__/send-answers";
 import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import {
+  ApiError,
+  api,
+  askHandOnRequest,
+  claimReleaseRequest,
+  type WriteBounds,
+  type WriteMethod,
+} from "../../api/client";
 import { composerSend, heldSends } from "../conversation/held-sends";
 import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
+import { writesOf } from "./useWrites";
+import { defineWriteKind, plainWrite } from "./write-kind";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
-import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import type { Writes } from "./write-store";
 import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
+
+pressEachControlAtItsOwnPlace();
 
 function indicatorWrite(
   writes: Writes,
@@ -41,7 +54,10 @@ function indicatorWrite(
 }
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" });
+const verdict = new ApiError(409, {
+  code: "STATUS_REFUSED",
+  error: "the status cannot change now",
+});
 
 function mountIndicator(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
@@ -428,6 +444,35 @@ test("a focus the reader took out of the indicator stays where they took it as t
   }
 });
 
+test("an Enter just after a stopped change landed late sends no other change", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const attempt = Promise.withResolvers<void>();
+    const sent: string[] = [];
+    indicatorWrite(writes, ONE, "PATCH", () => {
+      sent.push(ONE);
+      return Promise.reject(verdict);
+    });
+    indicatorWrite(writes, TWO, "PATCH", () => attempt.promise);
+    await settle();
+    await jump(SEND_DEADLINE_MS);
+    act(() => screen.getByRole("button", { name: "Stop trying" }).focus());
+    await user.keyboard("{Enter}");
+    await tick(5_000);
+    attempt.resolve();
+    await settle();
+    const retry = screen.getByRole("button", { name: "Retry" });
+    expect(retry).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(sent).toEqual([ONE]);
+
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(sent).toEqual([ONE, ONE]);
+  });
+});
+
 test("a press that leaves the indicator drawn keeps the focus in it, in the same row first", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -465,6 +510,15 @@ test("a press that leaves the indicator drawn keeps the focus in it, in the same
     await settle();
     expect(within(indicator).queryByText(/CORE-2/)).not.toBeInTheDocument();
     expect(firstStop).toHaveFocus();
+
+    const stopping = () => writes.rows().map((row) => row.status === "late" && row.stopping);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(stopping(), "a second Enter stopped the next change").toEqual([false]);
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(stopping()).toEqual([true]);
   } finally {
     unmount();
     stopBlurring();
@@ -499,6 +553,162 @@ test("a Discard pressed by pointer that takes its row away moves the focus to no
   } finally {
     unmount();
   }
+});
+
+const ONE = "CORE-1 set to done";
+const TWO = "CORE-2 set to done";
+
+async function twoRefusedRows(
+  writes: Writes,
+  again: () => Promise<unknown>
+): Promise<{ attempts: string[]; row: (label: string) => ReturnType<typeof within> }> {
+  const attempts: string[] = [];
+  for (const label of [ONE, TWO]) {
+    indicatorWrite(writes, label, "PATCH", () => {
+      attempts.push(label);
+      const first = attempts.filter((sent) => sent === label).length === 1;
+      return first ? Promise.reject(verdict) : again();
+    });
+  }
+  await settle();
+  const indicator = screen.getByTestId("pending-writes");
+  const row = (label: string) =>
+    within(
+      within(indicator)
+        .getByText(new RegExp(`^Not saved: ${label}`))
+        .closest("li") as HTMLElement
+    );
+  return { attempts, row };
+}
+
+async function onPageOnFakeClock(
+  body: (user: UserEvent, writes: Writes) => Promise<void>
+): Promise<void> {
+  jest.useFakeTimers();
+  const stopBlurring = emulateChromiumFocusFixup();
+  const { unmount, writes } = mountOnPage();
+  try {
+    await body(userOnFakeClock(), writes);
+  } finally {
+    unmount();
+    stopBlurring();
+    realClock();
+  }
+}
+
+test("Enter pressed twice on one row's Retry sends no other change until a second has passed", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.resolve(undefined));
+    const next = row(TWO).getByRole("button", { name: "Retry" });
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    expect(next).toHaveFocus();
+
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO, ONE]);
+
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO, ONE, TWO]);
+  });
+});
+
+test("Enter pressed twice on one row's Discard takes that change away and sends no other", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.resolve(undefined));
+    const next = row(TWO).getByRole("button", { name: "Retry" });
+    act(() => row(ONE).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    expect(next).toHaveFocus();
+
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO]);
+    expect(next).toBeInTheDocument();
+  });
+});
+
+test("a Retry refused again sends again at once, and another row's Discard waits out the second for a like press alone", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(
+      writes,
+      () => new Promise((_, reject) => setTimeout(() => reject(verdict), 150))
+    );
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+    await tick(150);
+    await settle();
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(attempts).toEqual([ONE, TWO, ONE, ONE]);
+
+    const discard = row(TWO).getByRole("button", { name: "Discard" });
+    act(() => discard.focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(discard).toBeInTheDocument();
+
+    await user.keyboard(" ");
+    await settle();
+    expect(screen.queryByText(new RegExp(TWO))).not.toBeInTheDocument();
+    expect(attempts).toEqual([ONE, TWO, ONE, ONE]);
+  });
+});
+
+test("a second Enter after a Retry never discards the change it retried", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { row } = await twoRefusedRows(writes, () => Promise.reject(verdict));
+    act(() => row(ONE).getByRole("button", { name: "Retry" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    const discard = row(ONE).getByRole("button", { name: "Discard" });
+    act(() => discard.focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(discard).toBeInTheDocument();
+
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+  });
+});
+
+test("Enter on one row's Discard and again on the next row's Discard takes the first change away alone", async () => {
+  await onPageOnFakeClock(async (user, writes) => {
+    const { attempts, row } = await twoRefusedRows(writes, () => Promise.resolve(undefined));
+    const next = row(TWO).getByRole("button", { name: "Discard" });
+    act(() => row(ONE).getByRole("button", { name: "Discard" }).focus());
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(ONE))).not.toBeInTheDocument();
+
+    act(() => next.focus());
+    await tick(150);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(next).toBeInTheDocument();
+
+    await tick(1_000);
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(screen.queryByText(new RegExp(TWO))).not.toBeInTheDocument();
+    expect(attempts).toEqual([ONE, TWO]);
+  });
 });
 
 test("a write that lands by itself, or is refused, while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async () => {
@@ -666,7 +876,7 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
 
     const indicator = await screen.findByTestId("pending-writes");
     expect(
-      within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
+      within(indicator).getByText("Not saved: CORE-1 set to done — the status cannot change now")
     ).toBeTruthy();
     expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
@@ -681,6 +891,22 @@ test("a refused write names Dispatch's reason in a line that is no alert, and Re
     unmount();
     patchIssue.mockRestore();
     tab.close();
+  }
+});
+
+test("the writes indicator keeps the ownership refusal and offers only Discard", async () => {
+  const { client, unmount } = mountIndicator();
+  const reason = "Only the person who turned on the check-in can move it.";
+  try {
+    indicatorWrite(writesOf(client), "Check-in moved", "PATCH", async () => {
+      throw new ApiError(403, { code: "CHECK_IN_NOT_OWNER", error: reason });
+    });
+    const indicator = within(await screen.findByTestId("pending-writes"));
+    await indicator.findByText(`Not saved: Check-in moved — ${reason}`);
+    expect(indicator.getByRole("button", { name: "Discard" })).toBeVisible();
+    expect(indicator.queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    unmount();
   }
 });
 
@@ -990,6 +1216,32 @@ test("a resumed Advances refusal reads as a conflict, with no Retry and nothing 
   }
 });
 
+test("an Agree refused because its answer was replaced says so, with Discard and no Retry", async () => {
+  const user = userEvent.setup();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  try {
+    resumedRefusal(
+      writes,
+      { detail: null, kind: plainWrite.name, label: "Answer agreed" },
+      { code: "ANSWER_NOT_CURRENT", message: "the answer was replaced", status: 409 }
+    );
+    await settle();
+    const indicator = await screen.findByTestId("pending-writes");
+    expect(
+      within(indicator).getByText(
+        "Not saved because a newer answer replaced the one it was for: Answer agreed"
+      )
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("button", { name: "Retry" })).toBeNull();
+    await user.click(within(indicator).getByRole("button", { name: "Discard" }));
+    await settle();
+    expect(screen.queryByTestId("pending-writes")).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
 test("a new priority whose id is taken reads why, with its title to copy and no Retry", async () => {
   const { client, unmount } = mountIndicator();
   const writes = writesOf(client);
@@ -1038,12 +1290,12 @@ test("a 500 refusal still reads Not saved with its reason in a line that is no a
   }
 });
 
-async function stoppedIn(method: WriteMethod, label: string) {
+async function stoppedIn(method: WriteMethod, label: string, path = "/api/v1/issues/CORE-1") {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { client, unmount } = mountIndicator();
   indicatorWrite(writesOf(client), label, method, (bounds) => {
-    bounds.sent?.({ method, path: "/api/v1/issues/CORE-1" });
+    bounds.sent?.({ method, path });
     return Promise.reject(refusal);
   });
   await settle();
@@ -1076,6 +1328,84 @@ test("a stopped write that goes under its key says its Retry asks again under th
         `Not confirmed: CORE-1 set to done — it may have been saved. ${sameKeyRetryNote("saved")}`
       )
     ).toBeTruthy();
+  } finally {
+    unmount();
+    realClock();
+  }
+});
+
+test.each([
+  {
+    label: "Ask handed to bob",
+    made: "made",
+    request: askHandOnRequest("ask-1", "bob"),
+    unsure: "Not confirmed: Ask handed to bob — it may have been made.",
+  },
+  {
+    label: "Claim on CORE-1 released",
+    made: "saved",
+    request: claimReleaseRequest("CORE-1"),
+    unsure: "Not confirmed: Claim on CORE-1 released — it may have been saved.",
+  },
+])(
+  "a stopped $label does not say that a Retry makes no difference, now or after a reload",
+  async ({ label, made, request, unsure }) => {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const first = mountIndicator();
+    const said = () =>
+      within(screen.getByTestId("pending-writes")).getByText(/^Not confirmed/).textContent;
+    let unmount = first.unmount;
+    try {
+      act(() => {
+        void writesOf(first.client)
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label,
+            made,
+            method: request.method,
+            presentation: "indicator",
+            write: (bounds) => {
+              bounds.sent?.(request);
+              return Promise.reject(refusal);
+            },
+          })
+          .catch(() => undefined);
+      });
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await jump(30 * 60_000);
+      expect(said()).toBe(unsure);
+      expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+      const key = writesOf(first.client).rows()[0]?.key ?? "";
+      const kept = keptWriteOf(key);
+      first.unmount();
+      const second = mountIndicator();
+      unmount = second.unmount;
+      window.sessionStorage.setItem(`dispatch.write:${key}`, JSON.stringify(kept));
+      act(() => writesOf(second.client).resume("alice"));
+      await settle();
+      expect(said()).toBe(unsure);
+    } finally {
+      unmount();
+      realClock();
+      window.sessionStorage.clear();
+    }
+  }
+);
+
+test("a stopped PUT that went under its key says how long its Retry is the same change, and what to check after that", async () => {
+  const path = "/api/v2/members/member%40example.com";
+  const { indicator, unmount } = await stoppedIn("PUT", "Member kind for member", path);
+  try {
+    expect(within(indicator).getByText(/^Not confirmed/u).textContent).toBe(
+      "Not confirmed: Member kind for member — it may have been saved. Retry sends it again. If " +
+        "you retry within 24 hours of the first try, Dispatch makes this change only once. After " +
+        "24 hours, a Retry is a new write, so check first that nobody has made a newer change."
+    );
   } finally {
     unmount();
     realClock();

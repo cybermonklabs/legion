@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -14,10 +15,12 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 )
 
-// ExpiryStreamState is how the notification stream ends its messages. EarlyDrop says a setting can
-// remove a message before MaxAge, so a message that is gone proves nothing about who had read it.
+// ExpiryStreamState is how the notification stream ends its messages, at the time At of the server that answered.
+// EarlyDrop says a setting can remove a message before MaxAge, so a message that is gone proves nothing about who had
+// read it.
 type ExpiryStreamState struct {
 	StreamID  string
+	At        time.Time
 	First     uint64
 	FirstTime time.Time
 	Last      uint64
@@ -27,15 +30,19 @@ type ExpiryStreamState struct {
 	EarlyDrop bool
 }
 
-func (c *Client) streamInfo(ctx context.Context, request []byte) (*nats.StreamInfo, error) {
+type streamInfoAnswer struct {
+	nats.StreamInfo
+	At    time.Time      `json:"ts"`
+	Total int            `json:"total"`
+	Error *nats.APIError `json:"error"`
+}
+
+func (c *Client) streamInfo(ctx context.Context, request []byte) (*streamInfoAnswer, error) {
 	reply, err := c.requestRead(ctx, streamInfoSubject, request, leaderReadTry)
 	if err != nil {
 		return nil, err
 	}
-	var info struct {
-		nats.StreamInfo
-		Error *nats.APIError `json:"error"`
-	}
+	var info streamInfoAnswer
 	if err := json.Unmarshal(reply.Data, &info); err != nil {
 		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, err)
 	}
@@ -43,7 +50,31 @@ func (c *Client) streamInfo(ctx context.Context, request []byte) (*nats.StreamIn
 		eventline.APIErrorCode("Client.streamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, info.Error)
 	}
-	return &info.StreamInfo, nil
+	if err := RefuseOtherStream(Stream, info.Config.Name); err != nil {
+		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, err)
+	}
+	return &info, nil
+}
+
+func (c *Client) subjectsHeld(ctx context.Context, filter string) (*nats.StreamInfo, error) {
+	request := nats.StreamInfoRequest{SubjectsFilter: filter}
+	held := map[string]uint64{}
+	for {
+		body, err := json.Marshal(request)
+		if err != nil {
+			return nil, err
+		}
+		page, err := c.streamInfo(ctx, body)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(held, page.State.Subjects)
+		request.Offset += len(page.State.Subjects)
+		if len(page.State.Subjects) == 0 || request.Offset >= page.Total {
+			page.State.Subjects = held
+			return &page.StreamInfo, nil
+		}
+	}
 }
 
 // DeletedSequences lists, in order, the sequences that the stream records as deleted behind its first one, with
@@ -64,6 +95,7 @@ func (c *Client) ExpiryStream(ctx context.Context) (ExpiryStreamState, error) {
 	}
 	state := ExpiryStreamState{
 		StreamID:  info.Config.Metadata[StreamIDMetadataKey],
+		At:        info.At,
 		First:     info.State.FirstSeq,
 		FirstTime: info.State.FirstTime,
 		Last:      info.State.LastSeq,

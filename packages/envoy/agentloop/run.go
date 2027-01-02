@@ -71,16 +71,11 @@ func Run(ctx context.Context, req Request) (Result, error) {
 		if end.fault == "" {
 			r.finish(&result, stream)
 		}
-		cutAgain, outOfForm := r.callAgain(runCtx, result), r.outOfForm(runCtx, result)
-		if cutAgain || outOfForm {
+		if r.outOfForm(runCtx, result) {
 			produced := stream.ResponseMessages()
 			messages = slices.Concat(messages, produced[:len(produced)-len(stream.Response().Messages)])
 			r.dropped()
-			if outOfForm {
-				r.bound = r.before + 1
-			} else {
-				r.cut++
-			}
+			r.bound = r.before + 1
 			continue
 		}
 		refusal, again := r.refusal(runCtx, result)
@@ -101,11 +96,6 @@ func (r *run) ask(ctx context.Context, opts []aisdk.StreamOption, messages []pro
 	return stream
 }
 
-func (r *run) callAgain(ctx context.Context, result Result) bool {
-	return result.Fault == FaultLength && r.cut < r.req.CallAgainWhenCut &&
-		len(result.Steps) < r.bound && ctx.Err() == nil
-}
-
 func (r *run) outOfForm(ctx context.Context, result Result) bool {
 	return result.Fault == FaultMalformed && anthropicKind(r.kind) && len(r.req.Tools) > 0 &&
 		len(result.Steps) < r.bound && ctx.Err() == nil
@@ -122,9 +112,6 @@ func (r *run) askedAgain(refusal string) {
 func (r *run) dropped() {
 	r.mu.Lock()
 	r.steps[len(r.steps)-1].Dropped = true
-	if len(r.steps)-r.before > 1 {
-		r.required, r.oneOf = nil, ""
-	}
 	r.before = len(r.steps)
 	r.mu.Unlock()
 }
@@ -234,6 +221,7 @@ type callSpec struct {
 type caller struct {
 	kind        Kind
 	raw, blocks bool
+	nativeChat  bool
 	transport   *modelTransport
 	model       provider.LanguageModel
 	opts        []aisdk.StreamOption
@@ -241,6 +229,7 @@ type caller struct {
 	history     int
 	at          []int
 	clock       Clock
+	marked      int
 	price       Price
 	replyLimit  int
 	onText      func(delta string) error
@@ -265,10 +254,14 @@ func newCaller(spec callSpec) (*caller, error) {
 	var history, input []provider.Message
 	var historyAt, inputAt []int
 	var err error
+	newest := -1
+	if len(spec.input) > 0 {
+		newest = len(spec.history) + len(spec.input) - 1
+	}
 	if spec.prefix == nil {
 		history, historyAt, err = toProvider(spec.history, kind, spec.places)
 	} else {
-		history, err = spec.prefix.convert(make([]provider.Message, 0, len(spec.history)+len(spec.input)), spec.history, 0)
+		history, historyAt, err = spec.prefix.convert(make([]provider.Message, 0, len(spec.history)+len(spec.input)), spec.history, 0, newest, spec.places)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's history: %w", err)
@@ -276,12 +269,15 @@ func newCaller(spec callSpec) (*caller, error) {
 	if spec.prefix == nil {
 		input, inputAt, err = toProvider(spec.input, kind, spec.places)
 	} else {
-		input, err = spec.prefix.convert(history[len(history):], spec.input, len(spec.history))
+		input, inputAt, err = spec.prefix.convert(history[len(history):], spec.input, len(spec.history), newest, spec.places)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("agentloop: the request's input: %w", err)
 	}
 	messages := append(history, input...)
+	if kind == OpenAIChat {
+		messages = chatToolImages(messages)
+	}
 	var at []int
 	if spec.places {
 		for i, p := range inputAt {
@@ -320,7 +316,8 @@ func newCaller(spec callSpec) (*caller, error) {
 	blocks := spec.blocks && anthropicKind(kind)
 	c := &caller{
 		kind: kind, raw: readsRawChunks(kind) || blocks, blocks: blocks,
-		transport: transport, model: model, messages: messages, history: len(history), clock: clk,
+		nativeChat: spec.blocks && kind == OpenAIChat,
+		transport:  transport, model: model, messages: messages, history: len(history), clock: clk,
 		at:    at,
 		price: spec.model.Price, replyLimit: spec.replyLimit,
 		onText: spec.onText, onPartial: spec.onPartial, onStep: spec.onStep,
@@ -346,6 +343,7 @@ func newCaller(spec callSpec) (*caller, error) {
 		c.opts = append(c.opts, aisdk.WithSystemMessages(aisdk.SystemModelMessage{
 			Content: spec.system, ProviderOptions: withOption(nil, anthropicSDK().CacheMark()),
 		}))
+		c.marked = 1
 	} else if spec.system != "" {
 		c.opts = append(c.opts, aisdk.WithSystem(spec.system))
 	}
@@ -365,10 +363,10 @@ type run struct {
 	*caller
 	req Request
 
-	before, asked, cut, bound int
-	required                  []string
-	oneOf                     string
-	unforced                  bool
+	before, asked, bound int
+	required             []string
+	oneOf                string
+	unforced             bool
 
 	order callOrder
 
@@ -383,13 +381,25 @@ func readsRawChunks(kind Kind) bool {
 
 type rawCall struct {
 	items   []json.RawMessage
+	wire    []json.RawMessage
 	content AnthropicContent
+	fed     int
 	unread  error
 	refusal []byte
 }
 
-func (c rawCall) native() []json.RawMessage {
+func (c *rawCall) read() error {
+	for ; c.content != nil && c.fed < len(c.wire); c.fed++ {
+		if err := c.content.Add(c.wire[c.fed]); err != nil && c.unread == nil {
+			c.unread = err
+		}
+	}
+	return c.unread
+}
+
+func (c *rawCall) native() []json.RawMessage {
 	if c.content != nil {
+		_ = c.read()
 		return c.content.Blocks()
 	}
 	return c.items
@@ -465,9 +475,7 @@ func (c *caller) readRaw(raw json.RawMessage) {
 	call := &c.calls[len(c.calls)-1]
 	switch {
 	case call.content != nil:
-		if err := call.content.Add(raw); err != nil && call.unread == nil {
-			call.unread = err
-		}
+		call.wire = append(call.wire, raw)
 	case c.kind == OpenAIResponses:
 		var event struct {
 			Type string          `json:"type"`
@@ -489,6 +497,9 @@ func (c *caller) readRaw(raw json.RawMessage) {
 		}
 		if json.Unmarshal(raw, &chunk) != nil {
 			return
+		}
+		if c.nativeChat {
+			call.items = append(call.items, raw)
 		}
 		for _, choice := range chunk.Choices {
 			call.refusal = append(append(call.refusal, choice.Delta.Refusal...), choice.Message.Refusal...)
@@ -544,9 +555,6 @@ func (r *run) prepareStep(state aisdk.PrepareStepState) (*aisdk.PrepareStepResul
 		}
 		markCache(messages, len(messages)-1)
 		result.Messages = messages
-	}
-	if last && r.req.LastCall != "" {
-		result.Messages = slices.Concat(messages, []provider.Message{provider.UserText(r.req.LastCall)})
 	}
 	return result, nil
 }
@@ -640,6 +648,8 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 		return end, fmt.Errorf("agentloop: %w", ctx.Err())
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
 		end.fault, end.detail = FaultTime, fmt.Sprintf("the %s went past %s", what, bound)
+	case c.transport.idled.Load() && c.transport.failedStatus() == 0:
+		end.fault, end.detail = FaultTime, fmt.Sprintf("the model stream sent no bytes for %s", streamIdleLimit)
 	case c.transport.contentFiltered() && (stream.Err() != nil || !replied):
 		end.fault, end.status = FaultContentFilter, c.transport.failedStatus()
 		end.detail = fmt.Sprintf("the provider's content filter refused the call with %d", end.status)
@@ -658,13 +668,18 @@ func (c *caller) ended(ctx, callCtx context.Context, stream *aisdk.StreamTextRes
 }
 
 func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, string) {
+	reason := c.lastReason()
+	if reason.Unified == provider.FinishReasonLength {
+		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
+			reason.Raw, what, outputTokens)
+	}
 	if c.raw {
 		if len(c.calls) < steps {
 			return FaultProviderError, fmt.Sprintf("%d model calls finished but %d sent their chunks", steps, len(c.calls))
 		}
-		for _, call := range c.calls[:steps] {
-			if call.unread != nil {
-				return FaultProviderError, fmt.Sprintf("a model call's content blocks could not be read from its chunks: %v", call.unread)
+		for i := range c.calls[:steps] {
+			if err := c.calls[i].read(); err != nil {
+				return FaultProviderError, fmt.Sprintf("a model call's content blocks could not be read from its chunks: %v", err)
 			}
 		}
 	}
@@ -678,11 +693,7 @@ func (c *caller) replyFault(steps int, what string, outputTokens int) (Fault, st
 			return FaultRefusal, fmt.Sprintf("the last reply is a refusal: %.500q", refusal)
 		}
 	}
-	reason := c.lastReason()
 	switch reason.Unified {
-	case provider.FinishReasonLength:
-		return FaultLength, fmt.Sprintf("the provider cut the last reply off for %s, with the %s's output token bound at %d",
-			reason.Raw, what, outputTokens)
 	case provider.FinishReasonContentFilter:
 		if reason.Raw == "refusal" {
 			return FaultRefusal, fmt.Sprintf("the provider stopped the last reply: %s", reason.Raw)
@@ -723,6 +734,7 @@ func (c *caller) native(steps []Step) {
 	for i := range steps {
 		if i < len(c.calls) {
 			steps[i].Native = c.calls[i].native()
+			steps[i].Wire = c.calls[i].wire
 		}
 	}
 }
@@ -881,14 +893,18 @@ func SumUsage(a, b Usage) Usage {
 		Input: a.Input + b.Input, Output: a.Output + b.Output,
 		CacheWrite: a.CacheWrite + b.CacheWrite, CacheRead: a.CacheRead + b.CacheRead,
 		Reasoning: a.Reasoning + b.Reasoning, ReasoningReported: a.ReasoningReported || b.ReasoningReported,
-		CostUSD: a.CostUSD + b.CostUSD,
-		Metered: a.Metered || b.Metered,
+		CostUSD:   a.CostUSD + b.CostUSD,
+		Metered:   a.Metered || b.Metered,
+		Estimated: a.Estimated || b.Estimated,
 	}
 }
 
 func openaiEffort(effort string) string {
-	if effort == "off" || effort == EffortThinkingOff {
+	switch effort {
+	case "off", EffortThinkingOff:
 		return "none"
+	case EffortUnset:
+		return ""
 	}
 	return effort
 }

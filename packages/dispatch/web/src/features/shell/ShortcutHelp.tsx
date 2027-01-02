@@ -4,16 +4,13 @@ import { type ReactNode, useRef, useState } from "react";
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
 import { textPrimaryOnSurface } from "../../theme/classes";
-import {
-  backdrop50,
-  borderDefault,
-  card,
-  kbdHint,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { REF_PICKER_TRIGGERS, type RefPickerDoor } from "../refs/ref-picker";
-import { type KeyBindingDescription, type KeymapScope, keyTokens } from "./keymap";
-import { useCloseOnNavigation, useDialog } from "./useDialog";
+import { AppDialog, AppDialogTitle } from "./AppDialog";
+import { type EarlyWords, useTakeCaret } from "./early-words";
+import { KeyHints } from "./KeyHints";
+import type { KeyBindingDescription, KeymapScope } from "./keymap";
+import { useCloseOnNavigation } from "./useDialog";
 
 const SCOPE_LABELS: Record<KeymapScope, string> = {
   "agent-live": "Agent workspace",
@@ -28,6 +25,8 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   inbox: "Inbox",
   issue: "Issue",
   project: "Project",
+  threads: "Threads",
+  tree: "Tree",
 };
 
 const SCOPE_ORDER: readonly KeymapScope[] = [
@@ -37,11 +36,13 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
   "architecture",
   "board",
   "issue",
+  "threads",
   "document",
   "inbox",
   "agents",
   "agent-live",
   "answers",
+  "tree",
   "dialog",
 ];
 
@@ -100,7 +101,13 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     id: "pick-party",
     keys: pickerKeys("parties"),
     label:
-      "At the start of a word, in any box but a Threads message box, pick an agent, a role or a person to link to",
+      "At the start of a word, in any box but a Threads message box, pick an agent, a role, a person or a date",
+  },
+  {
+    enabled: true,
+    id: "edit-date",
+    keys: ["Alt+ArrowDown"],
+    label: "With the cursor inside a saved date in an editable document, reopen the date picker",
   },
   {
     enabled: true,
@@ -135,36 +142,77 @@ const WRITING_KEYS: readonly ShortcutRow[] = [
     enabled: true,
     id: "leave-forward",
     keys: ["Control+M Tab"],
-    label: "Leave a list to the next control",
+    label: "Leave the text to the next control",
   },
   {
     enabled: true,
     id: "leave-back",
     keys: ["Control+M Shift+Tab"],
-    label: "Leave a list to the previous control",
+    label: "Leave the text to the previous control",
   },
 ];
 
 const WRITING_LABEL = "Writing";
 
 export function ShortcutHelp({
+  early,
   onClose,
   snapshot,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
   snapshot: readonly KeyBindingDescription[] | null;
 }): ReactNode {
-  const open = snapshot !== null;
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useState(early?.text ?? "");
   const filterRef = useRef<HTMLInputElement>(null);
-  const dialog = useDialog<HTMLDivElement>({ initialFocusRef: filterRef, onClose, open });
-  const list = useRef<HTMLDivElement>(null);
-  useNamedScrollers(list, { enabled: open, name: SHORTCUT_LIST, selfOnly: true });
-  useCloseOnNavigation(open, onClose);
+  const takeCaret = useTakeCaret(early, filterRef);
+  useCloseOnNavigation(snapshot !== null, onClose);
 
   if (snapshot === null) {
     return null;
   }
+
+  return (
+    <AppDialog
+      backdrop={50}
+      className="flex flex-col"
+      initialFocusRef={filterRef}
+      label="Keyboard shortcuts"
+      onClose={onClose}
+      padded={false}
+      placement="top"
+      width="2xl"
+    >
+      <div className={`flex flex-wrap items-center gap-3 border-b p-3 ${borderDefault}`}>
+        <AppDialogTitle>Keyboard shortcuts</AppDialogTitle>
+        <div className="flex min-w-56 flex-1 items-center gap-3">
+          <SearchBox
+            beside
+            label="Filter shortcuts"
+            onChange={setFilter}
+            placeholder="Filter"
+            ref={takeCaret}
+            value={filter}
+          />
+          <Button onClick={onClose} variant="ghost">
+            Close
+          </Button>
+        </div>
+      </div>
+      <ShortcutList filter={filter} snapshot={snapshot} />
+    </AppDialog>
+  );
+}
+
+function ShortcutList({
+  filter,
+  snapshot,
+}: {
+  filter: string;
+  snapshot: readonly KeyBindingDescription[];
+}): ReactNode {
+  const list = useRef<HTMLDivElement>(null);
+  useNamedScrollers(list, { name: SHORTCUT_LIST, selfOnly: true });
 
   const needle = filter.trim().toLowerCase();
   const matches = (entry: ShortcutRow, scope: string) =>
@@ -176,53 +224,22 @@ export function ShortcutHelp({
     needle === "" ? WRITING_KEYS : WRITING_KEYS.filter((entry) => matches(entry, WRITING_LABEL));
 
   return (
-    <>
-      <div aria-hidden="true" className={`fixed inset-0 z-40 ${backdrop50}`} onClick={onClose} />
-      <div className="pointer-events-none fixed inset-0 z-50 flex items-start justify-center xl:p-4 xl:pt-20">
-        <div
-          aria-label="Keyboard shortcuts"
-          aria-modal="true"
-          className={`pointer-events-auto flex max-h-full w-full flex-col overflow-hidden border shadow-2xl xl:max-w-2xl xl:rounded-lg ${card} ${borderDefault}`}
-          ref={dialog.containerRef}
-          role="dialog"
-        >
-          <div className={`flex items-center gap-3 border-b p-3 ${borderDefault}`}>
-            <h2 className={`text-base font-semibold ${textPrimaryOnSurface}`}>
-              Keyboard shortcuts
-            </h2>
-            <SearchBox
-              className="min-w-0 flex-1"
-              label="Filter shortcuts"
-              onChange={setFilter}
-              placeholder="Filter"
-              ref={filterRef}
-              value={filter}
+    <div className="overflow-y-auto p-3" ref={list}>
+      {shown.length === 0 && writing.length === 0 ? (
+        <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
+      ) : (
+        <>
+          {scopes.map((scope) => (
+            <ShortcutSection
+              key={scope}
+              label={SCOPE_LABELS[scope]}
+              rows={shown.filter((entry) => entry.scope === scope)}
             />
-            <Button onClick={onClose} variant="ghost">
-              Close
-            </Button>
-          </div>
-          <div className="overflow-y-auto p-3" ref={list}>
-            {shown.length === 0 && writing.length === 0 ? (
-              <p className={`px-2 py-3 text-sm ${textMutedOnSurface}`}>No shortcuts match</p>
-            ) : (
-              <>
-                {scopes.map((scope) => (
-                  <ShortcutSection
-                    key={scope}
-                    label={SCOPE_LABELS[scope]}
-                    rows={shown.filter((entry) => entry.scope === scope)}
-                  />
-                ))}
-                {writing.length === 0 ? null : (
-                  <ShortcutSection label={WRITING_LABEL} rows={writing} />
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-    </>
+          ))}
+          {writing.length === 0 ? null : <ShortcutSection label={WRITING_LABEL} rows={writing} />}
+        </>
+      )}
+    </div>
   );
 }
 
@@ -239,7 +256,7 @@ function ShortcutSection({
       <ul>
         {rows.map((entry) => (
           <li
-            className={`flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1.5 text-sm ${
+            className={`flex min-h-11 items-center justify-between gap-4 rounded-lg px-2 py-1 text-sm ${
               entry.enabled ? textPrimaryOnSurface : `opacity-50 ${textMutedOnSurface}`
             }`}
             data-enabled={entry.enabled}
@@ -251,46 +268,5 @@ function ShortcutSection({
         ))}
       </ul>
     </section>
-  );
-}
-
-const kbdClass = `rounded px-1.5 py-0.5 font-mono text-xs font-medium ${kbdHint}`;
-
-export function KeyHints({ keys }: { keys: readonly string[] }): ReactNode {
-  const first = keys[0];
-  const last = keys[keys.length - 1];
-  const consecutive =
-    keys.length > 2 &&
-    first !== undefined &&
-    last !== undefined &&
-    keys.every(
-      (key, index) => key.length === 1 && key.charCodeAt(0) === first.charCodeAt(0) + index
-    );
-  if (consecutive) {
-    return (
-      <span className="flex shrink-0 items-center gap-1">
-        <kbd className={kbdClass}>{first}</kbd>
-        <span className={`text-xs ${textMutedOnSurface}`}>–</span>
-        <kbd className={kbdClass}>{last}</kbd>
-      </span>
-    );
-  }
-  return (
-    <span className="flex shrink-0 items-center gap-2">
-      {keys.map((chord, alternative) => (
-        <span className="flex items-center gap-1" key={chord}>
-          {alternative === 0 ? null : <span className={`text-xs ${textMutedOnSurface}`}>or</span>}
-          {keyTokens(chord).map((token, position) => (
-            <kbd
-              className={kbdClass}
-              // biome-ignore lint/suspicious/noArrayIndexKey: a chord can repeat a key (g g), and its place tells the two apart.
-              key={`${position}:${token}`}
-            >
-              {token}
-            </kbd>
-          ))}
-        </span>
-      ))}
-    </span>
   );
 }

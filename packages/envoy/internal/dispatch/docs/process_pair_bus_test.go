@@ -2,18 +2,23 @@ package docs
 
 import (
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/envoybus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 )
 
-func newBusRooms(t *testing.T, url, name string) *envoybus.Rooms {
+func newBusRooms(t *testing.T, url, name string, options ...envoybustest.ConnectOption) *envoybus.Rooms {
 	t.Helper()
 	rooms, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, func(string) (string, bool) {
 		return "", false
-	}, natscred.Credential{}, testSigningKey.Derive("dispatch document rooms v1"))
+	}, natscred.Credential{}, testSigningKey.Derive(roombus.KeysInfo), options...)
 	if err != nil {
 		t.Fatalf("connect %s to the room bus: %v", name, err)
 	}
@@ -22,6 +27,14 @@ func newBusRooms(t *testing.T, url, name string) *envoybus.Rooms {
 			t.Errorf("close %s's room bus connection: %v", name, err)
 		}
 	})
-	testwait.Eventually(t, name+"'s connection to the room bus", rooms.Connected)
+	testwait.Eventually(t, name+"'s connection to the room bus", func() bool { return rooms.Connection() == envoybus.RoomConnected })
 	return rooms
+}
+
+func newBusServiceOnClock(t *testing.T, database *store.Store, rooms *envoybus.Rooms, serviceClock clock.Clock) *Service {
+	t.Helper()
+	deps := testServiceDeps(database)
+	deps.Rooms, deps.TestHooks = roombus.Over(rooms), testHooksOn
+	deps.Settle, deps.Clock = time.Hour, serviceClock
+	return newSeamService(t, deps)
 }

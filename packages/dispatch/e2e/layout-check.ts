@@ -10,10 +10,10 @@ import {
   WIDE_WIDTHS,
 } from "./layout-measure";
 import type { LayoutRoute, LayoutSeed, LayoutState } from "./layout-routes";
+import { WIDE_LAYOUT_MIN_PX } from "./review-kit";
 import {
   type RouteAnsweredRequests,
   trackDocumentRequests,
-  WIDE_LAYOUT_MIN_PX,
   waitForRouteSettled,
 } from "./review-routes";
 

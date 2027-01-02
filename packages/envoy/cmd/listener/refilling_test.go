@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
+	"github.com/sjawhar/envoy/internal/kvwatch/kvwatchtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
@@ -55,7 +56,7 @@ func assertListRefilling(t *testing.T, response *http.Response) {
 	if err := json.Unmarshal(body, &answer); err != nil {
 		t.Fatalf("decode the answer %s: %v", body, err)
 	}
-	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": "refilling"}
+	want := map[string]any{"error": "envoy: the agent list is refilling; try again in a moment", "code": listenerwire.CodeRefilling}
 	if !reflect.DeepEqual(answer, want) {
 		t.Fatalf("body %s, want %v", body, want)
 	}
@@ -188,7 +189,7 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	}
 	openOptions := []store.OpenOption{store.WithReplicas(1), store.WithRequestWait(wait)}
 	if options.stallRelay {
-		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithScheduledRead(0)))
+		openOptions = append(openOptions, store.WithRoleClaimWatch(kvwatchtest.WithoutStreamProbe(), kvwatch.WithScheduledRead(0)))
 	}
 	client, err := bus.ConnectOwningStream([]string{uri}, connectOptions...)
 	if err != nil {
@@ -201,10 +202,12 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 	if err != nil {
 		t.Fatalf("open the interest store: %v", err)
 	}
+	t.Cleanup(registry.StopWatch)
 	sessions, err := session.OpenSessionRegistry(ctx, client.Conn, session.WithSessionReplicas(1), session.WithSessionRequestWait(wait))
 	if err != nil {
 		t.Fatalf("open the session store: %v", err)
 	}
+	t.Cleanup(sessions.StopWatch)
 	rig := &listRig{
 		ctx:          ctx,
 		server:       server,
@@ -228,14 +231,10 @@ func newListRig(t *testing.T, options listRigOptions) *listRig {
 		watcherName := map[string]string{"interest": "interest registry", "session": "session registry"}[name]
 		watcherOptions := []kvwatch.Option{kvwatch.WithNow(rig.clock.Now), kvwatch.WithRequestWait(wait)}
 		if options.stallRelay {
-			watcherOptions = append(watcherOptions, kvwatch.WithStreamProbeInterval(0))
+			watcherOptions = append(watcherOptions, kvwatchtest.WithoutStreamProbe())
 		}
 		replaceWatcher(t, owner, "watcher", watcherName, wrap, watcherOptions...)
 	}
-	t.Cleanup(func() {
-		registry.StopWatch()
-		sessions.StopWatch()
-	})
 	rig.caches = listenerCaches(registry, sessions, nil, nil)
 	hookCaches := rig.caches
 	if options.hookCaches != nil {
@@ -662,4 +661,126 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")
 		rig.assertLists(t, ids)
 	})
+}
+
+func closeRecords(t *testing.T, known *session.KnownSessions) (serve func()) {
+	t.Helper()
+	release := make(chan struct{})
+	complete := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(complete)
+	replaceWatcher(t, known, "watcher", "known session store", func(kv jetstream.KeyValue) jetstream.KeyValue {
+		return heldScanKV{KeyValue: kv, release: release}
+	})
+	if known.Opened() {
+		t.Fatal("UNKNOWN: the known-session store serves before its first read has completed")
+	}
+	return func() {
+		t.Helper()
+		complete()
+		testwait.Eventually(t, "the known-session store to serve again", known.Opened)
+	}
+}
+
+func copyThatTurns(t *testing.T, known *session.KnownSessions) (turn func(first, then bool)) {
+	t.Helper()
+	const pastBound = time.Second
+	copyClock := &listenerClock{now: time.Now()}
+	var servesFirst, servesThen, looked atomic.Bool
+	replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatchtest.WithoutStreamProbe(), kvwatch.WithNow(func() time.Time {
+		now := copyClock.Now()
+		serves := &servesFirst
+		if looked.Swap(true) {
+			serves = &servesThen
+		}
+		if serves.Load() {
+			return now.Add(-pastBound)
+		}
+		return now
+	}))
+	testwait.Eventually(t, "the known-session copy's first read", known.Opened)
+	known.Disconnected()
+	copyClock.Advance(staleBound + pastBound)
+	if known.Opened() {
+		t.Fatal("control: the known-session copy is served past its stale bound, so nothing refills")
+	}
+	return func(first, then bool) {
+		servesFirst.Store(first)
+		servesThen.Store(then)
+		looked.Store(false)
+	}
+}
+
+func recordsWithNoBucket(t *testing.T, url string) *session.KnownSessions {
+	t.Helper()
+	missing, err := session.OpenKnownSessions(t.Context(), testnats.Connect(t, url), session.WithKnownSessionReplicas(1))
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(missing.StopWatch)
+	if !missing.BucketMissing() {
+		t.Fatal("UNKNOWN: the store did not find its bucket missing")
+	}
+	return missing
+}
+
+func TestAHiddenSessionAnswersAsAnUnknownOneWhileTheCopyOfTheRecordsTurns(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
+	rig.makePrivate(t, "PRIV")
+	turn := copyThatTurns(t, rig.deps.known)
+	token := rig.namedToken(privIntruder, "INFRA")
+	for _, copyOf := range []struct {
+		name        string
+		first, then bool
+	}{
+		{"serves no more after the first look", true, false},
+		{"serves again after the first look", false, true},
+	} {
+		for what, path := range map[string]string{
+			"the list": "/v1/sessions?include=unresponsive&ids=%s",
+			"the read": "/v1/registry/%s?include=unresponsive",
+		} {
+			answer := func(sessionID string) string {
+				turn(copyOf.first, copyOf.then)
+				got := rig.call(t, http.MethodGet, token, fmt.Sprintf(path, sessionID), "")
+				return fmt.Sprintf("%d %s", got.Code, strings.ReplaceAll(got.Body.String(), sessionID, "<id>"))
+			}
+			if hidden, unknown := answer(privOwner), answer("ses_no_such_session"); hidden != unknown {
+				t.Errorf("%s of a hidden session answers %s, and of an unknown one %s, where the copy %s: want one answer", what, hidden, unknown, copyOf.name)
+			}
+		}
+	}
+}
+
+func TestAListWhileTheRecordsRefillTellsNothingOfAHiddenSession(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateRig(t)
+	requireStatus(t, rig.subscribe(t, rig.namedToken(privOwner, "PRIV"), privOwner), http.StatusOK, "PRIV's session's registration")
+	rig.makePrivate(t, "PRIV")
+	serve := closeRecords(t, rig.deps.known)
+	token := rig.namedToken(privIntruder, "INFRA")
+	const list = "/v1/sessions?include=unresponsive"
+	questions := map[string]string{
+		"the list with an unknown session":           list + "&ids=ses_no_such_session",
+		"the list with a hidden session, registered": list + "&ids=" + privOwner,
+		"the whole list":                             list,
+	}
+	for what, path := range questions {
+		answer := rig.call(t, http.MethodGet, token, path, "")
+		t.Logf("%s answers %d %s", what, answer.Code, answer.Body.String())
+		if answer.Code != http.StatusServiceUnavailable || !strings.Contains(answer.Body.String(), `"code":"`+listenerwire.CodeRefilling+`"`) {
+			t.Errorf("%s answers %d %s while the records refill, want 503 refilling as for every other", what, answer.Code, answer.Body.String())
+		}
+	}
+	shown := listed(t, rig.callDispatch(t, http.MethodGet, list+"&ids="+privOwner, ""))
+	if _, found := shown[privOwner]; !found {
+		t.Errorf("Dispatch's list answers %v while the records refill, want the registered session, which needs none of them", shown)
+	}
+	serve()
+	for what, path := range questions {
+		if answer := listed(t, rig.call(t, http.MethodGet, token, path, "")); len(answer) != 0 {
+			t.Errorf("%s answers %v once the copy is refilled, want no session", what, answer)
+		}
+	}
 }

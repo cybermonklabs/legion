@@ -2,8 +2,6 @@
 
 Dispatch's document editor.
 `ARCHITECTURE.md` holds its entries and why they are separate, its consumers, and the rules that keep the code copied from the fork apart from legion's own.
-`docs/copied-files.md` says which files are copies and how they may change;
-`docs/upstream.md` says how the fork's modules are pinned and resolved, and names each editor and parser patch with the rows that fail without it.
 
 ## Rules
 
@@ -20,7 +18,7 @@ Dispatch's document editor.
 
 - `bun run parity-fuzz`, run in `packages/proof-editor`, compares this package's markdown engine with the unpatched packages, which are its oracle.
   The four patched dependencies must give the same HTML and mdast tree as the unpatched packages.
-  Go's `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse each document whose reading the block-nesting bound changes.
+  Go's `pmdoc.Parse` and `pmdoc.ParseWritten` must both refuse each document whose reading the block-nesting bound changes.
   `--documents <n>` is how many documents the mixed family generates (default 52,000).
   `--deep <n>` is how many documents the deep family generates (default 8,000).
   `--lazy <n>` is how many documents the lazy family generates (default 12,000).

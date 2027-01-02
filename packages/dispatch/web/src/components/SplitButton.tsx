@@ -1,3 +1,4 @@
+import { Icon } from "@legion/design/ui";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import {
   menuItemActiveBg,
@@ -28,7 +29,8 @@ import {
 } from "../theme/shell-classes";
 import { AnchoredPanel } from "./AnchoredPanel";
 import { CONTROL } from "./control-names";
-import { ChevronIcon } from "./DisclosureToggle";
+import { dsControlBox } from "./design-controls";
+import { refusableLook } from "./RefusableButton";
 import { useTooltips } from "./tooltips";
 
 const ON_PAGE = {
@@ -53,10 +55,10 @@ export interface SplitButtonItem {
   run: () => void;
 }
 
-function shownKey(hotkey: string): { drawn: string; named: string } {
+function shownKey(hotkey: string): { shifted: boolean; named: string } {
   return /^[A-Z]$/.test(hotkey)
-    ? { drawn: `⇧${hotkey}`, named: `Shift+${hotkey}` }
-    : { drawn: hotkey, named: hotkey };
+    ? { shifted: true, named: `Shift+${hotkey}` }
+    : { shifted: false, named: hotkey };
 }
 
 const HALF = "min-h-[42px]";
@@ -71,24 +73,29 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 export function SplitButton({
   action,
   actionBusy,
+  actionForm,
   actionHeld = false,
   actionMark,
   actionRefusal = null,
   actionRefusalShownBy,
   groups,
+  look,
   menuOpen,
   onActionRefusedPress,
   onMenuOpenChange,
   size = "regular",
   wordsMark,
 }: {
-  action: string;
+  action?: string;
   actionBusy?: string;
+  /** The id of the form the action submits, for an action drawn outside that form. */
+  actionForm?: string;
   actionHeld?: boolean;
   actionMark?: Readonly<Record<string, string>>;
   actionRefusal?: string | null;
   actionRefusalShownBy?: string;
   groups: readonly (readonly SplitButtonItem[])[];
+  look?: "card";
   menuOpen: boolean;
   onActionRefusedPress?: () => void;
   onMenuOpenChange: (open: boolean) => void;
@@ -148,50 +155,62 @@ export function SplitButton({
       : ON_PAGE.live;
   return (
     <div
-      className={`relative inline-flex shrink-0 rounded-lg border shadow-xs ${frameLook}`}
+      className={`relative inline-flex shrink-0 ${look === "card" ? "rounded-md" : "rounded-lg border shadow-xs"} ${action === undefined ? "" : frameLook}`}
       data-control={CONTROL.splitButton}
       ref={groupRef}
     >
-      <button
-        aria-describedby={actionReasonId}
-        aria-disabled={cannotPress ? true : undefined}
-        // biome-ignore lint/plugin/literal-style: main's 7 px inner corner inside the frame's 8 px rounded-lg border; only the size moved to SIZES
-        className={`${SIZES[size].action} rounded-l-[7px] font-semibold ${actionLook}`}
-        data-ask-action=""
-        onClick={(event) => {
-          close();
-          if (isBusy) {
-            event.preventDefault();
-            return;
-          }
-          if (isRefused) {
-            event.preventDefault();
-            onActionRefusedPress?.();
-            return;
-          }
-          if (actionHeld) {
-            event.preventDefault();
-          }
-        }}
-        title={tooltips ? (actionRefusal ?? undefined) : undefined}
-        type="submit"
-        {...wordsMark}
-        {...actionMark}
-      >
-        {actionBusy ?? action}
-      </button>
-      {!isRefused || actionRefusalShownBy !== undefined ? null : (
-        <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
-          {actionRefusal}
-        </span>
+      {action === undefined ? null : (
+        <>
+          {/* biome-ignore lint/plugin/native-control: main's action half of the split control, now drawn only when there is an action; the design Button takes no className, so it cannot draw this half unchanged */}
+          <button
+            aria-describedby={actionReasonId}
+            aria-disabled={cannotPress ? true : undefined}
+            // biome-ignore lint/plugin/literal-style: main's page look of this half, kept as is, with its size from SIZES; the card look is the shared dsControlBox
+            className={`${look === "card" ? `${dsControlBox} rounded-r-none` : `${SIZES[size].action} rounded-l-[7px]`} font-semibold ${actionLook}`}
+            data-ask-action=""
+            onClick={(event) => {
+              close();
+              if (isBusy) {
+                event.preventDefault();
+                return;
+              }
+              if (isRefused) {
+                event.preventDefault();
+                onActionRefusedPress?.();
+                return;
+              }
+              if (actionHeld) {
+                event.preventDefault();
+              }
+            }}
+            title={tooltips ? (actionRefusal ?? undefined) : undefined}
+            form={actionForm}
+            type="submit"
+            {...wordsMark}
+            {...actionMark}
+          >
+            {actionBusy ?? action}
+          </button>
+          {!isRefused || actionRefusalShownBy !== undefined ? null : (
+            <span className="sr-only" id={ownActionReasonId} {...wordsMark}>
+              {actionRefusal}
+            </span>
+          )}
+          <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
+        </>
       )}
-      <span aria-hidden="true" className={`w-px self-stretch ${ruleLook}`} />
       <button
         aria-expanded={menuOpen}
         aria-haspopup="menu"
         aria-label="More actions"
-        // biome-ignore lint/plugin/literal-style: main's 7 px inner corner inside the frame's 8 px rounded-lg border; only the size moved to SIZES
-        className={`${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`}
+        className={
+          look === "card"
+            ? action === undefined
+              ? refusableLook("card-secondary", tooltips)
+              : `${dsControlBox} rounded-l-none ${chevronLook}`
+            : // biome-ignore lint/plugin/literal-style: main's page look of the chevron half, kept as is; only the size moved to SIZES
+              `${SIZES[size].chevron} flex items-center rounded-r-[7px] ${chevronLook}`
+        }
         data-ask-menu-button=""
         onClick={() => onMenuOpenChange(!menuOpen)}
         onKeyDown={(event) => {
@@ -204,7 +223,9 @@ export function SplitButton({
         title={tooltips ? "More actions" : undefined}
         type="button"
       >
-        <ChevronIcon expanded={menuOpen} />
+        <span className={menuOpen ? "rotate-180" : undefined}>
+          <Icon name="chevron-down" />
+        </span>
       </button>
       {menuOpen ? (
         <AnchoredPanel
@@ -263,7 +284,8 @@ export function SplitButton({
                       aria-disabled={item.refused !== undefined}
                       aria-keyshortcuts={key.named}
                       aria-label={item.label}
-                      className={`group flex min-h-11 w-full items-center justify-between gap-6 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
+                      // biome-ignore lint/plugin/literal-style: main's menu item inset (px-2.5), kept as is; the card look changes only the item's height, and the drawn Shift only the gap before the key
+                      className={`group flex ${look === "card" ? "ds-control h-7 max-md:h-9 touch-floor:h-[44px]" : "min-h-11 sm:min-h-9"} w-full items-center justify-between gap-4 rounded-md px-2.5 text-left text-sm outline-none ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg} ${menuItemRefusedText}` : ON_PAGE.item}`}
                       data-ask-menu-item={item.id}
                       key={item.id}
                       onClick={() => run(item)}
@@ -275,7 +297,14 @@ export function SplitButton({
                       <kbd
                         className={`min-w-5 rounded px-1.5 py-0.5 text-center font-mono text-xs font-medium group-aria-disabled:opacity-50 ${tooltips ? kbdHint : ON_PAGE.key}`}
                       >
-                        {key.drawn}
+                        {key.shifted ? (
+                          <span className="flex items-center justify-center [&>svg]:size-3">
+                            <Icon name="shift" />
+                            {item.hotkey}
+                          </span>
+                        ) : (
+                          item.hotkey
+                        )}
                       </kbd>
                       {described ? (
                         <span className="sr-only" id={`${reasonId}-${item.id}`} {...wordsMark}>

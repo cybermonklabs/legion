@@ -1,14 +1,16 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-
+import { credentialPendingQuery } from "../../api/credential-pending";
+import { meQuery } from "../../api/queries";
+import { PageTitle } from "../../components/PageHeader";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
-import { credentialPendingQuery } from "../credentials/pending";
 import { SignInsSection } from "../credentials/SignInsSection";
-import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
 import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
+import { importWhenOnline } from "../shell/DeploymentResilience";
+import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
@@ -16,8 +18,13 @@ import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { settingsSectionGap } from "./classes";
 import { GitHubAccountSection } from "./GitHubAccountSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
-import { MembersSection } from "./MembersSection";
 import { ProjectsSection } from "./ProjectsSection";
+
+const MembersSection = lazy(() =>
+  importWhenOnline(() => import("./MembersSection")).then((module) => ({
+    default: module.MembersSection,
+  }))
+);
 
 const PhoneNotifications = lazy(() =>
   import("../push/PhoneNotifications").then(
@@ -38,6 +45,7 @@ function fragmentId(hash: string): string | undefined {
 export function SettingsPage(): ReactNode {
   useDocumentTitle("Settings · Dispatch");
   const credentialsAvailable = useQuery(credentialPendingQuery());
+  const me = useQuery(meQuery());
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;
   const correction = useRef<{ id: string; leftAt: number; readerMoved: boolean } | null>(null);
@@ -78,14 +86,20 @@ export function SettingsPage(): ReactNode {
   return (
     <section>
       <header className="mb-6">
-        <h1 className={`text-2xl font-semibold ${textPrimaryOnCanvas}`}>Settings</h1>
+        <PageTitle>Settings</PageTitle>
         <p className={`mt-1 ${textSecondaryOnCanvas}`}>
           Manage the projects, the agent tokens and the settings of this Dispatch.
         </p>
       </header>
       <div className={settingsSectionGap}>
         <ProjectsSection />
-        <MembersSection />
+        {me.data?.admin === true ? (
+          <ErrorBoundary region="the Members section">
+            <Suspense fallback={null}>
+              <MembersSection />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
         <GitHubAccountSection />
         <AgentTokensSection />
         {credentialsAvailable.isPending || credentialsAvailable.data === null ? null : (
@@ -95,19 +109,6 @@ export function SettingsPage(): ReactNode {
           </>
         )}
         <ArchitectureSourcesSection />
-        <section aria-labelledby="delivery-timeline-heading">
-          <h2
-            className={`text-xl font-semibold ${textPrimaryOnCanvas}`}
-            id="delivery-timeline-heading"
-          >
-            Delivery timeline
-          </h2>
-          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
-            Which repository deploys, and whose merged pull requests count. Saving verifies the
-            Dispatch GitHub App can read the deploy repository.
-          </p>
-          <DeliverySettingsForm />
-        </section>
         <section aria-labelledby="preview-heading">
           <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="preview-heading">
             Preview

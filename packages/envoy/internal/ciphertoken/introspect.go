@@ -3,6 +3,7 @@ package ciphertoken
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -11,10 +12,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/serverwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const IntrospectPath = "/v1/oauth/introspect"
@@ -96,15 +100,25 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 		Held:            answer.Held,
 		StoredPath:      answer.StoredPath,
 		StoredPathPlace: answer.StoredPathPlace,
+		OnlyPath:        answer.OnlyPath,
 		PathProblem:     answer.PathProblem,
 		PathInstall:     answer.PathInstall,
 		ListDiffers:     answer.ListDiffers,
 	}
+	caller.IssuedProjects, caller.ProjectsCheckedAt = slices.Clone(answer.IssuedProjects), answer.ProjectsCheckedAt
+	if authority, err := native.DecodeTokenAnswer(answer.Authority); err == nil {
+		caller.Authority = &authority
+	}
 	if answer.PersonPod {
 		caller.SandboxUID = answer.SandboxUID
+		if shape == shapeOrdinary && answer.ProjectScope == ProjectScopePerson && answer.Person != "" && answer.Service == "" && answer.SandboxUID != "" {
+			caller.PriorRegistration = priorRegistrationOf(answer)
+		}
 	} else if answer.Person != "" {
 		caller.BoxMachine = answer.Machine
 	}
+	caller.Instance = answer.Instance
+	caller.SessionHeldByAnother = answer.SessionHeldByAnother
 	if shape == shapeDelegated {
 		caller.Delegated, caller.ActingSession = true, answer.Act.Subject
 	}
@@ -131,6 +145,22 @@ func callerOf(answer Introspection, shape tokenShape, run *oauthwire.Run, cut ti
 	return caller
 }
 
+func priorRegistrationOf(answer Introspection) *oauthwire.PriorRegistration {
+	prior := answer.PriorRegistration
+	if prior == nil || prior.KeyThumbprint == "" {
+		return nil
+	}
+	account, legacy := strings.CutPrefix(prior.Principal, principalService)
+	if !legacy || !oauthwire.AccountSubject.MatchString(account) {
+		return nil
+	}
+	id, err := uuid.Parse(answer.Session)
+	if err != nil || id == uuid.Nil || id.String() != answer.Session {
+		return nil
+	}
+	return new(*prior)
+}
+
 // ValidFor validates the historical integer wire range 0…8 seconds, then limits reuse to six
 // seconds from the holder's monotonic request-send time. Missing or invalid validity is
 // ErrBrokerUnreachable. Fractional values fail JSON decoding before this call.
@@ -148,6 +178,9 @@ func ValidFor(answer Introspection) (time.Duration, error) {
 var errNoValidity = fmt.Errorf("%w: its live answer names no valid_for", ErrBrokerUnreachable)
 
 var errRanOut = fmt.Errorf("%w: its answer ran out before the caller was admitted", ErrBrokerUnreachable)
+
+// RanOut reports whether err is Exhausted's of an answer that held for some time and is over.
+func RanOut(err error) bool { return errors.Is(err, errRanOut) }
 
 // Exhausted is what a holder answers for answer, a live answer whose deadline, the send of its
 // introspection plus ValidFor, is not after the holder's clock: the answer admits nobody, not
@@ -188,16 +221,14 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	if err != nil {
 		return Introspection{}, 0, fmt.Errorf("%w: %w", ErrBrokerUnreachable, err)
 	}
-	var cancel context.CancelFunc
-	if v.arm != nil {
-		ctx, cancel = v.arm(ctx, introspectTimeout)
-	} else {
-		ctx, cancel = context.WithTimeout(ctx, introspectTimeout)
-	}
+	ctx, cancel := v.arm(ctx, introspectTimeout)
 	defer cancel()
 	form := url.Values{"token": []string{token}}
 	if v.asksStoredPath {
 		form.Set(oauthwire.FormPath, oauthwire.FormPathStored)
+	}
+	if v.asksCurrentProjects {
+		form.Set(oauthwire.FormMailProjects, oauthwire.FormMailProjectsCurrent)
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, v.brokerURL+IntrospectPath, strings.NewReader(form.Encode()))
 	if err != nil {
@@ -205,6 +236,7 @@ func (v *Verifier) introspect(ctx context.Context, token string) (Introspection,
 	}
 	request.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	request.Header.Set("Authorization", "Bearer "+account)
+	request.Header[sendableAgain] = nil
 	sent := v.elapsed()
 	response, err := v.http.Do(request)
 	if err != nil {

@@ -1,9 +1,14 @@
+//go:build testhooks
+
 package session
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -11,6 +16,39 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+type streamsOfTheMarker struct{ jetstream.JetStream }
+
+func (s streamsOfTheMarker) Stream(ctx context.Context, _ string) (jetstream.Stream, error) {
+	return s.JetStream.Stream(ctx, bustest.MarkerStream)
+}
+
+func TestAKnownBucketWhoseFirstReadGetsAnotherStreamsAnswerIsReadAgain(t *testing.T) {
+	t.Parallel()
+	url := testnats.URL(t)
+	bustest.ProvisionURL(t, url, 1)
+	ends := make(chan error, 1)
+	timers := clocktest.New(time.Unix(0, 0))
+	known, err := OpenKnownSessions(testwait.Context(t), bustest.HeldClient(t, url).Connection(), append(givenUpKnownOptions(t), WithKnownSessionReplicas(1),
+		WithKnownSessionTimers(timers), WithKnownSessionRepairs(func(err error) { ends <- err }),
+		WithKnownSessionBucketWrap(func(kv bus.KeyValue) bus.KeyValue {
+			return bus.NewKeyValue(kv.Legacy(), kv.WatchHandle(), streamsOfTheMarker{kv.Streams()})
+		}))...)
+	if err != nil {
+		t.Fatalf("open the known-session store: %v", err)
+	}
+	t.Cleanup(known.StopWatch)
+	again := timers.Now().Add(knownBucketRetryFirst)
+	timers.AwaitArmedAt(t, "the wait before the bucket is read again", again)
+	if known.Opened() {
+		t.Fatal("the store took the answer about another stream for the state of its bucket")
+	}
+	timers.Set(again)
+	if err := testwait.Receive(t, "the end of the repair after the wrong answer", ends); err != nil {
+		t.Fatalf("the repair after the wrong answer: %v", err)
+	}
+	testwait.Until(t, "the store to have read its bucket", func() (error, bool) { return known.ReadErr(), known.Opened() })
+}
 
 func TestAKnownBucketOpenLostWithItsConnectionLetsRepairMuGo(t *testing.T) {
 	t.Parallel()

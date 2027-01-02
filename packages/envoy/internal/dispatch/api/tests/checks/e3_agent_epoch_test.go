@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -74,10 +75,11 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		!slices.Contains(first.Viewer.Sees, priorProject) || slices.Contains(first.Viewer.Sees, addedProject) {
 		t.Fatalf("initial replay reader = %q, viewer = %+v; want %s seeing %s but not %s", first.ID, first.Viewer, login, priorProject, addedProject)
 	}
-	fake.Set(fake.Now().Add(api.AgentStreamReplayTimeoutForTest))
+	fake.Set(fake.Now().Add(apiaccess.AgentStreamReplayTimeoutForTest))
 	if got := client.AgentFrame(t, "agent", "responder"); got != `{"v":1,"responding":true}` {
 		t.Fatalf("responder after unanswered replay = %s, want responding:true", got)
 	}
+	testwait.Receive(t, "the reader sent to the replay request before the access notice", source.readers)
 
 	epoch := api.ServerSocketAccessForTest(rig.Served).Epoch()
 	apitest.CreateTestProject(t, rig.Handler, addedProject)
@@ -98,11 +100,11 @@ func TestAgentReplayRetryRenewsSocketViewerAfterAnAccessNotice(t *testing.T) {
 		t.Fatal("the access notice did not invalidate the socket access epoch")
 	}
 
-	retryAt := fake.Now().Add(api.AgentStreamWatchIntervalForTest)
-	fake.AwaitArmedAt(t, "the first agent re-arm", retryAt)
-	close(source.answering)
+	retryAt := fake.Now().Add(apiaccess.AgentStreamReplayTimeoutForTest)
+	fake.AwaitArmedAt(t, "the replay request after the access notice", retryAt)
 	fake.Set(retryAt)
 	retry := testwait.Receive(t, "the reader sent to the agent replay retry", source.readers)
+	close(source.answering)
 	if retry.ID != login || retry.Viewer == nil || retry.Viewer.Person != login ||
 		!slices.Contains(retry.Viewer.Sees, priorProject) || !slices.Contains(retry.Viewer.Sees, addedProject) {
 		t.Errorf("retry replay reader = %q, viewer = %+v; want %s seeing both %s and %s after the access notice", retry.ID, retry.Viewer, login, priorProject, addedProject)

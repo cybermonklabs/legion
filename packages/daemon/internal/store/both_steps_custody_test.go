@@ -25,14 +25,14 @@ type approvalCustody struct {
 
 func (r *keptRig) approval(step, artifact string, row int64) {
 	r.t.Helper()
-	r.exec(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, claimed_by)
+	r.exec(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version, claimed_by)
 		values ($1, $2, $3, 2, 3, nullif($4::bigint, 0))`, bothStepsTree, step, artifact, row)
 }
 
 func (r *keptRig) approvals() []approvalCustody {
 	r.t.Helper()
 	rows, err := r.store.Pool().Query(r.ctx, `select step, coalesce(claimed_by, 0), coalesce(held_by_claim, ''), coalesce(held_by_delivery, '')
-		from readmitted_approvals where issue = $1 order by step`, bothStepsTree)
+		from kept_approvals where issue = $1 order by step`, bothStepsTree)
 	if err != nil {
 		r.t.Fatalf("read the custody of the approvals: %v", err)
 	}
@@ -173,23 +173,23 @@ func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 		{"a told message of an earlier run forgets what it claims", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			_, err := records.ForgetClaimedApproval(r.ctx, tx, bothStepsTree, criteria, row)
 			return err
-		}, func(r *keptRig, row int64) { r.exec(`update readmitted_approvals set claimed_by = $1`, row) },
+		}, func(r *keptRig, row int64) { r.exec(`update kept_approvals set claimed_by = $1`, row) },
 			func(row int64) []approvalCustody { return []approvalCustody{{Step: "spec", ClaimedBy: row}} }},
 		{"a message claims it, and neither names a document", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			return records.ClaimKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: undocumented}, row)
-		}, func(r *keptRig, _ int64) { r.exec(`update readmitted_approvals set artifact = ''`) }, func(row int64) []approvalCustody {
+		}, func(r *keptRig, _ int64) { r.exec(`update kept_approvals set artifact = ''`) }, func(row int64) []approvalCustody {
 			return []approvalCustody{{Step: "criteria", ClaimedBy: row}, {Step: "spec"}}
 		}},
 		{"a told message forgets it, and neither names a document", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			_, err := records.ForgetKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: undocumented}, row)
 			return err
-		}, func(r *keptRig, _ int64) { r.exec(`update readmitted_approvals set artifact = ''`) },
+		}, func(r *keptRig, _ int64) { r.exec(`update kept_approvals set artifact = ''`) },
 			func(int64) []approvalCustody { return []approvalCustody{{Step: "spec"}} }},
 		{"a told message of an earlier run forgets what it claims, and neither names a document", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			_, err := records.ForgetClaimedApproval(r.ctx, tx, bothStepsTree, undocumented, row)
 			return err
 		}, func(r *keptRig, row int64) {
-			r.exec(`update readmitted_approvals set artifact = '', claimed_by = $1`, row)
+			r.exec(`update kept_approvals set artifact = '', claimed_by = $1`, row)
 		}, func(row int64) []approvalCustody { return []approvalCustody{{Step: "spec", ClaimedBy: row}} }},
 		{"a told message of another document of the step leaves it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			_, err := records.ForgetKeptDecisions(r.ctx, tx, bothStepsTree, record.KeptDecisions{KeptApproval: replaced}, row)
@@ -198,20 +198,20 @@ func anApprovalOfOneStepLeavesTheOtherSteps(t *testing.T) {
 		{"a told message of an earlier run and of another document of the step leaves it", func(r *keptRig, tx pgx.Tx, records record.Store, row int64) error {
 			_, err := records.ForgetClaimedApproval(r.ctx, tx, bothStepsTree, replaced, row)
 			return err
-		}, func(r *keptRig, row int64) { r.exec(`update readmitted_approvals set claimed_by = $1`, row) }, func(row int64) []approvalCustody {
+		}, func(r *keptRig, row int64) { r.exec(`update kept_approvals set claimed_by = $1`, row) }, func(row int64) []approvalCustody {
 			return []approvalCustody{{Step: "criteria", ClaimedBy: row}, {Step: "spec", ClaimedBy: row}}
 		}},
 		{"a newer approval of the step is in no message", func(r *keptRig, tx pgx.Tx, records record.Store, _ int64) error {
 			return records.KeepReadmittedApproval(r.ctx, tx, bothStepsTree, newer)
 		}, func(r *keptRig, row int64) {
-			r.exec(`update readmitted_approvals set claimed_by = $1, held_by_claim = $2, held_by_delivery = $3`, row, token, delivery)
+			r.exec(`update kept_approvals set claimed_by = $1, held_by_claim = $2, held_by_delivery = $3`, row, token, delivery)
 		}, func(row int64) []approvalCustody {
 			return []approvalCustody{{Step: "criteria"}, {Step: "spec", ClaimedBy: row, HeldBy: token, HeldDelivery: delivery}}
 		}},
 		{"a task releases it", func(r *keptRig, tx pgx.Tx, records record.Store, _ int64) error {
 			return records.ReleaseHeldApproval(r.ctx, tx, token, delivery, bothStepsTree, criteria)
 		}, func(r *keptRig, _ int64) {
-			r.exec(`update readmitted_approvals set held_by_claim = $1, held_by_delivery = $2`, token, delivery)
+			r.exec(`update kept_approvals set held_by_claim = $1, held_by_delivery = $2`, token, delivery)
 		}, func(int64) []approvalCustody {
 			return []approvalCustody{{Step: "criteria"}, {Step: "spec", HeldBy: token, HeldDelivery: delivery}}
 		}},
@@ -247,7 +247,7 @@ func aHoldIsOfOneTaskAndOneApproval(t *testing.T) {
 	r := newKeptRig(t)
 	r.issue(bothStepsTree, bothStepsTree)
 	r.approval("criteria", "artifact-criteria", 0)
-	r.exec(`update readmitted_approvals set held_by_claim = $1, held_by_delivery = $2`, string(held.token), held.delivery)
+	r.exec(`update kept_approvals set held_by_claim = $1, held_by_delivery = $2`, string(held.token), held.delivery)
 	records, undone := record.NewStore(), errors.New("undo what the case wrote")
 	for _, tc := range []struct {
 		name          string
@@ -291,7 +291,7 @@ func aHoldIsOfOneTaskAndOneApproval(t *testing.T) {
 						return err
 					}
 					var holds bool
-					if err := tx.QueryRow(ctx, "select held_by_delivery is not null from readmitted_approvals").Scan(&holds); err != nil {
+					if err := tx.QueryRow(ctx, "select held_by_delivery is not null from kept_approvals").Scan(&holds); err != nil {
 						return err
 					}
 					if says != act.says || holds != act.holds {

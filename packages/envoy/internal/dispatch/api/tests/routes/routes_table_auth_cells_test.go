@@ -11,12 +11,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -25,15 +27,15 @@ import (
 // person's sign-in cookie, the deployment's shared bearer token and a person's own tokens, so
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
-// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate and, for
-// callerFenceRaiser, fenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
+// what its caller gate does (GateCallerScopes, GateCallerRule, GateCallerRuleLate and, for
+// callerFenceRaiser, FenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
 // under the rule's own code (CallerRuleRefusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding
 //     person, approve and p0. No probe's credential proves a session, so none meets the
 //     callerOwnSession gate's refusal of a session other than the path's (403 SESSION_SCOPE,
-//     refusesSessionOtherThanProved). A row whose authority rule holds on the probe itself - one
+//     RefusesSessionOtherThanProved). A row whose authority rule holds on the probe itself - one
 //     that holds where a query key names no value, which the probe never sends (GET
 //     /api/v2/agents/{session_id}/artifacts's list form) - refuses the shared token 403
 //     OAUTH_SCOPE_REQUIRED and admits a person's token holding person and approve.
@@ -114,11 +116,15 @@ import (
 // every row that admits the token holding `person` and `approve`, and on every callerSignedIn row
 // that names no scope, where the shared token is admitted. No probe body names a priority
 // (routeProbeBody), so no probe meets the check a priority of 0 makes.
+//
+// A case is served by its row alone, whose handler reads the store of the server that made the row.
+// So the rows are those of the server that answers, and the made-up read of an issue, which reads the
+// store, is among them.
 // If this test fails because it is brittle, delete it.
 func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker)})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{BrokerTokens: apitest.StubBrokerTokens(t, broker), Register: apptest.RegisterModules})
 	anonymous := authProbe{name: "anonymous caller"}
 	cookie := authProbe{name: "cookie caller", header: "X-Dispatch-User", value: "alice"}
 	bearer := authProbe{name: "shared bearer", header: "Authorization", value: "Bearer agent-token", personless: true}
@@ -154,10 +160,16 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		if caller.brokerToken != "" {
 			request = signed.Presenting(t, route.Method, target, caller.brokerToken, json.RawMessage(body))
 		}
+		serving := handler
+		if route.Ref.Entry {
+			alone := http.NewServeMux()
+			alone.Handle(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(served, route))
+			serving = alone
+		}
 		answered := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
 			response := httptest.NewRecorder()
-			handler.ServeHTTP(response, request)
+			serving.ServeHTTP(response, request)
 			answered <- response
 		}()
 		return testwait.Receive(t, fmt.Sprintf("the %s's probe of %s %s to answer", caller.name, route.Method, route.Pattern), answered)
@@ -178,17 +190,17 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, why := testserver.AuthRefusal(response, route.Caller); refused {
-			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, why, response.Body.String())
+			t.Fatalf("%s %s states %s but refuses the %s with %s: %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name, why, response.Body.String())
 		}
 		if caller.personless && response.Code == http.StatusInternalServerError {
-			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Body.String())
+			t.Fatalf("%s %s states %s and answers the %s 500: %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Body.String())
 		}
 	}
 	expectRefused := func(t *testing.T, route core.ApiRouteForTest, caller authProbe) {
 		t.Helper()
 		response := probe(t, route, caller)
 		if refused, _ := testserver.AuthRefusal(response, route.Caller); !refused {
-			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Code, response.Body.String())
+			t.Fatalf("%s %s states %s but admits the %s: %d %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name, response.Code, response.Body.String())
 		}
 	}
 	expectAnswer := func(t *testing.T, route core.ApiRouteForTest, caller authProbe, response *httptest.ResponseRecorder, status int, code apicode.Code) {
@@ -198,7 +210,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		}
 		_ = json.Unmarshal(response.Body.Bytes(), &body)
 		if response.Code != status || !code.IsZero() && !apitest.AnswersCode(body.Code, code) {
-			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, api.CallerKindNameForTest(route.Caller.Kind), caller.name,
+			t.Fatalf("%s %s states %s but answers the %s %d %s, want %d %s", route.Method, route.Pattern, requestkit.CallerKindNameForTest(route.Caller.Kind), caller.name,
 				response.Code, response.Body.String(), status, code)
 		}
 	}
@@ -211,8 +223,16 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 		target := apitest.RouteProbePath(policyPath.Replace(route.Pattern))
 		expectAnswer(t, route, caller, sendProbe(t, route, caller, target, body), status, code)
 	}
-	for _, route := range api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}})) {
+	table := testserver.ServedRoutes(served)
+	for _, row := range testserver.MadeUpRows(served) {
+		table = append(table, requestkit.MountRowForTest(row)...)
+	}
+	visits := apptest.VisitsOfEntries(t, false, apptest.EveryRoute)
+	for _, route := range core.RoutesAndEntries(table) {
 		t.Run(route.Method+" "+route.Pattern, func(t *testing.T) {
+			if !testserver.MadeUp(route) {
+				defer visits.Add(route)
+			}
 			rule := route.Caller
 			if rule.Kind == core.CallerNoneForTest {
 				expectAdmitted(t, route, anonymous)
@@ -437,7 +457,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 					expectRefusedWith(t, route, caller, http.StatusForbidden, core.CallerRuleRefusalCodeForTest(rule))
 				}
 			default:
-				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, api.CallerKindNameForTest(rule.Kind))
+				t.Fatalf("%s %s states the caller rule %s, which this walk holds to nothing", route.Method, route.Pattern, requestkit.CallerKindNameForTest(rule.Kind))
 			}
 		})
 	}

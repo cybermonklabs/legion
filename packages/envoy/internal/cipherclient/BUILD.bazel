@@ -33,6 +33,7 @@ go_library(
     deps = [
         "//packages/envoy/cipheraddr",
         "//packages/envoy/clock",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/jws",
         "//packages/envoy/internal/cipher/oauthwire",
@@ -165,6 +166,7 @@ go_test(
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/roundtrip",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_stretchr_testify//require",

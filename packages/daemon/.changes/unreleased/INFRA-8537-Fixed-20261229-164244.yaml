@@ -8,10 +8,11 @@ body: |-
   holds for the approval and the decisions that a start named before a task launch took it over.
   When the daemon's store cannot take a task back at once, the task stays until it can, so that no
   approval and no answer that the task named is lost.
-  Migration `20261230125723_readmitted_approval_step_key` changes the key of
-  `readmitted_approvals` to the root and the step, and an earlier release cannot write that table then:
-  move the daemons of every project on one database to this release together, and before a rollback
-  run the migration's way back with every daemon stopped.
+  Migration `20270102021500_kept_approvals` adds the table `kept_approvals`, with a row for each design
+  step of a root. An earlier release goes on with `readmitted_approvals`, where the daemon keeps one of
+  the approvals for it, and this release takes over at its start what an earlier release wrote there. So a
+  rollback needs no step of its own. While an earlier release runs, the architect hears only the approval
+  that this release left it. The other one comes in a catch-up once the daemon is on this release again.
 time: 2026-12-29T16:42:44Z
 custom:
   Issue: INFRA-8537

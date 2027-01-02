@@ -26,15 +26,12 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/listseed"
 	"github.com/sjawhar/envoy/listenerwire"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 //go:embed testdata/rosterfront/sessions.json
 var rosterFrontFixture []byte
 
 const rosterFrontSpreadMs = 90_000
-
-const rosterFrontFixtureLagMs = 324695
 
 const rosterFrontMillisDigits = 13
 
@@ -141,7 +138,7 @@ func syntheticSessions(fixture []listenerwire.SessionInfo, n int, now time.Time)
 }
 
 func (f *rosterFront) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet && r.URL.Path == listenerclient.SessionsRoute {
+	if r.Method == http.MethodGet && r.URL.Path == listenerSessionsRoute {
 		f.sessions(w, r)
 		return
 	}

@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  Keep `ENVOY_CI_VERIFY` off at a webhook listener older than 80.2.0 while a Dispatch of 80.2.0 or
+  later runs beside it. With it on there, a commit with a second attempt of a workflow can stay without
+  its result event. Two earlier notes said otherwise: the note of 88.0.0 on `ci-lane serve` said to keep
+  it on at every listener, and an older one, on the CI reconcile, said to set it on wherever required
+  statuses matter.
+  What operators do: turn it off at such a listener before a Dispatch of 80.2.0 or later runs beside it,
+  update that listener, then turn it on again, in any case before `ci-lane serve`. Turn it off as well
+  before you roll a listener back to a release older than 80.2.0 beside such a Dispatch. While it is
+  off, a result event can leave out a required commit status, or a run whose message was lost.
+  The help of `envoy-dispatch ci-lane` and the guide now say the same.
+time: 2027-01-01T13:15:00Z
+custom:
+  Issue: INFRA-10001-verify-beside-an-older-listener

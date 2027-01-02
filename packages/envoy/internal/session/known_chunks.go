@@ -4,7 +4,6 @@ import (
 	"context"
 	"log/slog"
 	"runtime"
-	"slices"
 	"strconv"
 	"sync"
 	"unique"
@@ -42,7 +41,9 @@ type knownRowExtra struct {
 	keyPrincipal           string
 	keyPrincipalThumbprint string
 	proofHash              string
+	pendingMove            *pendingRegistrationMove
 	expiry                 *KnownExpiry
+	returned               *KnownReturn
 }
 
 func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
@@ -54,9 +55,9 @@ func newKnownRow(record KnownSession, layout kvchunk.Layout) knownRow {
 		row.principal = unique.Make(knownRowPrincipal{name: record.Principal, recorded: record.PrincipalRecorded})
 	}
 	switch {
-	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.KeyPrincipalThumbprint != "" || record.ProofHash != "" || record.Expiry != nil:
+	case layout.Chunked() || record.KeyThumbprint != "" || record.KeyPrincipal != "" || record.KeyPrincipalThumbprint != "" || record.ProofHash != "" || record.PendingMove != nil || record.Expiry != nil || record.Returned != nil:
 		extra := knownRowExtra{layout: layout, keyThumbprint: record.KeyThumbprint, keyPrincipal: record.KeyPrincipal,
-			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash, expiry: record.Expiry}
+			keyPrincipalThumbprint: record.KeyPrincipalThumbprint, proofHash: record.ProofHash, pendingMove: record.PendingMove, expiry: record.Expiry, returned: record.Returned}
 		if record.Scope != nil {
 			extra.shared = sharedScopeExtra(record.Scope)
 			extra.scope = extra.shared.scope
@@ -81,6 +82,7 @@ func (r knownRow) session() KnownSession {
 		record.Scope = r.extra.scope
 		record.KeyThumbprint, record.KeyPrincipal, record.KeyPrincipalThumbprint = r.extra.keyThumbprint, r.extra.keyPrincipal, r.extra.keyPrincipalThumbprint
 		record.ProofHash, record.Expiry = r.extra.proofHash, r.extra.expiry
+		record.PendingMove, record.Returned = r.extra.pendingMove, r.extra.returned
 	}
 	return record
 }
@@ -93,16 +95,21 @@ func (r knownRow) stored() kvchunk.Layout {
 }
 
 type knownScopeKey struct {
-	principal, projects string
-	listed              bool
+	principal, projects, refused string
+	listed                       bool
+	credential                   scopeCredential
 }
 
 func scopeKey(scope *KnownScope) knownScopeKey {
-	var projects []byte
-	for _, project := range scope.projects {
-		projects = strconv.AppendQuote(projects, project)
+	return knownScopeKey{principal: scope.principal, projects: quotedNames(scope.projects), refused: quotedNames(scope.refused), listed: scope.projects != nil, credential: scope.credential}
+}
+
+func quotedNames(names []string) string {
+	var quoted []byte
+	for _, name := range names {
+		quoted = strconv.AppendQuote(quoted, name)
 	}
-	return knownScopeKey{principal: scope.principal, projects: string(projects), listed: scope.projects != nil}
+	return string(quoted)
 }
 
 var sharedExtras sync.Map
@@ -118,7 +125,8 @@ func sharedScopeExtra(scope *KnownScope) *knownRowExtra {
 	if principal != "" {
 		principal = unique.Make(principal).Value()
 	}
-	extra := &knownRowExtra{scope: &KnownScope{projects: slices.Clone(scope.projects), principal: principal}}
+	extra := &knownRowExtra{scope: NewKnownScope(principal, scope.tokenProjects())}
+	extra.scope.credential = scope.credential
 	pointer := weak.Make(extra)
 	for {
 		held, loaded := sharedExtras.LoadOrStore(key, pointer)

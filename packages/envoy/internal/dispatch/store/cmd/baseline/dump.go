@@ -19,8 +19,12 @@ import (
 
 var dumpFlags = []string{
 	"--no-owner", "--no-comments", "--no-statistics", "--column-inserts",
-	"--exclude-table=public.schema_migrations",
+	"--exclude-table=public.schema_migrations", "--exclude-table=public." + declarationsTable,
 }
+
+const declarationsTable = "index_build_declarations"
+
+var runnerTables = []string{"schema_migrations", declarationsTable}
 
 var sessionLine = regexp.MustCompile(`^(?:SET (?:statement_timeout|lock_timeout|idle_in_transaction_session_timeout|transaction_timeout|client_encoding|standard_conforming_strings|check_function_bodies|xmloption|client_min_messages|row_security|default_tablespace|default_table_access_method) = .*;|SELECT pg_catalog\.set_config\('search_path', '', false\);|\\(?:restrict|unrestrict) ` + dbcompare.RestrictKey + `|-- Dumped (?:from database|by pg_dump) version .*)$`)
 
@@ -137,6 +141,37 @@ func splitRights(preData string) (objects, rights string, err error) {
 	return objects, rights, nil
 }
 
+var oneColumnGrant = regexp.MustCompile(`^GRANT ([A-Z]+)\(("(?:[^"]|"")+"|[^"(),]+)\) (ON TABLE .+ TO .+)$`)
+
+func joinedRights(rights string) string {
+	var statements []string
+	type grant struct{ right, toWhom string }
+	places, columns := map[grant]int{}, map[grant][]string{}
+	for _, statement := range pgmigrate.Statements(rights) {
+		if strings.HasPrefix(statement, "REVOKE ") {
+			clear(places)
+		}
+		named := oneColumnGrant.FindStringSubmatch(statement)
+		if named == nil {
+			statements = append(statements, statement)
+			continue
+		}
+		of := grant{named[1], named[3]}
+		at, begun := places[of]
+		if !begun {
+			at = len(statements)
+			places[of], columns[of] = at, nil
+			statements = append(statements, "")
+		}
+		columns[of] = append(columns[of], named[2])
+		statements[at] = fmt.Sprintf("GRANT %s(%s) %s", of.right, strings.Join(columns[of], ", "), of.toWhom)
+	}
+	if len(statements) == 0 {
+		return ""
+	}
+	return strings.Join(statements, ";\n") + ";\n"
+}
+
 func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (string, error) {
 	dump, err := dbcompare.Dump(ctx, databaseURL, append(slices.Clone(dumpFlags), "--schema-only")...)
 	if err != nil {
@@ -161,7 +196,7 @@ func roundTrip(ctx context.Context, log io.Writer, label, databaseURL string) (s
 	if err != nil {
 		return "", err
 	}
-	_, _ = fmt.Fprintf(log, "schema: the lines one dump-and-load round trip of %s absorbed (-) and added (+):\n", label)
+	_, _ = fmt.Fprintf(log, "schema: one dump and load of %s removed (-) and added (+) these lines. Each database of the comparison gets the same dump and load, so these lines are no failure:\n", label)
 	writeWholeDiff(log, label, own, label+" after the round trip", schema)
 	return schema, nil
 }

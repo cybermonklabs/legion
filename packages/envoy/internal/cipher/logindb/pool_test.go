@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -126,6 +127,19 @@ func TestASignInTakesOneTripForEachStatement(t *testing.T) {
 	for n := range 2 {
 		requireTrips(fmt.Sprintf("read %d of the hold on a connection", n+1), 1, func() {
 			_, _, err := natshold.Read(t.Context(), holds, login.Schema)
+			require.NoError(t, err)
+		})
+	}
+	ended, err := login.OpenPool("the ended pods", 1, ends.Store{Schema: login.Schema}.PrepareIsEnded)
+	require.NoError(t, err)
+	t.Cleanup(ended.Close)
+	unused(ended)
+	isEnded, readHold := ends.Store{Pool: ended, Schema: login.Schema}.IsEndedTogether(1), natshold.ReadTogether(holds, login.Schema, 1)
+	for n := range 2 {
+		requireTrips(fmt.Sprintf("read %d that logins may share", n+1), 2, func() {
+			_, err := isEnded(t.Context(), "", "", time.Now())
+			require.NoError(t, err)
+			_, _, err = readHold(t.Context())
 			require.NoError(t, err)
 		})
 	}
@@ -282,8 +296,8 @@ func (l *logLines) naming(text string) []string {
 	return slices.DeleteFunc(slices.Clone(l.lines), func(line string) bool { return !strings.Contains(line, text) })
 }
 
+//nolint:paralleltest // it captures the process's default logger (logtest.SetDefault)
 func TestThePreparationOfAPoolEndsInTimeAndSaysWhatItLeft(t *testing.T) {
-	// Not parallel: it captures the process's default logger (logtest.SetDefault).
 	said := &logLines{}
 	logtest.SetDefault(t, slog.NewTextHandler(said, nil))
 	login := open(t, storetest.URL(t))

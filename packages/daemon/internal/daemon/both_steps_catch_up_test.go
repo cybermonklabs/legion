@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -89,7 +90,7 @@ func (c *bothApprovals) reads() {
 
 func (c *bothApprovals) owesSteps(want ...record.DesignStep) {
 	c.t.Helper()
-	rows, err := c.pool.Query(c.t.Context(), "select step from readmitted_approvals where issue = 'INFRA-12' order by step")
+	rows, err := c.pool.Query(c.t.Context(), "select step from kept_approvals where issue = 'INFRA-12' order by step")
 	if err != nil {
 		c.t.Fatalf("read the approvals owed: %v", err)
 	}
@@ -162,7 +163,8 @@ func TestBothKeptApprovalsReachTheArchitectOnce(t *testing.T) {
 		{"an approval that a newer one replaced while a start held it", aReplacedApprovalThatAStartHeldIsNeverTold},
 		{"each write that takes a task back", eachWriteThatTakesATaskBackRestoresItsApproval},
 		{"the store that the daemon opens takes a task back", theStoreTheDaemonOpensRestoresAnApproval},
-		{"the way back over what the daemon recorded", theWayBackReadsWhatTheDaemonRecorded},
+		{"an earlier release runs in between", anApprovalThatAnEarlierReleaseCannotKeepIsToldOnceTheDaemonIsBack},
+		{"a start of the daemon while an approval is withheld", anApprovalThatCannotBeToldNowQueuesNothingAtAStart},
 		{"an unread end restores one approval beside the other", anUnreadEndRestoresOneApprovalBesideTheOther},
 		{"one catch-up after the other", func(t *testing.T) {
 			c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
@@ -264,7 +266,7 @@ type storedApproval struct {
 func (c *bothApprovals) custody() []storedApproval {
 	c.t.Helper()
 	rows, err := c.pool.Query(c.t.Context(), `select step, coalesce(claimed_by, 0), coalesce(held_by_delivery, '')
-		from readmitted_approvals where issue = 'INFRA-12' order by step`)
+		from kept_approvals where issue = 'INFRA-12' order by step`)
 	if err != nil {
 		c.t.Fatalf("read the custody of the approvals: %v", err)
 	}
@@ -273,19 +275,6 @@ func (c *bothApprovals) custody() []storedApproval {
 		c.t.Fatalf("read the custody of the approvals: %v", err)
 	}
 	return stored
-}
-
-func (c *bothApprovals) owedByTheRun() []string {
-	c.t.Helper()
-	rows, err := c.pool.Query(c.t.Context(), "select event_id from processed_events where source = 'kept-approval-owed' order by event_id")
-	if err != nil {
-		c.t.Fatalf("read the records of what the run owed: %v", err)
-	}
-	marks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		c.t.Fatalf("read the records of what the run owed: %v", err)
-	}
-	return marks
 }
 
 func (c *bothApprovals) dropsTheQueued(id int64) {
@@ -371,9 +360,6 @@ func anUnreadEndRestoresOneApprovalBesideTheOther(t *testing.T) {
 					if got, want := c.custody(), []storedApproval{criteria, spec}; !slices.Equal(got, want) {
 						t.Fatalf("the approvals after the unread end = %+v, want the criteria's back and the spec's untouched: %+v", got, want)
 					}
-					if got, want := c.owedByTheRun(), []string{"INFRA-12 criteria 1", "INFRA-12 spec 1"}; !slices.Equal(got, want) {
-						t.Fatalf("the approvals recorded as owed by the run after the unread end = %q, want %q", got, want)
-					}
 				})
 			}
 		}
@@ -412,4 +398,50 @@ func (r *mainPathRig) catchUpApprovals() []record.KeptApproval {
 		named = append(named, catchUp.Kept.KeptApproval)
 	}
 	return named
+}
+
+func (c *bothApprovals) starts() {
+	c.t.Helper()
+	w := &workflowRuntime{pool: c.pool, records: projectRecords{Store: c.runner.records, project: storedNoticeProject}, projectID: "infra",
+		dispatchProject: storedNoticeProject, gatedSteps: bothSteps, log: c.runner.log, engine: c.runner.engine}
+	if err := w.recordBoot(c.t.Context(), c.sup.store, stateTestRun, api.Settings{}); err != nil {
+		c.t.Fatalf("start the daemon: %v", err)
+	}
+}
+
+func anApprovalThatAnEarlierReleaseCannotKeepIsToldOnceTheDaemonIsBack(t *testing.T) {
+	c := newBothApprovals(t, approvedOlder("INFRA-12", criteriaApproval))
+	c.starts()
+	newer := specApproval
+	newer.Approved, newer.Latest = 8, 9
+	c.write("an earlier release starts, drops the queued catch-ups and keeps a newer approval of the spec", func(ctx context.Context, tx pgx.Tx) error {
+		if err := c.runner.records.PutGate(ctx, tx, approvedOlder("INFRA-12", newer)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into daemon_boot (project, started_at) values ('INFRA', now());
+			delete from outbox where issue = 'INFRA-12' and kind = 'notice';
+			update readmitted_approvals set approved_version = 8, latest_version = 9 where issue = 'INFRA-12' and step = 'spec'`)
+		return err
+	})
+	if left := catchUpRows(t, c.pool, "INFRA-12"); len(left) != 0 {
+		t.Fatalf("%d catch-ups are queued while the earlier release runs, want none", len(left))
+	}
+	c.starts()
+	c.drained(bothSteps...)
+	if told := c.notice.CatchUp.Kept.KeptApproval; told != newer {
+		t.Fatalf("the last catch-up told %+v, want the approval that the earlier release kept: %+v", told, newer)
+	}
+	c.starts()
+	c.drained(bothSteps...)
+}
+
+func anApprovalThatCannotBeToldNowQueuesNothingAtAStart(t *testing.T) {
+	c := newBothApprovals(t, unclassifiedGate("INFRA-12", criteriaApproval))
+	c.names(specApproval)
+	c.reads()
+	c.starts()
+	if queued := slices.DeleteFunc(catchUpRows(t, c.pool, "INFRA-12"), func(row record.OutboxRow) bool { return row.ID == c.row.ID }); len(queued) != 0 {
+		t.Fatalf("a start queued %d catch-ups while the approval left is withheld, want none", len(queued))
+	}
+	c.owesSteps(record.DesignStepCriteria)
 }

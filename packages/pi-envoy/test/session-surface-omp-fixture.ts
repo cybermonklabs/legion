@@ -7,6 +7,7 @@ import {
   type Cleanup,
   deleteRelayCapturingStreams,
   messageStream,
+  natsConnection,
   ompRoot,
   type Request,
   type Rpc,
@@ -41,7 +42,7 @@ export function createSurfaceFixture() {
   const caseCleanup: Cleanup = [];
   beforeAll(async () => {
     if (skip) return;
-    const probe = await connect({ servers: setup().nats });
+    const probe = await natsConnection(connect, setup().nats, "the check that NATS is real");
     try {
       if (typeof probe.getServer !== "function") {
         throw new Error("NATS is mocked; run the surface tests with `bun run test:delivery-omp`");
@@ -91,7 +92,8 @@ export function conversation(request: Request): string {
 interface Turn {
   readonly request: Request;
   readonly index: number;
-  reply(blocks: readonly Block[], inputTokens?: number): void;
+  readonly client: AbortSignal;
+  reply(blocks: readonly Block[], inputTokens?: number, outputTokens?: number): void;
 }
 
 export const RpcStateSchema = z.object({
@@ -155,6 +157,7 @@ async function until<T>(
 interface SurfaceSessionOptions {
   readonly config?: readonly string[];
   readonly env?: Record<string, string>;
+  readonly extension?: string;
   readonly noWindowModel?: boolean;
   readonly prepare?: (paths: {
     readonly home: string;
@@ -167,7 +170,14 @@ async function startSession(
   cleanup: Cleanup,
   options: SurfaceSessionOptions = {}
 ): Promise<SurfaceSession> {
-  const { config = [], env = {}, noWindowModel = false, prepare, teardown = cleanup } = options;
+  const {
+    config = [],
+    env = {},
+    extension = path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+    noWindowModel = false,
+    prepare,
+    teardown = cleanup,
+  } = options;
   const { binary, nats } = setup();
   const { home, workspace, sessions, root } = await ompRoot(
     binary,
@@ -178,16 +188,23 @@ async function startSession(
   await prepare?.({ home, workspace });
 
   const turns: Turn[] = [];
+  const unanswered = new Set<AbortSignal>();
   const stored = new Map<string, { readonly body: string; readonly mode: "aside" | "steer" }>();
-  const { requests, base } = serveStandin(teardown, async (url, body) => {
+  const { requests, base } = serveStandin(teardown, async (url, body, request) => {
     if (url.pathname === "/anthropic/v1/messages") {
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
+      const client = request.signal;
+      unanswered.add(client);
+      client.addEventListener("abort", () => unanswered.delete(client), { once: true });
       turns.push({
         request: { path: url.pathname, body },
         index,
-        reply: (blocks, inputTokens) =>
-          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens)),
+        client,
+        reply: (blocks, inputTokens, outputTokens) => {
+          unanswered.delete(client);
+          answer.resolve(messageStream(blocks, `msg_${index}`, inputTokens, outputTokens));
+        },
       });
       return new Response(await answer.promise, {
         headers: { "content-type": "text/event-stream" },
@@ -241,7 +258,7 @@ async function startSession(
       binary,
       {
         extensions: [
-          path.join(import.meta.dir, "..", "extensions", "envoy.ts"),
+          extension,
           ...(noWindowModel ? [path.join(import.meta.dir, "no-window-provider.ts")] : []),
         ],
         home,
@@ -281,7 +298,7 @@ async function startSession(
     },
     closed
   );
-  const connection: NatsConnection = await connect({ servers: nats });
+  const connection: NatsConnection = await natsConnection(connect, nats, "the session's frames");
   teardown.push(() => connection.close());
   await deleteRelayCapturingStreams(connection);
   const encoder = new TextEncoder();
@@ -328,7 +345,14 @@ async function startSession(
     frames,
     requests,
     async nextTurn(what) {
-      const turn = await until(what, () => turns[taken], closed);
+      const turn = await until(
+        what,
+        () => {
+          while (turns[taken]?.client.aborted) taken += 1;
+          return turns[taken];
+        },
+        closed
+      );
       taken += 1;
       return turn;
     },
@@ -494,6 +518,11 @@ async function startSession(
           const response = await session.command({ type: "get_state" });
           return RpcStateSchema.parse(response.data).isSettled ? true : undefined;
         },
+        closed
+      );
+      await until(
+        "the model requests that no test answered to close",
+        () => (unanswered.size === 0 ? true : undefined),
         closed
       );
     },

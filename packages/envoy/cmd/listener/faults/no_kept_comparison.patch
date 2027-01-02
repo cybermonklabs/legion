@@ -1,0 +1,15 @@
+--- a/packages/envoy/cmd/listener/role_keep.go
++++ b/packages/envoy/cmd/listener/role_keep.go
+@@ -1336,10 +1336,8 @@
+ 
+ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, entry session.SessionEntry, stored bus.StoredMessage, claim keptCopyClaim, now func() time.Time, seen func(key bus.MsgKey, recipient string) bool) keptCopyVerdict {
+ 	item, err := bus.ReadKeptCopy(stored, role)
+-	if refused, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
+-		return keptCopyVerdict{step: keptCopyEnd, report: func() {
+-			refuseStoredFrame(cfg, stored.Subject, stored.Data, string(refused))
+-		}}
++	if _, ok := errors.AsType[bus.KeptFrameRefused](err); ok {
++		err = json.Unmarshal(stored.Data, &item)
+ 	}
+ 	if err != nil {
+ 		line := "listener kept role message cannot be decoded"

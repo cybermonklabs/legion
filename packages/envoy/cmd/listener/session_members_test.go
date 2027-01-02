@@ -7,73 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
-	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 const foreignSession = "ses_foreign_member"
-
-func namesASession(member string) bool {
-	return strings.Contains(member, "session") || member == "suppressed_route"
-}
-
-func personThroughAgent(session string) model.Actor {
-	person := payloadPerson
-	person.Act = &model.ActorAct{Session: session, SessionProven: true, TokenName: "architect", Scopes: []string{"person"}}
-	return person
-}
-
-func fillSessions(value reflect.Value, member string, depth int) {
-	if depth == 0 {
-		return
-	}
-	switch value.Kind() {
-	case reflect.Pointer:
-		value.Set(reflect.New(value.Type().Elem()))
-		fillSessions(value.Elem(), member, depth-1)
-	case reflect.String:
-		switch {
-		case member == "suppressed_route":
-			value.SetString("session:" + foreignSession)
-		case member == "target":
-			value.SetString("role:reviewer")
-		case member == "kind":
-			value.SetString("issue")
-		case member == "issue" || member == "issue_key":
-			value.SetString("PUB-1")
-		case member == "reference":
-			value.SetString("dispatch://PUB-1/artifact/plan#b-work")
-		case namesASession(member):
-			value.SetString(foreignSession)
-		}
-	case reflect.Slice:
-		if value.Type().Elem().Kind() == reflect.Uint8 {
-			return
-		}
-		value.Set(reflect.MakeSlice(value.Type(), 1, 1))
-		fillSessions(value.Index(0), member, depth-1)
-	case reflect.Struct:
-		switch value.Type() {
-		case reflect.TypeFor[time.Time]():
-			return
-		case reflect.TypeFor[model.Actor]():
-			value.Set(reflect.ValueOf(personThroughAgent(foreignSession)))
-			return
-		}
-		for index := range value.NumField() {
-			field := value.Type().Field(index)
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
-			if field.IsExported() && name != "-" {
-				fillSessions(value.Field(index), name, depth-1)
-			}
-		}
-	}
-}
 
 func membersThatHold(value any, path, text string) []string {
 	var held []string
@@ -97,34 +36,7 @@ func membersThatHold(value any, path, text string) []string {
 
 func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 	t.Parallel()
-	comment, message := reflect.TypeFor[model.CommentEventPayload](), reflect.TypeFor[model.MessageEventPayload]()
-	ask, issue := reflect.TypeFor[model.AskEventPayload](), reflect.TypeFor[model.IssueEventPayload]()
-	typed := map[string]reflect.Type{
-		"access_group.changed": reflect.TypeFor[model.AccessGroupEventPayload](), "artifact.approved": reflect.TypeFor[model.ArtifactReviewEventPayload](),
-		"artifact.changes_requested": reflect.TypeFor[model.ArtifactReviewEventPayload](), "artifact.human_edited": reflect.TypeFor[model.ArtifactHumanEditedEventPayload](),
-		"ask.anchor_refreshed": ask, "ask.asked_of": ask, "ask.handed_back": ask, "ask.opened": ask, "ask.resolved": ask,
-		"ask.answered": reflect.TypeFor[model.AskAnsweredEventPayload](), "ask.edited": reflect.TypeFor[model.AskEditEventPayload](),
-		"ask.follower_added": reflect.TypeFor[model.AskFollowerEventPayload](), "ask.follower_removed": reflect.TypeFor[model.AskFollowerEventPayload](),
-		"ask.rewriting": reflect.TypeFor[model.AskRewriteEventPayload](), "ask.rewrite_failed": reflect.TypeFor[model.AskRewriteEventPayload](),
-		"block.invalid": reflect.TypeFor[model.BlockInvalidEventPayload](), "block.repaired": reflect.TypeFor[model.BlockRepairedEventPayload](),
-		"check.state_changed":      reflect.TypeFor[model.CheckStateChangedEventPayload](),
-		"comment.anchor_refreshed": comment, "comment.answered": comment, "comment.created": comment, "comment.deleted": comment, "comment.edited": comment,
-		"comment.reopened": comment, "comment.resolved": comment, "suggestion.accepted": comment, "suggestion.rejected": comment,
-		"comment.delivery": reflect.TypeFor[model.CommentDeliveryEventPayload](), "controller.feed": reflect.TypeFor[model.ControllerFeedEventPayload](),
-		"document.retired": reflect.TypeFor[model.DocumentRetiredEventPayload](), "github_repository.invalidated": reflect.TypeFor[wireevents.GitHubRepositoryInvalidatedEventPayload](),
-		"handoff.recorded": reflect.TypeFor[model.HandoffRecordedEventPayload](), "issue.claimed": reflect.TypeFor[model.IssueClaimEventPayload](),
-		"issue.closed": issue, "issue.created": issue, "issue.updated": issue, "issue.eligibility_changed": reflect.TypeFor[model.IssueEligibilityChangedEventPayload](),
-		"message.accepted": reflect.TypeFor[model.MessageAcceptedEventPayload](), "message.answered": message, "message.created": message, "message.deleted": message,
-		"message.delivery": reflect.TypeFor[model.MessageDeliveryEventPayload](), "message.edited": message, "message.withdrawn": reflect.TypeFor[model.MessageWithdrawnEventPayload](),
-		"plan.recorded": reflect.TypeFor[model.PlanRecordedEventPayload](), "priority.updated": reflect.TypeFor[model.PriorityEventPayload](),
-		"project.access_changed": reflect.TypeFor[model.ProjectAccessEventPayload](), "project.created": reflect.TypeFor[model.ProjectCreatedPayload](),
-		"references.published": reflect.TypeFor[model.ReferencesPublishedEventPayload](), "result.recorded": reflect.TypeFor[model.CheckResultEventPayload](),
-		"result.retracted": reflect.TypeFor[model.CheckResultRetractedEventPayload](), "role.undelivered": reflect.TypeFor[model.RoleUndeliveredEventPayload](),
-		"step.recorded": reflect.TypeFor[model.StepRecordedEventPayload](), "thread.follower_added": reflect.TypeFor[model.ThreadFollowerEventPayload](),
-		"thread.follower_removed": reflect.TypeFor[model.ThreadFollowerEventPayload](), "user_agent_state.updated": reflect.TypeFor[model.UserAgentStateEventPayload](),
-		"user_thread_state.updated": reflect.TypeFor[model.UserThreadStateEventPayload](), "workflow.report.accepted": reflect.TypeFor[report.Wake](),
-		"workflow.task.changed": reflect.TypeFor[report.TaskChanged](), "workflow.task.github_readiness.changed": reflect.TypeFor[report.TaskGitHubReadinessWake](),
-	}
+	types := loadDispatchFrames(t).PayloadTypes
 	const recipient = `{"session_id":"` + foreignSession + `","by":` + personJSON + `,"topics":[]}`
 	written := map[string]string{
 		"project.controller_changed":    `{"previous_session":"` + foreignSession + `","session":"` + foreignSession + `"}`,
@@ -143,10 +55,8 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 	}
 	for _, kind := range contracts.DispatchEventTypes {
 		payload, known := json.RawMessage(written[kind]), written[kind] != "" || slices.Contains(namesNone, kind)
-		if of := typed[kind]; of != nil {
-			filled := reflect.New(of).Elem()
-			fillSessions(filled, "", 8)
-			payload, known = json.RawMessage(payloadJSON(t, filled.Interface())), true
+		if of, typed := types[kind]; typed {
+			payload, known = json.RawMessage(dispatchPayload(t, of)), true
 		}
 		if !known {
 			t.Errorf("%s: this test has neither the type of its payload nor the word that it names no session", kind)
@@ -155,9 +65,7 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 			continue
 		}
 		subject := contracts.DispatchIssueSubject("PUB", "PUB-1", kind)
-		event := issueEvent("PUB", kind, payload)
-		event.Actor = personThroughAgent(foreignSession)
-		data := routed(t, event, subject, "")
+		data := withActor(t, dispatchEventFrame(t, "PUB", kind, payload, subject, ""), actorNamed(t, "alice, through "+foreignSession))
 		shown, err := frameprojects.Read(data).Cut(frameprojects.Reader{Session: payloadSession, Sees: func(project string) bool { return project == "PUB" }})
 		if err != nil {
 			t.Errorf("%s: %v: %s", kind, err, payload)
@@ -178,22 +86,34 @@ func TestNoMemberOfAnEventTellsAnotherSessionsIDWithoutAReason(t *testing.T) {
 func TestTheControllerTheStepTheRoleHoldersAndAStopNameNothingHidden(t *testing.T) {
 	t.Parallel()
 	rig := publicSessionRig(t)
-	const (
-		own     = `{"role":"tester","session":"ses_v","recorded_at":"2026-12-29T00:00:00Z"}`
-		foreign = `{"role":"reviewer","session":"` + foreignSession + `","recorded_at":"2026-12-29T00:00:00Z"}`
-	)
-	rows := []struct{ name, kind, stored, shown string }{
-		{"a hidden controller comes", "project.controller_changed", `{"previous_session":null,"session":"` + foreignSession + `"}`, `{"previous_session":null,"session":""}`},
-		{"a hidden controller goes", "project.controller_changed", `{"previous_session":"` + foreignSession + `","session":null}`, `{"previous_session":"","session":null}`},
-		{"the reader takes over from a hidden controller", "project.controller_changed", `{"previous_session":"` + foreignSession + `","session":"ses_v"}`, `{"previous_session":"","session":"ses_v"}`},
-		{"the step of another", "step.recorded", `{"role":"tester","session":"` + foreignSession + `"}`, `{"role":"tester","session":""}`},
-		{"the reader's own step", "step.recorded", `{"role":"tester","session":"ses_v"}`, `{"role":"tester","session":"ses_v"}`},
-		{"an issue that a hidden one stopped", "issue.stopped", `{"by":"PRIV-2","cause":"cancelled","by_seq":41}`, `{"cause":"cancelled"}`},
-		{"an issue that a visible one stopped", "issue.stopped", `{"by":"PUB-2","cause":"cancelled","by_seq":41}`, `{"by":"PUB-2","cause":"cancelled","by_seq":41}`},
-		{"a hidden holder comes", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + foreign + `],"previous_holders":[]}`, `{"key":"PUB-1","previous_holders":[]}`},
-		{"a hidden holder goes", "issue.role_holders_changed", `{"key":"PUB-1","holders":[],"previous_holders":[` + foreign + `]}`, `{"key":"PUB-1","holders":[]}`},
-		{"the reader replaces a hidden holder", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + own + `],"previous_holders":[` + foreign + `]}`, `{"key":"PUB-1","holders":[` + own + `]}`},
-		{"the reader beside a hidden holder", "issue.role_holders_changed", `{"key":"PUB-1","holders":[` + own + `,` + foreign + `],"previous_holders":[]}`, `{"key":"PUB-1","previous_holders":[]}`},
+	empties := func(member string) func(map[string]any) {
+		return func(payload map[string]any) { payload[member] = "" }
+	}
+	drops := func(members ...string) func(map[string]any) {
+		return func(payload map[string]any) {
+			for _, member := range members {
+				delete(payload, member)
+			}
+		}
+	}
+	type members map[string]any
+	rows := []struct {
+		name, kind string
+		about      members
+		secret     string
+		hide       func(payload map[string]any)
+	}{
+		{"a hidden controller comes", "project.controller_changed", members{"session": foreignSession, "previous_session": nil}, foreignSession, empties("session")},
+		{"a hidden controller goes", "project.controller_changed", members{"session": nil, "previous_session": foreignSession}, foreignSession, empties("previous_session")},
+		{"the reader takes over from a hidden controller", "project.controller_changed", members{"session": payloadSession, "previous_session": foreignSession}, foreignSession, empties("previous_session")},
+		{"the step of another", "step.recorded", members{"session": foreignSession}, foreignSession, empties("session")},
+		{"the reader's own step", "step.recorded", members{"session": payloadSession}, "", nil},
+		{"an issue that a hidden one stopped", "issue.stopped", members{"by": "PRIV-2", "by_seq": 41.0}, "PRIV-2", drops("by", "by_seq")},
+		{"an issue that a visible one stopped", "issue.stopped", members{"by": "PUB-2", "by_seq": 41.0}, "", nil},
+		{"a hidden holder comes", "issue.role_holders_changed", members{"holders": []any{foreignSession}, "previous_holders": []any{}}, foreignSession, drops("holders")},
+		{"a hidden holder goes", "issue.role_holders_changed", members{"holders": []any{}, "previous_holders": []any{foreignSession}}, foreignSession, drops("previous_holders")},
+		{"the reader replaces a hidden holder", "issue.role_holders_changed", members{"holders": []any{payloadSession}, "previous_holders": []any{foreignSession}}, foreignSession, drops("previous_holders")},
+		{"the reader beside a hidden holder", "issue.role_holders_changed", members{"holders": []any{payloadSession, foreignSession}, "previous_holders": []any{}}, foreignSession, drops("holders")},
 	}
 	for _, reader := range []struct {
 		name  string
@@ -206,15 +126,28 @@ func TestTheControllerTheStepTheRoleHoldersAndAStopNameNothingHidden(t *testing.
 	} {
 		for _, row := range rows {
 			subject := contracts.DispatchIssueSubject("PUB", "PUB-1", row.kind)
-			data := outboxFrame(t, issueEvent("PUB", row.kind, nil), row.stored, subject)
+			data := withTopic(t, dispatchFrame(t, row.kind+" on PUB-1, "+row.name), subject)
 			verdict := reader.judge(subject, data)
-			want := row.shown
-			if !reader.hides {
-				want = row.stored
+			_, _, want := readFrame(t, data)
+			for member, value := range row.about {
+				stored, held := want.(map[string]any)[member]
+				if holders, list := stored.([]any); list {
+					sessions := []any{}
+					for _, holder := range holders {
+						sessions = append(sessions, holder.(map[string]any)["session"])
+					}
+					stored = sessions
+				}
+				if !held || !reflect.DeepEqual(stored, value) {
+					t.Fatalf("%s: the frame's payload has %v in %s, want %v: %s", row.name, stored, member, value, data)
+				}
+			}
+			if reader.hides && row.hide != nil {
+				want = hiddenPayload(t, data, row.secret, row.hide)
 			}
 			_, _, shown := readFrame(t, verdict.data(data))
-			if verdict.action != framePass || !reflect.DeepEqual(shown, decodedJSON(t, want)) {
-				t.Errorf("%s, %s: action %d, payload %v, want %s", reader.name, row.name, verdict.action, shown, want)
+			if verdict.action != framePass || !reflect.DeepEqual(shown, want) {
+				t.Errorf("%s, %s: action %d, payload %v, want %v", reader.name, row.name, verdict.action, shown, want)
 			}
 		}
 	}
@@ -234,12 +167,17 @@ func TestAFrameTellsWhichAgentActedForAPersonOnlyToThatAgent(t *testing.T) {
 		{"an edge listener", true, edgeFrames("PUB")},
 	} {
 		for _, acting := range []string{payloadSession, foreignSession} {
-			person := payloadJSON(t, personThroughAgent(acting))
-			act := payloadJSON(t, personThroughAgent(acting).Act)
-			payload := `{"id":"a","kind":"question","question":"Readable","author":` + person + `,"answer":{"user":"alice","selected":["Yes"],"act":` + act + `},"previous_answer":{"user":"alice","selected":["No"],"act":` + act + `}}`
-			event := issueEvent("PUB", "ask.answered", nil)
-			event.Actor = personThroughAgent(acting)
-			data := outboxFrame(t, event, payload, subject)
+			act := payloadJSON(t, actorNamed(t, "alice, through "+acting).decoded(t)["act"])
+			data := withTopic(t, dispatchFrame(t, "ask.answered on PUB-1, by alice through "+acting), subject)
+			_, stored, payload := readFrame(t, data)
+			if through := membersThatHold(payload, "", acting); !slices.Equal(through, []string{"answer.act.session", "author.act.session", "previous_answer.act.session"}) {
+				t.Fatalf("the frame's payload names %s in %v, want the author and both answers", acting, through)
+			}
+			for member, selected := range map[string]string{"answer": "Yes", "previous_answer": "No"} {
+				if got := payload.(map[string]any)[member].(map[string]any)["selected"]; !reflect.DeepEqual(got, []any{selected}) {
+					t.Fatalf("the frame's %s selects %v, want %s: %s", member, got, selected, data)
+				}
+			}
 			verdict := reader.judge(subject, data)
 			output := verdict.data(data)
 			if verdict.action != framePass {
@@ -251,10 +189,9 @@ func TestAFrameTellsWhichAgentActedForAPersonOnlyToThatAgent(t *testing.T) {
 				}
 				continue
 			}
-			hidden := `{"session":"dispatch","token_name":"architect","scopes":["person"]}`
+			hidden := `{"session":"dispatch"}`
 			_, around, shown := readFrame(t, output)
-			want := decodedJSON(t, strings.ReplaceAll(payload, act, hidden))
-			if !reflect.DeepEqual(shown, want) || !reflect.DeepEqual(around["actor"], decodedJSON(t, strings.ReplaceAll(person, act, hidden))) {
+			if !reflect.DeepEqual(shown, withValueReplaced(t, payload, act, hidden)) || !reflect.DeepEqual(around, withValueReplaced(t, stored, act, hidden)) {
 				t.Errorf("%s: the session gets %s, want the person with a hidden agent in the event, the author and both answers", reader.name, output)
 			}
 		}

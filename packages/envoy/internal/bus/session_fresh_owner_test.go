@@ -51,7 +51,8 @@ func TestARecordNamingAnotherSessionsConsumerNeverHandsItToItsKey(t *testing.T) 
 	for name, call := range map[string]func() error{
 		"Ensure": func() error { _, err := consumers.Ensure(ctx, forger, forgerSubjects, 0); return err },
 		"UpdateFilter": func() error {
-			return consumers.UpdateFilter(ctx, forger, forgerSubjects)
+			_, err := consumers.UpdateFilter(ctx, forger, forgerSubjects)
+			return err
 		},
 		"RestartAtFloor": func() error { _, err := consumers.RestartAtFloor(ctx, forger, forgerSubjects); return err },
 		"Info":           func() error { _, err := consumers.Info(ctx, forger); return err },
@@ -161,8 +162,8 @@ func TestAPrecreatedCandidateIsAdoptedOnlyAsTheFamilyCreatesIt(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || start.Name != candidate {
-				t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
+			if err != nil || start.Name != candidate || start.Created && !start.Adopted {
+				t.Fatalf("Ensure = %+v, %v; want %s adopted and told apart from one this process made", start, err, candidate)
 			}
 			if want := SessionConsumerFilters(SessionOwnSubjects(session), []string{contracts.LegacyAgentSubject(session)}); !slices.Equal(after.Config.FilterSubjects, want) {
 				t.Fatalf("the adopted candidate filters %v after Ensure, want the session's own %v", after.Config.FilterSubjects, want)
@@ -225,8 +226,8 @@ func TestAPrecreatedCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *testing.
 				}
 				return
 			}
-			if err != nil || start.Name != candidate {
-				t.Fatalf("Ensure = %+v, %v; want %s adopted", start, err, candidate)
+			if err != nil || start.Name != candidate || start.Created && !start.Adopted {
+				t.Fatalf("Ensure = %+v, %v; want %s adopted and told apart from one this process made", start, err, candidate)
 			}
 			pull := pullSessionNamed(t, consumers, session, candidate)
 			msg, err := pull.Next(ctx)

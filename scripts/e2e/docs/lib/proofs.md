@@ -23,15 +23,27 @@ The target hands the script each of these instead, so the run builds nothing and
 | jj | the pinned jj (the `jj` tool), which the daemon's boot requires |
 
 `//bazel/sh:harness.sh` runs the script from a copy of the target's runfiles under `TEST_TMPDIR`.
+A script that names that copy as `LEGION_E2E_REPO_ROOT` (`task-copies.sh`) names the test's own tree, which testbuild takes beside the declared commands; it refuses any other checkout.
 The script still makes each of its own checks and prints its own PASS or FAIL line.
 
 `DAEMON_PROOFS` lists the entry scripts whose proof needs the daemon, its broker and its database alone, each with its size: each boots the daemon over the fake runtime, with GitHub and every agent the driver's own stand-ins.
 The size selects the deadline: `small` has 60 seconds, `medium` 280 seconds, and `large` 840 seconds.
 
+`//scripts:proof_selection_test` reads each test of a `//go:build e2e` file of the daemon package, its two runtime packages and `packages/envoy/cmd/dispatch`, and each selection of one: a line of a script of `scripts/e2e`, or a string of a Bazel file or a Go test.
+It fails when no selection runs a live test, when a Bazel target that `scripts/proof-selection.tsv` names stops selecting its test or composed workflow case, and when a `live_daemon_proof` call or a Bazel string names no test.
+`scripts/proof-selection.tsv` gives each live test that nothing runs, and each selection that names no test, with the reason.
+
 `fixture_proof_test` makes Bazel tests for an entry script on its committed fixtures, with its judges and `jq`.
 `//scripts:consumer_lag_judge_fixtures_suite` runs the judge fixtures across five small tests and the sampler and window checks in a sixth.
 Each test has a 60-second deadline.
 Running `consumer-lag-judge-fixtures.sh` by hand with no arguments runs every check.
+
+`live_proofs()` makes the medium `//scripts:composed_workflows_test`, which runs `--cases readers,upgrade`.
+A proof that uses the checkout's Dispatch CLI (`cli = True`) takes its script's arguments in `args`.
+Its `part`, as each part of `owner-steps-client.sh` has, is the script's first argument, before `args`.
+For the `upgrade` case, `composed_upgrade` (`lib/composed-upgrade.bzl`) builds each pinned writer from its release's source and the candidate's client tree, legion and legiond.
+The candidate numbers its contract entries in the order of `owner_order.txt`, which holds main's whole merge order up to the newest writer, so the writers and the candidate number those entries alike.
+The target runs only on x86_64, where the `omp` tool runs.
 
 `live_proofs()` also makes `//scripts:pane_environment_tmux_test` of [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh), the one pane proof that needs no root, small with the 60-second deadline.
 By hand, its run ([`lib/pane-rig.sh`](./pane-rig.md#libpane-rigsh)) builds `legion`, `legiond` and a `nats-server` with the host `go`, and reads the PostgreSQL that `LEGION_E2E_PG_DSN` names.

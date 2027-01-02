@@ -3,6 +3,7 @@
 package legion_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,114 +15,206 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+func TestWorkflowPeopleLeaveOutAPersonWhoOnlySnoozed(t *testing.T) {
+	tour := testserver.NewRouteTour(t)
+	issue := tour.Issue(t)
+	storetest.LetThreadRowsLackAPart(t, tour.Database)
+	root := apitest.CreateThreadComment(t, tour.Handler, issue.Key, map[string]any{"body": "Which canary gets it?"}, "alice").ID
+	apitest.SeedPeople(t, tour.Database, apitest.MentionBob)
+	storetest.PlantSnoozeAlone(t, tour.Database, apitest.MentionBob, "comment", root)
+	session := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
+	requireOwed := func(body string, want map[string]bool) {
+		t.Helper()
+		apitest.WantStatus(t, "the session's reply", testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/comments", session, map[string]any{
+			"body": body, "reply_to": root, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
+		}), http.StatusCreated)
+		for login, owed := range want {
+			got := false
+			for _, notice := range testserver.ReadPeopleSnapshot(t, tour, issue, testserver.TourPerson(login)).People.Notices {
+				got = got || notice.ID == root && notice.Recipient == "user:"+login
+			}
+			if got != owed {
+				t.Errorf("the reply %q is owed to %s: %t, want %t", body, login, got, owed)
+			}
+		}
+	}
+	requireOwed("The first one.", map[string]bool{"alice": true, apitest.MentionBob: false})
+	requireOwed("The second one, "+apitest.BobLink+".", map[string]bool{"alice": true, apitest.MentionBob: true})
+}
 
 func TestWorkflowPeopleKeepsAnsweredWaitWhileAnotherAskOpens(t *testing.T) {
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	asker := testserver.PeopleSession(t, tour, issue, apitest.TourSession)
 	person := testserver.TourPerson("alice")
+	contract := testserver.NewTourContract(t)
+	askRoute, stateRoute := tour.RequireMounted(t, http.MethodPost, "/issues/{key}/asks"), tour.RequireMounted(t, http.MethodPut, "/asks/{id}/state")
+	workflowRoute := tour.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow")
+	waitRoute := tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}")
+	ackRoute := tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}/acknowledgement")
 	open := func(question string) string {
-		resp := testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", asker, map[string]any{
+		resp := apitest.WantStatus(t, "open question", testserver.PeopleRequest(t, tour, http.MethodPost, "/api/v2/issues/"+issue.Key+"/asks", asker, map[string]any{
 			"question": question, "actor": map[string]string{"kind": "session", "id": apitest.TourSession},
-		})
-		row := apitest.DecodeBody[model.Ask](t, apitest.WantStatus(t, "open question", resp, http.StatusCreated))
+		}), http.StatusCreated)
+		contract.Hold(t, askRoute, resp)
+		row := apitest.DecodeBody[displaymodel.AskCreatedV2](t, resp)
 		if row.ID == "" {
 			t.Fatalf("question response has no ID: %s", resp.Body.String())
 		}
 		return row.ID
 	}
+	readWorkflow := func(caller testserver.TourCaller) legion.IssueWorkflowReadForTest {
+		t.Helper()
+		resp := apitest.WantStatus(t, "read the issue's workflow", testserver.PeopleRequest(t, tour, http.MethodGet, "/api/v2/issues/"+issue.Key+"/workflow", caller, nil), http.StatusOK)
+		contract.Hold(t, workflowRoute, resp)
+		return apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, resp)
+	}
 	first := open("Which branch ships?")
 	answerPath := "/api/v2/asks/" + first + "/state"
 	answer := map[string]any{"state": "answered", "text": "The release branch.", "expected_edited_at": nil}
-	apitest.WantStatus(t, "answer first question", testserver.PeopleRequest(t, tour, http.MethodPut, answerPath, person, answer), http.StatusOK)
+	contract.Hold(t, stateRoute, apitest.WantStatus(t, "answer first question", testserver.PeopleRequest(t, tour, http.MethodPut, answerPath, person, answer), http.StatusOK))
 	opened := testserver.PeopleAskEvent(t, tour, issue.Key, first, "ask.opened")
 	answered := testserver.PeopleAskEvent(t, tour, issue.Key, first, "ask.answered")
 	second := open("Which canary gets it?")
-	apitest.WantStatus(t, "read back a late repeat of the first answer", testserver.PeopleRequest(t, tour, http.MethodPut, answerPath, person, answer), http.StatusOK)
+	contract.Hold(t, stateRoute, apitest.WantStatus(t, "read back a late repeat of the first answer", testserver.PeopleRequest(t, tour, http.MethodPut, answerPath, person, answer), http.StatusOK))
 	var repeatedEvents int
 	if err := tour.Database.Pool.QueryRow(t.Context(), `
 		select count(*) from events where issue_key = $1 and type = 'ask.answered' and payload->>'id' = $2
 	`, issue.Key, first).Scan(&repeatedEvents); err != nil || repeatedEvents != 1 {
 		t.Fatalf("the repeated answer left %d answer events, want one: %v", repeatedEvents, err)
 	}
-	people := testserver.ReadPeopleSnapshot(t, tour, issue, person).People
+	people := readWorkflow(person).People
 	if len(people.Asks) != 2 || people.Notices == nil {
 		t.Fatalf("got %d asks and notices %v, want both asks and an available notice result", len(people.Asks), people.Notices)
 	}
-	firstAt := slices.IndexFunc(people.Asks, func(row apitest.PeopleTestAsk) bool { return row.ID == first })
-	if firstAt < 0 {
+	old, next := people.Asks[0], people.Asks[1]
+	if old.ID != first {
+		old, next = next, old
+	}
+	if old.ID != first {
 		t.Fatalf("snapshot dropped answered ask %s: %+v", first, people.Asks)
 	}
-	old, next := people.Asks[firstAt], people.Asks[1-firstAt]
-	if old.Link != "dispatch://"+issue.Key+"/ask/"+first || old.Kind != "question" || old.State != "answered" || old.Author.Kind != "session" || old.Author.ID != apitest.TourSession || old.Opened.ID != opened.ID || old.Opened.Seq != opened.Seq {
+	if old.Link != "dispatch://"+issue.Key+"/ask/"+first || old.Kind != "question" || old.State != "answered" || old.Author.Kind != "session" || old.Author.ID != apitest.TourSession || old.Opened == nil || old.Opened.ID != opened.ID || old.Opened.Seq != opened.Seq {
 		t.Errorf("first question = %+v, opened by %s at %+v", old, apitest.TourSession, opened)
 	}
 	if old.Answered == nil || old.Answered.ID != answered.ID || old.Answered.Seq != answered.Seq || !old.Answered.At.Equal(answered.At) || old.Answered.Actor.Kind != "user" || old.Answered.Actor.ID != "alice" || old.Answer == nil || old.Answer.Text == nil || *old.Answer.Text != "The release branch." {
 		t.Errorf("first answer = %+v source %+v, want the answer by alice at %+v", old.Answer, old.Answered, answered)
 	}
-	if next.ID != second || next.State != "open" || next.Answer != nil || next.Answered != nil || next.Opened.Seq <= answered.Seq {
+	if next.ID != second || next.State != "open" || next.Answer != nil || next.Answered != nil || next.Opened == nil || next.Opened.Seq <= answered.Seq {
 		t.Errorf("second ask = %+v, want an open question after the first answer at %d", next, answered.Seq)
 	}
 	daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	apitest.WantStatus(t, "publish the proven architect of the issue", testserver.PeopleRequest(t, tour, http.MethodPut,
 		"/api/v2/issues/"+issue.Key+"/role-holder-session-set", daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 		}), http.StatusOK)
 	register := func(id, ask string, revision int, caller testserver.TourCaller) *httptest.ResponseRecorder {
-		return testserver.PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue.Key+"/workflow/waits/"+id, caller,
+		t.Helper()
+		resp := testserver.PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue.Key+"/workflow/waits/"+id, caller,
 			map[string]any{"ask_id": ask, "ask_revision": revision})
+		contract.HoldStatusOrDefault(t, waitRoute, resp)
+		return resp
 	}
 	firstWait, nextWait := uuid.NewString(), uuid.NewString()
 	apitest.WantStatus(t, "refuse to declare a wait without the architect's credential", register(firstWait, first, old.Revision, person), http.StatusForbidden)
-	firstReceipt := apitest.DecodeBody[apitest.PeopleTestWait](t, apitest.WantStatus(t, "declare the already-answered wait", register(firstWait, first, old.Revision, asker), http.StatusOK))
-	if firstReceipt.ID != firstWait || firstReceipt.AskID != first || firstReceipt.AskRevision != old.Revision || firstReceipt.Link != old.Link || firstReceipt.Answer == nil || firstReceipt.Answer.Seq != answered.Seq {
+	firstReceipt := apitest.DecodeBody[workflowstore.WorkflowWait](t, apitest.WantStatus(t, "declare the already-answered wait", register(firstWait, first, old.Revision, asker), http.StatusOK))
+	if firstReceipt.ID != firstWait || firstReceipt.AskID != first || firstReceipt.AskRevision != old.Revision || firstReceipt.Link != old.Link || firstReceipt.Answered == nil || firstReceipt.Answered.Seq != answered.Seq {
 		t.Fatalf("wait declared after its answer = %+v, want exact wait and answer at %d", firstReceipt, answered.Seq)
 	}
 	apitest.WantStatus(t, "declare the newer wait", register(nextWait, second, next.Revision, asker), http.StatusOK)
 	apitest.WantStatus(t, "repeat the original declaration", register(firstWait, first, old.Revision, asker), http.StatusOK)
 	apitest.WantStatus(t, "refuse altered provenance on a repeat", register(firstWait, second, next.Revision, asker), http.StatusConflict)
-	waits := testserver.ReadPeopleSnapshot(t, tour, issue, person).People.Waits
-	hasFirst := slices.ContainsFunc(waits, func(wait apitest.PeopleTestWait) bool {
-		return wait.ID == firstWait && wait.Current && wait.Answer != nil && wait.Answer.ID == answered.ID
-	})
-	hasNext := slices.ContainsFunc(waits, func(wait apitest.PeopleTestWait) bool {
-		return wait.ID == nextWait && wait.Current && wait.AskID == second && wait.Answer == nil
-	})
+	waits := readWorkflow(person).People.Waits
+	hasFirst, hasNext := false, false
+	for _, wait := range waits {
+		hasFirst = hasFirst || wait.ID == firstWait && wait.Current && wait.Answered != nil && wait.Answered.ID == answered.ID
+		hasNext = hasNext || wait.ID == nextWait && wait.Current && wait.AskID == second && wait.Answered == nil
+	}
 	if !hasFirst || !hasNext {
 		t.Fatalf("waits = %+v, want the exact first resolution and unanswered newer wait", waits)
 	}
-	notices := testserver.ReadPeopleSnapshot(t, tour, issue, asker).People.Notices
+	notices := readWorkflow(asker).People.Notices
 	if len(notices) != 1 || notices[0].ID != firstWait || notices[0].SourceID != first || notices[0].Recipient != "role:architect" {
 		t.Fatalf("architect notices = %+v, want the answered wait %s", notices, firstWait)
 	}
 	ack := func(id string, event int64, caller testserver.TourCaller) *httptest.ResponseRecorder {
 		t.Helper()
-		return testserver.PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue.Key+"/workflow/waits/"+id+"/acknowledgement",
+		resp := testserver.PeopleRequest(t, tour, http.MethodPut, "/api/v2/issues/"+issue.Key+"/workflow/waits/"+id+"/acknowledgement",
 			caller, map[string]any{"answer_event_id": event, "disposition": "received"})
+		contract.HoldStatusOrDefault(t, ackRoute, resp)
+		return resp
 	}
 	apitest.WantStatus(t, "refuse answer event from an unrelated wait", ack(nextWait, answered.ID, asker), http.StatusConflict)
 	apitest.WantStatus(t, "refuse acknowledgement by a reader other than the architect", ack(firstWait, answered.ID, person), http.StatusForbidden)
-	receipt := apitest.DecodeBody[apitest.PeopleTestWait](t, apitest.WantStatus(t, "acknowledge exact wait answer", ack(firstWait, answered.ID, asker), http.StatusOK))
-	repeated := apitest.DecodeBody[apitest.PeopleTestWait](t, apitest.WantStatus(t, "recover exact wait acknowledgement", ack(firstWait, answered.ID, asker), http.StatusOK))
+	receipt := apitest.DecodeBody[workflowstore.WorkflowWait](t, apitest.WantStatus(t, "acknowledge exact wait answer", ack(firstWait, answered.ID, asker), http.StatusOK))
+	repeated := apitest.DecodeBody[workflowstore.WorkflowWait](t, apitest.WantStatus(t, "recover exact wait acknowledgement", ack(firstWait, answered.ID, asker), http.StatusOK))
 	if receipt.Acknowledged == nil || repeated.Acknowledged == nil || receipt.Acknowledged.ID != repeated.Acknowledged.ID || receipt.Disposition != "received" {
 		t.Fatalf("acknowledgement and repeat = %+v and %+v", receipt, repeated)
 	}
-	if got := testserver.ReadPeopleSnapshot(t, tour, issue, asker).People.Notices; got == nil || len(got) != 0 {
+	requireWaitPayloads(t, tour, issue.Key, firstWait,
+		map[string]any{"wait_id": firstWait, "ask_id": first, "ask_revision": old.Revision},
+		map[string]any{"wait_id": firstWait, "disposition": "received", "answer_event_id": answered.ID})
+	if got := readWorkflow(asker).People.Notices; got == nil || len(got) != 0 {
 		t.Fatalf("acknowledged wait still appears in notices: %+v", got)
 	}
 }
 
+func TestADeclaredWaitNamesThePersonWhoIsAskedAmongItsRecipients(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewPeopleReviewFixture(t)
+	api.ServerDepsForTest(f.Tour.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: f.Tour.Database}, ids)
+	}
+	contract := testserver.NewTourContract(t)
+	asked := apitest.WantStatus(t, "open an ask of a person", testserver.PeopleRequest(t, f.Tour, http.MethodPost,
+		f.Path+"/asks", f.Architect, map[string]string{"question": "Which branch should ship?", "asked_of": "alice"}), http.StatusCreated)
+	contract.Hold(t, f.Tour.RequireMounted(t, http.MethodPost, "/issues/{key}/asks"), asked)
+	ask := apitest.DecodeBody[displaymodel.AskCreatedV2](t, asked)
+	declared := apitest.WantStatus(t, "declare a wait on the open ask", f.Declaration(t, ask.Ask, uuid.NewString(), nil), http.StatusOK)
+	contract.Hold(t, f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}"), declared)
+	answer := apitest.DecodeBody[struct {
+		workflowstore.WorkflowWait
+		Recipients *model.WriteRecipients `json:"write_recipients"`
+	}](t, declared)
+	if answer.AskID != ask.ID || answer.Recipients == nil || !answer.Recipients.Known || !slices.ContainsFunc(answer.Recipients.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+	}) {
+		t.Fatalf("the declared wait on ask %s = %+v with write_recipients %+v, want a known audience with alice, who holds the ask in the Inbox", ask.ID, answer.WorkflowWait, answer.Recipients)
+	}
+}
+
+func requireWaitPayloads(t *testing.T, tour *testserver.RouteTour, issue, wait string, declared, acknowledged map[string]any) {
+	t.Helper()
+	for kind, want := range map[string]map[string]any{"workflow.wait.declared": declared, "workflow.wait.acknowledged": acknowledged} {
+		var stored string
+		var whole bool
+		if err := tour.Database.Pool.QueryRow(t.Context(), `
+			select payload::text, payload = $4::jsonb from events where issue_key = $1 and type = $2 and payload->>'wait_id' = $3
+		`, issue, kind, wait, want).Scan(&stored, &whole); err != nil || !whole {
+			t.Errorf("%s stored %s (%v), want exactly %v", kind, stored, err, want)
+		}
+	}
+}
+
 func TestWorkflowPeopleKeepsAnOwedNoticeAcrossAnUnrelatedAck(t *testing.T) {
+	t.Parallel()
 	tour := testserver.NewRouteTour(t)
 	issue := tour.Issue(t)
 	first := tour.TargetedMessage(t, issue)
@@ -258,7 +351,7 @@ func TestWorkflowPeopleDoesNotDropAnAnswerToAnEarlierDeclaredWait(t *testing.T) 
 	daemon := testserver.OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As
 	issuePath := "/api/v2/issues/" + issue.Key
 	apitest.WantStatus(t, "publish the architect", testserver.PeopleRequest(t, tour, http.MethodPut, issuePath+"/role-holder-session-set", daemon, map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.TourSession}},
 		"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(issue.Key)},
 	}), http.StatusOK)
 
@@ -298,15 +391,8 @@ func TestWorkflowPeopleDoesNotDropAnAnswerToAnEarlierDeclaredWait(t *testing.T) 
 	}
 }
 
-func newPeopleReviewFixture(t *testing.T) testserver.PeopleReviewFixture {
-	t.Helper()
-	tour := testserver.NewRouteTour(t)
-	issue := tour.Issue(t)
-	return testserver.PeopleReviewFixtureFor(t, tour, issue, apitest.TourSession, testserver.PeopleSession(t, tour, issue, apitest.TourSession))
-}
-
 func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	answered, wait := f.Wait(t)
 	f.Answer(t, answered, f.Person, "Ship the release branch.", nil)
 	answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, answered.ID, "ask.answered")
@@ -316,7 +402,7 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	legacy := testserver.PeopleSession(t, f.Tour, f.Issue, legacySession)
 	rolePath := f.Path + "/role-holder-session-set"
 	publication := map[string]any{
-		"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: legacySession}},
+		"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: legacySession}},
 		"actor":   apitest.DaemonSessionOf(core.LegionProjectOfForTest(f.Issue.Key)),
 	}
 	apitest.WantStatus(t, "publish the legacy holder", apitest.BearerRequest(t, f.Tour.Handler, http.MethodPut, rolePath, publication), http.StatusOK)
@@ -376,8 +462,34 @@ func TestWorkflowWaitRequiresADaemonProvenArchitect(t *testing.T) {
 	apitest.WantStatus(t, "acknowledge with daemon proof", testserver.PeopleRequest(t, f.Tour, http.MethodPut, ackPath, legacy, ack), http.StatusOK)
 }
 
+func TestATaskWaitOfAnUnknownAttemptOrWaitIsRefusedAsItsRowDeclares(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "work", "role": "implementer"})
+	attempt := rig.Take(t, "work", rig.Team)
+	worker := rig.Worker(t, "session-waiting-worker")
+	proof := report.TaskWaitProof{
+		Task: apitest.TaskAttemptIn(t, rig.Workflow(t), attempt).TaskKey, Attempt: attempt, Launch: 1, Session: worker.Token,
+		TeamRun: rig.Team, BindingID: rig.Confirm(t, attempt, rig.Team, worker),
+	}
+	unknown := proof
+	unknown.Attempt = uuid.NewString()
+	path := "/workflow/waits/" + uuid.NewString()
+	declare := func(proof report.TaskWaitProof) *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path, rig.Daemon, map[string]any{"task_wait": report.TaskWaitDeclaration{
+			TaskWaitProof: proof, WaitingOn: "The review of the change", WakeAt: time.Now().Add(time.Hour),
+		}})
+	}
+	acknowledge := func() *httptest.ResponseRecorder {
+		return rig.Call(t, http.MethodPut, path+"/acknowledgement", rig.Daemon, map[string]any{"task_wait": proof})
+	}
+	apitest.RequireRefused(t, declare(unknown), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	apitest.RequireRefused(t, acknowledge(), http.StatusNotFound, "RUN_REPORT_NOT_FOUND")
+	apitest.WantStatus(t, "declare the wait of the held attempt", declare(proof), http.StatusOK)
+	apitest.WantStatus(t, "end the declared wait", acknowledge(), http.StatusOK)
+}
+
 func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	apitest.HandAskOn(t, f.Tour.Handler, ask.ID, "bob", "alice")
 	got := testserver.ReadPeopleSnapshot(t, f.Tour, f.Issue, f.Architect).People
@@ -393,9 +505,11 @@ func TestWorkflowPeopleHandOnPreservesDeclaredWait(t *testing.T) {
 }
 
 func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
+	t.Parallel()
 	for _, action := range []string{"resolved", "retracted", "comment"} {
 		t.Run(action, func(t *testing.T) {
-			f := newPeopleReviewFixture(t)
+			t.Parallel()
+			f := testserver.NewPeopleReviewFixture(t)
 			ask, wait := f.Wait(t)
 			var source apitest.PeopleTestSource
 			if action == "comment" {
@@ -420,7 +534,7 @@ func TestWorkflowPeoplePersonActionResolvesWait(t *testing.T) {
 }
 
 func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	first := f.Answer(t, ask, f.Person, "Use the release branch.", nil)
 	firstEvent := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
@@ -447,36 +561,49 @@ func TestWorkflowPeopleAnswerReplacementOwesTheCurrentEvent(t *testing.T) {
 }
 
 func TestWorkflowPeopleDeadlineWinsBeforeALateAnswer(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	t.Parallel()
+	f := testserver.NewPeopleReviewFixture(t)
+	contract, waitRoute := testserver.NewTourContract(t), f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}")
+	ackRoute := f.Tour.RequireMounted(t, http.MethodPut, "/issues/{key}/workflow/waits/{id}/acknowledgement")
 	ask, wait := f.Open(t), uuid.NewString()
 	deadline := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
 	input := map[string]any{"deadline": deadline}
 	reply := apitest.WantStatus(t, "declare a due deadline", f.Declaration(t, ask, wait, input), http.StatusOK)
-	var saved struct {
-		Deadline time.Time                 `json:"deadline"`
-		Declared *apitest.PeopleTestSource `json:"declared"`
+	contract.Hold(t, waitRoute, reply)
+	saved := apitest.DecodeBody[workflowstore.WorkflowWait](t, reply)
+	if saved.Deadline == nil || !saved.Deadline.Equal(deadline) || saved.Declared == nil {
+		t.Fatalf("deadline receipt = %s, want %s and its declaration event", reply.Body, deadline)
 	}
-	if err := json.Unmarshal(reply.Body.Bytes(), &saved); err != nil || !saved.Deadline.Equal(deadline) || saved.Declared == nil {
-		t.Fatalf("deadline receipt = %s, want %s and its declaration event: %v", reply.Body, deadline, err)
+	contract.HoldStatusOrDefault(t, waitRoute, apitest.WantStatus(t, "reject a changed deadline on the same id", f.Declaration(t, ask, wait, nil), http.StatusConflict))
+	answered := apitest.WantStatus(t, "answer the ask after its deadline", testserver.PeopleRequest(t, f.Tour, http.MethodPut,
+		"/api/v2/asks/"+ask.ID+"/state", f.Person, map[string]any{"state": "answered", "text": "The release branch.", "expected_edited_at": nil}), http.StatusOK)
+	contract.Hold(t, f.Tour.RequireMounted(t, http.MethodPut, "/asks/{id}/state"), answered)
+	if answer := apitest.DecodeBody[displaymodel.AskWriteV2](t, answered); answer.ID != ask.ID || answer.State != "answered" {
+		t.Fatalf("the late answer left ask %+v, want %s answered", answer, ask.ID)
 	}
-	apitest.WantStatus(t, "reject a changed deadline on the same id", f.Declaration(t, ask, wait, nil), http.StatusConflict)
-	f.Answer(t, ask, f.Person, "The release branch.", nil)
 	late := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 	ack := func(body map[string]any) *httptest.ResponseRecorder {
-		return testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/workflow/waits/"+wait+"/acknowledgement", f.Architect, body)
+		t.Helper()
+		resp := testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/workflow/waits/"+wait+"/acknowledgement", f.Architect, body)
+		contract.HoldStatusOrDefault(t, ackRoute, resp)
+		return resp
 	}
 	apitest.WantStatus(t, "refuse a later answer", ack(map[string]any{"answer_event_id": late.ID, "disposition": "received"}), http.StatusConflict)
 	apitest.WantStatus(t, "reject an unrelated declaration", ack(map[string]any{"deadline_event_id": late.ID, "disposition": "received"}), http.StatusConflict)
 	receipt := map[string]any{"deadline_event_id": saved.Declared.ID, "disposition": "received"}
-	first := apitest.DecodeBody[apitest.PeopleTestWait](t, apitest.WantStatus(t, "receive the deadline", ack(receipt), http.StatusOK))
-	again := apitest.DecodeBody[apitest.PeopleTestWait](t, apitest.WantStatus(t, "repeat the deadline receipt", ack(receipt), http.StatusOK))
-	if first.ID != wait || first.Answer != nil || first.Acknowledged == nil || again.Acknowledged == nil || first.Acknowledged.ID != again.Acknowledged.ID {
+	first := apitest.DecodeBody[workflowstore.WorkflowWait](t, apitest.WantStatus(t, "receive the deadline", ack(receipt), http.StatusOK))
+	again := apitest.DecodeBody[workflowstore.WorkflowWait](t, apitest.WantStatus(t, "repeat the deadline receipt", ack(receipt), http.StatusOK))
+	if first.ID != wait || first.Answered != nil || first.Acknowledged == nil || again.Acknowledged == nil || first.Acknowledged.ID != again.Acknowledged.ID {
 		t.Fatalf("deadline acknowledgement = %+v then %+v", first, again)
 	}
+	requireWaitPayloads(t, f.Tour, f.Issue.Key, wait,
+		map[string]any{"wait_id": wait, "ask_id": ask.ID, "deadline": deadline,
+			"ask_revision": testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened").Seq},
+		map[string]any{"wait_id": wait, "disposition": "received", "deadline_event_id": saved.Declared.ID})
 }
 
 func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	document := apitest.UploadDocument(t, f.Tour.Handler, "/api/v1/issues/"+f.Issue.Key, "notes.md", "# Notes\n\nA reviewable note.\n").Artifact
 	apitest.RequestApproval(t, f.Tour.Handler, document.ID)
 	apitest.ReviewDocument(t, f.Tour.Handler, document.ID, "alice", "approved", "")
@@ -497,7 +624,7 @@ func TestWorkflowPeopleLeavesDeletedDocumentOutOfStandingApprovals(t *testing.T)
 }
 
 func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	f.Answer(t, ask, f.Person, "The release branch.", nil)
 	source := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
@@ -510,8 +637,10 @@ func TestWorkflowPeopleWaitEventsAreKnownToEventReads(t *testing.T) {
 }
 
 func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) {
+	t.Parallel()
 	for _, route := range []string{"role", "successor"} {
 		t.Run(route, func(t *testing.T) {
+			t.Parallel()
 			listener := apitest.NewRoleRouteListener(t)
 			var authorityReads atomic.Int64
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -586,8 +715,8 @@ func TestWorkflowPeopleLeavesListenerAuthorityOnTheDeliveryRoutes(t *testing.T) 
 }
 
 func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) {
-	f := newPeopleReviewFixture(t)
-	recipient := "role:" + api.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
+	f := testserver.NewPeopleReviewFixture(t)
+	recipient := "role:" + legionkit.LegionRoleTokenOfForTest(f.Issue.Key, "architect")
 	notice := apitest.CreateIssueMessage(t, f.Tour.Handler, f.Issue.Key, map[string]any{
 		"body": "Please check the release candidate.", "target": recipient, "delivery": "btw",
 	}, "alice")
@@ -612,7 +741,7 @@ func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) 
 	see(f.Architect, true)
 	apitest.WantStatus(t, "publish the next architect", testserver.PeopleRequest(t, f.Tour, http.MethodPut, f.Path+"/role-holder-session-set",
 		f.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: nextSession}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: nextSession}},
 			"actor":   map[string]string{"kind": "session", "id": core.LegionDaemonSessionOfForTest(f.Issue.Key)},
 		}), http.StatusOK)
 	see(f.Architect, false)
@@ -620,7 +749,7 @@ func TestWorkflowPeopleUnpinnedIssueRoleNoticeFollowsProvedHolder(t *testing.T) 
 }
 
 func TestWorkflowSnapshotAskCarriesItsExactCurrentWait(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	ask, wait := f.Wait(t)
 	other := f.Open(t)
 	opening := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")
@@ -654,7 +783,7 @@ func TestWorkflowSnapshotAskCarriesItsExactCurrentWait(t *testing.T) {
 }
 
 func TestWorkflowPeopleUnpinnedDirectNoticeNeedsExactIntent(t *testing.T) {
-	f := newPeopleReviewFixture(t)
+	f := testserver.NewPeopleReviewFixture(t)
 	const recipient = "ses_snapshot_direct"
 	caller := testserver.PeopleSession(t, f.Tour, f.Issue, recipient)
 	post := func() model.Message {

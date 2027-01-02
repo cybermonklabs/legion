@@ -1,0 +1,157 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+# gazelle:exclude row_life_live_test.go
+# gazelle:exclude state_forms_live_test.go
+
+go_library(
+    name = "state",
+    srcs = [
+        "behind.go",
+        "claim.go",
+        "notes.go",
+        "row.go",
+        "rows.go",
+        "state.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/state",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "state_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "behind_live_test.go",
+        "claim_test.go",
+        "notes_live_test.go",
+        "owners_live_test.go",
+        "reads_live_test.go",
+        "row_test.go",
+        "rows_live_test.go",
+        "size_live_test.go",
+        "state_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":state"],
+    gotags = ["natslive"],  # keep
+    shards = 4,  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/seededcases",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# keep
+go_test(
+    name = "row_life_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["row_life_live_test.go"],
+    deadline = 60,  # keep
+    embed = [":state"],
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test(
+    name = "state_forms_live_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["state_forms_live_test.go"],
+    deadline = 60,  # keep
+    embed = [":state"],
+    gotags = ["natslive"],  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/topology",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+_CONTROLS = [
+    ("another-writes-answer-taken", "TestUnknownKeyWriteSettledBeforeNextWrite", "claim after the answer of a write to another stream was not left open"),
+    ("answer-below-the-condition-taken", "TestAnAnswerWithANumberThatTheSenderKnowsIsNone", "a renewal whose answer names"),
+    ("answer-below-the-place-taken", "TestAnAnswerWithANumberThatTheSenderKnowsIsNone", "a place whose answer names"),
+    ("began-from-current-place", "TestLaterPlaceKeepsTheFirstBegan", "later place changed began:"),
+    ("began-from-new-place", "TestLaterPlaceKeepsTheFirstBegan", "a first place lost the began it was given:"),
+    ("began-reset-after-unknown", "TestAPlaceWithoutAReadableBeganStartsAtNumberZero", "began after an unknown one:"),
+    ("gap-clears-row-number", "TestWhatEachEntryLeavesOfTheRowsNumber/copy_missing", "after copy_missing the row goes by {0 0 0} (a gap: true), want {20 200 0} (a gap: true)"),
+    ("gap-clears-row-time", "TestWhatEachEntryLeavesOfTheRowsNumber/copy_missing", "after copy_missing the row goes by {20 0 0}"),
+    ("gap-result-as-copy", "TestWhatEachEntryLeavesOfTheRowsNumber/a_gap_with_a_higher_number", "after a gap with a higher number the row goes by {24 0 60} (a gap: false), want {24 0 60} (a gap: true)"),
+    ("gap-time-beside-higher-number", "TestWhatEachEntryLeavesOfTheRowsNumber/copy_missing", "after copy_missing the row goes by {20 0 60}"),
+    ("late-word-lowers-number", "TestWhatEachEntryLeavesOfTheRowsNumber/a_word_with_a_lower_number", "after a word with a lower number the row goes by {12 120 0} (a gap: false), want {20 200 0} (a gap: false)"),
+    ("lower-owner-number-accepted", "TestALowerOwnerNumberStopsThePlaceAndTheMarks", "a lower owner number was accepted:"),
+    ("mark-again-without-owner-rewrite", "TestALateEndTakesNoLaterMarkAway", "a late end took the later mark away:"),
+    ("mark-without-owner-condition", "TestAFormerOwnersLateMarkAndEndAreRefused", "a former owner's late mark was accepted:"),
+    ("marks-take-no-turn", "TestMarksWrittenAtOnceUnderOneClaimAreAllStored", "a mark that was written at once with others under one claim:"),
+    ("renewal-first-number", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
+    ("renewal-writer-id", "TestARowKeepsEachListEntrysOwnNumbersAndWriter", "the row of a list that was written again lost a number, a writer id or the entry before:"),
+    ("request-without-limit", "TestARequestWithoutAnAnswerEndsAtTheClientsLimit/a_write", "still waits after 10s, with a client's limit of 300ms"),
+    ("rewrite-answered-by-an-earlier-write", "TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost/its_answer_was_lost", "want a new number"),
+    ("row-ttl-as-copy-age", "TestARowStandsUntil144HoursAfterItsLastWrite", "no row of copied 73h0m0s after the first write:"),
+    ("trust-refusal", "TestUnknownKeyWriteSettledBeforeNextWrite", "own write not settled:"),
+]
+
+_CONTROL_TESTS = {"row-ttl-as-copy-age": ":row_life_live_test"}
+
+# keep
+[go_control_run_test(
+    name = "control_" + fault.replace("-", "_"),
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    env = {} if fault in _CONTROL_TESTS else {"LEGION_GO_TARGET_ARG_COUNT": "1"},
+    filter = test,
+    library = ":state",
+    message = message,
+    patch = "faults/" + fault + ".patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = _CONTROL_TESTS.get(fault, ":state_test_shard_1"),
+) for fault, test, message in _CONTROLS]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/state/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

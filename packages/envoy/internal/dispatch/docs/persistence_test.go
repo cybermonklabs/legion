@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/testwait"
 )
 
 const docsTestParallelism = 6
@@ -45,7 +46,11 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(docsTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	code := storetest.Main(m)
+	if os.Getenv(pruneCopyDatabaseEnv) == "" {
+		testwait.SkipChildTests("TestPruneInACopyOfThisProcess")
+	}
+	// TestWindowMembershipRepairEndsAfterTheOlderTriggersStop alone asks for this database.
+	code := storetest.RunFromBeside(func() int { return testwait.Run(m) }, storetest.Through(20261230225300))
 	if reportLeakedServices() && code == 0 {
 		code = 1
 	}
@@ -257,6 +262,11 @@ func createDocument(t *testing.T, database *store.Store, markdown string) string
 
 func createIssueDocument(t testing.TB, database *store.Store, number int, markdown string) string {
 	t.Helper()
+	return createIssueDocumentAs(t, database, number, "", markdown)
+}
+
+func createIssueDocumentAs(t testing.TB, database *store.Store, number int, id, markdown string) string {
+	t.Helper()
 	tree, err := pmdoc.Parse(markdown)
 	if err != nil {
 		t.Fatalf("parse test document: %v", err)
@@ -287,10 +297,10 @@ func createIssueDocument(t testing.TB, database *store.Store, number int, markdo
 	}
 	var artifactID string
 	if err := tx.QueryRow(ctx, `
-		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		values ($1, 'DOC', $2, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}')
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
+		values (coalesce(nullif($3, '')::uuid, gen_random_uuid()), $1, 'DOC', $2, 'document.md', 'doc', false, '{"kind":"user","id":"alice"}')
 		returning id::text
-	`, issueKey, "document-"+genRandomSuffix(t)).Scan(&artifactID); err != nil {
+	`, issueKey, "document-"+genRandomSuffix(t), id).Scan(&artifactID); err != nil {
 		t.Fatalf("create test artifact: %v", err)
 	}
 	if _, err := tx.Exec(ctx, `

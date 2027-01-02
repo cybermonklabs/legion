@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package routes
 
 import (
@@ -142,6 +144,11 @@ func apiTablePatterns(t *testing.T) []string {
 		for _, row := range slices.Concat(index.Routes, index.Items) {
 			patterns = append(patterns, row.Method+" "+row.Path)
 		}
+	}
+	mux := http.NewServeMux()
+	api.Register(mux, t.Context(), core.Deps{})
+	for call := range internalRows(t, mux) {
+		patterns = append(patterns, call)
 	}
 	return patterns
 }

@@ -44,9 +44,10 @@ const (
 )
 
 const (
-	pausePausedLine   = "pause: the project is paused"
-	pauseStoppedLine  = "outbox pause stop ended its stop row"
-	pauseReleasedLine = pause.HeldRowReleasedMessage
+	pausePausedLine     = "pause: the project is paused"
+	pauseStoppedLine    = "outbox pause stop ended its stop row"
+	pauseOwedLaunchLine = "supervise: the launch owed by the pause was recorded with the claim's end"
+	pauseReleasedLine   = pause.HeldRowReleasedMessage
 )
 
 const pauseRigReason = "the model provider is refusing every request"
@@ -71,7 +72,7 @@ type tracedQuery struct {
 
 var (
 	traceKinds          = regexp.MustCompile(`kind = any\(\$(\d+)::text\[\]\)`)
-	tracePodPass        = tracedQuery{"where i.project = $1 and i.key <> i.tree", nil}
+	tracePodPass        = tracedQuery{"select i.key from issues i join issues root on root.key = i.tree", nil}
 	traceDueRowsOfIssue = tracedQuery{"(select * from outbox where issue = $", []*regexp.Regexp{regexp.MustCompile(`\(select \* from outbox where issue = \$(\d+)::text`), traceKinds}}
 	traceNextDue        = tracedQuery{"select min(next_at) from outbox", []*regexp.Regexp{regexp.MustCompile(`where issue = \$(\d+)`), traceKinds}}
 )
@@ -352,8 +353,8 @@ type pauseEnvoy struct {
 }
 
 type pauseEnvoyPublish struct {
-	topic, message string
-	at             time.Time
+	listenerPublish
+	at time.Time
 }
 
 func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
@@ -369,10 +370,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
-		var body struct {
-			Topic   string `json:"topic"`
-			Message string `json:"message"`
-		}
+		var body listenerPublish
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":"bad body"}`)
@@ -389,7 +387,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			_, _ = fmt.Fprintf(w, `{"error":"the role's holder is not live","reason":"holder_lapsed","holder":"a-stopped-session","holder_state":%q}`, state)
 			return
 		}
-		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
+		e.sent = append(e.sent, pauseEnvoyPublish{listenerPublish: body, at: e.clock.Now()})
 		_, _ = io.WriteString(w, `{}`)
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
@@ -416,11 +414,23 @@ func (e *pauseEnvoy) publishedTo(token claim.Token) []pauseEnvoyPublish {
 	defer e.mu.Unlock()
 	var to []pauseEnvoyPublish
 	for _, sent := range e.sent {
-		if sent.topic == notify.RoleTopicPrefix+string(token) {
+		if sent.Topic == notify.RoleTopicPrefix+string(token) {
 			to = append(to, sent)
 		}
 	}
 	return to
+}
+
+func (e *pauseEnvoy) acceptedOn(topic string) []listenerPublish {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var accepted []listenerPublish
+	for _, sent := range e.sent {
+		if sent.Topic == topic {
+			accepted = append(accepted, sent.listenerPublish)
+		}
+	}
+	return accepted
 }
 
 type pauseDaemonRig struct {
@@ -708,6 +718,38 @@ func (r *pauseDaemonRig) pauseProject() api.PauseView {
 	return answer.Pause
 }
 
+func (r *pauseDaemonRig) openLegacyPauseStop(id int64, token claim.Token) supervise.RequestEnd {
+	r.t.Helper()
+	pause, err := r.st.PauseByID(r.ctx, id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	stop := pauseStopClaimOf(r.claim(token))
+	err = store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		opened, err := store.OpenPauseStopTx(ctx, tx, pause, stop, r.clock.Now().UTC())
+		if err != nil {
+			return err
+		}
+		if !opened {
+			return fmt.Errorf("legacy pause %d had a stop for %s before the fixture opened it", id, token)
+		}
+		return nil
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return supervise.RequestEnd{Claim: token, Pause: id, Reason: "the earlier daemon requested the stop"}
+}
+
+func (r *pauseDaemonRig) runLegacyPauseStop(id int64, token claim.Token) {
+	r.t.Helper()
+	r.handle(token, r.openLegacyPauseStop(id, token))
+	r.awaitState(token, supervise.StateQueued, "the earlier daemon's stop has ended")
+	if _, err := r.st.EndPauseStop(r.ctx, id, token, store.PauseStopStopped, r.clock.Now().UTC()); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
 func (r *pauseDaemonRig) resumeProject() api.ProjectResumeResponse {
 	r.t.Helper()
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/resume", nil, true)
@@ -856,6 +898,11 @@ func (r *pauseDaemonRig) dialShim(bootToken string) *shim {
 }
 
 func (r *pauseDaemonRig) controllerUp() *shim {
+	sh, _ := r.controllerUpWithSecret()
+	return sh
+}
+
+func (r *pauseDaemonRig) controllerUpWithSecret() (*shim, string) {
 	r.t.Helper()
 	token := r.controller()
 	launch := controllerLaunched(r.t, r.rt.Runtime, token)
@@ -879,7 +926,7 @@ func (r *pauseDaemonRig) controllerUp() *shim {
 	}
 	r.takeTurn(sh, ControllerStartMessage)
 	r.awaitState(token, supervise.StateIdle, "the controller's start turn has ended")
-	return sh
+	return sh, registration.Secret
 }
 
 func (r *pauseDaemonRig) takeTurn(sh *shim, want string) {

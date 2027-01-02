@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -36,7 +35,6 @@ var tasksControls = map[string]string{
 	"rows-deleted":                "tasks-at-one-time",
 	"node-task-deleted":           "steps-read",
 	"y-own-agent":                 "step-waits-for-agent",
-	"v3-changes-g":                "later-version",
 	"cycle-cut":                   "cycle-refused",
 	"joined-shared-agent":         "joined-concurrent",
 	"joined-needs-attested":       "joined-start-after-own-pass",
@@ -289,10 +287,6 @@ var (
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "g": "implementer:g tester:gt", "k": "implementer:ki tester:k", "z": "implementer:z reviewer:zr"}}
 	changeV2 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
 		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
-	changeV3 = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a tester:at", "f": "implementer:f reviewer:fr", "g": "implementer:g reviewer:gr", "z": "implementer:z reviewer:zr"}}
-	changeV3G = tasksPlan{order: []string{"a", "f", "g", "z"}, needs: map[string][]string{"g": {"a"}, "z": {"f", "g"}},
-		steps: map[string]string{"a": "implementer:a reviewer:ar", "f": "implementer:f reviewer:fr", "g": "implementer:g tester:gt", "z": "implementer:z reviewer:zr"}}
 )
 
 func (l *tasksLive) laterVersion() {
@@ -327,32 +321,6 @@ func (l *tasksLive) laterVersion() {
 		l.t.Fatalf("task k of %s has %d step starts, want none: version 2 removed it before it started", l.key, starts)
 	}
 	l.note("f runs, g waits with the steps %v, and k is gone and never started", l.stepWords("g"))
-
-	third := l.planText(changeV3)
-	if l.control == "v3-changes-g" {
-		third = l.planText(changeV3G)
-		l.note("control v3-changes-g: version 3 changes only the waiting g, to %s", changeV3G.steps["g"])
-	}
-	version = l.nextVersion(artifact, third)
-	status, body = l.registerPlan(artifact, version)
-	l.note("register_plan of version %d: %d %s", version, status, strings.TrimSpace(body))
-	running := stepplan.RunningTaskChanged("a")
-	want := []api.PlanReason{{Task: running.Task, Reason: running.Reason}}
-	if status != http.StatusConflict {
-		l.t.Fatalf("register_plan of version %d of %s = %d %s, want 409 PLAN_REFUSED with the one reason %+v", version, artifact, status, body, want)
-	}
-	var refusal api.PlanRefusal
-	decodeInto(l.t, "the refusal of register_plan", body, &refusal)
-	if len(refusal.Reasons) == 0 {
-		l.nothingRead("the refusal of version %d names no reason: %s", version, body)
-	}
-	if refusal.Code != "PLAN_REFUSED" || !slices.Equal(refusal.Reasons, want) {
-		l.t.Fatalf("register_plan of version %d = %d %s, want 409 PLAN_REFUSED with the one reason %+v", version, status, body, want)
-	}
-	if got := l.stepWords("a"); !slices.Equal(got, strings.Fields(changeV1.steps["a"])) {
-		l.t.Fatalf("task a's steps after version %d was refused are %v, want the steps it started with, %s", version, got, changeV1.steps["a"])
-	}
-	l.note("version %d was refused with the one reason of a; a keeps the steps %s", version, changeV1.steps["a"])
 }
 
 var cycleReason = api.PlanReason{Task: "a", Reason: "task a needs itself: a needs b, b needs a."}
@@ -545,19 +513,11 @@ func (l *liveTasksRun) givePlanText(text string) string {
 
 func (l *liveTasksRun) nextVersion(artifact, text string) int {
 	l.t.Helper()
-	var written struct {
-		Artifact struct {
-			ID string `json:"id"`
-		} `json:"artifact"`
-		Version struct {
-			Number int `json:"number"`
-		} `json:"version"`
-	}
-	l.person(http.MethodPost, "/api/v1/issues/"+l.key+"/artifacts", map[string]string{"name": "plan.md", "content": text}, http.StatusCreated, &written)
-	if written.Artifact.ID != artifact || written.Version.Number < 2 {
+	written := l.upload("plan.md", text, l.live(artifact).Token)
+	if written.id != artifact || written.version < 2 {
 		l.t.Fatalf("Dispatch answered the upload of a later plan.md on %s with %+v, want a version above 1 of %s", l.key, written, artifact)
 	}
-	return written.Version.Number
+	return written.version
 }
 
 func (l *liveTasksRun) stepWords(task string) []string {

@@ -1,17 +1,22 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-_CONVERSATION_SCALE = [
-    "TestConversationReadsAnIssueOf5000PersonPostsInTime",
-    "TestConversationReadsAnIssueOfAgentThreadsInTime",
-]
+_CONVERSATION_TREE_SCALE = ["TestConversationReadsATreeOf500NodesInAnIssueOf5000ItemsInTime"]
+
+_CONVERSATION_CHAIN_SCALE = ["TestConversationReadsAChainOf1000LevelsInAnIssueOf5000ItemsInTime"]
+
+_CONVERSATION_PLAN = ["TestTheConversationWalkReadsTheTreeByIndexAndNotTheIssue"]
+
+_FIXTURE_BOUNDS = ["TestTreeProductionFixtureBounds"]
 
 go_library(
     name = "issuetree",
     srcs = [
         "conversation.go",
+        "encode.go",
         "page.go",
         "plan.go",
         "source.go",
+        "supersession.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/issuetree",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -36,21 +41,27 @@ go_test(
     size = "small",
     srcs = [
         "block_text_reads_test.go",
+        "conversation_scale_test.go",
         "conversation_test.go",
+        "encode_test.go",
         "fixtures_test.go",
+        "page_prepare_test.go",
         "page_test.go",
         "source_plan_test.go",
+        "source_selection_test.go",
     ],
     args = [
         "-test.skip",
-        anchored(_CONVERSATION_SCALE),
+        anchored(_CONVERSATION_TREE_SCALE + _CONVERSATION_CHAIN_SCALE + _CONVERSATION_PLAN + _FIXTURE_BOUNDS),
     ],  # keep
     data = [
         "//:go_work",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
     ],
+    deadline = 55,  # keep
     embed = [":issuetree"],
     services = ["postgres_dispatch"],
+    shards = 1,  # keep
     shared_inner = True,  # keep
     tags = [
         "cpu:16",
@@ -59,9 +70,17 @@ go_test(
     tools = ["postgresql"],  # keep
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
+        "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/refs/refsindex",
         "//packages/envoy/internal/dispatch/refs/refstest",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
@@ -69,13 +88,57 @@ go_test(
 
 # keep
 go_test_part(
-    name = "issuetree_conversation_scale_test",
+    name = "issuetree_fixture_bounds_test",
+    size = "small",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_FIXTURE_BOUNDS),
+    ],
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_tree_scale_test",
     size = "small",
     timeout = "short",
     of = "issuetree_test",
     args = [
         "-test.run",
-        anchored(_CONVERSATION_SCALE),
+        anchored(_CONVERSATION_TREE_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_chain_scale_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_CHAIN_SCALE),
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "issuetree_conversation_plan_test",
+    size = "small",
+    timeout = "short",
+    of = "issuetree_test",
+    args = [
+        "-test.run",
+        anchored(_CONVERSATION_PLAN),
     ],
     deadline = 60,
     shared = True,

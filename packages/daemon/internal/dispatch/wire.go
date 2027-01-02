@@ -8,6 +8,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
+type projectResponse struct {
+	Key         string `json:"key"`
+	DefaultRepo string `json:"default_repository"`
+}
+
 type issueSummaryResponse struct {
 	Key               string            `json:"key"`
 	Title             string            `json:"title"`
@@ -23,6 +28,7 @@ type issueSummaryResponse struct {
 	RankRevision      *int64            `json:"rank_revision"`
 	CreatedAt         IssueCreationTime `json:"created_at"`
 	ResolvedRepo      *string           `json:"resolved_repo"`
+	Needs             []string          `json:"needs"`
 	BlockedBy         []string          `json:"blocked_by"`
 	Claim             *claimResponse    `json:"claim"`
 	PrimaryArtifactID string            `json:"primary_artifact_id"`
@@ -45,7 +51,7 @@ func (r issueSummaryResponse) summary() IssueSummary {
 		CancelledCloseSeq: r.CancelledCloseSeq,
 		RankRevision:      r.RankRevision,
 		ResolvedRepo:      deref(r.ResolvedRepo),
-		BlockedBy:         r.BlockedBy,
+		BlockedBy:         neededIssues(r.Needs, r.BlockedBy),
 		ClaimedBy:         r.Claim.holder(),
 		ClaimUnread:       r.Claim.unread(),
 	}
@@ -69,6 +75,7 @@ type issueResponse struct {
 	CancelledCloseSeq      int64             `json:"cancelled_close_seq"`
 	RankRevision           *int64            `json:"rank_revision"`
 	ResolvedRepo           *string           `json:"resolved_repo"`
+	Needs                  []string          `json:"needs"`
 	BlockedBy              []string          `json:"blocked_by"`
 	Claim                  *claimResponse    `json:"claim"`
 	ExternalLinks          []IssueLink       `json:"external_links"`
@@ -93,12 +100,19 @@ func (r issueResponse) issue() Issue {
 		CancelledCloseSeq:      r.CancelledCloseSeq,
 		RankRevision:           r.RankRevision,
 		ResolvedRepo:           deref(r.ResolvedRepo),
-		BlockedBy:              r.BlockedBy,
+		BlockedBy:              neededIssues(r.Needs, r.BlockedBy),
 		Claim:                  r.Claim.claim(),
 		ClaimUnread:            r.Claim.unread(),
 		Links:                  r.ExternalLinks,
 		LinksKnown:             r.ExternalLinks != nil,
 	}
+}
+
+func neededIssues(needs, blockedBy []string) []string {
+	if needs != nil {
+		return needs
+	}
+	return blockedBy
 }
 
 type IssueCreationTime struct{ time.Time }
@@ -145,18 +159,6 @@ func (c *claimResponse) holder() string {
 	return c.claim().Holder()
 }
 
-type issueEventResponse struct {
-	Seq       int64     `json:"seq"`
-	Type      string    `json:"type"`
-	CreatedAt time.Time `json:"created_at"`
-	Actor     struct {
-		actor
-		Owner  *string `json:"owner,omitempty"`
-		Proven bool    `json:"proven,omitempty"`
-	} `json:"actor"`
-	Payload json.RawMessage `json:"payload"`
-}
-
 type artifactResponse struct {
 	IssueKey *string           `json:"issue_key"`
 	Slug     string            `json:"slug"`
@@ -165,18 +167,8 @@ type artifactResponse struct {
 	Approval *approvalResponse `json:"approval"`
 }
 
-type issueArtifactResponse struct {
-	ID       string `json:"id"`
-	Slug     string `json:"slug"`
-	Kind     string `json:"kind"`
-	Primary  bool   `json:"primary"`
-	Role     string `json:"role"`
-	Versions []struct {
-		Number int `json:"number"`
-	} `json:"versions"`
-}
-
 type reviewResponse struct {
+	ID             string          `json:"id"`
 	Version        int             `json:"version"`
 	State          string          `json:"state"`
 	Kind           json.RawMessage `json:"kind"`
@@ -261,72 +253,18 @@ func DecodeCarriesVersion(raw json.RawMessage) (version *int, known bool, err er
 }
 
 type askReadResponse struct {
-	Ask struct {
-		State  string `json:"state"`
-		Answer *struct {
-			User string `json:"user"`
-		} `json:"answer"`
-		Resolution *struct {
-			Actor actor `json:"actor"`
-		} `json:"resolution"`
-	} `json:"ask"`
-}
-
-type handoffResponse struct {
-	ID          string `json:"id"`
-	IssueKey    string `json:"issue_key"`
-	Phase       string `json:"phase"`
-	Version     int    `json:"version"`
-	Author      actor  `json:"author"`
-	Body        string `json:"body"`
-	StepSession string `json:"step_session"`
-}
-
-func (r handoffResponse) handoff() Handoff {
-	return Handoff{
-		ID:          r.ID,
-		IssueKey:    r.IssueKey,
-		Phase:       r.Phase,
-		Version:     r.Version,
-		Author:      HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
-		StepSession: r.StepSession,
-	}
-}
-
-type handoffWriteBody struct {
-	StepSession string `json:"step_session"`
-	Body        string `json:"body"`
+	State  string `json:"state"`
+	Answer *struct {
+		User string `json:"user"`
+	} `json:"answer"`
+	Resolution *struct {
+		Actor actor `json:"actor"`
+	} `json:"resolution"`
 }
 
 type actor struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
-}
-
-type daemonWrite struct {
-	Status           string   `json:"status,omitempty"`
-	Labels           []string `json:"labels,omitempty"`
-	LabelsAdd        []string `json:"labels_add,omitempty"`
-	ExpectedSequence int64    `json:"expected_sequence,omitempty"`
-	Body             string   `json:"body,omitempty"`
-	Actor            actor    `json:"actor"`
-}
-
-type artifactUpload struct {
-	Name         string              `json:"name"`
-	Content      string              `json:"content"`
-	Actor        actor               `json:"actor"`
-	Precondition *uploadPrecondition `json:"precondition,omitempty"`
-	DeleteCount  *int64              `json:"delete_count,omitempty"`
-}
-
-type uploadPrecondition struct {
-	Document string `json:"document"`
-}
-
-type gatedStepsWrite struct {
-	Steps []string `json:"steps"`
-	Actor actor    `json:"actor"`
 }
 
 type designGatesWrite struct {
@@ -338,37 +276,4 @@ type designGatesWrite struct {
 type roleHoldersWrite struct {
 	Holders []RoleHolder `json:"holders"`
 	Actor   actor        `json:"actor"`
-}
-
-type stepWrite struct {
-	StepWrite
-	Actor actor `json:"actor"`
-}
-
-type stepRatingWrite struct {
-	StepWrite
-	PlanRating
-	Actor actor `json:"actor"`
-}
-
-type stepExperimentWrite struct {
-	StepWrite
-	StepExperiment
-	Actor actor `json:"actor"`
-}
-
-type stepCommitsWrite struct {
-	StepWrite
-	StepCommits
-	Actor actor `json:"actor"`
-}
-
-type planWrite struct {
-	PlanWrite
-	Actor actor `json:"actor"`
-}
-
-type attestationWrite struct {
-	AttestationWrite
-	Actor actor `json:"actor"`
 }

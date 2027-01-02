@@ -1,0 +1,63 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "changes_reason": {
+      "type": "string"
+    },
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "findings": {
+      "items": {
+        "$ref": "#/components/schemas/SpecFormFinding"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "findings_total": {
+      "type": "integer"
+    },
+    "invocation_steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
+    },
+    "next_step": {
+      "type": "string"
+    },
+    "refusal": {
+      "type": "string"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error",
+    "refusal",
+    "next_step",
+    "findings",
+    "findings_total"
+  ],
+  "type": "object"
+}

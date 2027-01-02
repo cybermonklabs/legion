@@ -29,6 +29,20 @@ func (e *Engine) PhaseWorkerOwedEntry(ctx context.Context, tx pgx.Tx, key string
 }
 
 func (e *Engine) ArchitectOwedEntry(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (bool, error) {
+	return e.architectOwedEntry(ctx, tx, key, token, false)
+}
+
+// ArchitectStoppedEntry queues the start of the step of a root's architect that a stop cancelled, in the transaction that
+// lifts the stop. A start that waits for the agent when a person stops it ends without acting, and nothing else sends
+// that step to an agent that runs again. It queues nothing for a step the agent was given, or one a queued start
+// brings, or an architect with no recorded entry, which says nothing of what it was given. The lift of the claim's stop
+// is no leave to work for a root that Dispatch stopped. A start that waits without this step, or a task without it that
+// the agent still holds, does not keep the step back: the start queued here waits behind them, as the cancelled one did.
+func (e *Engine) ArchitectStoppedEntry(ctx context.Context, tx pgx.Tx, key string, token claim.Token) (bool, error) {
+	return e.architectOwedEntry(ctx, tx, key, token, true)
+}
+
+func (e *Engine) architectOwedEntry(ctx context.Context, tx pgx.Tx, key string, token claim.Token, lifted bool) (bool, error) {
 	root, err := e.store.Issue(ctx, tx, key)
 	if err != nil || root == nil || !claim.IsTreeRoot(root.Key, root.Tree) || root.Lingers() {
 		return false, err
@@ -43,19 +57,30 @@ func (e *Engine) ArchitectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 	if weighed, err := e.architectWeighed(ctx, tx, *root); err != nil || !weighed {
 		return false, err
 	}
+	if lifted && root.StoppedBy != "" {
+		return false, nil
+	}
 	entries, err := e.store.ArchitectEntries(ctx, tx, []string{root.Key})
 	if err != nil {
 		return false, err
 	}
 	entry := entries[root.Key]
+	if entry.Entry == 0 && lifted {
+		return false, nil
+	}
 	run, err := e.store.RoleRun(ctx, tx, token, *root, claim.RoleArchitect)
 	if err != nil || entry.Entry != 0 && !OwedEntry(run, *root, claim.RoleArchitect, entry.Entry) {
 		return false, err
 	}
-	if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(root.GenerationOf("start", claim.RoleArchitect), root.Phase, c.State) {
-		return false, nil
+	if !lifted {
+		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(root.GenerationOf("start", claim.RoleArchitect), root.Phase, c.State) {
+			return false, nil
+		}
+		if _, pending := ArchitectStartPending(*root, entry.Entry, run); pending {
+			return false, nil
+		}
 	}
-	if _, pending := ArchitectStartPending(*root, entry.Entry, run); pending || !ArchitectHearsSlotted(*root) {
+	if !ArchitectHearsSlotted(*root) {
 		return false, nil
 	}
 	if reached, err := ArchitectAtWork(ctx, tx, e.store, *root, entry, run); err != nil || !reached {

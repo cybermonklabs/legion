@@ -4,7 +4,9 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -33,6 +35,8 @@ const (
 	causeFormerHolderUnnarrowed
 	causeLeftOutTopic
 	causeInterestRowHeld
+	causeTrustEnded
+	causeRemovalUnanswered
 )
 
 type causeReach uint8
@@ -57,7 +61,7 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "requestPrincipal, registeringProjects, brokerCaller, session.Admission.Holds", reaches: reachDecision},
 	{cause: causeAdmissionMoved, what: "the admission does not hold, or the known record's leader no longer stands at the admission's revision: another principal's admission and its clear among them",
 		arises: "session.KnownSessions.AdmitRegistration and LeaderHoldsAdmission, read last", reaches: reachDecision},
-	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, a mark, a 503 after registrationPlanAttempts, any answer but 200",
+	{cause: causeNothingKept, what: "nothing kept: a first registration, a listener restart, the first registration whose consumer this process does not know to be its own create, a registration whose record promises a start, a mark, a 503 after registrationPlanAttempts, any answer but 200",
 		arises: "the listener's own memory of the session", reaches: reachLocal},
 	{cause: causeEntryWrittenByAnother, what: "the entry written by another writer: a role claim's PutClearingGap, an edge renewal, a gap mark set or cleared, a delete or a reap on any listener, a lapse",
 		arises: "session.SessionRegistry's other writes and deletes", reaches: reachRevision},
@@ -83,11 +87,11 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "the relay in the binding task; the registering listener, whose entry write moves the revision", reaches: reachLocal | reachRevision},
 	{cause: causeConsumerDeletedAndCreated, what: "the consumer deleted and created again by another listener's session reaper, clean stop, consumer sweep or retry by name",
 		arises: "the repairing listener (tryDelete, repairRegistered), whose rewrite of the entry follows the create (rewriteAfterDelete, sessionRewrites)", reaches: reachLocal | reachRevision},
-	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, its read found no record or a row below the one written, or it made none because the consumer's create was still in flight when the registration answered (the create's landing repairs the consumer, and a create that fails keeps its start for the registration after it, keptCreate)",
+	{cause: causeConsumerUnconfirmed, what: "the consumer unconfirmed by the registration's own repair: its read failed, its Ensure failed or did not answer, its read found no record or a row below the one written, or it made none because the consumer's create was still in flight when the registration answered (the create's landing repairs the consumer, and the session's record holds the answered start for the registration after a create that fails, promisedStart)",
 		arises: "the registering listener, in its own full registration (confirmRegistered, or sendCreate for a create still in flight)", reaches: reachLocal | reachRevision},
 	{cause: causeDeleteRepairUnanswered, what: "a repair after a delete whose Ensure did not answer",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (tryDelete), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
-	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed, or found no record on a replica that lags",
+	{cause: causeDeleteRepairReadFailed, what: "a repair after a delete whose read of its target failed or found no record",
 		arises: "any listener's session reaper, clean stop, consumer sweep or retry by name (registeredTarget), whose repair asks for the entry's rewrite (repairRegistered, sessionRewrites)", reaches: reachRevision},
 	{cause: causeFormerHolderUnnarrowed, what: "a former holder's consumer filter left unnarrowed by a takeover",
 		arises: "the claimant's listener (narrowFormerHolder), for a former holder another listener may answer", reaches: reachRevision},
@@ -95,6 +99,10 @@ var registrationCauses = []registrationCauseEntry{
 		arises: "storedRowFilter, skipLeftOutInterest, carriedFor", reaches: reachRevision | reachDecision},
 	{cause: causeInterestRowHeld, what: "a rebuild of the session's consumer filter held over an interest row the bucket lost or this build cannot decode",
 		arises: "any listener's held rebuild (holdForMissingRow), which marks the session and asks for the entry's rewrite (filterUnconfirmed, sessionRewrites)", reaches: reachLocal | reachRevision},
+	{cause: causeTrustEnded, what: "a kept registration as old as registrationTrustedFor allows its session, once the hub answers the reads that a full registration needs: a filter update that got no answer, on this listener or another, can change the consumer's filter late and move no revision, whether that update was overtaken, was sent before a take-over, came from a second live listener of the session, or only looked made because the consumer already showed its list",
+		arises: "the listener's clock (keptRegistration.trusted) and the hub's answer (hubAnswers)", reaches: reachDecision},
+	{cause: causeRemovalUnanswered, what: "a removal of topics from the interest row, sent by this listener at the row's revision, that got no answer: the bucket can still take it over the row that the heartbeat finds unchanged",
+		arises: "this listener's removals: the unsubscribe and admin routes, Dispatch's unfollow, the private-project hold, the edge prune (store.Registry.RemovalUnanswered)", reaches: reachDecision},
 }
 
 type subscribeFieldClass int
@@ -145,11 +153,25 @@ func (d *listenerDeps) registrationMemorySize() int {
 type keptRegistration struct {
 	body        listenerwire.SubscribeRequest
 	principal   string
-	projects    []string
+	projects    session.TokenProjects
 	brokerToken bool
 	machineID   string
 	registered  registeredSession
 	uncaptured  map[string]struct{}
+	fullAt      time.Time
+}
+
+const (
+	registrationTrust       = 15 * time.Minute
+	registrationTrustSpread = 5 * time.Minute
+)
+
+func registrationTrustedFor(sessionID string) time.Duration {
+	return registrationTrust - sweepPhase(sessionID, registrationTrustSpread)
+}
+
+func (k *keptRegistration) trusted(now time.Time) bool {
+	return now.Sub(k.fullAt) < registrationTrustedFor(k.body.SessionID)
 }
 
 type registrationState struct {
@@ -160,6 +182,7 @@ type registrationState struct {
 type registrationMemory struct {
 	mu       sync.Mutex
 	sessions map[string]registrationState
+	met      map[string]struct{}
 }
 
 var registrationGeneration atomic.Uint64
@@ -188,6 +211,27 @@ func (m *registrationMemory) mark(sessionID string) {
 	m.mu.Unlock()
 }
 
+func (m *registrationMemory) meet(sessionID string, generation uint64, made bool) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.sessions[sessionID].generation != generation {
+		return false
+	}
+	if m.met == nil {
+		m.met = make(map[string]struct{})
+	}
+	_, before := m.met[sessionID]
+	m.met[sessionID] = struct{}{}
+	return before || made
+}
+
+func (m *registrationMemory) forget(sessionID string) {
+	m.mu.Lock()
+	delete(m.sessions, sessionID)
+	delete(m.met, sessionID)
+	m.mu.Unlock()
+}
+
 func (m *registrationMemory) forgetGeneration(sessionID string, generation uint64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -199,6 +243,7 @@ func (m *registrationMemory) forgetGeneration(sessionID string, generation uint6
 func (m *registrationMemory) clear() {
 	m.mu.Lock()
 	clear(m.sessions)
+	clear(m.met)
 	m.mu.Unlock()
 }
 

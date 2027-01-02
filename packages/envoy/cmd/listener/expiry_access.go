@@ -1,21 +1,39 @@
 package main
 
 import (
+	"errors"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/frameprojects"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/visible"
 )
 
-func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMessage) session.ExpiryAccessFacts {
-	scope := copyScopeOf(sessionID, stored.Subject, stored.Keep.Origin, stored.Data)
-	named, text, err := privateFrameProjects(scope)
-	event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
-	facts := session.ExpiryAccessFacts{
-		Projects: slices.Compact(slices.Sorted(slices.Values(named))), EdgeRules: slices.Concat(event, place), Asks: &session.ExpiryAsks{},
+func (m *sessionRelays) expiryCheckedAccessFacts(sessionID, origin string, frame copyrules.StoredFrame) session.ExpiryAccessFacts {
+	if refusal := frame.Refusal(); refusal != "" {
+		return session.ExpiryAccessFacts{Unread: refusal, EdgeRules: []session.ExpiryAccessRule{{Reason: refusal}}}
 	}
-	read, edge := readEventAsks(sessionID, text)
+	scope := checkedCopyScope(sessionID, origin, frame)
+	copied, reader := scope.copied, visible.Reader{Session: sessionID}
+	name, _ := copied.PrivateName()
+	named, err := copied.ProjectFacts(reader)
+	if name != nil && name.Err != nil {
+		return factsForNobody(name.Err)
+	}
+	if errors.Is(err, frameprojects.ErrProtectedProjectsUnread) {
+		return factsForNobody(err)
+	}
+	facts := session.ExpiryAccessFacts{Projects: slices.Compact(slices.Sorted(slices.Values(named))), Login: copied.Login, Asks: &session.ExpiryAsks{}}
+	if name != nil {
+		others := slices.DeleteFunc(facts.Projects, func(project string) bool { return project == name.Project })
+		facts.PrivateRecord, facts.Projects = true, append([]string{name.Project}, others...)
+		facts.EdgeRules = append([]session.ExpiryAccessRule{{Project: name.Project}}, edgeLoginRules(copied.Login)...)
+	} else {
+		event, place := edgeFrameRules(scope, m.cfg.repositoryRenames.CanonicalTopic)
+		facts.EdgeRules, facts.OriginFamily = slices.Concat(event, place), string(copied.OriginFamily())
+	}
+	read, edge := readEventAsks(sessionID, copied.TextFor(reader))
 	facts.EdgeRules = append(facts.EdgeRules, edge...)
 	if err != nil {
 		facts.Unread = frameUnread(err).reason
@@ -23,6 +41,11 @@ func (m *sessionRelays) expiryAccessFacts(sessionID string, stored bus.StoredMes
 	}
 	facts.Referenced, facts.Asks, facts.ReferencesUnread = read.referenced, &read.asks, read.unread
 	return facts
+}
+
+func factsForNobody(err error) session.ExpiryAccessFacts {
+	reason := frameUnread(err).reason
+	return session.ExpiryAccessFacts{PrivateRecord: true, Unread: reason, EdgeRules: []session.ExpiryAccessRule{{Reason: reason}}}
 }
 
 type eventAsks struct {
@@ -38,8 +61,9 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 	own := func(project string) bool { return project != "" && project == text.Owner }
 	read = cutForAsks(text, frameprojects.Reader{Session: sessionID, SeesResult: own})
 	if hidden := read.unread; hidden != "" {
+		everything := func() bool { return true }
 		read = cutForAsks(text, frameprojects.Reader{
-			Session: sessionID, SeesResult: func(string) bool { return true }, SeesUnknownQuote: func() bool { return true },
+			Session: sessionID, SeesResult: func(string) bool { return true }, SeesUnknownQuote: everything, SeesCutReferences: everything,
 		})
 		if len(read.asks.Results) > 0 {
 			read.asks.ResultsUnread = hidden
@@ -54,12 +78,12 @@ func readEventAsks(sessionID string, text frameprojects.Text) (read eventAsks, e
 			}
 		}
 	}
-	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(undeliveredProjects(text)), own)
+	read.asks.Undelivered = slices.DeleteFunc(slices.Clone(text.UndeliveredProjects(frameprojects.Reader{Session: sessionID})), own)
 	return read, edge
 }
 
 func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read eventAsks) {
-	seesResult, seesQuote := reader.SeesResult, reader.SeesUnknownQuote
+	seesResult, seesQuote, seesCutReferences := reader.SeesResult, reader.SeesUnknownQuote, reader.SeesCutReferences
 	reader.Sees = func(project string) bool {
 		if project != "" {
 			read.referenced = append(read.referenced, project)
@@ -79,8 +103,12 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 		return false
 	}
 	reader.SeesUnknownQuote = func() bool {
-		read.asks.Unplaced = true
+		read.asks.Unplaced, read.asks.Quote = true, true
 		return seesQuote != nil && seesQuote()
+	}
+	reader.SeesCutReferences = func() bool {
+		read.asks.Unplaced = true
+		return seesCutReferences != nil && seesCutReferences()
 	}
 	if _, err := text.Cut(reader); err != nil {
 		return eventAsks{unread: frameUnread(err).reason}
@@ -92,43 +120,12 @@ func cutForAsks(text frameprojects.Text, reader frameprojects.Reader) (read even
 
 func (m *sessionRelays) expiryVerdict(sessionID string, facts session.ExpiryAccessFacts) frameVerdict {
 	if m.repositories != nil {
-		projects, admitted := m.delivery.admissions.of(sessionID)
-		if !admitted {
-			return frameHolds()
-		}
-		return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+		return m.edgeJudges(sessionID, func(projects []string) frameVerdict {
+			return edgeRulesVerdict(m.repositories, projects, facts.EdgeRules)
+		})
 	}
-	if m.private == nil {
+	if m.private == nil && !facts.PrivateRecord && facts.Login == "" {
 		return framePasses()
 	}
-	held, service := m.privateScope(sessionID)
-	if service {
-		return framePasses()
-	}
-	return privateAccessVerdict(held, m.private.current, facts.Projects, facts.Unread, func(reader *privateReader) frameVerdict {
-		asks := facts.Asks
-		if asks == nil {
-			asks = &session.ExpiryAsks{Results: []string{""}}
-		}
-		if verdict := reader.undeliveredVerdict(asks.Undelivered); verdict.action != framePass {
-			return verdict
-		}
-		if facts.ReferencesUnread != "" {
-			return frameDrops(facts.ReferencesUnread)
-		}
-		for _, project := range facts.Referenced {
-			reader.sees(project)
-		}
-		hidden := false
-		for _, project := range asks.Results {
-			hidden = !reader.seesResult(project) || hidden
-		}
-		if hidden && asks.ResultsUnread != "" {
-			return frameDrops(asks.ResultsUnread)
-		}
-		if asks.Unplaced {
-			reader.seesUnplaced()
-		}
-		return reader.settled(framePasses())
-	})
+	return privateAnswerVerdict(visible.JudgeRecorded(privateReader(sessionID, m.privateScope(sessionID)), m.private.visibilityList(), facts.Recorded()))
 }

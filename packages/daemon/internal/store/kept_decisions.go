@@ -8,7 +8,33 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
+
+// TransactTask runs write, which writes a task of the claim token, in one transaction. Where the task names what a
+// person decided (kept), or the claim holds some of it, the transaction is TransactKept's. The task that the store has for
+// the claim counts too: a write whose commit was not answered can still give the claim back what that task names. Every
+// other task write takes no shared lock.
+func (s *Store) TransactTask(ctx context.Context, token claim.Token, kept []byte, write func(context.Context, pgx.Tx) error) error {
+	if len(kept) == 0 {
+		err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var holds bool
+			if err := tx.QueryRow(ctx, `select exists (select 1 from parked_decisions where held_by_claim = $1)
+				or exists (select 1 from kept_approvals where held_by_claim = $1)
+				or exists (select 1 from pending_task_deliveries where claim_token = $1 and kept_decisions <> '{}'::jsonb)`, string(token)).Scan(&holds); err != nil {
+				return fmt.Errorf("read whether %s holds what a person decided: %w", token, err)
+			}
+			if holds {
+				return treelock.ErrNeedsExclusive
+			}
+			return write(ctx, tx)
+		})
+		if !errors.Is(err, treelock.ErrNeedsExclusive) {
+			return err
+		}
+	}
+	return TransactKept(ctx, s.pool, "write a task that holds what a person decided", write)
+}
 
 func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string, kept []byte) error {
 	if len(kept) == 0 {
@@ -64,7 +90,7 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		string(token), delivery); err != nil {
 		return fmt.Errorf("move what the task of %s held to delivery %s: %w", token, delivery, err)
 	}
-	if _, err := tx.Exec(ctx, `update readmitted_approvals set held_by_claim = null, held_by_delivery = null
+	if _, err := tx.Exec(ctx, `update kept_approvals set held_by_claim = null, held_by_delivery = null
 		where held_by_claim = $1 and held_by_delivery is not null and held_by_delivery <> $2`,
 		string(token), delivery); err != nil {
 		return fmt.Errorf("release the approval that the task before delivery %s held for %s: %w", delivery, token, err)
@@ -79,14 +105,14 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		string(token), delivery, kept); err != nil {
 		return fmt.Errorf("hold what the task queued on %s as delivery %s names: %w", token, delivery, err)
 	}
-	if _, err := tx.Exec(ctx, `update readmitted_approvals set claimed_by = null, held_by_claim = $1, held_by_delivery = $2
+	if _, err := tx.Exec(ctx, `update kept_approvals set claimed_by = null, held_by_claim = $1, held_by_delivery = $2
 		from claims holder, (select coalesce(nullif($3::jsonb ->> 'step', ''), 'spec') as step, coalesce($3::jsonb ->> 'artifact', '') as artifact,
 			($3::jsonb ->> 'approved')::int as approved, ($3::jsonb ->> 'latest')::int as latest) as named
-		where holder.token = $1 and readmitted_approvals.issue = holder.tree
-		and readmitted_approvals.step = named.step and readmitted_approvals.artifact = named.artifact
-		and readmitted_approvals.approved_version = named.approved and readmitted_approvals.latest_version = named.latest
-		and (readmitted_approvals.held_by_claim = $1 or readmitted_approvals.claimed_by = any(holder.delivered_rows)
-			or (readmitted_approvals.claimed_by is null and readmitted_approvals.held_by_claim is null))`,
+		where holder.token = $1 and kept_approvals.issue = holder.tree
+		and kept_approvals.step = named.step and kept_approvals.artifact = named.artifact
+		and kept_approvals.approved_version = named.approved and kept_approvals.latest_version = named.latest
+		and (kept_approvals.held_by_claim = $1 or kept_approvals.claimed_by = any(holder.delivered_rows)
+			or (kept_approvals.claimed_by is null and kept_approvals.held_by_claim is null))`,
 		string(token), delivery, kept); err != nil {
 		return fmt.Errorf("hold the approval the task queued on %s as delivery %s names: %w", token, delivery, err)
 	}
@@ -98,9 +124,9 @@ func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 		`delete from parked_decisions using claims holder, issues owner
 			where holder.token = $1 and owner.key = parked_decisions.issue and parked_decisions.held_by_claim = $1
 			and parked_decisions.held_by_delivery = $2 and owner.tree = holder.tree`,
-		`delete from readmitted_approvals using claims holder, issues owner
-			where holder.token = $1 and owner.key = readmitted_approvals.issue and readmitted_approvals.held_by_claim = $1
-			and readmitted_approvals.held_by_delivery = $2 and owner.tree = holder.tree`,
+		`delete from kept_approvals using claims holder, issues owner
+			where holder.token = $1 and owner.key = kept_approvals.issue and kept_approvals.held_by_claim = $1
+			and kept_approvals.held_by_delivery = $2 and owner.tree = holder.tree`,
 	} {
 		if _, err := tx.Exec(ctx, statement, string(token), delivery); err != nil {
 			return fmt.Errorf("tell what the delivery %s on %s held: %w", delivery, token, err)
@@ -111,7 +137,7 @@ func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 }
 
 func releaseKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) (released bool, err error) {
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
+	for _, table := range []string{"parked_decisions", "kept_approvals"} {
 		freed, err := tx.Exec(ctx, `update `+table+` set held_by_claim = null, held_by_delivery = null
 			where held_by_claim = $1 and held_by_delivery = $2`, string(token), delivery)
 		if err != nil {

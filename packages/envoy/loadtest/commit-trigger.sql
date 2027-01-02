@@ -1,7 +1,7 @@
 -- Commit-time trigger for loadgen's delivery-from-commit latency (loadtest/delivery.go).
 --
--- events rows are updated by the outbox after insert (published_at), so an events row's xmin is
--- not the transaction that inserted it. This trigger copies each new event that carries a load
+-- During the compatibility phase the outbox still mirrors delivery state into events, so an
+-- event row's xmin can change after insert. This trigger copies each new event that carries a load
 -- marker (the first lgm[0-9]+x in its payload) into public.loadtest_event_commits inside the
 -- inserting transaction, so pg_xact_commit_timestamp(xmin) of that row is the event's commit time
 -- (track_commit_timestamp = on). It runs inside the transaction, and the commit-order lock, that
@@ -12,8 +12,7 @@
 -- counter in the run. The pattern extracts the whole marker, nonce included, so each run reads
 -- back only its own rows, also from a database that earlier runs wrote to without a reset.
 --
--- events: id bigserial, type text, payload jsonb
--- (internal/dispatch/store/migrations/0001_init.up.sql).
+-- events: id bigserial, type text, payload jsonb.
 -- loadgen seed-finish installs it after the seed's outbox has drained; loadgen trigger-sql prints it.
 --
 -- Every object below is in public, the schema Dispatch's own tables are in, and this file creates

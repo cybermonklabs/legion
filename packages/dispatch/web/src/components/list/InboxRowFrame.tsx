@@ -1,3 +1,4 @@
+import type { AskUrgency } from "@legion/contracts";
 import {
   type ComponentProps,
   createContext,
@@ -5,8 +6,6 @@ import {
   type ReactNode,
   useContext,
 } from "react";
-
-import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
 import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
@@ -15,11 +14,12 @@ import { WindowSlotContext } from "./ListFrame";
 import { usePaintMark } from "./paint-mark";
 import { PriorityTag } from "./priority";
 import { compactAgeWords } from "./relative-time";
+import { StatusMark } from "./status";
 import { UrgencyBadge } from "./urgency";
 
 const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 
-const AGE_CLASS = `shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
+const AGE_CLASS = `ml-auto shrink-0 text-xs ${textMutedOnSurfaceMuted}`;
 
 export function compactInboxRowAge(at: string | undefined, clock: number): string | undefined {
   return at === undefined ? undefined : compactAgeWords(at, clock);
@@ -59,8 +59,7 @@ export function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      // biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently
-      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
+      className={`group rounded-lg ${listFocusRing} ${selected ? surfaceMutedBg : ""}${hold === undefined ? "" : " overflow-hidden [overflow-anchor:none]"}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
@@ -103,7 +102,9 @@ export type ShortRowPart =
   | "kind"
   | "title"
   | "end"
+  | "handled"
   | "owner"
+  | "actions"
   | "text"
   | "after";
 
@@ -120,6 +121,7 @@ export function ShortRowFrame({
   priority,
   section,
   selected,
+  status,
   urgency,
 }: {
   age: "compact" | "relative";
@@ -134,9 +136,11 @@ export function ShortRowFrame({
   priority: PriorityView;
   section: string;
   selected: boolean;
+  status?: string | undefined;
   urgency: AskUrgency | null;
 }): ReactNode {
   const text = children("text");
+  const actions = children("actions");
   const Shell = useContext(HostedRowContext) ? HostedShell : InboxRowShell;
   const mark = usePaintMark("inbox-content");
   return (
@@ -148,12 +152,16 @@ export function ShortRowFrame({
       section={section}
       selected={selected}
     >
-      {/* biome-ignore lint/plugin/literal-style: INFRA-8370 R4 legacy: main's class, kept as is so the shared list parts draw nothing differently */}
-      <div className={`flex flex-col py-1.5 ${text == null ? "gap-0.5" : "gap-1"}`}>
-        <div className="flex items-center gap-2" data-inbox-row-head="">
+      <div className="@container/inbox-row flex flex-col gap-1 py-1">
+        <div
+          className="flex items-center gap-2 row-tight:flex-wrap row-tight:gap-y-1"
+          data-inbox-row-head=""
+        >
           {children("check")}
           {children("kind")}
-          {children("title")}
+          <div className="contents row-tight:order-last row-tight:flex row-tight:min-w-0 row-tight:basis-full row-tight:items-center row-tight:gap-2 row-tight:pl-6">
+            {children("title")}
+          </div>
           {age === "compact" ? (
             <CompactAge at={at} className={AGE_CLASS} elementTiming={mark} words={ageWords} />
           ) : (
@@ -169,7 +177,26 @@ export function ShortRowFrame({
             {children("approval")}
             <PriorityTag priority={priority} tooltip />
             <UrgencyBadge urgency={urgency} />
-            <div className="flex min-w-0 grow items-baseline gap-2">{children("owner")}</div>
+            <div className="flex min-w-0 grow items-baseline gap-2 row-tight:basis-40 row-tight:flex-wrap row-tight:gap-y-1">
+              {children("handled")}
+              {status === undefined ? null : (
+                <span
+                  className="relative -mr-1 inline-flex h-5 shrink-0 items-center text-sm before:content-['\200b']"
+                  data-inbox-row-status=""
+                >
+                  <StatusMark labelled status={status} />
+                </span>
+              )}
+              {children("owner")}
+              {actions == null ? null : (
+                <div
+                  className="ml-auto flex shrink-0 items-center gap-2 row-tight:basis-full row-tight:flex-wrap row-tight:justify-end row-tight:empty:hidden"
+                  data-inbox-row-actions=""
+                >
+                  {actions}
+                </div>
+              )}
+            </div>
           </div>
         ) : null}
         {text == null ? null : (

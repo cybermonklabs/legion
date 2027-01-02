@@ -1,6 +1,6 @@
 {
   "post": {
-    "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. A live document keeps the items its earlier versions deleted, so an edit can leave a live state past the 1,048,576 items ygo decodes in one update even with small text. When no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or another rebuild of the document runs, the edit is refused with the cause and the next step. An unanswered or refused room question returns 409 DOCUMENT_LIVE and writes nothing. Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
+    "description": "Apply a batch of quote- and block-anchored edit ops to a document, a bearer naming its session in actor: precondition holds the batch to the tokens the caller read. A batch without a token that removes text it does not quote is 428 PRECONDITION_REQUIRED and writes nothing: a delete that names a block or picks a list item by its marker, a delete_row, a delete_column, a retype of a typed block, and a replace that rewrites the typed block around its quote. Every other operation needs no token. A batch that changed the document writes a version, named with the summary, else a snapshot, and appends artifact.version. Answers 200 with advice, and with the document's new token only when precondition.document carried its token: an edit without it, or with block tokens alone, answers no token, since its caller may not have read the whole document. 409 PRECONDITION_FAILED for a precondition the document no longer meets, 409 EDIT_LOST_TO_CONCURRENT_CHANGE for text a concurrent change removed first, 409 TARGET_AMBIGUOUS for a quote found in several places, 409 ISSUE_CLOSED, 400 INVALID_OP, 400 REPLACE_FIELDS for a replace that names no with or carries a member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. A live document keeps the items its earlier versions deleted, so an edit can leave a live state past the 1,048,576 items ygo decodes in one update even with small text. When no process may hold the document's room, Dispatch then replaces the stored history with a single update, keeps saved versions, block IDs, anchors and margin records, and applies the edit. When a process may hold the room, or another rebuild of the document runs, the edit is refused with the cause and the next step. An unanswered or refused room question returns 409 DOCUMENT_LIVE and writes nothing. Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
     "operationId": "postApiV2ArtifactsByIdEdits",
     "parameters": [
       {
@@ -62,7 +62,7 @@
     },
     "responses": {
       "default": {
-        "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -73,9 +73,9 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
-              "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+              "$ref": "#/components/schemas/ProblemWithInvocationSteps"
             }
           }
         }
@@ -94,7 +94,12 @@
         "content": {
           "application/json": {
             "schema": {
-              "$ref": "#/components/schemas/EditArtifactResponseWithWriteAdviceOrDocumentWriteAdvice"
+              "$ref": "#/components/schemas/EditArtifactResponseV2WithWriteAdviceOrDocumentWriteAdvice"
+            }
+          },
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
             }
           }
         }
@@ -111,14 +116,14 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/QueryKeyUnknownBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -137,23 +142,49 @@
           }
         },
         "content": {
-          "application/json": {
+          "application/problem+json": {
             "schema": {
               "anyOf": [
                 {
-                  "$ref": "#/components/schemas/EditPreconditionErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/EditPreconditionErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/ErrorBodyWithInvocationSteps"
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/EditLostErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/EditLostErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/AmbiguousTargetErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousTargetErrorProblemWithInvocationSteps"
                 },
                 {
-                  "$ref": "#/components/schemas/AmbiguousIDErrorWithInvocationSteps"
+                  "$ref": "#/components/schemas/AmbiguousIDErrorProblemWithInvocationSteps"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "410": {
+        "description": "Gone",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ArtifactDeletedBodyProblemWithInvocationSteps"
+                },
+                {
+                  "$ref": "#/components/schemas/ProblemWithInvocationSteps"
                 }
               ]
             }
@@ -165,20 +196,25 @@
     "x-refusal-codes": {
       "ACTOR_KIND": 400,
       "ACTOR_SESSION_MISMATCH": 403,
+      "ANSWERED_ASK_KEPT": 409,
       "ANSWER_NOT_KEPT": "*",
       "APPROVE_ONLY_TOKEN": 403,
       "ARTIFACT_DELETED": 410,
       "ARTIFACT_NOT_FOUND": 404,
+      "BLOCK_INDEX_OWED": 409,
       "BROKER_TOKEN_KEY_MISMATCH": 401,
       "BROKER_TOKEN_NOT_ACTIVE": 401,
       "BROKER_TOKEN_NOT_A_SESSION": 401,
       "BROKER_TOKEN_PROOF_INVALID": 401,
       "BROKER_TOKEN_RATE_LIMITED": 429,
       "BROKER_UNAVAILABLE": 503,
+      "DECISIONS_ARE_NODES": 409,
       "DELEGATION_ONLY_TOKEN": 403,
+      "DELETE_COUNT_NOT_READ": 400,
       "DEPLOYS_ONLY_TOKEN": 403,
       "DOCUMENT_DELETED_SINCE_READ": 409,
       "DOCUMENT_LIVE": 409,
+      "DOCUMENT_RETIRED": 409,
       "DOCUMENT_UNLOADABLE": 409,
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
@@ -198,6 +234,7 @@
       "INVALID_CHECK_BRANCHES": 400,
       "INVALID_CI_CHECK": 400,
       "INVALID_JSON": 400,
+      "INVALID_MARKDOWN": 400,
       "INVALID_OP": 400,
       "INVALID_PRECONDITION": 400,
       "INVALID_QUERY": 400,
@@ -215,14 +252,18 @@
       "OIDC_ISSUER_UNAVAILABLE": 503,
       "OIDC_TOKEN_INVALID": 401,
       "PRECONDITION_FAILED": 409,
+      "PRECONDITION_REQUIRED": 428,
       "PROJECT_SCOPE": 403,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
       "READ_ONLY_TOKEN": 403,
       "REPLACE_FIELDS": 400,
+      "REQUEST_BODIES_BUSY": 503,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "RUN_REPORT_CONFLICT": 409,
+      "RUN_REPORT_FORBIDDEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "STALE_EPOCH": 409,
@@ -232,7 +273,9 @@
       "TARGET_SPANS_BLOCKS": 400,
       "TOKEN_EXPIRED": 401,
       "TOKEN_REVOKED": 401,
-      "UNAUTHORIZED": 401
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
     },
     "x-write-scope": "project"
   }

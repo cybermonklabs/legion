@@ -35,8 +35,6 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatal(err)
 	}
 	moved := r.seq + 1
-	// The issue worker reads the child's Dispatch history from its recorded sequence through the event's,
-	// so the stand-in serves that history and shows the move's revision, as Dispatch does.
 	r.board.feed(r.child, r.seq)
 	r.board.place(r.child, "in_progress", r.key, false)
 	r.board.sequence(r.child, "U", moved)
@@ -51,12 +49,8 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	r.noParentEffects(mark)
 	r.board.startCountingReads()
 	r.publishIssue(r.child, "in_progress", r.key, false)
-	// The issue worker writes nothing to a closed child's record for a move that changes no work. Intake
-	// acknowledges an envelope it refuses without reading anything, so the Dispatch consumer's
-	// acknowledgement together with the worker's read of the child's events shows that the daemon took
-	// the event.
 	r.eventHandled("notifications.dispatch.issue." + r.child + ".issue.updated")
-	events := "/api/v1/issues/" + r.child + "/events"
+	events := "/api/v2/issues/" + r.child + "/events"
 	if reads := r.board.stopCountingReads()[events]; reads == 0 {
 		t.Fatalf("the daemon acknowledged the move's envelope without a read of %s: the issue worker did not take the event", events)
 	}
@@ -142,6 +136,7 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
 		t.Fatal(err)
 	}
+	var owedPasses int
 	r.restart(func() {
 		r.write("the closed own-tree child whose last applied observation is still todo", func(tx pgx.Tx) error {
 			child, err := r.records.Issue(context.Background(), tx, r.child)
@@ -154,10 +149,21 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 			child.DispatchStatus, child.HandedOver = "todo", true
 			return recordtest.WriteIssue(context.Background(), tx, r.records, *child)
 		})
+		if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from processed_events where source = $1", owedPassSource).Scan(&owedPasses); err != nil {
+			t.Fatal(err)
+		}
 		r.board.place(r.child, "todo", r.key, true)
 		r.board.listing()
 		r.dispatchCaughtUp()
 	})
+	testwait.Eventually(t, "an owed admission pass of the new boot, which applies the retained todo listing of the child", func() bool {
+		var passes int
+		if err := r.st.Pool().QueryRow(t.Context(), "select count(*) from processed_events where source = $1", owedPassSource).Scan(&passes); err != nil {
+			t.Fatal(err)
+		}
+		return passes > owedPasses
+	})
+	r.note("the new boot ran an owed admission pass, which applies the retained todo listing of %s, after its boot listing kept that listing for it", r.child)
 	child, _ := r.childAndMirror(r.child)
 	if child == nil || child.Phase != phase.Done || child.Status != record.DoneStatus || child.Generation != 1 || child.LastDispatchSeq != 1 {
 		t.Fatalf("equal-sequence todo listing re-admitted the committed close of own-tree child %s: got %+v", r.child, child)

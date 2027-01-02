@@ -1,0 +1,212 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+const (
+	keptApprovalsVersion = 20270102021500
+
+	keptApprovalsIssues = `insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+		values ('LEGION-1', 'LEGION-1', 'LEGION', 'a root', 'implementing', 5, 5, 'in_progress', 'A', 1),
+		('LEGION-2', 'LEGION-2', 'LEGION', 'another root', 'implementing', 5, 5, 'in_progress', 'B', 1)`
+
+	approvalOfTheReleaseBefore = `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version)
+		values ('LEGION-1', '%s', 'artifact-%[1]s', %d, %d) on conflict (issue) do update set step = excluded.step, artifact = excluded.artifact,
+		approved_version = excluded.approved_version, latest_version = excluded.latest_version,
+		claimed_by = null, held_by_claim = null, held_by_delivery = null`
+)
+
+func approvalRows(t *testing.T, st *Store, table, root string) []string {
+	t.Helper()
+	return rowsAsText(t, st, `select step || ' ' || approved_version || '/' || latest_version || coalesce(' claimed by ' || claimed_by, '') ||
+		coalesce(' held by ' || held_by_delivery, '') from `+table+` where issue = $1 order by step`, root)
+}
+
+func keptApprovalOf(root, step string, approved, latest int) string {
+	return fmt.Sprintf(`insert into kept_approvals (issue, step, artifact, approved_version, latest_version)
+		values ('%s', '%s', 'artifact-%s', %d, %d)`, root, step, step, approved, latest)
+}
+
+func (s *Store) startsThisRelease(t *testing.T) []string {
+	t.Helper()
+	var owed []string
+	if _, err := s.RecordWorkflowBoot(t.Context(), "LEGION", time.Now(), func(ctx context.Context, tx pgx.Tx) (err error) {
+		owed, err = record.TakeOverKeptApprovals(ctx, tx, "LEGION")
+		return err
+	}); err != nil {
+		t.Fatalf("start this release: %v", err)
+	}
+	return owed
+}
+
+func (s *Store) startsTheReleaseBefore(t *testing.T) {
+	t.Helper()
+	if _, err := s.RecordBoot(t.Context(), "LEGION", time.Now()); err != nil {
+		t.Fatalf("start the release before: %v", err)
+	}
+}
+
+func requireApprovals(t *testing.T, st *Store, table, root, when string, want ...string) {
+	t.Helper()
+	if got := approvalRows(t, st, table, root); !slices.Equal(got, want) {
+		t.Fatalf("%s, %s holds %q for %s, want %q", when, table, got, root, want)
+	}
+}
+
+func TestTheReleaseBeforeFindsOneApprovalOfEachRoot(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, keptApprovalsVersion-1)
+	execAll(t, st, keptApprovalsIssues, fmt.Sprintf(approvalOfTheReleaseBefore, "criteria", 2, 3))
+	if applied := migrateThrough(t, st, keptApprovalsVersion); applied != 1 {
+		t.Fatalf("the migration up applied %d migrations, want this one", applied)
+	}
+	requireApprovals(t, st, "readmitted_approvals", "LEGION-1", "after the migration", "criteria 2/3")
+	requireApprovals(t, st, "kept_approvals", "LEGION-1", "after the migration")
+	execAll(t, st, fmt.Sprintf(approvalOfTheReleaseBefore, "criteria", 3, 4))
+	st.startsThisRelease(t)
+	requireApprovals(t, st, "kept_approvals", "LEGION-1", "at the first start of this release", "criteria 3/4")
+
+	for _, step := range []struct {
+		when, write string
+		want        []string
+	}{
+		{"once both approvals are owed", keptApprovalOf("LEGION-1", "spec", 5, 6), []string{"spec 5/6"}},
+		{"once one statement writes both", `update kept_approvals set held_by_claim = 'an architect', held_by_delivery = 'its task ' || step where issue = 'LEGION-1'`,
+			[]string{"spec 5/6 held by its task spec"}},
+		{"once the criteria's approval is told", `delete from kept_approvals where issue = 'LEGION-1' and step = 'criteria'`, []string{"spec 5/6 held by its task spec"}},
+		{"once the criteria's is owed again and the spec's is told", `with again as (` + keptApprovalOf("LEGION-1", "criteria", 3, 4) + `)
+			delete from kept_approvals where issue = 'LEGION-1' and step = 'spec'`, []string{"criteria 3/4"}},
+		{"once both are told", `delete from kept_approvals where issue = 'LEGION-1'`, nil},
+	} {
+		execAll(t, st, step.write)
+		requireApprovals(t, st, "readmitted_approvals", "LEGION-1", step.when, step.want...)
+	}
+
+	execAll(t, st, keptApprovalOf("LEGION-2", "criteria", 2, 3), keptApprovalOf("LEGION-2", "spec", 2, 3), `delete from issues where key = 'LEGION-2'`)
+	requireApprovals(t, st, "readmitted_approvals", "LEGION-2", "once the root is deleted")
+	requireApprovals(t, st, "kept_approvals", "LEGION-2", "once the root is deleted")
+}
+
+func TestWhatTheReleaseBeforeKeepsAfterAWayBackStands(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, keptApprovalsVersion)
+	execAll(t, st, keptApprovalsIssues, keptApprovalOf("LEGION-1", "criteria", 2, 3), keptApprovalOf("LEGION-1", "spec", 2, 3),
+		stopMarkOutbox(12, "notice", "LEGION-1", `{"kind":"catch-up","role":"architect","reason":"r"}`),
+		`update kept_approvals set claimed_by = 12 where step = 'spec'`)
+	st.startsThisRelease(t)
+	requireApprovals(t, st, "readmitted_approvals", "LEGION-1", "while a reminder claims the spec's approval", "spec 2/3 claimed by 12")
+
+	st.startsTheReleaseBefore(t)
+	execAll(t, st, fmt.Sprintf(approvalOfTheReleaseBefore, "spec", 4, 5), `delete from outbox where id = 12`)
+	requireApprovals(t, st, "readmitted_approvals", "LEGION-1", "once the release before kept a newer approval and deleted the reminder's row", "spec 4/5")
+
+	if owed := st.startsThisRelease(t); !slices.Equal(owed, []string{"LEGION-1"}) {
+		t.Fatalf("the roots that are owed an approval no message names are %q, want LEGION-1", owed)
+	}
+	requireApprovals(t, st, "kept_approvals", "LEGION-1", "once this release runs again", "criteria 2/3", "spec 4/5")
+	requireApprovals(t, st, "readmitted_approvals", "LEGION-1", "once this release runs again", "spec 4/5")
+}
+
+func TestThisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
+	t.Parallel()
+	st := emptyStore(t)
+	migrateThrough(t, st, keptApprovalsVersion)
+	approval := func(step string, approved int) string {
+		return fmt.Sprintf(`{"step":"%s","artifact":"artifact-%s","approved":%d,"latest":3}`, step, step, approved)
+	}
+	old := func(step string, approved int) string {
+		return fmt.Sprintf(`insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version) values ($root, '%s', 'artifact-spec', %d, 3)`, step, approved)
+	}
+	decided := func(event string) string {
+		return `insert into processed_events (source, event_id) values ('kept-approval-decided', $root || ' ` + event + `')`
+	}
+	const held = " held by outbox:77"
+	var want, free []string
+	for i, tc := range []struct {
+		name, names string
+		seed        []string
+		wants       []string
+	}{
+		{name: "the old table has the criteria's", seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3"}},
+		{name: "the old table names no step", seed: []string{old("", 2)}, wants: []string{"spec 2/3"}},
+		{name: "the old table has the retired step's", seed: []string{old("decisions", 2)}},
+		{name: "both tables have the spec's, and they differ", seed: []string{`insert into kept_approvals (issue, step, artifact, approved_version, latest_version) values ($root, 'spec', 'artifact-spec', 2, 3)`,
+			`update readmitted_approvals set approved_version = 1 where issue = $root`}, wants: []string{"spec 1/3"}},
+		{name: "a task was taken back", names: approval("criteria", 2), wants: []string{"criteria 2/3" + held}},
+		{name: "a task names neither a step nor a document", names: `{"approved":2,"latest":3}`, wants: []string{"spec 2/3" + held}},
+		{name: "a task's turn began", names: approval("spec", 2), seed: []string{`update pending_task_deliveries set confirmed_at = now() where claim_token = $token`}},
+		{name: "the admission of the task's own run decided", names: approval("spec", 2), seed: []string{decided("spec 5")}, wants: []string{"spec 2/3" + held}},
+		{name: "a later admission decided", names: approval("spec", 2), seed: []string{decided("spec 6")}},
+		{name: "a later admission decided on the other step", names: approval("spec", 2), seed: []string{decided("criteria 6")}, wants: []string{"spec 2/3" + held}},
+		{name: "a task launch took the task over", names: approval("spec", 2), seed: []string{`update pending_task_deliveries set generation = 0 where claim_token = $token`}},
+		{name: "a task names a step that has a row", names: approval("spec", 1), seed: []string{old("spec", 2)}, wants: []string{"spec 2/3"}},
+		{name: "a task names the other step", names: approval("spec", 2), seed: []string{old("criteria", 2)}, wants: []string{"criteria 2/3", "spec 2/3" + held}},
+		{name: "a task names the retired step", names: approval("decisions", 2)},
+		{name: "a task names a decision alone", names: `{"decisions":[]}`},
+		{name: "a task of another role names it", names: approval("spec", 2), seed: []string{`update claims set role = 'implementer' where token = $token`}},
+		{name: "a root of another project", names: approval("spec", 2), seed: []string{old("criteria", 2), `update issues set project = 'OTHER' where key = $root`}},
+	} {
+		root := fmt.Sprintf("LEGION-%d", 11+i)
+		token := "legion-legion-" + strings.ToLower(root) + "-architect"
+		fill := strings.NewReplacer("$token", "'"+token+"'", "$root", "'"+root+"'")
+		execAll(t, st, fmt.Sprintf(`insert into issues (key, tree, project, title, phase, generation, tree_generation, status, rank, last_dispatch_seq)
+			values ('%s', '%s', 'LEGION', '%s', 'implementing', 6, 5, 'in_progress', '%d', 1)`, root, root, tc.name, i))
+		if tc.names != "" {
+			execAll(t, st, fmt.Sprintf(`insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+					launch_failures, prompt_failures, prompt_retires, uncertain_streak, delivered_rows)
+					values ('%s', 'legion', '%s', '%s', 'architect', 1, 'ses', '', 'ready', 0, 0, 0, 0, '{}')`, token, root, root),
+				fmt.Sprintf(`insert into pending_task_deliveries (claim_token, delivery_id, task, queued_at, generation, phase, kept_decisions)
+					values ('%s', 'outbox:77', 'a person approved a version', now(), 5, 'implementing', '%s')`, token, tc.names))
+		}
+		for _, statement := range tc.seed {
+			execAll(t, st, fill.Replace(statement))
+		}
+		waits := false
+		for _, row := range tc.wants {
+			want = append(want, root+" "+tc.name+": "+row)
+			waits = waits || !strings.HasSuffix(row, held)
+		}
+		if waits {
+			free = append(free, root)
+		}
+	}
+	state := func() []string {
+		return rowsAsText(t, st, `select owner.key || ' ' || owner.title || ': ' || kept.step || ' ' || kept.approved_version || '/' || kept.latest_version ||
+			coalesce(' held by ' || kept.held_by_delivery, '') from kept_approvals kept join issues owner on owner.key = kept.issue order by owner.key, kept.step`)
+	}
+	st.startsTheReleaseBefore(t)
+	if got := st.startsThisRelease(t); !slices.Equal(got, free) {
+		t.Errorf("the roots that are owed an approval no message names are %q, want %q", got, free)
+	}
+	if got := state(); !slices.Equal(got, want) {
+		t.Errorf("the approvals after the takeover are\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+
+	both := func() []string {
+		return rowsAsText(t, st, `select row(kept.*)::text from kept_approvals kept union all select row(old.*)::text from readmitted_approvals old order by 1`)
+	}
+	before := both()
+	st.startsThisRelease(t)
+	if after := both(); !slices.Equal(after, before) {
+		t.Errorf("a second start of this release left\n%s\nwant no change:\n%s", strings.Join(after, "\n"), strings.Join(before, "\n"))
+	}
+	const takenBack = "LEGION-15"
+	execAll(t, st, `delete from kept_approvals where issue = '`+takenBack+`'`)
+	st.startsThisRelease(t)
+	requireApprovals(t, st, "kept_approvals", takenBack, "once this release deleted what the task names and started again")
+	st.startsTheReleaseBefore(t)
+	st.startsThisRelease(t)
+	requireApprovals(t, st, "kept_approvals", takenBack, "once the release before has run", "criteria 2/3"+held)
+}

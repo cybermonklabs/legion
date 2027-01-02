@@ -173,7 +173,7 @@ func aStartTellsBothApprovalsAcrossARestart(t *testing.T) {
 			if restarted(held) {
 				start = r.runs(r.startRow())
 			}
-			if got, want := r.steps(`select step from readmitted_approvals where issue = $1 and held_by_delivery is not null`),
+			if got, want := r.steps(`select step from kept_approvals where issue = $1 and held_by_delivery is not null`),
 				[]record.DesignStep{record.DesignStepCriteria}; !slices.Equal(got, want) {
 				t.Fatalf("the start's task holds the approvals of %q, want %q alone", got, want)
 			}
@@ -182,7 +182,7 @@ func aStartTellsBothApprovalsAcrossARestart(t *testing.T) {
 			r.bringUp()
 			r.takeTheTask()
 			restarted(taken)
-			if got, want := r.steps(`select step from readmitted_approvals where issue = $1`), []record.DesignStep{record.DesignStepSpec}; !slices.Equal(got, want) {
+			if got, want := r.steps(`select step from kept_approvals where issue = $1`), []record.DesignStep{record.DesignStepSpec}; !slices.Equal(got, want) {
 				t.Fatalf("the approvals owed once the architect took its task are those of %q, want %q", got, want)
 			}
 			r.apply("ready-after-the-start", intake.ClaimReady{Issue: r.key, Role: claim.RoleArchitect, Launch: r.machine().Claim().Generation})
@@ -196,7 +196,7 @@ func aStartTellsBothApprovalsAcrossARestart(t *testing.T) {
 			r.finishes(sent)
 			restarted(catchUpFinished)
 			r.heard()
-			if left := r.steps(`select step from readmitted_approvals where issue = $1`); len(left) != 0 {
+			if left := r.steps(`select step from kept_approvals where issue = $1`); len(left) != 0 {
 				t.Fatalf("the approvals of %q are still owed once every message was sent", left)
 			}
 			if again := catchUpRows(t, r.pool, r.key); len(again) != 0 {

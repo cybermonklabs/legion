@@ -26,7 +26,7 @@ import (
 func approvalsOwed(t *testing.T, pool *store.Pool, root string) []string {
 	t.Helper()
 	rows, err := pool.Query(context.Background(), `select step || ' ' || approved_version || '/' || latest_version
-		|| case when held_by_delivery is null then '' else ' held' end from readmitted_approvals where issue = $1 order by step`, root)
+		|| case when held_by_delivery is null then '' else ' held' end from kept_approvals where issue = $1 order by step`, root)
 	if err != nil {
 		t.Fatalf("read the approvals owed: %v", err)
 	}
@@ -180,7 +180,7 @@ func (r *owingStart) isHeldAsAnEarlierReleaseHolds(owed record.KeptApproval, del
 		if err := r.records.DropReadmittedApproval(ctx, tx, r.key); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `insert into readmitted_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
+		_, err := tx.Exec(ctx, `insert into kept_approvals (issue, step, artifact, approved_version, latest_version, held_by_claim, held_by_delivery)
 			values ($1, $2, $3, $4, $5, $6, $7)`, r.key, owed.Step, owed.Artifact, owed.Approved, owed.Latest, r.token, delivery)
 		return err
 	})

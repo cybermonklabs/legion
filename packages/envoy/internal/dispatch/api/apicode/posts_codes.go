@@ -23,9 +23,9 @@ var (
 )
 
 var (
-	BroadcastEmpty    = both("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
-	BroadcastInput    = both("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
-	BroadcastNotFound = both("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
+	BroadcastEmpty    = v2Only("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
+	BroadcastInput    = v2Only("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
+	BroadcastNotFound = v2Only("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
 )
 
 var (
@@ -96,6 +96,15 @@ var (
 
 var (
 	TurnRequiresAsk = both("TURN_REQUIRES_ASK", http.StatusBadRequest, "turn is only valid on a reply to an ask.")
+)
+
+var (
+	// UnderInput refuses an under that names no node an ask or a comment of the issue may be
+	// written under, and an after (on an ask, a comment or a requirement or check op) that names
+	// no node right under that under. A malformed address, a missing node, a deleted post, a node
+	// of another issue and a node the writer cannot read get the same words, so the refusal cannot
+	// show which.
+	UnderInput = both("UNDER_INPUT", http.StatusBadRequest, "An under, after or responds_to names no place in the issue's conversation tree that the caller can read: under no node of the issue, after no node right under under, responds_to no ask or comment right under the same node, and a comment no message; the error says which addresses the member takes, so send one of those.")
 )
 
 var (

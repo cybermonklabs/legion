@@ -29,19 +29,26 @@ var (
 	ErrNoModelTotals = errors.New("the shim's hello did not offer its launch's model totals")
 )
 
+// RefusedError is the far side's refusal of a command. Frame is the type of the frame that carried
+// it, and is empty where the daemon itself judged the answer a refusal.
 type RefusedError struct {
 	Claim   claim.Token
 	Command string
+	Frame   string
 	Reason  string
 	Outcome runtime.Outcome
 }
 
 func (c *Conn) refusal(command, reason, code string) *RefusedError {
-	refused := &RefusedError{Claim: c.claim, Command: command, Reason: paneuser.CutText(reason)}
+	refused := &RefusedError{Claim: c.claim, Command: command, Frame: shimwire.TypeResponse, Reason: paneuser.CutText(reason)}
 	if command == shimwire.TypePrompt {
 		refused.Outcome = c.promptRefusal(refused.Reason, code)
 	}
 	return refused
+}
+
+func (c *Conn) resultRefusal(result shimwire.Frame, command, reason string) *RefusedError {
+	return &RefusedError{Claim: c.claim, Command: command, Frame: result.FrameType(), Reason: paneuser.CutText(reason)}
 }
 
 func (e *RefusedError) Error() string {
@@ -52,6 +59,8 @@ func (e *RefusedError) Error() string {
 }
 
 func (e *RefusedError) RefusalReason() string { return e.Reason }
+
+func (e *RefusedError) RefusalFrame() string { return e.Frame }
 
 func (e *RefusedError) RefusalOutcome() runtime.Outcome { return e.Outcome }
 
@@ -115,6 +124,8 @@ type Conn struct {
 	rpcTimeout     time.Duration
 	log            *slog.Logger
 	events         *eventQueue
+	firstReplyAt   time.Time
+	lastAnswerAt   time.Time
 
 	recordTaskScopeEnd func(context.Context, claim.Token, uint64, int) error
 
@@ -138,6 +149,12 @@ type Conn struct {
 type pendingRequest struct {
 	answer     chan shimwire.Frame
 	deliveryID string
+}
+
+type modelTotalsReply struct {
+	shimwire.ModelTotalsResult
+	stableSince time.Time
+	observedAt  time.Time
 }
 
 type ackedPrompt struct {
@@ -338,7 +355,7 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		case err != nil:
 			return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		case refused != "":
-			return runtime.WorkspaceWork{}, c.refusal(shimwire.TypeWorkspaceWork, refused, "")
+			return runtime.WorkspaceWork{}, c.resultRefusal(answer, shimwire.TypeWorkspaceWork, refused)
 		}
 		return work, nil
 	case shimwire.Response:
@@ -396,7 +413,7 @@ func (c *Conn) AgentSecretsEnrollment(ctx context.Context, enrollmentID string) 
 		if answer.OK {
 			return nil
 		}
-		return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, "")
+		return c.resultRefusal(answer, shimwire.TypeAgentSecretsEnrollment, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
 			return c.refusal(shimwire.TypeAgentSecretsEnrollment, answer.Error, answer.Code)
@@ -416,7 +433,7 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 		if answer.OK {
 			return answer.PodToken, nil
 		}
-		return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, "")
+		return "", c.resultRefusal(answer, shimwire.TypeAgentSecretsToken, answer.Error)
 	case shimwire.Response:
 		if !answer.Success {
 			return "", c.refusal(shimwire.TypeAgentSecretsToken, answer.Error, answer.Code)
@@ -425,6 +442,8 @@ func (c *Conn) AgentSecretsToken(ctx context.Context) (string, error) {
 	return "", fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeAgentSecretsToken, answer.FrameType())
 }
 
+// ModelTotals reads the authenticated launch's totals and the interval that
+// the ordered stream proves they cover.
 func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 	if !c.modelTotals {
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
@@ -435,20 +454,28 @@ func (c *Conn) ModelTotals(ctx context.Context) (runtime.LaunchTotals, error) {
 		return runtime.LaunchTotals{}, err
 	}
 	switch answer := answer.(type) {
-	case shimwire.ModelTotalsResult:
+	case modelTotalsReply:
 		if err := answer.Validate(); err != nil {
 			return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s: %w", c.claim, err)
 		}
+		totals := runtime.LaunchTotals{Generation: c.generation, StableSince: answer.stableSince, ObservedAt: answer.observedAt}
 		if !answer.OK {
-			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, "")
+			return totals, c.resultRefusal(answer, shimwire.TypeModelTotals, answer.Error)
 		}
-		return runtime.LaunchTotals{Generation: c.generation, Totals: cutTotals(*answer.Totals)}, nil
+		totals.Totals = cutTotals(*answer.Totals)
+		return totals, nil
 	case shimwire.Response:
 		if !answer.Success {
 			return runtime.LaunchTotals{Generation: c.generation}, c.refusal(shimwire.TypeModelTotals, answer.Error, answer.Code)
 		}
 	}
 	return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeModelTotals, answer.FrameType())
+}
+
+func (c *Conn) markFirstReply() {
+	if c.firstReplyAt.IsZero() {
+		c.firstReplyAt = time.Now()
+	}
 }
 
 func cutTotals(totals shimwire.Totals) shimwire.Totals {
@@ -667,6 +694,7 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 				paneuser.CutAttrs("extension", event.ExtensionPath, "event", event.Event, "error", event.Error)...)...)
 		case "message_end":
 			if answered, ok := c.answeredBy(frame.JSON); ok {
+				c.lastAnswerAt = time.Now()
 				c.events.push(answered)
 			}
 		}
@@ -679,14 +707,33 @@ func (c *Conn) dispatch(frame shimwire.Frame) {
 	case shimwire.WorkspaceWorkResult:
 		c.answerShim(frame.ID, frame)
 	case shimwire.ModelTotalsResult:
-		c.answerShim(frame.ID, frame)
+		observedAt := time.Now()
+		stableSince := c.totalsStableSince()
+		if frame.StableFor > 0 && !c.firstReplyAt.IsZero() {
+			workerBound := observedAt.Add(-frame.StableFor)
+			if workerBound.Before(c.firstReplyAt) {
+				workerBound = c.firstReplyAt
+			}
+			if workerBound.Before(stableSince) {
+				stableSince = workerBound
+			}
+		}
+		c.answerShim(frame.ID, modelTotalsReply{ModelTotalsResult: frame, stableSince: stableSince, observedAt: observedAt})
 	case shimwire.ModelTotalsFinal:
 		if err := frame.Validate(); err != nil {
 			c.log.Warn("worker-stream: dropped a model_totals_final frame that is not valid", "claim", c.claim, "error", err)
 			return
 		}
-		c.events.push(FinalTotals{Claim: c.claim, Generation: c.generation, Totals: cutTotals(frame.Totals)})
+		c.events.push(FinalTotals{Claim: c.claim, Generation: c.generation, Totals: cutTotals(frame.Totals),
+			StableSince: c.totalsStableSince(), ObservedAt: time.Now()})
 	}
+}
+
+func (c *Conn) totalsStableSince() time.Time {
+	if !c.firstReplyAt.IsZero() && c.lastAnswerAt.After(c.firstReplyAt) {
+		return c.lastAnswerAt
+	}
+	return c.firstReplyAt
 }
 
 func stepArgsHash(args []byte) string {
@@ -735,6 +782,7 @@ func (c *Conn) answerShim(id string, frame shimwire.Frame) {
 	delete(c.pending, id)
 	c.mu.Unlock()
 	if waiting {
+		c.markFirstReply()
 		request.answer <- frame
 	}
 }
@@ -765,6 +813,7 @@ func (c *Conn) answer(response shimwire.Response) {
 
 	switch {
 	case waiting:
+		c.markFirstReply()
 		request.answer <- response
 	case late != nil:
 		reason := paneuser.CutText(response.Error)

@@ -7,10 +7,11 @@
 package cirecord
 
 import (
+	"context"
+
 	nats "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -21,6 +22,8 @@ type (
 	State           = cistore.State
 	Check           = cistore.Check
 	CheckRunRef     = cistore.CheckRunRef
+	CheckRunDetail  = cistore.CheckRunDetail
+	RunCounts       = cistore.RunCounts
 	Suite           = cistore.Suite
 	SuiteFacts      = cistore.SuiteFacts
 	Status          = cistore.Status
@@ -29,6 +32,7 @@ type (
 	Attempt         = cistore.Attempt
 	Carriage        = cistore.Carriage
 	HeadRecord      = cistore.HeadRecord
+	HeadListing     = cistore.HeadListing
 	Summary         = cistore.Summary
 	SettlementClaim = cistore.SettlementClaim
 	ConcludedRun    = cistore.ConcludedRun
@@ -39,7 +43,6 @@ type (
 	OverflowError   = cistore.OverflowError
 	VerifyStop      = cistore.VerifyStop
 	VerifyPlace     = cistore.VerifyPlace
-	SummaryObserver = cistore.SummaryObserver
 	Reader          = cistore.Reader
 	Writer          = cistore.Writer
 	WriterOption    = cistore.WriterOption
@@ -58,9 +61,9 @@ const (
 	RetirementAnswered = cistore.RetirementAnswered
 )
 
-// RecordWait bounds one Record or RecordSuite of the listener's store as a whole.
 const DecisionNew = cistore.DecisionNew
 
+// RecordWait bounds the write of one Record or RecordSuite of the listener's store.
 const RecordWait = cistore.RecordWait
 
 // Key is the key of a head's record in the CI state bucket.
@@ -77,12 +80,8 @@ func SummaryOf(s State) Summary {
 	return cistore.SummaryOf(s)
 }
 
-func OpenReader(conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
-	return cistore.OpenReader(conn, js, opts...)
-}
-
-func NewClientReader(client *bus.Client, opts ...cistore.ReaderOption) *cistore.ClientReader {
-	return cistore.NewClientReader(client, opts...)
+func OpenReader(ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, opts ...cistore.ReaderOption) (*Reader, error) {
+	return cistore.OpenReader(ctx, conn, js, opts...)
 }
 
 func WithReaderClock(c clock.Clock) cistore.ReaderOption {
@@ -99,10 +98,6 @@ func OpenWriter(conn *nats.Conn, js nats.JetStreamContext, logger *logging.Logge
 
 func WithWriterClock(c clock.Clock) cistore.WriterOption {
 	return cistore.WithWriterClock(c)
-}
-
-func WithWriterBucketWrap(wrap func(bus.KeyValue) bus.KeyValue) cistore.WriterOption {
-	return cistore.WithWriterBucketWrap(wrap)
 }
 
 func NewVerifyWatch(logger *logging.Logger, options ...kvwatch.Option) *cistore.VerifyWatch {

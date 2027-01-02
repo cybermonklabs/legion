@@ -39,6 +39,7 @@ const (
 	SessionTopicReasonLimitedMember        = "limited_member"
 	SessionTopicReasonRawCi                = "raw_ci"
 	SessionTopicReasonCiNotYet             = "ci_not_yet"
+	SessionTopicReasonNotTakenOver         = "not_taken_over"
 	SessionTopicReasonNoRight              = "no_right"
 	SessionTopicReasonListFull             = "list_full"
 )
@@ -50,6 +51,7 @@ const (
 	SessionTopicGapNoProject       = "no_project"
 	SessionTopicGapCiEvents        = "ci_events"
 	SessionTopicGapDirectMail      = "direct_mail"
+	SessionTopicGapNotStored       = "not_stored"
 )
 
 // What became of a replaced session. Generated from SESSION_REPLACED_STATUSES.

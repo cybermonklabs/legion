@@ -8,10 +8,12 @@ import {
 } from "./envoy-native-records";
 import {
   count,
+  hexId,
   mailboxes,
   mapText,
   milliseconds,
   present,
+  SESSION_MAX_MAILBOXES,
   storeId,
   takenOff,
   textsText,
@@ -23,8 +25,6 @@ export const HEARTBEAT_ANSWER_WAIT_MS = 10_000;
 export const HEARTBEAT_PAUSE_MAX_MS = 30_000;
 /** The service's wait after unreadable request mail; the valid presence is still stored. */
 export const HEARTBEAT_MAIL_RETRY_MS = 60_000;
-/** The most mailboxes, its own and those of replaced sessions, whose copies a program names. */
-export const HEARTBEAT_MAIL_MAX_MAILBOXES = 65;
 
 export const HEARTBEAT_MAIL_STATES = ["known", "unknown"] as const;
 
@@ -37,8 +37,12 @@ export type HeartbeatMailRequest =
  * Mail is read apart from presence. Unreadable mail, including a later release's state, gives
  * `mail_fault` instead; the library treats it as unknown and waits for its next regular heartbeat.
  * A mailbox absent from `known.newest` is no longer read; the library forgets its number and drops
- * its copies that the host does not have yet. `list_read` is true where fan-out copies by the list in
- * `list_seq`: only then is the list sure to have stood when the library sent this heartbeat.
+ * its copies that the host does not have yet. `list_write` is the id of the list in `list_seq`; both are
+ * null when no list is in force. A number or id different from the library's own is a reason for `list`.
+ * `list_read` says fan-out read that number and id; only with the library's own list and `gaps` false does
+ * this heartbeat confirm the list stood when sent. `given_again` says that a copy given again, or one that
+ * came late, is not confirmed. In one heartbeat about every ten minutes it also says that a copy told as
+ * missing can still come, or that what a move lost is not judged yet.
  */
 export type HeartbeatMail =
   | {
@@ -46,6 +50,7 @@ export type HeartbeatMail =
       readonly mailbox_id: string;
       readonly log_id: string;
       readonly list_seq: bigint | null;
+      readonly list_write: string | null;
       readonly list_read: boolean;
       readonly newest: ReadonlyMap<string, bigint>;
       readonly taken_off: ReadonlyMap<string, readonly string[]>;
@@ -86,6 +91,7 @@ export type HeartbeatAnswer =
   | { readonly request_id: string; readonly refusal: HeartbeatRefusal };
 
 export const ENVOY_READ_SERVICE_KEY = "_read_service";
+export const ENVOY_LISTENERS_KEY = "_listeners";
 export const ENVOY_READ_SERVICE_PROTOCOL = 1;
 
 export interface ReadServiceRecord {
@@ -103,8 +109,8 @@ function readMailRequest(reader: RecordReader): HeartbeatMailRequest {
   if (!reader.has("mailbox_id")) return {};
   const mailbox_id = storeId(reader, "mailbox_id");
   const at_host = mailboxes(reader, "at_host", (members, session) => count(members, session));
-  if (at_host.size > HEARTBEAT_MAIL_MAX_MAILBOXES) {
-    reader.fail(`at_host names more than ${HEARTBEAT_MAIL_MAX_MAILBOXES} mailboxes`);
+  if (at_host.size > SESSION_MAX_MAILBOXES) {
+    reader.fail(`at_host names more than ${SESSION_MAX_MAILBOXES} mailboxes`);
   }
   return { mailbox_id, at_host };
 }
@@ -116,12 +122,16 @@ function readMail(reader: RecordReader): HeartbeatMail {
   const mailbox_id = storeId(reader, "mailbox_id");
   const log_id = storeId(reader, "log_id");
   const list_seq = reader.isNull("list_seq") ? null : count(reader, "list_seq");
+  const list_write = reader.isNull("list_write") ? null : hexId(reader, "list_write");
+  if ((list_seq === null) !== (list_write === null))
+    reader.fail("only one of list_seq and list_write is null");
   const newest = mailboxes(reader, "newest", (members, session) => count(members, session, 0));
   return {
     state,
     mailbox_id,
     log_id,
     list_seq,
+    list_write,
     list_read: reader.boolean("list_read"),
     newest,
     taken_off: takenOff(reader),
@@ -174,6 +184,7 @@ function mailText(mail: HeartbeatMail): string {
           "mailbox_id",
           "log_id",
           "list_seq",
+          "list_write",
           "list_read",
           "newest",
           "taken_off",
@@ -198,6 +209,7 @@ function mailText(mail: HeartbeatMail): string {
         ["mailbox_id", quoted(mail.mailbox_id)],
         ["log_id", quoted(mail.log_id)],
         ["list_seq", mail.list_seq === null ? "null" : number(mail.list_seq)],
+        ["list_write", mail.list_write === null ? "null" : quoted(mail.list_write)],
         ["list_read", String(mail.list_read)],
         ["newest", mapText(mail.newest, number)],
         ["taken_off", mapText(mail.taken_off, textsText)],

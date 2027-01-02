@@ -3,6 +3,7 @@ package graphstore
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -43,14 +44,14 @@ func seedConversationPlan(t *testing.T, ctx context.Context, exec func(string) e
 			select 'requirement', id, t.kind, t.to_kind, t.to_id, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
 			from seed_requirements cross join lateral (values
 				('of_issue', 'issue', issue), ('part_of', 'message', source),
-				('text', 'value', 'Requirement ' || n), ('rank', 'value', 'U' || n)) t(kind, to_kind, to_id)
+				('text', 'value', 'Requirement ' || n), ('` + AttributePlace + `', 'value', 'U' || n)) t(kind, to_kind, to_id)
 			order by id, t.kind`},
 		{"state the checks' tuples", `
 			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			select 'check', id, t.kind, t.to_kind, t.to_id, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
 			from seed_checks cross join lateral (values
 				('of_issue', 'issue', issue), ('part_of', 'requirement', requirement), ('serves', 'requirement', requirement),
-				('text', 'value', 'Check ' || k), ('rank', 'value', 'U' || k), ('when', 'value', 'after_merge')) t(kind, to_kind, to_id)
+				('text', 'value', 'Check ' || k), ('` + AttributePlace + `', 'value', 'U' || k), ('when', 'value', 'after_merge')) t(kind, to_kind, to_id)
 			order by id, t.kind`},
 		{"store a constraint of each issue", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -107,12 +108,17 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		t.Fatalf("the seed holds %d tuples, fewer than the %d the plans were measured at", tuples, planSeedFloor)
 	}
 
-	var highest string
-	if err := database.Pool.QueryRow(ctx, SiblingRankSQL, conversationPlanProbe, KindMessage, probeSource).Scan(&highest); err != nil {
-		t.Fatalf("read the highest rank under the probe's source: %v", err)
+	siblings, err := Siblings(ctx, database.Pool, KindMessage, probeSource)
+	if err != nil {
+		t.Fatalf("read the nodes under the probe's source: %v", err)
 	}
-	if want := "U" + strconv.Itoa(conversationPlanRequirements); highest != want {
-		t.Fatalf("the highest rank under the probe's source is %q, want %q", highest, want)
+	var places []string
+	for _, sibling := range siblings {
+		places = append(places, sibling.Place)
+	}
+	slices.Sort(places)
+	if got, want := strings.Join(places, ","), "U1,U2,U3,U4,U5"; got != want {
+		t.Fatalf("the places under the probe's source are %s, want %s", got, want)
 	}
 	keys := []any{[]string{KindRequirement, KindCheck}, []string{probeRequirement, probeCheck}}
 	rows, err := database.Pool.Query(ctx, conversationStrandedSQL, keys...)
@@ -172,7 +178,7 @@ func TestTheConversationReadsRunThroughTheTupleIndexes(t *testing.T) {
 		blinds    []string
 		nested    bool
 	}{
-		{"SiblingRankSQL", explaintest.Statement{SQL: SiblingRankSQL, Args: []any{conversationPlanProbe, KindMessage, probeSource}}, []string{"o.to_id = $1"}, false},
+		{"siblingsSQL", explaintest.Statement{SQL: siblingsSQL, Args: []any{KindMessage, probeSource}}, []string{"t.to_id = $2::text"}, false},
 		{"conversationStrandedSQL", explaintest.Statement{SQL: conversationStrandedSQL, Args: keys}, []string{"n.from_id = written.id", "o.to_id = issue.key"}, false},
 		{"checksUnservedSQL", explaintest.Statement{SQL: checksUnservedSQL, Args: []any{[]string{probeCheck}}}, []string{"t.from_id = key.id", "s.from_id = key.id"}, false},
 		{"NodeRevisionSQL", explaintest.Statement{SQL: `select ` + NodeRevisionSQL("$1::text", "$2::text"), Args: checkKey}, []string{"revision.from_id = $2::text"}, false},

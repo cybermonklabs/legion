@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "agent_threads": {
-      "type": "integer"
-    },
     "comments_before": {
       "type": [
         "null",
@@ -34,6 +31,9 @@
           "type": "null"
         }
       ]
+    },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
     },
     "issue": {
       "type": "string"

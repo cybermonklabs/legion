@@ -539,17 +539,17 @@ func errorCode(response *httptest.ResponseRecorder) string {
 	return body.Code
 }
 
-func natsConnect(values map[string]string, url string) error {
+func natsConnect(t testing.TB, values map[string]string, url string) error {
 	env := bootEnvironment(values)
 	boot, err := resolveBootConfig(env)
 	if err != nil {
 		return err
 	}
-	credential, err := busCredential(boot.NATSCredential)
+	credential, err := envoybustest.WithProcessCredential(boot.NATSCredential)
 	if err != nil {
 		return err
 	}
-	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(env.lookup), credential)
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithEnvironment(env.lookup), credential, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err == nil {
 		client.Close()
 	}
@@ -586,7 +586,7 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 	t.Parallel()
 	proxy := testsocks5.StartRefusing(t, 0x05)
 	values := map[string]string{"ENVOY_ALLOW_REMOTE_NATS": "1", "ENVOY_NATS_SOCKS5_PROXY": proxy.Addr}
-	if err := natsConnect(values, localNATS); err == nil {
+	if err := natsConnect(t, values, localNATS); err == nil {
 		t.Errorf("ENVOY_NATS_SOCKS5_PROXY=%s: a connect through a proxy that refuses it succeeded", proxy.Addr)
 	}
 	got := proxy.Requests()
@@ -788,10 +788,10 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 		}
 		docOrigins := documentDeps(boot, serverURL, docs.Deps{}).Origins
 		if !reflect.DeepEqual(docOrigins, apiDeps.Origins) {
-			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Hosts(), apiDeps.Origins.Hosts())
+			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Key(), apiDeps.Origins.Key())
 		}
 		for _, page := range []string{"https://dispatch.example/issues/ABC-1", "https://b.example.test/issues/ABC-1", "https://old.example.test/issues/ABC-1"} {
-			apiRead, documentRead := text.Extract(page, apiDeps.Origins), text.Extract(page, docOrigins)
+			apiRead, documentRead := text.Refs(text.ExtractAt(page, apiDeps.Origins)), text.Refs(text.ExtractAt(page, docOrigins))
 			if len(apiRead) != 1 || apiRead[0].Kind != "issue" || len(documentRead) != 1 || documentRead[0].Kind != "issue" {
 				t.Errorf("server URL %q: the API reads %s as %+v and the document service as %+v, want the issue in both", serverURL, page, apiRead, documentRead)
 			}
@@ -799,8 +799,8 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 	}
 }
 
-func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, connections int) int) {
-	t.Helper()
+func documentConnectionCapReachesTheService(t *testing.T) {
+	const name = "DISPATCH_MAX_DOC_CONNECTIONS"
 	for value, want := range map[string]int{"": 1000, " 25 ": 25} {
 		boot := resolveWith(t, map[string]string{name: value})
 		documents, _ := newDocumentService(boot, "", docs.Deps{})
@@ -809,7 +809,7 @@ func documentCapReachesTheService(t *testing.T, name string, capOf func(rooms, c
 				t.Errorf("shut the document service down: %v", err)
 			}
 		})
-		requireDocumentCap(t, documents, capOf, name, value, want)
+		requireDocumentCap(t, documents, name, value, want)
 	}
 	for _, invalid := range []string{"0", "-5", "+3", "1.5", "lots"} {
 		refusedWith(t, map[string]string{name: invalid}, fmt.Sprintf("%s=%q (expected a positive integer)", name, invalid))

@@ -1,22 +1,34 @@
 import { Radio as BaseRadio } from "@base-ui/react/radio";
 import { RadioGroup as BaseRadioGroup } from "@base-ui/react/radio-group";
-import { createContext, type ReactNode, useContext, useId } from "react";
-import { CHOICE, CONTROL_ROW } from "./control-size";
+import { createContext, type ReactNode, useContext, useId, useRef } from "react";
+import { CHOICE_LOOK } from "./choice-look";
+import { CHOICE, CHOICE_ROW } from "./control-size";
+import { isHeld } from "./held";
 import { isInputMethodKey } from "./layers";
 import { usePaletteMark } from "./PaletteScope";
-import { passSendKey } from "./send-key";
+import { isSendKey, passSendKey } from "./send-key";
 
 type RadioLayout = "row" | "list";
 
 const Layout = createContext<RadioLayout>("row");
+const GroupHeld = createContext(false);
 
 const GROUP: Readonly<Record<RadioLayout, string>> = {
-  row: CONTROL_ROW,
+  row: CHOICE_ROW,
   list: "flex flex-col",
 };
 
 const LIST_CHOICE =
   "flex min-h-9 w-full cursor-pointer select-none items-center gap-2 rounded-md px-2 text-sm text-text hover:bg-surface-hover has-data-checked:font-medium md:min-h-7 any-pointer-coarse:min-h-11";
+
+function submitForm(form: HTMLFormElement | null | undefined): void {
+  const submitter = [...(form?.elements ?? [])].find(
+    (control) =>
+      (control instanceof HTMLButtonElement || control instanceof HTMLInputElement) &&
+      control.type === "submit"
+  );
+  if (submitter instanceof HTMLElement) submitter.click();
+}
 
 export type RadioGroupProps<Value = string> = Omit<
   BaseRadioGroup.Props<Value>,
@@ -33,6 +45,7 @@ export function RadioGroup<Value = string>({
   labelHidden = false,
   layout = "row",
   children,
+  readOnly = false,
   ...props
 }: RadioGroupProps<Value>) {
   const labelId = useId();
@@ -54,8 +67,11 @@ export function RadioGroup<Value = string>({
         aria-label={labelHidden ? label : undefined}
         aria-labelledby={labelHidden ? undefined : labelId}
         className={GROUP[layout]}
+        readOnly={readOnly}
       >
-        <Layout.Provider value={layout}>{children}</Layout.Provider>
+        <GroupHeld.Provider value={readOnly}>
+          <Layout.Provider value={layout}>{children}</Layout.Provider>
+        </GroupHeld.Provider>
       </BaseRadioGroup>
     </div>
   );
@@ -63,7 +79,7 @@ export function RadioGroup<Value = string>({
 
 export type RadioProps<Value = string> = Omit<
   BaseRadio.Root.Props<Value>,
-  "children" | "className" | "nativeButton" | "render" | "style"
+  "children" | "className" | "inputRef" | "nativeButton" | "render" | "style"
 > & {
   readonly detail?: ReactNode;
   readonly label: string;
@@ -73,12 +89,16 @@ export function Radio<Value = string>({
   detail,
   label,
   id,
+  onClick,
   onKeyDown,
   ...props
 }: RadioProps<Value>) {
   const ownId = useId();
   const controlId = id ?? ownId;
+  const input = useRef<HTMLInputElement>(null);
   const palette = usePaletteMark();
+  const groupHeld = useContext(GroupHeld);
+  const held = groupHeld || isHeld(props);
   return (
     <label
       {...palette}
@@ -88,14 +108,20 @@ export function Radio<Value = string>({
       <BaseRadio.Root<Value>
         {...props}
         {...palette}
-        className="relative inline-flex size-4 shrink-0 items-center justify-center rounded-full border border-border-choice bg-bg text-primary data-[checked]:border-primary"
+        className={`${CHOICE_LOOK.radio} relative inline-flex size-4 items-center justify-center text-primary disabled:cursor-default disabled:opacity-60 aria-disabled:opacity-60`}
         data-design-focus=""
         id={controlId}
+        inputRef={input}
         nativeButton
-        onKeyDown={(event) => {
-          if (isInputMethodKey(event.nativeEvent)) event.preventBaseUIHandler();
-          passSendKey(onKeyDown)(event);
-        }}
+        onClick={held ? undefined : onClick}
+        onKeyDown={passSendKey<Parameters<NonNullable<typeof onKeyDown>>[0]>((event) => {
+          const composing = isInputMethodKey(event.nativeEvent);
+          if (composing) event.preventBaseUIHandler();
+          onKeyDown?.(event);
+          if (held || composing || event.key !== "Enter" || isSendKey(event)) return;
+          if (!event.defaultPrevented && !event.repeat) submitForm(input.current?.form);
+        })}
+        readOnly={held}
         render={<button type="button" />}
       >
         <BaseRadio.Indicator

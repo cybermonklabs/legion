@@ -6,7 +6,7 @@ description: |
   unsupported claims, and build detail written as a requirement. Give evidence for each finding.
   Change nothing.
 # @oracle is the deployment's `oracle` model role. The daemon starts only when the operator's
-# settings give this agent a model (docs/kubernetes/operator-configuration.md, "Operator configuration").
+# settings give this agent a model.
 model: ["@oracle"]
 # bash lets the agent check live claims. The instructions below limit it to read-only commands
 # because Oh My Pi cannot restrict which shell commands one agent runs.

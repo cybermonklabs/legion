@@ -1,12 +1,2 @@
-["TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends"]	300
-["TestASlugPathOfItsOwnKindReachesItsDocument"]	300
-["TestASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne"]	300
 ["TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen"]	300
-["TestEveryCreateStoresItsNode"]	300
-["TestEveryResolvingIDRouteAnswersTheNotFoundItNames"]	300
-["TestEveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken"]	300
-["TestTheStoreAddsNoReachAndNoReadChangesShape"]	300
-["TestTheV1ConditionalReadsAnswerAnETagAndA304"]	300
-["TestV2Refusals"]	300
 ["TestV2RouteTour"]	300
-["TestV2RouteTourRefusalsAreListedOnTheirOperations"]	300

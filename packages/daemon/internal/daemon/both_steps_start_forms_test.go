@@ -99,7 +99,7 @@ func aTaskLaunchThatTookAStartOverTellsNothingKept(t *testing.T) {
 func aStartAndACatchUpWithNoDocumentTellBoth(t *testing.T) {
 	r := newOwingStart(t)
 	r.write("take the document off both approvals", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update readmitted_approvals set artifact = '' where issue = $1`, r.key)
+		_, err := tx.Exec(ctx, `update kept_approvals set artifact = '' where issue = $1`, r.key)
 		return err
 	})
 	r.turnOfTheStartBegins()

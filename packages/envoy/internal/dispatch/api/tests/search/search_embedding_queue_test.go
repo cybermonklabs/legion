@@ -15,10 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
-	searchmodel "github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -244,7 +244,7 @@ func queuedHash(t *testing.T, db *store.Store, kind, id string) string {
 	return hash
 }
 
-func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
+func TestCoverageKeepsTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	ctx := t.Context()
@@ -270,37 +270,35 @@ func TestBothCoverageRoutesKeepTheAgeOfAStoreWithTriggersOff(t *testing.T) {
 	serving, done := make(chan struct{}), make(chan struct{})
 	close(serving)
 	clock := clocktest.New(time.Now())
+	logger := apitest.TestServerLogger(t)
 	go func() {
 		defer close(done)
-		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock})
+		embedqueue.RunUpkeepRecount(recountCtx, embedqueue.CountsDeps{Store: db, Serving: serving, Clock: clock, Logger: logger})
 	}()
 	defer func() { cancel(); testwait.Receive(t, "the recount to stop", done) }()
-	clock.AwaitArmed(t, "the wait before the first recount", 1)
-	clock.Advance(24 * time.Hour)
 	testwait.Eventually(t, "the recount to recreate the stored window age", func() bool {
+		armed := clock.Armed()
+		attemptRuns := slices.ContainsFunc(armed, clock.Now().Add(upkeep.WholeInputTimeout).Equal)
 		var fixed bool
 		if err := db.Pool.QueryRow(ctx, `select exists(select from search_upkeep_window_ages
 			where id='recount#1' and written_at=$1)`, written).Scan(&fixed); err != nil {
 			t.Fatal(err)
 		}
+		if !fixed && !attemptRuns && len(armed) > 0 {
+			clock.Set(armed[0])
+		}
 		return fixed
 	})
 	for _, embedder := range []embed.Embedder{embed.NewDev(), nil} {
 		api, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: db, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
-		for _, path := range []string{"/api/v1/search/coverage", "/api/v2/search-coverage"} {
-			response := apitest.DispatchRequest(t, api, http.MethodGet, path, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
-			}
-			counts := apitest.DecodeBody[searchmodel.SearchCoverage](t, response).Kinds.DocumentBlock
-			var age int64
-			if err := db.Pool.QueryRow(ctx, `select floor(extract(epoch from now() - $1::timestamptz))::bigint`, written).Scan(&age); err != nil {
-				t.Fatal(err)
-			}
-			if counts.Items != 1 || counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 ||
-				counts.OldestLackingSeconds == nil || *counts.OldestLackingSeconds < age-1 || *counts.OldestLackingSeconds > age {
-				t.Fatalf("%s answered %+v, want one window lacking since %v (age %d s)", path, counts, written, age)
-			}
+		counts := apitest.SearchCoverageResponse(t, api).Kinds.DocumentBlock
+		var age int64
+		if err := db.Pool.QueryRow(ctx, `select floor(extract(epoch from now() - $1::timestamptz))::bigint`, written).Scan(&age); err != nil {
+			t.Fatal(err)
+		}
+		if counts.Items != 1 || counts.Lacking != 1 || counts.Current != 0 || counts.Failed != 0 ||
+			counts.OldestLackingSeconds == nil || *counts.OldestLackingSeconds < age-1 || *counts.OldestLackingSeconds > age {
+			t.Fatalf("the coverage is %+v, want one window lacking since %v (age %d s)", counts, written, age)
 		}
 	}
 }

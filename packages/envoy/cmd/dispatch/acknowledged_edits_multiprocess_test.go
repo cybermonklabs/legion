@@ -4,29 +4,21 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	gws "github.com/gorilla/websocket"
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
-	"github.com/reearth/ygo/encoding"
-	ygsync "github.com/reearth/ygo/sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -56,29 +48,63 @@ func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled(t *testing.T) {
 	})
 }
 
+// The test holds doc_updates for longer than a room waits for its store, and on a slow machine for
+// longer than the role's statement_timeout. A settlement that took the document before the held append
+// would keep that append from the lock. So startPairWithAHeldStore lets none of the three come due.
 func TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased(t *testing.T) {
 	t.Parallel()
-	run := newAcknowledgedEditsRun(t, 2)
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
 	run.sendWhileTheAgentWrites(t)
-	awaitNoSettlementOwed(t, run.pair, run.artifactID)
 	gate := holdDocUpdates(t, run.pair)
-	burst := run.sendUnansweredBurst(t)
+	held := []*keptEdit{run.browser.send(t, run.ledger.marker(browserWriter))}
 	roomAppendsWaitingOnTheLock(t, run.pair)
+	behind := run.sendUnansweredBurst(t)
+	held = append(held, behind[:]...)
+	beforeStop := len(run.pair.a.Output.String())
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("A's output from its stop:\n%s", run.pair.a.Output.String()[beforeStop:])
+		}
+	})
 	run.pair.a.Terminate(t)
 	run.browser.awaitEnd(t)
-	testwait.Quiet(t, "A's exit while its appends still wait for doc_updates", run.pair.a.Exited, 500*time.Millisecond,
-		"no signal says that A has given its held appends up, and one that gave them up as it closed the browser would have stored none")
+	run.awaitExitHeldByTheAppends(t)
+	roomAppendsWaitingOnTheLock(t, run.pair)
 	if err := gate.Rollback(testwait.Context(t)); err != nil {
 		t.Fatalf("release the appends after document shutdown closed the browser: %v", err)
 	}
 	run.pair.a.WaitExit(t, "SIGTERM")
 	stored := countMarkers(storedText(t, run.pair, run.artifactID))
-	for _, edit := range burst {
+	for _, edit := range held {
 		if stored[edit.marker] != 1 {
 			t.Errorf("the release stored the held edit %s %d times before the browser reconnected, want once", edit.marker, stored[edit.marker])
 		}
 	}
 	run.requireEveryAcknowledgedEditStoredOnce(t, startReplacement(t, run.pair))
+}
+
+func (run *acknowledgedEditsRun) awaitExitHeldByTheAppends(t *testing.T) {
+	t.Helper()
+	reading, health := testwait.ReadingContext(t), sessionName(t, run.pair.a, "dispatch-health")
+	var probes []time.Time
+	testwait.Until(t, "A, which has shut its documents down, to probe Postgres two more times as it waits for the connections in use", func() ([]time.Time, bool) {
+		select {
+		case <-run.pair.a.Exited:
+			t.Fatalf("A exited (%s) while its appends still waited for doc_updates:\n%s", run.pair.a.Cmd.ProcessState, run.pair.a.Output.String())
+		default:
+		}
+		var probed time.Time
+		if err := run.pair.database.Pool.QueryRow(reading, `
+			select coalesce(max(query_start), 'epoch') from pg_stat_activity
+			where datname = current_database() and application_name = $1`, health).Scan(&probed); err != nil {
+			t.Fatalf("read when a process last probed Postgres: %v", err)
+		}
+		if len(probes) == 0 || probed.After(probes[len(probes)-1]) {
+			probes = append(probes, probed)
+		}
+		return probes, len(probes) >= 3
+	})
 }
 
 type acknowledgedEditsRun struct {
@@ -95,7 +121,8 @@ type roomStop struct {
 
 func runAcknowledgedEdits(t *testing.T, stop roomStop) *acknowledgedEditsRun {
 	t.Helper()
-	run := newAcknowledgedEditsRun(t, 3)
+	dispatchSlots.reserve(t, 3)
+	run := newAcknowledgedEditsRun(t, startPair(t, nil))
 	run.sendWhileTheAgentWrites(t)
 	run.pair.a.holdPersistence(t, run.artifactID, stop.hold)
 	run.sendUnansweredBurst(t)
@@ -114,10 +141,8 @@ func (run *acknowledgedEditsRun) sendUnansweredBurst(t *testing.T) [burstEdits]*
 	return edits
 }
 
-func newAcknowledgedEditsRun(t *testing.T, slots int) *acknowledgedEditsRun {
+func newAcknowledgedEditsRun(t *testing.T, pair *dispatchPair) *acknowledgedEditsRun {
 	t.Helper()
-	dispatchSlots.reserve(t, slots)
-	pair := startPair(t, nil)
 	project := uniqueProjectKey(t, "ACK")
 	pair.a.createProject(t, project, "Acknowledged edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "Every acknowledged edit is stored once", "Acknowledged edits.")
@@ -141,8 +166,8 @@ func (run *acknowledgedEditsRun) sendWhileTheAgentWrites(t *testing.T) {
 	}
 	requireNoDrop := func(tally browserTally) {
 		if tally.ended || tally.notStored > 0 || tally.noAnswer > 0 {
-			t.Fatalf("while nothing stopped A, the browser's socket ended or the room answered one of its edits 0: %+v\nA:\n%s",
-				tally, run.pair.a.Output.String())
+			t.Fatalf("while nothing stopped A, the browser's socket ended or the room answered one of its edits 0: %+v; socket error: %v\nA:\n%s",
+				tally, run.browser.ending(run.browser.current()), run.pair.a.Output.String())
 		}
 	}
 	for {
@@ -232,12 +257,12 @@ func (run *acknowledgedEditsRun) requireEveryAcknowledgedEditStoredOnce(t *testi
 
 func killWithAnAppendHeld(t *testing.T) {
 	t.Helper()
-	run := newAcknowledgedEditsRun(t, 2)
+	dispatchSlots.reserve(t, 2)
+	run := newAcknowledgedEditsRun(t, startPairWithAHeldStore(t))
 	first := run.browser.send(t, run.ledger.marker(browserWriter))
 	if state := run.browser.answer(t, first); state != editAcknowledged {
 		t.Fatalf("the browser's first edit %s is %s, want acknowledged:\n%s", first.marker, state, run.pair.a.Output.String())
 	}
-	awaitNoSettlementOwed(t, run.pair, run.artifactID)
 	gate := holdDocUpdates(t, run.pair)
 	held := run.browser.send(t, run.ledger.marker(browserWriter))
 	waiting := roomAppendsWaitingOnTheLock(t, run.pair)
@@ -273,14 +298,13 @@ func startReplacement(t *testing.T, pair *dispatchPair) *dispatchProcess {
 func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
-	pair := startPair(t, nil)
+	pair := startPairWithAHeldStore(t)
 	project := uniqueProjectKey(t, "HELD")
 	pair.a.createProject(t, project, "Held edits")
 	_, artifactID := pair.a.createIssueIn(t, project, "A browser's edit is answered once stored", "Held edits.")
 	ledger := newMarkerLedger()
 	browser := openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	other := pair.a.openEditorAs(t, "bob", artifactID, "Held edits.\n")
-	awaitNoSettlementOwed(t, pair, artifactID)
 
 	gate := holdDocUpdates(t, pair)
 	held := browser.send(t, ledger.marker(browserWriter))
@@ -329,9 +353,9 @@ func TestABrowserEditIsAnsweredOnlyOnceItIsStored(t *testing.T) {
 
 // edit with no 1, the store holds no D, Q never received D, and A's room counters show the drop - a
 // room failure in the two failure rows, and in the two closed-issue rows a room close with no
-// notification of the issue's close applied, since the row closes the issue with that notification
-// off. In the two failure rows P then reconnects to the room loaded again and sends D again: D
-// reads 1 and is stored once.
+// notification of the issue's close applied, since the row closes the issue by SQL alone, which
+// sends no signal, while A's reread is off. In the two failure rows P then reconnects to the room
+// loaded again and sends D again: D reads 1 and is stored once.
 func TestADroppedBrowserEditIsNeverAnsweredAsStored(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -457,7 +481,7 @@ func newDroppedEditRoom(t *testing.T) *droppedEditRoom {
 	r := &droppedEditRoom{pair: pair, issue: issue, artifactID: artifactID, ledger: newMarkerLedger()}
 	r.browser = openStatusPeer(t, pair.a, dispatchTestLogin, artifactID)
 	r.other = pair.a.openEditorAs(t, "bob", artifactID, "Dropped edits.\n")
-	awaitNoSettlementOwed(t, pair, artifactID)
+	waitForSettlementOwed(t, pair.database, artifactID, false)
 	return r
 }
 
@@ -468,538 +492,7 @@ func (r *droppedEditRoom) sendApplied(t *testing.T) *keptEdit {
 	return edit
 }
 
-type statusPeer struct {
-	login      string
-	artifactID string
-	doc        *crdt.Doc
-	mu         sync.Mutex
-	socket     *statusSocket
-	edits      []*keptEdit
-	barriers   uint64
-}
-
-const statusPeerAwarenessClient uint64 = 4004
-
-type keptEdit struct {
-	marker  string
-	update  []byte
-	carried []carriedFrame
-	resent  bool
-}
-
-type carriedFrame struct {
-	socket *statusSocket
-	index  int
-}
-
-type statusSocket struct {
-	conn     *gws.Conn
-	writes   sync.Mutex
-	trace    []traceFrame
-	answered int
-	ended    bool
-	readErr  error
-	failure  error
-	changed  chan struct{}
-	stopped  chan struct{}
-}
-
-func openStatusPeer(t *testing.T, process *dispatchProcess, login, artifactID string) *statusPeer {
-	t.Helper()
-	peer := &statusPeer{login: login, artifactID: artifactID, doc: crdt.New()}
-	peer.connect(t, process)
-	if state := peer.awaitHandshake(t); state != editAcknowledged {
-		t.Fatalf("the room answered the handshake of %s's socket %s, want acknowledged:\n%s", login, state, process.Output.String())
-	}
-	return peer
-}
-
-type dialAttempt struct {
-	conn    *gws.Conn
-	refusal string
-}
-
-func (a dialAttempt) String() string { return a.refusal }
-
-func (p *statusPeer) connect(t *testing.T, process *dispatchProcess) {
-	t.Helper()
-	url := process.documentURL(p.artifactID)
-	header := asUser(p.login)
-	conn := testwait.Until(t, fmt.Sprintf("the room at %s to take %s's socket", url, p.login), func() (dialAttempt, bool) {
-		conn, response, err := gws.DefaultDialer.Dial(url, header)
-		if err == nil {
-			return dialAttempt{conn: conn}, true
-		}
-		refusal := err.Error()
-		if response != nil {
-			body, _ := io.ReadAll(io.LimitReader(response.Body, 512))
-			refusal = fmt.Sprintf("%s %q: %v", response.Status, strings.TrimSpace(string(body)), err)
-		}
-		return dialAttempt{refusal: refusal}, false
-	}).conn
-	socket := &statusSocket{conn: conn, changed: make(chan struct{}), stopped: make(chan struct{})}
-	p.mu.Lock()
-	p.socket = socket
-	p.mu.Unlock()
-	t.Cleanup(func() {
-		_ = conn.Close()
-		<-socket.stopped
-	})
-	token := p.frame(roomMessageAuth, encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(roomAuthToken)
-		encoder.WriteVarString(strconv.Itoa(pmdoc.SchemaVersion()))
-	}))
-	if _, err := p.write(socket, token, nil); err != nil {
-		t.Fatalf("send the token of %s's socket: %v", p.login, err)
-	}
-	go p.read(socket)
-	if _, err := p.write(socket, p.frame(roomMessageSync, ygsync.EncodeSyncStep1(p.doc)), nil); err != nil {
-		t.Fatalf("send the SyncStep1 of %s's socket: %v", p.login, err)
-	}
-	synced, answered, scope := false, false, ""
-	p.awaitSocket(t, socket, fmt.Sprintf("the room to answer %s's token and send its socket the document", p.login), func() (string, bool) {
-		for _, message := range socket.trace {
-			switch {
-			case message.sent:
-			case message.frame.kind == roomMessageSync && message.frame.syncKind == ygsync.MsgSyncStep2:
-				synced = true
-			case message.frame.kind == roomMessageAuth && !answered:
-				answered, scope = true, message.frame.scope
-			}
-		}
-		return fmt.Sprintf("%d frames sent and read", len(socket.trace)), (synced && answered) || socket.ended
-	})
-	if !synced || !answered {
-		t.Fatalf("%s's socket ended before the room answered its token and sent the document (answered %t, synced %t): %v\n%s",
-			p.login, answered, synced, p.ending(socket), process.Output.String())
-	}
-	if scope != "read-write" {
-		t.Fatalf("the room answered the token of %s's socket with the scope %q, want read-write:\n%s", p.login, scope, process.Output.String())
-	}
-}
-
-func (p *statusPeer) current() *statusSocket {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.socket
-}
-
-func (p *statusPeer) ending(s *statusSocket) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return s.readErr
-}
-
-func (p *statusPeer) frame(kind uint64, body []byte) []byte {
-	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarString(p.artifactID)
-		encoder.WriteVarUint(kind)
-		encoder.WriteRaw(body)
-	})
-}
-
-func (p *statusPeer) write(s *statusSocket, message []byte, edit *keptEdit) (int, error) {
-	frame, err := readRoomFrame(message)
-	if err != nil {
-		return 0, fmt.Errorf("read the frame the browser sends: %w", err)
-	}
-	s.writes.Lock()
-	defer s.writes.Unlock()
-	p.mu.Lock()
-	at := len(s.trace)
-	s.trace = append(s.trace, traceFrame{sent: true, frame: frame})
-	if frame.answeredWithStatus() {
-		if edit != nil {
-			edit.carried = append(edit.carried, carriedFrame{socket: s, index: s.answered})
-		}
-		s.answered++
-	}
-	s.changedLocked()
-	p.mu.Unlock()
-	return at, s.conn.WriteMessage(gws.BinaryMessage, message)
-}
-
-func (p *statusPeer) read(s *statusSocket) {
-	defer close(s.stopped)
-	for {
-		_, message, err := s.conn.ReadMessage()
-		if err != nil {
-			p.end(s, err, nil)
-			return
-		}
-		frame, err := readRoomFrame(message)
-		if err != nil {
-			p.end(s, nil, fmt.Errorf("read a frame the room sent: %w", err))
-			return
-		}
-		var reply []byte
-		if frame.kind == roomMessageSync {
-			if reply, err = p.apply(message); err != nil {
-				p.end(s, nil, fmt.Errorf("apply a sync frame the room sent: %w", err))
-				return
-			}
-		}
-		p.mu.Lock()
-		s.trace = append(s.trace, traceFrame{frame: frame})
-		s.changedLocked()
-		p.mu.Unlock()
-		if frame.kind == roomMessageSync && frame.syncKind == ygsync.MsgSyncStep1 && reply != nil {
-			_, _ = p.write(s, p.frame(roomMessageSync, reply), nil)
-		}
-	}
-}
-
-func (p *statusPeer) apply(message []byte) ([]byte, error) {
-	decoder := encoding.NewDecoder(message)
-	if _, err := decoder.ReadVarString(); err != nil {
-		return nil, err
-	}
-	if _, err := decoder.ReadVarUint(); err != nil {
-		return nil, err
-	}
-	return ygsync.ApplySyncMessage(p.doc, decoder.RemainingBytes(), nil)
-}
-
-func (p *statusPeer) end(s *statusSocket, readErr, failure error) {
-	if failure != nil {
-		_ = s.conn.Close()
-	}
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	s.ended, s.readErr, s.failure = true, readErr, failure
-	s.changedLocked()
-}
-
-func (s *statusSocket) changedLocked() {
-	close(s.changed)
-	s.changed = make(chan struct{})
-}
-
-func (p *statusPeer) awaitSocket(t *testing.T, s *statusSocket, what string, holds func() (string, bool)) {
-	t.Helper()
-	var failure error
-	testwait.UntilChanged(t, what, func() (string, bool, <-chan struct{}) {
-		p.mu.Lock()
-		defer p.mu.Unlock()
-		if s.failure != nil {
-			failure = s.failure
-			return failure.Error(), true, s.changed
-		}
-		reading, held := holds()
-		return reading, held, s.changed
-	})
-	if failure != nil {
-		t.Fatalf("%s's socket: %v", p.login, failure)
-	}
-}
-
-func (p *statusPeer) send(t *testing.T, marker string) *keptEdit {
-	t.Helper()
-	fragment := p.doc.GetXmlFragment("prosemirror")
-	var changeErr error
-	update := docspeer.Transact(p.doc, func(txn *crdt.Transaction) {
-		tree, err := pmdoc.ReadInTransaction(txn, fragment)
-		if err != nil {
-			changeErr = err
-			return
-		}
-		tree.Children = append(tree.Children, &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: marker}}})
-		changeErr = pmdoc.Update(txn, fragment, tree)
-	})
-	if changeErr != nil || update == nil {
-		t.Fatalf("append %s to the browser's document: %v (an update of %d bytes)", marker, changeErr, len(update))
-	}
-	edit := &keptEdit{marker: marker, update: update}
-	p.mu.Lock()
-	p.edits = append(p.edits, edit)
-	socket := p.socket
-	p.mu.Unlock()
-	if _, err := p.write(socket, p.frame(roomMessageSync, ygsync.EncodeUpdate(update)), edit); err != nil {
-		t.Fatalf("send the browser's edit %s: %v", marker, err)
-	}
-	return edit
-}
-
-func (p *statusPeer) barrier(t *testing.T) {
-	t.Helper()
-	s := p.current()
-	query, err := p.write(s, p.frame(roomMessageQueryAwareness, nil), nil)
-	if err != nil {
-		t.Fatalf("send the room a QueryAwareness: %v", err)
-	}
-	answered := false
-	p.awaitSocket(t, s, "the room's awareness in answer to the browser's QueryAwareness", func() (string, bool) {
-		for _, message := range s.trace[query+1:] {
-			if !message.sent && message.frame.kind == roomMessageAwareness {
-				answered = true
-			}
-		}
-		return fmt.Sprintf("%d frames after the query", len(s.trace)-query-1), answered || s.ended
-	})
-	if !answered {
-		t.Fatalf("the browser's socket ended before the room answered its QueryAwareness: %v", p.ending(s))
-	}
-}
-
-func (p *statusPeer) announceBarrier(t *testing.T) (uint64, map[string]any) {
-	t.Helper()
-	p.mu.Lock()
-	p.barriers++
-	clock := p.barriers
-	socket := p.socket
-	p.mu.Unlock()
-	state := map[string]any{"barrier": clock}
-	encoded, err := json.Marshal(state)
-	if err != nil {
-		t.Fatalf("encode the browser's barrier: %v", err)
-	}
-	update := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
-		encoder.WriteVarUint(1)
-		encoder.WriteVarUint(statusPeerAwarenessClient)
-		encoder.WriteVarUint(clock)
-		encoder.WriteVarString(string(encoded))
-	})
-	body := encoding.EncodeBytes(func(encoder *encoding.Encoder) { encoder.WriteVarBytes(update) })
-	if _, err := p.write(socket, p.frame(roomMessageAwareness, body), nil); err != nil {
-		t.Fatalf("send the browser's barrier: %v", err)
-	}
-	return statusPeerAwarenessClient, state
-}
-
-func requireUnrelayed(t *testing.T, browser *statusPeer, other *docstest.Peer, edit *keptEdit) {
-	t.Helper()
-	client, state := browser.announceBarrier(t)
-	if err := other.AwaitAwareness(t, holdsState(client, state)); err != nil {
-		t.Fatalf("the other editor never received the barrier the browser announced after its edit %s: %v", edit.marker, err)
-	}
-	if text := markdown(other); strings.Contains(text, edit.marker) {
-		t.Fatalf("the other editor received the browser's edit %s while the store did not hold it: its copy reads %q", edit.marker, text)
-	}
-}
-
-func (p *statusPeer) awaitEnd(t *testing.T) {
-	t.Helper()
-	s := p.current()
-	p.awaitSocket(t, s, "the browser's socket to end", func() (string, bool) {
-		return fmt.Sprintf("%d frames sent and read", len(s.trace)), s.ended
-	})
-}
-
-func (p *statusPeer) reconnect(t *testing.T, process *dispatchProcess) {
-	t.Helper()
-	last := p.current()
-	_ = last.conn.Close()
-	testwait.Receive(t, "the reader of the browser's last socket to stop", last.stopped)
-	p.connect(t, process)
-}
-
-func (p *statusPeer) resendUnacknowledged(t *testing.T) []*keptEdit {
-	t.Helper()
-	p.mu.Lock()
-	states := socketStates{}
-	var unacknowledged []*keptEdit
-	var err error
-	for _, edit := range p.edits {
-		var state editState
-		if state, err = states.edit(edit); err != nil {
-			break
-		}
-		if state != editAcknowledged {
-			edit.resent = true
-			unacknowledged = append(unacknowledged, edit)
-		}
-	}
-	socket := p.socket
-	p.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, edit := range unacknowledged {
-		if _, err := p.write(socket, p.frame(roomMessageSync, ygsync.EncodeUpdate(edit.update)), edit); err != nil {
-			t.Fatalf("send the browser's edit %s again: %v", edit.marker, err)
-		}
-	}
-	return unacknowledged
-}
-
-type socketStates map[*statusSocket][]editState
-
-func (states socketStates) of(s *statusSocket) ([]editState, error) {
-	if read, ok := states[s]; ok {
-		return read, nil
-	}
-	read, err := pairStatuses(s.trace, s.ended)
-	if err != nil {
-		return nil, fmt.Errorf("pair the SyncStatus frames of the browser's socket: %w", err)
-	}
-	states[s] = read
-	return read, nil
-}
-
-func (states socketStates) frames(edit *keptEdit) ([]editState, error) {
-	read := make([]editState, 0, len(edit.carried))
-	for _, frame := range edit.carried {
-		socket, err := states.of(frame.socket)
-		if err != nil {
-			return nil, err
-		}
-		read = append(read, socket[frame.index])
-	}
-	return read, nil
-}
-
-func (states socketStates) edit(edit *keptEdit) (editState, error) {
-	frames, err := states.frames(edit)
-	if err != nil {
-		return "", err
-	}
-	if slices.Contains(frames, editAcknowledged) {
-		return editAcknowledged, nil
-	}
-	if len(frames) == 0 {
-		return editPending, nil
-	}
-	return frames[len(frames)-1], nil
-}
-
-func (p *statusPeer) state(t *testing.T, edit *keptEdit) editState {
-	t.Helper()
-	p.mu.Lock()
-	state, err := socketStates{}.edit(edit)
-	p.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state
-}
-
-func (p *statusPeer) frameStates(t *testing.T, edit *keptEdit) []editState {
-	t.Helper()
-	p.mu.Lock()
-	states, err := socketStates{}.frames(edit)
-	p.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return states
-}
-
-func (p *statusPeer) answer(t *testing.T, edit *keptEdit) editState {
-	t.Helper()
-	p.mu.Lock()
-	last := edit.carried[len(edit.carried)-1].socket
-	p.mu.Unlock()
-	var state editState
-	var err error
-	p.awaitSocket(t, last, fmt.Sprintf("the room's answer to the browser's edit %s", edit.marker), func() (string, bool) {
-		if state, err = (socketStates{}).edit(edit); err != nil {
-			return err.Error(), true
-		}
-		return string(state), state != editPending
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state
-}
-
-func (p *statusPeer) awaitHandshake(t *testing.T) editState {
-	t.Helper()
-	s := p.current()
-	var state editState
-	var err error
-	p.awaitSocket(t, s, "the room's answer to the SyncStep2 of the browser's handshake", func() (string, bool) {
-		var states []editState
-		if states, err = (socketStates{}).of(s); err != nil {
-			return err.Error(), true
-		}
-		if len(states) == 0 {
-			return "no SyncStep2 sent", s.ended
-		}
-		state = states[0]
-		return string(state), state != editPending
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return state
-}
-
-type browserTally struct {
-	acknowledged, notStored, noAnswer, pending int
-	ended                                      bool
-}
-
-func (p *statusPeer) tallyLocked() (browserTally, error) {
-	states := socketStates{}
-	tally := browserTally{ended: p.socket.ended}
-	for _, edit := range p.edits {
-		state, err := states.edit(edit)
-		if err != nil {
-			return tally, err
-		}
-		switch state {
-		case editAcknowledged:
-			tally.acknowledged++
-		case editNotStored:
-			tally.notStored++
-		case editNoAnswer:
-			tally.noAnswer++
-		case editPending:
-			tally.pending++
-		}
-	}
-	return tally, nil
-}
-
-func (p *statusPeer) tally(t *testing.T) browserTally {
-	t.Helper()
-	p.mu.Lock()
-	tally, err := p.tallyLocked()
-	p.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tally
-}
-
-func (p *statusPeer) awaitTally(t *testing.T, what string, holds func(browserTally) bool) browserTally {
-	t.Helper()
-	var tally browserTally
-	var err error
-	p.awaitSocket(t, p.current(), what, func() (string, bool) {
-		if tally, err = p.tallyLocked(); err != nil {
-			return err.Error(), true
-		}
-		return fmt.Sprintf("%+v", tally), holds(tally) || tally.ended
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return tally
-}
-
-type editReading struct {
-	marker string
-	state  editState
-	resent bool
-}
-
-func (p *statusPeer) readings(t *testing.T) []editReading {
-	t.Helper()
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	states := socketStates{}
-	readings := make([]editReading, 0, len(p.edits))
-	for _, edit := range p.edits {
-		state, err := states.edit(edit)
-		if err != nil {
-			t.Fatal(err)
-		}
-		readings = append(readings, editReading{marker: edit.marker, state: state, resent: edit.resent})
-	}
-	return readings
-}
+//carry:part status_peer_multiprocess_test.go
 
 const (
 	browserWriter = 'b'
@@ -1121,24 +614,12 @@ func awaitReceived(t *testing.T, editor *docstest.Peer, marker string) {
 	})
 }
 
-func awaitNoSettlementOwed(t *testing.T, pair *dispatchPair, artifactID string) {
-	t.Helper()
-	reading := testwait.ReadingContext(t)
-	testwait.Until(t, "the document's owed settlement to commit", func() (string, bool) {
-		owed, err := trySettlementOwed(reading, pair.database, artifactID)
-		if err != nil {
-			return err.Error(), false
-		}
-		return "owed", !owed
-	})
-}
-
 func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 	t.Helper()
 	return testwait.Until(t, "a room append to wait on doc_updates' lock", func() ([]int32, bool) {
 		rows, err := pair.database.Pool.Query(context.Background(), `
 			select pid from pg_stat_activity
-			where datname = current_database() and application_name = 'dispatch-room-appends'
+			where datname = current_database() and split_part(application_name, ' ', 1) = 'dispatch-room-appends'
 				and `+lockwaittest.Waiting+` and query like '%insert into doc_updates%'
 			order by pid`)
 		if err != nil {
@@ -1150,6 +631,18 @@ func roomAppendsWaitingOnTheLock(t *testing.T, pair *dispatchPair) []int32 {
 		}
 		return pids, len(pids) > 0
 	})
+}
+
+func startPairWithAHeldStore(t *testing.T) *dispatchPair {
+	t.Helper()
+	pair := newPair(t)
+	storetest.SetRoleDefault(t, pair.database, testwait.UntilGiveUp(t))
+	pair.start(t, map[string]string{
+		"DISPATCH_TEST_SETTLE_DELAY":             time.Hour.String(),
+		"DISPATCH_TEST_SETTLEMENT_RESUME_PERIOD": time.Hour.String(),
+		"DISPATCH_TEST_STORE_DELIVERY_LIMIT":     testwait.UntilGiveUp(t).String(),
+	})
+	return pair
 }
 
 func holdDocUpdates(t *testing.T, pair *dispatchPair) pgx.Tx {
@@ -1193,14 +686,15 @@ func terminateBackend(t *testing.T, pair *dispatchPair, pid int32) {
 func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID string, roomAppends bool) func() {
 	t.Helper()
 	ctx := context.Background()
-	writers := "<>"
+	writers, failure := "<>", "perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(60)"
 	if roomAppends {
-		writers = "="
+		writers, failure = "=", "raise exception 'the test fails this commit of a row of document %', new.artifact_id"
 	}
 	if _, err := pair.database.Pool.Exec(ctx, `
 		create function fail_document_update_commit() returns trigger language plpgsql as $$
 		begin
-			raise exception 'the test fails this commit of a row of document %', new.artifact_id;
+			`+failure+`;
+			return null;
 		end
 		$$
 	`); err != nil {
@@ -1209,7 +703,7 @@ func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID stri
 	if _, err := pair.database.Pool.Exec(ctx, fmt.Sprintf(`
 		create constraint trigger fail_document_update_commit after insert on doc_updates
 		deferrable initially deferred for each row
-		when (new.artifact_id = '%s' and current_setting('application_name') %s 'dispatch-room-appends')
+		when (new.artifact_id = '%s' and split_part(current_setting('application_name'), ' ', 1) %s 'dispatch-room-appends')
 		execute function fail_document_update_commit()
 	`, artifactID, writers)); err != nil {
 		t.Fatalf("create the commit-failing trigger: %v", err)
@@ -1227,27 +721,10 @@ func failDocumentUpdateCommits(t *testing.T, pair *dispatchPair, artifactID stri
 
 func closeIssueUnheard(t *testing.T, pair *dispatchPair, key string, ago time.Duration) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := pair.database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the issue's close: %v", err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `alter table issues disable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn off the issue-open notification: %v", err)
-	}
-	closed, err := tx.Exec(ctx, `update issues set closed_at = clock_timestamp() - make_interval(secs => $2) where key = $1`, key, ago.Seconds())
+	closed, err := pair.database.Pool.Exec(context.Background(),
+		`update issues set closed_at = clock_timestamp() - make_interval(secs => $2) where key = $1`, key, ago.Seconds())
 	if err != nil || closed.RowsAffected() != 1 {
 		t.Fatalf("close %s: %v (%d rows)", key, err, closed.RowsAffected())
-	}
-	if _, err := tx.Exec(ctx, `set constraints all immediate`); err != nil {
-		t.Fatalf("run the issue's deferred triggers before restoring its notification: %v", err)
-	}
-	if _, err := tx.Exec(ctx, `alter table issues enable trigger issues_open_notify`); err != nil {
-		t.Fatalf("turn the issue-open notification on again: %v", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the issue's close: %v", err)
 	}
 }
 

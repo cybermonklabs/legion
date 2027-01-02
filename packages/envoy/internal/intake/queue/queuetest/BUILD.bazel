@@ -1,0 +1,45 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "queuetest",
+    srcs = [
+        "fixture.go",
+        "pubsub.go",
+        "sqs.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/intake/queue/queuetest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/intake/queue",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
+        "@com_google_cloud_go_pubsub_v2//apiv1/pubsubpb",
+        "@com_google_cloud_go_pubsub_v2//pstest",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//status",
+    ],
+)
+
+go_test(
+    name = "queuetest_test",
+    size = "small",  # keep
+    timeout = "short",  # keep
+    srcs = ["queue_test.go"],
+    embed = [":queuetest"],
+    deps = [
+        "//packages/envoy/eventline",
+        "//packages/envoy/internal/intake/delivery",
+        "//packages/envoy/internal/intake/queue",
+        "@com_github_aws_aws_sdk_go_v2//aws",
+        "@com_github_aws_aws_sdk_go_v2_credentials//:credentials",
+        "@com_google_cloud_go_pubsub_v2//apiv1/pubsubpb",
+        "@org_golang_google_api//option",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials/insecure",
+        "@org_golang_google_grpc//status",
+    ],
+)

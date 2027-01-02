@@ -443,6 +443,9 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		})
 		handler = apitest.WithDeadline(t, handler)
 		issueKey, artifactID, commentID := suggest(t, handler)
+		if err := service.SettleDocument(t.Context(), artifactID); err != nil {
+			t.Fatalf("settle the document, as an accept does before its write phase: %v", err)
+		}
 		if _, err := database.Pool.Exec(context.Background(), `
 			insert into events (issue_key, seq, type, actor, payload, notify)
 			select key, last_seq + 1, 'test.seq_taken', '{"kind":"session","id":"seq-taken"}'::jsonb, '{}'::jsonb, false
@@ -484,7 +487,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed comment write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
 		testserver.AwaitBackgroundWrites(t, served)
-		before := apitest.DatabaseFingerprint(t, database)
+		before, sessionsBefore := apitest.DatabaseFingerprint(t, database), apitest.AgentSessionRows(t, database)
 
 		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 			"body": "See dispatch://" + issue.Key + ".", "anchor": map[string]any{"artifact": "spec", "quote": "foo"},
@@ -493,7 +496,9 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
 			t.Fatalf("comment whose event append collides: status=%d body=%s, want 500 INTERNAL", response.Code, response.Body.String())
 		}
-		apitest.AssertUnchanged(t, "a comment whose event append failed in its write phase", before, apitest.DatabaseFingerprint(t, database))
+		after := apitest.DatabaseFingerprint(t, database)
+		apitest.AllowTheUseOf(apitest.SessionActor()["id"].(string), before, after, sessionsBefore, apitest.AgentSessionRows(t, database))
+		apitest.AssertUnchanged(t, "a comment whose event append failed in its write phase", before, after)
 		assertDocumentUnchanged(t, service, issue.PrimaryArtifactID)
 	})
 
@@ -508,7 +513,7 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Failed message write phase", "foo")
 		takeNextSeq(t, database, issue.Key)
 		testserver.AwaitBackgroundWrites(t, served)
-		before := apitest.DatabaseFingerprint(t, database)
+		before, sessionsBefore := apitest.DatabaseFingerprint(t, database), apitest.AgentSessionRows(t, database)
 
 		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/messages", map[string]any{
 			"body": "Status: see dispatch://" + issue.Key + ".", "actor": apitest.SessionActor(),
@@ -516,6 +521,8 @@ func TestAFailedWritePhaseLeavesNothing(t *testing.T) {
 		if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
 			t.Fatalf("message whose event append collides: status=%d body=%s, want 500 INTERNAL", response.Code, response.Body.String())
 		}
-		apitest.AssertUnchanged(t, "a message whose event append failed in its write phase", before, apitest.DatabaseFingerprint(t, database))
+		after := apitest.DatabaseFingerprint(t, database)
+		apitest.AllowTheUseOf(apitest.SessionActor()["id"].(string), before, after, sessionsBefore, apitest.AgentSessionRows(t, database))
+		apitest.AssertUnchanged(t, "a message whose event append failed in its write phase", before, after)
 	})
 }
