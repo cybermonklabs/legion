@@ -27,12 +27,6 @@ var (
 		plain:     relatedMeaningBoundQuery("", relatedMeaningSeen),
 		excluding: relatedMeaningBoundQuery(relatedExcludedOwners(16), relatedMeaningExcludingSeen),
 	}
-	relatedMeaningScopedStatement = RelatedStatement{
-		plain: relatedOpener(12, relatedMeaningSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject),
-		excluding: relatedOpener(12, relatedMeaningExcludingSeen) +
-			searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(16), relatedMeaningExcludingSeen, meaningOneProject),
-	}
 )
 
 func relatedMeaningBoundQuery(exclude string, seen int) string {

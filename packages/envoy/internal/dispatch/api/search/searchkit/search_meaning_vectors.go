@@ -1,7 +1,6 @@
 package searchkit
 
 import (
-	"context"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -106,9 +105,8 @@ select (select count(*) from v), (select max(v.id) from v), (select ` + arm.rows
          where ` + arm.live("$2") + `)`
 }
 
-func (s *Server) meaningVectorFormArmsRun(ctx context.Context, q store.Queryer, parameters SearchParameters) bool {
-	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArms(parameters.VectorArms) == core.MeaningVectorArmsAll &&
-		s.meaningVectorArmsFill(ctx, q, parameters.VectorArms) != core.FillNotDone
+func (s *Server) meaningVectorFormArmsRun(parameters SearchParameters) bool {
+	return parameters.Versions == nil && parameters.Kinds.hasVectorFormArm() && s.meaningVectorArms(parameters.VectorArms) == core.MeaningVectorArmsAll
 }
 
 func meaningVectorReachColumns(p meaningVectorParams) []string {

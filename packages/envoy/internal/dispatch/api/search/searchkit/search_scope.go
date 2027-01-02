@@ -60,10 +60,3 @@ const searchAccessTestMarker = "/* access test */ "
 func searchOwnedReadable(project, session string) string {
 	return searchPlanNeutral(access.OwnedRowClause(project, session, searchViewer))
 }
-
-func searchLabelReadable(label string, unlabelledPasses bool) string {
-	if unlabelledPasses {
-		return searchPlanNeutral(`(` + label + ` is null or ` + access.ProjectClause(label, searchViewer) + `)`)
-	}
-	return `(` + label + ` is not null and ` + searchPlanNeutral(access.ProjectClause(label, searchViewer)) + `)`
-}

@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -16,8 +15,6 @@ const (
 	meaningEveryProject meaningProjectScope = iota
 	meaningOneProject
 	meaningOneProjectJoined
-	meaningSeveralProjects
-	meaningSeveralProjectsJoined
 )
 
 func (scope meaningProjectScope) candidateProject(column string) string {
@@ -26,47 +23,9 @@ func (scope meaningProjectScope) candidateProject(column string) string {
 		return " and e.project_key = $2"
 	case meaningOneProjectJoined:
 		return " and " + searchOneProject.of(column)
-	case meaningSeveralProjects:
-		return " and " + searchSeveralProjects.of("e.project_key")
-	case meaningSeveralProjectsJoined:
-		return " and " + searchSeveralProjects.of(column)
 	default:
 		return ""
 	}
-}
-
-func (scope meaningProjectScope) joined() bool {
-	return scope == meaningOneProjectJoined || scope == meaningSeveralProjectsJoined
-}
-
-func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return searchMeaningArms(seen, scope, searchSince, searchMeaningUnindexedKinds) +
-		searchMeaningRankedPage(keywordLegs, fused, exclude, searchPresentTexts, "", seen, searchMeaningUnindexedKinds, searchOwnWindowLegs(0, seen, 0, SearchKindLists), "kinds")
-}
-
-func searchMeaningArms(seen int, scope meaningProjectScope, window searchWindow, kinds SearchKinds) string {
-	issue := searchMeaningIssueArm(scope, window, seen)
-	document := `meaning_document_candidates as (
-  select a.issue_key, a.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, ds.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from artifacts a where a.id = ` + windowOwnerUUID + ` limit 1) a on true
-    left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key
-    join lateral (select ds.created_at from document_search ds where ds.artifact_id = a.id limit 1) ds on true, q
-   where e.kind = 'document_block' and a.kind = 'doc' and e.embedding is not null and e.model = $11` + scope.candidateProject("p.key") + `
-     and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
-     and ` + searchJoinedReadable("p.key") + `
-     and ` + refs.VisibleKindGated("artifact", "a.ref_key", searchParam(seen)) +
-		searchRowFilters("i.status", "a.created_by", "ds.created_at", window) + `
-   order by distance
-   ` + searchWindowLimit + `
-),
-` + searchMeaningDocumentProjection
-	comment := searchMeaningCommentArm(scope, window, seen) + ",\n"
-	ask := searchMeaningAskArm(scope, window, seen)
-	return joinMeaningSearchArms(kinds, [...]string{issue, document, comment, ask})
 }
 
 func joinMeaningSearchArms(kinds SearchKinds, arms [len(SearchIndexedKinds)]string) string {
@@ -287,60 +246,7 @@ func extraLegColumns(alias string, extra []string) string {
 	return columns.String()
 }
 
-func searchMeaningCommentArm(scope meaningProjectScope, window searchWindow, seen int) string {
-	if scope.joined() {
-		return searchMeaningCommentArmJoined(scope, window, seen)
-	}
-	return `meaning_comment_candidates as (
-  select e.id as window_id, e.covers, ` + windowItemUUID + ` as comment_id,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
-		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + searchLabelReadable("e.project_key", true) + `
-     and ` + refs.VisibleKindGated("comment", windowItemUUID+`::text`, searchParam(seen)) + `
-   order by distance
-   ` + searchWindowLimit + `
-),
-meaning_comment as (
-  select distinct on (c.id) 'comment' as kind, 'meaning' as list, c.issue_key, c.artifact_id, coalesce(c.artifact_id, (c.anchor->>'artifact_id')::uuid), c.id::text, null::text,
-         meaning_comment_candidates.window_id, meaning_comment_candidates.covers,
-         i.title, i.status, p.key, a.slug, a.name,
-         coalesce(i.updated_at, c.created_at),
-         false, ` + searchMeaningSimilarity + ` as r
-    from meaning_comment_candidates
-    join comments c on c.id = meaning_comment_candidates.comment_id
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where ` + searchMeaningSimilarity + ` >= $10 and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
-   order by c.id, r desc, meaning_comment_candidates.window_id
-)`
-}
-
 const searchMeaningCommentProject = `coalesce(i.project_key, p.key)`
-
-func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindow, seen int) string {
-	return `meaning_comment_candidates as (
-  select c.issue_key, c.artifact_id, c.anchor, c.id, e.id as window_id, e.covers, i.title as issue_title, i.status as issue_status, p.key as owner_project, a.slug as owner_slug, a.name as owner_name,
-         coalesce(i.updated_at, c.created_at) as updated_at,
-         e.embedding <=> $9::vector as distance
-    from embeddings e
-    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
-    left join issues i on i.key = c.issue_key
-    left join artifacts a on a.id = c.artifact_id
-    left join projects p on p.key = a.project_key, q
-   where e.kind = 'comment_block' and e.embedding is not null and e.model = $11` +
-		scope.candidateProject(searchMeaningCommentProject) + `
-     and ` + core.SearchCommentOwned("c") + ` and ` + searchOwnedReadable(searchMeaningCommentProject, "a.session_id") + `
-     and ` + refs.VisibleKindGated("comment", "c.id::text", searchParam(seen)) +
-		searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", window) + `
-   order by distance
-   ` + searchWindowLimit + `
-),
-` + searchMeaningCommentJoinedProjection
-}
 
 const searchMeaningCommentJoinedProjection = `meaning_comment as (
   select distinct on (meaning_comment_candidates.id) 'comment' as kind, 'meaning' as list, issue_key, artifact_id, coalesce(artifact_id, (anchor->>'artifact_id')::uuid), id::text, null::text,

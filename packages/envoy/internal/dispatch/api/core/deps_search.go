@@ -11,10 +11,8 @@ import (
 type MeaningVectorArms int
 
 const (
-	// MeaningVectorArmsOff finds no kind there: issues and asks come from the graphs of embeddings.
-	MeaningVectorArmsOff MeaningVectorArms = iota
-	// MeaningVectorArmsOn finds issues and asks.
-	MeaningVectorArmsOn
+	// MeaningVectorArmsOn finds issues and asks, as every search does.
+	MeaningVectorArmsOn MeaningVectorArms = iota
 	// MeaningVectorArmsAll finds documents and comments too. No setting of a server gives it.
 	MeaningVectorArmsAll
 )

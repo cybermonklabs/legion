@@ -78,7 +78,7 @@ func PresentQueueArguments(t testing.TB, ctx context.Context, served *api.Server
 	}
 	arms := searchkit.MeaningQueueArmsForTest(parameters, (*api.ServerDepsForTest(served)).MeaningVectorArms)
 	if !filled || len(arms) == 0 {
-		return arguments
+		return searchkit.SearchMeaningUnreadBoundForTest(statement, searchkit.MeaningPageBindingsForTest(arguments, nil, searchkit.MeaningVectorReaderProjectsForTest(parameters)))
 	}
 	queue := searchkit.ServerNewMeaningQueueForTest(served.Server, parameters, arms, searchkit.MeaningVectorReadProjectsForTest(parameters),
 		searchkit.SearchParametersBoundClockForTest(parameters).Now().Add(searchkit.SearchStatementBoundForAPI), identity)

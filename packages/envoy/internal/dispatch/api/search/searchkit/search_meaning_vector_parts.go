@@ -158,26 +158,17 @@ func (s *Server) meaningVectorsFillOn(ctx context.Context, q store.Queryer) core
 
 const MeaningVectorArmsHeader = "Dispatch-Meaning-Vector-Arms"
 
-// MeaningVectorArmsAsked reads MeaningVectorArmsHeader: a value other than on and all asks for nothing.
+// MeaningVectorArmsAsked reads MeaningVectorArmsHeader: all asks for documents and comments too, and
+// any other value asks for nothing more than every search does.
 func MeaningVectorArmsAsked(header http.Header) core.MeaningVectorArms {
-	switch header.Get(MeaningVectorArmsHeader) {
-	case "on":
-		return core.MeaningVectorArmsOn
-	case "all":
+	if header.Get(MeaningVectorArmsHeader) == "all" {
 		return core.MeaningVectorArmsAll
 	}
-	return core.MeaningVectorArmsOff
+	return core.MeaningVectorArmsOn
 }
 
 func (s *Server) meaningVectorArms(asked core.MeaningVectorArms) core.MeaningVectorArms {
 	return max(s.Deps.MeaningVectorArms, asked)
-}
-
-func (s *Server) meaningVectorArmsFill(ctx context.Context, q store.Queryer, asked core.MeaningVectorArms) core.FillState {
-	if s.meaningVectorArms(asked) == core.MeaningVectorArmsOff {
-		return core.FillNotDone
-	}
-	return s.meaningVectorsFillOn(ctx, q)
 }
 
 const meaningVectorsFillReadFailedLine = "dispatch search: read whether the meaning vector fill is finished; until a read answers, a search leaves its meaning half out, marked degraded"
