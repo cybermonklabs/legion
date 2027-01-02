@@ -1671,7 +1671,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		roleType = string(served.def.Type)
 	}
 	text, err := renderTaskLaunchBrief(snapshot, attempt, launch, confirmed,
-		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, ServesAs: served.typeServes, RoleType: roleType, Branch: branch})
+		taskTextOptions{CommentReviews: sup.deps.CommentReviews, TaskByCommand: byCommand, ServesAs: served.typeServes, RoleType: roleType, Runs: c.Role, Branch: branch})
 	if err != nil {
 		return err
 	}

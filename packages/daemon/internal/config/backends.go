@@ -177,6 +177,10 @@ func readCodexIssues(value *yaml.Node, key string, file *fileConfig) error {
 	return nil
 }
 
+func roleNotRun(key string, role claim.Role, backend runtime.Backend, info runtime.BackendInfo) error {
+	return fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
+}
+
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {
 	if value.Tag == "!!null" {
 		return nil, nil
@@ -206,8 +210,8 @@ func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Ba
 			return nil, shapelessWord(lineOf(key+"."+string(role), backendNode), "one of "+names)
 		case !ok:
 			return nil, fmt.Errorf("%s.%s must be one of %s (got %q)", key, role, names, name)
-		case claim.IsRole(role) && !info.Runs(role):
-			return nil, fmt.Errorf("%s.%s is %s (%s), which runs only %s: %s", key, role, backend, info.Name, info.RunsWhat(), info.Why)
+		case claim.IsRole(role) && !info.RunsOrdered(role):
+			return nil, roleNotRun(key, role, backend, info)
 		}
 		backends[role] = backend
 	}
