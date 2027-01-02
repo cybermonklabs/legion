@@ -21,7 +21,7 @@ with tables (name) as (
         and (policy.polroles = '{0}' or exists (select from unnest(policy.polroles) role where pg_has_role(current_user, role, 'usage')))
         and not (tables.name = 'going_request_posts' and policy.polname = 'dispatch_read_logins_evidence')
     ) as restricted
-  from tables
+  from tables where to_regclass('public.' || tables.name) is not null
 ), hidden as (
   select string_agg(judged.name, ', ' order by judged.name) as names
   from judged where not judged.admitted or judged.restricted

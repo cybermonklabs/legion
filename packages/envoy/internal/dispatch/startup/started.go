@@ -338,11 +338,9 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 		var agreed bool
 		commit, agreed = servedByEvery(live)
 		if agreed && commit == a.deps.Commit && (latest == nil || *latest != commit) {
-			var seq int64
-			if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields, reads_no_message_table)
-				values ($1, $2, $3, $4, true) returning seq`,
-				commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
-				return announced{}, fmt.Errorf("insert the announcement of %s: %w", commit, err)
+			seq, err := a.insert(ctx, tx, commit)
+			if err != nil {
+				return announced{}, err
 			}
 			slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
 			latest, read.unpublished = &commit, true
@@ -358,6 +356,25 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 	read.cutoff = now.Add(-processes.LiveWindow)
 	read.lapse = a.lapseAt(now, earliest)
 	return read, nil
+}
+
+const readsColumnStands = `select exists (select from pg_attribute
+	where attrelid = to_regclass('public.server_build_announcements') and attname = 'reads_no_message_table' and not attisdropped)`
+
+func (a *Announcer) insert(ctx context.Context, tx pgx.Tx, commit string) (seq int64, err error) {
+	var stands bool
+	if err := tx.QueryRow(ctx, readsColumnStands).Scan(&stands); err != nil {
+		return 0, fmt.Errorf("look for the column reads_no_message_table: %w", err)
+	}
+	insert := `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2, $3, $4) returning seq`
+	if stands {
+		insert = `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields, reads_no_message_table)
+			values ($1, $2, $3, $4, true) returning seq`
+	}
+	if err := tx.QueryRow(ctx, insert, commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("insert the announcement of %s: %w", commit, err)
+	}
+	return seq, nil
 }
 
 // passRead is a whole pass's read: the commit of the announcement with the highest seq, through the

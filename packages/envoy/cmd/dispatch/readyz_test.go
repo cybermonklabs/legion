@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
@@ -193,11 +194,59 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	}
 }
 
+const dropRecordsOfReleaseOnesCopy = `
+	drop table moved_posts_copy, comment_parties_cursor;
+	alter table server_build_announcements drop column reads_no_message_table`
+
+func TestAServerRunsWithoutTheRecordsOfReleaseOnesCopy(t *testing.T) {
+	t.Parallel()
+	for _, drop := range []struct {
+		when   string
+		serves bool
+	}{{"dropped before the start", false}, {"dropped while the server runs", true}} {
+		t.Run(drop.when, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			if !drop.serves {
+				migrateSQL(t, db, dropRecordsOfReleaseOnesCopy)
+			}
+			p := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{
+				WebDist: migrateDashboard(t), Env: map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "1s"},
+				Binary: cmdtest.BuildStamped(t, "envoy-dispatch-c1", stampOfTheHead, serverTag),
+			})
+			p.waitHealthy(t)
+			waitReadyz(t, p)
+			tick := logLine("dispatch duty: leased pass ran", "lease", "moved-posts")
+			p.awaitLoggedLine(t, tick)
+			if drop.serves {
+				migrateSQL(t, db, dropRecordsOfReleaseOnesCopy)
+			}
+			ran := len(p.linesMatching(tick))
+			testwait.Eventually(t, "two more ticks of the moved posts", func() bool {
+				return len(p.linesMatching(tick)) >= ran+2
+			})
+			for _, line := range p.serverLines() {
+				if slices.ContainsFunc([]string{"42P01", "42703", "moved_posts_copy", "comment_parties_cursor", "reads_no_message_table"}, func(gone string) bool {
+					return strings.Contains(line.Raw, gone)
+				}) {
+					t.Errorf("the server logs: %s", line.Raw)
+				}
+			}
+			migrateSQL(t, db, `delete from server_build_announcements; notify dispatch_build_announced`)
+			testwait.Eventually(t, "the server to announce its build again", func() bool {
+				return migrateRead[bool](t, db, `select exists (select from server_build_announcements where commit = $1)`, stampOfTheHead)
+			})
+			waitReadyz(t, p)
+		})
+	}
+}
+
 func TestAServerStartsWhateverTheRecordOfReleaseOnesCopySays(t *testing.T) {
 	t.Parallel()
 	for _, record := range []struct{ name, change string }{
 		{"no row", `delete from moved_posts_copy`},
 		{"a row that is not done", `update moved_posts_copy set done = false`},
+		{"no table", dropRecordsOfReleaseOnesCopy},
 	} {
 		t.Run(record.name+", step on", func(t *testing.T) {
 			t.Parallel()

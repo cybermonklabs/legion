@@ -13,6 +13,8 @@ import (
 
 const movedWindowsGroup = 32
 
+const movedWindowsStand = `select to_regclass('public.moved_posts_copy') is not null`
+
 const movedWindowsNext = `
 	select r.windows_cursor::text,
 	       array(
@@ -47,6 +49,13 @@ func (s *Service) oweMovedWindows(ctx context.Context) (owed int, err error) {
 }
 
 func oweMovedWindowsOf(ctx context.Context, tx pgx.Tx) (int, error) {
+	var stands bool
+	if err := tx.QueryRow(ctx, movedWindowsStand).Scan(&stands); err != nil {
+		return 0, fmt.Errorf("look for the table moved_posts_copy: %w", err)
+	}
+	if !stands {
+		return 0, nil
+	}
 	var after string
 	var posts []string
 	switch err := tx.QueryRow(ctx, movedWindowsNext, movedWindowsGroup).Scan(&after, &posts); {
