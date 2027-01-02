@@ -188,7 +188,7 @@ func (c *core) markStart(s *session, st *starting, from uint64, counts *native.F
 	}
 	for i := range s.lists {
 		if s.lists[i].Entry.Seq == entry.Seq {
-			s.lists[i].from = from
+			s.lists[i].Entry.CountsFrom = from
 		}
 	}
 	marked := &behind{mark: mark}

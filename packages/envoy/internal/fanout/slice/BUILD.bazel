@@ -15,6 +15,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 # gazelle:exclude leave_test.go
 # gazelle:exclude list_chain_live_test.go
 # gazelle:exclude lists_rig_live_test.go
+# gazelle:exclude lists_test.go
 # gazelle:exclude log_loss_live_test.go
 # gazelle:exclude log_start_live_test.go
 # gazelle:exclude look_start_live_test.go
@@ -113,6 +114,7 @@ go_test(
     srcs = [
         "frontier_test.go",
         "leave_test.go",
+        "lists_test.go",
         "proof_test.go",
         "rig_live_test.go",
         "row_test.go",
@@ -719,6 +721,7 @@ go_test(
     timeout = "short",
     srcs = [
         "lists_rig_live_test.go",
+        "loss_rig_live_test.go",
         "rig_live_test.go",
         "successors_live_test.go",
     ],

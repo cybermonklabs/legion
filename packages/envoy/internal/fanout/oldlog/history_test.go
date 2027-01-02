@@ -96,7 +96,7 @@ func named(e Listed) *native.FanoutListEntry {
 func told(entries []route.ListEntry) []string {
 	var got []string
 	for _, e := range entries {
-		got = append(got, fmt.Sprintf("%s: %v from %d, first %d", e.Session, e.Topics, e.Seq, e.FirstSeq))
+		got = append(got, fmt.Sprintf("%s: %v from %d, first %d", e.Session, e.Topics, e.InForceFrom(), e.FirstSeq))
 	}
 	return got
 }
@@ -108,7 +108,7 @@ func TestAnEntryKeepsItsOwnNumberBesideTheOneFromWhichItCounts(t *testing.T) {
 	stores := newListStores(moved)
 	stores.rows[s] = native.FanoutRow{FromChange: moved.Entry.Change}
 	entries, err := NewWalker(stores).At(t.Context(), s, native.FanoutBehind{LogID: present, LogSeq: 52})
-	if err != nil || len(entries) != 1 || entries[0].Seq != 51 || entries[0].OwnSeq != 53 {
+	if err != nil || len(entries) != 1 || entries[0].CountsFrom != 51 || entries[0].Seq != 53 {
 		t.Errorf("the list of a session that moved at message 50 is %+v (%v), want it to count from 51 and to stand at 53", entries, err)
 	}
 }
