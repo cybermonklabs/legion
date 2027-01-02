@@ -607,7 +607,7 @@ func (p *HTTPPublisher) send(ctx context.Context, m Message, path string) error 
 		raw, cut, err := redact.ReadBounded(response.Body, answerBodyLimit)
 		var receipt listenerwire.ReviewSendResponse
 		if err != nil || cut || json.Unmarshal(raw, &receipt) != nil || receipt.Recipient != m.Target ||
-			receipt.EventID == "" || receipt.IdempotencyKey != m.IdempotencyKey {
+			receipt.IdempotencyKey != "" && receipt.IdempotencyKey != m.IdempotencyKey {
 			return fmt.Errorf("send the review to %s: %w", m.Target, ErrReviewSendUncertain)
 		}
 		return nil

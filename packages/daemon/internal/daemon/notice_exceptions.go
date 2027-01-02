@@ -236,7 +236,7 @@ func (r *outbox) wakeRootForNotice(ctx context.Context, tree treeSnapshot, archi
 			return err
 		}
 		run.Claim = nil
-		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming {
+		if _, coming := workflow.ArchitectStartPending(root, 0, run); coming && run.Claim != nil {
 			return nil
 		}
 		start, err := record.NewOutboxRow(root.Key, workflow.SessionWakeRow(root, pods.WakeRoleMessage, string(architect)), r.now())

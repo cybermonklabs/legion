@@ -247,6 +247,12 @@ func (r *outbox) deliverReviewArchitect(ctx context.Context, row record.OutboxRo
 	if err != nil {
 		return err
 	}
+	if holder.Session == "" {
+		role = string(claim.ControllerToken(r.project))
+		if holder, err = r.notices.RoleHolder(ctx, role); err != nil {
+			return err
+		}
+	}
 	if holder.State == notify.StateUnresponsive {
 		return r.noticeAnswered(ctx, row, payload, tree, architect, notify.Published{}, notify.ErrHolderUnresponsive)
 	}
@@ -322,7 +328,7 @@ func (r *outbox) sendGitHubReviewToBranch(ctx context.Context, client dispatch.T
 	if worker.Issue != row.Issue || worker.Role != taskRuntimeRole(attempt.Definition.Role) || !taskSessionOwnsLaunch(worker, saved, attempt.TeamRun) {
 		return false, nil
 	}
-	holder, err := r.notices.RoleHolder(ctx, string(saved.Claim))
+	holder, err := r.notices.RoleHolder(ctx, payload.GitHubReview.Branch)
 	if err != nil || holder.Gone || holder.State != notify.StateLive || holder.Session != saved.Session {
 		return false, err
 	}
