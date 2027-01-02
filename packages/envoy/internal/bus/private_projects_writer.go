@@ -383,7 +383,8 @@ func readProjectKey(entry nats.KeyValueEntry) projectKey {
 }
 
 // SwitchedToPrivateAt says when the switch was made that turned the entry's project private. An entry that
-// names no switch of Dispatch's stands for one at the time at which NATS stored it.
+// names no switch of Dispatch's stands for one at the time at which NATS stored it. The revision that
+// Dispatch writes is read as the microsecond of the switch, so it must never become a plain counter.
 func SwitchedToPrivateAt(entry nats.KeyValueEntry) time.Time {
 	if key := readProjectKey(entry); key.revision != 0 {
 		return time.UnixMicro(key.revision)

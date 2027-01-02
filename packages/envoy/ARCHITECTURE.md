@@ -3886,10 +3886,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   One reading of the session's entry and of the list of private projects decides both that the message is withheld and that it is given back, since an entry that changes between two readings would drop it (`privateCheckedWithholds`).
   For a project that turned private, a check counts only where it was made at least 10 seconds after the switch (`privateSwitchSettles`), because until then a token from before the switch can still name the project.
   Before such a check, the frames of that project wait for a session whose last check allowed it the project, and so do the frames that cannot be judged without it; those of its other projects go on.
+  The mark that says that an event's list of references was shortened makes no frame wait: the frame goes out without the mark, as for a reader that does not see every project.
   A session whose check allows it no such project is judged as at any other time, so its frames of that project are dropped.
   A listener reads the time of the switch from the project's entry in `envoy_private_projects` (`bus.SwitchedToPrivateAt`), so every listener goes by the same time, also one that starts later.
+  The entry's revision is that time in microseconds, so Dispatch must never write a plain counter there.
   An entry that names no switch counts from the time at which NATS stored it.
   A listener that can no longer read the list still goes by the switches it has read.
+  For mail, a list counts only on the connection it was read on, until that connection is lost: the messages that waited come as soon as the listener is connected again, and a project can have turned private in the meantime.
+  Each reconnect has the list read at once, and until then the frames that need it wait.
+  A request still goes by the list for its 30 seconds.
   An entry recorded without a broker token names no project and needs no check, so its private frames are dropped.
   A cache hit, heartbeat, preliminary role refresh or renewal starts no new project-check age, and a refusal keeps its own time.
   Wildcard interests remain accepted, and each frame is judged at delivery, so public mail continues while private mail waits.

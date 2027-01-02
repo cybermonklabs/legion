@@ -434,7 +434,7 @@ func (g *roleGiveBackRig) awaitScope(t *testing.T, after string, receives ...str
 	t.Helper()
 	deadline := time.Now().Add(listenerWaitBound(t))
 	for {
-		scope := g.rig.relays.privateScope(g.session)
+		scope, _ := g.rig.relays.privateScope(g.session)
 		if scope.known && slices.Equal(slices.Sorted(slices.Values(scope.receives)), receives) {
 			g.step("after %s the relay reads the holder's projects as %v", after, scope.receives)
 			return
